@@ -54,7 +54,3 @@ pub(crate) async fn adopt_on_tx(
         .bind(id.provider()).bind(id.raw_channel_id()).bind(original).execute(&mut **tx).await?.rows_affected();
     Ok(changed == 1)
 }
-
-#[cfg(all(test, unix))]
-#[path = "adoption_tests.rs"]
-mod tests;

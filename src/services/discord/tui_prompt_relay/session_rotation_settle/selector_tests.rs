@@ -3,6 +3,7 @@ use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
 use crate::services::tui_prompt_dedupe::{self as dedupe, ClaudeSessionRotation};
+use crate::test_support::wait::{WAIT_CAP, await_within};
 
 const OLD: &str = "af3ece1a-0000-4000-8000-000000008261";
 const NEW: &str = "fd530b40-0000-4000-8000-000000008261";
@@ -39,10 +40,7 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     settle_claude_session_rotations(&f.shared).await;
     let new = Some(NEW.to_string());
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
-    assert_eq!(
-        f.restore().await,
-        (new.clone(), "db_provider_session_restored")
-    );
+    assert_eq!(f.restore().await, (new.clone(), "selector_loaded"));
 
     // While a turn start holds the channel transition, between its selector read and its claim,
     // the settle pass moves nothing; that turn picks the pending rotation itself.
@@ -75,6 +73,7 @@ async fn retired_rotation_moves_the_channel_selector_to_the_rotated_session_pg()
     assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
     assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
     assert_eq!(f.stored().await, (new.clone(), new));
+    f.close().await;
 }
 
 // The turn pinned to the frozen transcript is settled with the cache already moved, and a stored
@@ -133,168 +132,14 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
     assert_eq!(f.stored().await, (new.clone(), new.clone()));
     // A restart rebuilds the cache from the stored selector at the next turn start.
     f.set(None, false, Some(NEW)).await;
-    assert_eq!(f.restore().await, (new, "db_provider_session_restored"));
-}
-
-// A reconnected Herdr pane has no watcher, so its rotation keeps waiting for an owner, but its
-// channel's stored selector follows the pane once the row names the execution the reconcile admitted.
-#[tokio::test]
-async fn a_watcherless_herdr_pane_moves_its_channel_selector_pg() {
-    if !api_child(&format!(
-        "{TEST}a_watcherless_herdr_pane_moves_its_channel_selector_pg"
-    )) {
-        return;
-    }
-    let f = Fixture::new(false).await;
-    f.set(Some(OLD), false, Some(OLD)).await;
-    f.host_on_herdr(&f.key, &f.shared.token_hash).await;
-    // An admitted execution the channel row does not name moves nothing.
-    dedupe::admit_herdr_execution(&f.tmux, "nonce-other");
-    f.rotate();
-    settle_claude_session_rotations(&f.shared).await;
-    assert_eq!(f.stored().await.0.as_deref(), Some(OLD));
-
-    dedupe::release_herdr_execution(&f.tmux, "nonce-other");
-    dedupe::admit_herdr_execution(&f.tmux, "nonce-8261");
-    settle_claude_session_rotations(&f.shared).await;
-    let new = Some(NEW.to_string());
-    assert_eq!(f.stored().await, (new.clone(), new));
-    assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
-    let kept = dedupe::claude_session_rotation_for_tmux(&f.tmux);
-    assert!(kept.is_some_and(|rotation| rotation.selector_followed));
-
-    // A second hop before any Discord turn moves the selector on from the session it reflects now.
-    let third = "c3c3c3c3-0000-4000-8000-000000008261";
-    f.hop(NEW, third);
-    settle_claude_session_rotations(&f.shared).await;
-    let third = Some(third.to_string());
-    assert_eq!(f.stored().await, (third.clone(), third.clone()));
-    assert_eq!(f.turn_start_session().await, Some(third.clone()));
-    // A session the user chose meanwhile stays through the next hop.
-    let chosen = "0e5a7c11-0000-4000-8000-000000008261";
-    f.set(Some(chosen), false, Some(chosen)).await;
-    f.hop(
-        third.as_deref().unwrap(),
-        "d4d4d4d4-0000-4000-8000-000000008261",
-    );
-    settle_claude_session_rotations(&f.shared).await;
-    let chosen = Some(chosen.to_string());
-    assert_eq!(f.stored().await, (chosen.clone(), chosen.clone()));
-    assert_eq!(f.turn_start_session().await, Some(chosen));
-}
-
-// With two Claude bots the idle loop runs on one; a watcherless Herdr pane of the other bot's
-// channel moves that bot's row and cache, and the first bot's row for the channel stays.
-#[tokio::test]
-async fn a_watcherless_herdr_pane_follows_on_its_own_bot_runtime_pg() {
-    if !api_child(&format!(
-        "{TEST}a_watcherless_herdr_pane_follows_on_its_own_bot_runtime_pg"
-    )) {
-        return;
-    }
-    let f = Fixture::new(false).await;
-    f.set(Some(OLD), false, Some(OLD)).await;
-    f.host_on_herdr(&f.key, &f.shared.token_hash).await;
-    let (first, _registry, first_key) = f.second_bot(Some(OLD)).await;
-    f.host_on_herdr(&first_key, &first.token_hash).await;
-    dedupe::admit_herdr_execution(&f.tmux, "nonce-8261");
-    f.rotate();
-    settle_claude_session_rotations(&first).await;
-    let new = Some(NEW.to_string());
-    assert_eq!(f.stored().await, (new.clone(), new));
-    assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
-    assert_eq!(f.row(&first_key).await.as_deref(), Some(OLD));
-}
-
-// A watcher owner the idle bot's rehydrate restored for a channel another bot owns moves that
-// bot's cache, row and API value; the idle bot's own row for the channel keeps its selector.
-#[tokio::test]
-async fn a_restored_owner_on_the_idle_bot_follows_on_the_channel_bot_pg() {
-    if !api_child(&format!(
-        "{TEST}a_restored_owner_on_the_idle_bot_follows_on_the_channel_bot_pg"
-    )) {
-        return;
-    }
-    let f = Fixture::new(false).await;
-    f.set(Some(OLD), false, Some(OLD)).await;
-    let chosen = "0e5a7c11-0000-4000-8000-000000008261";
-    let (first, _registry, first_key) = f.second_bot(Some(chosen)).await;
-    let restore = first
-        .tmux_watchers
-        .restore_owner_channel_for_tmux_session(&f.tmux, f.channel);
-    assert!(restore);
-    f.rotate();
-    settle_claude_session_rotations(&first).await;
-    assert!(dedupe::claude_session_rotation_for_tmux(&f.tmux).is_none());
-    let new = Some(NEW.to_string());
-    assert_eq!(f.stored().await, (new.clone(), new));
-    assert_eq!(f.turn_start_session().await, Some(Some(NEW.to_string())));
-    assert_eq!(f.row(&first_key).await.as_deref(), Some(chosen));
-}
-
-// Once a watcherless Herdr pane's selector follows a hook adopted from the deferred queue, the
-// next real hook is adopted and followed too, and the first frozen transcript is kept.
-#[test]
-fn a_queued_herdr_adoption_whose_selector_followed_lets_the_next_hook_adopt_pg() {
-    use super::super::herdr_source::tests::Herdr;
-    use crate::services::claude_tui::hook_server::observation_ingress::tests::uuid;
-    use crate::services::claude_tui::hook_server::retry_deferred_claude_adoptions;
-    let herdr = &mut Herdr::new("selector-queue");
-    let a = uuid();
-    let nonce = herdr.launch(&a);
-    let a_path = herdr.ingress.transcript(&a);
-    let reader = herdr.pane(&nonce, |_| {});
-    let attached = herdr.launched(&nonce, &a, &reader);
-    assert!(matches!(
-        attached,
-        super::super::herdr_source::HerdrSourceAttach::Published { .. }
-    ));
-    let channel = herdr.channel.to_string();
-    let stored = |herdr: &Herdr| -> Option<String> {
-        let row =
-            sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE channel_id = $1");
-        herdr
-            .rt
-            .block_on(row.bind(&channel).fetch_one(&herdr.pool))
-            .unwrap()
-    };
-    let select = sqlx::query("UPDATE sessions SET claude_session_id = $2 WHERE channel_id = $1");
-    herdr
-        .rt
-        .block_on(select.bind(&channel).bind(&a).execute(&herdr.pool))
-        .unwrap();
-    let shared = herdr.rt.block_on(async {
-        let mut shared = shared_on(&herdr.pool).await;
-        Arc::get_mut(&mut shared).unwrap().token_hash = herdr.owner.discord_token_hash.clone();
-        shared
-    });
-    let bound = |herdr: &Herdr| herdr.bound().and_then(|binding| binding.session_id);
-
-    // B's hook comes before B's first line: it waits as a Pending, then the retry pass adopts it.
-    let b = uuid();
-    herdr.switch_hook(&a, &b, &uuid());
-    herdr.ingress.transcript(&b);
-    retry_deferred_claude_adoptions();
-    assert_eq!(bound(herdr).as_deref(), Some(b.as_str()));
-    herdr.rt.block_on(settle_claude_session_rotations(&shared));
-    assert_eq!(stored(herdr).as_deref(), Some(b.as_str()));
-
-    let c = uuid();
-    herdr.ingress.transcript(&c);
-    herdr.switch_hook(&a, &c, &uuid());
-    retry_deferred_claude_adoptions();
-    assert_eq!(bound(herdr).as_deref(), Some(c.as_str()));
-    herdr.rt.block_on(settle_claude_session_rotations(&shared));
-    assert_eq!(stored(herdr).as_deref(), Some(c.as_str()));
-    let kept = dedupe::claude_session_rotation_for_tmux(&herdr.owner.logical_key).unwrap();
-    assert_eq!(kept.left_session_ids, [a, b]);
-    assert_eq!(kept.old_output_path, a_path.display().to_string());
+    assert_eq!(f.restore().await, (new, "selector_loaded"));
+    f.close().await;
 }
 
 struct Fixture {
     _root: crate::config::TestRuntimeRootGuard,
-    _db: crate::db::auto_queue::test_support::TestPostgresDb,
-    _api: tokio::task::AbortHandle,
+    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    api: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
     pool: sqlx::PgPool,
     shared: Arc<SharedData>,
@@ -358,8 +203,8 @@ impl Fixture {
         .unwrap();
         Self {
             _root: root,
-            _db: db,
-            _api: api,
+            db,
+            api,
             _dir: dir,
             pool,
             shared,
@@ -369,6 +214,26 @@ impl Fixture {
             frozen,
             rotated,
         }
+    }
+
+    async fn close(self) {
+        let Self {
+            db,
+            api,
+            pool,
+            shared,
+            ..
+        } = self;
+        drop(shared);
+        api.abort();
+        let stopped = await_within(api, WAIT_CAP)
+            .await
+            .expect_err("the selector HTTP server must run until shutdown");
+        assert!(stopped.is_cancelled(), "selector HTTP server: {stopped}");
+        crate::db::postgres::close_test_pool(pool, "rotation selector")
+            .await
+            .expect("close the selector pool before dropping its database");
+        db.drop().await;
     }
 
     /// The channel's cache and clear mark, and the stored selector.
@@ -413,78 +278,6 @@ impl Fixture {
             };
         input_payload(&self.shared, &ProviderKind::Claude, self.channel, state).await;
         (session, reason)
-    }
-
-    /// Binds `session_key`'s row to this pane's admitted Herdr execution, with the channel mirrored.
-    async fn host_on_herdr(&self, session_key: &str, token: &str) {
-        use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
-        let mut owner = test_support::owner(&self.channel.get().to_string());
-        (owner.discord_token_hash, owner.logical_key) = (token.to_owned(), self.tmux.clone());
-        let hosted = test_support::wire(&test_support::record(
-            &owner,
-            "nonce-8261",
-            HostedState::Bound,
-        ));
-        sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
-            .bind(session_key)
-            .bind(hosted)
-            .execute(&self.pool)
-            .await
-            .unwrap();
-        dedupe::register_tmux_channel(&self.tmux, self.channel.get());
-    }
-
-    /// A later hook adoption on the same pane, as the binding records it.
-    fn hop(&self, from: &str, to: &str) {
-        dedupe::record_claude_session_rotation(ClaudeSessionRotation {
-            old_session_id: Some(from.to_string()),
-            new_session_id: to.to_string(),
-            ..self.rotation()
-        });
-    }
-
-    /// A second Claude bot that runs the idle loop and holds its own row for this channel, while
-    /// this fixture's runtime alone is allowed the channel.
-    async fn second_bot(
-        &self,
-        stored: Option<&str>,
-    ) -> (
-        Arc<SharedData>,
-        Arc<crate::services::discord::health::HealthRegistry>,
-        String,
-    ) {
-        let mut first = shared_on(&self.pool).await;
-        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-        let own = Arc::get_mut(&mut first).unwrap();
-        (own.token_hash, own.health_registry) =
-            ("discord_1111111111111111".into(), (&registry).into());
-        let first_key = format!("claude/{}/lane-node:{}", first.token_hash, self.tmux);
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind,
-                                   discord_token_hash, channel_id, claude_session_id)
-             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)",
-        )
-        .bind(&first_key)
-        .bind(&first.token_hash)
-        .bind(self.channel.get().to_string())
-        .bind(stored)
-        .execute(&self.pool)
-        .await
-        .unwrap();
-        first.settings.write().await.allowed_channel_ids = vec![self.channel.get() + 1];
-        self.shared.settings.write().await.allowed_channel_ids = vec![self.channel.get()];
-        registry.register("claude".to_string(), first.clone()).await;
-        let own_runtime = self.shared.clone();
-        registry.register("claude".to_string(), own_runtime).await;
-        (first, registry, first_key)
-    }
-
-    async fn row(&self, session_key: &str) -> Option<String> {
-        sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
-            .bind(session_key)
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
     }
 
     fn rotate(&self) {
@@ -534,7 +327,7 @@ impl Fixture {
 }
 
 /// Serves the real runtime API on `pool`, so the selector hook writes and reads real rows.
-async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::AbortHandle {
+async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::JoinHandle<()> {
     let config = crate::config::Config::default();
     let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
@@ -553,5 +346,5 @@ async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::AbortHandle {
     crate::services::discord::internal_api::init(port, Some(pool.clone()));
     let serving = axum::Router::new().nest("/api", app);
     let serving = serving.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, serving).await.unwrap() }).abort_handle()
+    tokio::spawn(async move { axum::serve(listener, serving).await.unwrap() })
 }

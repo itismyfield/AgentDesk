@@ -4,29 +4,41 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const CHILD_MARKER: &str = "ADK_ROOT_GUARD_TEARDOWN_CHILD";
+type RestoreHook = (&'static str, Box<dyn FnOnce()>);
 
 thread_local! {
-    static BEFORE_RESTORE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static BEFORE_RESTORE: RefCell<Option<RestoreHook>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn before_restore(key: &str) {
-    if key == "AGENTDESK_ROOT_DIR" {
-        let callback = BEFORE_RESTORE.with(|hook| hook.borrow_mut().take());
-        if let Some(callback) = callback {
-            callback();
+    let hook = BEFORE_RESTORE.with(|hook| {
+        let mut hook = hook.borrow_mut();
+        if hook.as_ref().is_some_and(|(expected, _)| *expected == key) {
+            return hook.take();
         }
+        None
+    });
+    if let Some((_, callback)) = hook {
+        callback();
     }
 }
 
 /// Observe the point immediately before the root guard restores and unlocks its environment.
 pub fn on_before_restore(callback: impl FnOnce() + 'static) -> impl Drop {
-    struct Restore(Option<Box<dyn FnOnce()>>);
+    on_before_restore_of("AGENTDESK_ROOT_DIR", callback)
+}
+
+pub(super) fn on_before_restore_of(
+    key: &'static str,
+    callback: impl FnOnce() + 'static,
+) -> impl Drop {
+    struct Restore(Option<RestoreHook>);
     impl Drop for Restore {
         fn drop(&mut self) {
             BEFORE_RESTORE.with(|hook| *hook.borrow_mut() = self.0.take());
         }
     }
-    Restore(BEFORE_RESTORE.with(|hook| hook.borrow_mut().replace(Box::new(callback))))
+    Restore(BEFORE_RESTORE.with(|hook| hook.borrow_mut().replace((key, Box::new(callback)))))
 }
 
 struct ClearHook;
@@ -157,12 +169,15 @@ where
             let _clear_hook = ClearHook;
             let mut arm = Some(|| {
                 BEFORE_RESTORE.with(|hook| {
-                    *hook.borrow_mut() = Some(Box::new(move || {
-                        let _ = entered_tx.send(std::env::var_os("AGENTDESK_ROOT_DIR"));
-                        resume_rx
-                            .recv_timeout(Duration::from_secs(10))
-                            .expect("resume teardown");
-                    }));
+                    *hook.borrow_mut() = Some((
+                        "AGENTDESK_ROOT_DIR",
+                        Box::new(move || {
+                            let _ = entered_tx.send(std::env::var_os("AGENTDESK_ROOT_DIR"));
+                            resume_rx
+                                .recv_timeout(Duration::from_secs(10))
+                                .expect("resume teardown");
+                        }),
+                    ));
                 })
             });
             if whole_scope {

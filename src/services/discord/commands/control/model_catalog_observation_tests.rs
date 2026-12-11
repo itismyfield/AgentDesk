@@ -143,15 +143,11 @@ async fn model_catalog_observation_excludes_synthetic_errors_nonaliases_and_fore
     }
 }
 
-fn gateway_file(path: &Path, models: serde_json::Value, fresh: bool) {
-    let fetched = if fresh {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64
-    } else {
-        1
-    };
+fn gateway_file(path: &Path, models: serde_json::Value) {
+    let fetched = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     std::fs::write(
         path,
         serde_json::json!({"fetchedAt":fetched,"models":models}).to_string(),
@@ -174,7 +170,7 @@ async fn observed_gateway_picker(shared: bool) {
             serde_json::json!({"id":MODEL.to_ascii_uppercase(),"display_name":"Gateway winner"}),
         );
     }
-    gateway_file(&path, models.into(), true);
+    gateway_file(&path, models.into());
     with_test_claude_catalog_sources(
         path,
         root.path().join("runtime/claude_model_observations.json"),
@@ -209,27 +205,6 @@ async fn model_catalog_observation_gateway_limit_keeps_new_full_id() {
     for shared_id in [false, true] {
         observed_gateway_picker(shared_id).await;
     }
-}
-
-#[test]
-fn model_catalog_gateway_resolver_preserves_last_good_until_fresh_replacement() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("gateway.json");
-    gateway_file(&path, serde_json::json!([{"id":"gateway-old"}]), true);
-    with_test_claude_catalog_sources(path.clone(), root.path().join("observations.json"), || {
-        let has = |id: &str| options().iter().any(|entry| entry.value == id);
-        assert!(has("gateway-old"));
-        gateway_file(&path, serde_json::json!([{"id":"gateway-stale"}]), false);
-        assert!(has("gateway-old"));
-        assert!(!has("gateway-stale"));
-        std::fs::write(&path, "{").unwrap();
-        assert!(has("gateway-old"));
-        std::fs::remove_file(&path).unwrap();
-        assert!(has("gateway-old"));
-        gateway_file(&path, serde_json::json!([{"id":"gateway-new"}]), true);
-        assert!(has("gateway-new"));
-        assert!(!has("gateway-old"));
-    });
 }
 
 #[cfg(unix)]

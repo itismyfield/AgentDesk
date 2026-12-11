@@ -13,7 +13,7 @@ CI_TOOL_PATHS = {
     "scripts/ci/preinstalled-tool.sh",
     "scripts/ci/preinstalled_tools_wiring.rb",
 }
-PROTECTED_JOBS = {"changes", "base_compare", "rust_scope", "rust_tests", "pg15_owner_proof", "test_evidence"}
+PROTECTED_JOBS = {"changes", "base_compare", "rust_scope", "rust_tests", "test_non_lib", "pg15_owner_proof", "test_evidence"}
 JOB_DEFAULTS = ("env", "defaults", "permissions")
 
 

@@ -21,13 +21,6 @@ impl Drop for AtomicStampFailureGuard {
     }
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn fail_guarded_runtime_atomic_stamp_on_call(call: usize) -> AtomicStampFailureGuard {
-    assert!(call > 0, "fault-injected stamp call is one-based");
-    TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN.set(Some(call));
-    AtomicStampFailureGuard
-}
-
 #[cfg(any(test, feature = "test-support"))]
 fn injected_atomic_stamp_failure() -> bool {
     TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN.with(|countdown| match countdown.get() {
@@ -51,7 +44,7 @@ fn injected_atomic_stamp_failure() -> bool {
 /// clobber this guard removes. `output_path` is NOT pinned
 /// (restamp variant): a warm follow-up legitimately re-points the row at the
 /// resolved legacy `/tmp` session path (`resolve_session_temp_path`;
-/// claude.rs/codex.rs/qwen.rs follow-up arms), which differs from the intake
+/// claude.rs/codex.rs follow-up arms), which differs from the intake
 /// seed (codex r1 on the strict variant).
 ///
 /// A declined save (`RowAbsent` or any identity-mismatch variant) is surfaced
@@ -177,7 +170,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-4259".to_string()),
-            343_742_347_365_974_026,
+            42_001,
             user_msg_id,
             18,
             "user prompt".to_string(),
@@ -312,6 +305,7 @@ mod tests {
             "concurrent turn's row must not be clobbered"
         );
         assert_eq!(persisted.last_offset, 8192);
+        assert_eq!(persisted.request_owner_user_id, 42_001);
 
         // codex r1: a skipped save must not re-arm the arm's dirty marking —
         // otherwise the stream_tick blind dirty flush would write the stale

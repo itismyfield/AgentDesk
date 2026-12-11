@@ -172,7 +172,7 @@ async fn compact_summary_owned_tail_split_and_rewind_preserve_unreceipted_range(
                     source.len() as u64
                 }
             );
-            let decoded = decoder.decode_source(&data, data_start_offset, source_authority);
+            let decoded = decoder.decode_source(&data, data_start_offset, *source_authority);
             let buffer_start = decoded.start_offset.unwrap() - buffer.len() as u64;
             buffer.push_str(&decoded.text);
             let outcome = process_watcher_lines_for_turn(

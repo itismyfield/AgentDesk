@@ -45,10 +45,10 @@ export async function getDispatchDeliveryEvents(
 // ── Dispatched Sessions ──
 
 export async function getDispatchedSessions(
-  includeMerged = false,
+  view: boolean | "live" = false,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
-  const q = includeMerged ? "?includeMerged=1" : "";
+  const q = view === "live" ? "?view=live" : view ? "?includeMerged=1" : "";
   const data = await request<{ sessions: DispatchedSession[] }>(
     `/api/dispatched-sessions${q}`,
     opts,
@@ -143,6 +143,8 @@ export interface SessionTranscript {
   github_issue_number: number | null;
   user_message: string;
   assistant_message: string;
+  input_tokens?: number;
+  output_tokens?: number;
   events: SessionTranscriptEvent[];
   duration_ms: number | null;
   created_at: string;
@@ -303,34 +305,4 @@ export interface CronJobGlobal {
 export async function getCronJobs(): Promise<CronJobGlobal[]> {
   const data = await request<{ jobs: CronJobGlobal[] }>("/api/cron-jobs");
   return data.jobs;
-}
-
-// ── Machine Status ──
-
-export interface MachineStatus {
-  name: string;
-  online: boolean;
-  lastChecked: number;
-}
-
-export async function getMachineStatus(): Promise<MachineStatus[]> {
-  const data = await request<{ machines: MachineStatus[] }>(
-    "/api/machine-status",
-  );
-  return data.machines;
-}
-
-// ── Activity Heatmap ──
-
-export interface HeatmapData {
-  hours: Array<{
-    hour: number;
-    agents: Record<string, number>; // agentId → event count
-  }>;
-  date: string;
-}
-
-export async function getActivityHeatmap(date?: string): Promise<HeatmapData> {
-  const q = date ? `?date=${date}` : "";
-  return request(`/api/activity-heatmap${q}`);
 }

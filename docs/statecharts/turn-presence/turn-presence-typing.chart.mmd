@@ -1,0 +1,13 @@
+stateDiagram-v2
+    [*] --> Native: Standalone or awaiting channel confirmation
+    [*] --> Busy: Confirmed channel publishes Busy
+    [*] --> Silent: Silent launch
+    Native --> Native: Refresh while eligible
+    Native --> Busy: Provider adopts channel and observes Busy
+    Native --> Idle: Provider adopts channel and observes Idle
+    Native --> [*]: Matching completion or timeout
+    Busy --> Busy: Refresh current generation with or without mailbox token
+    Busy --> Idle: Publish Idle and cancel the pending send
+    Idle --> Idle: Discard send from the closed generation
+    Idle --> Busy: Publish next Busy generation
+    Busy --> Busy: Discard send from a previous generation

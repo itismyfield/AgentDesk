@@ -280,6 +280,9 @@ impl<'a> HerdrInput<'a> {
     }
 }
 
+/// How a Herdr write failure begins when no byte reached the pane.
+const HERDR_UNSENT: &str = "herdr input not sent";
+
 /// A Herdr write as the executor's process-shaped result: only a confirmed write succeeds.
 fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, String> {
     match result {
@@ -288,11 +291,12 @@ fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, Stri
             stdout: Vec::new(),
             stderr: Vec::new(),
         }),
-        Ok(HostMutation::Refused(refusal)) => Err(format!("herdr input refused: {refusal:?}")),
+        Ok(HostMutation::Refused(refusal)) => Err(format!("{HERDR_UNSENT}: refused {refusal:?}")),
         Ok(HostMutation::Indeterminate(detail)) => {
             Err(format!("herdr input may have landed: {detail}"))
         }
-        Err(error) => Err(format!("herdr input not sent: {error:?}")),
+        Err(HostError::Transport(error)) => Err(format!("{HERDR_UNSENT}: {error}")),
+        Err(error) => Err(format!("herdr input failed: {error:?}")),
     }
 }
 
@@ -395,6 +399,18 @@ pub enum StopCause {
 }
 
 impl InputRun {
+    /// No byte reached the pane: refused before any write, or a first Herdr write never sent.
+    pub fn unsent(&self) -> bool {
+        match self {
+            Self::Refused(_) => true,
+            Self::Indeterminate {
+                confirmed: 0,
+                cause: StopCause::Send(error),
+            } => error.starts_with(HERDR_UNSENT),
+            _ => false,
+        }
+    }
+
     /// The `Result` legacy tmux callers return, with their original error text.
     pub fn into_legacy(self) -> Result<(), String> {
         match self {
@@ -1166,6 +1182,20 @@ mod tests {
 
     use super::spy::{Spy, SpyState, exit};
     use super::*;
+
+    /// Only a refusal or an unsent transport error proves a failed first Herdr write left nothing.
+    #[test]
+    fn herdr_write_reads_unsent_only_when_no_byte_left() {
+        use crate::services::session_host::HostRefusal;
+        let run = |result| InputRun::Indeterminate {
+            confirmed: 0,
+            cause: StopCause::Send(herdr_written(result).unwrap_err()),
+        };
+        assert!(run(Ok(HostMutation::Refused(HostRefusal::TargetMissing))).unsent());
+        assert!(run(Err(HostError::Transport("socket".into()))).unsent());
+        assert!(!run(Ok(HostMutation::Indeterminate("reply lost".into()))).unsent());
+        assert!(!run(Err(HostError::Timeout)).unsent());
+    }
 
     fn run(spy: &mut Spy, gate: &dyn MutationGate, actions: &[TuiInputAction]) -> InputRun {
         let target = InputTarget::legacy_tmux("p6a1-spy-session");

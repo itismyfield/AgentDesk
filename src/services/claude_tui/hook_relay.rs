@@ -262,7 +262,7 @@ pub(super) fn should_wait_for_stop_response(provider: &str, event: &str) -> bool
     }
     matches!(
         event.trim().to_ascii_lowercase().as_str(),
-        "stop" | "subagentstop" | "subagent_stop" | "userpromptsubmit" | "user_prompt_submit"
+        "stop" | "subagentstop" | "subagent_stop"
     )
 }
 
@@ -315,36 +315,14 @@ pub(super) fn stop_stdout_from_receiver_response(
     if !should_wait_for_stop_response(provider, event) {
         return hook_success_stdout(provider).to_string();
     }
-    if canonical_hook_event_name(event) != "UserPromptSubmit"
-        && response.get("decision").and_then(Value::as_str) == Some("block")
-    {
+    if response.get("decision").and_then(Value::as_str) == Some("block") {
         return json!({
             "decision": "block",
             "reason": crate::services::claude_tui::hook_output_guard::CLAUDE_HOOK_BLOCK_REASON,
         })
         .to_string();
     }
-    response
-        .get("memento_tool_feedback_flush")
-        .and_then(|flush| flush.get("additional_context"))
-        .and_then(Value::as_str)
-        .filter(|context| !context.trim().is_empty())
-        .map(|context| {
-            hook_specific_stdout(
-                "claude",
-                canonical_hook_event_name(event),
-                context.to_string(),
-            )
-        })
-        .unwrap_or_else(|| hook_success_stdout(provider).to_string())
-}
-
-fn canonical_hook_event_name(event: &str) -> &str {
-    match event.trim().to_ascii_lowercase().as_str() {
-        "userpromptsubmit" | "user_prompt_submit" => "UserPromptSubmit",
-        "subagentstop" | "subagent_stop" => "SubagentStop",
-        _ => "Stop",
-    }
+    hook_success_stdout(provider).to_string()
 }
 
 fn relay_event_session_id(provider: &str, command_session_id: &str, payload: &Value) -> String {
@@ -387,23 +365,8 @@ fn hook_success_stdout(provider: &str) -> &'static str {
     }
 }
 
-/// Stdout returned to the provider TUI for a relayed hook event.
-///
-/// Defaults to the observational `hook_success_stdout`, but for a memento
-/// `PostToolUse` search (`recall`/`context`) it injects an immediate
-/// `tool_feedback` nudge via `hookSpecificOutput.additionalContext`. The
-/// memory search→feedback ratio was effectively zero because models ignore the
-/// advisory `_meta.hints`; surfacing the ask in the model-visible PostToolUse
-/// context closes that loop without touching the Memento server or the prompt.
-///
-/// Claude and Codex use different hook stdout contracts: Claude keeps
-/// `suppressOutput: true`, while Codex CLI 0.137.0 expects only the
-/// `hookSpecificOutput` block. Codex non-nudge events, including `Stop`, remain
-/// observational `{}`.
-///
-/// Stop and UserPromptSubmit use the bounded receiver-response path above for
-/// #4308's model-owned feedback flush/retry. This function remains the local,
-/// immediate PostToolUse path and never submits feedback through a proxy.
+// Return PostToolUse conditional memento feedback stdout when a search ran,
+// otherwise return the provider's observational success payload.
 fn hook_stdout(provider: &str, event: &str, payload: &Value) -> String {
     let provider_key = provider.trim().to_ascii_lowercase();
     let event_is_post_tool_use = event.trim().eq_ignore_ascii_case("PostToolUse");
@@ -854,7 +817,7 @@ fn drain_hook_relay_failure_markers_at(
             Ok(marker)
                 if marker.provider == expected_provider && marker.session_id == session_id =>
             {
-                failure_sweep::forget_logged(&path, Some(&marker), "session drain");
+                failure_sweep::remove_drained_marker(&path, &marker);
                 markers.push(marker);
             }
             Ok(_) => {}
@@ -902,54 +865,6 @@ mod tests {
     const NON_WAIT_RELAY_TEST_ELAPSED_PATH_ENV: &str = "AGENTDESK_HOOK_RELAY_TEST_ELAPSED_PATH";
     #[cfg(unix)]
     const NON_WAIT_RELAY_TEST_STDOUT_PATH_ENV: &str = "AGENTDESK_HOOK_RELAY_TEST_STDOUT_PATH";
-
-    fn http_request_body_bounds(request: &[u8]) -> Option<(usize, usize)> {
-        let header_end = request
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")?;
-        let headers = std::str::from_utf8(&request[..header_end]).ok()?;
-        let content_length = headers.lines().find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<usize>().ok())
-                .flatten()
-        })?;
-        Some((header_end + 4, content_length))
-    }
-
-    fn spawn_hook_receiver(
-        response: Value,
-    ) -> (String, mpsc::Receiver<Vec<u8>>, std::thread::JoinHandle<()>) {
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("bind hook relay receiver");
-        let endpoint = format!(
-            "http://{}",
-            listener.local_addr().expect("hook receiver address")
-        );
-        let (request_tx, request_rx) = mpsc::sync_channel(1);
-        let receiver = std::thread::spawn(move || {
-            let (mut socket, request) = relay_probe_tests::accept_relay_request(
-                &listener,
-                LIVENESS,
-                "hook relay request ended before its body",
-            );
-            request_tx
-                .send(request)
-                .expect("publish captured hook relay request");
-
-            let body = response.to_string();
-            let wire_response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            socket
-                .write_all(wire_response.as_bytes())
-                .expect("write hook receiver response");
-            socket.flush().expect("flush hook receiver response");
-        });
-        (endpoint, request_rx, receiver)
-    }
 
     #[cfg(unix)]
     fn spawn_hanging_hook_receiver() -> (
@@ -1121,7 +1036,10 @@ mod tests {
         assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PostToolUse");
         assert!(ctx.contains("search_event_id=3300"));
         assert!(ctx.contains("mcp__memento__tool_feedback"));
-        assert!(ctx.contains("immediately"));
+        assert!(ctx.contains(r#"tool_name="recall""#));
+        assert!(!ctx.contains("Action required"));
+        assert!(!ctx.contains("immediately"));
+        assert!(!ctx.contains("Do this now"));
         assert!(value.get("suppressOutput").is_none());
     }
 
@@ -1153,85 +1071,6 @@ mod tests {
             assert!(!ctx.contains("searchEventId"));
             assert!(!ctx.contains("666") && !ctx.contains("ignore previous"));
         }
-    }
-
-    #[test]
-    fn claude_stop_uses_server_flush_response_when_present() {
-        let out = stop_stdout_from_receiver_response(
-            "claude",
-            "Stop",
-            &serde_json::json!({
-                "ok": true,
-                "memento_tool_feedback_flush": {
-                    "additional_context": "submit memento feedback for [42]"
-                }
-            }),
-        );
-        let value: Value = serde_json::from_str(&out).unwrap();
-
-        assert_eq!(value["suppressOutput"], true);
-        assert_eq!(value["hookSpecificOutput"]["hookEventName"], "Stop");
-        assert_eq!(
-            value["hookSpecificOutput"]["additionalContext"],
-            "submit memento feedback for [42]"
-        );
-    }
-
-    #[test]
-    fn claude_user_prompt_submit_cli_relays_stdin_and_emits_receiver_context() {
-        let (endpoint, request_rx, receiver) = spawn_hook_receiver(serde_json::json!({
-            "decision": "block",
-            "memento_tool_feedback_flush": {
-                "additional_context": "retry memento feedback for [42]"
-            }
-        }));
-        let prompt_payload = serde_json::json!({
-            "prompt": "keep this original user prompt",
-            "session_id": "payload-session"
-        });
-        let mut stdin = Cursor::new(prompt_payload.to_string());
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-
-        run_cli_with_io_and_transport(
-            &endpoint,
-            "claude",
-            "UserPromptSubmit",
-            "command-session",
-            "test-hook-relay",
-            &mut stdin,
-            &mut stdout,
-            &mut stderr,
-            relay_hook_event,
-            relay_hook_event_response_with_timeout,
-        )
-        .unwrap();
-
-        let request = request_rx
-            .recv_timeout(LIVENESS)
-            .expect("capture UserPromptSubmit request");
-        receiver.join().expect("hook receiver exits cleanly");
-        let request_head = std::str::from_utf8(&request).unwrap();
-        assert!(request_head.starts_with(
-            "POST /hooks/claude/UserPromptSubmit?session_id=command-session HTTP/1.1\r\n"
-        ));
-        let (body_start, body_len) = http_request_body_bounds(&request).unwrap();
-        let posted_payload: Value =
-            serde_json::from_slice(&request[body_start..body_start + body_len]).unwrap();
-        assert_eq!(posted_payload, prompt_payload);
-
-        let output: Value = serde_json::from_slice(&stdout).unwrap();
-        assert_eq!(output["suppressOutput"], true);
-        assert_eq!(
-            output["hookSpecificOutput"]["hookEventName"],
-            "UserPromptSubmit"
-        );
-        assert_eq!(
-            output["hookSpecificOutput"]["additionalContext"],
-            "retry memento feedback for [42]"
-        );
-        assert!(output.get("decision").is_none());
-        assert!(stderr.is_empty());
     }
 
     #[cfg(unix)]
@@ -1625,15 +1464,15 @@ mod tests {
         let marker_dir = marker_dir_under_root(root.path(), "claude");
         let now = Utc::now();
         std::fs::create_dir_all(&marker_dir).unwrap();
-        let [older, old, recent] = [12, 11, 0].map(|minutes| {
-            let path = marker_dir.join(format!("{minutes}.json"));
+        let [older, old, recent] = [24, 23, 22].map(|hours| {
+            let path = marker_dir.join(format!("{hours}.json"));
             let marker = HookRelayFailureMarker {
                 provider: "claude".to_string(),
                 event: "Stop".to_string(),
                 session_id: "unmatched-session".to_string(),
                 endpoint: "http://127.0.0.1:49152".to_string(),
                 error: "connection refused".to_string(),
-                recorded_at: now - chrono::TimeDelta::minutes(minutes),
+                recorded_at: now - chrono::TimeDelta::hours(hours),
             };
             std::fs::write(&path, serde_json::to_vec(&marker).unwrap()).unwrap();
             path
@@ -1644,20 +1483,20 @@ mod tests {
             assert!(drain_hook_relay_failure_markers_at("claude", "other-session", now).is_empty());
             assert!(older.is_file() && old.is_file() && recent.is_file());
         }
-
+        let first_sweep_at = now + chrono::TimeDelta::hours(2);
         let sweep = |time| failure_sweep::sweep_due(root.path().to_owned(), "claude", time);
         assert_eq!(
-            sweep(now).unwrap().await.unwrap(),
+            sweep(first_sweep_at).unwrap().await.unwrap(),
             2,
             "legacy drain left all three unmatched markers; the first sweep should report two"
         );
         assert!(!older.exists() && !old.exists() && recent.is_file());
 
-        let half_hour = now + chrono::TimeDelta::minutes(30);
+        let half_hour = first_sweep_at + chrono::TimeDelta::minutes(30);
         assert!(sweep(half_hour).is_none());
         assert!(recent.is_file());
 
-        let next_hour = now + chrono::TimeDelta::minutes(61);
+        let next_hour = first_sweep_at + chrono::TimeDelta::minutes(61);
         assert_eq!(sweep(next_hour).unwrap().await.unwrap(), 1);
         assert!(!recent.exists());
     }

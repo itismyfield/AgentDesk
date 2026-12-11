@@ -122,7 +122,7 @@ pub mod tests {
     fn trace_context_span_records_turn_correlation_fields() {
         let logs = capture_logs_with_default_filter(|| {
             let payload = serde_json::json!({
-                "channel_id": 1473922824350601297_u64,
+                "channel_id": u64::MAX,
                 "turn_id": "turn-4221",
                 "session_key": "session-4221"
             });
@@ -131,7 +131,7 @@ pub mod tests {
         });
 
         assert!(
-            logs.contains("channel_id=Some(\"1473922824350601297\")"),
+            logs.contains("channel_id=Some(\"18446744073709551615\")"),
             "logs={logs}"
         );
         assert!(logs.contains("turn_id=Some(\"turn-4221\")"), "logs={logs}");
@@ -667,13 +667,16 @@ mod rotation_tests {
     #[test]
     fn trace_context_prefers_numeric_canonical_channel_id_key() {
         let payload = serde_json::json!({
-            "channel_id": 1473922824350601297_u64,
+            "channel_id": u64::MAX,
             "discord_channel_id": "legacy-channel"
         });
 
         let context = super::TraceContext::from_payload(&payload);
 
-        assert_eq!(context.channel_id.as_deref(), Some("1473922824350601297"));
+        assert!(
+            context.channel_id.as_deref() == Some("18446744073709551615"),
+            "canonical numeric channel ID should render as u64::MAX in decimal"
+        );
     }
 
     #[test]

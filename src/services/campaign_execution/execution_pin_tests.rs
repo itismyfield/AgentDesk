@@ -38,26 +38,6 @@ fn hashes() -> DefinitionHashes {
 }
 
 #[test]
-fn snapshot_needs_an_update_time_and_in_body_acceptance_locations() {
-    assert_eq!(
-        RequirementsSnapshot::observe(observation("title\nAC line\n", None)).unwrap_err(),
-        PinError::IncompleteObservation
-    );
-    assert!(matches!(
-        RequirementsSnapshot::observe(observation("one line only", Some(at()))),
-        Err(PinError::LocationOutOfBody(id)) if id == "ac-1"
-    ));
-    let snapshot =
-        RequirementsSnapshot::observe(observation("title\nAC line\n", Some(at()))).unwrap();
-    assert_eq!(
-        snapshot.body_digest,
-        blake3::hash(b"title\nAC line\n").to_hex().to_string()
-    );
-    let same = RequirementsSnapshot::observe(observation("title\nAC line\n", Some(at()))).unwrap();
-    assert_eq!(snapshot.hash().unwrap(), same.hash().unwrap());
-}
-
-#[test]
 fn resume_revalidates_the_stored_pin_and_reports_what_drifted() {
     let snapshot =
         RequirementsSnapshot::observe(observation("title\nAC line\n", Some(at()))).unwrap();

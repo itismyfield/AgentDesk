@@ -15,6 +15,20 @@ where
 }
 
 #[cfg(unix)]
+pub fn manual_inbox() -> (
+    super::TurnFinalizer,
+    tokio::sync::mpsc::UnboundedReceiver<super::actor_state::FinalizeMsg>,
+) {
+    let (tx, inbox) = tokio::sync::mpsc::unbounded_channel();
+    let finalizer = super::TurnFinalizer {
+        tx,
+        guarded_finish_residues: Default::default(),
+        native_boot_held: Default::default(),
+    };
+    (finalizer, inbox)
+}
+
+#[cfg(unix)]
 pub fn missing_tmux_fixture(tmp: &tempfile::TempDir) -> crate::config::TestEnvVarGuard {
     use std::os::unix::fs::PermissionsExt;
     let binary = tmp.path().join("tmux");

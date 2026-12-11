@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::discord::session_runtime::reconstruct_managed_worktree_metadata;
 
+pub(super) const ROUTINE_EXECUTION_MODE: &str = "scheduled_routine";
+
 pub(super) fn execution_context(
     provider: &ProviderKind,
     role: Option<&settings::RoleBinding>,
@@ -875,9 +877,6 @@ pub(super) async fn reset_provider_session_after_worktree_isolation(
 #[cfg(all(test, unix))]
 #[path = "provider_isolation_host_tests.rs"]
 mod host_tests;
-#[cfg(all(test, unix))]
-#[path = "provider_isolation_seed_save_tests.rs"]
-mod seed_save_tests;
 
 #[cfg(test)]
 mod thread_role_inheritance_tests {

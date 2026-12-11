@@ -15,7 +15,6 @@ function draftFixture(overrides: Partial<WizardDraft> = {}): WizardDraft {
     agentId: "adk-researcher",
     name: "Researcher",
     nameKo: "리서처",
-    departmentId: "",
     provider: "claude",
     channelId: "123456789012345678",
     promptTemplatePath: "~/.adk/release/config/agents/_shared.prompt.md",
@@ -66,10 +65,11 @@ describe("detectProviderSuffix", () => {
     expect(result.source).toBeNull();
   });
 
-  it("handles qwen suffix and no longer routes the retired gemini suffix", () => {
-    expect(detectProviderSuffix("news-qw", null).provider).toBe("qwen");
-    expect(detectProviderSuffix("news-qwen", null).provider).toBeNull();
-    expect(detectProviderSuffix("news-gm", null).provider).toBeNull();
+  it("routes Antigravity and leaves retired suffixes unmapped", () => {
+    expect(detectProviderSuffix("news-ag", null).provider).toBe("antigravity");
+    for (const suffix of ["qw", "gx", "oc", "gm"]) {
+      expect(detectProviderSuffix(`news-${suffix}`, null).provider).toBeNull();
+    }
   });
 });
 
@@ -202,13 +202,5 @@ describe("buildSetupBody / buildDuplicateBody", () => {
       true,
     );
     expect(body.name_ko).toBe("Researcher");
-  });
-
-  it("preserves department_id null when unset", () => {
-    const body = buildDuplicateBody(
-      draftFixture({ departmentId: "" }),
-      false,
-    );
-    expect(body.department_id).toBeNull();
   });
 });

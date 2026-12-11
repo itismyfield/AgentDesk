@@ -1,6 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import type { KeyboardEvent } from "react";
-import type { Agent, Department } from "../../types";
+import type { Agent } from "../../types";
 import { localeName } from "../../i18n";
 import { getProviderMeta } from "../../app/providerTheme";
 import { Badge, type BadgeTone } from "../../kit/free/badge-clean";
@@ -51,8 +51,7 @@ interface AgentRowProps {
   entry: HomeAgent;
   /** State and what it does now, e.g. home's agent line or the live tool line. */
   line: string;
-  department?: Department;
-  /** Settings to check (no department or Discord route): an orange dot. */
+  /** Settings to check, shown as an orange dot. */
   warn: boolean;
   locale: string;
   tr: Translator;

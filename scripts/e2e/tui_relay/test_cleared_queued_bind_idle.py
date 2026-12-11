@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import post_deploy_turn_smoke as smoke  # noqa: E402
 import run_tui_relay as driver  # noqa: E402
 
-CHANNEL = "1559670200419352696"
+CHANNEL = "990099"
 
 
 def _settled(n: int) -> dict:

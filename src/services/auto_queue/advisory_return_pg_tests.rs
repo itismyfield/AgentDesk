@@ -473,19 +473,7 @@ async fn production_failure_wrapper_preserves_restoring_slot_binding_pg() {
     pg_db.drop().await;
 }
 
-/// #3605 (codex R2) FIX1 regression: the auto-queue activate attach decision
-/// must treat an inert side-path (consultation / scope-assessment) that has
-/// become a card's `latest_dispatch_id` as NON-attachable, so a pending
-/// auto_queue implementation entry is not hijacked onto the side-path
-/// dispatch (which would leave it stuck in `dispatched` — the side-path
-/// terminal completion skips the auto-queue terminal sync, and stale recovery
-/// only reclaims cancelled/failed entries).
-///
-/// These exercise the REAL production loader `load_activate_card_state_pg`
-/// against real Postgres rows, then the `has_active_dispatch()` predicate the
-/// activate loop branches on at `activate_with_deps_pg` (the
-/// attach-vs-create-impl-dispatch fork). The module is `*_pg_tests` so its
-/// tests are skipped via `--skip _pg_` when no local Postgres is configured.
+/// A live consultation cannot take custody of a pending work entry.
 mod side_path_hijack_pg_tests {
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::services::auto_queue::route::view::load_activate_card_state_pg;
@@ -545,95 +533,38 @@ mod side_path_hijack_pg_tests {
     }
 
     #[tokio::test]
-    async fn scope_assessment_latest_dispatch_is_not_attachable_pg() {
+    async fn consultation_latest_dispatch_is_not_attachable_pg() {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
         seed_base(&pool).await;
-        // A scope-assessment side-path is in-flight and is the card's
+        // A consultation is in-flight and is the card's
         // latest_dispatch_id (status `dispatched`) while the impl entry is still
         // pending — the exact hijack-prone state.
-        attach_live_dispatch(&pool, "dispatch-scope", "scope-assessment").await;
+        attach_live_dispatch(&pool, "dispatch-consultation", "consultation").await;
 
         let state = load_activate_card_state_pg(&pool, "card-1", "entry-1")
             .await
             .expect("load card state");
 
-        // The scope-assessment IS the latest dispatch and IS live...
-        assert_eq!(state.latest_dispatch_id.as_deref(), Some("dispatch-scope"));
-        assert_eq!(state.latest_dispatch_status.as_deref(), Some("dispatched"));
+        // The consultation is the latest dispatch and IS live...
         assert_eq!(
-            state.latest_dispatch_type.as_deref(),
-            Some("scope-assessment")
+            state.latest_dispatch_id.as_deref(),
+            Some("dispatch-consultation")
         );
+        assert_eq!(state.latest_dispatch_status.as_deref(), Some("dispatched"));
+        assert_eq!(state.latest_dispatch_type.as_deref(), Some("consultation"));
         // ...but it must NOT be treated as an attachable implementation dispatch,
         // so the activate loop falls through to creating a real impl dispatch
         // instead of binding the pending entry to the side-path (the #3605 root
         // bug: entry hijacked → stuck `dispatched`).
         assert!(
             !state.has_active_dispatch(),
-            "scope-assessment side-path must not be an attachable active dispatch"
+            "consultation must not be an attachable active dispatch"
         );
 
         pool.close().await;
         pg_db.drop().await;
     }
-
-    #[tokio::test]
-    async fn scope_assessment_completion_does_not_finalize_pending_entry_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-        seed_base(&pool).await;
-        attach_live_dispatch(&pool, "dispatch-scope", "scope-assessment").await;
-
-        // FIX1 keeps the entry from ever binding to the side-path, so the entry
-        // stays `pending` (not `dispatched`). Completing the scope-assessment
-        // then runs the terminal-sync, which must NOT reach back and finalize the
-        // still-pending impl entry as `done` (that would close the card with no
-        // implementation ever run).
-        sqlx::query(
-        "UPDATE task_dispatches SET status = 'completed', completed_at = NOW() WHERE id = 'dispatch-scope'",
-    )
-    .execute(&pool)
-    .await
-    .expect("complete scope-assessment");
-
-        let mut tx = pool.begin().await.expect("begin tx");
-        let changed =
-            crate::services::auto_queue::transactions::sync_dispatch_terminal_entries_on_pg_tx(
-                &mut tx,
-                "dispatch-scope",
-                crate::db::auto_queue::ENTRY_STATUS_DONE,
-                "test_scope_assessment_completion",
-                false,
-            )
-            .await
-            .expect("terminal sync");
-        tx.commit().await.expect("commit tx");
-
-        assert_eq!(
-            changed, 0,
-            "side-path completion must not finalize the pending impl entry"
-        );
-        let entry_status: String =
-            sqlx::query_scalar("SELECT status FROM auto_queue_entries WHERE id = 'entry-1'")
-                .fetch_one(&pool)
-                .await
-                .expect("entry status");
-        assert_eq!(
-            entry_status, "pending",
-            "impl entry must remain pending — not stuck `dispatched` nor wrongly `done`"
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    // #3594 (T3) impl-before-depth race gate: the EFFECTIVE row-counting tests
-    // that drive the real `activate_with_deps_pg` live in the sibling module
-    // `depth_gate_activate_pg_tests` below. The earlier predicate-only tests
-    // (asserting just `scope_assessment_pending()` on a loaded state without
-    // running activate or counting dispatch rows) were vacuous — they passed
-    // even with the loop guard deleted — and have been replaced.
 }
 
 async fn advisory_waiters_sample(

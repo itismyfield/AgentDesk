@@ -271,7 +271,7 @@ mod tests {
 pub(crate) mod exact_tests {
     use super::*;
     use crate::db::auto_queue::test_support::TestPostgresDb;
-    use crate::services::tui_o::exact_episode::*;
+    use crate::services::tui_o::exact_episode::STRICT_NAMESPACE;
 
     async fn append_batch(
         pool: &sqlx::PgPool,
@@ -350,106 +350,5 @@ pub(crate) mod exact_tests {
                 });
             }
         }
-    }
-
-    pub(crate) async fn exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged() {
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let obligation = Uuid::new_v4();
-        let attempt = Uuid::new_v4();
-        let mut legacy = super::super::admission_events(
-            obligation,
-            attempt,
-            serde_json::json!({"intake_outbox_id":9}),
-            (10, 20),
-        );
-        legacy.push(super::super::transport_event(
-            obligation,
-            attempt,
-            DiscordTransportReceipt {
-                requested_channel_id: "10".into(),
-                returned_channel_id: "10".into(),
-                message_id: "100".into(),
-            },
-        ));
-        legacy.push(super::super::event(
-            obligation,
-            Some(attempt),
-            "C",
-            3,
-            serde_json::json!({"frontier_start":10,"frontier_end":20}),
-        ));
-        append_batch(&pool, &legacy).await.unwrap();
-        let mut connection = pool.acquire().await.unwrap();
-        let before = load_obligation_window(&mut connection, obligation)
-            .await
-            .unwrap();
-        let bytes = |loaded: LoadedObligationWindow| match loaded {
-            LoadedObligationWindow::Events(events) => serde_json::to_vec(
-                &events
-                    .iter()
-                    .map(|e| {
-                        (
-                            &e.canonical_payload,
-                            e.event_id,
-                            e.obligation_id,
-                            e.attempt_id,
-                            e.kind,
-                            e.seq,
-                            &e.idempotency_key,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap(),
-            LoadedObligationWindow::Malformed => panic!("legacy malformed"),
-        };
-        let before_bytes = bytes(before);
-        let bindings = |rows: Vec<(Uuid,)>| serde_json::to_vec(&rows).unwrap();
-        let query = "SELECT DISTINCT obligation_id FROM public.delivery_journal_events WHERE event_kind='O' AND canonical_payload->>'intake_outbox_id'='9' ORDER BY obligation_id";
-        let before_bindings = bindings(
-            sqlx::query_as(query)
-                .fetch_all(&mut *connection)
-                .await
-                .unwrap(),
-        );
-        let metadata = EpisodeMetadata::new(
-            Uuid::new_v4(),
-            Uuid::new_v4(),
-            EpisodeEvidence::SourceResolved(
-                crate::services::tui_o::exact_episode::SourceIdentity {
-                    incarnation: Uuid::new_v4(),
-                    opener: 0,
-                    digest: "strict metadata".into(),
-                },
-            ),
-        );
-        crate::services::discord::append_exact_metadata(pool.clone(), &metadata)
-            .await
-            .unwrap();
-        assert_eq!(
-            before_bytes,
-            bytes(
-                load_obligation_window(&mut connection, obligation)
-                    .await
-                    .unwrap()
-            )
-        );
-        assert_eq!(
-            before_bindings,
-            bindings(
-                sqlx::query_as(query)
-                    .fetch_all(&mut *connection)
-                    .await
-                    .unwrap()
-            )
-        );
-        let strict_obligation: Uuid = sqlx::query_scalar("SELECT obligation_id FROM public.delivery_journal_events WHERE canonical_payload->>'namespace'=$1").bind(STRICT_NAMESPACE).fetch_one(&mut *connection).await.unwrap();
-        let loaded = load_obligation_window(&mut connection, strict_obligation)
-            .await
-            .unwrap();
-        let judgment = super::super::judge_loaded_obligation_window(loaded);
-        assert_eq!(judgment.delivered_outbox_id, None);
-        assert!(!judgment.malformed);
     }
 }

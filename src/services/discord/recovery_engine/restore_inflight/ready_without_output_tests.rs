@@ -366,6 +366,7 @@ async fn partial_eof_actual_fallback_uses_own_anchor_snapshot_and_refuses_foreig
                     CapturedRecoveryDelivery {
                         outcome,
                         pending_anchor,
+                        body_withheld: false,
                     }
                 }
             },
@@ -646,6 +647,7 @@ async fn ready_eof_exact_fallback_receipt_skips_retransport_before_terminal_mirr
                                 pending_anchor: context.and_then(
                                     RecoveryDeliveryContext::pending_anchor_after_delivery,
                                 ),
+                                body_withheld: false,
                             }
                         }
                     })

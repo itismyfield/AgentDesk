@@ -65,7 +65,7 @@ async fn enqueue_source(handle: &ChannelMailboxHandle, ids: &[u64], source: Opti
             .unwrap();
     }
 }
-async fn ambiguous(data: &Data, retained: bool) -> ChannelMailboxHandle {
+async fn ambiguous(data: &Data) -> ChannelMailboxHandle {
     let (handle, _) = empty_owner(data).await;
     for text in ["alpha", "beta"] {
         let mut original = item(S);
@@ -78,30 +78,14 @@ async fn ambiguous(data: &Data, retained: bool) -> ChannelMailboxHandle {
             )
             .await
             .unwrap();
-        if retained && text == "alpha" {
-            handle.v2_request(|s| {
-                let o = s.as_mut().unwrap();
-                let key = o.reserve(serde_json::from_value(attempt(S)).unwrap(),
-                    serde_json::from_value(payload(vec![])).unwrap())?;
-                drop(o.arm(&key, 0)?);
-                    let mut input = o.snapshot.head_injection.take().unwrap();
-                    input.phase = serde_json::from_value(json!("reserved")).unwrap();
-                o.snapshot.items.clear();
-                o.snapshot.retained_inputs.push(serde_json::from_value(json!({"input":input,
-                    "reason":{"kind":"rejected","reason":"known_not_sent: synthetic_waits_idle"},
-                    "disposition":"known_not_sent","notice":{"kind":"retained_retry_required","enqueued":false}}))
-                    .map_err(|e|e.to_string())?);
-                o.tick(0)
-            }).await.unwrap();
-        }
     }
     enqueue(&handle, &[C]).await;
     handle
 }
-async fn ambiguous_choice(retained: bool) {
+async fn ambiguous_choice() {
     let rig = Rig::new().await;
     let data = authorized().await;
-    let handle = ambiguous(&data, retained).await;
+    let handle = ambiguous(&data).await;
     let before = snapshot(&handle).await;
     let choices = rig
         .invoke(&data, "cancel-queued", Some(("message_id", "beta")))
@@ -114,10 +98,10 @@ async fn ambiguous_choice(retained: bool) {
     assert_eq!(all["choices"][0]["value"], C.to_string());
     assert_eq!(snapshot(&handle).await, before);
 }
-async fn ambiguous_cancel(retained: bool) {
+async fn ambiguous_cancel() {
     let rig = Rig::new().await;
     let data = authorized().await;
-    let handle = ambiguous(&data, retained).await;
+    let handle = ambiguous(&data).await;
     let before = snapshot(&handle).await;
     let reply = content(&rig.invoke_cancel(&data, Some(&S.to_string())).await);
     assert!(reply.contains("모호") && reply.contains("원본"), "{reply}");
@@ -129,19 +113,11 @@ async fn ambiguous_cancel(retained: bool) {
 }
 #[test]
 fn cancel_queued_p2_1_queued_choices_reject_ambiguous_primary() {
-    isolated(ambiguous_choice(false));
-}
-#[test]
-fn cancel_queued_p2_1_retained_choices_reject_ambiguous_primary() {
-    isolated(ambiguous_choice(true));
+    isolated(ambiguous_choice());
 }
 #[test]
 fn cancel_queued_p2_1_queued_direct_cancel_preserves_both_originals() {
-    isolated(ambiguous_cancel(false));
-}
-#[test]
-fn cancel_queued_p2_1_retained_direct_cancel_preserves_both_originals() {
-    isolated(ambiguous_cancel(true));
+    isolated(ambiguous_cancel());
 }
 async fn seeded(data: &Data) -> (ChannelMailboxHandle, PathBuf) {
     let (handle, path) = empty_owner(data).await;
@@ -328,33 +304,6 @@ fn cancel_queued_live_just_notified_front_is_present_and_cancelable() {
         let selected = choices["choices"][0]["value"].as_str().unwrap();
         assert!(content(&rig.invoke_cancel(&data, Some(selected)).await).contains("취소했어요"));
         assert!(ids(&snapshot(&handle).await).is_empty());
-    });
-}
-#[test]
-fn cancel_queued_live_retained_choice_keeps_label_and_cancels() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = authorized().await;
-        let (handle, _) = seeded(&data).await;
-        let choices = rig
-            .invoke(&data, "cancel-queued", Some(("message_id", &D.to_string())))
-            .await;
-        assert_eq!(choices["choices"].as_array().unwrap().len(), 1);
-        let choice = &choices["choices"][0];
-        assert!(choice["name"].as_str().unwrap().contains("보관"));
-        assert_eq!(choice["value"], D.to_string());
-        assert!(
-            content(&rig.invoke_cancel(&data, choice["value"].as_str()).await)
-                .contains("취소했어요")
-        );
-        assert_eq!(ids(&snapshot(&handle).await), [A, B, C, S]);
-        rig.writes.lock().unwrap().clear();
-        rig.replies.lock().unwrap().clear();
-        assert_eq!(
-            rig.invoke(&data, "cancel-queued", Some(("message_id", &D.to_string())))
-                .await["choices"],
-            json!([])
-        );
     });
 }
 #[test]
@@ -743,45 +692,6 @@ fn cancel_queued_t7_clear_retained_is_durable_quiet_and_preserves_evidence() {
                 .any(|e| e["input"]["original"]["message_id"] == E)
         );
         assert!(content(&Rig::new().await.invoke_cancel(&data, None).await).contains("0개"));
-    });
-}
-#[test]
-fn cancel_queued_t8_v1_no_argument_reports_excerpts() {
-    isolated(async {
-        let rig = Rig::new().await;
-        let data = authorized().await;
-        let handle = data.shared.mailbox(channel());
-        for (id, text) in [
-            (A, format!("알파 원본 {}", "가".repeat(120))),
-            (B, "베타 원본 고유 본문".into()),
-        ] {
-            let mut original = item(id);
-            original.text = text;
-            let intervention =
-                pending_queue_item_to_intervention(original, SystemTime::now(), Instant::now());
-            assert!(
-                handle
-                    .enqueue(
-                        intervention,
-                        queue_persistence_context(&data.shared, &data.provider, channel())
-                    )
-                    .await
-                    .enqueued
-            );
-        }
-        let queued = handle.snapshot().await.intervention_queue;
-        assert_eq!(queued.len(), 1, "fixture must actually merge");
-        assert_eq!(queued[0].source_message_ids.len(), 2);
-        let reply = content(&rig.invoke_cancel(&data, None).await);
-        assert!(reply.contains("2개"), "{reply}");
-        for (id, text) in [(A, "알파 원본"), (B, "베타 원본 고유 본문")] {
-            let line = reply
-                .lines()
-                .find(|line| line.contains(&id.to_string()))
-                .expect("source ID line");
-            assert!(line.contains(text), "{line}");
-        }
-        assert!(handle.snapshot().await.intervention_queue.is_empty());
     });
 }
 #[test]

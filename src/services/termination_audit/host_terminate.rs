@@ -53,27 +53,30 @@ pub fn terminate_hosted_session(
 // Its only production caller is the operator termination service.
 #[cfg(unix)]
 pub mod herdr_terminate {
-    use crate::services::session_host::HerdrTarget;
+    use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose;
+    use crate::services::session_host::{HerdrTarget, TerminationFence};
 
     mod contract;
 
+    pub(crate) use contract::OperatorCloseProof;
     pub use contract::{HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal};
 
     impl<'a> OperatorTerminateWarrant<'a> {
         #[cfg(any(test, feature = "test-support"))]
         pub fn issue(target: HerdrTarget) -> Self {
             Self {
-                target,
-                fence: None,
+                proof: OperatorCloseProof::Recorded(target, None),
             }
         }
-        pub fn issue_fenced(
-            target: HerdrTarget,
-            fence: &'a crate::services::session_host::TerminationFence,
-        ) -> Self {
+        pub fn issue_fenced(target: HerdrTarget, fence: &'a TerminationFence) -> Self {
             Self {
-                target,
-                fence: Some(fence),
+                proof: OperatorCloseProof::Recorded(target, Some(fence)),
+            }
+        }
+
+        pub fn issue_placed(placed: PlacedPendingClose, fence: &'a TerminationFence) -> Self {
+            Self {
+                proof: OperatorCloseProof::Placed(Box::new(placed), fence),
             }
         }
     }

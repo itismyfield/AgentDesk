@@ -43,19 +43,14 @@ fn full_memento_prompt_carries_tool_feedback_contract() {
     );
     assert!(
         prompt.contains(
-            "feedback contract: in the same turn you use `recall`/`context` results, \
-             call `mcp__memento__tool_feedback` once"
+            "feedback contract: only when `recall`/`context` results guide a decision or are \
+             clearly wrong, call `mcp__memento__tool_feedback` once"
         ),
-        "Full+memento prompt must carry the tool_feedback contract, got: {prompt}"
+        "Full+memento prompt must carry the conditional tool_feedback contract, got: {prompt}"
     );
-    // Required params surfaced verbatim per the current memento schema:
-    // required = tool_name/relevant/sufficient; search_event_id is optional
-    // (recommended when the response carries _meta.searchEventId).
+    assert!(!prompt.contains("in the same turn you use"));
     assert!(prompt.contains("required: `tool_name`, `relevant`, `sufficient`"));
-    assert!(prompt.contains(
-        "when the response carries `_meta.searchEventId`, \
-         also pass it as `search_event_id` — recommended"
-    ));
+    assert!(prompt.contains("optional: `search_event_id`, `fragment_judgments`"));
     // Deferred-tool loading instruction.
     assert!(prompt.contains("ToolSearch `select:mcp__memento__tool_feedback`"));
     // #5168: the model owns its own recall now — the Full prompt must not carry
@@ -64,6 +59,31 @@ fn full_memento_prompt_carries_tool_feedback_contract() {
         !prompt.contains("Do not call `context` or `recall`"),
         "#5168: the do-not-call-context instruction must be gone, got: {prompt}"
     );
+}
+
+fn agentdesk_checkout(root: &Path) -> PathBuf {
+    let checkout = root.join("AgentDesk");
+    let docs = checkout.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("source-of-truth.md"), "").unwrap();
+    std::fs::write(docs.join("memory-scope.md"), "").unwrap();
+    checkout
+}
+
+fn assert_agentdesk_workspace_spelling(prompt: &str) {
+    let policy = prompt
+        .lines()
+        .find(|line| line.starts_with("- full memory policy:"))
+        .expect("the final prompt must include the AgentDesk memory policy");
+    assert!(policy.contains("`docs/memory-scope.md`"));
+    assert!(
+        policy.contains(
+            "For calls with a `workspace` field, use `workspace=agentdesk` when targeting the AgentDesk workspace."
+        ),
+        "expected the conditional lowercase workspace rule, got: {policy}"
+    );
+    assert!(policy.contains("Follow the scope hints. Omit `workspace` for global writes."));
+    assert!(policy.contains("Never use `AgentDesk` as `workspace` or `agentId`."));
 }
 
 #[test]
@@ -97,47 +117,6 @@ fn memory_group_full_dispatch_prompt_uses_role_scoped_group() {
     assert!(!prompt.contains("agent-private="));
 }
 
-fn agentdesk_checkout(root: &Path) -> PathBuf {
-    let checkout = root.join("AgentDesk");
-    let docs = checkout.join("docs");
-    std::fs::create_dir_all(&docs).unwrap();
-    std::fs::write(docs.join("source-of-truth.md"), "").unwrap();
-    std::fs::write(docs.join("memory-scope.md"), "").unwrap();
-    checkout
-}
-
-fn assert_agentdesk_workspace_spelling(prompt: &str) {
-    let policy = prompt
-        .lines()
-        .find(|line| line.starts_with("- full memory policy:"))
-        .expect("the final prompt must include the AgentDesk memory policy");
-    assert!(policy.contains("`docs/memory-scope.md`"));
-    assert!(
-        policy.contains(
-            "For calls with a `workspace` field, use `workspace=agentdesk` when targeting the AgentDesk workspace."
-        ),
-        "expected the conditional lowercase workspace rule, got: {policy}"
-    );
-    assert!(policy.contains("Follow the scope hints. Omit `workspace` for global writes."));
-    assert!(policy.contains("Never use `AgentDesk` as `workspace` or `agentId`."));
-}
-
-#[test]
-fn agentdesk_workspace_spelling_keeps_ungrouped_prompt_scope() {
-    let root = tempfile::tempdir().unwrap();
-    let checkout = agentdesk_checkout(root.path());
-    let prompt = full_memento_prompt(&checkout, 1, None);
-    assert_eq!(
-        prompt
-            .lines()
-            .find(|line| line.starts_with("- scope hints:")),
-        Some(
-            "- scope hints: project=`workspace=agentdesk, agentId=default`; agent-private=`workspace=channel-1, agentId=agentdesk-channel-1`."
-        ),
-    );
-    assert_agentdesk_workspace_spelling(&prompt);
-}
-
 #[test]
 fn agentdesk_workspace_spelling_keeps_grouped_prompt_scope() {
     let root = tempfile::tempdir().unwrap();
@@ -152,14 +131,4 @@ fn agentdesk_workspace_spelling_keeps_grouped_prompt_scope() {
     assert!(prompt.contains("global=`agentId=default` (omit workspace)"));
     assert!(!prompt.contains("agent-private="));
     assert_agentdesk_workspace_spelling(&prompt);
-}
-
-#[test]
-fn agentdesk_workspace_spelling_is_absent_from_foreign_prompt() {
-    let checkout = tempfile::tempdir().unwrap();
-    let prompt = full_memento_prompt(checkout.path(), 1, None);
-    assert!(prompt.contains("agent-private=`workspace=channel-1, agentId=agentdesk-channel-1`"));
-    assert!(!prompt.contains("docs/memory-scope.md"));
-    assert!(!prompt.contains("use `workspace=agentdesk` when targeting the AgentDesk workspace"));
-    assert!(!prompt.contains("Never use `AgentDesk` as `workspace` or `agentId`."));
 }

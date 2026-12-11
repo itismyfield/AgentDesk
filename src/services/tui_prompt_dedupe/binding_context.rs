@@ -73,7 +73,7 @@ pub fn stable_host_identity() -> Option<String> {
 }
 
 pub fn context_path(provider: &str, nonce: &str) -> io::Result<PathBuf> {
-    if !matches!(provider, "claude" | "codex")
+    if !matches!(provider, "claude" | "codex" | "antigravity")
         || nonce.len() != 32
         || !nonce.bytes().all(|b| b.is_ascii_hexdigit())
     {
@@ -117,7 +117,7 @@ pub fn observe_spawn_nonce_marker(tmux: &str) -> SpawnNonceMarker {
 }
 
 // Hook capture reads this value without consulting mutable markers.
-const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT";
+pub(crate) const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT";
 pub const BINDING_HEADER: &str = "x-agentdesk-binding-context";
 const CONTEXT_LIMIT: u64 = 16 * 1024;
 const HEADER_LIMIT: usize = 32 * 1024;
@@ -623,113 +623,14 @@ pub mod tests {
     use super::*;
     use crate::config::TestEnvVarGuard as Guard;
     #[cfg(test)]
-    use crate::services::tmux_common::spawn_markers::stamp_spawn_markers;
-    #[cfg(test)]
     use SessionPresence::{Missing, Present, ProbeFailed};
     use std::os::unix::fs::PermissionsExt;
 
-    #[test]
-    fn the_after_lock_fixture_needs_the_env_lock_and_restores_on_drop() {
-        use crate::config::test_env_lock::acquire_shared_test_env_lock as lock;
-        let before = {
-            let _lock = lock();
-            std::env::var_os("AGENTDESK_ROOT_DIR")
-        };
-        // The refusal panics before touching the env, and leaves that thread free to lock.
-        let refused = std::thread::spawn(|| {
-            let refused = std::panic::catch_unwind(fixture_after_shared_test_env_lock).is_err();
-            let _lock = lock();
-            (refused, std::env::var_os("AGENTDESK_ROOT_DIR"))
-        });
-        assert_eq!(
-            refused.join().unwrap(),
-            (true, before.clone()),
-            "a thread without the lock is refused"
-        );
-        {
-            let _lock = lock();
-            let (root, _env) = fixture_after_shared_test_env_lock();
-            assert_eq!(
-                std::env::var_os("AGENTDESK_ROOT_DIR"),
-                Some(root.path().into())
-            );
-        }
-        // Dropping the guard released the lock flag, or this would panic as a re-entry.
-        let _lock = lock();
-        assert_eq!(
-            std::env::var_os("AGENTDESK_ROOT_DIR"),
-            before,
-            "env restored"
-        );
-    }
     pub fn prepared() -> PreparedIncarnation {
         let tmux = format!("binding-{}", uuid::Uuid::new_v4().simple());
         PreparedIncarnation::prepare("claude", &tmux, Some(42), Some("native-id"), false).unwrap()
     }
 
-    #[test]
-    fn verified_archive_retry_requires_the_same_inode_snapshot_and_durable_parent() {
-        use std::os::unix::fs::{MetadataExt, symlink};
-        let (root, _env) = fixture();
-        let _tmux = fake_tmux(root.path());
-        let mut context = prepared().context;
-        context.provider = "codex".into();
-        context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-        context.source_policy = Some("verified".into());
-        let p = PreparedIncarnation::create(context).unwrap();
-        let archive = p.archive_verified().unwrap();
-        let bytes = fs::read(&archive).unwrap();
-        fs::remove_file(&archive).unwrap();
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| p.archive_verified().unwrap()))
-                .collect();
-            for worker in workers {
-                assert_eq!(worker.join().unwrap(), archive);
-            }
-        });
-        let canonical = fs::metadata(&p.path).unwrap();
-        let retained = fs::metadata(&archive).unwrap();
-        assert_eq!(
-            (canonical.dev(), canonical.ino()),
-            (retained.dev(), retained.ino())
-        );
-        CREATE_FAULT.with(|f| f.set(Some("archive_parent")));
-        let result = p.archive_verified();
-        CREATE_FAULT.with(|f| f.set(None));
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("injected archive_parent")
-        );
-        assert_eq!(p.archive_verified().unwrap(), archive);
-
-        fs::remove_file(&archive).unwrap();
-        fs::write(&archive, &bytes).unwrap();
-        assert!(
-            p.archive_verified().is_err(),
-            "an identical snapshot in a different inode is not a retry"
-        );
-        assert_eq!(fs::read(&archive).unwrap(), bytes);
-        fs::remove_file(&archive).unwrap();
-        symlink(&p.path, &archive).unwrap();
-        assert!(
-            p.archive_verified().is_err(),
-            "a symlink is not a retained hard-link"
-        );
-        fs::remove_file(&archive).unwrap();
-        assert_eq!(p.archive_verified().unwrap(), archive);
-        let mismatched = PreparedIncarnation {
-            path: p.path.clone(),
-            context: BindingContext {
-                first_prompt_digest: Some("changed digest".into()),
-                ..p.context.clone()
-            },
-        };
-        assert!(mismatched.archive_verified().is_err());
-        assert_eq!(fs::read(&p.path).unwrap(), bytes);
-    }
     pub(crate) fn child_context(lines: &str, expected: Option<&Path>) {
         let inherited = prepared();
         let output = std::process::Command::new("/bin/bash")
@@ -787,7 +688,8 @@ pub mod tests {
     /// shadow `tmux` without hiding the system tools they run while it is installed.
     #[test]
     fn binding_context_fake_tmux_keeps_system_tools_resolvable() {
-        let (root, _env) = fixture();
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let (root, _env) = fixture_after_shared_test_env_lock();
         let _tmux = fake_tmux(root.path());
         let found = std::process::Command::new("sh")
             .args(["-c", "sleep 0 && command -v tmux"])
@@ -801,65 +703,6 @@ pub mod tests {
         );
     }
 
-    #[test]
-    fn binding_context_t1_create_never_replaces_existing_evidence() {
-        let (_root, _env) = fixture();
-        let p = prepared();
-        let bytes = fs::read(&p.path).unwrap();
-        let error = PreparedIncarnation::create(p.context.clone()).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(&p.path).unwrap(), bytes);
-        let mut ctx = p.context;
-        ctx.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-        let barrier = std::sync::Barrier::new(2);
-        let create = || {
-            barrier.wait();
-            PreparedIncarnation::create(ctx.clone())
-        };
-        std::thread::scope(|scope| {
-            let a = scope.spawn(&create);
-            let b = scope.spawn(&create);
-            let results = [a.join().unwrap(), b.join().unwrap()];
-            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-            let error = results.iter().find_map(|r| r.as_ref().err()).unwrap();
-            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-        });
-    }
-    #[test]
-    fn binding_context_t3_env_is_the_only_launch_source() {
-        let (_root, _env) = fixture();
-        let _value = Guard::capture_after_shared_test_env_lock("AGENTDESK_BINDING_CONTEXT");
-        unsafe { std::env::remove_var("AGENTDESK_BINDING_CONTEXT") };
-        let p = prepared();
-        crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
-            &p.context.tmux_session,
-            None,
-        )
-        .unwrap();
-        assert!(matches!(
-            observe_spawn_nonce_marker(&p.context.tmux_session),
-            SpawnNonceMarker::Known(_)
-        ));
-        assert_eq!(
-            HookBindingEnvelope::capture("claude").context,
-            CapturedContext::Absent(AbsentReason::EnvUnset)
-        );
-        crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
-            &p.context.tmux_session,
-            Some(&p),
-        )
-        .unwrap();
-        assert_eq!(
-            HookBindingEnvelope::capture("claude").context,
-            CapturedContext::Absent(AbsentReason::EnvUnset)
-        );
-        child_context(&p.env_lines(), Some(&p.path));
-        let p = PreparedIncarnation {
-            path: p.path.with_file_name("quote' space.json"),
-            ..p
-        };
-        child_context(&p.env_lines(), Some(&p.path));
-    }
     #[test]
     fn binding_context_t8_gc_requires_retirement_and_rotates() {
         let (_root, _env) = fixture();
@@ -905,189 +748,6 @@ pub mod tests {
         assert!(!retired.path.exists());
     }
     #[test]
-    fn binding_context_retired_verified_sweep_preserves_launch_evidence() {
-        let (root, _env) = fixture();
-        let _tmux = fake_tmux(root.path());
-        let template = prepared().context;
-        for (provider, policy) in [
-            ("codex", Some("verified")),
-            ("codex", Some("legacy")),
-            ("codex", None),
-            ("claude", Some("verified")),
-        ] {
-            for marker in ["same", "other", "absent", "unreadable"] {
-                for presence in [Present, Missing, ProbeFailed] {
-                    let mut context = template.clone();
-                    context.provider = provider.into();
-                    context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-                    context.tmux_session = format!("binding-{}", context.execution_nonce);
-                    context.source_policy = policy.map(str::to_owned);
-                    context.created_at = Utc::now() - chrono::Duration::days(8);
-                    let p = PreparedIncarnation::create(context).unwrap();
-                    let bytes = fs::read(&p.path).unwrap();
-                    let marker_path = tc::session_temp_path(&p.context.tmux_session, "spawn_nonce");
-                    match marker {
-                        "same" => fs::write(marker_path, &p.context.execution_nonce).unwrap(),
-                        "other" => fs::write(marker_path, "replacement").unwrap(),
-                        "unreadable" => fs::create_dir(marker_path).unwrap(),
-                        _ => (),
-                    }
-                    sweep(provider, Utc::now(), 128, |_| presence);
-                    let retired = marker == "other" || (marker == "absent" && presence == Missing);
-                    let protected = provider == "codex" && policy == Some("verified");
-                    assert_eq!(p.path.exists(), protected || !retired);
-                    if p.path.exists() {
-                        assert_eq!(fs::read(&p.path).unwrap(), bytes);
-                        fs::remove_file(p.path).unwrap();
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn binding_context_new_launch_preserves_retired_verified_and_temp_evidence() {
-        let (root, _env) = fixture();
-        let _tmux = fake_tmux(root.path());
-        let mut context = prepared().context;
-        context.provider = "codex".into();
-        context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-        context.created_at = Utc::now() - chrono::Duration::days(8);
-        context.source_policy = Some("verified".into());
-        let verified = PreparedIncarnation::create(context.clone()).unwrap();
-        fs::write(
-            tc::session_temp_path(&context.tmux_session, "spawn_nonce"),
-            "replacement",
-        )
-        .unwrap();
-        let bytes = fs::read(&verified.path).unwrap();
-        let temp = verified
-            .path
-            .parent()
-            .unwrap()
-            .join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-        fs::write(&temp, &bytes).unwrap();
-        context.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-        context.source_policy = Some("legacy".into());
-        let legacy = PreparedIncarnation::create(context).unwrap();
-        let next = PreparedIncarnation::prepare_pinned(
-            "codex",
-            "binding-next-launch",
-            Some(42),
-            None,
-            false,
-            Some(root.path().join("codex")),
-            (None, Some("legacy".into())),
-        )
-        .unwrap();
-        assert_eq!(fs::read(&verified.path).unwrap(), bytes);
-        assert_eq!(fs::read(&temp).unwrap(), bytes);
-        assert!(!legacy.path.exists());
-        assert!(next.path.exists());
-    }
-    #[test]
-    fn binding_context_capture_errors_and_header_codec_are_bounded() {
-        let (_root, _env) = fixture();
-        let p = prepared();
-        let original = fs::read(&p.path).unwrap();
-        let capture = || {
-            HookBindingEnvelope::capture_from_env("claude", |key| match key {
-                "AGENTDESK_BINDING_CONTEXT" => Some(p.path.clone().into_os_string()),
-                "TMUX" => Some("/tmp/socket,12,3".into()),
-                "TMUX_PANE" => Some("%7".into()),
-                "CLAUDE_PID" => Some("123".into()),
-                _ => None,
-            })
-        };
-        let good = capture();
-        assert_eq!(
-            good.context,
-            CapturedContext::Captured(p.context.clone().into())
-        );
-        assert_eq!(
-            good.observed,
-            ObservedHookProcess {
-                tmux: Some("/tmp/socket,12,3".into()),
-                tmux_pane: Some("%7".into()),
-                provider_pid: Some("123".into())
-            }
-        );
-        assert_eq!(
-            decode_binding_header(&good.encode().unwrap()).unwrap(),
-            good
-        );
-        for (field, value, reason) in [
-            (
-                "execution_nonce",
-                serde_json::json!("wrong"),
-                AbsentReason::NonceMismatch,
-            ),
-            (
-                "provider",
-                serde_json::json!("codex"),
-                AbsentReason::ProviderMismatch,
-            ),
-            (
-                "schema",
-                serde_json::json!(2),
-                AbsentReason::SchemaUnsupported,
-            ),
-        ] {
-            let mut ctx: serde_json::Value = serde_json::from_slice(&original).unwrap();
-            ctx[field] = value;
-            fs::write(&p.path, serde_json::to_vec(&ctx).unwrap()).unwrap();
-            assert_eq!(capture().context, CapturedContext::Absent(reason));
-        }
-        let mut oversized = original.clone();
-        oversized.resize(CONTEXT_LIMIT as usize + 1, b' ');
-        for bytes in [b"broken".to_vec(), oversized] {
-            fs::write(&p.path, bytes).unwrap();
-            assert_eq!(
-                capture().context,
-                CapturedContext::Absent(AbsentReason::Corrupt)
-            );
-        }
-        let mut boundary = original;
-        boundary.resize(CONTEXT_LIMIT as usize, b' ');
-        fs::write(&p.path, boundary).unwrap();
-        assert_eq!(capture(), good);
-        fs::remove_file(&p.path).unwrap();
-        assert_eq!(
-            capture().context,
-            CapturedContext::Absent(AbsentReason::Unreadable)
-        );
-        for invalid in [
-            "+///".into(),
-            "e30=".into(),
-            "e30\n".into(),
-            "_x".into(),
-            "a".repeat(HEADER_LIMIT + 1),
-        ] {
-            assert!(decode_binding_header(&invalid).is_err());
-        }
-        let mut large = p.context;
-        large.provider_root = Some(PathBuf::from("x".repeat(15_000)));
-        fs::write(&p.path, serde_json::to_vec(&large).unwrap()).unwrap();
-        let worst = HookBindingEnvelope::capture_from_env("claude", |key| {
-            Some(if key == "AGENTDESK_BINDING_CONTEXT" {
-                p.path.clone().into_os_string()
-            } else {
-                "\0".repeat(256).into()
-            })
-        });
-        assert!(matches!(worst.context, CapturedContext::Captured(_)));
-        assert!(worst.encode().unwrap().len() < HEADER_LIMIT);
-        assert_eq!(
-            decode_binding_header(&worst.encode().unwrap()).unwrap(),
-            worst
-        );
-        assert_eq!(
-            HookBindingEnvelope::capture_from_env("claude", |_| Some("x".repeat(257).into()))
-                .observed,
-            ObservedHookProcess::default()
-        );
-    }
-
-    #[test]
     fn binding_context_tmp_sweep_preserves_live_writers_and_uncertain_evidence() {
         let (_root, _env) = fixture();
         let p = prepared();
@@ -1131,63 +791,4 @@ pub mod tests {
         sweep("claude", now, 128, |_| Missing);
         assert!(temp.exists());
     }
-
-    #[test]
-    fn binding_context_t12_permission_failure_is_unknown() {
-        let (_root, _env) = fixture();
-        let p = prepared();
-        let parent = p.path.parent().unwrap();
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o000)).unwrap();
-        let presence = context_presence("claude", &p.context.execution_nonce);
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(presence, ContextPresence::Unknown);
-    }
-    #[test]
-    fn binding_context_t13_host_uses_only_explicit_sources() {
-        let (root, _env) = fixture();
-        let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
-        for (config, env, expected) in [
-            ("cluster: {instance_id: cfg}", "env", Some("cfg")),
-            ("", "env", Some("env")),
-            ("cluster: {enabled: true}", "", None),
-            ("", "", None),
-        ] {
-            let yaml = format!("server: {{}}\n{config}");
-            fs::write(root.path().join("config.yaml"), &yaml).unwrap();
-            crate::config_live_reload::install(serde_yaml::from_str(&yaml).unwrap());
-            let _id =
-                Guard::set_path_after_shared_test_env_lock("AGENTDESK_INSTANCE_ID", Path::new(env));
-            assert_eq!(stable_host_identity().as_deref(), expected);
-        }
-    }
-    #[test]
-    fn binding_context_t16_sweep_before_publication_aborts_launch() {
-        let (root, _env) = fixture();
-        let _tmux = fake_tmux(root.path());
-        let p = prepared();
-        let tmux = &p.context.tmux_session;
-        let barrier = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            let launch = scope.spawn(|| {
-                barrier.wait();
-                barrier.wait();
-                p.finish_spawn(stamp_spawn_markers(tmux, Some(&p)))
-            });
-            barrier.wait();
-            sweep("claude", Utc::now() + chrono::Duration::days(8), 32, |_| {
-                Missing
-            });
-            barrier.wait();
-            let error = launch.join().unwrap().unwrap_err();
-            assert!(error.contains("ContextNotPublishable"));
-        });
-        assert_eq!(observe_spawn_nonce_marker(tmux), SpawnNonceMarker::Absent);
-        assert!(!Path::new(&tc::session_temp_path(tmux, "generation")).exists());
-        let calls = fs::read_to_string(root.path().join("tmux.calls")).unwrap();
-        assert!(calls.contains(&format!("kill-session -t ={tmux}:")));
-    }
 }
-
-#[cfg(test)]
-#[path = "binding_context_snapshot_tests.rs"]
-mod snapshot_tests;

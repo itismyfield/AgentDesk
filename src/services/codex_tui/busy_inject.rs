@@ -377,7 +377,9 @@ fn inject_locked(
             use crate::services::claude_tui::owner_input::{ReadyRefusal, ready_payload};
             match ready_payload() {
                 Ok(()) => None,
-                Err(ReadyRefusal::Target(_)) => Some(Veto::PaneUnavailable),
+                Err(ReadyRefusal::Target(_) | ReadyRefusal::PaneUnobserved) => {
+                    Some(Veto::PaneUnavailable)
+                }
                 Err(ReadyRefusal::Lease(_)) => Some(Veto::LockContended),
             }
         });

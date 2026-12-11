@@ -598,7 +598,15 @@ pub fn owner_observer(
         crate::services::provider::ProviderKind::Claude,
         tmux,
     );
-    let overlay = overlay.ok()?;
+    let overlay = overlay
+        .inspect_err(|_| {
+            tracing::warn!(
+                channel,
+                reason = "account_overlay",
+                "Claude idle observer unavailable"
+            )
+        })
+        .ok()?;
     let matches =
         crate::services::tmux_common::tmux_session_auth_profile_matches(tmux, &overlay.profile_id);
     let at = (
@@ -607,8 +615,25 @@ pub fn owner_observer(
         overlay.home.as_deref(),
     );
     let resolve = crate::services::claude::resolve_live_claude_tui_session;
-    let resolved = resolve(tmux, at, (true, || Ok(matches))).ok()?.resolution;
-    let fallback = std::fs::metadata(&resolved.transcript_path).ok()?.len();
+    let resolved = resolve(tmux, at, (true, || Ok(matches)))
+        .inspect_err(|_| {
+            tracing::warn!(
+                channel,
+                reason = "session_resolution",
+                "Claude idle observer unavailable"
+            )
+        })
+        .ok()?
+        .resolution;
+    let fallback = match std::fs::metadata(&resolved.transcript_path) {
+        Ok(meta) => meta.len(),
+        // A resolved live session can create its transcript with this submit.
+        Err(error) if resolved.resume && error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => {
+            tracing::warn!(channel, reason = "transcript_metadata", kind = ?error.kind(), "Claude idle observer unavailable");
+            return None;
+        }
+    };
     let hooks = crate::services::claude_tui::hook_server::subscribe_hook_events();
     let (started_at, tmux, prompt) = (chrono::Utc::now(), tmux.to_string(), prompt.to_string());
     let (dir, requested) = (working_dir.to_path_buf(), at.1.map(str::to_owned));
@@ -685,19 +710,22 @@ fn own_input(cancel: &CancelToken, resolved: &Resolution) -> bool {
     match cancel.native_stop.peek_native_input() {
         Some(Ok(pin)) => {
             pin.session_id == resolved.session_id
-                || std::path::Path::new(&pin.output_path) == resolved.transcript_path
+                && std::path::Path::new(&pin.output_path) == resolved.transcript_path
         }
         _ => false,
     }
 }
 
-/// The pane's verified session when it is another one whose transcript exists.
+/// The pane's verified source when its session or transcript changed.
 #[cfg(unix)]
 fn moved_session(
     rebind: impl Fn() -> Option<Resolution>,
     resolved: &Resolution,
 ) -> Option<Resolution> {
-    rebind().filter(|now| now.session_id != resolved.session_id && now.transcript_path.is_file())
+    rebind().filter(|now| {
+        (now.session_id != resolved.session_id || now.transcript_path != resolved.transcript_path)
+            && now.transcript_path.is_file()
+    })
 }
 
 /// A reader of the observer's session that leaves it, once, for the session the pane is verified

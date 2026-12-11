@@ -1,0 +1,12 @@
+ALTER TABLE public.auto_queue_entries
+    VALIDATE CONSTRAINT auto_queue_entries_status_check;
+ALTER TABLE public.auto_queue_runs
+    VALIDATE CONSTRAINT auto_queue_runs_status_check;
+ALTER TABLE public.message_outbox
+    VALIDATE CONSTRAINT message_outbox_status_check;
+ALTER TABLE public.dispatch_outbox
+    VALIDATE CONSTRAINT dispatch_outbox_status_check;
+ALTER TABLE public.routines
+    VALIDATE CONSTRAINT routines_status_check;
+ALTER TABLE public.routine_runs
+    VALIDATE CONSTRAINT routine_runs_status_check;

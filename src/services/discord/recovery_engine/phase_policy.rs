@@ -114,17 +114,6 @@ pub(super) fn can_fast_path_captured_full_response(
         && state.last_watcher_relayed_offset.is_none()
 }
 
-pub(super) fn recovery_phase_after_output_scan(
-    output_already_completed: bool,
-    tmux_ready_without_new_output: bool,
-) -> RecoveryPhase {
-    let phase = match (output_already_completed, tmux_ready_without_new_output) {
-        (true, _) | (_, true) => RecoveryPhase::Done,
-        (false, false) => RecoveryPhase::Pending,
-    };
-    canonical_recovery_phase(phase)
-}
-
 pub(super) fn recovery_has_post_work_ready_evidence(state: &inflight::InflightTurnState) -> bool {
     !state.full_response.trim().is_empty()
         || state.any_tool_used
@@ -148,6 +137,8 @@ mod tests {
     use super::*;
     use crate::services::provider::ProviderKind;
 
+    const SYNTHETIC_REQUEST_OWNER_USER_ID: u64 = 8_476_001;
+
     #[test]
     fn ownerless_live_inflight_with_partial_response_can_reattach_watcher() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -155,9 +146,9 @@ mod tests {
 
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            4_000_000_000_008_477_400,
             Some("adk-cdx".to_string()),
-            343_742_347_365_974_026,
+            SYNTHETIC_REQUEST_OWNER_USER_ID,
             1_518_710_986_180_137_051,
             1_518_719_883_708_207_285,
             "diagnose relay".to_string(),
@@ -175,6 +166,10 @@ mod tests {
             recovery_phase_for_existing_inflight_rebind(&state),
             RecoveryPhase::InflightRestore,
             "relay recovery must be able to reattach a watcher to a real live inflight whose watcher owner was lost"
+        );
+        assert!(
+            state.request_owner_user_id == SYNTHETIC_REQUEST_OWNER_USER_ID,
+            "reattach fixture must use the synthetic request owner"
         );
     }
 }
@@ -202,17 +197,4 @@ pub(super) fn recovery_terminal_delivery_already_committed(
     // this fast path is only for stale ordinary turns whose Discord terminal
     // response was already delivered before recovery tried to re-register them.
     state.terminal_delivery_completed() && state.restart_mode.is_none() && !state.rebind_origin
-}
-
-pub(super) fn recovery_phase_after_tmux_probe(
-    can_recover: bool,
-    pane_alive: Option<bool>,
-) -> RecoveryPhase {
-    let phase = match (can_recover, pane_alive) {
-        (false, _) => RecoveryPhase::Done,
-        (true, Some(true)) => RecoveryPhase::WatcherReattach,
-        (true, Some(false)) => RecoveryPhase::InflightRestore,
-        (true, None) => RecoveryPhase::Pending,
-    };
-    canonical_recovery_phase(phase)
 }

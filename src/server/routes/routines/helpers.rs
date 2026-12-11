@@ -1,3 +1,6 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use serde_json::Value;
 
@@ -16,6 +19,7 @@ use crate::utils::api::clamp_api_limit;
 
 use super::super::AppState;
 use super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
+use super::responses::store_error;
 
 pub(super) fn ensure_routine_runtime_runnable(
     config: &crate::config::RoutinesConfig,
@@ -37,6 +41,21 @@ pub(super) fn ensure_routine_runtime_runnable(
     Ok(())
 }
 
+pub(super) async fn load_run_now_scripts(dirs: &[PathBuf]) -> AppResult<RoutineScriptLoader> {
+    let dirs = dirs.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let loader = RoutineScriptLoader::new_shared(&dirs)?;
+        loader.load_dirs(&dirs)?;
+        Ok::<_, anyhow::Error>(loader)
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("routine loader task failed: {error}")))?
+    .map_err(|error| {
+        AppError::internal(format!("routine script registry load failed: {error}"))
+            .with_code(ErrorCode::Config)
+    })
+}
+
 pub(super) async fn migrated_launchd_metadata_for_state(
     state: &AppState,
     script_ref: &str,
@@ -44,75 +63,61 @@ pub(super) async fn migrated_launchd_metadata_for_state(
     if !is_migrated_launchd_script_ref(script_ref) {
         return Ok(None);
     }
-    let routine_script_dirs = state.config.routines.script_dirs();
-    let requested_script_ref = script_ref.to_string();
-    let script_ref_for_task = requested_script_ref.clone();
-    let script = tokio::task::spawn_blocking(move || {
-        let loader = RoutineScriptLoader::new_shared(&routine_script_dirs)
-            .map_err(|error| format!("routine script loader init failed: {error}"))?;
-        loader
-            .load_dirs(&routine_script_dirs)
-            .map_err(|error| format!("routine script registry load failed: {error}"))?;
-        loader
-            .get_script(&script_ref_for_task)
-            .map_err(|error| format!("routine script lookup failed: {error}"))
-    })
-    .await
-    .map_err(|error| {
-        AppError::internal(format!(
-            "routine script registry blocking task failed: {error}"
-        ))
-        .with_code(ErrorCode::Internal)
-    })?
-    .map_err(|error| AppError::internal(error).with_code(ErrorCode::Config))?;
-    let Some(script) = script else {
-        return Err(AppError::conflict(format!(
-            "migrated routine {requested_script_ref} is invalid: routine script not loaded"
-        )));
-    };
-    Ok(Some(script.metadata))
+    let loader = load_run_now_scripts(&state.config.routines.script_dirs()).await?;
+    migrated_launchd_metadata(&loader, script_ref)
 }
 
-pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
-    let Some(pool) = state.pg_pool.clone() else {
-        return Err(AppError::new(
+pub(super) fn migrated_launchd_metadata(
+    loader: &RoutineScriptLoader,
+    script_ref: &str,
+) -> AppResult<Option<Value>> {
+    if !is_migrated_launchd_script_ref(script_ref) {
+        return Ok(None);
+    }
+    loader
+        .get_script(script_ref)
+        .map_err(store_error)?
+        .map(|script| Some(script.metadata))
+        .ok_or_else(|| {
+            AppError::conflict(format!(
+                "migrated routine {script_ref} is invalid: routine script not loaded"
+            ))
+        })
+}
+
+fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
+    state.pg_pool.clone().map(Arc::new).ok_or_else(|| {
+        AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Database,
             "postgres pool unavailable; routines require postgresql",
-        ));
-    };
+        )
+    })
+}
+
+pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
     Ok(RoutineStore::new_with_timezone_and_checkpoint_limit(
-        std::sync::Arc::new(pool),
+        routine_pool(state)?,
         state.config.routines.default_timezone.clone(),
         state.config.routines.max_checkpoint_bytes,
+    )
+    .with_claim_node(
+        state.cluster_instance_id.as_deref(),
+        state.config.cluster.lease_ttl_secs,
     ))
 }
 
 pub(super) fn routine_agent_executor(state: &AppState) -> AppResult<RoutineAgentExecutor> {
-    let Some(pool) = state.pg_pool.clone() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable; routines require postgresql",
-        ));
-    };
     Ok(routine_services::agent_executor(
-        std::sync::Arc::new(pool),
+        routine_pool(state)?,
         state.health_registry.clone(),
         &state.config.routines,
     ))
 }
 
 pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDiscordLogger> {
-    let Some(pool) = state.pg_pool.clone() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable; routines require postgresql",
-        ));
-    };
     Ok(build_routine_discord_logger(
-        std::sync::Arc::new(pool),
+        routine_pool(state)?,
         state.health_registry.clone(),
     ))
 }
@@ -124,15 +129,8 @@ pub(super) fn routine_session_controller(
         .health_registry
         .as_deref()
         .map(|registry| registry as &dyn RoutineRuntimeReset);
-    let Some(pool) = state.pg_pool.clone() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable; routines require postgresql",
-        ));
-    };
     let controller =
-        build_routine_session_controller(std::sync::Arc::new(pool), state.health_registry.clone());
+        build_routine_session_controller(routine_pool(state)?, state.health_registry.clone());
     Ok((controller, runtime_reset))
 }
 
@@ -145,9 +143,9 @@ pub(super) fn fallback_name(script_ref: &str) -> String {
 }
 
 pub(super) fn initial_attach_status(script_ref: &str) -> &'static str {
-    if script_ref == PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF {
-        "enabled"
-    } else if is_migrated_launchd_script_ref(script_ref) {
+    if script_ref != PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF
+        && is_migrated_launchd_script_ref(script_ref)
+    {
         "paused"
     } else {
         "enabled"
@@ -222,14 +220,8 @@ pub(super) async fn validate_agent_id_request(
     let Some(agent_id) = agent_id.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    let Some(pool) = state.pg_pool.as_ref() else {
-        return Err(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Database,
-            "postgres pool unavailable; routines require postgresql",
-        ));
-    };
-    match crate::db::kanban_cards::resolve_existing_agent_id_with_pg(pool, agent_id).await {
+    let pool = routine_pool(state)?;
+    match crate::db::kanban_cards::resolve_existing_agent_id_with_pg(&pool, agent_id).await {
         Some(existing) => Ok(Some(existing)),
         None => Err(AppError::bad_request(format!(
             "routine {field_name} references unknown agent '{agent_id}'"

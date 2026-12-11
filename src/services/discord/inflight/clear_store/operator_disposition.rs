@@ -43,6 +43,7 @@ fn remove_pinned_under_lock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::inflight::store::population_tests::second_handle_try_lock;
 
     fn row() -> InflightTurnState {
         InflightTurnState::new(
@@ -59,6 +60,29 @@ mod tests {
             None,
             0,
         )
+    }
+
+    #[test]
+    fn operator_disposition_rereads_guarded_bytes_and_removes_rebind_row() {
+        let root = tempfile::tempdir().unwrap();
+        let mut row = row();
+        row.rebind_origin = true;
+        let path = inflight_state_path(root.path(), &ProviderKind::Claude, row.channel_id);
+        let guard = lock_inflight_state_path(&path).unwrap();
+        let pin = InflightEpisodePin::from_state(&row);
+        let mut replacement = row.clone();
+        replacement.user_msg_id += 1;
+        fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
+        assert_eq!(
+            operator_disposition_remove_pinned(&guard, &pin).0,
+            GuardedClearOutcome::UserMsgMismatch
+        );
+        fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
+        let (outcome, removed) = operator_disposition_remove_pinned(&guard, &pin);
+        assert_eq!(outcome, GuardedClearOutcome::Cleared);
+        assert!(removed.unwrap().rebind_origin);
+        assert!(!path.exists());
+        assert!(second_handle_try_lock(&path).is_err());
     }
 
     #[test]
@@ -82,28 +106,5 @@ mod tests {
             assert!(result.1.is_none());
             assert_eq!(fs::read(&path).unwrap(), bytes);
         }
-    }
-
-    #[test]
-    fn operator_disposition_rereads_guarded_bytes_and_removes_rebind_row() {
-        let root = tempfile::tempdir().unwrap();
-        let mut row = row();
-        row.rebind_origin = true;
-        let path = inflight_state_path(root.path(), &ProviderKind::Claude, row.channel_id);
-        let guard = lock_inflight_state_path(&path).unwrap();
-        let pin = InflightEpisodePin::from_state(&row);
-        let mut replacement = row.clone();
-        replacement.user_msg_id += 1;
-        fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
-        assert_eq!(
-            operator_disposition_remove_pinned(&guard, &pin).0,
-            GuardedClearOutcome::UserMsgMismatch
-        );
-        fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
-        let (outcome, removed) = operator_disposition_remove_pinned(&guard, &pin);
-        assert_eq!(outcome, GuardedClearOutcome::Cleared);
-        assert!(removed.unwrap().rebind_origin);
-        assert!(!path.exists());
-        assert!(super::super::super::super::second_handle_try_lock(&path).is_err());
     }
 }

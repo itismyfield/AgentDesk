@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -17,15 +19,21 @@ ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts/ci/list_merge_guard.py"
 EXPECTED = "docs/statecharts/expected.tsv"
 REASONS = "scripts/ci/test-removal-justifications.txt"
-FILES = (EXPECTED, REASONS)
+RELOCATIONS = "scripts/ci/rust_test_relocations.txt"
+EXTRA_SEEDS = {
+    "scripts/ci/source_text_guard_allowlist.txt": "# Source guards\n# Crate and test\ncrate a::test | lexer | needed\n",
+    RELOCATIONS: "# Relocations\ncrate src/old.rs a::test crate src/new.rs b::test\n",
+    "scripts/ci/test_wait_allowlist.txt": "# Waits\nsrc/a.rs\n",
+}
+FILES = (EXPECTED, REASONS, *EXTRA_SEEDS)
 FIXTURE = ROOT / "tests/fixtures/list_merge/delete-modify"
 
 
 def fixture_state(side):
-    return {path: (FIXTURE / side / Path(path).name).read_text() for path in FILES}
+    return {path: (FIXTURE / side / Path(path).name).read_text() for path in (EXPECTED, REASONS)}
 
 
-SEED = fixture_state("base")
+SEED = {**fixture_state("base"), **EXTRA_SEEDS}
 
 
 def production_body():
@@ -37,8 +45,9 @@ def production_body():
 def install_guard(repo):
     scripts = repo.root / "scripts/ci"
     scripts.mkdir(exist_ok=True, parents=True)
-    for name in ("list_merge_guard.py", "statecharts_tlc.py", "nextest_ci.py", "nextest_required.py",
-                 "nextest_removal.py", "pr_nextest.py", "merge_candidate.py"):
+    for name in ("list_merge_guard.py", "list_merge.py", "statecharts_tlc.py", "rust_test_sources.py",
+                 "rust_test_relocations.py", "source_guard_rows.py", "nextest_removal.py", "merge_candidate.py",
+                 "wait_allow_entries.py"):
         source = ROOT / "scripts/ci" / name
         if source.exists():
             shutil.copyfile(source, scripts / name)
@@ -113,7 +122,7 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.repo.merge(fixture_state("ours"), fixture_state("theirs"))
         self.assertEqual(self.repo.merged.returncode, 0)
         self.assertIn("changed", (self.repo.root / REASONS).read_text())
-        self.assert_rejected("delete/modify")
+        self.assert_rejected("unexpected keys")
 
     def test_modify_modify(self):
         self.repo.merge({REASONS: SEED[REASONS].replace("original", "ours")},
@@ -126,6 +135,13 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertEqual(self.repo.merged.returncode, 0)
         self.repo.write(EXPECTED, SEED[EXPECTED])
         self.assert_rejected("missing keys")
+
+    def test_duplicate_wait_allowlist_row(self):
+        wait = "scripts/ci/test_wait_allowlist.txt"
+        self.repo.merge(theirs={wait: SEED[wait] + "src/b.rs\n"})
+        self.assertEqual(self.repo.merged.returncode, 0)
+        self.repo.write(wait, SEED[wait] + "src/b.rs\nsrc/b.rs\n")
+        self.assert_rejected("duplicate entry src/b.rs")
 
     def test_duplicate_cfg(self):
         self.repo.merge({EXPECTED: SEED[EXPECTED] + "zz/New.cfg\tNew\tFirst\t-\n"},
@@ -181,13 +197,13 @@ class UnionMergeGuardTest(unittest.TestCase):
 
     def test_empty_and_malformed_result_fail(self):
         self.repo.merge()
-        for content, message in (("# header only\n", "empty"), ("not a row\n", "tab-separated")):
+        for content, message in (("# header only\n", "missing keys"), ("not a row\n", "tab-separated")):
             with self.subTest(content=content):
                 self.repo.write(EXPECTED, content)
                 self.assert_rejected(message)
 
     def test_unsorted_historical_inputs_normalize_without_changing_rows(self):
-        old = {path: "\n".join(text.splitlines()[::-1]) + "\n" for path, text in SEED.items()}
+        old = {path: "\n".join(SEED[path].splitlines()[::-1]) + "\n" for path in (EXPECTED, REASONS)}
         self.repo.merge(old)
         self.assert_rejected("not sorted")
         result = self.repo.guard("--normalize")
@@ -238,16 +254,68 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertEqual(normalized.returncode, 0, normalized.stdout + normalized.stderr)
         self.assertEqual(forward, {path: (self.repo.root / path).read_bytes() for path in FILES})
 
+    def test_relocation_records_survive_independent_branch_merges(self):
+        repo = self.repo
+        repo.write("Cargo.toml", '[package]\nname = "crate"\n')
+        repo.write("src/lib.rs", "mod left;\nmod right;\n")
+        test = "#[test]\nfn moved() {}\n"
+        changes, pairs = [], []
+        for side in ("left", "right"):
+            before, after = f"{side}::old::moved", f"{side}::new::moved"
+            old_file, new_file = f"src/{side}/old.rs", f"src/{side}/new.rs"
+            repo.write(f"src/{side}/mod.rs", "mod old;\n")
+            repo.write(old_file, test)
+            key = hashlib.sha256(f"crate {before}".encode()).hexdigest()
+            changes.append({f"src/{side}/mod.rs": "mod new;\n", old_file: "", new_file: test,
+                            f"scripts/ci/rust_test_relocations/{key}.txt":
+                                f"crate {old_file} {before} crate {new_file} {after}\n"})
+            pairs.append([["crate", before], ["crate", after]])
+        repo.base = repo.commit("tests before relocation")
+        repo.merge(*changes)
+        self.assertEqual(repo.merged.returncode, 0, repo.merged.stderr)
+        tree = repo.git("merge-tree", "--write-tree", repo.ours, repo.theirs).stdout.strip()
+        self.assertEqual(tree, repo.git("rev-parse", "HEAD^{tree}").stdout.strip())
+        for args in ((), ("--result", tree)):
+            guarded = repo.guard(*args)
+            self.assertEqual(guarded.returncode, 0, guarded.stderr)
+
+        baseline = tempfile.TemporaryDirectory(prefix="relocations-base-")
+        self.addCleanup(baseline.cleanup)
+        base = Path(baseline.name) / "checkout"
+        repo.git("worktree", "add", "--detach", str(base), repo.base)
+        output = Path(baseline.name) / "losses.json"
+        command = [sys.executable, str(ROOT / "scripts/ci/rust_test_sources.py"), "--repo-root", str(repo.root),
+                   "removed", "--base-root", str(base), "--json-out", str(output)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.read_text())["relocated"],
+                         {platform: pairs for platform in ("linux", "macos", "windows")}, result.stdout)
+
+        record, row = next((path, row) for path, row in changes[0].items() if path.endswith(".txt"))
+        repo.write(record, row.replace("src/left/new.rs", "src/left/wrong.rs"))
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.read_text())["removed"]["linux"], ["left::old::moved"])
+        self.assert_rejected("merged rows differ")
+        (repo.root / record).unlink()
+        self.assert_rejected("missing keys")
+
+        repo.write(record, row)
+        repo.write(RELOCATIONS, SEED[RELOCATIONS] + row)
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("a test ID appears in more than one row", result.stderr)
+
 
 class RequiredListGuardWiringTest(unittest.TestCase):
     def test_union_is_checked_by_required_job_on_all_paths(self):
         attributes = subprocess.check_output(["git", "check-attr", "merge", "--", *FILES],
                                              cwd=ROOT, text=True).splitlines()
-        self.assertEqual(attributes, [f"{path}: merge: union" for path in FILES])
+        self.assertEqual(attributes, [f"{path}: merge: agentdesk-list" for path in FILES])
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
         job = jobs["scripts_contracts"]
         self.assertIn("scripts_contracts", jobs["required_contexts"]["needs"])
-        self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && !cancelled() }}")
+        self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
         checkout = next(step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
         self.assertEqual(checkout["with"]["fetch-depth"], 0)
         step = next(step for step in job["steps"] if step.get("run") == "./scripts/ci-script-checks.sh")
@@ -338,13 +406,13 @@ class CandidateProvenanceTest(unittest.TestCase):
         self.assertEqual(self.repo.merged.returncode, 0)
         result = run_production(self.repo)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("delete/modify", result.stderr)
+        self.assertIn("unexpected keys", result.stderr)
         result = subprocess.run([sys.executable, str(GUARD), "--base", self.repo.base,
                                  "--ours", self.repo.ours, "--theirs", self.repo.theirs,
                                  "--merged", str(self.repo.root), "--repo", str(self.repo.root)],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("delete/modify", result.stderr)
+        self.assertIn("unexpected keys", result.stderr)
 
     def test_local_api_worktree_tree_and_exit_codes(self):
         self.repo.merge()

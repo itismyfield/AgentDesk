@@ -179,7 +179,7 @@ mod tests {
     use super::*;
     use crate::services::agent_protocol::RuntimeHandoffKind;
 
-    const REAL_OWNER: u64 = 343_742_347_365_974_026;
+    const REAL_OWNER: u64 = 100_000_000_000_000_022;
 
     /// Build the #4380 stuck-row shape under an isolated `AGENTDESK_ROOT_DIR`
     /// tempdir (`InflightTurnState::new` resolves the runtime generation from the
@@ -198,7 +198,7 @@ mod tests {
 
         let mut state = InflightTurnState::new(
             ProviderKind::Claude,
-            1_479_671_301_387_059_200,
+            4_000_000_000_008_477_400,
             Some("adk-cc".to_string()),
             REAL_OWNER,
             1_520_972_895_491_325_952,
@@ -224,6 +224,10 @@ mod tests {
     #[test]
     fn resume_required_holds_for_the_readopted_crash_turn() {
         with_readopted_crash_turn(|state, _root| {
+            assert!(
+                state.request_owner_user_id == 100_000_000_000_000_022,
+                "the re-adopted crash turn must use the synthetic requester ID"
+            );
             assert!(crash_readopt_live_relay_resume_required(&state));
         });
     }

@@ -3,6 +3,7 @@ use super::native::Ticket;
 use super::*;
 
 impl Registry {
+    #[track_caller]
     pub fn bind_native_source(
         &self,
         namespace: &str,
@@ -10,6 +11,7 @@ impl Registry {
         source: &Source,
     ) -> Result<(), String> {
         self.try_control_transaction_checked(
+            ticket,
             |state| {
                 let (registered, _) = state
                     .locate(namespace, &ticket.key)
@@ -73,6 +75,7 @@ impl Registry {
                                 .is_some_and(|r| r.namespace == namespace && r.key == ticket.key)
                         })
                         .ok_or("source registration disappeared")?;
+                    let passive = &mut **passive;
                     let registration = passive
                         .registration
                         .as_mut()
@@ -85,7 +88,6 @@ impl Registry {
                         .ticket
                         .source = Some(source.clone());
                     passive.entry = Some(registration.frame.bind(&ticket.key, source));
-                    passive.encoded = None;
                 }
                 Ok(())
             },

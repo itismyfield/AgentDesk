@@ -406,7 +406,7 @@ i8328tab1은 답 대상 99건 중 본문·native 턴 일치 87건을 보고했�
 
 | # | 출처 | 진입 | 처리 | 답 anchor |
 |---|---|---|---|---|
-| I1 | 사람 owner front(Discord) | IG:120 → `intake_dispatch.rs:815` → `ingress.rs:407` | Claude: **바로 주입**(S1). 토큰 없는 tmux 자기 턴은 G1 observer를 source 없이 만든다. Codex: 지금 경로(S1), 항상 Tab은 S2 | 자기 메시지(합류면 턴 opener). 결합은 receipt(꼬리표 유무 무관) |
+| I1 | 사람 owner front(Discord) | IG:120 → `intake_dispatch.rs` → `ingress.rs:407` | Claude: **바로 주입**(S1). 토큰 없는 tmux 자기 턴은 G1 observer를 source 없이 만든다. Codex: 지금 경로(S1), 항상 Tab은 S2 | 자기 메시지(합류면 턴 opener). 결합은 receipt(꼬리표 유무 무관) |
 | I2 | 허용 봇·announce·wake | `ingress.rs:418-425`(`bot`은 표식, origin=Discord) | **I1과 같다**(U4) | I1과 같다 |
 | I3 | busy follow-up retry | owner 채널은 V2 `control.rs:108-115`가 RequeueFront 거절 | 따로 없음. 보관 front가 다음 wake에 I1을 탄다 | I1 |
 | I4 | 루틴 | `routines/agent_executor/owner_input.rs:180,219` | **보관**(START_WAITS) | 루틴 자기 카드(기존). 이번 범위에서 바꾸지 않음 |

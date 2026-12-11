@@ -1,7 +1,7 @@
 {
   "source": "post-deploy-smoke-turns-20261024T064319Z-59753/report.codex-tui.json scenarios[0].wait_timeouts[0]",
   "run_id": "20261024T064319Z-59753-E-51-codex-tui",
-  "channel_id": "1509350778043895902",
+  "channel_id": "1000000000000084751",
   "cell": "codex-tui",
   "needle": "[E2E:E51:20261024T064319Z-59753-E-51-codex-tui:T1]",
   "after_id": "1563443313711906877",
@@ -12,7 +12,7 @@
       "type": 0,
       "timestamp": "2026-10-24T06:45:41.951000+00:00",
       "edited_timestamp": null,
-      "author_id": "1479017284805722200",
+      "author_id": "9000000000000084731",
       "author_bot": true,
       "is_our_send": true,
       "is_relay_response": false,
@@ -33,7 +33,7 @@
   "target_mailboxes": [
     {
       "provider": "codex",
-      "channel_id": "1509350778043895902",
+      "channel_id": "1000000000000084751",
       "busy_reasons": [
         "queue_depth=1",
         "relay_health.queue_depth=1",

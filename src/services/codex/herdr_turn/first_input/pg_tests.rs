@@ -34,11 +34,6 @@ fn cold_codex_herdr_pending_restore_refusal_proves_not_sent_before_payload_pg() 
 }
 
 #[test]
-fn clear_before_actual_codex_herdr_submit_sends_no_keys_pg() {
-    run_case(Case::ClearBefore);
-}
-
-#[test]
 fn codex_created_submit_worker_keeps_origin_clear_scope_pg() {
     run_case(Case::WorkerClear);
 }
@@ -54,7 +49,6 @@ enum Case {
     PendingLookup,
     CommitRefused,
     RestoreRefused,
-    ClearBefore,
     WorkerClear,
     ClearChecked,
 }
@@ -204,13 +198,6 @@ fn run_case(case: Case) {
                         &turn.owner,
                     )
                     .unwrap();
-                let _clear = (case == Case::ClearBefore).then(|| {
-                    crate::services::herdr_launch::clear_epoch::begin_clear(
-                        &turn.owner.provider,
-                        &turn.owner.discord_token_hash,
-                        turn.channel_id,
-                    )
-                });
                 let saved_clear = Arc::new(std::sync::Mutex::new(None));
                 let _check = (case == Case::ClearChecked).then(|| {
                     let saved = saved_clear.clone();
@@ -303,7 +290,7 @@ fn run_case(case: Case) {
         assert!(error.contains("clear_epoch_changed"), "{error}");
         return;
     }
-    if matches!(case, Case::ClearBefore | Case::ClearChecked) {
+    if case == Case::ClearChecked {
         assert!(
             rig.sends().is_empty(),
             "clear precedes actual Codex paste/Enter"

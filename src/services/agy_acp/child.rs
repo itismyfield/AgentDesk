@@ -153,7 +153,7 @@ fn sweep_group(record: &Record) -> Result<(), String> {
         ProcessGroupProbe as Group, ProcessIdentityProbe as Leader, kill_pid_tree,
         kill_pid_tree_if_identity_matches, process_group_probe, unix_process_presence,
     };
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let identity = ProcessIdentity::from_persisted(record.starttime, record.macos_lstart_hash);
     match identity.probe(record.pid) {
         Leader::Same => {
@@ -171,12 +171,10 @@ fn sweep_group(record: &Record) -> Result<(), String> {
         },
         Leader::ProbeError => return Err("could not verify the previous agy process".into()),
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while process_group_probe(record.pgid) != Group::Gone {
-        if Instant::now() >= deadline {
-            return Err("the previous agy process group is still alive".into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    Ok(())
+    crate::services::process::reaping::wait_for_group_exit(
+        Duration::from_secs(2),
+        Duration::from_millis(50),
+        || Ok(process_group_probe(record.pgid) != Group::Gone),
+    )
+    .map_err(|_| "the previous agy process group is still alive".into())
 }

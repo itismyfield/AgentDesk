@@ -1,22 +1,26 @@
 //! What the writer owes for each spooled record: the A0 identity, seal and split rules, with the
 //! split text kept so it can be posted.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use super::reply_anchor::{Coord, ReplyRef};
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
+use super::tool_images::{self, ImageBody};
 pub use super::turn_summary::SummaryInputs;
 use super::turn_summary::TurnSummaryRun;
 use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify_with_version};
 use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
-use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan, split_payload};
-use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
+use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
+use crate::services::tui_o::shadow::{
+    CapturedRecord, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey, UnitKind,
+};
+use crate::services::tui_turn_state::TuiTurnState;
 
-/// Ledger reason for a tool call left to Legacy's live panel.
-pub const TOOL_CALL_PANEL: &str = "tool_call_panel";
-pub const TOOL_CALL_CARD: &str = "tool_call_card";
-
-/// Raw tool output is internal, including a command's nonfatal failure.
-pub const TOOL_RESULT_INTERNAL: &str = "tool_result_internal";
+pub use crate::services::tui_o::store::ledger::exclusion_reason::{
+    TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceWork {
@@ -30,8 +34,16 @@ pub struct PieceWork {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageAttachment {
+    pub(super) sha256: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) filename: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Derived {
     Piece(PieceWork),
+    Image(PieceWork, Arc<ImageAttachment>),
     Excluded {
         unit_key: UnitKey,
         reason: String,
@@ -58,13 +70,20 @@ pub struct UnitDeriver {
     seals: SealRegistry,
     cards: Option<ToolCardRun>,
     summary: Option<TurnSummaryRun>,
+    committed_tool_results: Option<HashSet<String>>,
     output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
+    classifier_source: Option<SourceId>,
+    classifier_prompts: HashMap<Option<SourceId>, String>,
 }
 
 impl UnitDeriver {
+    pub(super) fn sealed_bytes(&self) -> usize {
+        self.seals.sealed_bytes()
+    }
+
     pub fn new(channel: u64, provider: ShadowProvider) -> Self {
         let seals = SealRegistry::default();
         Self {
@@ -73,9 +92,12 @@ impl UnitDeriver {
             seals,
             cards: None,
             summary: None,
+            committed_tool_results: None,
             output_origin: None,
             notices: super::input_notices::Projection::default(),
             restart: super::restart_end::Projection::default(),
+            classifier_source: None,
+            classifier_prompts: HashMap::new(),
         }
     }
 
@@ -95,6 +117,11 @@ impl UnitDeriver {
 
     pub fn with_turn_summary(mut self, inputs: SummaryInputs) -> Self {
         self.summary = Some(TurnSummaryRun::new(self.provider, inputs));
+        self
+    }
+
+    pub(super) fn with_tool_images(mut self, committed: HashSet<String>) -> Self {
+        self.committed_tool_results = Some(committed);
         self
     }
 
@@ -133,7 +160,7 @@ impl UnitDeriver {
         };
         for item in &mut derived {
             if let Derived::Piece(piece) = item {
-                if let Some(ReplyRef::Thinking(at, _)) = &mut piece.reply {
+                if let Some(ReplyRef::Thinking(at, _) | ReplyRef::Progress(at)) = &mut piece.reply {
                     *at = Some(coord.clone());
                 } else {
                     piece.reply = Some(ReplyRef::At(coord.clone()));
@@ -161,6 +188,11 @@ impl UnitDeriver {
 
     /// Names the transcript the next records come from; turn summaries stay per transcript.
     pub(crate) fn enter_source(&mut self, source: &crate::services::tui_o::shadow::SourceId) {
+        if self.provider == ShadowProvider::Claude
+            && self.classifier_source.as_ref() != Some(source)
+        {
+            self.classifier_source = Some(source.clone());
+        }
         if let Some(summary) = &mut self.summary {
             summary.enter(&source.path);
         }
@@ -186,6 +218,7 @@ impl UnitDeriver {
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
+        self.classifier_prompts.remove(&Some(ended.source.clone()));
         self.seals.end_announced(&ended.release);
         let mut out = self
             .cards
@@ -244,7 +277,15 @@ impl UnitDeriver {
         } else {
             Vec::new().into_iter()
         };
-        let mut out = Vec::new();
+        let mut images = HashMap::<_, Vec<_>>::new();
+        if let Some(committed) = &self.committed_tool_results {
+            for image in tool_images::extract(self.provider, &value) {
+                if !committed.contains(&image.call_id) {
+                    images.entry(image.call_id).or_default().push(image.body);
+                }
+            }
+        }
+        let mut out = self.classifier_notice(&value, identity_version);
         for fact in classify_with_version(self.provider, &value, identity_version) {
             match fact {
                 RecordFact::Unit(native_key, kind, content) => {
@@ -266,7 +307,17 @@ impl UnitDeriver {
                             .or_else(|| code_mode_exec_failed(&value)),
                         ShadowProvider::Antigravity => None,
                     };
-                    out.extend(self.unit(unit_key, content, meta, failed));
+                    let bodies = (kind == UnitKind::ToolResult)
+                        .then(|| images.remove(&unit_key.native_key))
+                        .flatten();
+                    out.extend(self.unit(
+                        unit_key,
+                        content,
+                        meta,
+                        failed,
+                        identity_version,
+                        bodies,
+                    ));
                 }
                 RecordFact::Blocked(reason) => out.push(Derived::Blocked { reason }),
                 RecordFact::Announced(native_key, kind) => {
@@ -307,12 +358,62 @@ impl UnitDeriver {
         }
         if let Some(origin) = &self.output_origin {
             for item in &mut out {
-                if let Derived::Piece(piece) = item {
+                if let Derived::Piece(piece) | Derived::Image(piece, _) = item {
                     piece.output_origin = Some(origin.seal(&piece.payload));
                 }
             }
         }
         out
+    }
+
+    fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
+        use crate::services::provider::ProviderKind;
+        use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
+
+        if self.provider != ShadowProvider::Claude {
+            return Vec::new();
+        }
+        let source = &self.classifier_source;
+        let session = source.as_ref().map(|source| source.session_id.as_str());
+        if crate::services::tui_turn_state::claude_sidechain_record(row)
+            || session
+                .zip(row["sessionId"].as_str())
+                .is_some_and(|(a, b)| a != b)
+        {
+            return Vec::new();
+        }
+        if envelope_is_turn_end_terminator(&ProviderKind::Claude, row) {
+            self.classifier_prompts.remove(source);
+        } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
+            self.classifier_prompts
+                .insert(source.clone(), prompt.into());
+        }
+        let Some(target) = TuiTurnState::claude_classifier_target(row, session) else {
+            return Vec::new();
+        };
+        if self.classifier_prompts.get(source).map(String::as_str) != Some(target) {
+            return Vec::new();
+        }
+        self.classifier_prompts.remove(source);
+        if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
+            return Vec::new();
+        }
+        if let (Some(summary), Some(source)) = (&mut self.summary, source) {
+            summary.physical_end(&source.path);
+        }
+        self.unit(
+            UnitKey {
+                channel_id: self.channel,
+                provider: self.provider,
+                native_key: format!("{target}#safety_classifier"),
+                kind: UnitKind::Body,
+            },
+            UnitContent::Payload("Claude의 응답이 안전 분류기에 의해 중단되었습니다.".into()),
+            None,
+            None,
+            version,
+            None,
+        )
     }
 
     /// Whether a unit with this native key was already derived or announced here.
@@ -353,12 +454,24 @@ impl UnitDeriver {
                 .is_some_and(|run| run.has_pending_projection_probe())
     }
 
+    pub(super) fn has_pending_parked_projection(&self, path: &std::path::Path) -> bool {
+        self.cards
+            .as_ref()
+            .is_some_and(|run| run.has_pending_projection_probe())
+            || self
+                .summary
+                .as_ref()
+                .is_some_and(|run| run.has_pending_source(path))
+    }
+
     fn unit(
         &mut self,
         unit_key: UnitKey,
         content: UnitContent,
         meta: Option<ToolMeta>,
         failed: Option<bool>,
+        identity_version: u32,
+        images: Option<Vec<ImageBody>>,
     ) -> Vec<Derived> {
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
@@ -368,14 +481,16 @@ impl UnitDeriver {
                 reason: "native tool key contains reserved card separator".into(),
             }];
         }
-        let planned = match plan(&content) {
-            Ok(planned) => planned,
-            Err(reason) => return vec![Derived::Blocked { reason }],
-        };
+        // Keep the pre-repair seal for repeated native keys across the spool version boundary.
+        let planned =
+            match plan_with_version(&content, identity_version.min(THINKING_LABEL_VERSION)) {
+                Ok(planned) => planned,
+                Err(reason) => return vec![Derived::Blocked { reason }],
+            };
         match self.seals.seal(&unit_key, &planned) {
             SealOutcome::First => {}
             SealOutcome::Repeat => return Vec::new(),
-            // Tool output is never posted: a later result for the same call keeps the first seal.
+            // A later result for the same call keeps the first seal.
             SealOutcome::Conflict if unit_key.kind == UnitKind::ToolResult => return Vec::new(),
             SealOutcome::Conflict => {
                 let reason = format!("sealed unit {} reappeared changed", unit_key.native_key);
@@ -401,6 +516,12 @@ impl UnitDeriver {
         if unit_key.kind == UnitKind::ToolResult {
             let reason = TOOL_RESULT_INTERNAL.into();
             let id = unit_key.native_key.clone();
+            out.extend(
+                images
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|body| image_work(&unit_key, body)),
+            );
             out.push(Derived::Excluded { unit_key, reason });
             if let Some(cards) = &mut self.cards {
                 out.extend(match failed {
@@ -423,8 +544,7 @@ impl UnitDeriver {
             });
             return out;
         }
-        let thinking = matches!(content, UnitContent::Thinking(_));
-        let (pieces, labelled) = split_payload(&content);
+        let (pieces, labelled) = split_payload(&content, identity_version);
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 output_origin: None,
@@ -432,12 +552,55 @@ impl UnitDeriver {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 payload,
                 notice_origin: None,
-                reply: thinking.then_some(ReplyRef::Thinking(None, labelled && index == 0)),
+                reply: match &content {
+                    UnitContent::Thinking(_) => {
+                        Some(ReplyRef::Thinking(None, labelled && index == 0))
+                    }
+                    UnitContent::Progress(_) => Some(ReplyRef::Progress(None)),
+                    _ => None,
+                },
             })
         };
         out.extend(pieces.into_iter().enumerate().map(piece));
         out
     }
+}
+
+fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
+    let (sha256, media_type, bytes) = match body {
+        ImageBody::Inline {
+            sha256,
+            media_type,
+            bytes,
+        } => (sha256, media_type, bytes),
+        ImageBody::Omitted(reason) => {
+            tracing::info!(channel = result.channel_id, call_id = %result.native_key,
+                reason = reason.as_str(), "[tui_o] tool image omitted");
+            return None;
+        }
+    };
+    let ext = media_type.strip_prefix("image/")?;
+    let filename = format!("{}.{ext}", &sha256[..12]);
+    let piece = PieceWork {
+        unit_key: UnitKey {
+            native_key: format!("image:{sha256}"),
+            kind: UnitKind::ToolImage,
+            ..result.clone()
+        },
+        index: 0,
+        payload: format!("-# 🖼️ {filename}"),
+        output_origin: None,
+        notice_origin: None,
+        reply: None,
+    };
+    Some(Derived::Image(
+        piece,
+        Arc::new(ImageAttachment {
+            sha256,
+            bytes,
+            filename,
+        }),
+    ))
 }
 
 // Async question UI has no response_item Body that could seal its announcement.
@@ -449,13 +612,41 @@ fn codex_async_question(value: &serde_json::Value) -> bool {
         && item["delivery"] == "async"
         && item["id"].as_str().is_some_and(|id| !id.is_empty())
         && item.get("text").is_none()
-        && item.get("content").is_none()
         && item["questions"].as_array().is_some_and(|questions| {
             !questions.is_empty()
                 && questions
                     .iter()
                     .all(|question| question["title"].is_string())
+                && item
+                    .get("content")
+                    .is_none_or(|content| codex_rendered_question(questions, content))
         })
+}
+
+// Older rollouts also stored the single-question UI's title and option list as Text.
+fn codex_rendered_question(questions: &[serde_json::Value], content: &serde_json::Value) -> bool {
+    let ([question], Some([part])) = (questions, content.as_array().map(Vec::as_slice)) else {
+        return false;
+    };
+    let (Some(title), Some(options), Some(text)) = (
+        question["title"].as_str(),
+        question["options"].as_array(),
+        part["text"].as_str(),
+    ) else {
+        return false;
+    };
+    if part["type"] != "Text" || options.is_empty() {
+        return false;
+    }
+    let mut rendered = title.to_owned();
+    for option in options {
+        let Some(option) = option.as_str() else {
+            return false;
+        };
+        rendered.push_str("\n- ");
+        rendered.push_str(option);
+    }
+    text == rendered
 }
 
 // Code-mode `exec` reports only the script's outcome; a completed script may still hold a
@@ -466,11 +657,3 @@ fn code_mode_exec_failed(value: &serde_json::Value) -> Option<bool> {
         && output.lines().next()? == "Script failed")
         .then_some(true)
 }
-
-#[cfg(all(test, unix))]
-#[path = "input_notices/evidence_tests.rs"]
-mod notice_evidence_tests;
-
-#[cfg(test)]
-#[path = "async_question_tests.rs"]
-mod async_question_tests;

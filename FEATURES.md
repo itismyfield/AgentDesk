@@ -268,7 +268,7 @@ export default {
 
 `python3 scripts/generate_inventory_docs.py` keeps `ARCHITECTURE.md` and `docs/generated/` aligned with the current Rust tree.
 
-- Rewrites the generated `src/` tree snapshot in `ARCHITECTURE.md`.
+- Prints the current `src/` tree with `python3 scripts/generate_inventory_docs.py --src-tree`.
 - Rewrites the generated top-level module map in `ARCHITECTURE.md`; adding a new top-level `src/` entry without a description makes `--check` fail.
 - Regenerates module, route, and worker inventories under `docs/generated/`.
 - CI runs `python3 scripts/generate_inventory_docs.py --check` to block architecture and inventory drift before merge.

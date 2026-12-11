@@ -6,17 +6,21 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::AppState;
 use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::HumanInputCaller;
+use super::respond::{POOL_UNAVAILABLE, Reply, fail};
 use crate::services::discord::decisions::{self, Ask, AskError, requester};
 
-type RouteResponse = (StatusCode, Json<Value>);
-
-fn failure(status: StatusCode, error: &str) -> RouteResponse {
-    (status, Json(json!({"ok": false, "error": error})))
+#[derive(serde::Serialize)]
+struct AskResponse {
+    ok: bool,
+    request_id: uuid::Uuid,
+    created: bool,
+    #[serde(flatten)]
+    publication: crate::db::decisions::requests::Publication,
 }
 
 /// The caller extractor answers before the body is read. The body names the agent and target;
@@ -26,13 +30,13 @@ pub async fn ask(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<Ask>,
-) -> RouteResponse {
+) -> Reply {
     let Some(pool) = state.pg_pool_ref() else {
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
+        return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
     };
     let presented = headers.get(requester::HEADER).and_then(|v| v.to_str().ok());
     let Some(capability) = presented.and_then(requester::hash) else {
-        return failure(StatusCode::BAD_REQUEST, "decision_owner_required");
+        return fail(StatusCode::BAD_REQUEST, "decision_owner_required");
     };
     let registry = state.health_registry.as_deref();
     let (hint, channel) = (body.provider_hint.as_deref(), body.target.channel_id.trim());
@@ -43,17 +47,20 @@ pub async fn ask(
     };
     let scope = (target.logical_channel(), target.channel_id);
     match decisions::store(pool, &body, scope, &capability).await {
-        // Stored only: publication is not wired, so no post, button or notice exists.
-        Ok((id, created)) => (
+        Ok((request_id, created, publication)) => (
             StatusCode::ACCEPTED,
-            Json(json!({"ok": true, "request_id": id, "created": created,
-                "publication": "pending"})),
+            Json(json!(AskResponse {
+                ok: true,
+                request_id,
+                created,
+                publication
+            })),
         ),
-        Err(AskError::Invalid(rule)) => failure(StatusCode::BAD_REQUEST, rule),
-        Err(AskError::Conflict) => failure(StatusCode::CONFLICT, "idempotency_conflict"),
+        Err(AskError::Invalid(rule)) => fail(StatusCode::BAD_REQUEST, rule),
+        Err(AskError::Conflict) => fail(StatusCode::CONFLICT, "idempotency_conflict"),
         Err(AskError::Storage(error)) => {
             tracing::warn!(%error, "decision ask was not stored");
-            failure(
+            fail(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "decision_store_unavailable",
             )
@@ -68,28 +75,27 @@ pub async fn show(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> RouteResponse {
+) -> Reply {
     let Some(pool) = state.pg_pool_ref() else {
-        return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
+        return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
     };
     let Ok(id) = uuid::Uuid::parse_str(id.trim()) else {
-        return failure(StatusCode::BAD_REQUEST, "invalid_request_id");
+        return fail(StatusCode::BAD_REQUEST, "invalid_request_id");
     };
     let presented = headers.get(requester::HEADER).and_then(|v| v.to_str().ok());
     let Some(capability) = presented.and_then(requester::hash) else {
-        return failure(StatusCode::FORBIDDEN, "not_request_owner");
+        return fail(StatusCode::FORBIDDEN, "not_request_owner");
     };
     match crate::db::decisions::requests::load_owned(pool, id, &capability).await {
         Ok(Some(request)) => {
             let mut body = json!(request);
             body["ok"] = true.into();
-            body["publication"] = "pending".into();
             (StatusCode::OK, Json(body))
         }
-        Ok(None) => failure(StatusCode::FORBIDDEN, "not_request_owner"),
+        Ok(None) => fail(StatusCode::FORBIDDEN, "not_request_owner"),
         Err(error) => {
             tracing::warn!(%error, "decision read failed");
-            failure(
+            fail(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "decision_store_unavailable",
             )

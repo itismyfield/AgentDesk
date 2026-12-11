@@ -1,28 +1,5 @@
 module.exports = function attachDispatchMaintenance(timeouts, helpers) {
-  var sendDeadlockAlert = helpers.sendDeadlockAlert;
   var MAX_DISPATCH_RETRIES = helpers.MAX_DISPATCH_RETRIES;
-  var getTimeoutInterval = helpers.getTimeoutInterval;
-  var latestCardActivityExpr = helpers.latestCardActivityExpr;
-  var parseLocalTimestampMs = helpers.parseLocalTimestampMs;
-  var normalizedText = helpers.normalizedText;
-  var parseSessionTmuxName = helpers.parseSessionTmuxName;
-  var parseSessionChannelName = helpers.parseSessionChannelName;
-  var parseParentChannelName = helpers.parseParentChannelName;
-  var parseSessionThreadId = helpers.parseSessionThreadId;
-  var loadAgentDirectory = helpers.loadAgentDirectory;
-  var agentDisplayName = helpers.agentDisplayName;
-  var findAgentById = helpers.findAgentById;
-  var channelMatchesCandidate = helpers.channelMatchesCandidate;
-  var findAgentByChannelValue = helpers.findAgentByChannelValue;
-  var buildChannelTarget = helpers.buildChannelTarget;
-  var resolveAgentNotifyTarget = helpers.resolveAgentNotifyTarget;
-  var lookupDispatchTargetAgentId = helpers.lookupDispatchTargetAgentId;
-  var lookupThreadTargetAgentId = helpers.lookupThreadTargetAgentId;
-  var resolveSessionAgentContext = helpers.resolveSessionAgentContext;
-  var backfillMissingSessionAgentIds = helpers.backfillMissingSessionAgentIds;
-  var findRecentInflightForSession = helpers.findRecentInflightForSession;
-  var _queuePMDecision = helpers._queuePMDecision;
-  var _flushPMDecisions = helpers._flushPMDecisions;
 
   timeouts._section_G = function() {
       // ─── [G] 스테일 디스패치 정리 (24시간) ──────────────────
@@ -67,7 +44,7 @@ module.exports = function attachDispatchMaintenance(timeouts, helpers) {
         "COALESCE(td.retry_count, 0) as retry_count, kc.github_issue_url, kc.github_issue_number " +
         "FROM task_dispatches td " +
         "JOIN kanban_cards kc ON kc.id = td.kanban_card_id " +
-        "WHERE td.status = 'failed' " +
+        "WHERE td.status = 'failed' AND COALESCE(td.dispatch_type, 'implementation') IN ('implementation', 'rework') " +
         "AND COALESCE(td.retry_count, 0) < " + MAX_DISPATCH_RETRIES + " " +
         "AND td.updated_at < datetime('now', '-30 seconds') " +
         "AND kc.latest_dispatch_id = td.id " +

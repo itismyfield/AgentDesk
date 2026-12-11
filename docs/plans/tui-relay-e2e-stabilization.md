@@ -144,7 +144,7 @@ teardown:
    - 캡처한 pane_id, PID, cwd가 시나리오 등록값과 정확히 일치할 때만 kill.
 5. **Restart 안전성**: dev dcserver inflight 중 테스트 외 채널 trace가 있으면 abort.
 6. **Dry-run 모드** (`--dry-run`): 실제 send/kill/restart는 skip, 의도된 절차만 출력.
-7. **Channel ID 소스**: **`agentdesk.yaml`이 canonical** source of truth (참고: `docs/source-of-truth.md:25`). `/api/discord/bindings`는 Postgres `agents.discord_channel_*`의 materialization으로 검증용. 실측 ID: `adk-dash-cc=1490141479707086938`, `adk-dash-cdx=1490141485167808532` (release config 기준).
+7. **Channel ID 소스**: **`agentdesk.yaml`이 canonical** source of truth (참고: `docs/source-of-truth.md:25`). `/api/discord/bindings`는 Postgres `agents.discord_channel_*`의 materialization으로 검증용. 설정 예시: `adk-dash-cc=<release-claude-channel-id>`, `adk-dash-cdx=<release-codex-channel-id>` (release config 기준).
 8. **dev(8799) 환경 전제조건**: 현재 8799는 미가동 (release 8791만 가동). 트랙 B 착수 전 dev dcserver를 띄우고 별도 dash 채널/세션 매핑이 필요. **이 셋업 자체를 트랙 B 사전조건**으로 명시.
 
 ## 7. Timing 처리

@@ -302,6 +302,103 @@ async fn uncertain_or_cancelled_sends_are_consumed_without_a_second_producer_ret
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn secretary_channel_posts_body_footer_and_tool_card_without_flags() {
+    use crate::services::discord::krx_tui_o_test_host::repost_io_support::{Mock, reply};
+    use crate::services::discord::outbound::o_writer_io::GatewayPort;
+    use crate::services::tui_o::shadow::UnitKind;
+    use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+    use crate::services::tui_o::writer::pieces::Derived;
+    use crate::services::tui_o::writer::test_support::{Harness, piece};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use serde_json::{Value, json};
+
+    let _isolation = Isolation::new();
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let channel = 586_010;
+    let mut config = crate::config::Config::default();
+    config.discord.secretary_channels = vec![channel.to_string()];
+    crate::config_live_reload::install(config);
+
+    let (card, body) = ("🔧 Bash", "The service is ready.");
+    let replies = [card, body, ""].into_iter().enumerate().map(|(index, content)| {
+        let created = json!({
+            "id": (9001 + index).to_string(), "channel_id": channel.to_string(),
+            "content": content, "timestamp": "2026-12-10T00:00:00+00:00",
+            "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null, "bot": true},
+            "edited_timestamp": null, "tts": false, "mention_everyone": false, "mentions": [],
+            "mention_roles": [], "attachments": [], "embeds": [], "pinned": false, "type": 0
+        });
+        reply("200 OK", &[], &created.to_string())
+    });
+    let mock = Mock::start(replies.collect()).await;
+    let http = Arc::new(
+        serenity::HttpBuilder::new("fixture-token")
+            .proxy(mock.base.clone())
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let harness = Harness::build_channel(channel, |_| Vec::new());
+    harness.gate.acquired();
+    let mut writer = ChannelWriter::new(
+        harness.channel(),
+        harness.gate.clone(),
+        Arc::new(GatewayPort::new(http.clone(), 42)),
+        harness.lease.clone(),
+        harness.alarms.clone(),
+    );
+    let mut item = piece("tool-call#card", card);
+    let Derived::Piece(work) = &mut item else {
+        unreachable!();
+    };
+    work.unit_key.channel_id = channel;
+    work.unit_key.kind = UnitKind::Tool;
+    assert_eq!(
+        await_within(writer.deliver(&item), WAIT_CAP).await,
+        Step::Done
+    );
+
+    let channel_id = ChannelId::new(channel);
+    let gateway = DiscordGateway::new(
+        http,
+        super::super::make_shared_data_for_tests(),
+        ProviderKind::Claude,
+        None,
+    );
+    await_within(gateway.send_message(channel_id, body), WAIT_CAP)
+        .await
+        .unwrap();
+    let mut footer = summary(channel, 1, "duration");
+    footer.elapsed_ms = Some(1000);
+    await_within(post_live(&gateway, &ProviderKind::Claude, footer), WAIT_CAP).await;
+
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    let posts: Vec<Value> = requests
+        .iter()
+        .map(|(path, payload)| {
+            assert!(
+                path.ends_with(&format!("/channels/{channel}/messages")),
+                "{path}"
+            );
+            serde_json::from_slice(payload).unwrap()
+        })
+        .collect();
+    assert_eq!(posts[0]["content"], card);
+    assert_eq!(posts[1]["content"], body);
+    assert!(posts[2]["content"].as_str().unwrap().starts_with("-# ⏱️ "));
+    let flags: Vec<_> = posts
+        .iter()
+        .map(|post| post.get("flags").map_or(0, |flags| flags.as_u64().unwrap()))
+        .collect();
+    assert_eq!(
+        flags,
+        [0, 0, 0],
+        "flags for the tool card, body, and footer"
+    );
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn o_ownership_and_unknown_identity_suppress_summary_without_consuming_legacy_latch() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -312,12 +409,44 @@ async fn o_ownership_and_unknown_identity_suppress_summary_without_consuming_leg
             crate::services::tui_o::cutover::test_override::force_channels(&[(586_005, ClaudeTui)]);
         post_live(&gateway, &ProviderKind::Claude, summary.clone()).await;
         let mut unknown = summary.clone();
-        unknown.runtime_kind = None;
+        unknown.output_claim = BodyClaim::new(586_005, None);
         post_live(&gateway, &ProviderKind::Claude, unknown).await;
         assert!(gateway.posts().is_empty());
     }
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     post_live(&gateway, &ProviderKind::Claude, summary).await;
+    assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn process_thread_summary_reuses_verified_output_scope_without_halting_writer() {
+    use crate::services::tui_o::{
+        alarm::health_reasons,
+        cutover::{record_thread_child, test_override},
+    };
+
+    let _isolation = Isolation::new();
+    let (parent, channel) = (586_008, 586_009);
+    let _boot = test_override::force_channels(&[(parent, RuntimeHandoffKind::CodexTui)]);
+    let thread = serde_json::from_value(serde_json::json!({
+        "id": channel.to_string(), "parent_id": parent.to_string(), "type": 11, "name": "result"
+    }))
+    .unwrap();
+    assert!(record_thread_child(&thread, false));
+    let mut state = row(channel, 1, "verified-process-turn");
+    state.provider = "codex".into();
+    state.pin_process_thread(parent).unwrap();
+    let gateway = Gateway::default();
+    let summary = LiveSummary::bridge(ChannelId::new(channel), &state, 0, Outcome::Completed, None);
+    post_live(&gateway, &ProviderKind::Codex, summary.clone()).await;
+    post_live(&gateway, &ProviderKind::Codex, summary).await;
+    assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
+    assert!(!health_reasons().contains(&format!("tui_o:halted:{channel}")));
+
+    state.turn_nonce = Some("unrelated-turn".into());
+    let summary = LiveSummary::bridge(ChannelId::new(channel), &state, 0, Outcome::Completed, None);
+    post_live(&gateway, &ProviderKind::Codex, summary).await;
     assert_eq!(gateway.posts(), ["-# ✅ 완료"]);
 }
 

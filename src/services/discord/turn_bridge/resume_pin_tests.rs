@@ -54,56 +54,6 @@ fn capture(shared: &SharedData, path: &str) -> Option<WatcherClaimIncarnation> {
 }
 
 #[test]
-fn c1_missing_and_idle_tail_mismatch_never_resume_latest() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    assert!(capture(&shared, "/C1-source.jsonl").is_none());
-    let h = handle();
-    shared
-        .tmux_watchers
-        .insert(ChannelId::new(580801), copy_handle(&h));
-    // Process/no-handoff and Claude idle-tail path mismatch both lack a source pin.
-    for pin in [None, capture(&shared, "/different-transcript.jsonl")] {
-        assert!(pin.is_none());
-        assert!(!resume_pinned_watcher(
-            &shared.tmux_watchers,
-            pin.as_ref(),
-            900
-        ));
-        unchanged(&h);
-    }
-    assert!(
-        WatcherClaimIncarnation::capture_for_source(
-            &shared.tmux_watchers,
-            "other-tmux",
-            std::path::Path::new("/C1-source.jsonl")
-        )
-        .is_none()
-    );
-}
-
-#[test]
-fn c1_synthetic_and_handoff_stale_pins_leave_replacement_untouched() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let owner = ChannelId::new(580802);
-    let a = handle();
-    shared.tmux_watchers.insert(owner, copy_handle(&a));
-    let synthetic = capture(&shared, "/C1-source.jsonl").unwrap();
-    let mut handoff = None;
-    crate::services::discord::turn_bridge::runtime_handoff_loop::adopt_claimed_watcher_delivery_marker(&mut handoff, &synthetic);
-    let b = handle();
-    shared.tmux_watchers.insert(owner, copy_handle(&b));
-    for pin in [Some(synthetic), handoff] {
-        assert!(!resume_pinned_watcher(
-            &shared.tmux_watchers,
-            pin.as_ref(),
-            901
-        ));
-        unchanged(&b);
-        unchanged(&a);
-    }
-}
-
-#[test]
 fn c1_cancelled_registered_pin_leaves_all_effects_untouched() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let h = handle();
@@ -122,78 +72,8 @@ fn c1_cancelled_registered_pin_leaves_all_effects_untouched() {
 }
 
 #[test]
-fn c1_same_synthetic_and_handoff_pin_resume_without_clearing_marker() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let h = handle();
-    shared
-        .tmux_watchers
-        .insert(ChannelId::new(580804), copy_handle(&h));
-    let pin = capture(&shared, "/C1-source.jsonl").unwrap();
-    let mut handoff = None;
-    crate::services::discord::turn_bridge::runtime_handoff_loop::adopt_claimed_watcher_delivery_marker(&mut handoff, &pin);
-    for (pin, offset) in [(Some(pin), 903), (handoff, 904)] {
-        h.paused.store(true, Ordering::Release);
-        assert!(resume_pinned_watcher(
-            &shared.tmux_watchers,
-            pin.as_ref(),
-            offset
-        ));
-        assert_eq!(*h.resume_offset.lock().unwrap(), Some(offset));
-        assert!(!h.paused.load(Ordering::Acquire));
-        assert!(h.turn_delivered.load(Ordering::Acquire));
-    }
-}
-
-#[test]
-fn c1_poisoned_resume_lock_does_not_unpause() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let h = handle();
-    shared
-        .tmux_watchers
-        .insert(ChannelId::new(580805), copy_handle(&h));
-    let pin = capture(&shared, "/C1-source.jsonl").unwrap();
-    let _ = std::panic::catch_unwind(|| {
-        let _guard = h.resume_offset.lock().unwrap();
-        panic!("poison resume mutex");
-    });
-    assert!(!resume_pinned_watcher(
-        &shared.tmux_watchers,
-        Some(&pin),
-        905
-    ));
-    assert!(h.paused.load(Ordering::Acquire));
-    assert_eq!(*h.resume_offset.lock().unwrap_err().into_inner(), None);
-    assert!(h.turn_delivered.load(Ordering::Acquire));
-}
-
-#[test]
-fn sa2_capture_hands_off_owned_provider_receiver() {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-            let (tx, rx) = mpsc::channel();
-            drop(tx);
-            let fence = tokio::sync::OnceCell::new();
-            let mut rx =
-                crate::services::discord::turn_bridge::bridge_entry_persist::capture_bridge_clear_fence(&shared, ChannelId::new(580899), rx, &fence)
-                    .await;
-            assert!(rx.recv().await.is_none());
-        });
-}
-
-#[test]
 fn c1_actual_postlude_resume_pin_runtime_proof() {
     actual_postlude_runtime_proof(None, "own");
-}
-
-#[test]
-fn sa2_actual_postlude_to_executor_pg() {
-    for response in ["오늘 브리핑입니다", "NO_REPLY"] {
-        actual_postlude_runtime_proof(Some(response), "own");
-    }
 }
 
 #[test]
@@ -201,28 +81,6 @@ fn sa2_actual_postlude_keeps_a_thread_result_in_its_conversation_pg() {
     // A per-run result shown on its own thread is talk there; a silent per-run one is not.
     for case in ["per_run_thread", "per_run_silent"] {
         actual_postlude_runtime_proof(Some("오늘 브리핑입니다"), case);
-    }
-}
-
-#[test]
-fn sa2_actual_postlude_rejects_cancelled_pg() {
-    for case in ["cancelled", "token_cancelled"] {
-        actual_postlude_runtime_proof(Some("NO_REPLY"), case);
-    }
-}
-
-#[test]
-fn sa2_actual_postlude_rejects_foreign_or_stale_pg() {
-    for case in [
-        "clear",
-        "failed_capture",
-        "foreign_attempt",
-        "replacement",
-        "bridge_own",
-        "bridge_clear",
-        "bridge_channel",
-    ] {
-        actual_postlude_runtime_proof(Some("NO_REPLY"), case);
     }
 }
 

@@ -206,6 +206,12 @@ fn second_clear_before_fresh_verification_survives_release_and_forces_next_launc
     let first = set_clear(&fx, &row);
     let mut second = None;
     let fresh = fresh_turn_before_start(&fx, &row, &old, 0, || {
+        // The launch probe reports its nonce before persisting the Pending row's evidence.
+        // Wait for that write while the provider's SessionStart is still withheld.
+        assert!(wait_for(&fx.finished, "persisted launch evidence", || {
+            matches!(fx.record(), HostedRecord::Known(record)
+                if record.state == HostedState::Pending && record.expected.is_some())
+        }));
         second = Some(set_clear(&fx, &fx.record()));
     });
     let second = second.unwrap();

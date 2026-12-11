@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::services::cluster::intake_turn::IntakeRequest;
+use crate::services::discord::queue_io::input_ingress::{self, IntakeSource};
 
 /// Claimed workers check canonical admission without routing another delivery row.
 /// Only their execution outcome may settle the original delivery.
@@ -52,20 +53,13 @@ pub(crate) async fn execute_intake_turn_core(
     if let Some(stopped) = worker_replay_admission(shared, &request).await {
         return Ok(stopped);
     }
-    if crate::services::discord::queue_io::input_ingress::adopt(
-        shared,
-        &shared.provider,
-        request.channel_id,
-    )
-    .await
-        != Ok(false)
-    {
-        if let Some(intake) = crate::services::discord::queue_io::input_ingress::intake(
+    if input_ingress::adopt(shared, &shared.provider, request.channel_id).await != Ok(false) {
+        if let Some(intake) = input_ingress::intake(
             shared,
             &shared.provider,
             &request,
             uploads.clone(),
-            true,
+            IntakeSource::RoutedWorker,
             false,
         )
         .await
@@ -194,6 +188,3 @@ mod preserve_cancel_tests;
 
 #[cfg(all(test, unix))]
 mod goal_fresh_pg_tests;
-
-#[cfg(all(test, unix))]
-mod dispatch_guard_pg_tests;

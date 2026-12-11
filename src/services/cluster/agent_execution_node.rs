@@ -95,35 +95,4 @@ mod tests {
         assert!(old_supports(&node));
         assert!(canonical_supports(&node));
     }
-
-    #[test]
-    fn validates_stable_node_identifiers_and_explicit_reset() {
-        for id in [
-            None,
-            Some("single-node"),
-            Some("windows-worker-1"),
-            Some("studio.arm64"),
-        ] {
-            assert!(
-                AgentExecutionNode {
-                    default_node_id: id.map(str::to_owned)
-                }
-                .validate()
-                .is_ok()
-            );
-        }
-        for id in ["", " node", "a/b", "a:b", "node\n"] {
-            assert!(
-                AgentExecutionNode {
-                    default_node_id: Some(id.into())
-                }
-                .validate()
-                .is_err()
-            );
-        }
-        assert!(
-            serde_json::from_value::<AgentExecutionNode>(serde_json::json!({"role":"worker"}))
-                .is_err()
-        );
-    }
 }

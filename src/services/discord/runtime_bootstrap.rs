@@ -2,7 +2,6 @@ use super::catch_up::tenure_gate::boot_catch_up;
 use super::{health, *};
 use crate::services::cluster::node_registry::GatewayWaiterGuard;
 
-#[cfg(unix)]
 mod boot_sigterm;
 mod deferred_restart;
 mod framework_setup;
@@ -25,7 +24,7 @@ mod missing_marker_tests;
 mod o_writer_host;
 mod orphan_recovery;
 mod owner_cleanup;
-mod owner_execution;
+pub(super) mod owner_execution;
 mod queued_placeholders;
 mod queued_recovery;
 
@@ -236,6 +235,30 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let boot_config = bot_boot_settings();
     let modules = boot_config.cluster.runtime_profile.modules();
 
+    let _gateway_candidate = if let Some(pool) = pg_pool.as_ref().filter(|_| modules.gateway) {
+        let candidate =
+            crate::services::cluster::intake_worker_capabilities::GatewayCandidate::register(
+                provider.as_str(),
+                &token_hash,
+            );
+        if boot_config.cluster.enabled {
+            let instance_id =
+                crate::services::cluster::node_registry::resolve_instance_id(&boot_config.cluster);
+            if let Err(error) =
+                crate::services::cluster::node_registry::refresh_worker_node_runtime_capabilities(
+                    pool,
+                    &instance_id,
+                )
+                .await
+            {
+                tracing::warn!(%error, "GATEWAY-LEASE: could not publish startup candidate");
+            }
+        }
+        Some(candidate)
+    } else {
+        None
+    };
+
     // Cleanup stale Discord uploads on process start
     cleanup_old_uploads(UPLOAD_MAX_AGE);
 
@@ -304,6 +327,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     if let Some(root) = replay_restart {
         let _ = shared.restart.replay_restart.set(root);
     }
+    let _ = shared.http.cached_bot_token.set(token.to_string());
     // Sole boot owner of loader-verdict row retirement: every runtime shape
     // passes here after the generation is allocated and before any mint surface.
     // Only the utility branch leaves earlier: it builds no runtime or mint surface. Its
@@ -319,18 +343,6 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     super::turn_presence::supervisor::register(&provider, &confirmed);
     super::tui_prompt_relay::spawn_tui_prompt_relay(shared.clone(), provider.clone());
 
-    // Phase 5.2 of intake-node-routing (issue #2009): populate
-    // `cached_bot_token` BEFORE the gateway lease check so the
-    // standby-side response path (`turn_bridge` tmux watcher,
-    // placeholder edits) can build a REST `Arc<Http>` via
-    // `shared.serenity_http_or_token_fallback()` even when
-    // `cached_serenity_ctx` stays empty (no gateway runtime).
-    //
-    // On the leader the OnceCell is also set later inside the poise
-    // setup callback — that second `set` is a no-op (`OnceCell::set`
-    // returns Err on already-set), preserving the leader's existing
-    // semantics.
-    let _ = shared.http.cached_bot_token.set(token.to_string());
     // Presence sends only after the token is set, and only where turn mode is configured.
     if tui_o.turn.selects_any() {
         super::turn_presence::supervisor::spawn(shared.clone(), provider.clone());
@@ -375,9 +387,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     )
     .await;
     if !gateway_outcome.starts_provider_runtime() {
-        // Lease ownership is unknown. No intake worker or restart poller has
-        // been spawned, so this health-blind SharedData cannot outlive run_bot.
-        shutdown_remaining.fetch_sub(1, Ordering::AcqRel);
+        gateway_outcome.release_boot_slot(&shared);
         return;
     }
 
@@ -403,9 +413,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
             // Keep the shutdown slot: its poller or SIGTERM handler consumes it exactly once.
             return;
         }
-        GatewayLeaseOutcome::Failed => {
-            unreachable!("failed lease outcomes return before provider runtime startup")
-        }
+        _ => unreachable!("lease outcomes without a runtime have already released their slot"),
     };
 
     // Register and fence the gateway runtime before it can admit intake-worker

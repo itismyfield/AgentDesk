@@ -156,25 +156,6 @@ fn tail_source<L: Into<PaneLiveness>>(
     )
 }
 
-#[cfg(test)]
-pub(super) fn tail_with_clock<L: Into<PaneLiveness>>(
-    location: (&Path, u64, Option<String>),
-    sender: &Sender<StreamMessage>,
-    is_alive: impl FnMut() -> L,
-    options: RolloutTailOptions,
-    clock: &impl TailClock,
-) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    tail_source_with_clock(
-        RolloutSource::Follow,
-        location,
-        sender,
-        None,
-        is_alive,
-        options,
-        clock,
-    )
-}
-
 fn tail_source_with_clock<L: Into<PaneLiveness>>(
     source: RolloutSource,
     (rollout_path, mut start_offset, mut initial_session_id): (&Path, u64, Option<String>),
@@ -420,6 +401,7 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                     turn,
                     &accept,
                     &mut pane_is_alive,
+                    || clock.sleep(Duration::from_millis(100)),
                 ) {
                     Some(Some(ended)) => {
                         return Ok((ended, outcome(&state, seek_offset, &current_path)));
@@ -691,4 +673,4 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
 
 #[cfg(test)]
 #[path = "following_source_tests.rs"]
-mod tests;
+pub(super) mod tests;

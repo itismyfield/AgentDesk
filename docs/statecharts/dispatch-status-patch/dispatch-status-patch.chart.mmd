@@ -1,0 +1,10 @@
+stateDiagram-v2
+    state "Pending or dispatched" as Active
+    state "Completed, failed or cancelled" as Terminal
+    [*] --> Active
+    [*] --> Terminal
+    Active --> Active: Apply a different active status
+    Active --> Terminal: Apply failed or cancelled
+    Active --> Active: SameStatus with zero writes
+    Terminal --> Terminal: SameStatus with zero writes (failed or cancelled)
+    Terminal --> Terminal: RejectTerminal with zero writes

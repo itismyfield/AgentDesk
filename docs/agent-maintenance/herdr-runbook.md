@@ -12,9 +12,11 @@
 
 ### 1.1 실행 선택
 
-`session_hosts.herdr.channels`는 채널 ID를 endpoint key에 연결한다. Endpoint에는 `execution_node`, `socket_path`, `herdr_home`, `herdr_session`이 필요하다. Endpoint 경로는 절대경로여야 하며, 채널은 등록된 Claude 또는 Codex TUI 채널이어야 한다. 이 설정은 부팅 시 고정된다.
+`session_hosts.herdr.channels`는 채널 ID를 endpoint key에 연결한다. `session_hosts.herdr.default_endpoint`는 별도 지정이 없는 Claude·Codex TUI 채널에 적용한다. `session_hosts.tmux_channels`에 넣은 Discord ID는 tmux를 사용한다. 두 명시 목록에 같은 ID가 있거나 존재하지 않는 endpoint를 참조하면 설정 로딩이 실패한다. 이 설정은 부팅 시 고정된다.
 
-근거: `src/config/session_hosts.rs:33`, `:49`, `:165`, `:191`, `:225`, `:252`.
+`legacy_dedicated` endpoint에는 `execution_node`, 절대경로인 `socket_path`와 `herdr_home`, `herdr_session`이 필요하다. 기본 endpoint를 생략해도 기존 설정으로 부팅할 수 있다. `config audit --dry-run`은 기본 endpoint가 없을 때 미배정 TUI 채널 ID를 오류에 표시한다. tmux 전용 설치에서는 모든 Claude·Codex TUI 채널을 `tmux_channels`에 지정한다.
+
+근거는 `src/config/session_hosts.rs`의 `validate_effective`와 `audit_tui_hosts`다.
 
 이 노드는 `execution_node`가 자신의 `cluster.instance_id`와 같은 endpoint만 등록한다. 다른 노드의 endpoint를 지정한 턴은 `endpoint_not_local(...)`로 거절된다. Adapter가 원격 Unix socket에 직접 연결하거나 다른 노드에서 대신 실행한다고 해석하지 않는다.
 
@@ -31,6 +33,7 @@
 | 항목 | 미설정 또는 미충족 시 동작 | 적용 및 의미 |
 |---|---|---|
 | `session_hosts.herdr.endpoints`, `.channels` | 빈 map | 부팅 고정. 변경 반영에는 dcserver 재시작 필요 |
+| `session_hosts.herdr.default_endpoint`, `session_hosts.tmux_channels` | 기본 배정 없음, 예외 목록 비어 있음 | 부팅 고정. Herdr로 배정되는 provider의 실행 스위치와 O writer 준비 상태 확인 |
 | `runtime.herdr_turn_enabled` | false | Claude Herdr 턴 실행 허용. live 설정을 읽음 |
 | `runtime.herdr_codex_turn_enabled` | false | Codex Herdr 턴 실행 허용. 꺼져 있으면 unsupported provider로 거절 |
 | `runtime.herdr_cancel_enabled` | false | 요청 스위치. 현재 생산 빌드에서는 true여도 Escape 전달 불가 |
@@ -108,7 +111,7 @@ AgentDesk가 이 노드의 `legacy_dedicated` endpoint가 선언한 `<herdr_home
 | `herdr_job_env_mismatch` | 실행 중 서버의 `HERDR_CONFIG_PATH`·`XDG_CONFIG_HOME`이 선언한 home과 다르다. job 정의를 고치고 계획 재시작한다 |
 | `herdr_config_observation_stale` | 점검 기록이 90초 넘게 갱신되지 않았다. dcserver 로그의 점검 task를 확인한다 |
 
-health의 기존 `herdr.restart_required`는 BOOT와 live `session_hosts` 차이(dcserver 재시작 필요)이며 위 사유와 다른 의미다.
+`herdr.restart_required`는 부팅 후보와 현재 설정의 차이를 표시한다. 기본 endpoint를 쓰는 경우 agent 바인딩 변경으로 해석된 배정이 달라져도 재시작이 필요하다. migration 진단이 있으면 `herdr.candidate_channels`에는 후보의 Discord 채널 ID와 endpoint key가, `herdr.configured_channels`에는 실제로 설치된 Herdr 채널 ID가 표시된다.
 
 **launchd job 점검.** macOS의 `agentdesk doctor`는 `~/Library/LaunchAgents/com.agentdesk.herdr.plist`의 `Label`과 `EnvironmentVariables`의 `HERDR_CONFIG_PATH`·`XDG_CONFIG_HOME`이 `<herdr_home>/config.toml`·`<herdr_home>/xdg`를 가리키는지 읽기만 하고 불일치·누락·읽기 실패·여러 전용 home의 대응 불명을 보고한다. 이 결과는 다음 시작 정의일 뿐이며 실행 중 서버의 판정은 E7이 한다. doctor는 job을 설치·수정·load·재시작하지 않는다.
 
@@ -462,6 +465,13 @@ admission stop-file 설정·해제는 파일 시스템 운영 조치다. 전용 
 
 운영 변경 후 별도로 승인된 시험 채널에서 수행한다. 아래 하네스는 입력을 보내거나 관측 파일을 생성한다. 문서 작성만을 위해 실행하지 않는다. 일반 제출 중단과 시험 입력 허용을 별도로 관리하고, 시험 전에 Herdr admission이 `open`인지 확인한다.
 
+### 기본 endpoint 배포 검증 (#8681)
+
+1. 배포 SHA와 실행 노드를 기록한다. Herdr 기본 배정 시험 채널은 두 명시 목록에서 제외하고, tmux 시험 채널은 `tmux_channels`에 지정한다. 해당 provider의 실행 스위치와 O writer 준비 상태를 확인한 뒤 `config audit --dry-run`을 실행한다.
+2. dcserver 재시작 후 `/api/health/detail`의 `herdr.configured_channels`와 두 시험 채널을 대조한다. Herdr admission은 `open`이고 migration 거절 없이 후보 배정이 적용되어야 한다.
+3. 기본 배정 채널에서 단일 시험 입력(E-1)을 완료한 후 실행 노드의 `<ADK> herdr status`로 같은 채널의 새 nonce를 확인한다. `provider="claude"`, `state="bound"`, `pane="provider_running"`, `launch_evidence="recorded"`, `input_hold=null`을 확인한다. tmux 예외 채널은 시험 입력 완료와 실제 tmux 세션을 확인한다. pipe 셀은 tmux wrapper의 pipe 입력을 확인한다.
+4. 재시작과 관측 시각, 채널과 nonce, 상태 행, E2E 리포트 경로를 남긴다.
+
 ### 6.1 첫 Claude gate
 
 공통 인자는 다음과 같다.
@@ -616,10 +626,10 @@ Claude와 Codex 실행기는 생산 dispatch에 연결되어 있지만 각각 �
 |---|---|---|---|
 | 지속 실행용 workspace·pane 생성 | tmux 생성 `src/services/platform/tmux.rs:153`; provider 호출 예 `src/services/claude.rs:2852`, `src/services/codex.rs:2220` | provider dispatch `provider_dispatch.rs:358`, `:416`, `:435` → provider Herdr 실행기 → `src/services/herdr_launch.rs:302` → `src/services/session_host/herdr/launch_host.rs:122`의 `workspace.create`·`pane.send_input`. Herdr는 pane 실행 기반을 제공하고 AgentDesk는 실행 준비·Pending 선기록·위치·실행 증거를 소유 | **운영 연결됨**, provider 스위치 조건부. [R-U-01], [R-U-02], [R-U-03] |
 | 첫 prompt·후속 입력과 키 전달 | tmux 입력 `src/services/session_host/tmux_host.rs:96`, `:104`; legacy warm 소비자 `src/services/claude_tui/hosting/host_draft.rs:29` | provider dispatch `provider_dispatch.rs:358`, `:416`, `:435` → Claude `src/services/claude/herdr_turn.rs:166`, `:611` 또는 Codex `src/services/codex/herdr_turn.rs:147`, `:394`, `:529` → `HerdrTarget` mutation gate → `pane.send_text`·bracketed paste·`pane.send_keys`·`pane.send_input` (`src/services/session_host/herdr_gate.rs:386`, `:394`, `:404`, `:418`, `:424`). 対象 검증·입력 불명확 시 hold·턴 의미는 AgentDesk 책임 | **운영 연결됨**, admission·gate 조건부. [R-U-02], [R-U-03], [R-U-11], [R-U-13] |
-| 기록된 실행의 pane 존재·root/provider 프로세스 증거 조회 | legacy restart probe `src/services/discord/recovery_engine/tmux_probe.rs:28` | rehydration `src/services/discord/tui_prompt_relay/rehydration.rs:277`, `:457` → restart reader `src/services/discord/recovery_engine/herdr_reader.rs:181`, `:295` → `SocketHerdrReader::of/read_pane` (`:36`, `:51`, `:55`) → registry view `src/services/session_host/herdr_registry.rs:251` → `HerdrPaneView::read_execution` (`src/services/session_host/herdr_gate.rs:554`) → `session.snapshot` (`:565`)·`pane.process_info` (`:481`, `:575`)と OS 시작 식별. 동일 서버와 저장된 실행의 대조는 AgentDesk 책임 | **운영 연결됨**. 공통 liveness·cwd·PID facade 전체의 이전으로 집계하지 않음. [R-U-08], [R-U-09] |
+| 기록된 실행의 pane 존재·root/provider 프로세스 증거 조회 | 공용 호스트 관측을 사용하는 `restart_execution_alive` (`src/services/discord/recovery_engine.rs`) | rehydration `src/services/discord/tui_prompt_relay/rehydration.rs:277`, `:457` → restart reader `src/services/discord/recovery_engine/herdr_reader.rs:181`, `:295` → `SocketHerdrReader::of/read_pane` (`:36`, `:51`, `:55`) → registry view `src/services/session_host/herdr_registry.rs:251` → `HerdrPaneView::read_execution` (`src/services/session_host/herdr_gate.rs:554`) → `session.snapshot` (`:565`)·`pane.process_info` (`:481`, `:575`)と OS 시작 식별. 동일 서버와 저장된 실행의 대조는 AgentDesk 책임 | **운영 연결됨**. 공통 liveness·cwd·PID facade 전체의 이전으로 집계하지 않음. [R-U-08], [R-U-09] |
 | 운영 상태·은퇴를 위한 기록된 pane 조회 | legacy 상태·종료 관측 | `<ADK> herdr status`·`retire`의 CLI 경로 (`src/cli/herdr.rs:171`, `:199`, `:299`) → registry view → `HerdrPaneView::read_execution` → `session.snapshot`·`pane.process_info`. 상태 해석·종료 증명·Retired CAS·hold 해제는 AgentDesk 책임 | **운영 연결됨**. 상태 조회와 진행 턴 완료는 구분. [R-U-02], [R-U-03], [R-U-12] |
 | Codex composer 화면 관측 | legacy tmux 화면 capture `src/services/session_host/tmux_host.rs:116` | Codex dispatch `provider_dispatch.rs:416`, `:433` → Codex first/followup (`src/services/codex/herdr_turn.rs:415`, `:548`) → `empty_composer/composer_ready` (`:342`, `:319`, `:325`) → `HerdrTarget::capture` (`src/services/session_host/herdr_gate.rs:440`) → capture request `src/services/session_host/herdr/contract.rs:209`, `:216` → `pane.read`. composer 준비·draft·modal 판정은 AgentDesk 책임 | **운영 연결됨**. `HerdrHost.capture_screen` 생산 연결과 별개. [R-U-03], [R-U-13] |
-| dcserver 재시작 후 같은 실행에 재접속 | legacy probe·retry `src/services/discord/recovery_engine/tmux_probe.rs:28` | rehydration `rehydration.rs:277`, `:457` → restart reader `herdr_reader.rs:181` → 위 reader/view의 Herdr 관측 → source attach `src/services/discord/tui_prompt_relay/herdr_source.rs:271`, `:300`. source 재등록·cursor·불일치 시 withholding은 AgentDesk 책임 | **운영 연결됨**. 재시작 연속성 [R-U-08]. 책임 전체가 Herdr로 이전된 것은 아님 |
+| dcserver 재시작 후 같은 실행에 재접속 | 재시작 실행 확인 `restart_execution_alive` (`src/services/discord/recovery_engine.rs`) | rehydration `rehydration.rs:277`, `:457` → restart reader `herdr_reader.rs:181` → 위 reader/view의 Herdr 관측 → source attach `src/services/discord/tui_prompt_relay/herdr_source.rs:271`, `:300`. source 재등록·cursor·불일치 시 withholding은 AgentDesk 책임 | **운영 연결됨**. 재시작 연속성 [R-U-08]. 책임 전체가 Herdr로 이전된 것은 아님 |
 | 명시적 강제 종료 | tmux kill `src/services/platform/tmux.rs:399` | 운영자 route `src/server/routes/herdr_terminate.rs:37`, `:89` → `terminate_registered_herdr`·`terminate_explicit_herdr` (`src/services/discord/herdr_terminate.rs:442`, `:299`) → nonce·owner 검증 (`:315`) → target 종료 gate `src/services/session_host/herdr_gate.rs:341`, `:352` → `pane.close`. 종료 재조회·Retired 전환·hold 해제·턴 정산은 AgentDesk 책임 (`herdr_terminate.rs:416`, `:420`, `:423`) | **운영 연결됨**, 별도 스위치·운영자 권한 조건부. [R-U-12] |
 | Claude provider 대화 초기화 | 일반 Discord `/clear`·`!clear` | `src/services/discord/commands/control/clear_teardown.rs`의 일반 clear: 세션 종료·selector 초기화·전사 경계 기록 | native clear는 **은퇴(#7266)**. 일반 clear 경로 유지. [R-U-02] |
 
@@ -702,7 +712,7 @@ H3 probe 이전은 이번 축소 실적으로 계산하지 않는다. 해당 변
 | tmux/process driver와 Herdr turn driver | `TurnHost`로 분기. Herdr branch는 즉시 반환하고 다른 driver로 fallback하지 않음. 살아 있는 Herdr record가 있는 미설정 채널도 tmux로 넘기지 않음. `src/services/discord/router/message_handler/provider_dispatch.rs:188`; `src/services/turn_host.rs:91`, `:140` | 기존 모드 유지 범위로 보존. 동일 요청의 이중 실행은 [R-U-05], [R-U-08], [R-U-10]에서 실측. 저장소 전체 호출부 판정은 [R-U-17] |
 | 공통 `HerdrHost` 입력 메서드와 `HerdrTarget` mutation 경로 | registry의 공개 host는 입력·키·interrupt를 거절. 제품 입력은 대상 실행 gate를 소비. `src/services/session_host/herdr_registry.rs:48`, `:81`, `:89`; `src/services/session_host/herdr_gate.rs:424` | raw host 우회와 각 facade의 생산 소비자는 **호출부 감사**로 확인. [R-U-17]. 실기기 성공만으로 우회 경로 부재를 판정하지 않음 |
 | legacy warm draft 재생성과 Herdr 후속 입력 | legacy warm host는 tmux 전용. Herdr는 provider turn에서 Bound 실행으로 후속 입력. `FollowupHost::herdr` 생성자만으로 legacy 재생성 경로 이전을 인정하지 않음. `src/services/claude_tui/hosting/host_draft.rs:29`, `:40`, `:59`; `src/services/claude/herdr_turn.rs:166`; `src/services/codex/herdr_turn.rs:147` | 사용처·대체 동작을 [R-U-17], [R-U-18]에서 확인. 현재 삭제 대상으로 확정하지 않음 |
-| legacy restart probe와 Herdr restart reader | legacy probe는 다른 host를 probe·retry하지 않는 계약. Herdr reader는 기록된 local pane을 읽음. `src/services/discord/recovery_engine/tmux_probe.rs:28`; `src/services/discord/recovery_engine/herdr_reader.rs:26` | 코드 경계는 [R-U-17], 단절·서버 교체 시 실제 중복 복구는 [R-U-08], [R-U-09], [R-U-10]에서 확인 |
+| legacy restart probe와 Herdr restart reader | 호스트 인식 복구는 실행을 확인할 수 없으면 기존 행을 보존함. Herdr reader는 기록된 local pane을 읽음. `restart_execution_alive` (`src/services/discord/recovery_engine.rs`); `src/services/discord/recovery_engine/herdr_reader.rs:26` | 코드 경계는 [R-U-17], 단절·서버 교체 시 실제 중복 복구는 [R-U-08], [R-U-09], [R-U-10]에서 확인 |
 | 세션 보존형 stop과 운영자 terminate | Escape stop은 production settlement hard-false로 휴면. terminate는 별도 스위치·권한 뒤 close·종료 확인·은퇴·정산 수행. `src/services/provider/cancel_token_claude_interrupt.rs:581`, `:598`; `src/services/discord/herdr_terminate.rs:298`, `:417` | stop 연결과 취소 계약은 [R-U-04], terminate는 [R-U-12]. stop을 pane close로 대체하지 않음 |
 | 기존 intake 전달과 delegated channel home | home row가 있으면 holder·epoch로 기존 `route_to_instance` 사용. worker는 같은 epoch의 intake open을 재확인. Herdr transport는 대상 노드의 Unix socket 사용. `src/services/cluster/intake_router_hook.rs:134`, `:232`; `src/services/cluster/intake_worker.rs:550`; `src/services/session_host/herdr/transport.rs:80` | 확인한 경로는 **기존 intake → 지정 holder → local Herdr socket**. 중앙 원격 Herdr 직접 제어의 필요·부재와 불필요한 이중 경로 여부는 저장소 전체 생산 호출부 감사 [R-U-17]로 판정 |
 

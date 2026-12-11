@@ -17,13 +17,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[path = "owner_input_effort_refused_tests.rs"]
-mod effort_refused_tests;
-
-pub(super) const PROMPT: &str = "owner busy question";
+pub(in super::super) const PROMPT: &str = "owner busy question";
 pub(super) const AUTHOR: &str = "7";
 pub(super) const NAME: &str = "tester";
-const BUSY: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
+pub(in super::super) const BUSY: &str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
     {\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n";
 const IDLE: &str = "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
 /// Short confirm windows; a lock retry list, without which the busy entry never takes the lock.
@@ -34,9 +31,22 @@ static OWNER_TIMING: Timing = Timing {
     confirm_poll: Duration::from_millis(10),
 };
 
-type Answer = tokio::sync::oneshot::Sender<Result<(), String>>;
-/// The handoffs a rig's drive made, each waiting for this thread's answer.
-pub(super) type Inbox = std::sync::mpsc::Receiver<(Front, Answer)>;
+/// The handoffs a drive made, each waiting for this thread's answer.
+pub(super) type Inbox = std::sync::mpsc::Receiver<(Front, Settled)>;
+
+fn handoff_inbox() -> (Handoff, Inbox) {
+    let (fronts, inbox) = std::sync::mpsc::channel();
+    let fronts = std::sync::Mutex::new(fronts);
+    let handoff: Handoff = Arc::new(move |front| {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let sent = fronts.lock().unwrap().send((front, reply));
+        Box::pin(async move {
+            sent.map_err(|e| e.to_string())?;
+            answer.await.map_err(|e| e.to_string())?
+        })
+    });
+    (handoff, inbox)
+}
 
 pub(super) struct Rig {
     pub(super) f: Fixture,
@@ -56,12 +66,35 @@ pub(super) struct Rig {
 
 /// A known pane over `transcript` and an owner with one admitted original.
 fn rig(name: &str, channel: u64, mode: &str, before: String, transcript: &str) -> Rig {
+    rig_with_id(
+        name,
+        channel,
+        mode,
+        before,
+        transcript,
+        synthetic_id(channel),
+    )
+}
+
+fn synthetic_id(channel: u64) -> u64 {
+    8_000_000_000_000_005_000 + channel % 1000
+}
+
+/// As `rig`, with the admitted original under message `id`.
+fn rig_with_id(
+    name: &str,
+    channel: u64,
+    mode: &str,
+    before: String,
+    transcript: &str,
+    id: u64,
+) -> Rig {
     let f = Fixture::after_shared_test_env_lock();
     let nonce = format!("{:032x}", channel);
     let shown =
         crate::services::claude_tui::busy_inject::frame("discord", AUTHOR, NAME, &nonce, PROMPT);
     let renderer = renderer_with(&f, name, mode, before, transcript, &shown);
-    owned(f, name, channel, renderer, "claude")
+    owned_with_id(f, name, channel, renderer, "claude", id)
 }
 
 /// An owner with one admitted original over the `provider` pane in session `name`. Its tmux fails
@@ -73,6 +106,17 @@ pub(super) fn owned(
     channel: u64,
     renderer: std::path::PathBuf,
     provider: &str,
+) -> Rig {
+    owned_with_id(f, name, channel, renderer, provider, synthetic_id(channel))
+}
+
+fn owned_with_id(
+    f: Fixture,
+    name: &str,
+    channel: u64,
+    renderer: std::path::PathBuf,
+    provider: &str,
+    id: u64,
 ) -> Rig {
     let nonce = format!("{:032x}", channel);
     let pane = f.tmux(&[
@@ -130,7 +174,6 @@ pub(super) fn owned(
     let entered = runtime.enter();
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let id = 8_000_000_000_000_005_000 + channel % 1000;
     let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
         "message_id":id,"channel_id":channel,"source_message_ids":[id],
         "queued_generation":1,"text":PROMPT,"queue_notice_claimed":false}))
@@ -351,36 +394,7 @@ impl Rig {
         ) -> Result<(), String>,
     ) -> Result<(), String> {
         let host = TurnHost::Tmux;
-        let turn = StreamingTurn {
-            pool: self.pool.get(),
-            registration_origin: None,
-            agy_foreground: None,
-            shared: None,
-            provider,
-            prompt: PROMPT,
-            session_id: None,
-            working_dir: "/tmp",
-            system_prompt: None,
-            allowed_tools: &[],
-            cancel: Arc::new(CancelToken::new()),
-            codex_observation: None,
-
-            tmux_session_name: pane,
-            teardown: None,
-            host: &host,
-            channel_id: self.channel,
-            model: None,
-            native_fast_mode: None,
-            effort: None,
-            codex_goals: None,
-            compact_percent: None,
-            compact_lower_bound_tokens: 0,
-            compact_token_limit: None,
-            cache_ttl_minutes: None,
-            dispatch_type: None,
-            force_fresh: false,
-            submission: None,
-        };
+        let turn = tmux_test_turn(self.pool.get(), provider, &host, self.channel, pane, PROMPT);
         let (sender, _receiver) = std::sync::mpsc::channel();
         let _entered = self.runtime.enter();
         run(turn, sender)
@@ -425,16 +439,7 @@ impl Rig {
 
     /// The owner's drive on this rig, whose every handoff this thread answers through `serve`.
     pub(super) fn drive(&self) -> (Arc<Drive>, Inbox) {
-        let (fronts, inbox) = std::sync::mpsc::channel::<(Front, Answer)>();
-        let fronts = std::sync::Mutex::new(fronts);
-        let handoff: Handoff = Arc::new(move |front| {
-            let (reply, answer) = tokio::sync::oneshot::channel();
-            let sent = fronts.lock().unwrap().send((front, reply));
-            Box::pin(async move {
-                sent.map_err(|e| e.to_string())?;
-                answer.await.map_err(|e| e.to_string())?
-            })
-        });
+        let (handoff, inbox) = handoff_inbox();
         let drive = Drive {
             notice: None,
             mailbox: self.mailbox.clone(),
@@ -462,15 +467,6 @@ impl Rig {
         let result = self.handoff(front, provider.clone(), *phase, &self.transcript());
         let _ = reply.send(result.clone());
         Some(result)
-    }
-
-    /// The original kept at the queue front for the next wake with no attempt bound, and no key sent.
-    pub(super) fn waits_not_sent(&self) {
-        let snapshot = self.snapshot();
-        assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-        assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
-        assert_eq!(snapshot["items"][0]["text"], PROMPT, "{snapshot}");
-        assert!(self.events().is_empty(), "no key: {:?}", self.events());
     }
 
     /// Content may have gone: the head stays, Unknown, and nothing is queued or sent again.
@@ -743,15 +739,198 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
         Enter to confirm · Esc to cancel\n";
     let rig = rig("oc-keyed", 7_272_518, "startup", dialog.into(), IDLE);
     let _driver = rig.trace_driver();
-    start_failure::fail_prompt_load_after_startup(&rig);
     let owner = rig.f.root.path().join("oc-keyed-marker");
     fs::write(&owner, "owner").unwrap();
-    let result = rig.fresh_owned(&owner, None);
+    let result = start_failure::run_keyed_load_refusal(&rig, &owner);
     assert!(result.is_err(), "{result:?}");
     assert_eq!(rig.events(), ["Enter"]);
     rig.uncertain();
     assert!(matches!(rig.bind(), TurnBind::Armed(_)));
     rig.kept(&owner);
+}
+
+/// A Discord mock, a prior process's posted custody notice `posted` for the rig's original, and
+/// the custody watch over it, on the rig's mailbox.
+struct CustodyWatch {
+    posts: crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
+    server: tokio::task::AbortHandle,
+    _shared: Arc<crate::services::discord::SharedData>,
+}
+
+impl CustodyWatch {
+    fn start(rig: &Rig, posted: u64) -> Self {
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
+        let posts = discord_mock::DiscordMockState::new();
+        posts.allow_channel(rig.channel);
+        let server = rig.runtime.block_on(async {
+            let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
+            let ctx = discord_mock::serenity_context(rest, gateway).await;
+            assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+            server.abort_handle()
+        });
+        let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+        let input = rig.original.message_id;
+        let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
+            .unwrap()
+            .with_extension("custody-notices");
+        fs::create_dir_all(&notices).unwrap();
+        posts.seed_message(posted, "custody notice from prior process");
+        fs::write(
+            notices.join(format!("{input}.json")),
+            json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string(),
+        )
+        .unwrap();
+        let http = shared.serenity_http_or_token_fallback().unwrap();
+        {
+            let _entered = rig.runtime.enter();
+            crate::services::discord::router::intake_dispatch::watch_notice_sources(
+                (&shared, &http),
+                &ProviderKind::Claude,
+                channel,
+                poise::serenity_prelude::MessageId::new(input),
+                [],
+            );
+        }
+        Self {
+            posts,
+            server,
+            _shared: shared,
+        }
+    }
+
+    /// The notice is still up after the watch has rechecked twice.
+    fn assert_kept(&self, posted: u64, why: &str) {
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!self.posts.deleted().contains(&posted), "{why}");
+    }
+
+    fn assert_deleted(&self, rig: &Rig, posted: u64, what: &str) {
+        rig.runtime
+            .block_on(crate::test_support::wait::poll_within(
+                async || {
+                    self.posts
+                        .deleted()
+                        .contains(&posted)
+                        .then_some(())
+                        .ok_or_else(|| "custody notice still visible".to_string())
+                },
+                Duration::from_secs(8),
+                what,
+            ))
+            .unwrap();
+    }
+}
+
+impl Drop for CustodyWatch {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// An unconfirmed input the owner moved from its queue into retention keeps its custody notice;
+/// only the owner's delivered settle lets the watch delete it.
+#[test]
+fn retained_unconfirmed_input_keeps_its_custody_notice_until_settled() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dialog = "Resume from summary\n❯ 1. Resume from summary\n  2. Resume full session\n\
+        Enter to confirm · Esc to cancel\n";
+    let rig = rig_with_id(
+        "rc-keyed",
+        7_272_597,
+        "startup",
+        dialog.into(),
+        IDLE,
+        1_500_000_000_000_000_597,
+    );
+    let _driver = rig.trace_driver();
+    let owner = rig.f.root.path().join("rc-keyed-marker");
+    fs::write(&owner, "owner").unwrap();
+    assert!(start_failure::run_keyed_load_refusal(&rig, &owner).is_err());
+    rig.uncertain();
+    let due = rig.snapshot()["head_injection"]["confirmation_deadline_ms"]
+        .as_u64()
+        .unwrap_or(0);
+    let retained = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            owner.tick(due)?;
+            owner.json()
+        }))
+        .unwrap();
+    assert_eq!(retained["items"], json!([]), "{retained}");
+    let entry = &retained["retained_inputs"][0];
+    assert_eq!(entry["notice"]["enqueued"], false, "{retained}");
+    let key = json!({"identity": entry["input"]["identity"], "attempt": entry["input"]["attempt"]});
+
+    let watch = CustodyWatch::start(&rig, 301);
+    watch.assert_kept(301, "a retained, unsettled input keeps its custody notice");
+    rig.runtime
+        .block_on(rig.mailbox.v2_request(move |slot| {
+            let key = serde_json::from_value(key).map_err(|e| e.to_string())?;
+            slot.as_mut().ok_or("no owner")?.settle(&key, true, due + 1)
+        }))
+        .unwrap();
+    watch.assert_deleted(&rig, 301, "the delivered settle clears the custody notice");
+}
+
+/// A proven-unsent input kept for a retry keeps its custody notice; once `/cancel-queued` clears
+/// it, nothing will deliver it and the watch deletes the notice.
+#[test]
+fn cancelled_known_not_sent_input_clears_its_custody_notice() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = rig_with_id(
+        "rc-cancel",
+        7_272_598,
+        "normal",
+        view("", false),
+        IDLE,
+        1_500_000_000_000_000_598,
+    );
+    let retained = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            owner.grant_front(&front)?;
+            owner
+                .claim_turn(front.1.message_id, &front)
+                .ok_or("no claim")?;
+            let kind =
+                serde_json::from_value(json!("endpoint_not_local")).map_err(|e| e.to_string())?;
+            let number = owner.claim_number();
+            let members = std::slice::from_ref(&front.1);
+            owner.start_failed(&front, number, members, None, kind, "typed refusal")?;
+            owner.json()
+        }))
+        .unwrap();
+    assert_eq!(
+        retained["retained_inputs"][0]["disposition"], "known_not_sent",
+        "{retained}"
+    );
+
+    let watch = CustodyWatch::start(&rig, 302);
+    watch.assert_kept(
+        302,
+        "a retained retry-required input keeps its custody notice",
+    );
+    // The transition `/cancel-queued` without an ID commits.
+    let cleared = rig
+        .runtime
+        .block_on(rig.mailbox.v2_request(|slot| {
+            slot.as_mut().ok_or("no owner")?.clear_waiting()?;
+            slot.as_ref().ok_or("no owner")?.json()
+        }))
+        .unwrap();
+    assert_eq!(
+        cleared["retained_inputs"][0]["notice"]["kind"], "cleared",
+        "{cleared}"
+    );
+    watch.assert_deleted(&rig, 302, "a cancelled input leaves no custody notice");
 }
 
 /// The turn's inflight row as the running turn records it: its pane and live transcript.
@@ -778,18 +957,37 @@ fn running_row(rig: &Rig, pane: &str) {
 /// attempt; input that never merges, or arrives after the claim, waits for the next.
 #[test]
 fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use crate::test_support::wait::poll_within;
+
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = &rig("hb-unit", 7_272_596, "normal", view("", false), BUSY);
     running_row(rig, &rig.name);
+    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
+    let posts = discord_mock::DiscordMockState::new();
+    posts.allow_channel(rig.channel);
+    let server = rig.runtime.block_on(async {
+        let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
+        let ctx = discord_mock::serenity_context(rest, gateway).await;
+        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+        server.abort_handle()
+    });
     let hand = |front: Front| {
         let owner = (rig.mailbox.clone(), None);
-        let handed = hand_busy(owner, ProviderKind::Claude, (rig.channel, front), None);
+        let handed = hand_busy(
+            owner,
+            ProviderKind::Claude,
+            (rig.channel, front),
+            Some(shared.clone()),
+        );
         rig.runtime.block_on(handed)
     };
     assert_eq!(hand(rig.granted_front()), Ok(()));
     let queue = |offset: u64, text: &str, merge: bool| {
         let mut item = rig.original.clone();
-        item.message_id += offset;
+        item.message_id = 1_500_000_000_000_000_000 + offset;
         item.source_message_ids = vec![item.message_id];
         (item.text, item.merge_consecutive) = (text.into(), merge);
         let ticket = AdmissionTicket::new();
@@ -808,6 +1006,20 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     };
     let (a, b) = (queue(1, "UNIT-A", true), queue(2, "UNIT-B", true));
     let _never_merges = queue(3, "UNIT-C", false);
+    let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
+    let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
+        .unwrap()
+        .with_extension("custody-notices");
+    fs::create_dir_all(&notices).unwrap();
+    for (offset, posted) in [(1, 201), (2, 202)] {
+        let input = 1_500_000_000_000_000_000_u64 + offset;
+        posts.seed_message(posted, "custody notice from prior process");
+        fs::write(
+            notices.join(format!("{input}.json")),
+            json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string(),
+        )
+        .unwrap();
+    }
     assert_eq!(hand(rig.granted_front()), Ok(()));
     let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
     let at = |part: &str| (pasted.matches(part).count(), pasted.find(part));
@@ -818,6 +1030,19 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert!(!pasted.contains("UNIT-C"), "{pasted}");
     assert!(matches!(a(), TurnBind::Settled(_)), "{:?}", a());
     assert_eq!(a(), b(), "one attempt settles both");
+    rig.runtime
+        .block_on(poll_within(
+            async || {
+                let deleted = posts.deleted();
+                (deleted.contains(&201) && deleted.contains(&202))
+                    .then_some(())
+                    .ok_or_else(|| format!("prior custody notices still visible: {deleted:?}"))
+            },
+            Duration::from_secs(6),
+            "busy handoff clears the head and merged follower notices",
+        ))
+        .unwrap();
+    server.abort();
     assert_eq!(
         hand(rig.granted_front()),
         Ok(()),
@@ -841,70 +1066,14 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert_eq!(rig.snapshot()["items"].as_array().unwrap().len(), 1);
 }
 
-#[path = "owner_input_not_sent_tests.rs"]
-mod not_sent;
-
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 
-/// One input admitted, granted and claimed on `channel`'s own owner, carried as the turn the drive's
-/// idle start hands over; the receiver hears that input's settlement.
-pub(in crate::services::discord) async fn claimed_owner_turn(
-    channel: u64,
-    text: &str,
-) -> (
-    OwnerTurn,
-    tokio::sync::oneshot::Receiver<Result<(), String>>,
-) {
-    let registry = Box::leak(Box::new(ChannelMailboxRegistry::default()));
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let path = dir.join(format!("claude/claimed-owner/{channel}.json"));
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
-    let original: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":channel,"channel_id":channel,"source_message_ids":[channel],
-        "queued_generation":1,"text":text}))
-    .unwrap();
-    let admitted = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    use crate::services::discord::queue_io::input_owner::admission::Admission;
-    assert!(matches!(admitted, Admission::Accepted(_)), "{admitted:?}");
-    let granted = mailbox.v2_request(|slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        let front = owner.front().ok_or("no front")?;
-        owner.grant_front(&front).map(|_| front)
-    });
-    let front = granted.await.unwrap();
-    let claim = claim_turn(&mailbox, front.1.message_id, &front).await;
-    let claim = claim.unwrap().expect("the granted front's claim");
-    let (settled, answer) = tokio::sync::oneshot::channel();
-    let owner = OwnerTurn {
-        mailbox,
-        runtime: None,
-        claim,
-        settled,
-        origin: InputOrigin::Discord,
-        late: Default::default(),
-        recovery: Default::default(),
-        refusal: Default::default(),
-    };
-    (owner, answer)
-}
-
 #[path = "owner_input_rollback_tests.rs"]
-mod rollback;
-
-#[path = "owner_input_parent_tests.rs"]
-mod parent;
+pub(in super::super) mod rollback;
 
 #[path = "owner_start_failure_tests.rs"]
 mod start_failure;
-
-#[path = "owner_input_stop_gate_tests.rs"]
-mod stop_gate;
-
-#[path = "owner_input_turn_mode_tests.rs"]
-mod turn_mode;
 
 #[path = "owner_input_settled_front_tests.rs"]
 mod settled_front;
@@ -983,5 +1152,666 @@ fn busy_native_pin_submitted_write_arms_before_its_answer_observer() {
     assert_eq!(events, ["paste", "Enter"]);
 }
 
-#[path = "owner_input_busy_race_tests.rs"]
-mod busy_race_tests;
+mod early_hourglass {
+    use super::*;
+    use crate::config::TestRuntimeRootGuard;
+    use crate::services::cluster::intake_turn::{IntakeRequest, TurnKind};
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::queue_io::input_owner::ingress::{self, BEFORE_RESUME, Intake};
+    use crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests;
+    use crate::services::discord::turn_view_reconciler::{
+        TurnViewTarget, note_intake_turn_started_current,
+    };
+    use crate::services::discord::{
+        SharedData, make_shared_data_for_tests, queue_dispatch, queue_io,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use poise::serenity_prelude::{ChannelId, Http, MessageId, UserId};
+    use std::{cell::RefCell, sync::atomic::Ordering};
+    use tokio::sync::oneshot;
+
+    const FIRST: u64 = 100_000_000_839_801;
+    const SECOND: u64 = 100_000_000_839_802;
+
+    async fn ready(channel: ChannelId) -> Arc<SharedData> {
+        ready_with(make_shared_data_for_tests(), channel).await
+    }
+
+    async fn ready_with(shared: Arc<SharedData>, channel: ChannelId) -> Arc<SharedData> {
+        shared.restart.reconcile_done.store(true, Ordering::Release);
+        let persistence = queue_dispatch::persistence_context(&shared, &shared.provider, channel);
+        shared
+            .mailbox(channel)
+            .v2_ensure_channel(&persistence, channel)
+            .await
+            .unwrap();
+        shared
+    }
+
+    struct Wake(ChannelId, Option<Arc<dyn Fn() + Send + Sync>>);
+
+    impl Wake {
+        fn install(channel: ChannelId, wake: impl Fn() + Send + Sync + 'static) -> Self {
+            Self(
+                channel,
+                set_owner_wake_for_tests(channel, Some(Arc::new(wake))),
+            )
+        }
+    }
+
+    impl Drop for Wake {
+        fn drop(&mut self) {
+            set_owner_wake_for_tests(self.0, self.1.take());
+        }
+    }
+
+    fn request(channel: ChannelId, id: u64) -> IntakeRequest {
+        IntakeRequest {
+            intake_outbox_id: None,
+            channel_id: channel,
+            user_msg_id: MessageId::new(id),
+            source_message_ids: vec![],
+            busy_followup_retry_user_msg_id: MessageId::new(id),
+            request_owner: UserId::new(7),
+            request_owner_name: "author".into(),
+            user_text: format!("question {id}"),
+            reply_to_user_message: false,
+            defer_watcher_resume: false,
+            wait_for_completion: false,
+            merge_consecutive: false,
+            reply_context: None,
+            has_reply_boundary: false,
+            dm_hint: None,
+            turn_kind: TurnKind::Foreground,
+            preserve_on_cancel: true,
+        }
+    }
+
+    async fn accept(shared: &Arc<SharedData>, channel: ChannelId, id: u64) -> Option<Intake> {
+        let request = request(channel, id);
+        ingress::intake(
+            shared,
+            &shared.provider,
+            &request,
+            Vec::new(),
+            ingress::IntakeSource::Live,
+            false,
+        )
+        .await
+    }
+
+    fn reactions(shared: &SharedData, channel: ChannelId, id: u64) -> Vec<(char, bool)> {
+        let target = TurnViewTarget::intake_user_message(channel, MessageId::new(id));
+        shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.target == target)
+            .map(|op| (op.emoji, op.add))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_only_idle_head_has_reaction_at_wake() {
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        await_within(
+            async {
+                let channel = ChannelId::new(839_801);
+                let shared = ready(channel).await;
+                let (seen, kept) = (Arc::new(Mutex::new(Vec::new())), shared.clone());
+                let _wake = Wake::install(channel, {
+                    let seen = seen.clone();
+                    move || seen.lock().unwrap().push(reactions(&kept, channel, FIRST))
+                });
+                let (entered, reached) = oneshot::channel();
+                let (release, resume) = oneshot::channel();
+                let follower =
+                    tokio::spawn(BEFORE_RESUME.scope(RefCell::new(Some((entered, resume))), {
+                        let shared = shared.clone();
+                        async move { accept(&shared, channel, SECOND).await }
+                    }));
+                reached.await.unwrap();
+                assert_eq!(
+                    accept(&shared, channel, FIRST).await,
+                    Some(Intake::Accepted)
+                );
+                release.send(()).unwrap();
+                assert_eq!(follower.await.unwrap(), Some(Intake::Accepted));
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    [vec![('⏳', true)], vec![('⏳', true)]]
+                );
+                assert!(reactions(&shared, channel, SECOND).is_empty());
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_handoff_reuses_start_or_restores_mailbox() {
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        await_within(
+            async {
+                let shared = make_shared_data_for_tests();
+                shared.restart.reconcile_done.store(true, Ordering::Release);
+                for (channel, starts) in [(839_811, true), (839_812, false)] {
+                    let channel = ChannelId::new(channel);
+                    let persistence =
+                        queue_dispatch::persistence_context(&shared, &shared.provider, channel);
+                    let mailbox = shared.mailbox(channel);
+                    mailbox
+                        .v2_ensure_channel(&persistence, channel)
+                        .await
+                        .unwrap();
+                    let _wake = Wake::install(channel, || {});
+                    assert_eq!(
+                        accept(&shared, channel, FIRST).await,
+                        Some(Intake::Accepted)
+                    );
+                    let front = mailbox
+                        .v2_request(|slot| {
+                            slot.as_ref()
+                                .and_then(|owner| owner.front())
+                                .ok_or("no waiting head".into())
+                        })
+                        .await
+                        .unwrap();
+                    let runtime = shared.clone();
+                    let idle: Handoff = Arc::new(move |_| {
+                        let runtime = runtime.clone();
+                        Box::pin(async move {
+                            if !starts {
+                                return Err("front waits".into());
+                            }
+                            let http = Arc::new(Http::new("test"));
+                            assert!(
+                                note_intake_turn_started_current(
+                                    &runtime,
+                                    &http,
+                                    channel,
+                                    MessageId::new(FIRST),
+                                    "test_start",
+                                )
+                                .await
+                            );
+                            Ok(())
+                        })
+                    });
+                    let drive = owner_drive(
+                        (mailbox, None),
+                        (ProviderKind::Codex, channel.get()),
+                        idle,
+                        Some(shared.clone()),
+                    );
+                    let result = (drive.handoff)(front).await;
+                    if starts {
+                        assert_eq!(result, Ok(()));
+                        assert_eq!(reactions(&shared, channel, FIRST), [('⏳', true)]);
+                    } else {
+                        assert_eq!(result, Err("front waits".into()));
+                        assert_eq!(
+                            reactions(&shared, channel, FIRST),
+                            [('⏳', true), ('⏳', false), ('📬', true)]
+                        );
+                    }
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    struct ReactionServer {
+        http: Arc<Http>,
+        started: Arc<tokio::sync::Notify>,
+        allow_add: Arc<tokio::sync::Semaphore>,
+        calls: Arc<Mutex<Vec<axum::http::Method>>>,
+        server: tokio::task::AbortHandle,
+    }
+
+    impl ReactionServer {
+        async fn start(overlap: bool) -> Self {
+            use axum::{
+                Router,
+                extract::Request,
+                http::{Method, StatusCode},
+                response::IntoResponse,
+            };
+            use tokio::sync::{Notify, Semaphore};
+
+            let started = Arc::new(Notify::new());
+            let allow_add = Arc::new(Semaphore::new(usize::from(!overlap)));
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let app = Router::new().fallback({
+                let (started, allow_add, calls) =
+                    (started.clone(), allow_add.clone(), calls.clone());
+                move |request: Request| {
+                    let (started, allow_add, calls) =
+                        (started.clone(), allow_add.clone(), calls.clone());
+                    async move {
+                        let method = request.method().clone();
+                        let first = {
+                            let mut calls = calls.lock().unwrap();
+                            let first = !calls.contains(&method);
+                            calls.push(method.clone());
+                            first
+                        };
+                        if method == Method::PUT && first {
+                            started.notify_one();
+                            allow_add.acquire().await.unwrap().forget();
+                        }
+                        if !overlap && method == Method::DELETE && first {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                axum::Json(json!({"code": 0, "message": "temporary error"})),
+                            )
+                                .into_response();
+                        }
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let http = Arc::new(
+                poise::serenity_prelude::HttpBuilder::new("test")
+                    .proxy(format!("http://{}", listener.local_addr().unwrap()))
+                    .ratelimiter_disabled(true)
+                    .build(),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                http,
+                started,
+                allow_add,
+                calls,
+                server: server.abort_handle(),
+            }
+        }
+    }
+
+    impl Drop for ReactionServer {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_cancel_during_or_after_add_removes_it() {
+        use axum::http::Method;
+
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        await_within(
+            async {
+                for (channel, overlap) in [(839_821, true), (839_822, false)] {
+                    let channel = ChannelId::new(channel);
+                    let shared = ready(channel).await;
+                    let _wake = Wake::install(channel, || {});
+                    let discord = ReactionServer::start(overlap).await;
+                    shared
+                        .turn_view_reconciler
+                        .use_test_reaction_http(discord.http.clone());
+                    let mut accepting = tokio::spawn({
+                        let shared = shared.clone();
+                        async move { accept(&shared, channel, FIRST).await }
+                    });
+                    if overlap {
+                        discord.started.notified().await;
+                    } else {
+                        assert_eq!((&mut accepting).await.unwrap(), Some(Intake::Accepted));
+                    }
+                    let cancel =
+                        queue_io::mailbox_cancel_all_waiting(&shared, &shared.provider, channel);
+                    let (report, ()) = tokio::join!(cancel, async {
+                        if overlap {
+                            let mailbox = shared.mailbox(channel);
+                            while mailbox
+                                .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_some()))
+                                .await
+                                .unwrap()
+                            {
+                                tokio::task::yield_now().await;
+                            }
+                            discord.allow_add.add_permits(1);
+                        }
+                    });
+                    assert_eq!(report.error, None);
+                    assert_eq!(report.queued.len(), 1);
+                    if overlap {
+                        assert_eq!(accepting.await.unwrap(), Some(Intake::Accepted));
+                    }
+                    let mut expected = vec![Method::PUT, Method::DELETE];
+                    if !overlap {
+                        expected.push(Method::DELETE);
+                    }
+                    assert_eq!(*discord.calls.lock().unwrap(), expected);
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_handoff_return_settles_an_add_still_in_flight() {
+        use crate::services::discord::queue_io::input_owner::early_pending::after_handoff;
+        use axum::http::Method;
+
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(839_826);
+        let _wake = Wake::install(channel, || {});
+        await_within(
+            async {
+                let shared = ready(channel).await;
+                let discord = ReactionServer::start(true).await;
+                shared
+                    .turn_view_reconciler
+                    .use_test_reaction_http(discord.http.clone());
+                let accepting = tokio::spawn({
+                    let shared = shared.clone();
+                    async move { accept(&shared, channel, FIRST).await }
+                });
+                discord.started.notified().await;
+                let refusal = crate::domain::retry_wait::IDLE_UNOBSERVED;
+                let handoff = after_handoff(
+                    Some(shared.clone()),
+                    channel.get(),
+                    FIRST,
+                    std::future::ready(Err(refusal.into())),
+                );
+                // Poll the return path while Discord still holds the initial add.
+                let (outcome, ()) = tokio::join!(biased; handoff, async {
+                    discord.allow_add.add_permits(1);
+                });
+                assert_eq!(outcome, Err(refusal.into()));
+                assert_eq!(accepting.await.unwrap(), Some(Intake::Accepted));
+                assert_eq!(
+                    *discord.calls.lock().unwrap(),
+                    [Method::PUT, Method::DELETE, Method::PUT]
+                );
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_channel_clear_removes_hourglass() {
+        let _root = TestRuntimeRootGuard::new();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(839_823);
+        let _wake = Wake::install(channel, || {});
+        await_within(
+            async {
+                let shared = ready(channel).await;
+                assert_eq!(
+                    accept(&shared, channel, FIRST).await,
+                    Some(Intake::Accepted)
+                );
+                let cleared = crate::services::discord::mailbox_clear_channel(
+                    &shared,
+                    &shared.provider,
+                    channel,
+                )
+                .await;
+                assert!(
+                    cleared
+                        .discarded_message_ids
+                        .contains(&MessageId::new(FIRST))
+                );
+                assert_eq!(
+                    reactions(&shared, channel, FIRST),
+                    [('⏳', true), ('⏳', false)]
+                );
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_worker_wake_distinguishes_routed_live_and_drained_input() {
+        use crate::services::cluster::intake_turn::IntakeExecution;
+        use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
+
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        let _generation = allocate_and_publish_process_generation_for_tests(true);
+        await_within(
+            async {
+                let http = Arc::new(Http::new("test"));
+                for (channel, queued, expected) in [
+                    (839_824, false, vec![('⏳', true)]),
+                    (839_825, true, vec![]),
+                ] {
+                    let channel = ChannelId::new(channel);
+                    let shared = ready(channel).await;
+                    let (seen, kept) = (Arc::new(Mutex::new(None)), shared.clone());
+                    let _wake = Wake::install(channel, {
+                        let seen = seen.clone();
+                        move || *seen.lock().unwrap() = Some(reactions(&kept, channel, FIRST))
+                    });
+                    let mut request = request(channel, FIRST);
+                    request.reply_context = RetryPromptContext::for_routing(None, queued);
+                    let result = crate::services::discord::execute_intake_turn_core(
+                        &http,
+                        &shared,
+                        "test",
+                        request,
+                        Vec::new(),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(result, IntakeExecution::Executed);
+                    assert_eq!(*seen.lock().unwrap(), Some(expected));
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_boot_clears_settled_empty_queue() {
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::services::discord::make_shared_data_for_tests_with_storage;
+        use crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests;
+        use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+        use axum::http::Method;
+
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        let first_generation = allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(839_832);
+        let _wake = Wake::install(channel, || {});
+        await_within(
+            async {
+                let db = TestPostgresDb::create().await;
+                let pool = db.connect_and_migrate().await;
+                let before = ready_with(
+                    make_shared_data_for_tests_with_storage(Some(pool.clone())),
+                    channel,
+                )
+                .await;
+                let discord = MockDiscord::start_with(Arc::new(|method, _| {
+                    Some(if *method == Method::DELETE {
+                        (400, json!({"code": 0, "message": "temporary error"}))
+                    } else {
+                        (204, json!(null))
+                    })
+                }))
+                .await;
+                before
+                    .turn_view_reconciler
+                    .use_test_reaction_http(discord.http.clone());
+                assert_eq!(
+                    accept(&before, channel, FIRST).await,
+                    Some(Intake::Accepted)
+                );
+                let cancelled =
+                    queue_io::mailbox_cancel_all_waiting(&before, &before.provider, channel).await;
+                assert_eq!(cancelled.queued.len(), 1);
+                assert_eq!(
+                    discord
+                        .calls_for(channel.get())
+                        .iter()
+                        .filter(|call| call.starts_with("DELETE "))
+                        .count(),
+                    3
+                );
+                assert!(
+                    !crate::services::turn_orchestrator::v2_channels(
+                        &before.provider,
+                        &before.token_hash
+                    )
+                    .contains(&channel)
+                );
+                drop(before);
+                drop(first_generation);
+                let _next_generation = allocate_and_publish_process_generation_for_tests(true);
+                let after = make_shared_data_for_tests();
+                restore_queued_and_inflight_for_tests(&discord.http, &after, &after.provider).await;
+                assert_eq!(reactions(&after, channel, FIRST), [('⏳', false)]);
+                pool.close().await;
+                db.drop().await;
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn early_hourglass_boot_clears_expired_front_and_keeps_started_input() {
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        let first_generation = allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(839_831);
+        let _wake = Wake::install(channel, || {});
+        await_within(
+            async {
+                let before = ready(channel).await;
+                assert_eq!(
+                    accept(&before, channel, FIRST).await,
+                    Some(Intake::Accepted)
+                );
+                let http = Arc::new(Http::new("test"));
+                assert!(
+                    note_intake_turn_started_current(
+                        &before,
+                        &http,
+                        channel,
+                        MessageId::new(SECOND),
+                        "test_start",
+                    )
+                    .await
+                );
+                before
+                    .mailbox(channel)
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().ok_or("no owner")?;
+                        let front = owner.front().ok_or("no waiting head")?;
+                        owner.hold_readiness(&front, "bootstrap_wait", 1).map(drop)
+                    })
+                    .await
+                    .unwrap();
+                drop(before);
+                drop(first_generation);
+                let _next_generation = allocate_and_publish_process_generation_for_tests(true);
+                let after = make_shared_data_for_tests();
+                super::recover(&after, channel).await;
+                assert_eq!(reactions(&after, channel, FIRST), [('⏳', false)]);
+                assert!(reactions(&after, channel, SECOND).is_empty());
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+}
+
+fn tmux_test_turn<'a>(
+    pool: Option<&'a sqlx::PgPool>,
+    provider: &'a ProviderKind,
+    host: &'a TurnHost,
+    channel: u64,
+    pane: Option<&'a str>,
+    prompt: &'a str,
+) -> StreamingTurn<'a> {
+    StreamingTurn {
+        pool,
+        registration_origin: None,
+        agy_foreground: None,
+        shared: None,
+        provider,
+        prompt,
+        session_id: None,
+        working_dir: "/tmp",
+        system_prompt: None,
+        allowed_tools: &[],
+        cancel: Arc::new(CancelToken::new()),
+        codex_observation: None,
+
+        tmux_session_name: pane,
+        teardown: None,
+        host,
+        channel_id: channel,
+        model: None,
+        native_fast_mode: None,
+        effort: None,
+        codex_goals: None,
+        compact_percent: None,
+        compact_lower_bound_tokens: 0,
+        compact_token_limit: None,
+        dispatch_type: None,
+        force_fresh: false,
+        submission: None,
+    }
+}
+
+async fn execute_cold_retry_for_test(
+    mailbox: ChannelMailboxHandle,
+    claim: FrontClaim,
+    channel: u64,
+    session: String,
+) -> Result<(), String> {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    let (settled, answer) = tokio::sync::oneshot::channel();
+    let cancel = Arc::new(CancelToken::new());
+    let stop = cancel.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        let prompt = claim.front().1.text.clone();
+        let host = TurnHost::Tmux;
+        let mut turn = tmux_test_turn(
+            None,
+            &ProviderKind::Claude,
+            &host,
+            channel,
+            Some(&session),
+            &prompt,
+        );
+        turn.cancel = cancel;
+        let owner = OwnerTurn {
+            mailbox,
+            runtime: None,
+            claim,
+            settled,
+            origin: InputOrigin::Discord,
+            late: Default::default(),
+            recovery: Default::default(),
+            refusal: Default::default(),
+        };
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        execute_owned(turn, sender, owner)
+    });
+    let result = await_within(answer, WAIT_CAP).await;
+    // The fixture has no assistant output. End the response observer after local key settlement.
+    stop.cancelled
+        .store(true, std::sync::atomic::Ordering::Release);
+    let finished = await_within(task, WAIT_CAP)
+        .await
+        .expect("cold turn panicked");
+    result.unwrap_or(finished)
+}
+
+#[path = "owner_input_stop_gate_tests.rs"]
+mod stop_gate;

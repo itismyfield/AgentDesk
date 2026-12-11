@@ -28,10 +28,6 @@ impl RecoveryKickoffResult {
     pub fn activated_turn(self) -> bool {
         self == Self::Activated
     }
-
-    pub(crate) fn refused_closed(self) -> bool {
-        self == Self::RefusedClosed
-    }
 }
 
 /// A kickoff claims only an empty slot; an occupied one, including its finished

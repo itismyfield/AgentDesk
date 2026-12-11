@@ -166,3 +166,232 @@ async fn absent_namespace_socket_boot_recovery_admits_input_once_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn runtime_kind_skip_warns_and_notifies_once_pg() {
+    use crate::services::session_host::test_support::{
+        InjectedLivenessGuard, InjectedPresenceGuard,
+    };
+    use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    use tracing::instrument::WithSubscriber;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _legacy_output = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let fake = tempfile::tempdir().unwrap();
+    let binary = fake.path().join("tmux");
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\n[ \"$1\" = -u ] && shift\ncase \"$1\" in\nlist-panes) echo 0 ;;\ncapture-pane) echo pane ;;\nesac\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _path =
+        crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(fake.path());
+
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = shared_on(&pool).await;
+    let provider = ProviderKind::Claude;
+    let channel = 1_479_671_301_387_151_000;
+    let discord = o_cut_recorder::start(channel).await;
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(crate::logging::DEFAULT_TRACING_DIRECTIVE)
+        .with_ansi(false)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let dispatch = tracing::Dispatch::new(subscriber);
+
+    let snapshot_at_offset = |offset| {
+        let mut row = inflight::InflightTurnState::new(
+            provider.clone(),
+            channel,
+            None,
+            7,
+            0,
+            0,
+            "private input fixture".into(),
+            None,
+            None,
+            None,
+            None,
+            offset,
+        );
+        row.full_response = "private response fixture".into();
+        serde_json::to_value(&row).unwrap()
+    };
+    let mut unknown = snapshot_at_offset(0);
+    unknown["runtime_kind"] = json!("future-runtime-fixture");
+    let mut forward = snapshot_at_offset(100);
+    forward.as_object_mut().unwrap().remove("runtime_kind");
+    forward["version"] = json!(inflight::inflight_state_version() + 1);
+    let root = inflight::inflight_runtime_root().unwrap();
+    let path = inflight::inflight_state_path(&root, &provider, channel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut observed = Vec::new();
+    for snapshot in [&unknown, &unknown, &forward] {
+        std::fs::write(&path, snapshot.to_string()).unwrap();
+        restore_inflight_turns(&discord.http, &shared, &provider)
+            .with_subscriber(dispatch.clone())
+            .await;
+        assert!(!path.exists(), "recovery retires the incompatible row");
+        let count = std::fs::read_to_string(log.path())
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                line.contains("WARN")
+                    && line.contains("recovery_runtime_kind_unknown_skip")
+                    && line.contains(&format!("channel_id={channel}"))
+                    && line.contains("provider=\"claude\"")
+            })
+            .count();
+        let notices: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM message_outbox WHERE source = 'lifecycle_notifier' AND target = $1 ORDER BY id",
+        )
+        .bind(format!("channel:{channel}"))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        observed.push((count, notices));
+    }
+    let counts: Vec<_> = observed
+        .iter()
+        .map(|(warns, rows)| (*warns, rows.len()))
+        .collect();
+    assert_eq!(counts, [(1, 1), (2, 1), (3, 2)], "(WARNs, outbox rows)");
+    assert_eq!(
+        observed[0].1, observed[1].1,
+        "a rescan keeps the same outbox row"
+    );
+    assert!(
+        discord.contents().is_empty(),
+        "skip publishes no recovery body"
+    );
+
+    let control = ChannelId::new(channel + 10);
+    let name = provider.build_tmux_session_name("runtime-kind-skip-legacy-control");
+    let key = channel_key(&shared, &name);
+    seed(&pool, &key, &name, control.get(), Stored::Legacy).await;
+    let session = HostSessionRef::tmux(&name);
+    let _pane = InjectedLivenessGuard::set(session, HostLiveness::Live);
+    let _presence = InjectedPresenceGuard::set(session, HostPresence::Present);
+    busy_turn(&shared, control, &name).await;
+    let transcript = tempfile::NamedTempFile::new().unwrap();
+    let path = inflight::inflight_state_path(&root, &provider, control.get());
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    legacy.as_object_mut().unwrap().remove("runtime_kind");
+    legacy["version"] = json!(7);
+    legacy["output_path"] = json!(transcript.path());
+    std::fs::write(&path, legacy.to_string()).unwrap();
+
+    restore_inflight_turns(&discord.http, &shared, &provider).await;
+    assert!(
+        path.exists(),
+        "the reattached legacy turn keeps its inflight row"
+    );
+    assert!(shared.core.lock().await.sessions.contains_key(&control));
+    let notices: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target, session_notice->>'content' FROM message_outbox
+         WHERE source = 'lifecycle_notifier' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        notices.len(),
+        2,
+        "the reattached legacy turn stages no notice"
+    );
+    for (target, content) in notices {
+        assert_eq!(target, format!("channel:{channel}"));
+        assert!(content.starts_with("-# ") && content.contains("요청을 다시 보내"));
+        assert!(!content.contains("private"));
+    }
+    if let Some(watcher) = shared.tmux_watchers.get(&control) {
+        watcher
+            .cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn restart_recovers_existing_turn_when_host_appears_on_recheck_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::session_host::test_support::{
+        InjectedLivenessGuard, InjectedPresenceGuard,
+    };
+    use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _legacy_output = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = shared_on(&pool).await;
+    let channel = ChannelId::new(1_479_671_301_776_700_090);
+    let provider = ProviderKind::Codex;
+    shared.settings.write().await.provider = provider.clone();
+    let channel_name = "boot-host-recheck-cdx";
+    let name = provider.build_tmux_session_name(channel_name);
+    let session = HostSessionRef::tmux(&name);
+    let _presence =
+        InjectedPresenceGuard::sequence(session, [HostPresence::Missing, HostPresence::Present]);
+    let _pane = InjectedLivenessGuard::set(session, HostLiveness::Live);
+    let key = crate::services::discord::adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        &provider,
+        &name,
+    );
+    seed(&pool, &key, &name, channel.get(), Stored::Legacy).await;
+    let transcript = tempfile::NamedTempFile::new().unwrap();
+    let mut row = inflight::InflightTurnState::new(
+        provider.clone(),
+        channel.get(),
+        Some(channel_name.into()),
+        7,
+        channel.get() + 1,
+        channel.get() + 2,
+        "restore original turn".into(),
+        None,
+        Some(name),
+        Some(transcript.path().display().to_string()),
+        None,
+        0,
+    );
+    row.born_generation = 0;
+    row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+    row.session_key = Some(key.clone());
+    inflight::save_inflight_state_create_new(&row).unwrap();
+    let discord = o_cut_recorder::start(channel.get()).await;
+
+    restore_inflight_turns(&discord.http, &shared, &provider).await;
+
+    let watcher = shared.tmux_watchers.get(&channel).unwrap_or_else(|| {
+        panic!(
+            "reattach the original turn; notices: {:?}",
+            discord.contents()
+        )
+    });
+    assert_eq!(watcher.output_path, row.output_path.as_deref().unwrap());
+    drop(watcher);
+    let kept = inflight::load_inflight_state_read_only(&provider, channel.get())
+        .expect("the turn stays in flight");
+    assert_eq!(kept.user_msg_id, row.user_msg_id);
+    assert!(!kept.terminal_delivery_completed());
+    assert!(discord.contents().is_empty(), "no interruption notice");
+    let terminations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM session_termination_events WHERE session_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(terminations, 0, "no termination audit for a recovered turn");
+    pool.close().await;
+    db.drop().await;
+}

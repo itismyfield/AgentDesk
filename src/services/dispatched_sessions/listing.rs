@@ -1,22 +1,34 @@
 use super::{
-    AppError, AppResult, AppState, ErrorCode, Json, ListDispatchedSessionsQuery, Query, State,
-    StatusCode, dispatched_sessions_db, json,
+    AppError, AppResult, AppState, ErrorCode, Json, Query, State, StatusCode,
+    dispatched_sessions_db, json,
 };
-use crate::db::dispatched_sessions::DispatchedSessionSnapshot;
+use crate::db::dispatched_sessions::{DispatchedSessionSnapshot, SessionListingMode};
 use crate::db::session_agent_resolution::{
     normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::session_activity::SessionActivityResolver;
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub struct ListDispatchedSessionsQuery {
+    #[serde(rename = "includeMerged")]
+    pub include_merged: Option<String>,
+    pub view: Option<String>,
+}
 
 /// GET /api/dispatched-sessions
 pub async fn list_dispatched_sessions<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<ListDispatchedSessionsQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let include_all = params.include_merged.as_deref() == Some("1");
+    let mode = match (params.view.as_deref(), params.include_merged.as_deref()) {
+        (Some("live"), _) => SessionListingMode::Live,
+        (_, Some("1")) => SessionListingMode::IncludeMerged,
+        _ => SessionListingMode::Dispatched,
+    };
     if let Some(pool) = state.pg_pool_ref() {
-        return match list_dispatched_sessions_pg(pool, include_all).await {
+        return match list_dispatched_sessions_with_mode_pg(pool, mode).await {
             Ok(mut sessions) => {
                 let worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
                     pool,
@@ -50,8 +62,24 @@ pub async fn list_dispatched_sessions_pg(
     pool: &sqlx::PgPool,
     include_all: bool,
 ) -> Result<Vec<serde_json::Value>, String> {
+    let mode = if include_all {
+        SessionListingMode::IncludeMerged
+    } else {
+        SessionListingMode::Dispatched
+    };
+    list_dispatched_sessions_with_mode_pg(pool, mode).await
+}
+
+async fn list_dispatched_sessions_with_mode_pg(
+    pool: &sqlx::PgPool,
+    mode: SessionListingMode,
+) -> Result<Vec<serde_json::Value>, String> {
     let snapshots =
-        dispatched_sessions_db::list_dispatched_session_snapshots_pg(pool, include_all).await?;
+        dispatched_sessions_db::list_dispatched_session_snapshots_pg(pool, mode).await?;
+    let resolve_activity = match mode {
+        SessionListingMode::Live => SessionActivityResolver::resolve_db_only,
+        _ => SessionActivityResolver::resolve,
+    };
     let mut resolver = SessionActivityResolver::new();
     let mut sessions = Vec::with_capacity(snapshots.len());
     for snapshot in snapshots {
@@ -68,12 +96,8 @@ pub async fn list_dispatched_sessions_pg(
             cwd,
             last_heartbeat,
             session_info,
-            department_id,
             sprite_number,
             avatar_emoji,
-            department_name,
-            department_name_ko,
-            department_color,
             thread_channel_id,
             dispatch_thread_id,
             dispatch_type,
@@ -95,16 +119,17 @@ pub async fn list_dispatched_sessions_pg(
                     .and_then(parse_thread_channel_id_from_session_key)
             });
 
-        let effective = resolver.resolve(
+        let effective = resolve_activity(
+            &mut resolver,
             session_key.as_deref(),
             status.as_deref(),
             active_dispatch_id.as_deref(),
             last_heartbeat.as_deref(),
         );
-        if !include_all && !effective.is_working && effective.active_dispatch_id.is_none() {
-            continue;
-        }
-        if !include_all && thread_channel_id.is_some() && !effective.is_working {
+        if mode == SessionListingMode::Dispatched
+            && !effective.is_working
+            && (effective.active_dispatch_id.is_none() || thread_channel_id.is_some())
+        {
             continue;
         }
 
@@ -161,13 +186,9 @@ pub async fn list_dispatched_sessions_pg(
             "linked_agent_id": agent_id,
             "last_seen_at": last_heartbeat,
             "name": session_key,
-            "department_id": department_id,
             "sprite_number": sprite_number,
             "avatar_emoji": avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
             "connected_at": null,
-            "department_name": department_name,
-            "department_name_ko": department_name_ko,
-            "department_color": department_color,
             "thread_channel_id": thread_channel_id,
             "dispatch_thread_id": dispatch_thread_id,
             "resolved_thread_channel_id": resolved_thread_channel_id,

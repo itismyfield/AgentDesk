@@ -53,7 +53,7 @@ package "CLI  (src/cli/)" as CLIPkg #Lavender {
 package "Server  (src/server/)" as ServerPkg #Honeydew {
     [mod.rs\n(Axum boot)] as ServerBoot
     [ws.rs\n(WebSocket /ws)] as WS
-    [mod.rs policy_tick_loop\n(3-Tier Tick)] as Tick
+    [policy_tick.rs policy_tick_loop\n(3-Tier Tick)] as Tick
     [worker_registry.rs] as Workers
 
     package "Routes  (src/server/routes/)" as RoutesPkg #MintCream {
@@ -196,14 +196,11 @@ package "Providers  (src/services/)" as ProvidersPkg #Cornsilk {
     [claude.rs] as Claude
     [codex.rs] as Codex
     [gemini.rs] as Gemini
-    [qwen.rs] as Qwen
     [provider.rs\n(ProviderKind)] as Provider
     [provider_exec.rs] as ProvExec
-    [provider_runtime.rs] as ProvRT
     [session_backend.rs\n(ProcessBackend)] as SessBackend
     [tmux_wrapper.rs] as TmuxWrap
     [codex_tmux_wrapper.rs] as CodexTmuxWrap
-    [qwen_tmux_wrapper.rs] as QwenTmuxWrap
     [process.rs] as Process
     [turn_orchestrator.rs] as TurnOrch
     [turn_lifecycle.rs] as TurnLife
@@ -303,7 +300,6 @@ MsgHandler --> TurnMod : spawn turn
 TurnMod --> Claude : execute
 TurnMod --> Codex : execute
 TurnMod --> Gemini : execute
-TurnMod --> Qwen : execute
 SessRT --> SessBackend : spawn process
 SessRT --> TmuxWrap : tmux session
 Tmux --> TmuxReaper : cleanup stale
@@ -311,7 +307,6 @@ Tmux --> TmuxReaper : cleanup stale
 ' --- Providers -> Platform ---
 Claude --> Shell : shell commands
 Codex --> CodexTmuxWrap
-Qwen --> QwenTmuxWrap
 TmuxWrap --> PlatTmux : tmux control
 Process --> Shell
 

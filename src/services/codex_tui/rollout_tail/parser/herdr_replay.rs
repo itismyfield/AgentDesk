@@ -1,13 +1,13 @@
 //! Bridge admission and the row pass re-read a Herdr Codex turn under the tail's acceptance.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use super::{
     NextRecord, RecordAcceptance, RelaySuppressionSender, RolloutParseState, herdr_terminal_kind,
     promote_own_task_complete_fallback_text,
 };
-use crate::services::agent_protocol::NativeTerminalKind;
+use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage, codex_payload_turn_id};
 #[cfg(unix)]
 use crate::services::claude::herdr_turn::EndedTurn;
 use crate::services::provider::CancelToken;
@@ -21,6 +21,69 @@ pub struct ReplayedTerminal {
 }
 
 impl super::RolloutRecordDecoder {
+    /// Replays the pinned input and confirms its named completion is still the latest turn.
+    /// Returns the terminal offset and whether the turn produced any deliverable output.
+    pub fn closed_own_herdr_turn(
+        file: &mut std::fs::File,
+        start: u64,
+        len: u64,
+    ) -> Option<(u64, bool)> {
+        let want = len.checked_sub(start)?;
+        if start > 0 {
+            file.seek(SeekFrom::Start(start - 1)).ok()?;
+            let mut previous = [0];
+            file.read_exact(&mut previous).ok()?;
+            if previous != [b'\n'] {
+                return None;
+            }
+        } else {
+            file.seek(SeekFrom::Start(0)).ok()?;
+        }
+        let mut reader = BufReader::new(file.take(want));
+        let mut state = RolloutParseState::default();
+        let (mut line, mut through, mut end, mut output) = (Vec::new(), 0, None, false);
+        while through < want {
+            line.clear();
+            through += reader.read_until(b'\n', &mut line).ok()? as u64;
+            if line.last() != Some(&b'\n') {
+                return None;
+            }
+            let record: serde_json::Value = serde_json::from_slice(&line).ok()?;
+            if end.is_some() {
+                let payload = &record["payload"];
+                if record["type"] != "event_msg"
+                    || payload["type"] != "token_count"
+                    || codex_payload_turn_id(payload)
+                        .is_some_and(|turn| state.latest_turn.as_deref() != Some(turn))
+                {
+                    return None;
+                }
+                continue;
+            }
+            output |= super::rollout_messages(&record, &mut state)
+                .iter()
+                .any(|message| {
+                    matches!(
+                        message,
+                        StreamMessage::Text { .. } | StreamMessage::ToolUse { .. }
+                    )
+                });
+            match herdr_terminal_kind(&state) {
+                Some(NativeTerminalKind::Completed) => end = Some(start + through),
+                Some(NativeTerminalKind::Aborted) => return None,
+                None => {}
+            }
+        }
+        promote_own_task_complete_fallback_text(&mut state);
+        Some((
+            end?,
+            output
+                || !state.final_text.trim().is_empty()
+                || state.agent_message_item_completed_seen
+                || state.dropped_assistant_content,
+        ))
+    }
+
     /// Replays `file` from the turn's own `start` up to `len` under the tail's acceptance policy;
     /// `None` when no record before `len` ends the turn.
     pub fn replay_herdr_turn(
@@ -79,34 +142,36 @@ fn replay(
     actor: Option<&Arc<CancelToken>>,
     stop_at_terminal: bool,
 ) -> Option<RolloutParseState> {
-    let (mut bytes, want) = (Vec::new(), len.checked_sub(start)?);
+    let want = len.checked_sub(start)?;
     file.seek(SeekFrom::Start(start)).ok()?;
-    file.take(want).read_to_end(&mut bytes).ok()?;
-    // A file cut after its length was read reads short, and a short read is no read.
-    if bytes.len() as u64 != want {
-        return None;
-    }
-    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut reader = BufReader::new(file.take(want));
+    let (tx, rx) = std::sync::mpsc::channel();
     let sender = super::super::RelaySuppressionSender::new(&tx, None);
     let accept = RecordAcceptance::new(actor);
     let stopped =
         |state: &RolloutParseState| stop_at_terminal && herdr_terminal_kind(state).is_some();
     let mut state = RolloutParseState::default();
-    let mut rest = bytes.as_slice();
-    while let Some(pos) = rest.iter().position(|byte| *byte == b'\n') {
-        if accept.accept_next_record(&state) == NextRecord::StopBefore || stopped(&state) {
+    let (mut line, mut through) = (Vec::new(), 0);
+    while accept.accept_next_record(&state) != NextRecord::StopBefore && !stopped(&state) {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line).ok()?;
+        if read == 0 {
             break;
         }
-        let (line, tail) = rest.split_at(pos + 1);
-        rest = tail;
-        state.record(line.len());
-        super::process_rollout_line_bytes(line, &sender, &mut state);
+        through += read as u64;
+        if line.last() != Some(&b'\n') {
+            take_whole_tail(&mut line, (&sender, &mut state), &accept, || {
+                through == want
+            });
+            break;
+        }
+        state.record(read);
+        super::process_rollout_line_bytes(&line, &sender, &mut state);
+        rx.try_iter().for_each(drop);
     }
-    let mut partial = rest.to_vec();
-    if !stopped(&state) {
-        take_whole_tail(&mut partial, (&sender, &mut state), &accept, || true);
-    }
-    Some(state)
+    // A file cut after its length was sampled reads short, including after a terminal.
+    through += io::copy(&mut reader, &mut io::sink()).ok()?;
+    (through == want).then_some(state)
 }
 
 /// A final record without its newline, once `gone` says its writer is gone, counts as the tail's

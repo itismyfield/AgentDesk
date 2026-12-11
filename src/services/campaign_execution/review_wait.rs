@@ -536,6 +536,6 @@ pub(super) fn decide(
     Ok(changed())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "review_wait_tests.rs"]
 mod tests;

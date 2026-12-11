@@ -1,6 +1,8 @@
 //! How a restarted turn's row settles once its end is seen: silently when O relayed the turn, with
 //! a notice only when nothing named its end, and with new idle starts held until the clear.
 use super::*;
+use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
+use crate::test_support::wait::WAIT_CAP;
 
 /// Says neither that the turn finished nor that it was cut off.
 const NEUTRAL: &str = "이전 요청의 완료 여부는 확인하지 못했습니다";
@@ -238,9 +240,15 @@ fn an_unrecorded_input_holds_its_row_and_the_next_input_until_its_turn_lands_pg(
                     "turn_presence_idle",
                 )
             };
+            let completion = KickoffCompletion::install(run.channel);
             kick(&run);
+            assert!(
+                completion.started_requests() > 0,
+                "the kickoff was received"
+            );
             run.pass().await;
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            completion.processed(0, WAIT_CAP).await;
+            drop(completion);
             let row = run.durable().expect("the row stays while the turn shows");
             assert_eq!(row.user_msg_id, first, "no other turn starts over it");
             assert!(herdr::held(), "the input hold stays");
@@ -314,9 +322,9 @@ fn an_o_owned_aborted_turn_clears_its_spinner_silently_pg() {
 }
 
 const UNTIMED: u64 = 1_479_671_399_000_125;
+const NEUTRAL_NOTICE: &str = "ℹ️ 이전 실행은 종료됐거나 입력 가능한 상태지만, 이전 요청의 완료 여부는 확인하지 못했습니다. 요청을 자동으로 다시 실행하지는 않았습니다.";
 
-/// A row whose input time does not parse cannot name the input's turn: the neutral notice, after
-/// the saved partial, never the interrupt message.
+/// A row whose input time does not parse settles with just the neutral notice.
 #[test]
 fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
     let path = concat!(
@@ -345,18 +353,15 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
                 run.channel.get(),
             );
             let mut json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(json["full_response"], PARTIAL, "the row saved a partial");
             json["started_at"] = "not a time".into();
             std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
             run.relay.set(|pane| pane.screen = Some(READY.into()));
             let (taken, _reset) = run.sentinel().await;
             run.pass().await;
-            assert_ended(&run, NEUTRAL, &taken).await;
-            let texts = run.texts();
-            assert!(
-                !texts.iter().any(|t| t.contains(&run.interrupted())),
-                "{texts:?}"
-            );
-            assert!(!texts.iter().any(|t| t.contains(ANSWER)), "{texts:?}");
+            assert_ended(&run, NEUTRAL_NOTICE, &taken).await;
+            assert_eq!(run.mock.delivered_texts(), [NEUTRAL_NOTICE]);
+            assert_eq!(run.mock.post_count(UNTIMED, NEUTRAL_NOTICE), 1);
             run.close().await;
         },
     );
@@ -455,13 +460,8 @@ fn the_sweep_wakes_a_stalled_end_pass_pg() {
             );
             let ended = wait(Duration::from_secs(30), || run.durable().is_none()).await;
             assert!(ended, "the woken pass ends the row: {:?}", run.texts());
-            settled_tasks().await;
             let texts = run.texts();
-            assert_eq!(
-                texts.iter().filter(|t| t.contains(ANSWER)).count(),
-                1,
-                "{texts:?}"
-            );
+            assert!(!texts.iter().any(|t| t.contains(ANSWER)), "{texts:?}");
             assert!(!herdr::held(), "the execution's input hold is released");
             run.close().await;
         },

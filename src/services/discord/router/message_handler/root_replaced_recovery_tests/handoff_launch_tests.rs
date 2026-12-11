@@ -104,6 +104,7 @@ fn retired_ended_journal_counts_an_actual_pre_pane_create_failure_pg() {
             force_fresh: true,
             system_prompt: None,
             model: None,
+            effort: None,
             hook_endpoint: Some("http://127.0.0.1:1".into()),
             cancel: None,
         },

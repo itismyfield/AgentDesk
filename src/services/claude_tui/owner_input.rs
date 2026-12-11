@@ -1,6 +1,10 @@
 //! Only a live owner scope adds payload commits; legacy writers keep their transport unchanged.
 use super::{guarded_outcome, submission_fence};
+#[cfg(unix)]
+mod cold_pane;
 use crate::services::tui_input::target_epoch::PaneEpoch;
+#[cfg(unix)]
+pub(crate) use cold_pane::with_first_prompt;
 use std::{
     cell::RefCell,
     sync::{
@@ -28,6 +32,7 @@ struct Scope {
     allowed: AtomicBool,
     known_before: AtomicBool,
     keyed: AtomicBool,
+    cold_pane_held: AtomicBool,
     /// A stop took the writer token's first-key gate, so no earlier refusal asks for a resend.
     stopped: AtomicBool,
     /// A Herdr user stop closed the input before it began.
@@ -97,6 +102,8 @@ pub(crate) fn epoch() -> Option<PaneEpoch> {
 /// Why the owner refused a leaf before C-s; either way no key reached the pane.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadyRefusal {
+    /// tmux did not report the physical pane identity.
+    PaneUnobserved,
     /// The pinned server, pane, process or known execution is no longer the observed one.
     Target(String),
     /// The physical writer lease or the exact attempt binding was not granted.
@@ -113,7 +120,14 @@ pub fn ready_payload() -> Result<(), ReadyRefusal> {
         .map_err(ReadyRefusal::Lease)
         .and_then(|()| scope.ready());
     if let Err(refusal) = &result {
-        let (ReadyRefusal::Target(reason) | ReadyRefusal::Lease(reason)) = refusal;
+        let reason = match refusal {
+            ReadyRefusal::PaneUnobserved => {
+                #[cfg(unix)]
+                cold_pane::first_key_unobserved(&scope);
+                "pane identity unavailable"
+            }
+            ReadyRefusal::Target(reason) | ReadyRefusal::Lease(reason) => reason,
+        };
         scope.refuse(format!("owner_refused: {reason}"));
     }
     result
@@ -559,6 +573,7 @@ pub fn capture_owner_scope<R>(
         allowed: AtomicBool::new(false),
         known_before: AtomicBool::new(false),
         keyed: AtomicBool::new(false),
+        cold_pane_held: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
         herdr_stop: AtomicBool::new(false),
         holder: Default::default(),
@@ -601,6 +616,7 @@ pub fn capture_owner_scope<R>(
                 .take()
                 .map(|probe| (scope.channel, probe)),
             attempt,
+            cold_pane_held: scope.cold_pane_held.load(Ordering::SeqCst),
             herdr_stop: scope.herdr_stop.load(Ordering::SeqCst),
             reason: scope
                 .refused
@@ -692,7 +708,7 @@ impl Scope {
             let owner = self.target["owner"].as_str().unwrap_or_default();
             let observed =
                 crate::services::tui_input::submission_tmux::guarded::PaneIdentity::observe(owner)
-                    .ok_or_else(|| ReadyRefusal::Target("pane identity unavailable".into()))?;
+                    .ok_or(ReadyRefusal::PaneUnobserved)?;
             let live = crate::services::tui_input::target_epoch::LiveEpoch::observe(
                 &self.provider,
                 &self.target,
@@ -726,12 +742,17 @@ pub struct NotSentProof {
     preparation_watch: Option<(u64, PreparationWatch)>,
     attempt: serde_json::Value,
     channel: u64,
+    cold_pane_held: bool,
     herdr_stop: bool,
     reason: String,
 }
 impl NotSentProof {
     pub fn channel(&self) -> u64 {
         self.channel
+    }
+
+    pub fn cold_pane_held(&self) -> bool {
+        self.cold_pane_held
     }
 
     pub fn reason(&self) -> &str {

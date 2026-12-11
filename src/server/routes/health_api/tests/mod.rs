@@ -604,6 +604,7 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
         "degraded_reasons": [
             "provider:codex:pending_queue_depth:2",
             "provider:claude:disconnected",
+            "provider:antigravity:recovering_channels:4",
             "provider:qwen:recovering_channels:5",
             "provider:prod-mini-01:customerA:disconnected",
             "db_unavailable"
@@ -614,7 +615,8 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
         json!([
             "provider:codex:pending_queue_depth:2",
             "provider:claude:disconnected",
-            "provider:qwen:recovering_channels:5",
+            "provider:antigravity:recovering_channels:4",
+            "provider:unsupported:recovering_channels:5",
             "provider:unsupported:disconnected",
             "db_unavailable"
         ])
@@ -622,6 +624,32 @@ fn public_health_json_sanitizes_provider_ids_including_colons() {
     let mixed_text = mixed.to_string();
     assert!(!mixed_text.contains("prod-mini-01"));
     assert!(!mixed_text.contains("customerA"));
+}
+
+#[test]
+fn public_health_preserves_native_boot_refused_without_detail() {
+    let detail = "cold_source_boundary_unreadable:/private/transcript.jsonl:Permission_denied";
+    let public = public_health_json(json!({
+        "status": "degraded",
+        "degraded_reasons": [
+            format!("provider:claude:native_boot_refused:{detail}"),
+            format!("provider:claude:private-host:native_boot_refused:{detail}"),
+            format!("provider:claude:native_boot_refused_extra:{detail}"),
+            "provider:claude:native_boot_refused",
+            "provider:claude:native_boot_refused:",
+        ],
+    }));
+    assert_eq!(
+        public["degraded_reasons"],
+        json!([
+            "provider:claude:native_boot_refused",
+            "provider:unsupported",
+            "provider:unsupported",
+            "provider:unsupported",
+            "provider:unsupported",
+        ])
+    );
+    assert!(!public.to_string().contains("/private/transcript.jsonl"));
 }
 
 /// Operators need these keywords publicly to tell a standby node from a wedged reconcile.
@@ -652,37 +680,6 @@ fn public_health_json_preserves_standby_and_stalled_reconcile_reasons() {
     assert!(!public.to_string().contains("prod-mini-01"));
 }
 
-#[test]
-fn public_health_json_omits_opencode_warm_server_array() {
-    let public = public_health_json(json!({
-        "status": "healthy",
-        "version": "0.1.2",
-        "db": true,
-        "dashboard": true,
-        "opencode": {
-            "warm_server_count": 2,
-            "warm_server_active_sessions": 3,
-            "warm_server_suspicious_count": 1,
-            "warm_servers": [
-                {"pid": 12345, "port": 54321, "key_hash": "abcdef0123456789",
-                 "startup_output_tail": "secret leak", "base_url": "http://127.0.0.1:54321"}
-            ]
-        }
-    }));
-
-    let opencode = public.get("opencode").expect("opencode summary present");
-    assert_eq!(opencode["warm_server_count"], 2);
-    assert_eq!(opencode["warm_server_active_sessions"], 3);
-    assert_eq!(opencode["warm_server_suspicious_count"], 1);
-    assert!(opencode.get("warm_servers").is_none());
-    let text = public.to_string();
-    assert!(!text.contains("12345"));
-    assert!(!text.contains("54321"));
-    assert!(!text.contains("startup_output_tail"));
-    assert!(!text.contains("base_url"));
-    assert!(!text.contains("abcdef0123456789"));
-}
-
 /// Pins the `public_health_json` hop, which snapshot-level tests cannot see; the
 /// reasons are the exact shape the relay polarity pass emits.
 #[test]
@@ -695,8 +692,8 @@ fn public_health_json_carries_the_relay_verdict_axis_onto_the_summary() {
         "server_up": true,
         "fully_recovered": true,
         "degraded_reasons": [
-            "relay_verdict_unknown_codex_1479671301387059200",
-            "relay_verdict_degraded_claude_1479671298497183835",
+            "relay_verdict_unknown_codex_100000000000000051",
+            "relay_verdict_degraded_claude_100000000000000053",
         ],
     });
     let public = public_health_json(detail.clone());
@@ -723,9 +720,9 @@ fn public_health_json_carries_the_expired_relay_ledgers_onto_the_summary() {
         "dashboard": true,
         "server_up": true,
         "fully_recovered": true,
-        "degraded_reasons": ["relay_verdict_unknown_codex_1479671301387059200"],
+        "degraded_reasons": ["relay_verdict_unknown_codex_100000000000000051"],
         "expired_relay_ledgers": [
-            "relay_verdict_expired_claude_1479671298497183835",
+            "relay_verdict_expired_claude_100000000000000053",
             "relay_verdict_expired_codex_1479671299000000000",
         ],
     });
@@ -750,14 +747,13 @@ fn public_expired_relay_ledgers_never_move_ok_and_default_to_an_empty_vector() {
         "server_up": true,
         "fully_recovered": true,
         "degraded_reasons": [],
-        "expired_relay_ledgers": ["relay_verdict_expired_codex_1424242424242424242"],
+        "expired_relay_ledgers": ["relay_verdict_expired_codex_100000000000000051"],
     }));
     assert_eq!(expired_only["ok"], json!(true));
     assert_eq!(expired_only["degraded"], json!(false));
-    assert_eq!(
-        expired_only["expired_relay_ledgers"],
-        json!(["relay_verdict_expired_codex_1424242424242424242"])
-    );
+    let ledger_matches_fixture = expired_only["expired_relay_ledgers"]
+        == json!(["relay_verdict_expired_codex_100000000000000051"]);
+    assert!(ledger_matches_fixture, "expired-ledger fixture mismatch");
 
     let absent = public_health_json(json!({
         "status": "healthy",
@@ -1056,6 +1052,7 @@ async fn auto_queue_cleanup_backlog_is_served_from_both_health_response_arms() {
         None,
     ] {
         let detail = health_body("/health/detail", registry.clone()).await;
+        assert!(detail.get("health_tmux_probe").is_none());
         assert_eq!(
             detail["auto_queue_cleanup"]["pending"],
             json!(1),

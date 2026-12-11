@@ -8,7 +8,7 @@ use std::{
 };
 
 mod effort;
-use effort::LaunchEffort;
+pub(crate) use effort::LaunchEffort;
 pub use effort::{expect_owner_first_submit, owner_first_submit};
 
 use crate::services::claude_command::ClaudeBinary;
@@ -291,6 +291,7 @@ pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) fast_mode: Option<bool>,
     /// `None` leaves the effort to the environment and the CLI's own settings.
     pub(crate) effort: Option<&'a str>,
+    pub(crate) code_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,17 +393,21 @@ pub(crate) fn prepare_claude_tui_launch_with_settings(
     fast_mode: Option<bool>,
     effort: Option<&str>,
 ) -> Result<ClaudeTuiSessionFiles, String> {
-    prepare_claude_tui_launch_with_continuation_owner(config, fast_mode, effort, false)
+    let launch = ClaudeTuiLaunchSettings {
+        fast_mode,
+        effort,
+        ..Default::default()
+    };
+    prepare_claude_tui_launch_with_continuation_owner(config, launch, false)
 }
 
 /// Only a verified restart whose C owns the first submission may disable native continuation.
 pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
     config: &ClaudeTuiLaunchConfig,
-    fast_mode: Option<bool>,
-    effort: Option<&str>,
+    launch: ClaudeTuiLaunchSettings<'_>,
     owner_first_submit: bool,
 ) -> Result<ClaudeTuiSessionFiles, String> {
-    let effort = LaunchEffort::parse(effort)?;
+    let effort = LaunchEffort::parse(launch.effort)?;
     let files = config.session_files();
     let result = (|| {
         // A freshly prepared hosted pane must never inherit a disarmed or
@@ -423,7 +428,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
                 session_id: config.session_id.clone(),
                 agentdesk_exe: config.agentdesk_exe.display().to_string(),
             },
-            fast_mode,
+            launch.fast_mode,
             effort.ultracode(),
         )?;
         write_launch_script(
@@ -432,6 +437,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             &files.hook_settings_path,
             effort,
             owner_first_submit,
+            launch.code_mode,
         )
     })();
     if let Err(error) = result {
@@ -479,11 +485,8 @@ fn write_launch_script(
     hook_settings_path: &Path,
     effort: LaunchEffort<'_>,
     owner_first_submit: bool,
+    code_mode: bool,
 ) -> Result<(), String> {
-    // This is the final pre-exec launch artifact. Registering here marks the
-    // pane as AgentDesk-launched before it can receive its first prompt, and
-    // keeps direct script-generation tests on the same path.
-    crate::services::claude_compact_context::register_launch_provenance(&config.tmux_session_name);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!("create TUI launch script dir {}: {error}", parent.display())
@@ -537,26 +540,18 @@ fn write_launch_script(
     // revisited. Track upstream PY6 changes and reflect them in this
     // comment + the unit tests.
     let mut env_exports = String::new();
-    // The effort variable outranks `--effort`, so an inherited one would hide the channel's level.
-    if effort.explicit() {
-        env_exports.push_str("unset CLAUDE_CODE_EFFORT_LEVEL\n");
+    if code_mode {
+        env_exports.push_str("export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1\n");
+    } else {
+        env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
     }
+    effort.append_shell_env(&mut env_exports);
     if owner_first_submit && resumed {
         env_exports.push_str("export CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0\n");
     }
-    // #5172 R1: snapshot the YAML provider setting for each new launch. Its
-    // absolute value is independent of the launch model and later model changes.
-    // #5935: an unset provider setting exports nothing — the inherited window is
-    // still scrubbed, but Claude Code's own default and in-session `/autocompact`
-    // remain in control instead of a hardcoded absolute value.
-    let runtime = crate::config::runtime_config().runtime;
-    let compact_window =
-        crate::services::claude_compact_context::tui_launch_auto_compact_window_from_setting(
-            runtime.context_compact_window_claude,
-        );
     crate::services::claude_compact_context::append_auto_compact_window_shell_env(
         &mut env_exports,
-        compact_window,
+        crate::services::claude_compact_context::configured_launch_auto_compact_window(),
     );
     let mut escaped_claude_bin = String::new();
     config
@@ -568,6 +563,7 @@ fn write_launch_script(
         "#!/bin/bash\n\
          cd {cwd}\n\
          export CLAUDE_CODE_RESUME_PROMPT=\"_\"\n\
+         export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1\n\
          {env_exports}\
          {provider}{admission}exec {claude_bin} {args}\n",
         cwd = shell_escape(&config.working_dir.display().to_string()),
@@ -576,7 +572,9 @@ fn write_launch_script(
         args = args,
     );
     std::fs::write(path, script)
-        .map_err(|error| format!("write TUI launch script {}: {error}", path.display()))
+        .map_err(|error| format!("write TUI launch script {}: {error}", path.display()))?;
+    crate::services::claude_compact_context::register_launch_provenance(&config.tmux_session_name);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -670,6 +668,7 @@ mod tests {
             Path::new("/tmp/settings.json"),
             LaunchEffort::default(),
             false,
+            false,
         )
         .unwrap();
         let sonnet_script = std::fs::read_to_string(&launch_script_path).unwrap();
@@ -683,6 +682,7 @@ mod tests {
             &config,
             Path::new("/tmp/settings.json"),
             LaunchEffort::default(),
+            false,
             false,
         )
         .unwrap();

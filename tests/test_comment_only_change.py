@@ -264,6 +264,29 @@ class GitIntegrationTests(unittest.TestCase):
         self.assertEqual(self.run_checker(base, "HEAD").returncode, 1)
         self.assertEqual(self.run_checker(base, "HEAD", "--allow-non-rust").returncode, 0)
 
+    def test_untracked_rust_is_a_working_tree_addition(self) -> None:
+        base = self.seed()
+        path = "src/새 모듈.rs"
+        self.write(path, "// A comment in a new file.\n")
+
+        result = self.run_checker(base, "--allow-non-rust")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{path}: added file", result.stdout)
+        self.assertEqual(self.run_checker(base, "HEAD").returncode, 0)
+
+    def test_untracked_non_rust_obeys_flag_and_git_ignores(self) -> None:
+        self.write(".gitignore", "/src/ignored.rs\n")
+        base = self.seed()
+        self.write("src/ignored.rs", "fn ignored() {}\n")
+        self.write("new notes.md", "New notes.\n")
+
+        for flags, expected in (((), 1), (("--allow-non-rust",), 0)):
+            with self.subTest(flags=flags):
+                result = self.run_checker(base, *flags)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                if expected:
+                    self.assertIn("new notes.md: non-Rust change (A)", result.stdout)
+
     def test_unresolvable_ref_exits_two(self) -> None:
         self.seed()
         result = self.run_checker("no-such-ref", "HEAD")

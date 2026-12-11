@@ -34,8 +34,12 @@ pub async fn store_provider_selector_pg(
     channel_id: &str,
     started: chrono::DateTime<chrono::Utc>,
 ) -> Result<bool, String> {
-    let resolve = crate::db::dispatched_session_canonical_identity::resolve_session_key_pg;
-    let Some(key) = resolve(pool, session_key)
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| format!("acquire connection for provider selector: {error}"))?;
+    let resolve = crate::db::dispatched_session_canonical_identity::read_resolved_row;
+    let Some((_, key)) = resolve(&mut *connection, Some(session_key), None, None)
         .await
         .map_err(|error| format!("resolve provider selector locator: {error:?}"))?
     else {
@@ -57,7 +61,7 @@ pub async fn store_provider_selector_pg(
     .bind(session)
     .bind(channel_id)
     .bind(started)
-    .execute(pool)
+    .execute(&mut *connection)
     .await
     .map(|result| result.rows_affected() > 0)
     .map_err(|error| format!("store session {session_key} provider selector: {error}"))

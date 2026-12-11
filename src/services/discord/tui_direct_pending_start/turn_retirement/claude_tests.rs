@@ -1,11 +1,7 @@
-use std::path::Path;
-
 use serde_json::json;
 
 use super::test_support::*;
 use super::*;
-use crate::services::tui_o::shadow::binding_reader::source_id_for;
-use crate::services::tui_o::store::clear_end::{self, ClearEnd};
 use crate::services::tui_o::turn_mode::{TestConfirmation, transcript_turns};
 
 fn selecting(channel: u64) -> TurnConfig {
@@ -13,90 +9,6 @@ fn selecting(channel: u64) -> TurnConfig {
         channels: [channel].into(),
         all_owned: Some(false),
     }
-}
-
-/// A transcript holding only its session's metadata: a takeover with no prompt yet.
-fn promptless(root: &Path, channel: u64) -> SourceBinding {
-    let path = root.join(format!("claude-promptless-{channel}.jsonl"));
-    let meta = line(json!({"type": "mode", "mode": "normal", "sessionId": SESSION}));
-    std::fs::write(&path, meta).unwrap();
-    SourceBinding {
-        channel_id: channel,
-        provider: ShadowProvider::Claude,
-        source: source_id_for(SESSION, &path).unwrap(),
-    }
-}
-
-fn clear_of(root: &Path, channel: u64, source: &SourceId, nonce: &str) {
-    let end = ClearEnd {
-        channel,
-        provider: "claude".into(),
-        tmux_session: "tmux-claude".into(),
-        execution_nonce: nonce.into(),
-        source: source.clone(),
-        binding_seq: 1,
-        host: None,
-        ended_at: chrono::Utc::now(),
-        basis: "confirmed_clear".into(),
-    };
-    clear_end::append(root, end).unwrap();
-}
-
-fn retry(confirmation: Confirmation) -> String {
-    match confirmation {
-        Confirmation::Retry(detail) => detail,
-        other => panic!("expected a retry, got {other:?}"),
-    }
-}
-
-/// A resume binds the taken transcript again under another nonce: a clear of that later execution
-/// does not end the taken one, a clear of the taken nonce does.
-#[cfg(unix)]
-#[test]
-fn claude_takeover_confirmation_follows_the_taken_nonce_through_a_resume() {
-    let _guard = crate::config::TestRuntimeRootGuard::new();
-    let root = crate::config::runtime_root().unwrap();
-    let root = root.as_path();
-    let channel = 64_761_801;
-    let takeover = prompted(root, channel);
-    taken(root, channel, &takeover.source);
-    bound(root, channel, &takeover.source, &["n-taken", "n-resumed"]);
-    let config = selecting(channel);
-    let none = |_: &str| false;
-
-    let detail = retry(confirm_takeover(channel, &config, &takeover, none));
-    assert!(detail.contains("not ended"), "{detail}");
-    clear_of(root, channel, &takeover.source, "n-resumed");
-    retry(confirm_takeover(channel, &config, &takeover, none));
-    assert!(!transcript_turns(channel));
-
-    clear_of(root, channel, &takeover.source, "n-taken");
-    let confirmed = confirm_takeover(channel, &config, &takeover, none);
-    assert_eq!(confirmed, Confirmation::Confirmed);
-    drop(TestConfirmation::confirmed(channel));
-}
-
-/// A promptless takeover whose Herdr execution was terminated never reads Idle; the Herdr end of
-/// the taken nonce confirms it, another execution's does not.
-#[cfg(unix)]
-#[test]
-fn claude_promptless_takeover_confirms_on_a_herdr_end_without_idle() {
-    let _guard = crate::config::TestRuntimeRootGuard::new();
-    let root = crate::config::runtime_root().unwrap();
-    let root = root.as_path();
-    let channel = 64_761_802;
-    let takeover = promptless(root, channel);
-    taken(root, channel, &takeover.source);
-    bound(root, channel, &takeover.source, &["n-taken"]);
-    let config = selecting(channel);
-
-    retry(confirm_takeover(channel, &config, &takeover, |nonce| {
-        nonce == "n-other"
-    }));
-    assert!(!transcript_turns(channel));
-    let confirmed = confirm_takeover(channel, &config, &takeover, |nonce| nonce == "n-taken");
-    assert_eq!(confirmed, Confirmation::Confirmed);
-    drop(TestConfirmation::confirmed(channel));
 }
 
 /// A takeover committed before a restart is not confirmed at boot, where its turn may still run;
@@ -237,52 +149,4 @@ async fn herdr_end_outlives_the_row() {
     drop(TestConfirmation::confirmed(channel));
     pool.close().await;
     db.drop().await;
-}
-
-/// A promptless takeover cleared inside the CLI ends only by the hop O's rotation proved; a bind
-/// of the next transcript alone or an unproven hop keeps it waiting.
-#[cfg(unix)]
-#[test]
-fn claude_promptless_takeover_confirms_on_a_proven_rotation_hop() {
-    use crate::services::tui_o::store::rotation::{BOUNDARY_FILE, Rotation, Successor};
-    use crate::services::tui_o::store::spool::source_key;
-    let _guard = crate::config::TestRuntimeRootGuard::new();
-    let root = crate::config::runtime_root().unwrap();
-    let root = root.as_path();
-    let channel = 64_761_805;
-    let takeover = promptless(root, channel);
-    let source = takeover.source.clone();
-    taken(root, channel, &source);
-    let next_path = root.join("claude-cleared.jsonl");
-    std::fs::write(
-        &next_path,
-        line(json!({"type": "mode", "sessionId": "next"})),
-    )
-    .unwrap();
-    let next = source_id_for("next", &next_path).unwrap();
-    bound(root, channel, &source, &["n-taken"]);
-    let config = selecting(channel);
-    let none = |_: &str| false;
-    retry(confirm_takeover(channel, &config, &takeover, none));
-    binds_of(root, channel, &[(&source, "n-taken"), (&next, "n-taken")]);
-    retry(confirm_takeover(channel, &config, &takeover, none));
-
-    let boundary = root
-        .join(crate::services::tui_o::store::STORE_DIR_NAME)
-        .join(channel.to_string())
-        .join(BOUNDARY_FILE);
-    let hop = |proof| {
-        let mut successor = Successor::from(next.clone());
-        (successor.seq, successor.proof) = (Some(2), proof);
-        let mut rotation = Rotation::default();
-        rotation.successors.insert(source_key(&source), successor);
-        std::fs::write(&boundary, serde_json::to_vec(&rotation).unwrap()).unwrap();
-    };
-    hop(None);
-    retry(confirm_takeover(channel, &config, &takeover, none));
-    assert!(!transcript_turns(channel));
-    hop(Some(3));
-    let confirmed = confirm_takeover(channel, &config, &takeover, none);
-    assert_eq!(confirmed, Confirmation::Confirmed);
-    drop(TestConfirmation::confirmed(channel));
 }

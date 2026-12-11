@@ -3,6 +3,7 @@
 use super::*;
 use crate::services::claude_tui::host_input::FakeDraftPane;
 use crate::services::discord::busy_followup_retry_store as retries;
+use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{inflight, make_shared_data_for_tests};
 use std::time::Duration;
 
@@ -183,7 +184,15 @@ async fn restored_draft_hold(held_record: HeldRecord) {
             })
         },
     ));
-    let http = Arc::new(serenity::Http::new("Bot test-token"));
+    let mock = discord_mock::DiscordMockState::new();
+    mock.name_channel(channel.get(), "draft-6897");
+    let (proxy, _, _server) = discord_mock::start(mock).await;
+    let http = Arc::new(
+        serenity::HttpBuilder::new("test-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    );
     let budget = |id: MessageId| retries::load(&provider, channel.get(), id.get()).unwrap();
     let mut held_before = budget(held_id);
     let busy_before = budget(busy_id);

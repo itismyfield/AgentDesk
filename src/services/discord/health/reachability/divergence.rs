@@ -46,47 +46,37 @@ impl CoordinateObservation {
     }
 }
 
-/// The outcome of comparing the in-flight row's transcript coordinate against
-/// the independently resolved one. Descriptive only — see the module docs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::services::discord) enum RowCoordinateDivergence {
-    /// No row coordinate was offered. Not a defect for this comparison:
-    /// obligation production is row-independent (I14), and a live turn with no
-    /// row at all is `RowlessActiveTurn`'s business, not divergence's.
-    NoRowCoordinate,
-    /// A row coordinate was offered but no independently resolved coordinate
-    /// was (typically: no live watcher binding). Nothing to compare against.
-    NoIndependentCoordinate,
-    /// Both coordinates name the same file identity. The path strings may
-    /// still differ (symlink, `..` alias) — that is agreement, not divergence.
-    SameFile,
-    /// Both coordinates resolved, to different files: the #4986 형상1
-    /// contradiction observed directly, immune to the equal-size mask of
-    /// §-1.4 counterexample 4 because size is not part of identity.
-    Diverged,
-    /// The row's path does not stat while the independently resolved
-    /// transcript is alive — #4986 형상1's exact shape, 4987 §-1.4's
-    /// `RowPathUnresolvableWhileRegistryLive` derived signal.
-    RowPathUnresolvableWhileRegistryLive,
-    /// The independently resolved side (or both sides) failed to stat, so no
-    /// comparison could be made. Never asserted as divergence.
-    Unknown,
-}
+enum_labels!(
+    /// The outcome of comparing the in-flight row's transcript coordinate against
+    /// the independently resolved one. Descriptive only — see the module docs.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::services::discord) enum RowCoordinateDivergence {
+        /// No row coordinate was offered. Not a defect for this comparison:
+        /// obligation production is row-independent (I14), and a live turn with no
+        /// row at all is `RowlessActiveTurn`'s business, not divergence's.
+        NoRowCoordinate => "no_row_coordinate",
+        /// A row coordinate was offered but no independently resolved coordinate
+        /// was (typically: no live watcher binding). Nothing to compare against.
+        NoIndependentCoordinate => "no_independent_coordinate",
+        /// Both coordinates name the same file identity. The path strings may
+        /// still differ (symlink, `..` alias) — that is agreement, not divergence.
+        SameFile => "same_file",
+        /// Both coordinates resolved, to different files: the #4986 형상1
+        /// contradiction observed directly, immune to the equal-size mask of
+        /// §-1.4 counterexample 4 because size is not part of identity.
+        Diverged => "diverged",
+        /// The row's path does not stat while the independently resolved
+        /// transcript is alive — #4986 형상1's exact shape, 4987 §-1.4's
+        /// `RowPathUnresolvableWhileRegistryLive` derived signal.
+        RowPathUnresolvableWhileRegistryLive => "row_path_unresolvable_while_registry_live",
+        /// The independently resolved side (or both sides) failed to stat, so no
+        /// comparison could be made. Never asserted as divergence.
+        Unknown => "unknown",
+    }
+    pub(in crate::services::discord) const fn as_str(self) -> &'static str
+);
 
 impl RowCoordinateDivergence {
-    pub(in crate::services::discord) const fn as_str(self) -> &'static str {
-        match self {
-            Self::NoRowCoordinate => "no_row_coordinate",
-            Self::NoIndependentCoordinate => "no_independent_coordinate",
-            Self::SameFile => "same_file",
-            Self::Diverged => "diverged",
-            Self::RowPathUnresolvableWhileRegistryLive => {
-                "row_path_unresolvable_while_registry_live"
-            }
-            Self::Unknown => "unknown",
-        }
-    }
-
     /// Whether this outcome is one of the two 4987 §-1.4 non-GREEN shapes.
     /// It marks; it does not act — `true` is not permission for redelivery,
     /// recovery, or any destructive step (4987 §7.1 / I15).

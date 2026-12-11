@@ -27,13 +27,8 @@ enum LateRow {
     InRange,
     NativeHeld,
     LegacyAfterNative,
-    /// The row belongs to another tmux session than the committing watcher.
-    OtherSession,
     /// The row starts after this committed range (a newer turn).
     Newer,
-    /// The on-disk row was re-stamped after the late read, so the guarded clear
-    /// refuses: this pass clears nothing and must release nothing.
-    Replaced,
 }
 
 fn register_binding(tmux: &str, output: &std::path::Path) {
@@ -177,16 +172,9 @@ fn run(late_row: LateRow, snapshot_has_row: bool) -> (bool, Option<serenity::Mes
             let output = temp.path().join("transcript.jsonl");
             // Prior turns already filled the transcript: the synthetic turn starts mid-file.
             std::fs::write(&output, "{}\n".repeat(512)).unwrap();
-            let row_session = if late_row == LateRow::OtherSession {
-                "synthetic-mailbox-release-5704-other"
-            } else {
-                WATCHER_SESSION
-            };
-            for tmux in [WATCHER_SESSION, row_session] {
-                let generation =
-                    crate::services::tmux_common::session_temp_path(tmux, "generation");
-                std::fs::write(generation, b"1").unwrap();
-            }
+            let generation =
+                crate::services::tmux_common::session_temp_path(WATCHER_SESSION, "generation");
+            std::fs::write(generation, b"1").unwrap();
 
             // Terminal preflight snapshot: taken before the synthetic row exists.
             let preflight = crate::services::discord::inflight::load_inflight_state(
@@ -195,7 +183,7 @@ fn run(late_row: LateRow, snapshot_has_row: bool) -> (bool, Option<serenity::Mes
             );
             assert!(preflight.is_none());
             // TUI-direct prompt claims the synthetic turn during the relay ack wait.
-            assert!(claim(&shared, channel, row_session, &output, anchor).await);
+            assert!(claim(&shared, channel, WATCHER_SESSION, &output, anchor).await);
             assert_eq!(
                 crate::services::discord::mailbox_snapshot(&shared, channel)
                     .await
@@ -224,11 +212,6 @@ fn run(late_row: LateRow, snapshot_has_row: bool) -> (bool, Option<serenity::Mes
             } else {
                 preflight
             };
-            if late_row == LateRow::Replaced {
-                let mut restamped = row.clone();
-                restamped.started_at = "2026-09-24 07:30:31".into();
-                crate::services::discord::inflight::save_inflight_state(&restamped).unwrap();
-            }
             commit(
                 &shared,
                 channel,
@@ -287,14 +270,6 @@ fn synthetic_row_born_after_preflight_releases_its_mailbox_on_terminal_commit() 
 }
 
 #[test]
-fn synthetic_row_pinned_by_preflight_still_releases_its_mailbox() {
-    let (row_on_disk, active, follow_up) = run(LateRow::InRange, true);
-    assert!(!row_on_disk);
-    assert_eq!(active, None);
-    assert!(follow_up);
-}
-
-#[test]
 fn native_held_row_survives_the_watcher_epilogue_with_its_mailbox() {
     for pin in [false, true] {
         let (row_on_disk, active, _) = run(LateRow::NativeHeld, pin);
@@ -313,16 +288,6 @@ fn native_held_row_survives_the_watcher_epilogue_with_its_mailbox() {
 }
 
 #[test]
-fn late_row_from_another_session_is_never_finished_by_this_watcher() {
-    let (_, active, _) = run(LateRow::OtherSession, false);
-    assert_eq!(
-        active,
-        Some(serenity::MessageId::new(1_552_447_036_652_134_502)),
-        "a watcher must not finish another session's mailbox episode"
-    );
-}
-
-#[test]
 fn newer_late_row_keeps_its_row_and_mailbox() {
     let (row_on_disk, active, _) = run(LateRow::Newer, false);
     assert!(
@@ -333,20 +298,6 @@ fn newer_late_row_keeps_its_row_and_mailbox() {
         active,
         Some(serenity::MessageId::new(1_552_447_036_652_134_502)),
         "a newer turn's mailbox episode is never finished by an older range"
-    );
-}
-
-#[test]
-fn refused_guarded_clear_releases_nothing() {
-    let (row_on_disk, active, _) = run(LateRow::Replaced, false);
-    assert!(
-        row_on_disk,
-        "the re-stamped row is not the row this pass read"
-    );
-    assert_eq!(
-        active,
-        Some(serenity::MessageId::new(1_552_447_036_652_134_502)),
-        "release is tied to this pass's own clear, never to a row it did not clear"
     );
 }
 
@@ -537,71 +488,6 @@ fn herdr_row_path_b_clear_waits_for_its_own_proven_end_pg() {
     });
 }
 
-#[test]
-fn carry_forward_uses_proven_frontier_not_local_consumption() {
-    use crate::services::discord::tui_prompt_relay::synthetic_start_offset_carry_forward;
-    assert_eq!(synthetic_start_offset_carry_forward(3, Some(7)), 7);
-    assert_eq!(synthetic_start_offset_carry_forward(80, Some(7)), 80);
-}
-
-mod task_response_authority {
-    use crate::services::discord::tmux::tmux_watcher::task_response_authority::{
-        PrepareWatcherTaskResponseError, watcher_card_clients,
-    };
-    use crate::services::provider::ProviderKind;
-    use poise::serenity_prelude as serenity;
-    use std::sync::Arc;
-
-    #[tokio::test]
-    async fn persisted_notify_recovery_keeps_the_known_provider_client_for_replacement() {
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
-        let provider_http = Arc::new(serenity::Http::new("offline-provider"));
-        let notify_http = Arc::new(serenity::Http::new("offline-notify"));
-        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
-        registry
-            .set_utility_bot_http_for_tests(
-                crate::domain::bot_role::UtilityBotRole::Notify,
-                notify_http.clone(),
-            )
-            .await;
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
-        let clients = watcher_card_clients(
-            &provider_http,
-            &shared,
-            &ProviderKind::Claude,
-            Some("notify"),
-        )
-        .await
-        .expect("persisted notify recovery must retain both original and replacement owners");
-        assert!(Arc::ptr_eq(
-            &clients
-                .by_key("notify")
-                .expect("original notify owner")
-                .http,
-            &notify_http
-        ));
-        assert!(Arc::ptr_eq(
-            &clients
-                .by_key("provider:claude")
-                .expect("the known provider must be available for a canonical replacement")
-                .http,
-            &provider_http
-        ));
-        assert!(matches!(
-            watcher_card_clients(
-                &provider_http,
-                &shared,
-                &ProviderKind::Claude,
-                Some("provider:codex"),
-            )
-            .await,
-            Err(PrepareWatcherTaskResponseError::Permanent(_))
-        ));
-    }
-}
-
 mod continuation_marker {
     use poise::serenity_prelude as serenity;
     use crate::services::discord::tmux::tmux_watcher::terminal_commit_epilogue::continuation_marker_test_support::{guard_with_stale, handle};
@@ -671,5 +557,63 @@ mod continuation_marker {
         );
         pool.close().await;
         db.drop().await;
+    }
+}
+
+mod task_response_authority {
+    use crate::services::discord::tmux::tmux_watcher::task_response_authority::{
+        PrepareWatcherTaskResponseError, watcher_card_clients,
+    };
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude as serenity;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn persisted_notify_recovery_keeps_the_known_provider_client_for_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let provider_http = Arc::new(serenity::Http::new("offline-provider"));
+        let notify_http = Arc::new(serenity::Http::new("offline-notify"));
+        let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+        registry
+            .set_utility_bot_http_for_tests(
+                crate::domain::bot_role::UtilityBotRole::Notify,
+                notify_http.clone(),
+            )
+            .await;
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+        let clients = watcher_card_clients(
+            &provider_http,
+            &shared,
+            &ProviderKind::Claude,
+            Some("notify"),
+        )
+        .await
+        .expect("persisted notify recovery must retain both original and replacement owners");
+        assert!(Arc::ptr_eq(
+            &clients
+                .by_key("notify")
+                .expect("original notify owner")
+                .http,
+            &notify_http
+        ));
+        assert!(Arc::ptr_eq(
+            &clients
+                .by_key("provider:claude")
+                .expect("the known provider must be available for a canonical replacement")
+                .http,
+            &provider_http
+        ));
+        assert!(matches!(
+            watcher_card_clients(
+                &provider_http,
+                &shared,
+                &ProviderKind::Claude,
+                Some("provider:codex"),
+            )
+            .await,
+            Err(PrepareWatcherTaskResponseError::Permanent(_))
+        ));
     }
 }

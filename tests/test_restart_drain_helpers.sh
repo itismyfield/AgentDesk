@@ -444,32 +444,23 @@ else
 fi
 
 echo "== Test 7: #1686 — wait_for_live_turns_to_drain_or_fail self-hosted/skip semantics =="
-# 7a: skip=1 + live_turns>0 → returns 0 immediately (no max_wait stall).
-# Stub health_turn_snapshot to report a stable live count; if the helper
-# still entered the wait loop the test would take >max_wait seconds.
+# 7a: skip=1 returns immediately with an active antigravity turn.
 mkdir -p "$TMP_FIXTURE_DIR/bin_skip1"
 cat >"$TMP_FIXTURE_DIR/bin_skip1/curl" <<'EOF'
 #!/usr/bin/env bash
-printf '%s' '{"global_active":1,"global_finalizing":0,"queue_depth":0}'
+printf '%s' '{"global_active":1,"global_finalizing":0,"queue_depth":0,"mailboxes":[{"channel_id":555,"has_cancel_token":true,"provider":"antigravity"}]}'
 EOF
 chmod +x "$TMP_FIXTURE_DIR/bin_skip1/curl"
 _launchd_job_state() { echo "running"; }
-start_ts=$(date +%s)
-set +e
-PATH="$TMP_FIXTURE_DIR/bin_skip1:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=1 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 30 2 \
-  >/dev/null 2>&1
-rc=$?
-set -e
-elapsed=$(( $(date +%s) - start_ts ))
+rc=0
+(
+  sleep() { exit 99; }
+  PATH="$TMP_FIXTURE_DIR/bin_skip1:$PATH" \
+    AGENTDESK_SKIP_TURN_DRAIN=1 \
+    wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 30 2
+) >/dev/null 2>&1 || rc=$?
 unset -f _launchd_job_state
-assert_eq "skip=1 returns 0 with live turn" "0" "$rc"
-if [ "$elapsed" -lt 5 ]; then
-  pass "skip=1 short-circuits without entering wait loop (elapsed=${elapsed}s < 5)"
-else
-  fail "skip=1 short-circuits without entering wait loop (elapsed=${elapsed}s)"
-fi
+assert_eq "skip=1 returns 0 without waiting for an active antigravity turn" "0" "$rc"
 
 # 7b: self-hosted detached child with exactly 1 live turn (the operator's
 # own deploy turn) → effective_live=0, returns 0 even under skip=0 strict.
@@ -530,6 +521,14 @@ rc=$?
 set -e
 unset -f _launchd_job_state
 assert_eq "skip=1 + zero live turns returns 0" "0" "$rc"
+
+# 7n: release staging/packaging copies only _defaults.sh + queue-stability-batch.sh
+# (no scripts/lib/), so sourcing a lone _defaults.sh under set -e must succeed.
+REL_SHAPE=$(mktemp -d)
+cp "$DEFAULTS_SH" "$REL_SHAPE/_defaults.sh"
+run_rc bash -c 'set -euo pipefail; . "$1/_defaults.sh"; echo SOURCED' _ "$REL_SHAPE"
+assert_eq "7n release-shaped _defaults.sh (no lib/) sources under set -e" "0" "$RUN_RC"
+rm -rf "$REL_SHAPE"
 
 echo "== Test 8: #5245 Phase 2A-S — canonical root and rollback proof =="
 TMP_D=$(mktemp -d)

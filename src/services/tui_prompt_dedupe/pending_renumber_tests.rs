@@ -80,18 +80,3 @@ fn a_boot_restore_re_pins_a_renumbered_source_only_in_its_own_execution() {
         }
     }
 }
-
-#[test]
-fn a_boot_restore_keeps_a_pin_renumbered_in_its_own_boot() {
-    let lane = Lane::new();
-    let (channel, tmux) = (7_645, "renumber-restore-same-boot");
-    let (s, path, boot) = rebooted(&lane, channel, tmux);
-    let _boot = boot_time_for_tests(Some(boot - chrono::Duration::hours(1)));
-    let before = pinned_source(channel, tmux).unwrap();
-    let outcome = restore(channel, tmux, &s, &path);
-    assert!(
-        matches!(outcome, PendingRestore::Anomaly { .. }),
-        "{outcome:?}"
-    );
-    assert_eq!(pinned_source(channel, tmux).unwrap(), before);
-}

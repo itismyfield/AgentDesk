@@ -4,7 +4,7 @@
 
 `python3 -m scripts.e2e.continuous --config <시험 config> inspect --head <배포 SHA>`는 공유 순수 판정의 `E2E_CHECK`와 `E2E_MONITOR`를 출력한다. enabled일 때 `summary.json`·`status.json`만 읽으며 스케줄·inbox·예산을 바꾸지 않는다. off 관측은 상태 읽기·쓰기 없이 DISABLED와 관측 heartbeat를 반환한다. S3 supervisor는 이 관측을 비밀 없는 외부 mirror로 발행할 수 있다. runner의 off tick 자체는 잠금·상태·inbox IO가 없다. 릴리스 호스트 supervisor는 off일 때 아직 켜짐으로 보이는 `status.json`만 꺼짐으로 바꾼다.
 
-실행 중에는 `status.json`에 running과 heartbeat를, 완료 시에는 `summaries/<run-id>.json`·최신 `summary.json`·outbox pending·마지막 완료 run을 발행한다. 정상 NOT_DUE tick도 heartbeat를 갱신한다. schema2 driver report는 `outputs/e2e/<run-id>/<occurrence hash>.json`에 원래 schema 그대로 보존한다. continuous summary는 별도 schema1이다.
+실행 중에는 `status.json`에 running과 heartbeat를, 완료 시에는 `summaries/<run-id>.json`·최신 `summary.json`·마지막 완료 run을 발행한다. 정상 NOT_DUE tick도 heartbeat를 갱신한다. schema2 driver report는 `outputs/e2e/<run-id>/<occurrence hash>.json`에 원래 schema 그대로 보존한다. continuous summary는 별도 schema1이다.
 
 ## Driver와 예산
 
@@ -22,6 +22,6 @@ driver report는 `native_turns`, 정규화된 총 `tokens`, `budget_checked` 및
 
 `required_assertions[scenario]`가 필수 단언의 독립 정본이다. driver가 보고한 기대 목록으로 이를 줄일 수 없다. 각 단언에는 key/status/complete가 필요하다. 실제 contact·instance/boot/head/binary/profile 일치·evidence·모든 필수 단언·완전한 usage가 있어야 PASS다. fixture/skip/0건/누락/timeout/dirty/옛 head/미지원 schema는 PASS가 아니다. 첫 실패를 재시도 PASS로 덮지 않는다.
 
-완료 run 파일을 먼저 내구화하고 예산 정산·cursor/배포 결과·summary/outbox/status를 멱등 반영한다. 마지막 applied 기록 전 crash는 다음 holder가 재실행 없이 복구한다. off/null 설정 중에는 복구도 쓰기를 하지 않고 유효한 설정을 기다린다. 이 대기 중에도 내구화된 완료 결과는 후퇴하지 않는다.
+완료 run 파일을 먼저 내구화하고 예산 정산·cursor/배포 결과·summary/status를 멱등 반영한다. 마지막 applied 기록 전 crash는 다음 holder가 재실행 없이 복구한다. off/null 설정 중에는 복구도 쓰기를 하지 않고 유효한 설정을 기다린다. 이 대기 중에도 내구화된 완료 결과는 후퇴하지 않는다.
 
-outbox는 단일 supervisor/channel lock 안에서 사용한다. `dispatch(state, send, now)`의 전송 함수는 실제 전달을 확인했을 때 True를 반환해야 한다. 동일 event_id를 전송 멱등키로 쓴다. 제한 재시도 소진·전송 실패는 pending으로 남고 status에 보인다. 전송 성공과 ACK 기록 사이 crash는 같은 event_id를 재전송할 수 있으므로 transport도 멱등키를 지켜야 한다.
+결과 알림 대기열은 없다. 비PASS 결과는 `summary.json`과 `E2E_CHECK`로만 보인다.

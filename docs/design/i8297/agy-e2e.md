@@ -30,11 +30,10 @@
 시간 근거는 `scripts/deploy-release.sh:4007–4022`, 위 E-50/51 YAML의 대기 단계, `scripts/e2e/run_tui_relay.py:357–362`, `scripts/e2e/run_tui_relay.py:5464–5471`, `docs/e2e-continuous/release-host.md:24–53`이다.
 
 
-<!-- doc-path-refs: proposed scripts/e2e/agy_cell/driver.py -->
 
 ## 격리 경계 (리뷰 P1-1)
 
-전용 워크스페이스와 채널만으로는 격리가 되지 않는다. 봇 토큰은 워크스페이스가 아니라 runtime root를 따라 읽히고(`src/credential.rs:46–57`, `src/runtime_layout/paths.rs:11–21`), 선언이 없으면 root는 `~/.adk/release`다(`src/config/runtime_root_guard.rs:3–34`). 운영 Memento 자동 주입도 시험 instance 선언이 있을 때만 빠진다(`src/config.rs:2342–2357`). 그래서 agy 셀은 `docs/test-infra.design.md:38–50`·`docs/dev-instance.md:13–18`의 시험 instance 경계 안으로 들어간다. 새 격리 장치를 만들지 않고 기존 경계를 agy 단일셀 프로필로 넓힌다.
+전용 워크스페이스와 채널만으로는 격리가 되지 않는다. 봇 토큰은 워크스페이스가 아니라 runtime root를 따라 읽히고(`src/credential.rs:46–57`, `src/runtime_layout/paths.rs:11–21`), 선언이 없으면 root는 `~/.adk/release`다(`src/config/runtime_root_guard.rs:3–34`). 운영 Memento 자동 주입도 시험 instance 선언이 있을 때만 빠진다(`src/config.rs`). 그래서 agy 셀은 `docs/test-infra.design.md:38–50`·`docs/dev-instance.md:13–18`의 시험 instance 경계 안으로 들어간다. 새 격리 장치를 만들지 않고 기존 경계를 agy 단일셀 프로필로 넓힌다.
 
 **프로필.** 새 프로필 이름은 `agy-headless`다. `bots`는 `antigravity`(Test-Antigravity 앱 ID)와 `driver`(Test-Notify 앱 ID) 둘, `channels`는 agy 시험 채널 하나다. Test-ClaudeCode·Test-Codex는 이 프로필에 없다. 두 봇을 함께 띄우면 다른 Mac의 `tui-live` instance와 같은 봇으로 Gateway에 이중 접속하게 되기 때문이다. 시험 instance 임대는 호스트 안의 flock이라 호스트 사이 중복을 막지 못한다(`scripts/dev_instance/lease.py:12–13`).
 
@@ -46,7 +45,7 @@
 | identity 확인 | `up`은 stdin admission의 앱 ID와 각 credential로 조회한 `GET /users/@me` id가 같아야 진행한다(`scripts/dev_instance/identity.py:30–39`, `:178–200`). 바이너리는 같은 파일의 device·inode·크기·시각을 다시 대조한다(`src/config/test_instance/lifecycle.rs:291–326`). Driver는 운영 봇 ID 넷을 거절한다(`scripts/dev_instance/driver_admission.py:12–13`, `:35–37`). | admission 이름 집합과 역할 대조(`identity.py:180–182`)를 프로필 기준으로 바꾼다. agy 셀은 `profile.bots.antigravity` = admission의 `antigravity_bot_token` = Discord가 돌려준 id = `1573471163663785994` 네 값이 모두 같아야 한다. 운영 Antigravity 봇 ID를 `OPERATING_BOT_IDS`에 더한다(값은 코디네이터가 S1 브리프로 준다, 비밀 아님). |
 | env_clear·차단 목록 | supervisor는 상수와 선언만으로 자식 env를 만든다(`scripts/dev_instance/manifest.py:171–200`). 바이너리는 자기 env에 `MEMENTO_*`·`OP_*`·`AGENT_OP_*`·Discord token·`*_BOT_TOKEN`·`AGENTDESK_TOKEN`·provider API key가 있으면 시작을 거절한다(`src/config/test_instance/environment.rs:146–165`, `:198–227`). provider 자식은 `env_clear()` 뒤 선언값만 받는다(`src/config/test_instance/environment.rs:311–355`). | **빈 곳이 하나 있다.** agy 자식은 `Command::new` 뒤 overlay env만 얹어 띄우므로 dcserver env를 그대로 물려받는다(`src/services/stream_json_cli/runner.rs:61–69`, `src/services/stream_json_cli/dialects/agy.rs:65–97`). runner에서 `apply_overlay_to_command`(`src/services/provider_auth_profile.rs:446–458`)와 같은 `configure_child_command`를 거치게 한다. instance 밖에서는 이 함수가 아무것도 바꾸지 않는다(`environment.rs:311–312`). |
 | provider home·바이너리 | 시험 instance는 `claude`·`codex` 홈만 안다(`src/config/test_instance/environment.rs:241–249`). org의 auth profile은 정확히 둘이어야 한다(`:96–121`). PATH는 `<worktree>/target/debug:/usr/bin:/bin`이라 `agy`가 잡히지 않는다(`:168–196`, `src/services/platform/binary_resolver.rs:828–832`). | 새 child `src/config/test_instance/agy_cell.rs`가 프로필별 provider 집합, `antigravity` 홈, `agy_login` 검증을 맡는다. `agy` 경로는 선언한 절대경로를 `AGENTDESK_AGY_PATH`로 준다(기존 override 규칙 `src/services/platform/binary_resolver.rs:1282`, Claude 선례 `environment.rs:80–85`). `environment.rs`(850줄)에는 호출만 둔다. |
-| Memento 차단 | 설정의 `mcp_servers`가 비어 있고 memory backend가 file이어야 선언을 받는다(`src/config/test_instance/environment.rs:27–31`, `:402–415`, `src/config.rs:2496`). 기본 Memento 주입(`src/config.rs:2343`), Memento backend(`src/services/memory/memento.rs:102`), 기동 probe(`src/services/memory/runtime_state.rs:116`), MCP credential 감시(`src/services/discord/mcp_credential_watcher.rs:294`)는 선언이 있으면 모두 꺼진다. | 서버 쪽은 변경 없음. 남는 경로는 agy CLI가 자기 HOME에서 읽는 MCP 설정이다(`src/services/mcp_config/antigravity.rs:42–43`). 아래 「agy 로그인 홈」으로 막는다. `provider_has_memento_mcp`의 Antigravity 분기(`src/services/mcp_config.rs:89–95`)는 instance 안에서 false여야 하며 시험으로 고정한다. |
+| Memento 차단 | 설정의 `mcp_servers`가 비어 있고 memory backend가 file이어야 선언을 받는다(`src/config/test_instance/environment.rs:27–31`, `:402–415`, `src/config.rs`). 기본 Memento 주입(`src/config.rs`), Memento backend(`src/services/memory/memento.rs:102`), 기동 probe(`src/services/memory/runtime_state.rs:116`), MCP credential 감시(`src/services/discord/mcp_credential_watcher.rs:294`)는 선언이 있으면 모두 꺼진다. | 서버 쪽은 변경 없음. 남는 경로는 agy CLI가 자기 HOME에서 읽는 MCP 설정이다(`src/services/mcp_config/antigravity.rs:42–43`). 아래 「agy 로그인 홈」으로 막는다. `provider_has_memento_mcp`의 Antigravity 분기(`src/services/mcp_config.rs:89–95`)는 instance 안에서 false여야 하며 시험으로 고정한다. |
 
 **agy 로그인 홈.** 릴리스 서버는 운영자의 실제 HOME 아래 `.gemini/config/mcp_config.json`에 운영 MCP 서버를 동기화한다(`src/bootstrap.rs:56`, `src/services/mcp_config/antigravity.rs:22–43`). agy 자식이 실제 HOME을 쓰면 운영 Memento 설정을 읽게 된다. 그래서 agy 자식의 HOME은 실제 HOME도 instance HOME도 아닌 전용 디렉터리 `$HOME/.adk/dev/agy-login`으로 고정한다. instance root는 head마다 새로 생기므로 로그인 상태를 root 안에 두면 배포마다 브라우저 로그인이 필요해진다. `agy_login` 선언은 `{mode, login_home, cli}` 세 키다. 바이너리는 `login_home`이 `<instances의 부모>/agy-login`과 같고, symlink·`.adk/release` 경로가 아니며, `cli`가 실행 가능한 일반 파일인지 본다. Claude 로그인 선언이 실제 HOME을 허용한 것(`src/config/test_instance/environment.rs:437–496`)보다 좁다. `up`은 admission 때 이 홈에서 MCP 서버가 0개임을 확인한다(`mcp_config.json`이 없거나 0바이트이거나 서버 항목이 비어 있음. 0바이트 파일은 agy가 첫 실행에서 스스로 만든다). 확인 실패나 판독 불가는 `BLOCKED`이고 입력은 0이다. 이 홈에는 AgentDesk가 아무것도 쓰지 않는다.
 
@@ -71,7 +70,7 @@
 
 ## agy 셀
 
-제안 시나리오 ID는 E-65(배포), E-66(상시 짧은 답), E-67(HTTP 입력)이다. 세 시나리오는 같은 셀 식별·읽기 전용 preflight·Discord 본문 판정기를 공유한다. 셀 이름은 `agy-headless`, provider 식별은 `antigravity`다. 시험 instance 안의 agent ID는 다른 시험 agent와 같은 규칙으로 provider 이름 `antigravity`다(`scripts/dev_instance/config.py:131–149`). runtime은 `pipe`, `tui_hosting=false`이고 Herdr 채널 매핑에는 넣지 않는다. `src/domain/provider/catalog/rows.rs:156–178`의 alias·실행 어댑터와 `src/services/stream_json_cli/dialects/agy.rs:27–52`의 spawn 옵션을 사용한다.
+제안 시나리오 ID는 E-65(배포), E-66(상시 짧은 답), E-67(HTTP 입력)이다. 세 시나리오는 같은 셀 식별·읽기 전용 preflight·Discord 본문 판정기를 공유한다. 셀 이름은 `agy-headless`, provider 식별은 `antigravity`다. 시험 instance 안의 agent ID는 다른 시험 agent와 같은 규칙으로 provider 이름 `antigravity`다(`scripts/dev_instance/config.py:131–149`). runtime은 `pipe`, `tui_hosting=false`이고 Herdr 채널 매핑에는 넣지 않는다. `src/domain/provider/catalog/rows.rs`의 alias·실행 어댑터와 `src/services/stream_json_cli/dialects/agy.rs:27–52`의 spawn 옵션을 사용한다.
 
 | 시나리오 | 입력과 관측 |
 | --- | --- |
@@ -192,7 +191,7 @@ HEAD=$(git -C "$WT" rev-parse HEAD); SHA=$(shasum -a 256 "$WT/target/debug/agent
 
 `resources.json`은 `docs/dev-instance.md:123–126`의 형식 그대로다. 그 뒤 단계는 다음 순서다.
 
-1. legacy: S2 착지 뒤 `python3 -E -s -m scripts.e2e.agy_cell run --scenario E-65 --instance "$UUID"`로 첫 실기를 돌려 시간을 잰다. 통과하면 `~/.adk/e2e-continuous-agy/config.json`(0600, `enabled=true`, 채널·봇 ID·경로만)과 launchd 작업 `com.agentdesk.e2e-continuous-agy`를 올린다. 올리기는 S3가 넣는 `after_deploy.sh`의 agy 분기가 다음 배포에서 하고, 그 전에 켜려면 같은 렌더링을 손으로 한다. 끄기는 config의 `enabled=false` 한 곳이다.
+1. legacy: S2 착지 뒤 `python3 -E -s -m scripts.e2e.agy_cell run --scenario E-65 --config ~/.adk/e2e-continuous-agy/config.json --instance "$UUID"`(수동 실행도 config의 배포 락·입력 락을 거친다)로 첫 실기를 돌려 시간을 잰다. 통과하면 `~/.adk/e2e-continuous-agy/config.json`(0600, `enabled=true`, 채널·봇 ID·경로만)과 launchd 작업 `com.agentdesk.e2e-continuous-agy`를 올린다. 올리기는 S3가 넣는 `after_deploy.sh`의 agy 분기가 다음 배포에서 하고, 그 전에 켜려면 같은 렌더링을 손으로 한다. 끄기는 config의 `enabled=false` 한 곳이다.
 2. 1b 뒤: 같은 instance에서 `--scenario E-67`을 별도 수용 실행으로 연다.
 3. #8274 조각 4: 프로필의 `tui_writer`를 `true`로 바꾼 새 프로필로 그 head의 instance를 준비한다(O3 반복). E-65·E-66이 같은 채널·같은 시나리오로 다시 돈다.
 

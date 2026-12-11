@@ -11,6 +11,7 @@ use crate::services::cluster::intake_router_hook::{
 use crate::services::cluster::node_registry::node_supports_intake_provider;
 use crate::services::provider::ProviderKind;
 
+use super::super::picker_components::{ephemeral_reply, selected_string_value};
 use super::super::{Context, Data, Error, SharedData, check_auth};
 use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
@@ -70,15 +71,14 @@ fn intake_routing_enforced(effective: &EffectiveIntakeRoutingConfig) -> bool {
 }
 
 pub(in crate::services::discord) async fn channel_node_override(
-    shared: &Arc<SharedData>,
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-) -> Result<Option<String>, String> {
-    let pool = shared.pg_pool.as_ref().ok_or("shared home requires PG")?;
-    let identity = OwnerIdentity::new(shared.provider.as_str(), &channel_id.get().to_string());
+) -> Result<Option<String>, sqlx::Error> {
+    let identity = OwnerIdentity::new(provider.as_str(), &channel_id.get().to_string());
     homes::read(pool, &identity)
         .await
         .map(|row| row.and_then(|preference| preference.home_instance_id))
-        .map_err(|error| format!("shared home read failed: {error}"))
 }
 
 async fn update_channel_node_override(
@@ -254,31 +254,6 @@ fn build_node_picker_components(
     vec![serenity::CreateActionRow::SelectMenu(menu)]
 }
 
-fn selected_string_value(component: &serenity::ComponentInteraction) -> Option<String> {
-    match &component.data.kind {
-        serenity::ComponentInteractionDataKind::StringSelect { values } => values.first().cloned(),
-        _ => None,
-    }
-}
-
-async fn ephemeral_reply(
-    ctx: &serenity::Context,
-    component: &serenity::ComponentInteraction,
-    message: impl Into<String>,
-) -> Result<(), Error> {
-    component
-        .create_response(
-            ctx,
-            serenity::CreateInteractionResponse::Message(
-                serenity::CreateInteractionResponseMessage::new()
-                    .content(message)
-                    .ephemeral(true),
-            ),
-        )
-        .await?;
-    Ok(())
-}
-
 fn node_summary(nodes: &[NodeChoice], selected_instance_id: Option<&str>) -> String {
     let current = selected_instance_id.unwrap_or("기본 라우팅");
     let count = nodes.len();
@@ -407,7 +382,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return Ok(());
     }
 
-    let Some(selected) = selected_string_value(component) else {
+    let Some(selected) = selected_string_value(&component.data.kind) else {
         component
             .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
             .await?;
@@ -505,6 +480,57 @@ mod tests {
     use crate::config::ClusterIntakeRoutingMode;
     use crate::services::cluster::intake_router_hook::IntakeRoutingMode;
     use crate::services::cluster::intake_routing_config::IntakeRoutingModeSource;
+
+    #[test]
+    fn picker_shared_component_contract() {
+        use crate::services::discord::{picker_components, sidecar_interaction};
+        use poise::serenity_prelude::ComponentInteractionDataKind::{Button, StringSelect};
+        use std::any::{Any, TypeId};
+
+        fn reply_type<F, Fut>(reply: F) -> TypeId
+        where
+            F: FnOnce(
+                    &'static serenity::Context,
+                    &'static serenity::ComponentInteraction,
+                    String,
+                ) -> Fut
+                + 'static,
+        {
+            reply.type_id()
+        }
+
+        let shared = (
+            picker_components::selected_string_value.type_id(),
+            reply_type(picker_components::ephemeral_reply),
+        );
+        assert_eq!(
+            [
+                (selected_string_value.type_id(), reply_type(ephemeral_reply)),
+                (
+                    sidecar_interaction::selected_string_value.type_id(),
+                    reply_type(sidecar_interaction::ephemeral_reply),
+                ),
+            ],
+            [shared; 2],
+            "both pickers must use the shared component functions"
+        );
+
+        for (kind, expected) in [
+            (
+                StringSelect {
+                    values: vec!["first".into(), "second".into()],
+                },
+                Some("first"),
+            ),
+            (StringSelect { values: vec![] }, None),
+            (Button, None),
+        ] {
+            assert_eq!(
+                picker_components::selected_string_value(&kind).as_deref(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn node_unavailable_message_reports_effective_mode_and_source() {

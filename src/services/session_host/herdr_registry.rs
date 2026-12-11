@@ -13,108 +13,62 @@ use super::herdr::launch_host::SocketHerdrLaunchHost;
 use super::herdr::model::{HerdrCall, HerdrEndpoint};
 use super::herdr::observe::RestoreUnverified;
 use super::herdr::policy::permit::ExistingMutationEvidence;
-use super::herdr_gate::{HerdrPaneView, HerdrTarget};
+use super::herdr_gate::{HerdrPaneView, HerdrTarget, PaneProvider, PaneReading};
 use super::herdr_host::{HerdrHost, UnconfiguredHerdrHost};
-use super::model::{
-    HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
-    HostSessionRef,
-};
+use super::model::{HostError, HostPresence, HostSessionRef};
 use super::traits::InteractiveSessionHost;
 use crate::config::session_hosts::BootSessionHosts;
-use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 
 /// One socket transport shared by an endpoint's host and its input targets, so their
 /// mutations stay one at a time.
 #[derive(Clone)]
-struct Shared(Arc<dyn HerdrTransport>);
+struct Shared {
+    transport: Arc<dyn HerdrTransport>,
+    witness: Option<ServerWitness>,
+}
+
+impl Shared {
+    fn new(transport: Arc<dyn HerdrTransport>) -> Self {
+        Self {
+            transport,
+            witness: None,
+        }
+    }
+}
 
 impl HerdrTransport for Shared {
     fn call(&self, call: &HerdrCall) -> (HerdrOutcome, Witnessed) {
-        self.0.call(call)
+        if let Some(witness) = &self.witness {
+            let outcome = self.transport.call_with_witness(call, witness);
+            let answered = outcome
+                .as_ref()
+                .map(|_| witness.clone())
+                .map_err(|_| RestoreUnverified::NoPeer);
+            return (outcome, answered);
+        }
+        self.transport.call(call)
     }
 
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome {
-        self.0.call_with_witness(call, expected)
+        self.transport.call_with_witness(call, expected)
     }
 
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
-        self.0.hello()
+        self.transport.hello()
     }
 
     fn server_witness(&self) -> Witnessed {
-        self.0.server_witness()
-    }
-}
-
-/// The endpoint host for reads only: input reaches a pane through its `HerdrTarget` gate.
-pub(crate) struct ReadOnlyHerdrHost(HerdrHost<Shared>);
-
-const INPUT_GATED: &str = "herdr_input_goes_through_its_mutation_gate";
-
-fn gated() -> Result<HostMutation, HostError> {
-    Ok(HostMutation::Refused(HostRefusal::Precondition(
-        INPUT_GATED.to_string(),
-    )))
-}
-
-impl InteractiveSessionHost for ReadOnlyHerdrHost {
-    fn kind(&self) -> HostKind {
-        self.0.kind()
-    }
-
-    fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities {
-            send_text: false,
-            send_keys: false,
-            interrupt: false,
-            ..self.0.capabilities()
-        }
-    }
-
-    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
-        self.0.presence(session)
-    }
-
-    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
-        self.0.liveness(session)
-    }
-
-    fn send_text(&self, _: HostSessionRef<'_>, _: &str) -> Result<HostMutation, HostError> {
-        gated()
-    }
-
-    fn send_keys(&self, _: HostSessionRef<'_>, _: &[&str]) -> Result<HostMutation, HostError> {
-        gated()
-    }
-
-    fn interrupt(&self, _: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
-        gated()
-    }
-
-    fn capture_screen(
-        &self,
-        session: HostSessionRef<'_>,
-        scroll_back: i32,
-    ) -> Result<String, HostError> {
-        self.0.capture_screen(session, scroll_back)
-    }
-
-    fn current_working_dir(
-        &self,
-        session: HostSessionRef<'_>,
-    ) -> Result<Option<PathBuf>, HostError> {
-        self.0.current_working_dir(session)
-    }
-
-    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        self.0.execution_pid(session)
+        self.witness
+            .clone()
+            .map_or_else(|| self.transport.server_witness(), Ok)
     }
 }
 
 struct Registered {
     endpoint: HerdrEndpoint,
     transport: Shared,
-    host: ReadOnlyHerdrHost,
+    host: HerdrHost<Shared>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -185,7 +139,7 @@ impl HerdrRegistry {
             .into_iter()
             .map(|endpoint| {
                 let socket = HerdrSocketTransport::new(&endpoint, config, LineJsonFraming);
-                let transport = Shared(Arc::new(socket));
+                let transport = Shared::new(Arc::new(socket));
                 Registered::new(endpoint, transport)
             })
             .collect();
@@ -206,7 +160,7 @@ impl HerdrRegistry {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_transport(endpoint: HerdrEndpoint, transport: Arc<dyn HerdrTransport>) -> Self {
         Self {
-            endpoints: vec![Registered::new(endpoint, Shared(transport))],
+            endpoints: vec![Registered::new(endpoint, Shared::new(transport))],
             ..Self::EMPTY
         }
     }
@@ -320,20 +274,128 @@ impl HerdrRegistry {
     ) -> Result<(), &'static str> {
         stored
             .and_then(|stored| self.host_for_execution(stored))
+            .map(|host| host as &dyn InteractiveSessionHost)
             .unwrap_or(&UnconfiguredHerdrHost)
             .idle_cleanup_support()
     }
 
-    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&dyn InteractiveSessionHost> {
+    #[cfg(unix)]
+    pub(crate) fn sweep_idle_channel(
+        &self,
+        stored: &HostedExecution,
+        current: &[(String, String)],
+        dispatch_in_flight: bool,
+        idle_for: std::time::Duration,
+    ) {
+        use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
+
+        let (Some(location), Some(launch)) = (&stored.location, &self.launch) else {
+            return;
+        };
+        let Some(host) = self.host_for_execution(stored) else {
+            return;
+        };
+        let endpoint = HerdrLaunchEndpoint {
+            execution_node: location.execution_node.clone(),
+            config_key: location.endpoint_config_key.clone(),
+            socket_addr: location.socket_addr.clone(),
+            herdr_session: location.named_session.clone(),
+        };
+        let Ok(witness) = launch.unplaced_witness(&endpoint, &stored.execution_nonce) else {
+            return;
+        };
+        host.sweep_idle_workspaces(&super::IdleWorkspaceSweep {
+            logical_key: &stored.owner.logical_key,
+            current,
+            dispatch_in_flight,
+            idle_for,
+            witness: &witness,
+        });
+    }
+
+    fn host_for_execution(&self, stored: &HostedExecution) -> Option<&HerdrHost<Shared>> {
+        self.endpoint_for_execution(stored).map(|entry| &entry.host)
+    }
+
+    fn endpoint_for_execution(&self, stored: &HostedExecution) -> Option<&Registered> {
         let location = stored.location.as_ref()?;
-        self.endpoints.iter().find_map(|entry| {
-            let endpoint = &entry.endpoint;
-            (endpoint.config_key() == location.endpoint_config_key
-                && endpoint.execution_node() == location.execution_node
-                && endpoint.socket_path() == std::path::Path::new(&location.socket_addr)
-                && endpoint.herdr_session() == location.named_session)
-                .then_some(&entry.host as &dyn InteractiveSessionHost)
-        })
+        self.endpoints
+            .iter()
+            .find(|entry| super::herdr_gate::on_endpoint(location, &entry.endpoint))
+    }
+
+    #[cfg(unix)]
+    pub fn stale_turn_target_matches(
+        &self,
+        stored: &HostedExecution,
+        locator: Option<&super::model::HostedRuntimeLocator>,
+    ) -> bool {
+        use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+        let Some((host, location)) = self
+            .host_for_execution(stored)
+            .zip(stored.location.as_ref())
+        else {
+            return false;
+        };
+        read_host_kind_marker(&stored.owner.logical_key) == HostKindMarker::Known(host.kind())
+            && locator.is_none_or(|locator| {
+                locator.host_kind == host.kind()
+                    && locator.host_session_id == location.named_session
+                    && locator.pane.as_deref() == Some(location.pane_id.as_str())
+                    && locator
+                        .execution_node
+                        .as_ref()
+                        .is_none_or(|node| node == &location.execution_node)
+            })
+    }
+
+    #[cfg(unix)]
+    pub fn verify_stale_turn_execution(&self, stored: &HostedExecution) -> bool {
+        if !self.stale_turn_target_matches(stored, None) {
+            return false;
+        }
+        let host = self.host_for_execution(stored);
+        let target = self.target_with_evidence(stored, ExistingMutationEvidence::default());
+        host.zip(target)
+            .is_some_and(|(host, target)| host.verify_stale_turn_execution(&target))
+    }
+
+    /// Read the stored pane through the registered endpoint that owns its location.
+    pub fn execution_presence(&self, stored: &HostedExecution) -> Option<HostPresence> {
+        let location = stored.location.as_ref()?;
+        let host = self.host_for_execution(stored)?;
+        Some(host.presence(HostSessionRef::herdr_pane(&location.pane_id)))
+    }
+
+    /// Capture only while the registered server and the original pane processes still agree.
+    pub fn capture_execution(
+        &self,
+        stored: &HostedExecution,
+        scroll_back: i32,
+    ) -> Option<(&'static str, Result<String, HostError>)> {
+        if stored.state != HostedState::Bound {
+            return None;
+        }
+        let expected = stored.expected.as_ref()?;
+        let entry = self.endpoint_for_execution(stored)?;
+        let mut transport = entry.transport.clone();
+        transport.witness = Some(transport.server_witness().ok()?);
+        let view = self.view_on(stored, &entry.endpoint, transport.clone())?;
+        let matches_execution = || {
+            matches!(view.read_execution(), PaneReading::Present {
+            root, provider: PaneProvider::Execution(provider),
+        } if root == expected.root && provider == expected.provider_process)
+        };
+        if !matches_execution() {
+            return None;
+        }
+
+        let host = HerdrHost::new(entry.endpoint.clone(), transport);
+        let screen = host.capture_screen(HostSessionRef::herdr_pane(view.pane_id()), scroll_back);
+        if screen.is_ok() && !matches_execution() {
+            return None;
+        }
+        Some((host.kind().as_str(), screen))
     }
 
     #[cfg(unix)]
@@ -343,9 +405,17 @@ impl HerdrRegistry {
 
     /// The gated input target of a stored execution located on a registered endpoint.
     pub fn target(&self, stored: &HostedExecution) -> Option<HerdrTarget> {
+        self.target_with_evidence_result(stored, self.existing_mutation_evidence(stored))
+    }
+
+    fn existing_mutation_evidence(
+        &self,
+        stored: &HostedExecution,
+    ) -> Result<ExistingMutationEvidence, super::herdr::policy::Unverified> {
         #[cfg(unix)]
-        let evidence = if let Some(location) = &stored.location {
-            self.endpoints
+        if let Some(location) = &stored.location {
+            return self
+                .endpoints
                 .iter()
                 .find(|r| {
                     r.endpoint.config_key() == location.endpoint_config_key
@@ -359,13 +429,35 @@ impl HerdrRegistry {
                         launch.mutation_evidence(&r.endpoint, &stored.execution_nonce)
                     })
                 })
-                .unwrap_or_else(|| Ok(ExistingMutationEvidence::default()))
-        } else {
-            Ok(ExistingMutationEvidence::default())
-        };
+                .unwrap_or_else(|| Ok(ExistingMutationEvidence::default()));
+        }
         #[cfg(not(unix))]
-        let evidence = Ok(ExistingMutationEvidence::default());
-        self.target_with_evidence_result(stored, evidence)
+        let _ = stored;
+        Ok(ExistingMutationEvidence::default())
+    }
+
+    #[cfg(unix)]
+    pub fn placed_pending_target(
+        &self,
+        stored: &HostedExecution,
+    ) -> Option<super::herdr_gate::placed_pending::PlacedPendingTarget> {
+        use super::herdr_gate::{on_endpoint, placed_pending::PlacedPendingTarget};
+        let location = stored.location.as_ref()?;
+        let registered = self
+            .endpoints
+            .iter()
+            .find(|entry| on_endpoint(location, &entry.endpoint))?;
+        let target = PlacedPendingTarget::new(
+            registered.endpoint.clone(),
+            Arc::new(registered.transport.clone()),
+            stored,
+            self.existing_mutation_evidence(stored),
+        )?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((restore, os)) = &self.reads {
+            return Some(target.with_reads(*restore, os.clone()));
+        }
+        Some(target)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -378,7 +470,7 @@ impl HerdrRegistry {
     }
 
     /// Preloaded evidence only; constructing or judging a target performs no store lookup.
-    pub(crate) fn target_with_evidence(
+    pub fn target_with_evidence(
         &self,
         stored: &HostedExecution,
         evidence: ExistingMutationEvidence,
@@ -411,10 +503,17 @@ impl HerdrRegistry {
     /// A read-only view of a stored execution located on a registered endpoint; unlike a target
     /// it needs no launch evidence.
     pub fn view(&self, stored: &HostedExecution) -> Option<HerdrPaneView> {
-        let view = self.endpoints.iter().find_map(|registered| {
-            let transport: Arc<dyn HerdrTransport> = Arc::new(registered.transport.clone());
-            HerdrPaneView::new(&registered.endpoint, transport, stored)
-        });
+        let entry = self.endpoint_for_execution(stored)?;
+        self.view_on(stored, &entry.endpoint, entry.transport.clone())
+    }
+
+    fn view_on(
+        &self,
+        stored: &HostedExecution,
+        endpoint: &HerdrEndpoint,
+        transport: Shared,
+    ) -> Option<HerdrPaneView> {
+        let view = HerdrPaneView::new(endpoint, Arc::new(transport), stored);
         #[cfg(any(test, feature = "test-support"))]
         let view = match &self.reads {
             Some((_, os)) => view.map(|view| view.with_os(os.clone())),
@@ -444,7 +543,7 @@ impl HerdrRegistry {
 
 impl Registered {
     fn new(endpoint: HerdrEndpoint, transport: Shared) -> Self {
-        let host = ReadOnlyHerdrHost(HerdrHost::new(endpoint.clone(), transport.clone()));
+        let host = HerdrHost::new(endpoint.clone(), transport.clone());
         Self {
             endpoint,
             transport,

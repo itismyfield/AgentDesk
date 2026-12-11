@@ -39,7 +39,7 @@ has no canonical disposition authority.
 | Discord intake | Channel mailbox plus host-local `discord_pending_queue/<provider>/<token_hash>/<channel_id>.json`; no PostgreSQL disposition authority | Canonical durable admission store writes exactly one `Steered` or `DurablyQueued` disposition and preserves queued work through replacement/shutdown/restart to eventual drain | Intake starts with provider, channel/source message, turn/dispatch, and exact tmux incarnation when known. Transcript range/frontier is a later delivery-bound identity extension, not an intake prerequisite. One transaction/CAS is the target linearization point. | Reactions, panels, in-memory mailbox state, “busy” inference, or attempted sends are not acceptance. Concurrent replay yields one disposition; every durable queue row drains once. |
 | Terminal body | Single relay owner and shared delivery lease; host-local delivery record/frontier participates in dedup | Replacement-safe durable ownership and dedup authority over the full delivery identity | Full delivery identity is `(provider, channel_id, turn_id, dispatch_id, exact tmux session, generation, spawn nonce, transcript range/frontier)`. Target linearization is confirmed Discord transport plus identity-gated durable frontier commit. | No markerless POST, restored-body/fingerprint guess, legacy in-memory dedup, or fresh POST merely because edit failed. Owner/restart races yield one body and one monotonic frontier. |
 | Terminal ACK | Process-local bounded `RelayMetrics.terminal_outcomes` `VecDeque`; exact-sequence lookup exists but is neither durable nor replacement-safe | Durable exact-sequence typed outcome keyed by full delivery identity; currently unimplemented | Current typed outcomes are `Delivered`, `FreshDelivered`, `NotDelivered`, and `Unknown`-class provenance. Target sequence: pin identity/range and lease → enqueue sequence `N` → transport and commit attempt → durably record outcome `N` → watcher reads exactly `N`. | Never use `>= N`, another turn's ACK, timeout-as-success, blind skip, or blind resend. Every non-confirmed outcome reconciles the committed frontier. |
-| Status panel | Host-local `discord_status_panel_singletons` file stores only current message ID plus generation | `status_panel_transition_v2` journal/CAS model is dormant substrate with **zero production callers**; production transition authority remains unimplemented | Target transition is `Prepared → BindAuthorized → Bound → RetireAuthorized → Retired`, with typed failed/quarantined terminals and provider/channel/turn/candidate/generation/spawn-nonce identity. | Discord success and durable commit are separate. A success→commit crash may not delete the successful panel or create an unjournaled replacement; faults converge to at most one journal-owned panel. |
+| Status panel | Host-local `discord_status_panel_singletons` file stores only current message ID plus generation | Production transition authority remains unimplemented | Target transition is `Prepared → BindAuthorized → Bound → RetireAuthorized → Retired`, with typed failed/quarantined terminals and provider/channel/turn/candidate/generation/spawn-nonce identity. | Discord success and durable commit are separate. A success→commit crash may not delete the successful panel or create an unjournaled replacement; faults converge to at most one journal-owned panel. |
 | Terminal abort | Watcher calls platform kill by session name; termination audit and exit-reason writes are best-effort/fire-and-forget, with no exact-target revalidation or observed-exit authority | Required sequence, not current behavior: durable typed audit → exact session/pane/PID/generation/spawn-nonce revalidation → kill → bounded confirmation that that exact target exited | Closed typed provenance and full delivery/target identity are mandatory. Timeout, probe failure, or identity change is typed unconfirmed. | No plaintext-substring classification, session-name-only target, fabricated finalizer pin, or unconfirmed kill reported as success. The canonical main orchestration session is never an automatic target. |
 
 Missing or legacy identity fields are explicit typed states, never wildcards. The
@@ -283,8 +283,8 @@ the set comparison.
     itself resolves/pins the initial `current_msg_id`, and the streaming child
     fns it drives write each subsequent rollover.
   - `watcher` pins/rolls its `current_msg_id` in
-    `reacquire_watcher_inflight_for_active_stream`
-    (`sym:tmux_watcher::liveness::reacquire_watcher_inflight_for_active_stream`).
+    `reacquire_from_claude_transcript`
+    (`sym:tmux_watcher::liveness::claude_reacquire::reacquire_from_claude_transcript`).
 - Invariant: when both owners observe the same `inflight` snapshot, they
   must agree on which `MessageId` is the active streaming placeholder.
   After a rollover one of the owners writes the new id back into
@@ -359,8 +359,9 @@ the set comparison.
     it on consume.
   - `pause_epoch` has exactly one production writer, and it is **not** in
     `turn_bridge`: the watchdog increments it when it opens a pause window, in
-    `attach_paused_turn_watcher_inner`
-    (`sym:router::message_handler::watchdog::attach_paused_turn_watcher_inner`).
+    `open_turn_pause_window`
+    (`sym:router::message_handler::watchdog::open_turn_pause_window`), reached
+    from both `attach_paused_turn_watcher_inner` and `attach_intake_turn_watcher`.
 - Consumer: `watcher` checks these in `poll_watcher_output_or_continue`
   (`sym:tmux_watcher::loop_poll_prologue::poll_watcher_output_or_continue`),
   which owns both the resume guard and the late guard.
@@ -988,7 +989,7 @@ past. I19 governs the resume point itself.
   `nudge_watcher_handle_for_backlog`. The offset requested is unchanged from I12
   (`last_relay_offset.max(committed_offset)`); I19 decides what a ZERO means.
 - Direction is not consulted, and that is the load-bearing half: a resume point
-  behind the read head is the ordinary healthy shape (channel 1479671298497183835,
+  behind the read head is the ordinary healthy shape (channel `<adk-cc channel>`,
   2026-09-16 12:42..13:53: eight such redrives). Refusing rewinds as a class
   would convert this invariant into the loss it prevents.
 - What is refused: a zero that a durable delivery contradicts. Both I12 readings
@@ -1418,7 +1419,7 @@ reachability obligations, I16 and I19 are #5943's, I17 #5941's, I18 #5948's.
   `unpaired_active_token` as `obs=` not `marker=` stays correct for the same reason.
 - Violation surface: retire on presence or age and a live turn loses its answer (the
   #5951 (b) shape); trust presence or age as liveness and the queue wedges behind a
-  turn that finished — 12 minutes on channel 1490141479707086938 on 2026-09-18, with
+  turn that finished — 12 minutes on channel EXAMPLE_CHANNEL_ID on 2026-09-18, with
   `effective_state` already reading `idle`.
 - Observability, not optional here: I17 records its own failure on this point, #5175
   leaving a counter with a producer and no consumer so the loss passed silently. Each
@@ -1510,7 +1511,7 @@ parent-lineage classification (`src/services/tui_o/writer/rotation/owe.rs:44–6
 Acceptance evidence below is the existing test source, not a new test execution:
 
 - `an_adopted_resume_holds_its_rows_until_an_operator_resolves`
-  (`src/services/tui_o/writer/reclaim_tests.rs:373`, assertions `:393–416`) drives the adopted
+  (`src/services/tui_o/writer/reclaim_tests.rs`) drives the adopted
   resume into Pending, checks one alarm, no posts and a retained spool, then selects the end of
   history and starts another writer; only the new `b out` is posted.
 

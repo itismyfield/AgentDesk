@@ -1,5 +1,7 @@
 # #8277 대형 파일 분할 계획
 
+<!-- doc-path-refs: removed scripts/audit_maintainability_giant_baseline.toml -->
+
 기준: origin/main `881cc5c5d5` (2026-11-21). 대상은 이슈 본문의 10개 파일이다.
 동작 변경 없이 이동만 하고, 공개 경로는 부모 모듈의 재수출로 유지한다.
 
@@ -131,6 +133,9 @@ main에 이미 들어갔는지 역적용(`git apply --check -R`)으로 갈랐다
 | 3608–4285 | `tests` | child `tests` |
 
 **조각 S8a(시험·관측), S8b(lifecycle·runs)**. PR #8291(#8219)이 착지한 뒤에 시작한다.
+
+S8b에서 종료 결과를 구성하는 메서드 8개를 `store/terminal_outcomes.rs`로 분리했다.
+6개 모듈을 통합한 뒤 `src/services/routines/store.rs`는 제품 코드 701줄이다.
 
 ### 10. `src/config.rs` — 3,006 (inline 시험 약 900) · adapter(DTO는 vocabulary) · #7353 S4와 조정
 

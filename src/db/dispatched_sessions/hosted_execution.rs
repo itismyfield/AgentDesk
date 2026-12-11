@@ -18,6 +18,8 @@ use crate::db::dispatched_session_canonical_identity::{
 pub mod http_force;
 #[path = "hosted_execution/legacy_return.rs"]
 pub mod legacy_return;
+#[path = "hosted_execution/resume_plan.rs"]
+pub mod resume_plan;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 const HERDR_HOST: &str = "herdr";
@@ -200,10 +202,13 @@ impl HostedRecord {
 #[derive(Debug, Clone)]
 pub struct HostedObservation {
     session_id: i64,
+    session_key: Option<String>,
     raw: Option<Value>,
     pub record: HostedRecord,
     /// The row's `status` from the same read; equality sees only [`Self::legacy_disconnected`].
     status: Option<String>,
+    // Launch evidence from the single-row read, independent of the hosted execution CAS.
+    claude_session_id: Option<Option<String>>,
 }
 
 impl PartialEq for HostedObservation {
@@ -220,9 +225,34 @@ impl HostedObservation {
         self.session_id
     }
 
+    pub fn session_key(&self) -> Option<&str> {
+        self.session_key.as_deref()
+    }
+
     /// A pre-hosting row whose session was last reported disconnected.
     pub fn legacy_disconnected(&self) -> bool {
         self.record == HostedRecord::Legacy && self.status.as_deref() == Some("disconnected")
+    }
+
+    pub async fn provider_session_ids(
+        &self,
+        pool: &PgPool,
+    ) -> Result<Option<super::ProviderSessionIds>, String> {
+        let (Some(raw), HostedRecord::Known(record)) = (&self.raw, &self.record) else {
+            return Ok(None);
+        };
+        super::provider_session_selector::load_for_hosted_execution_pg(
+            pool,
+            self.session_id,
+            raw,
+            &record.owner,
+        )
+        .await
+    }
+
+    /// The selector from this read. The outer `None` means the column was not queried.
+    pub fn claude_session_id(&self) -> Option<Option<&str>> {
+        self.claude_session_id.as_ref().map(Option::as_deref)
     }
 
     /// Test seam: an observation as a row read would produce it, CAS value included.
@@ -231,9 +261,11 @@ impl HostedObservation {
         let record = HostedRecord::decode(raw.as_ref());
         Self {
             session_id,
+            session_key: None,
             raw,
             record,
             status: None,
+            claude_session_id: None,
         }
     }
 }
@@ -242,6 +274,12 @@ impl HostedObservation {
 pub enum HostedLookupKey<'a> {
     /// Full primary or alias session key.
     SessionKey(&'a str),
+    /// The same row and owner already resolved by the session output route.
+    OutputRow {
+        id: i64,
+        session_key: &'a str,
+        instance_id: Option<&'a str>,
+    },
     Canonical {
         provider: &'a str,
         identity: CanonicalSessionIdentity<'a>,
@@ -260,6 +298,11 @@ pub enum HostedLookup {
 /// Resolve exactly one sessions row by full key or exact canonical tuple, then read its record.
 pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -> HostedLookup {
     let resolved = match key {
+        HostedLookupKey::OutputRow {
+            id,
+            session_key,
+            instance_id,
+        } => return load_hosted_row_pg(pool, id, Some(session_key), instance_id).await,
         HostedLookupKey::SessionKey(session_key) if filled(&[session_key]) => {
             resolve_session_row_pg(pool, Some(session_key), None, None).await
         }
@@ -281,11 +324,24 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
             );
         }
     };
+    load_hosted_row_pg(pool, session_id, None, None).await
+}
+
+async fn load_hosted_row_pg(
+    pool: &PgPool,
+    session_id: i64,
+    session_key: Option<&str>,
+    instance_id: Option<&str>,
+) -> HostedLookup {
     let row = sqlx::query(
-        "SELECT provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status
-         FROM sessions WHERE id = $1",
+        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution, status,
+                claude_session_id
+         FROM sessions WHERE id = $1
+           AND ($2::text IS NULL OR (session_key = $2 AND instance_id IS NOT DISTINCT FROM $3))",
     )
     .bind(session_id)
+    .bind(session_key)
+    .bind(instance_id)
     .fetch_optional(pool)
     .await;
     let row = match row {
@@ -293,35 +349,41 @@ pub async fn load_hosted_execution_pg(pool: &PgPool, key: HostedLookupKey<'_>) -
         Ok(None) => return HostedLookup::Missing,
         Err(error) => return HostedLookup::Unknown(format!("load hosted execution: {error}")),
     };
-    let decoded = (|| -> Result<_, sqlx::Error> {
+    HostedLookup::from_session_row(&row)
+}
+
+impl HostedLookup {
+    /// Decode host evidence and its Claude selector from the same sessions row snapshot.
+    pub fn from_session_row(row: &PgRow) -> Self {
+        Self::decode_session_row(row)
+            .unwrap_or_else(|error| Self::Unknown(format!("decode hosted execution: {error}")))
+    }
+
+    fn decode_session_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         let identity: [Option<String>; 4] = [
             row.try_get("provider")?,
             row.try_get("identity_kind")?,
             row.try_get("discord_token_hash")?,
             row.try_get("channel_id")?,
         ];
-        Ok((
-            identity,
-            row.try_get::<Option<Value>, _>("hosted_execution")?,
-            row.try_get::<Option<String>, _>("status")?,
-        ))
-    })();
-    let (identity, raw, status) = match decoded {
-        Ok(decoded) => decoded,
-        Err(error) => return HostedLookup::Unknown(format!("decode hosted execution: {error}")),
-    };
-    let record = HostedRecord::decode(raw.as_ref());
-    if let HostedRecord::Known(known) = &record
-        && !owner_matches_row(&known.owner, &identity)
-    {
-        return HostedLookup::Conflict(SessionIdentityConflictKind::OwnershipMismatch);
+        let raw: Option<Value> = row.try_get("hosted_execution")?;
+        let record = HostedRecord::decode(raw.as_ref());
+        if let HostedRecord::Known(known) = &record
+            && !owner_matches_row(&known.owner, &identity)
+        {
+            return Ok(Self::Conflict(
+                SessionIdentityConflictKind::OwnershipMismatch,
+            ));
+        }
+        Ok(Self::Found(HostedObservation {
+            session_id: row.try_get("id")?,
+            session_key: row.try_get("session_key")?,
+            raw,
+            record,
+            status: row.try_get("status")?,
+            claude_session_id: Some(row.try_get("claude_session_id")?),
+        }))
     }
-    HostedLookup::Found(HostedObservation {
-        session_id,
-        raw,
-        record,
-        status,
-    })
 }
 
 /// The record states of a live execution.
@@ -373,6 +435,30 @@ pub async fn list_local_unplaced_pending_pg(
     listed.map_err(|error| format!("decode unplaced herdr rows: {error}"))
 }
 
+/// Locks a channel's current records and dispatch markers for an idle workspace close.
+#[cfg(unix)]
+pub async fn lock_idle_workspace_channel(
+    connection: &mut sqlx::PgConnection,
+    channel: &str,
+) -> Result<(Vec<HostedRecord>, bool), sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
+                active_dispatch_id IS NOT NULL AS dispatch_in_flight
+         FROM sessions WHERE channel_id = $1 OR thread_channel_id = $1
+         ORDER BY id FOR UPDATE NOWAIT",
+    )
+    .bind(channel)
+    .fetch_all(connection)
+    .await?;
+    let mut dispatch_in_flight = false;
+    let mut records = Vec::new();
+    for row in &rows {
+        dispatch_in_flight |= row.try_get::<bool, _>("dispatch_in_flight")?;
+        records.push(observe_listed(row)?.record);
+    }
+    Ok((records, dispatch_in_flight))
+}
+
 /// A listed row's record; one naming another owner than its row reads as Unknown.
 fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     let identity: [Option<String>; 4] = [
@@ -390,9 +476,11 @@ fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     };
     Ok(HostedObservation {
         session_id: row.try_get("id")?,
+        session_key: None,
         raw,
         record,
         status: None,
+        claude_session_id: None,
     })
 }
 
@@ -594,8 +682,8 @@ fn plan_state_change(
 
 /// Single-statement CAS on row id, canonical identity and the observed value's jsonb text,
 /// so a numerically equal respelling the decoder reads differently counts as a change.
-async fn compare_and_set_pg(
-    pool: &PgPool,
+async fn compare_and_set_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
@@ -621,7 +709,7 @@ async fn compare_and_set_pg(
     .bind(&next.owner.provider)
     .bind(&next.owner.discord_token_hash)
     .bind(&next.owner.channel_id)
-    .execute(pool)
+    .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;
     Ok(if updated.rows_affected() == 1 {

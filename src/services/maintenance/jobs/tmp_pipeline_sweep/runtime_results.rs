@@ -36,12 +36,31 @@ pub(super) fn sweep(root: &Path, now: SystemTime) {
     } else {
         0
     };
+    let checkpoints = last_message_checkpoints(&runtime.join("last_message"));
     tracing::info!(
         deploy,
         review,
         startup,
+        checkpoints,
         "runtime result retention completed"
     );
+}
+
+/// Standby nodes never run catch-up, so their checkpoint scans need the 7-day rule here.
+fn last_message_checkpoints(root: &Path) -> usize {
+    let Ok(providers) = fs::read_dir(root) else {
+        return 0;
+    };
+    providers
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| {
+            crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files(
+                &entry.path(),
+                runtime_retention::RETENTION,
+            )
+        })
+        .sum()
 }
 
 /// Boot records the body census still observes stay past the 7-day rule until its window moves on.

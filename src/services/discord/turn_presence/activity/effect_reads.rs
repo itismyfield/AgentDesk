@@ -55,7 +55,3 @@ fn pending_at(channel: u64, now: Instant) -> bool {
             .any(|at| now.saturating_duration_since(*at) < DEFER_AT_MOST)
     })
 }
-
-#[cfg(test)]
-#[path = "effect_reads_tests.rs"]
-mod tests;

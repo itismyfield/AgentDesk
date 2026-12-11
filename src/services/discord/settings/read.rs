@@ -290,7 +290,12 @@ fn bot_settings_from_entries(
         .and_then(|bot| bot.auth.allowed_tools.as_ref().cloned())
         .map(|tools| normalize_allowed_tools(&tools))
         .or(legacy.allowed_tools.clone())
-        .unwrap_or_else(|| default_allowed_tools_for_provider(&provider));
+        .unwrap_or_else(|| {
+            DEFAULT_ALLOWED_TOOLS
+                .iter()
+                .map(|tool| (*tool).to_string())
+                .collect()
+        });
 
     DiscordBotSettings {
         agent: fallback_legacy_option(

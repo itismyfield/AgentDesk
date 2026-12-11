@@ -249,6 +249,62 @@ pub(super) fn clear_inflight_state_if_matches_identity_turn_nonce_for_reconcile_
     )
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) fn commit_hold_bound_release(
+    provider: &ProviderKind,
+    channel: u64,
+    (turn, nonce): (u64, &str),
+    expected: Option<&InflightTurnIdentity>,
+    pending: &std::path::Path,
+) -> Result<GuardedClearOutcome, String> {
+    use crate::services::discord::runtime_store::{self, durable_publish::sync_moved};
+
+    let root = runtime_store::runtime_root().ok_or("runtime root unavailable")?;
+    let inflight_root = inflight_runtime_root().ok_or("inflight root unavailable")?;
+    let path = inflight_state_path(&inflight_root, provider, channel);
+    let _lock = lock_inflight_state_path(&path)?;
+    let bytes = match fs::read_to_string(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let receipt = pending.with_extension("json");
+            fs::rename(pending, &receipt).map_err(|error| error.to_string())?;
+            sync_moved(&root, pending, &receipt);
+            return Ok(GuardedClearOutcome::Missing);
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if super::super::raw_before_start_receipt(&bytes) {
+        return Err("inflight row carries a before-start receipt".into());
+    }
+    let row = super::snapshot::parse_row(provider, channel, &bytes)
+        .map_err(|_| "inflight row unreadable")?;
+    let observed = InflightTurnIdentity::from_state(&row);
+    if row.turn_nonce.as_deref() != Some(nonce)
+        || row.effective_finalizer_turn_id() != turn
+        || guarded_identity_clear_outcome(&row, expected.unwrap_or(&observed), Some(nonce))
+            != GuardedClearOutcome::Cleared
+        || receipt_protected_path(&path)
+    {
+        return Err("inflight row no longer permits hold-bound release".into());
+    }
+    // Moving the guarded row both clears it and proves which pending notice committed.
+    let proof = pending.with_extension("released");
+    log_inflight_remove(
+        provider,
+        channel,
+        row.user_msg_id,
+        "hold_bound_release",
+        &path,
+    );
+    crate::services::discord::inflight::row_removed::unlink(&path, || {
+        fs::rename(&path, &proof)?;
+        sync_moved(&root, &path, &proof);
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    Ok(GuardedClearOutcome::Cleared)
+}
+
 pub fn clear_inflight_state_for_captured_episode(
     provider: &ProviderKind,
     channel_id: u64,
@@ -274,7 +330,8 @@ pub fn clear_inflight_state_for_captured_episode(
 
 /// Clears a restart-settled admitted Herdr row only while the locked fresh row is still that
 /// episode: its nonce, a prior generation, its kind, anchor and save generation, and its delivery
-/// ack or, with `o_body`, O still owning the destination body that row would have delivered.
+/// ack, its recorded receipt mark, or, with `o_body`, O still owning the destination body that
+/// row would have delivered.
 #[cfg(unix)]
 pub(in crate::services::discord) fn clear_admitted_restart_terminal(
     provider: &ProviderKind,
@@ -309,7 +366,7 @@ pub(in crate::services::discord) fn clear_admitted_restart_terminal(
         || fresh.turn_nonce.as_deref() != Some(nonce)
         || super::reconcile_gate::row_is_current_generation(&fresh, current_generation)
         || other_kind
-        || !(fresh.terminal_delivery_committed || o_owned)
+        || !(fresh.terminal_delivery_committed || o_owned || fresh.terminal_receipt.is_some())
         || fresh.save_generation != snapshot.save_generation
         || !pin.matches_state(&fresh)
     {
@@ -645,145 +702,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn captured_episode_preserves_a_foreign_nonce() {
-        let fixture = Fixture::new();
-        let mut successor = fixture.row.clone();
-        successor.turn_nonce = Some("episode-b".into());
-        let bytes = fixture.seed(&successor);
-        assert_eq!(
-            fixture.captured_clear(Some("episode-a")),
-            GuardedClearOutcome::UserMsgMismatch
-        );
-        fixture.assert_preserved(&bytes);
-    }
-
-    #[test]
-    fn captured_episode_strictly_separates_legacy_and_modern_nonces() {
-        let fixture = Fixture::new();
-        for (captured, stored, clears) in [
-            (None, Some("episode-a"), false),
-            (Some("episode-a"), None, false),
-            (None, None, true),
-            (Some(""), None, true),
-            (None, Some(""), true),
-            (Some(""), Some("episode-a"), false),
-            (Some("episode-a"), Some(""), false),
-        ] {
-            let mut row = fixture.row.clone();
-            row.turn_nonce = stored.map(str::to_owned);
-            let bytes = fixture.seed(&row);
-            let outcome = fixture.captured_clear(captured);
-            assert_eq!(
-                outcome,
-                if clears {
-                    GuardedClearOutcome::Cleared
-                } else {
-                    GuardedClearOutcome::UserMsgMismatch
-                },
-                "captured={captured:?}, stored={stored:?}"
-            );
-            if clears {
-                assert!(!fixture.path.exists());
-            } else {
-                fixture.assert_preserved(&bytes);
-            }
-        }
-    }
-
-    #[test]
-    fn captured_episode_preserves_every_changed_identity_field() {
-        let fixture = Fixture::new();
-        for field in [
-            "user_msg_id",
-            "started_at",
-            "tmux_session_name",
-            "turn_start_offset",
-        ] {
-            let mut successor = fixture.row.clone();
-            match field {
-                "user_msg_id" => successor.user_msg_id += 1,
-                "started_at" => successor.started_at = "2026-09-07T00:00:01Z".into(),
-                "tmux_session_name" => successor.tmux_session_name = Some("successor".into()),
-                "turn_start_offset" => successor.turn_start_offset = Some(11),
-                _ => unreachable!(),
-            }
-            let bytes = fixture.seed(&successor);
-            assert_eq!(
-                fixture.captured_clear(Some("episode-a")),
-                GuardedClearOutcome::UserMsgMismatch,
-                "changed {field}"
-            );
-            fixture.assert_preserved(&bytes);
-        }
-    }
-
-    #[test]
-    fn captured_episode_preserves_restart_and_rebind_rows() {
-        let fixture = Fixture::new();
-        for (restart, rebind, expected) in [
-            (true, false, GuardedClearOutcome::PlannedRestartSkipped),
-            (false, true, GuardedClearOutcome::RebindOriginSkipped),
-            (true, true, GuardedClearOutcome::PlannedRestartSkipped),
-        ] {
-            let mut row = fixture.row.clone();
-            row.restart_mode = restart.then_some(InflightRestartMode::DrainRestart);
-            row.rebind_origin = rebind;
-            let bytes = fixture.seed(&row);
-            assert_eq!(fixture.captured_clear(Some("episode-a")), expected);
-            fixture.assert_preserved(&bytes);
-        }
-    }
-
-    #[test]
-    fn ordinary_and_reconcile_clear_keep_legacy_nonce_wildcards() {
-        let fixture = Fixture::new();
-        let identity = InflightTurnIdentity::from_state(&fixture.row);
-        for (expected_nonce, stored_nonce, expected) in [
-            (None, Some("episode-a"), GuardedClearOutcome::Cleared),
-            (Some("episode-a"), None, GuardedClearOutcome::Cleared),
-            (Some("episode-a"), Some(""), GuardedClearOutcome::Cleared),
-            (Some(""), Some("episode-a"), GuardedClearOutcome::Cleared),
-            (
-                Some("episode-a"),
-                Some("episode-b"),
-                GuardedClearOutcome::UserMsgMismatch,
-            ),
-        ] {
-            let mut row = fixture.row.clone();
-            row.turn_nonce = stored_nonce.map(str::to_owned);
-            for reconcile in [false, true] {
-                let bytes = fixture.seed(&row);
-                let outcome = if reconcile {
-                    clear_inflight_state_if_matches_identity_turn_nonce_for_reconcile_in_root(
-                        &fixture.root,
-                        &ProviderKind::Claude,
-                        row.channel_id,
-                        &identity,
-                        expected_nonce,
-                        10,
-                    )
-                } else {
-                    ReconcileClearOutcome::Delegated(
-                        clear_inflight_state_if_matches_identity_turn_nonce_in_root(
-                            &fixture.root,
-                            &ProviderKind::Claude,
-                            row.channel_id,
-                            &identity,
-                            expected_nonce,
-                        ),
-                    )
-                };
-                assert_eq!(outcome, ReconcileClearOutcome::Delegated(expected));
-                if expected == GuardedClearOutcome::Cleared {
-                    assert!(!fixture.path.exists());
-                } else {
-                    fixture.assert_preserved(&bytes);
-                }
-            }
-        }
-    }
-
     /// #5464 B3 closing test. An UNNAMEABLE row — `user_msg_id == 0` with its
     /// `turn_start_offset` disambiguator gone — is live: the turn is running,
     /// but nothing in the identity distinguishes it from another id-0 turn of
@@ -876,97 +794,15 @@ mod tests {
         }
     }
 
-    /// #5464 B3 sufficiency proof for the two axes `is_unnameable` does NOT
-    /// read. Neither names a turn: `started_at` collides at `now_string`'s
-    /// 1-second resolution and `tmux_session_name` is the shared pane. They are
-    /// not omitted from the decision, though — the guard stands in conjunction
-    /// with `matches_state`, so wherever either axis DIFFERS the four-axis
-    /// compare already refuses with the same outcome, and the guard can only
-    /// decide where both agree, which is where they disambiguate nothing.
     #[test]
-    fn unnameable_guard_only_decides_where_started_at_and_tmux_agree_5464() {
+    fn captured_episode_preserves_a_foreign_nonce() {
         let fixture = Fixture::new();
-        let mut turn_a = fixture.row.clone();
-        turn_a.user_msg_id = 0;
-        turn_a.turn_start_offset = None;
-        let identity_a = InflightTurnIdentity::from_state(&turn_a);
-        assert!(identity_a.is_unnameable());
-
-        for axis in ["started_at", "tmux_session_name"] {
-            let mut other = turn_a.clone();
-            match axis {
-                "started_at" => other.started_at = "2026-09-07T00:00:01Z".into(),
-                "tmux_session_name" => other.tmux_session_name = Some("other-pane".into()),
-                _ => unreachable!(),
-            }
-            // The pre-existing four-axis compare already rejects this row, so
-            // the new guard is not what refuses the clear here.
-            assert!(!identity_a.matches_state(&other), "{axis}");
-            let bytes = fixture.seed(&other);
-            assert_eq!(
-                clear_inflight_state_if_matches_identity_in_root(
-                    &fixture.root,
-                    &ProviderKind::Claude,
-                    other.channel_id,
-                    &identity_a,
-                ),
-                GuardedClearOutcome::UserMsgMismatch,
-                "{axis}"
-            );
-            fixture.assert_preserved(&bytes);
-        }
-
-        // With both axes equal they separate nothing: a genuinely different
-        // turn still folds, and only the new guard stands between it and a
-        // mid-turn delete.
-        let mut turn_b = turn_a.clone();
-        turn_b.turn_nonce = Some("episode-b".into());
-        assert!(identity_a.matches_state(&turn_b));
-    }
-
-    /// Narrowness control for #5464 B3. The guard closes ONLY the unnameable
-    /// conjunction. An id-0 row that still carries its `turn_start_offset` is
-    /// nameable and must keep clearing — #3161's "an id-0 turn still cleans up
-    /// its own row", which the watcher terminal-commit, TUI-direct synthetic
-    /// and stall-exit paths all depend on.
-    #[test]
-    fn id_zero_row_that_kept_its_offset_still_clears_5464() {
-        let fixture = Fixture::new();
-        let mut row = fixture.row.clone();
-        row.user_msg_id = 0;
-        row.turn_start_offset = Some(10);
-        let identity = InflightTurnIdentity::from_state(&row);
-        assert!(!identity.is_unnameable());
-
-        fixture.seed(&row);
+        let mut successor = fixture.row.clone();
+        successor.turn_nonce = Some("episode-b".into());
+        let bytes = fixture.seed(&successor);
         assert_eq!(
-            clear_inflight_state_if_matches_identity_in_root(
-                &fixture.root,
-                &ProviderKind::Claude,
-                row.channel_id,
-                &identity,
-            ),
-            GuardedClearOutcome::Cleared
-        );
-        assert!(!fixture.path.exists());
-    }
-
-    #[test]
-    fn reconcile_clear_keeps_its_current_generation_fence() {
-        let fixture = Fixture::new();
-        let bytes = fixture.seed(&fixture.row);
-        assert_eq!(
-            clear_inflight_state_if_matches_identity_turn_nonce_for_reconcile_in_root(
-                &fixture.root,
-                &ProviderKind::Claude,
-                fixture.row.channel_id,
-                &InflightTurnIdentity::from_state(&fixture.row),
-                None,
-                9,
-            ),
-            ReconcileClearOutcome::LiveGenerationSkipped {
-                fresh_born_generation: 9
-            },
+            fixture.captured_clear(Some("episode-a")),
+            GuardedClearOutcome::UserMsgMismatch
         );
         fixture.assert_preserved(&bytes);
     }

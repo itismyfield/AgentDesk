@@ -252,7 +252,7 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     assert_eq!(bound.execution_nonce, pending.execution_nonce);
     assert_eq!(bound.expected.as_ref().unwrap().provider_process.pid, pid);
     server.release_answer(1);
-    first.join().await;
+    first.finish().await;
     settled(&shared, &mock, &mut completed, first_id, ANSWERS_ACTUAL[0]).await;
     writer.drained().await;
     let original = hosted_source::capture("codex", &logical, CHANNEL, &path, Some(&session))
@@ -355,7 +355,7 @@ async fn scenario(server: &mut RealServer, home: &Path) {
     let mut later = FullEventTask::spawn(&ctx, &shared, later_id, FOLLOWUP_ACTUAL);
     wait_input(server, 3, FOLLOWUP_ACTUAL).await;
     server.release_answer(3);
-    later.join().await;
+    later.finish().await;
     settled(&shared, &mock, &mut completed, later_id, ANSWERS_ACTUAL[2]).await;
     writer.drained().await;
     assert_eq!(current_record(&pool, &owner).await.unwrap(), bound);
@@ -465,7 +465,7 @@ impl FullEventTask {
             boxed_actual_intake(&ctx, &event, &data).await
         })))
     }
-    async fn join(&mut self) {
+    async fn finish(&mut self) {
         let result = tokio::time::timeout(ACTUAL_WAIT, self.0.as_mut().unwrap())
             .await
             .expect("FullEvent intake returns");

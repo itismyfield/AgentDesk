@@ -305,7 +305,7 @@ async fn postgres_scheduled_push_atomically_fans_out_to_discord_and_kakao() {
             image_attachment: None,
             content: "Kakao keeps this exact body".to_string(),
             discord_mention_user_ids: vec![
-                "1469509284508340276".to_string(),
+                "1000000000000000001".to_string(),
                 "1469961339920453675".to_string(),
             ],
             title: None,
@@ -376,7 +376,7 @@ async fn postgres_scheduled_push_atomically_fans_out_to_discord_and_kakao() {
             .expect("load Discord mention handoff");
     assert_eq!(
         discord_content,
-        "<@1469509284508340276> <@1469961339920453675>\nKakao keeps this exact body"
+        "<@1000000000000000001> <@1469961339920453675>\nKakao keeps this exact body"
     );
 
     let external = sqlx::query(

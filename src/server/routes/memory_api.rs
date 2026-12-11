@@ -27,21 +27,15 @@ use crate::services::memory::MementoRememberRequest;
 
 // ── Backend detection ────────────────────────────────────────────
 
-/// Resolved backend selection for a single `/api/memory/*` request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemoryBackend {
-    Memento,
-    Local,
-}
-
-impl MemoryBackend {
-    fn as_str(self) -> &'static str {
-        match self {
-            MemoryBackend::Memento => "memento",
-            MemoryBackend::Local => "local",
-        }
+enum_labels!(
+    /// Resolved backend selection for a single `/api/memory/*` request.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum MemoryBackend {
+        Memento => "memento",
+        Local => "local",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 /// Decide which backend to use for a `/api/memory/*` request.
 ///
@@ -581,14 +575,14 @@ mod request_body_tests {
                 "topic": "scope",
                 "type": "fact",
                 "global": true,
-                "channel_id": 1479671301387059200,
+                "channel_id": 100000000000000051,
                 "channel_name": "adk-cdx"
             }"#,
         )
         .unwrap();
 
         assert_eq!(body.global, Some(true));
-        assert_eq!(body.channel_id, Some(1_479_671_301_387_059_200));
+        assert_eq!(body.channel_id, Some(100_000_000_000_000_051));
         assert_eq!(body.channel_name.as_deref(), Some("adk-cdx"));
     }
 

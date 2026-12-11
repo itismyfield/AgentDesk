@@ -1,6 +1,9 @@
 //! A start whose pane's native Claude turn runs or cannot be read waits unclaimed, or unsent once
 //! claimed, with a watch of that pane; when the pane reads idle it runs once as its own turn.
 use super::*;
+use crate::test_support::wait::{WAIT_CAP, await_within};
+use discord::queue_io::input_owner::drive::{Drive, wake};
+use tokio::sync::oneshot;
 
 #[path = "owner_input_codex_native_tests.rs"]
 pub(super) mod codex;
@@ -8,6 +11,37 @@ pub(super) mod codex;
 const PERMISSION_MODE: &str =
     "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n";
 const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+
+pub(super) async fn recover_and_wait_for_held_front(rig: &IntakeRig) {
+    use super::super::super::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
+    use crate::test_support::wait::{WAIT_CAP, recv_within};
+
+    let message_id = rig
+        .mailbox
+        .v2_request(|slot| {
+            let front = slot.as_ref().unwrap().front().ok_or("missing front")?;
+            Ok(front.1.message_id)
+        })
+        .await
+        .unwrap();
+    let (_probe, handoffs) = install_root_recovery_drive_probe(rig.channel, false);
+    discord::router::message_handler::owner_recover(&rig.shared, rig.channel).await;
+    let observed = tokio::task::block_in_place(|| recv_within(&handoffs, WAIT_CAP));
+    let RootRecoveryDriveEvent::Handoff(message, result) = observed else {
+        panic!("expected the queued start's handoff: {}", rig.trace.text());
+    };
+    let conflict = format!(
+        "another turn's durable inflight row holds channel {}",
+        rig.channel.get()
+    );
+    let held = Err(format!("NotSent({conflict:?})"));
+    assert_eq!(
+        (message, result),
+        (message_id, held),
+        "{}",
+        rig.trace.text()
+    );
+}
 
 /// The shim counts native source and liveness reads separately; only a third source lookup fails.
 /// A selected liveness read can wait for an explicit release.
@@ -199,14 +233,18 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     ));
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
-    let (drive, mut settled) = rig.drive();
+    let (mut drive, mut settled) = rig.drive();
+    let held_watch = matches!(case, Read::Nameless | Read::Unlooked).then(|| drive.clone());
     if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
         let blocker = RecoveryHold::install(&rig, case).await;
+        let final_pass = (case == Read::RestartedRow).then(|| {
+            let pass = DrivePass::observe(&mut drive);
+            FinalPass::Wake(drive.clone(), pass)
+        });
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
-        use discord::queue_io::input_owner::drive::wake;
         // Observe the real handoff on subsequent production wakes as well as on the initial drive.
         let observed = drive.clone();
         discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
@@ -224,7 +262,16 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         assert!(state["head_injection"].is_null());
 
         blocker.settle(&rig).await;
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        runs_once(
+            &rig,
+            &pool,
+            ORIGIN,
+            &mut settled,
+            bridge,
+            append,
+            final_pass,
+        )
+        .await;
         discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
             rig.channel,
             None,
@@ -249,7 +296,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             .v2_request(|slot| slot.as_ref().unwrap().front().ok_or("missing front".into()))
             .await
             .unwrap();
-        let (_probe, launches) = install_root_recovery_drive_probe(rig.channel);
+        let (_probe, launches) = install_root_recovery_drive_probe(rig.channel, true);
         let successor = if case == Read::CancelledBootFront {
             use discord::queue_io::input_owner::{ingress::Intake, routine, start};
             let text = "queued successor";
@@ -372,12 +419,23 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
+        let final_pass = (case == Read::CachedSource)
+            .then(|| FinalPass::Observe(DrivePass::observe(&mut drive).next_completion(None)));
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
-        crate::services::discord::queue_io::input_owner::drive::wake(drive.clone());
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        wake(drive.clone());
+        runs_once(
+            &rig,
+            &pool,
+            ORIGIN,
+            &mut settled,
+            bridge,
+            append,
+            final_pass,
+        )
+        .await;
         if case == Read::MarkedRow {
             assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
         }
@@ -427,7 +485,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, None).await;
         drop(rig);
         pool.close().await;
         db.drop().await;
@@ -482,8 +540,12 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         shim.composer_busy();
     }
     // While the pane reads busy or unknown, the watch hands nothing.
-    let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
-    assert!(again.is_err(), "handed while unreadable: {again:?}");
+    if let Some(drive) = held_watch {
+        observe_held_front(&rig, drive, &mut settled).await;
+    } else {
+        let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
+        assert!(again.is_err(), "handed while unreadable: {again:?}");
+    }
     assert!(events(&rig.renderer).is_empty());
     let (completed, bridge) = tokio::sync::oneshot::channel();
     *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
@@ -497,21 +559,113 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             shim.composer_ready();
         }
     }
-    runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+    runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, None).await;
     drop(rig);
     pool.close().await;
     db.drop().await;
 }
 
-/// The start, now on an idle pane, runs once as its own turn with no other wake: one Enter, one
-/// completed receipt, and an empty queue.
+async fn observe_held_front(
+    rig: &IntakeRig,
+    drive: Arc<discord::queue_io::input_owner::drive::Drive>,
+    settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
+) {
+    use discord::queue_io::input_owner::held_watch::{self, Verdict};
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    let started = std::time::Instant::now();
+    let message = rig
+        .mailbox
+        .v2_request(|slot| {
+            let front = slot.as_ref().unwrap().front().ok_or("missing held front")?;
+            Ok(front.1.message_id)
+        })
+        .await
+        .unwrap();
+    assert!(
+        held_watch::has_watch(drive.channel) && !held_watch::armed(drive.channel),
+        "the drive starts the held front's watch"
+    );
+    let (generation, completed) = held_watch::watch_observed(drive.clone(), message);
+    crate::test_support::wait::await_within(
+        async {
+            let first = completed.await.unwrap();
+            assert_eq!(
+                (first.generation, first.verdict),
+                (generation, Verdict::Keep)
+            );
+            let (_, completed) = held_watch::watch_observed(drive, message);
+            let second = completed.await.unwrap();
+            assert_eq!(
+                (second.generation, second.verdict),
+                (generation, Verdict::Keep)
+            );
+        },
+        Duration::from_secs(10),
+    )
+    .await;
+    assert!(
+        matches!(settled.try_recv(), Err(TryRecvError::Empty)),
+        "handed before the pane was ready"
+    );
+    let held = rig.state().await;
+    assert_eq!(held["items"][0]["message_id"], message);
+    assert!(held["head_injection"].is_null(), "unattempted: {held}");
+    eprintln!("held front observation: {:?}", started.elapsed());
+}
+
+#[derive(Clone, Default)]
+struct DrivePass(Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>);
+
+impl DrivePass {
+    fn observe(drive: &mut Arc<Drive>) -> Self {
+        let pass = Self::default();
+        let observed = pass.clone();
+        let drive = Arc::get_mut(drive).unwrap();
+        let settled = drive
+            .settled
+            .take()
+            .expect("the intake rig reports handoffs");
+        drive.settled = Some(Arc::new(move || {
+            let completed = observed.0.lock().unwrap().take();
+            let settled = settled();
+            Box::pin(async move {
+                settled.await;
+                if let Some(completed) = completed {
+                    let _ = completed.send(());
+                }
+            })
+        }));
+        pass
+    }
+
+    fn next_completion(&self, drive: Option<Arc<Drive>>) -> oneshot::Receiver<()> {
+        let (completed, completion) = oneshot::channel();
+        let mut pending = self.0.lock().unwrap();
+        *pending = Some(completed);
+        // The awakened pass can take the sender only once it is armed.
+        if let Some(drive) = drive {
+            wake(drive);
+        }
+        completion
+    }
+}
+
+enum FinalPass {
+    Observe(oneshot::Receiver<()>),
+    Wake(Arc<Drive>, DrivePass),
+}
+
+/// The start, now on an idle pane, runs once as its own turn: one Enter, one completed receipt,
+/// and an empty queue after the final drive pass.
 async fn runs_once(
     rig: &IntakeRig,
     pool: &sqlx::PgPool,
     origin: &str,
     settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
-    bridge: tokio::sync::oneshot::Receiver<()>,
+    bridge: oneshot::Receiver<()>,
     append: impl Fn(&str),
+    final_pass: Option<FinalPass>,
 ) {
     let outbox = pool.clone();
     let worker = tokio::spawn(async move {
@@ -544,7 +698,26 @@ async fn runs_once(
         .await
         .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
         .unwrap();
-    let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
+    let pass = match final_pass {
+        Some(FinalPass::Observe(pass)) => Some(pass),
+        Some(FinalPass::Wake(drive, pass)) => {
+            assert_eq!(origin_receipts(pool, origin).await, ["completed"]);
+            // Arm after completion so the blocked pass and the handoff cannot signal it.
+            Some(pass.next_completion(Some(drive)))
+        }
+        None => None,
+    };
+    let again = if let Some(pass) = pass {
+        await_within(pass, WAIT_CAP)
+            .await
+            .expect("the observed drive finished its pass");
+        settled.try_recv().ok()
+    } else {
+        tokio::time::timeout(Duration::from_secs(6), settled.recv())
+            .await
+            .ok()
+            .flatten()
+    };
     worker.abort();
     let enters = events(&rig.renderer)
         .iter()
@@ -557,7 +730,7 @@ async fn runs_once(
         "{}",
         rig.trace.text()
     );
-    assert!(!matches!(again, Ok(Some(_))), "a second handoff: {again:?}");
+    assert!(again.is_none(), "a second handoff: {again:?}");
     assert!(rig.state().await["items"].as_array().unwrap().is_empty());
 }
 

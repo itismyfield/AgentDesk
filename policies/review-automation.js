@@ -29,10 +29,7 @@ function reviewLoopFingerprintInfo(cardId) {
   // rework cycles behind during fast review/rework loops, causing the
   // fingerprint to stay stale and trip the loop guard on genuinely
   // different heads.
-  var latestWorkTarget = loadLatestCompletedWorkTarget(cardId);
-  var headSha = latestWorkTarget && latestWorkTarget.head_sha
-    ? String(latestWorkTarget.head_sha)
-    : null;
+  var headSha = loadLatestCompletedWorkHead(cardId);
   if (!headSha) {
     var tracking = loadPrTracking(cardId);
     if (tracking && tracking.head_sha) {
@@ -94,11 +91,6 @@ var reviewAutomation = {
   name: "review-automation",
   priority: 50,
 
-  // #5716: bounded sweep for create-pr rows stranded by the removed retry loop.
-  onTick5min: function() {
-    try { sweepStrandedPrCreateFailures(); } catch (e) { agentdesk.log.warn("[review] sweep failed: " + e); }
-  },
-
   // typed-facade-slice:start review-entry
   // ── Review Enter — counter-model review trigger ───────────
   onReviewEnter: function(payload) {
@@ -158,22 +150,12 @@ var reviewAutomation = {
         "Max review rounds (" + maxRoundsGuard + ") exceeded — PM decision needed",
         {
           review: true,
-          reviewStateSync: { review_round: currentRound },
-          skipEscalate: true
+          reviewStateSync: { review_round: currentRound }
         }
       );
       agentdesk.log.warn(
         "[review] Max review rounds (" + maxRoundsGuard + ") reached for " + card.id +
         " before recordEntry — review_round retained at R" + currentRound + " for reopen recovery"
-      );
-      notifyDeadlockManager(
-        "⚠️ [Review Deadlock] " +
-          (card.github_issue_number ? ("#" + card.github_issue_number + " ") : "") +
-          card.id + "\n" +
-          "card_id: " + card.id + "\n" +
-          "agent: " + card.assigned_agent_id + "\n" +
-          "review round " + newRound + " exceeded max " + maxRoundsGuard,
-        "review-automation"
       );
       return;
     }
@@ -209,22 +191,11 @@ var reviewAutomation = {
       }, LOOP_GUARD_TTL_SEC);
       escalateToManualIntervention(card.id, churnReason, {
         review: true,
-        reviewStateSync: { review_round: newRound },
-        skipEscalate: true
+        reviewStateSync: { review_round: newRound }
       });
       agentdesk.log.warn(
         "[review] Loop guard escalated " + card.id +
         " after repeated same-head review re-entry (" + reviewLoopState.enter_count + ")"
-      );
-      notifyDeadlockManager(
-        "⚠️ [Review Loop Guard] " +
-          (card.github_issue_number ? ("#" + card.github_issue_number + " ") : "") +
-          card.id + "\n" +
-          "card_id: " + card.id + "\n" +
-          "agent: " + card.assigned_agent_id + "\n" +
-          "head_sha: " + shortSha + "\n" +
-          "review re-entry count: " + reviewLoopState.enter_count,
-        "review-automation"
       );
       return;
     }
@@ -252,24 +223,14 @@ var reviewAutomation = {
       return;
     }
 
-    // Check review round limit — exceed → dilemma_pending with deadlock-manager notification
+    // Reused rounds can already exceed the configured cap.
     var maxRounds = agentdesk.config.get("max_review_rounds") || 3;
     if (newRound > maxRounds) {
       escalateToManualIntervention(card.id, "Max review rounds (" + maxRounds + ") exceeded — PM decision needed", {
         review: true,
-        reviewStateSync: { review_round: newRound },
-        skipEscalate: true
+        reviewStateSync: { review_round: newRound }
       });
       agentdesk.log.warn("[review] Max review rounds (" + maxRounds + ") reached for " + card.id + " → dilemma_pending");
-      notifyDeadlockManager(
-        "⚠️ [Review Deadlock] " +
-          (card.github_issue_number ? ("#" + card.github_issue_number + " ") : "") +
-          card.id + "\n" +
-          "card_id: " + card.id + "\n" +
-          "agent: " + card.assigned_agent_id + "\n" +
-          "review round " + newRound + " exceeded max " + maxRounds,
-        "review-automation"
-      );
       return;
     }
     // Create review dispatch (targets same agent — counter channel picks it up)
@@ -310,179 +271,6 @@ var reviewAutomation = {
     if (dispatches.length === 0) return;
     var dispatch = dispatches[0];
 
-    // #198/#211: create-pr dispatch completed — canonicalize PR tracking, then wait for CI
-    if (dispatch.dispatch_type === "create-pr") {
-      // #743: Stale guard. Every create-pr dispatch carries a
-      // dispatch_generation stamp in its context. Compare with the current
-      // generation on pr_tracking. Mismatch = this completion belongs to a
-      // prior lifecycle (card was reopened, reseeded, etc.) — noop.
-      var stampCtx = parseJsonObject(dispatch.context);
-      var stampGen = stampCtx.dispatch_generation;
-      if (!stampGen) {
-        // #743: Missing stamp means this dispatch was created before the
-        // generation-stamp contract (pre-v8 rollout). The zero-inflight gate
-        // should make this impossible, but if we observe one, reseed the
-        // tracking row so the retry loop can start fresh.
-        agentdesk.log.warn(
-          "[review] create-pr completion for card " + dispatch.kanban_card_id +
-          " has no dispatch_generation stamp — reseeding (legacy recovery)"
-        );
-        try {
-          agentdesk.reviewAutomation.reseedPrTracking(dispatch.kanban_card_id);
-        } catch (e) {
-          agentdesk.log.error("[review] reseedPrTracking failed: " + e);
-        }
-        return;
-      }
-      var cardMeta = agentdesk.db.query(
-        "SELECT repo_id, github_issue_url FROM kanban_cards WHERE id = ?",
-        [dispatch.kanban_card_id]
-      );
-      var tracking = loadPrTracking(dispatch.kanban_card_id);
-      if (!tracking || tracking.dispatch_generation !== stampGen) {
-        agentdesk.log.info(
-          "[review] stale create-pr completion for card " + dispatch.kanban_card_id +
-          " (stamp=" + stampGen +
-          ", current=" + (tracking ? tracking.dispatch_generation : "<no tracking>") +
-          ") — noop"
-        );
-        return;
-      }
-      var latestWork = loadLatestCompletedWorkTarget(dispatch.kanban_card_id);
-      var repoId = (tracking && tracking.repo_id)
-        || (cardMeta.length > 0 ? (cardMeta[0].repo_id || extractRepoFromIssueUrl(cardMeta[0].github_issue_url)) : null);
-      var worktreePath = (tracking && tracking.worktree_path)
-        || (latestWork && latestWork.worktree_path);
-      var branch = (tracking && tracking.branch)
-        || (latestWork && latestWork.branch);
-      var trackedSha = (tracking && tracking.head_sha)
-        || (latestWork && latestWork.head_sha);
-
-      if (!repoId || !branch) {
-        // #5716 slice B: do NOT pre-seed the cause with a separate upsert. recordPrCreateFailure writes
-        // last_error AND retry_count in one transaction; a crash between an upsert and that op left a
-        // recorded failure at retry_count = 0, which the sweep never sees. That upsert's last_error was
-        // overwritten by the same op microseconds later anyway, and since branch/head_sha are assigned
-        // without COALESCE it also clobbered them with the very nulls that led here.
-        //
-        // Lifecycle guard: only force terminal if the card is still in a
-        // PR-pending state. A delayed create-pr failure that arrives
-        // AFTER the card has been reopened for rework must not overwrite
-        // the newer workflow (terminal transitions cancel live dispatches
-        // and clear review state).
-        agentdesk.log.warn("[review] Create-PR completed but canonical tracking is incomplete for card " + dispatch.kanban_card_id);
-        if (isCardEligibleForPrFailureTerminalize(dispatch.kanban_card_id)) {
-          markPrCreateFailed(dispatch.kanban_card_id, "missing_canonical_tracking", stampGen);
-        } else {
-          recordPrCreateFailureForSweep(dispatch.kanban_card_id, "missing_canonical_tracking", stampGen);
-        }
-        return;
-      }
-
-      var pr = findOpenPrByTrackedBranch(repoId, branch);
-      if (!pr) {
-        // #5716 slice B: single-op failure record — see the note above.
-        agentdesk.log.warn("[review] Create-PR completed but no open PR was found for card " + dispatch.kanban_card_id + " branch " + branch);
-        if (isCardEligibleForPrFailureTerminalize(dispatch.kanban_card_id)) {
-          markPrCreateFailed(dispatch.kanban_card_id, "no_open_pr_found", stampGen);
-        } else {
-          recordPrCreateFailureForSweep(dispatch.kanban_card_id, "no_open_pr_found", stampGen);
-        }
-        return;
-      }
-
-      upsertPrTracking(
-        dispatch.kanban_card_id,
-        repoId,
-        worktreePath,
-        pr.branch || branch,
-        pr.number,
-        pr.sha || trackedSha,
-        "wait-ci",
-        null
-      );
-      var completeCfg = agentdesk.pipeline.resolveForCard(dispatch.kanban_card_id);
-      var completeTerminalState = agentdesk.pipeline.terminalState(completeCfg);
-      var lifecycleRows = agentdesk.db.query(
-        "SELECT status FROM kanban_cards WHERE id = ?",
-        [dispatch.kanban_card_id]
-      );
-      var currentStatus = lifecycleRows.length > 0 ? lifecycleRows[0].status : null;
-      // Find review state by scanning for the state with a review_passed gated
-      // outbound transition, rather than assuming a fixed 2-hop shape from kickoff.
-      //
-      // #2051 Finding 14 (P2): when a custom pipeline declares multiple
-      // `review_passed` gated transitions (e.g. peer-review → senior-review →
-      // done), prefer the transition whose `from` matches the card's current
-      // status. The legacy "first match" path used the first declaration
-      // which could point at the wrong review state, mis-routing the card.
-      var completeReviewState = null;
-      var completeReviewPassTarget = completeTerminalState;
-      if (completeCfg && completeCfg.transitions) {
-        if (currentStatus) {
-          for (var tiPref = 0; tiPref < completeCfg.transitions.length; tiPref++) {
-            var trPref = completeCfg.transitions[tiPref];
-            if (
-              trPref.type === "gated" &&
-              trPref.gates &&
-              trPref.gates.indexOf("review_passed") >= 0 &&
-              trPref.from === currentStatus
-            ) {
-              completeReviewState = trPref.from;
-              completeReviewPassTarget = trPref.to;
-              break;
-            }
-          }
-        }
-        if (!completeReviewState) {
-          for (var ti = 0; ti < completeCfg.transitions.length; ti++) {
-            var tr = completeCfg.transitions[ti];
-            if (tr.type === "gated" && tr.gates && tr.gates.indexOf("review_passed") >= 0) {
-              completeReviewState = tr.from;
-              completeReviewPassTarget = tr.to;
-              break;
-            }
-          }
-        }
-      }
-      if (!completeReviewState) {
-        // Fallback: 2-hop walk from kickoff (legacy behavior)
-        var completeInitialState = agentdesk.pipeline.kickoffState(completeCfg);
-        var completeInProgressState = agentdesk.pipeline.nextGatedTarget(completeInitialState, completeCfg);
-        completeReviewState = agentdesk.pipeline.nextGatedTarget(completeInProgressState, completeCfg);
-        completeReviewPassTarget = agentdesk.pipeline.nextGatedTargetWithGate(completeReviewState, "review_passed", completeCfg) || completeTerminalState;
-      }
-      var statusEligible =
-        currentStatus === completeReviewState ||
-        currentStatus === completeReviewPassTarget ||
-        (currentStatus === completeTerminalState && completeReviewPassTarget === completeTerminalState);
-
-      if (!statusEligible) {
-        agentdesk.log.info(
-          "[review] Create-PR completed for card " + dispatch.kanban_card_id +
-          " → wait-ci on PR #" + pr.number +
-          " (status transition skipped; current status " + currentStatus + " is outside review lifecycle)"
-        );
-        return;
-      }
-
-      if (currentStatus === completeReviewState) {
-        agentdesk.kanban.setStatus(dispatch.kanban_card_id, completeReviewPassTarget, true);
-      }
-      // Set blocked_reason AFTER setStatus — terminal transitions clear
-      // blocked_reason as part of cleanup, so this must come last.
-      agentdesk.db.execute(
-        "UPDATE kanban_cards SET blocked_reason = 'ci:waiting' WHERE id = ?",
-        [dispatch.kanban_card_id]
-      );
-      agentdesk.log.info(
-        "[review] Create-PR completed for card " + dispatch.kanban_card_id +
-        " → wait-ci on PR #" + pr.number +
-        " (card lifecycle " + currentStatus + " → " + completeReviewPassTarget + ")"
-      );
-      return;
-    }
-
     // Only handle review-type dispatches
     if (dispatch.dispatch_type !== "review" && dispatch.dispatch_type !== "review-decision") return;
     if (!dispatch.kanban_card_id) return;
@@ -498,53 +286,6 @@ var reviewAutomation = {
     // If they finish without an explicit verdict, leave resolution to manual/API paths.
     if (dispatch.dispatch_type === "review-decision" && !verdict) {
       agentdesk.log.info("[review] review-decision completed without explicit verdict — skipping follow-up dispatch. dispatch=" + dispatch.id);
-      return;
-    }
-
-    // Legacy fallback: if a review dispatch somehow arrives completed without an
-    // explicit verdict, create a review-decision dispatch so the original agent
-    // can inspect the review comments and decide the outcome.
-    if (!verdict && result.auto_completed && dispatch.dispatch_type === "review") {
-      var card = agentdesk.cards.get(dispatch.kanban_card_id);
-      // Guard: skip dispatch creation for terminal cards — prevents stale review loops after dismiss
-      if (card && agentdesk.pipeline.isTerminal(card.status, cfg)) {
-        agentdesk.log.info("[review] Card " + dispatch.kanban_card_id + " already terminal — skipping review-decision dispatch");
-        return;
-      }
-      if (card && card.assigned_agent_id) {
-        var issueNum = card.github_issue_number || "?";
-        // #2051 Finding 26 (P2): dedupe pending review-decision dispatches.
-        // If the previous round's review-decision is still pending/dispatched
-        // (typically because nobody has responded yet), creating another one
-        // every time a fresh review auto-completes leads to a pile of
-        // un-answered decision dispatches per card. Skip creation when an
-        // active one already exists for the same card.
-        var pendingDecisionRows = agentdesk.db.query(
-          "SELECT id FROM task_dispatches " +
-          "WHERE kanban_card_id = ? AND dispatch_type = 'review-decision' " +
-          "AND status IN ('pending', 'dispatched') LIMIT 1",
-          [dispatch.kanban_card_id]
-        );
-        if (pendingDecisionRows.length > 0) {
-          agentdesk.log.info(
-            "[review] Card " + dispatch.kanban_card_id +
-            " already has an active review-decision dispatch (" +
-            pendingDecisionRows[0].id + ") — skipping duplicate creation"
-          );
-          return;
-        }
-        try {
-          agentdesk.dispatch.create(
-            dispatch.kanban_card_id,
-            card.assigned_agent_id,
-            "review-decision",
-            "[Review Decision] #" + issueNum + " " + card.title
-          );
-          agentdesk.log.info("[review] Auto-completed review has no verdict — dispatched review-decision to " + card.assigned_agent_id + " for #" + issueNum);
-        } catch (e) {
-          agentdesk.log.warn("[review] Failed to create review-decision dispatch: " + e);
-        }
-      }
       return;
     }
 
@@ -685,10 +426,6 @@ function firstPresent() {
   return null;
 }
 
-function extractRepoFromIssueUrl(url) {
-  return prTracking.extractRepoFromIssueUrl(url);
-}
-
 function loadLatestCompletedWorkDispatch(cardId) {
   var rows = agentdesk.db.query(
     "SELECT id, dispatch_type, result, context FROM task_dispatches " +
@@ -814,7 +551,7 @@ function buildReviewDispatchContext(workDispatch) {
   return reviewContext;
 }
 
-function loadLatestCompletedWorkTarget(cardId) {
+function loadLatestCompletedWorkHead(cardId) {
   var latestWork = loadLatestCompletedWorkDispatch(cardId);
   if (!latestWork) return null;
 
@@ -826,14 +563,6 @@ function loadLatestCompletedWorkTarget(cardId) {
     context.completed_worktree_path,
     context.worktree_path
   );
-  var branch = firstPresent(
-    result.completed_branch,
-    result.worktree_branch,
-    result.branch,
-    context.completed_branch,
-    context.worktree_branch,
-    context.branch
-  );
   var headSha = firstPresent(
     result.completed_commit,
     result.reviewed_commit,
@@ -841,12 +570,6 @@ function loadLatestCompletedWorkTarget(cardId) {
     context.reviewed_commit
   );
 
-  if (!branch && worktreePath) {
-    var branchResult = agentdesk.exec("git", ["-C", worktreePath, "branch", "--show-current"]);
-    if (branchResult && branchResult.indexOf("ERROR") !== 0 && branchResult.trim()) {
-      branch = branchResult.trim();
-    }
-  }
   if (!headSha && worktreePath) {
     var headResult = agentdesk.exec("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
     if (headResult && headResult.indexOf("ERROR") !== 0 && headResult.trim()) {
@@ -854,428 +577,11 @@ function loadLatestCompletedWorkTarget(cardId) {
     }
   }
 
-  if (!worktreePath && !branch && !headSha) return null;
-  return {
-    worktree_path: worktreePath,
-    branch: branch,
-    head_sha: headSha
-  };
-}
-
-function isMainlineBranch(branch) {
-  return branch === "main" || branch === "master" || branch === "origin/main" || branch === "origin/master";
-}
-
-function gitCommandOutput(repoPath, args) {
-  if (!repoPath) return null;
-  try {
-    var output = agentdesk.exec("git", ["-C", repoPath].concat(args));
-    if (output && String(output).indexOf("ERROR") === 0) return null;
-    return String(output || "");
-  } catch (e) {
-    return null;
-  }
-}
-
-function gitRefExists(repoPath, ref) {
-  var output = gitCommandOutput(repoPath, ["rev-parse", "--verify", ref]);
-  return output !== null && output.trim() !== "";
-}
-
-function gitCommandOk(repoPath, args) {
-  if (!repoPath) return false;
-  try {
-    var output = agentdesk.exec("git", ["-C", repoPath].concat(args));
-    return !(output && String(output).indexOf("ERROR") === 0);
-  } catch (e) {
-    return false;
-  }
-}
-
-function workTargetAlreadyOnRemoteMain(workTarget) {
-  if (!workTarget || !workTarget.head_sha || !workTarget.worktree_path) return false;
-  if (workTarget.branch && !isMainlineBranch(workTarget.branch)) return false;
-  var remoteRefs = ["origin/main", "origin/master"];
-  for (var i = 0; i < remoteRefs.length; i++) {
-    var ref = remoteRefs[i];
-    if (!gitRefExists(workTarget.worktree_path, ref)) continue;
-    if (gitCommandOk(workTarget.worktree_path, ["merge-base", "--is-ancestor", workTarget.head_sha, ref])) {
-      return true;
-    }
-  }
-  return false;
+  return headSha;
 }
 
 function loadPrTracking(cardId) {
   return prTracking.load(cardId);
-}
-
-function upsertPrTracking(cardId, repoId, worktreePath, branch, prNumber, headSha, state, lastError) {
-  return prTracking.upsert(cardId, repoId, worktreePath, branch, prNumber, headSha, state, lastError);
-}
-
-// #701: Create-PR dispatch helper used by review-pass flow.
-//
-// Returns a structured result:
-//   { status: "dispatched" }                      — create-pr dispatch queued
-//   { status: "noop",  reason: "<code>" }         — no PR needed (safe-to-terminal)
-//   { status: "error", reason: "<code>: <msg>" }  — expected to PR but couldn't
-//
-// Semantics:
-//   - "noop" means there is nothing meaningful to PR: noop_verification review,
-//     or the card carries no completed work target / no repo association.
-//     These cases correspond to cards that never had an implementation worth
-//     shipping; callers can safely move them to terminal.
-//   - "error" means we have enough evidence that a PR was expected (work target
-//     present, agent + repo resolvable) but the final step broke — typically
-//     the `agentdesk.dispatch.create` throw, or a surprising metadata gap on
-//     an already-tracked worktree. On dispatch failure the helper upserts
-//     pr_tracking with last_error so the failure keeps its cause; callers must
-//     mark it terminal + blocked via markPrCreateFailed, which hands off (#5716).
-function attemptCreatePrDispatchForReviewPass(cardId, noopVerification) {
-  if (noopVerification) {
-    agentdesk.log.info("[review] Card " + cardId + " passed noop_verification — skipping create-pr dispatch");
-    return { status: "noop", reason: "noop_verification" };
-  }
-
-  // No completed work dispatch → nothing to PR. This is how tests and
-  // review-only cards reach review pass without an implementation; it is
-  // not a failure, so callers should terminal the card.
-  var latestWorkTarget = loadLatestCompletedWorkTarget(cardId);
-  if (!latestWorkTarget) return { status: "noop", reason: "no_work_target" };
-
-  if (workTargetAlreadyOnRemoteMain(latestWorkTarget)) {
-    agentdesk.log.info("[review] Card " + cardId + " work target is already on origin mainline — skipping create-pr dispatch");
-    return { status: "noop", reason: "already_on_remote_main" };
-  }
-
-  var prCardInfo = agentdesk.db.query(
-    "SELECT assigned_agent_id, title, github_issue_number, repo_id, github_issue_url FROM kanban_cards WHERE id = ?",
-    [cardId]
-  );
-  // Card gone entirely is a genuine noop — nothing to track.
-  if (prCardInfo.length === 0) return { status: "noop", reason: "card_missing" };
-
-  // #701: A card with completed work AND a resolvable repo but NO assigned
-  // agent is a genuine anomaly, not a benign noop — there is shippable
-  // work but no one to drive the create-pr dispatch. Returning noop here
-  // would silently drop the card to done with no PR and no retry row.
-  // Seed pr_tracking with last_error so operators see the cause behind the
-  // card's pr:create_failed marker. Callers must treat error → terminal
-  // + blocked_reason via markPrCreateFailed.
-  // #2051 Finding 7 (P2): `no_agent` is not a retryable failure — automated
-  // retry will not assign an agent. The legacy path leaned on the 3-retry
-  // escalate from `recordPrCreateFailure`, which meant 3 silent rounds before
-  // the human alert and pollution of `retry_count` for the actual create-pr
-  // retries that follow once the agent is assigned. Surface it to manual
-  // intervention immediately and return `no_agent_escalated` so the caller
-  // skips the normal retry-bump path.
-  var precheckRepoId = prCardInfo[0].repo_id
-    || extractRepoFromIssueUrl(prCardInfo[0].github_issue_url);
-  if (!prCardInfo[0].assigned_agent_id) {
-    if (precheckRepoId) {
-      upsertPrTracking(
-        cardId,
-        precheckRepoId,
-        latestWorkTarget.worktree_path,
-        latestWorkTarget.branch,
-        null,
-        latestWorkTarget.head_sha,
-        "create-pr",
-        "no_assigned_agent_for_create_pr"
-      );
-    }
-    try {
-      escalateToManualIntervention(
-        cardId,
-        "Create-PR aborted: card has no assigned_agent_id — operator must assign before retry"
-      );
-    } catch (escErr) {
-      agentdesk.log.warn(
-        "[review] no_agent escalation to manual intervention failed for " + cardId + ": " + escErr
-      );
-    }
-    return { status: "error", reason: "no_agent_escalated" };
-  }
-
-  var agentId = prCardInfo[0].assigned_agent_id;
-  var repoId = precheckRepoId;
-  if (!repoId) return { status: "noop", reason: "no_repo" };
-
-  // A work target and repo mean a PR was expected, so failing to dispatch is
-  // a genuine error the caller hands off via markPrCreateFailed (no retry).
-  if (!latestWorkTarget.branch) {
-    // Seed pr_tracking with whatever we have so the failure keeps its cause
-    // when markPrCreateFailed hands the card to an agent or operator.
-    upsertPrTracking(
-      cardId,
-      repoId,
-      latestWorkTarget.worktree_path,
-      null,
-      null,
-      latestWorkTarget.head_sha,
-      "create-pr",
-      "missing_branch_at_handoff"
-    );
-    return { status: "error", reason: "missing_branch" };
-  }
-
-  var issueNum = prCardInfo[0].github_issue_number || "?";
-  try {
-    // #743: Atomic handoff — seeds pr_tracking (with fresh dispatch_generation
-    // stamp), inserts stamped dispatch, and sets blocked_reason='pr:creating'
-    // in a single transaction. Idempotent-reuses an existing active dispatch
-    // per the C5 dedupe contract.
-    var handoff = agentdesk.reviewAutomation.handoffCreatePr(cardId, {
-      repo_id: repoId,
-      worktree_path: latestWorkTarget.worktree_path,
-      branch: latestWorkTarget.branch,
-      head_sha: latestWorkTarget.head_sha,
-      agent_id: agentId,
-      title: "[PR 생성] #" + issueNum + " " + prCardInfo[0].title
-    });
-    agentdesk.log.info(
-      "[review] Create-PR handoff for card " + cardId +
-      " gen=" + handoff.generation +
-      (handoff.reused ? " (reused existing dispatch)" : "")
-    );
-    return { status: "dispatched", generation: handoff.generation, reused: !!handoff.reused };
-  } catch (e) {
-    // Handoff committed no stamp; the caller's markPrCreateFailed(null stampGen)
-    // seeds pr_tracking via recordPrCreateFailure's INSERT-if-missing path.
-    agentdesk.log.warn("[review] handoffCreatePr failed for card " + cardId + ": " + e);
-    return { status: "error", reason: "dispatch_failed: " + String(e) };
-  }
-}
-
-// #701: Lifecycle guard for create-pr FAILURE completion paths. Returns
-// true iff the card is still in a state where a create-pr failure should
-// force terminal. If the card has moved on (e.g. already terminal with a
-// non-review terminal target, or reopened for rework and now back in an
-// in-progress state), a stale late-arriving create-pr failure must NOT
-// retroactively terminalize — terminal transitions cancel active
-// implementation/rework dispatches and clear review state. Callers still
-// record the failure on pr_tracking (recordPrCreateFailureOnly) so the #5716
-// stranded-row sweep hands the card off without terminalizing it.
-function isCardEligibleForPrFailureTerminalize(cardId) {
-  var cfg = agentdesk.pipeline.resolveForCard(cardId);
-  var terminalState = agentdesk.pipeline.terminalState(cfg);
-  var rows = agentdesk.db.query(
-    "SELECT status FROM kanban_cards WHERE id = ?",
-    [cardId]
-  );
-  if (rows.length === 0) return false;
-  var currentStatus = rows[0].status;
-  // Walk the config to find the review state (the from-state of a
-  // gated transition marked with review_passed) without hardcoding the
-  // pipeline shape.
-  var reviewState = null;
-  var reviewPassTarget = terminalState;
-  if (cfg && cfg.transitions) {
-    for (var ti = 0; ti < cfg.transitions.length; ti++) {
-      var tr = cfg.transitions[ti];
-      if (tr.type === "gated" && tr.gates && tr.gates.indexOf("review_passed") >= 0) {
-        reviewState = tr.from;
-        reviewPassTarget = tr.to;
-        break;
-      }
-    }
-  }
-  // Idempotent terminal: already-terminal cards are safe to "terminalize"
-  // again (markPrCreateFailed is idempotent when status matches).
-  // In-review and review-pass-target cards are the expected lifecycle.
-  return currentStatus === terminalState
-    || currentStatus === reviewState
-    || currentStatus === reviewPassTarget;
-}
-
-// #5716: record a create-pr failure on pr_tracking WITHOUT terminalizing the
-// card — retry_count > 0 is what the sweep looks for, so a caller that must
-// skip the terminal transition still reaches a handoff.
-function recordPrCreateFailureOnly(cardId, errorMsg, stampGen) {
-  try {
-    return agentdesk.reviewAutomation.recordPrCreateFailure(cardId, errorMsg, stampGen || "");
-  } catch (e) {
-    agentdesk.log.error("[review] recordPrCreateFailure threw for card " + cardId + ": " + e);
-    return null;
-  }
-}
-
-// #5716 r5: dedup namespace for a failure with no dispatch generation of its own — reading the row back
-// returned the PREVIOUS, already-alerted generation, which swallowed the new alert for the 7-day TTL.
-function preHandoffGeneration(prefix, errorMsg) {
-  return "pre:" + prefix + String(errorMsg || "unknown").split(":")[0];
-}
-
-// #5716 r6: folding every stamped record failure onto the failure class merged consecutive generations into
-// one 7-day key, so G2's alert was deduped away — and the rolled-back record leaves retry_count 0, invisible
-// to the sweep too. Keep the stamp in the record-failed namespace ("pre:" cannot occur in a UUID stamp).
-function recordFailedGeneration(stampGen, errorMsg) {
-  return stampGen ? ("pre:record_failed:" + stampGen) : preHandoffGeneration("record_failed:", errorMsg);
-}
-
-// #5716 r7: a stale-generation noop (review_automation_ops.rs rolls the tx back) is a VERDICT — "a newer
-// dispatch owns this row" — not a record failure: handing off pages about a dead generation AND lets
-// markPrCreateHandedOff stamp the LIVE row's last_error. Both failure paths return on it, from one rule.
-function isStaleGenerationNoop(cardId, result, stampGen, where) {
-  if (!result || !result.noop) return false;
-  agentdesk.log.info("[review] " + where + " noop for card " + cardId + " — stale generation (stamp=" + (stampGen || "") + ")");
-  return true;
-}
-
-// #5716 r5: a record op that recorded nothing leaves retry_count at 0 (invisible to the sweep) and this branch stamps no blocked_reason either — hand off now instead of logging a record that did not happen.
-function recordPrCreateFailureForSweep(cardId, errorMsg, stampGen) {
-  var recordResult = recordPrCreateFailureOnly(cardId, errorMsg, stampGen);
-  if (isStaleGenerationNoop(cardId, recordResult, stampGen, "recordPrCreateFailureForSweep")) return;
-  if (recordResult) {
-    agentdesk.log.info("[review] card " + cardId + " has moved past the review lifecycle (likely reopened); create-pr failure recorded on pr_tracking for the #5716 sweep");
-    return;
-  }
-  handOffPrCreateFailure(cardId, errorMsg, null, recordFailedGeneration(stampGen, errorMsg));
-}
-
-// #5716: durable marker so a handed-off row leaves the sweep candidate set —
-// without it ORDER BY updated_at / LIMIT 20 re-selects the same oldest rows
-// forever and the 21st never lands. The next recordPrCreateFailure overwrites
-// last_error and re-arms the row for that generation.
-function markPrCreateHandedOff(cardId, errorMsg) {
-  prTracking.markHandedOff(cardId, errorMsg);
-}
-
-// #5716: escalate()/flushEscalations drops pending entries for terminal cards (loadManualInterventionState
-// reports them inactive), so notifyDeadlockManager is the durable handoff. The kv key carries
-// pr_tracking.dispatch_generation — the per-dispatch UUID — and NOT retry_count:
-// seed_pg_pr_tracking_handoff_state, refresh_pg_pr_tracking_reuse_state_if_active and reseed_pr_tracking_pg
-// all reset retry_count to 0, so every generation's FIRST failure is retry_count=1 and a card's second
-// failure inside one kv TTL window collided with the first and went silent. The durable sweep marker is
-// written only alongside a fresh alert: on a dedup hit the row deliberately stays a sweep candidate, so a
-// colliding key (the ':?' fallback, used when no generation is recorded) returns after the TTL instead of
-// being excluded forever. Returns true when the generation is settled (alerted now or already alerted);
-// false ONLY when the alert was not delivered, which keeps the row in the sweep candidate set.
-function handOffPrCreateFailure(cardId, errorMsg, retryCount, generation) {
-  var dedupKey = "pr_create_handoff:" + cardId + ":" + (generation || preHandoffGeneration("", errorMsg));
-  if (agentdesk.kv.get(dedupKey)) {
-    // Still a sweep candidate (no marker ⇒ it self-heals once the kv TTL lapses), but bumped so it stops
-    // pinning the head of ORDER BY updated_at LIMIT 20 — 20 such rows starved every newer stranded card.
-    prTracking.touchGeneration(cardId, generation || "");
-    return "deduped";
-  }
-  var card = agentdesk.cards.get(cardId);
-  var delivered = notifyDeadlockManager(
-    "⚠️ [Create-PR Handoff] " + (card && card.github_issue_number ? ("#" + card.github_issue_number + " ") : "") + cardId +
-      "\nagent: " + ((card && card.assigned_agent_id) || "(unassigned)") +
-      "\nerror: " + errorMsg + " (retry_count=" + (retryCount == null ? "?" : retryCount) + ")" +
-      "\nno automatic retry — an agent or operator must retry or close this card",
-    "review-automation"
-  );
-  if (!delivered) {
-    agentdesk.log.error("[review] Create-PR handoff alert for card " + cardId +
-      " was NOT delivered (the deadlock-channel outbox enqueue failed) — leaving the row for the next sweep");
-    return false;
-  }
-  // #5716 r7: the alert is enqueued from here on, so a throw in the dedup/marker bookkeeping must NOT be
-  // reported back as an undelivered alert — it only leaves the row a sweep candidate, the safe direction.
-  try { agentdesk.kv.set(dedupKey, errorMsg, 604800); markPrCreateHandedOff(cardId, errorMsg); }
-  catch (e) { agentdesk.log.error("[review] create-pr handoff bookkeeping failed for card " + cardId + " AFTER the alert was enqueued (no dedup key, no sweep marker): " + e); }
-  return true;
-}
-
-// #5716: bounded sweep for create-pr rows stranded by the removed retry loop.
-// Candidacy lives on pr_tracking alone — retry_count > 0 is the durable "a
-// failure was recorded" signal (handoffCreatePr resets it to 0 on each new
-// dispatch; completion moves the row to 'wait-ci'). That covers what the old
-// card-status/blocked_reason join missed — cards that never reached terminal,
-// rows the Rust retry_count>=3 threshold moved to 'escalated', rows whose
-// blocked_reason was lost to a crash before the marker UPDATE — and dropping
-// the global terminalState equality covers per-card pipeline overrides and
-// multi-terminal pipelines. The 30-day floor is a ROLLING window on updated_at, not a removal boundary: it
-// caps the deploy-time page storm from historical failures, and it also expires a failure whose
-// deadlock-channel enqueue kept failing 30 days after its last write. Without a deadlock channel the
-// handoff settles on its human-alert WARN log line (#5993) unless recording the handoff fails.
-function sweepStrandedPrCreateFailures() {
-  var rows = prTracking.listStrandedCreatePr(20);
-  var handed = 0;
-  var deduped = 0;
-  for (var i = 0; i < rows.length; i++) {
-    var err = rows[i].last_error || "stranded create-pr tracking row";
-    var outcome = handOffPrCreateFailure(rows[i].card_id, err, rows[i].retry_count, rows[i].dispatch_generation);
-    if (outcome === "deduped") deduped++; else if (outcome) handed++;
-  }
-  if (handed > 0) agentdesk.log.warn("[review] Handed off " + handed + " stranded create-pr card(s) (#5716)");
-  if (deduped > 0) agentdesk.log.info("[review] " + deduped + " create-pr row(s) were already alerted for their generation — bumped behind newer candidates (#5716)");
-  return handed;
-}
-
-// #701: Shared helper for PR-handoff errors. Moves the card to its
-// configured terminal state AND stamps blocked_reason='pr:create_failed:...'
-// so the failure is visible on the kanban. For genuine dispatch failures the
-// helper upserts pr_tracking with last_error first, so the handoff has a cause.
-//
-// Ordering: setStatus(terminal) FIRST, then write blocked_reason. Terminal
-// transitions clear blocked_reason as part of their cleanup (see the
-// create-pr completion path elsewhere in this file which already documents
-// this same requirement — writing blocked_reason before setStatus would
-// see the marker get wiped immediately).
-// #743: JS orchestration (C4 literal). Order is:
-//   1. recordPrCreateFailure — stale-guards via stampGen (or skips guard on
-//      null stamp); seeds retry row if the handoff tx rolled back; increments
-//      retry_count and flips pr_tracking.state='escalated' at >= 3.
-//   2. setStatus(terminal, force=true) — terminal transitions clear
-//      blocked_reason, which is why step 3 must follow.
-//   3. blocked_reason UPDATE — escalated vs normal failure marker.
-//   4. handOffPrCreateFailure — agent/operator handoff on EVERY failure generation (the dedup key carries
-//      pr_tracking.dispatch_generation, not retry_count, which every new dispatch resets to 0): #5716
-//      removed processTrackedMergeQueue, the only consumer of terminal `state='create-pr'` rows, so
-//      nothing else will retry this card. r6: when step 1 recorded nothing, this runs BEFORE steps 2-3.
-//
-// stampGen can be null/undefined for pre-handoff failures (e.g. the handoff
-// bridge op threw); recordPrCreateFailure handles that by skipping the stale
-// guard and INSERTing a retry row when missing.
-function markPrCreateFailed(cardId, reason, stampGen) {
-  var cfg = agentdesk.pipeline.resolveForCard(cardId);
-  var terminalState = agentdesk.pipeline.terminalState(cfg);
-  var errorMsg = reason || "unknown";
-
-  // 1. Record failure — atomic retry_count++ and escalate decision.
-  var result = recordPrCreateFailureOnly(cardId, errorMsg, stampGen);
-
-  // Stale generation — the card has moved on, do not terminalize.
-  if (isStaleGenerationNoop(cardId, result, stampGen, "markPrCreateFailed")) return;
-
-  var retryCount = result ? result.retry_count : null;
-
-  // #5716 r6: when the record op recorded NOTHING the handoff is this failure's only trace (retry_count stays 0, so the sweep
-  // never sees the row) — it alerts BEFORE the mutations below, whose throw would otherwise eat it. Guarded against the reverse.
-  var handedOff = null;
-  try {
-    if (!result) handedOff = handOffPrCreateFailure(cardId, errorMsg, retryCount, recordFailedGeneration(stampGen, errorMsg));
-  } catch (e) { agentdesk.log.error("[review] create-pr handoff threw before terminalizing card " + cardId + ": " + e); }
-
-  // 2. Terminalize.
-  agentdesk.kanban.setStatus(cardId, terminalState, true);
-
-  // 3. Stamp blocked_reason AFTER setStatus (setStatus clears blocked_reason).
-  var blockedReason = (result && result.escalated)
-    ? "pr:create_failed_escalated:max_retries"
-    : "pr:create_failed:" + errorMsg;
-  agentdesk.db.execute(
-    "UPDATE kanban_cards SET blocked_reason = ?, updated_at = datetime('now') WHERE id = ?",
-    [blockedReason, cardId]
-  );
-
-  // 4. Agent/operator handoff — see the #5716 note above. stampGen IS the dispatch generation when the
-  // caller has one; an unstamped failure falls back to its own class namespace, never to the row's stale one.
-  if (result) handedOff = handOffPrCreateFailure(cardId, errorMsg, retryCount, stampGen);
-
-  agentdesk.log.warn("[review] Card " + cardId + " marked " + blockedReason + " → " + terminalState +
-    " (retry_count=" + (retryCount == null ? "?" : retryCount) +
-    ", handoff=" + (handedOff === "deduped" ? "already-alerted for this generation"
-      : handedOff ? "agent/operator" : retryCount ? "UNDELIVERED — sweep will retry"
-      : "UNDELIVERED — and retry_count 0 keeps the row out of the sweep too") + ")");
-}
-
-function findOpenPrByTrackedBranch(repoId, branch) {
-  return prTracking.findOpenPrByBranch(repoId, branch);
 }
 
 function loadLatestReviewDispatchContext(cardId, dispatchId) {
@@ -1470,26 +776,6 @@ function processVerdict(cardId, verdict, result, options) {
       );
     }
 
-    // #701: PR creation is attempted in the review-pass branches that do NOT
-    // queue a running pipeline stage — skip paths and the no-stage else branch.
-    // It is intentionally NOT attempted on the non-skip e2e-test / normal-agent
-    // dispatch paths: those keep ownership of the card via `pipeline_stage_id`
-    // + `blocked_reason`, and letting pr_tracking enter `wait-ci` while those
-    // pipelines are active would race ci-recovery with the pipeline stage
-    // (ci-recovery overwrites `blocked_reason` to `ci:*`). Those pipelines
-    // must trigger their own create-pr on completion via
-    // agentdesk.reviewAutomation.attemptCreatePr.
-    var prDispatched = false;
-
-    // #701: noop_verification short-circuit. If the review passed on a
-    // review whose work was "no changes needed", skip pipeline entry
-    // entirely and go straight to terminal. Pipeline stages (e2e-test)
-    // are meaningless for noop work, and without this short-circuit a
-    // noop card would enter a non-skip pipeline and, on completion, the
-    // stage would call agentdesk.reviewAutomation.attemptCreatePr(cardId)
-    // which drops the noop_verification context, resulting in a real
-    // create-pr dispatch being created for noop work (empty PRs, wasted
-    // CI, possible auto-merge of "no changes").
     if (noopVerification) {
       agentdesk.log.info("[review] Card " + cardId + " noop_verification pass — skipping pipeline, going terminal directly");
       agentdesk.kanban.setStatus(cardId, reviewPassTarget, true);
@@ -1505,7 +791,6 @@ function processVerdict(cardId, verdict, result, options) {
       stageMove = advanceReviewStage(cardId, cardInfo);
       if (stageMove.status === "missing") {
         // The card's stage row is gone, so which stages remain is unknown.
-        // Reading that as "no stages left" would skip them and open the PR.
         escalateToManualIntervention(
           cardId,
           "Pipeline stage " + cardInfo.pipeline_stage_id + " no longer exists; the next stage is unknown",
@@ -1525,30 +810,8 @@ function processVerdict(cardId, verdict, result, options) {
           "UPDATE kanban_cards SET pipeline_stage_id = NULL, updated_at = datetime('now') WHERE id = ?",
           [cardId]
         );
-        // #701: create-pr must fire here because the pipeline is being skipped
-        // entirely — there is no e2e-test to create the PR later.
-        // Safe relative to ci-recovery: the pipeline stage is cleared in the
-        // same statement above, so the card has no active pipeline ownership.
-        // All 3 outcomes go terminal; errors additionally stamp
-        // blocked_reason='pr:create_failed:...' and hand off (#5716).
-        var prResultNoRs = attemptCreatePrDispatchForReviewPass(cardId, noopVerification);
-        prDispatched = (prResultNoRs.status === "dispatched");
-        if (prResultNoRs.status === "dispatched") {
-          agentdesk.log.info(
-            "[review] Card " + cardId + " skipping pipeline stages (no .rs changes) — create-pr dispatched, awaiting CI/merge"
-          );
-        } else if (prResultNoRs.status === "error") {
-          // #2051 Finding 7 (P2): `no_agent_escalated` already raised a manual
-          // intervention upstream; skip the retry-bumping markPrCreateFailed.
-          if (prResultNoRs.reason !== "no_agent_escalated") {
-            markPrCreateFailed(cardId, prResultNoRs.reason);
-          }
-        } else {
-          agentdesk.kanban.setStatus(cardId, reviewPassTarget, true);
-          agentdesk.log.info(
-            "[review] Card " + cardId + " skipping pipeline stages (no .rs changes) → " + reviewPassTarget
-          );
-        }
+        agentdesk.kanban.setStatus(cardId, reviewPassTarget, true);
+        agentdesk.log.info("[review] Card " + cardId + " skipping pipeline stages (no .rs changes) → " + reviewPassTarget);
       } else {
         agentdesk.log.info("[review] Card " + cardId + " passed review, entering pipeline stage: " + nextStage.stage_name);
 
@@ -1566,22 +829,7 @@ function processVerdict(cardId, verdict, result, options) {
               "UPDATE kanban_cards SET pipeline_stage_id = NULL, blocked_reason = NULL, updated_at = datetime('now') WHERE id = ?",
               [cardId]
             );
-            // #701: e2e skipped via DoD gate — same reasoning as the no_rs_changes
-            // branch: the pipeline is cleared, so it's safe to seed pr_tracking.
-            // noop → terminal; error → markPrCreateFailed (visible + retriable).
-            var prResultE2eSkip = attemptCreatePrDispatchForReviewPass(cardId, noopVerification);
-            prDispatched = (prResultE2eSkip.status === "dispatched");
-            if (prResultE2eSkip.status === "error") {
-              // #2051 Finding 7 (P2): suppress markPrCreateFailed if upstream
-              // already escalated to manual intervention.
-              if (prResultE2eSkip.reason !== "no_agent_escalated") {
-                markPrCreateFailed(cardId, prResultE2eSkip.reason);
-              }
-            } else if (prResultE2eSkip.status === "noop") {
-              var skipCfg = agentdesk.pipeline.resolveForCard(cardId);
-              var skipTerminal = agentdesk.pipeline.terminalState(skipCfg);
-              agentdesk.kanban.setStatus(cardId, skipTerminal, true);
-            }
+            agentdesk.kanban.setStatus(cardId, terminalState, true);
             return;
           }
           var counterCardInfo = agentdesk.db.query(
@@ -1639,25 +887,8 @@ function processVerdict(cardId, verdict, result, options) {
         agentdesk.log.info("[review] Card " + cardId + " completed all pipeline stages");
       }
 
-      // #198/#211/#701: PR creation for the no-pipeline case (and for cards
-      // that have completed all configured pipeline stages at review time).
-      // noop → terminal (legacy behavior: no work / no repo / no agent =
-      // nothing to PR). error → markPrCreateFailed (terminal + blocked_reason
-      // so the card is visible AND handed to an agent/operator, #5716).
-      var prResultNoStages = attemptCreatePrDispatchForReviewPass(cardId, noopVerification);
-      prDispatched = (prResultNoStages.status === "dispatched");
-      if (prResultNoStages.status === "dispatched") {
-        agentdesk.log.info("[review] Card " + cardId + " passed review — create-pr dispatched, awaiting CI/merge");
-      } else if (prResultNoStages.status === "error") {
-        // #2051 Finding 7 (P2): no_agent_escalated already raised manual
-        // intervention; do not bump retry_count via markPrCreateFailed.
-        if (prResultNoStages.reason !== "no_agent_escalated") {
-          markPrCreateFailed(cardId, prResultNoStages.reason);
-        }
-      } else {
-        agentdesk.kanban.setStatus(cardId, reviewPassTarget, true);
-        agentdesk.log.info("[review] Card " + cardId + " passed review → " + reviewPassTarget);
-      }
+      agentdesk.kanban.setStatus(cardId, reviewPassTarget, true);
+      agentdesk.log.info("[review] Card " + cardId + " passed review → " + reviewPassTarget);
     }
 
   } else if (verdict === "improve" || verdict === "reject" || verdict === "rework") {
@@ -1865,26 +1096,7 @@ if (typeof agentdesk !== "undefined" && agentdesk && typeof agentdesk.registerPo
   agentdesk.registerPolicy(reviewAutomation);
 }
 
-// #701: Expose the create-pr dispatch helper so pipeline stage policies can
 // hand cards back into the PR/CI flow after non-skip pipeline stages
-// (e2e-test, normal agent) complete. Without this, cards finishing pipeline
-// stages reach terminal state with no PR or tracking row, and ci-recovery
-// never gets a chance to close the loop.
-//
-// Returns the structured { status, reason? } object from
-// attemptCreatePrDispatchForReviewPass. Callers MUST distinguish
-// "dispatched" / "noop" / "error" — see the helper's docstring.
-// #743: Rust ops (handoffCreatePr, recordPrCreateFailure, reseedPrTracking)
-// are registered onto agentdesk.reviewAutomation before policies load. Merge
-// the JS helpers onto the same object rather than overwriting it.
-agentdesk.reviewAutomation = agentdesk.reviewAutomation || {};
-agentdesk.reviewAutomation.attemptCreatePr = function(cardId) {
-  return attemptCreatePrDispatchForReviewPass(cardId, false);
-};
-agentdesk.reviewAutomation.markPrCreateFailed = function(cardId, reason, stampGen) {
-  markPrCreateFailed(cardId, reason, stampGen);
-};
-
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     policy: reviewAutomation,

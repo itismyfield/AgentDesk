@@ -189,18 +189,6 @@ export function MistralColorMark({ title }: { title?: string }) {
   );
 }
 
-export function XaiMark({ title }: { title?: string }) {
-  return (
-    <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden={!title}>
-      {title ? <title>{title}</title> : null}
-      <path
-        d="M3.2 5.2L8.8 14H6.7L2.2 6.8L3.2 5.2ZM2.8 14L11.6 4H13.7L4.9 14H2.8ZM13.2 6.8H15V14H13.2V6.8Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-}
-
 export function AwsMark({ title }: { title?: string }) {
   return (
     <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden={!title}>
@@ -353,15 +341,6 @@ export function sampleProviders(check = 0): ProviderStatusItem[] {
       status: "operational",
       latencyMs: 367,
       days: make30Days([], [8], 99.81),
-    },
-    {
-      id: "xai",
-      name: "xAI",
-      mark: <XaiMark />,
-      detail: "Grok 4.7",
-      status: "operational",
-      latencyMs: 448,
-      days: make30Days([2, 26], [], 99.98),
     },
     {
       id: "bedrock",

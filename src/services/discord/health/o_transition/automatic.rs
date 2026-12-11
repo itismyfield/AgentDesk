@@ -82,6 +82,15 @@ struct Stats {
 }
 
 impl Stats {
+    fn merge(&mut self, other: Self) {
+        self.targets.extend(other.targets);
+        for (reason, count) in other.skipped {
+            *self.skipped.entry(reason).or_default() += count;
+        }
+        self.unproven_young += other.unproven_young;
+        self.unproven_permanent += other.unproven_permanent;
+    }
+
     fn skip(&mut self, reason: impl Into<String>) {
         *self.skipped.entry(reason.into()).or_default() += 1;
     }
@@ -158,11 +167,30 @@ async fn sweep(registry: &HealthRegistry, provider: &ProviderKind) {
     let ready = process_readiness();
     let channels = ready.transition_channels();
     let channel_count = channels.len();
+    let stalled: BTreeSet<u64> = crate::services::tui_o::alarm::health_reasons()
+        .iter()
+        .filter_map(|reason| {
+            reason
+                .strip_prefix("tui_o:reader_retention_stalled:")?
+                .parse()
+                .ok()
+        })
+        .collect();
     let mut stats = Stats::default();
     for channel in channels {
-        if let Err(reason) = channel_sweep(registry, &ready, provider, channel, &mut stats).await {
-            stats.skip(reason);
+        let mut progress = Stats::default();
+        if let Err(reason) = channel_sweep(registry, &ready, provider, channel, &mut progress).await
+        {
+            progress.skip(reason);
         }
+        if stalled.contains(&channel)
+            && !(progress.targets.is_empty() && progress.skipped.is_empty())
+        {
+            tracing::info!(provider = provider.as_str(), channel, count = progress.targets.len(),
+                targets = ?progress.targets, skip_reasons = ?progress.skipped,
+                "[tui_o] automatic retention stalled-channel sweep");
+        }
+        stats.merge(progress);
     }
     tracing::info!(provider = provider.as_str(), channels = channel_count, count = stats.targets.len(), targets = ?stats.targets,
         unproven_young = stats.unproven_young, unproven_permanent = stats.unproven_permanent,

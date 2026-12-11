@@ -60,7 +60,7 @@ pub(super) fn pending(session: &str, text: &str) -> bool {
 }
 
 fn frames_for(path: &std::path::Path) -> Option<Vec<(String, String)>> {
-    if let Some(frames) = super::compat::screen_frames_v2(path) {
+    if let Some(frames) = super::v2::reader::screen_frames(path) {
         return Some(frames);
     }
     let store = read(path).ok()?;

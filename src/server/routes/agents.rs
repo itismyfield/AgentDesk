@@ -6,7 +6,6 @@ use axum::{
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path as FsPath;
 
 use super::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -20,10 +19,9 @@ use crate::services::agents::query::{
     mark_session_disconnected_pg,
 };
 use crate::services::agents::turn::{
-    AgentTurnLookupError, capture_recent_tmux_output, collect_turn_tool_events, extract_tmux_name,
-    find_agent_turn_session_pg, inflight_recent_output, list_agent_turn_history_pg_json,
-    load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
-    parse_local_timestamp_to_unix,
+    AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
+    inflight_recent_output, list_agent_turn_history_pg_json, load_agent_turn_status_pg,
+    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
 };
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
@@ -31,6 +29,9 @@ use crate::services::observability::session_inventory::{
 use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::{TurnLifecycleTarget, stop_turn_preserving_queue};
 use crate::utils::api::bad_request;
+
+mod message;
+pub use message::agent_message;
 
 // ── Query types ──────────────────────────────────────────────
 
@@ -70,20 +71,6 @@ pub struct StartAgentTurnBody {
     pub origin_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct AgentMessageBody {
-    pub from_agent_id: String,
-    pub message: String,
-    #[serde(default)]
-    pub channel_kind: Option<String>,
-    #[serde(default)]
-    pub prefix: Option<bool>,
-    /// Reply-expectation contract appended to the handoff body. `Some(true)` →
-    /// 회신 필수, `Some(false)` → 회신 불필요, omitted → no contract (default).
-    #[serde(default)]
-    pub expect_reply: Option<bool>,
-}
-
 /// #3556 — turn-trigger handoff. Unlike `AgentMessageBody` (announce post),
 /// this reserves a headless turn on the target's cc/cdx mailbox and never posts
 /// an announce message, so the receiving agent is authoritatively woken.
@@ -106,7 +93,7 @@ pub struct AgentHandoffBody {
     /// Accepted-input id the execution's receipt names, as on turn/start.
     #[serde(default)]
     pub origin_id: Option<String>,
-    /// A delegation: the server mints the origin and reports back to the requester's channel.
+    /// A delegation reports back to the requester and mints an origin when none is supplied.
     #[serde(default)]
     pub delegation: Option<bool>,
 }
@@ -184,7 +171,6 @@ pub async fn agent_diag(
         .map(|last| now.signed_duration_since(last).num_seconds().max(0));
 
     let tmux_name = extract_tmux_name(&session.session_key);
-    // A session the host check refuses is reported as such, never probed by its tmux name.
     let (provider, channel) = (
         session.provider.as_deref(),
         session.thread_channel_id.as_deref(),
@@ -198,19 +184,8 @@ pub async fn agent_diag(
         tmux_name.as_deref(),
     )
     .await;
-    let probed_name = tmux_name.as_deref().filter(|_| unsupported.is_none());
-    let tui_prompt_readiness = unsupported.clone().or_else(|| {
-        tui_prompt_readiness_json(
-            session.provider.as_deref(),
-            probed_name,
-            session.cwd.as_deref(),
-            session.provider_session_id.as_deref(),
-        )
-    });
     let inflight = load_inflight_snapshot(session.provider.as_deref(), tmux_name.as_deref());
-    let recent_output = probed_name
-        .and_then(capture_recent_tmux_output)
-        .or_else(|| inflight.as_ref().and_then(inflight_recent_output));
+    let recent_output = inflight.as_ref().and_then(inflight_recent_output);
     let events = collect_turn_tool_events(recent_output.as_deref(), inflight.as_ref());
     let last_tool = events.iter().rev().find(|event| event.kind == "tool");
     let child_inventory = load_child_inventory_by_parent_key_pg(pool, &session.session_key)
@@ -281,14 +256,6 @@ pub async fn agent_diag(
     let task_notification_kind = inflight
         .as_ref()
         .and_then(|state| state.task_notification_kind.clone());
-    let tmux_relay_adoption = unsupported.or_else(|| {
-        tmux_relay_adoption_json(
-            session.provider.as_deref(),
-            probed_name,
-            session.thread_channel_id.as_deref(),
-            watcher_snapshot_json.as_ref(),
-        )
-    });
 
     Ok((
         StatusCode::OK,
@@ -310,8 +277,7 @@ pub async fn agent_diag(
             "recorded_active_children": session.active_children,
             "oldest_child_spawned_at": oldest_child_spawned_at,
             "children": child_inventory,
-            "tui_prompt_readiness": tui_prompt_readiness,
-            "tmux_relay_adoption": tmux_relay_adoption,
+            "tmux_relay_adoption": unsupported,
             // #tui-hook-ttl-buffer (TSK-P1-003 surfaced early per the missing
             // output-schema contract): additive, process-global snapshot of the
             // in-memory hook registry. New top-level field — existing diag
@@ -348,173 +314,6 @@ pub async fn agent_diag(
     ))
 }
 
-#[cfg(unix)]
-fn tui_prompt_readiness_json(
-    provider: Option<&str>,
-    tmux_name: Option<&str>,
-    cwd: Option<&str>,
-    provider_session_id: Option<&str>,
-) -> Option<Value> {
-    let tmux_name = tmux_name.map(str::trim).filter(|value| !value.is_empty())?;
-    match provider
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "claude" => {
-            let snapshot = crate::services::claude_tui::input::prompt_readiness_snapshot(tmux_name);
-            let pane_ready = snapshot.tmux_pane_alive
-                && snapshot.prompt_marker_detected
-                && !snapshot.prompt_draft_detected;
-            let transcript_state = claude_transcript_turn_state_for_diag(cwd, provider_session_id);
-            let transcript_ready = snapshot.tmux_pane_alive
-                && !snapshot.prompt_draft_detected
-                && transcript_state == Some(crate::services::tui_turn_state::TuiTurnState::Idle);
-            Some(json!({
-                "kind": "claude-tui",
-                "ready_for_input": pane_ready || transcript_ready,
-                "prompt_marker_detected": snapshot.prompt_marker_detected,
-                "prompt_draft_detected": snapshot.prompt_draft_detected,
-                "tmux_pane_alive": snapshot.tmux_pane_alive,
-                "capture_available": snapshot.capture_available,
-                "transcript_turn_state": transcript_state.map(|state| state.as_str()),
-                "pane_tail": snapshot.pane_tail,
-            }))
-        }
-        "codex" => {
-            let snapshot = crate::services::codex_tui::input::prompt_readiness_snapshot(tmux_name);
-            Some(json!({
-                "kind": "codex-tui",
-                "ready_for_input": snapshot.tmux_pane_alive
-                    && snapshot.composer_marker_detected
-                    && !snapshot.prompt_draft_detected,
-                "prompt_marker_detected": snapshot.composer_marker_detected,
-                "prompt_draft_detected": snapshot.prompt_draft_detected,
-                "tmux_pane_alive": snapshot.tmux_pane_alive,
-                "capture_available": snapshot.capture_available,
-                "pane_tail": snapshot.pane_tail,
-            }))
-        }
-        _ => None,
-    }
-}
-
-#[cfg(not(unix))]
-fn tui_prompt_readiness_json(
-    _provider: Option<&str>,
-    _tmux_name: Option<&str>,
-    _cwd: Option<&str>,
-    _provider_session_id: Option<&str>,
-) -> Option<Value> {
-    None
-}
-
-#[cfg(unix)]
-fn tmux_relay_adoption_json(
-    provider: Option<&str>,
-    tmux_name: Option<&str>,
-    channel_id: Option<&str>,
-    watcher_snapshot: Option<&Value>,
-) -> Option<Value> {
-    let tmux_name = tmux_name.map(str::trim).filter(|value| !value.is_empty())?;
-    let pane_liveness = crate::services::tmux_diagnostics::tmux_session_pane_liveness(tmux_name);
-    let tmux_session_exists = crate::services::tmux_diagnostics::tmux_session_exists(tmux_name);
-    let watcher_attached = watcher_snapshot
-        .and_then(|value| value.get("attached"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let watcher_tmux_session = watcher_snapshot
-        .and_then(|value| value.get("tmux_session"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-    let watcher_tmux_matches = watcher_tmux_session.as_deref() == Some(tmux_name);
-    let watcher_owner_channel_id = watcher_snapshot
-        .and_then(|value| value.get("watcher_owner_channel_id"))
-        .and_then(Value::as_u64);
-    let parsed_channel_id = channel_id.and_then(|value| value.trim().parse::<u64>().ok());
-    let dead_marker_path = crate::services::tmux_common::session_dead_marker_path(tmux_name);
-    let state = classify_tmux_relay_adoption_state(
-        pane_liveness,
-        tmux_session_exists,
-        watcher_attached,
-        watcher_tmux_matches,
-    );
-    let pane_liveness_label = match pane_liveness {
-        crate::services::platform::tmux::PaneLiveness::Live => "live",
-        crate::services::platform::tmux::PaneLiveness::DeadOrAbsent => "dead_or_absent",
-        crate::services::platform::tmux::PaneLiveness::ProbeError => "probe_error",
-    };
-
-    Some(json!({
-        "state": state,
-        "provider": provider.unwrap_or(""),
-        "channel_id": parsed_channel_id,
-        "tmux_session": tmux_name,
-        "tmux_session_exists": tmux_session_exists,
-        "tmux_pane_liveness": pane_liveness_label,
-        "tmux_pane_alive": matches!(
-            pane_liveness,
-            crate::services::platform::tmux::PaneLiveness::Live
-        ),
-        "stale_dead_marker_present": FsPath::new(&dead_marker_path).exists(),
-        "watcher_attached": watcher_attached,
-        "watcher_tmux_session": watcher_tmux_session,
-        "watcher_tmux_matches": watcher_tmux_matches,
-        "watcher_owner_channel_id": watcher_owner_channel_id,
-    }))
-}
-
-#[cfg(unix)]
-fn classify_tmux_relay_adoption_state(
-    pane_liveness: crate::services::platform::tmux::PaneLiveness,
-    tmux_session_exists: bool,
-    watcher_attached: bool,
-    watcher_tmux_matches: bool,
-) -> &'static str {
-    match pane_liveness {
-        crate::services::platform::tmux::PaneLiveness::ProbeError => "unknown",
-        crate::services::platform::tmux::PaneLiveness::DeadOrAbsent if !tmux_session_exists => {
-            "no_tmux"
-        }
-        crate::services::platform::tmux::PaneLiveness::DeadOrAbsent => "tmux_dead_or_absent",
-        crate::services::platform::tmux::PaneLiveness::Live => {
-            if watcher_attached && watcher_tmux_matches {
-                "adopted"
-            } else {
-                "tmux_live_not_adopted"
-            }
-        }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tmux_relay_adoption_state_tests {
-    use crate::services::platform::tmux::PaneLiveness;
-
-    #[test]
-    fn live_tmux_without_matching_watcher_is_reported_as_not_adopted() {
-        assert_eq!(
-            super::classify_tmux_relay_adoption_state(PaneLiveness::Live, true, false, false),
-            "tmux_live_not_adopted"
-        );
-        assert_eq!(
-            super::classify_tmux_relay_adoption_state(PaneLiveness::Live, true, true, false),
-            "tmux_live_not_adopted"
-        );
-    }
-}
-
-#[cfg(not(unix))]
-fn tmux_relay_adoption_json(
-    _provider: Option<&str>,
-    _tmux_name: Option<&str>,
-    _channel_id: Option<&str>,
-    _watcher_snapshot: Option<&Value>,
-) -> Option<Value> {
-    None
-}
-
 /// #tui-hook-ttl-buffer (REQ-004): per-session unclaimed-Stop diagnostic for the
 /// diag payload. The hook receiver keys the registry by the `session_id` it
 /// observed (the provider session id when the hook reported one, else the tmux
@@ -537,24 +336,6 @@ fn hook_unclaimed_stop_json(
         .filter_map(|candidate| hook_registry::RegistryKey::new(provider, Some(candidate), None))
         .find_map(|key| registry.unclaimed_stop_diagnostic(&key))
         .and_then(|diag| serde_json::to_value(diag).ok())
-}
-
-#[cfg(unix)]
-fn claude_transcript_turn_state_for_diag(
-    cwd: Option<&str>,
-    provider_session_id: Option<&str>,
-) -> Option<crate::services::tui_turn_state::TuiTurnState> {
-    let cwd = cwd.map(str::trim).filter(|value| !value.is_empty())?;
-    let provider_session_id = provider_session_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
-    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-        FsPath::new(cwd),
-        provider_session_id,
-        None,
-    )
-    .ok()?;
-    Some(crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(&path))
 }
 
 /// GET /api/agents/:id/skills
@@ -615,10 +396,10 @@ pub async fn agent_turn(
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
-    let refusal = crate::services::discord::admin_host_guard::row_refusal_port;
+    let refusal = crate::services::discord::admin_host_guard::row_snapshot_refusal;
     match load_agent_turn_status_pg(pool, &id, refusal).await {
-        Ok(mut body) => {
-            body["turn_presence"] = super::agents_turn_target::turn_presence(pool, &id).await;
+        Ok((mut body, bindings)) => {
+            body["turn_presence"] = super::agents_turn_target::turn_presence(&bindings, &id);
             Ok((StatusCode::OK, Json(body)))
         }
         Err(AgentTurnLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
@@ -994,47 +775,6 @@ pub async fn agent_signal(
     )
 }
 
-/// POST /api/agents/:id/message
-/// Send a trigger-capable agent-to-agent handoff through the announce bot.
-pub async fn agent_message(
-    State(state): State<super::AppState>,
-    axum::extract::Path(to_agent_id): axum::extract::Path<String>,
-    axum::Json(body): axum::Json<AgentMessageBody>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let Some(pool) = state.pg_pool_ref() else {
-        return pg_required_response();
-    };
-    let Some(registry) = state.health_registry.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "Discord not available (standalone mode)"})),
-        );
-    };
-
-    let channel_kind = match crate::domain::agent_handoff::AgentHandoffChannelKind::parse(
-        body.channel_kind.as_deref(),
-    ) {
-        Ok(channel_kind) => channel_kind,
-        Err(error) => return bad_request(error),
-    };
-
-    match crate::services::discord::agent_handoff::send_agent_handoff(
-        registry,
-        pool,
-        &body.from_agent_id,
-        &to_agent_id,
-        &body.message,
-        channel_kind,
-        body.prefix.unwrap_or(true),
-        body.expect_reply,
-    )
-    .await
-    {
-        Ok(response) => (StatusCode::OK, Json(response.to_value())),
-        Err(error) => (error.status(), Json(error.body())),
-    }
-}
-
 /// POST /api/agents/{id}/handoff
 /// #3556 — agent-to-agent turn-trigger handoff. Resolves the target's cc/cdx
 /// mailbox and reserves a headless turn directly on it. Unlike
@@ -1093,7 +833,14 @@ pub async fn agent_handoff(
         }
     };
 
-    let (metadata, delegation) = match crate::services::agents::delegation::handoff_origin(
+    use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
+    let delegation_error =
+        |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
+    let HandoffOrigin {
+        metadata,
+        delegation,
+        mut route,
+    } = match handoff_origin(
         pool,
         &body.from_agent_id,
         &to_agent_id,
@@ -1107,11 +854,11 @@ pub async fn agent_handoff(
         Err((status, error)) => {
             super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "handoff", error);
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            return (status, Json(json!({"ok": false, "error": error})));
+            return delegation_error(status, error);
         }
     };
 
-    match crate::services::discord::agent_handoff::start_agent_handoff_turn(
+    let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
         registry,
         pool,
         &body.from_agent_id,
@@ -1122,9 +869,23 @@ pub async fn agent_handoff(
         body.expect_reply,
         body.source,
         metadata,
+        route.as_mut(),
     )
-    .await
-    {
+    .await;
+    if let Some(route) = route {
+        // An unavailable start may have reached the owner before its response was lost.
+        let keep_route = started
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.status() == StatusCode::SERVICE_UNAVAILABLE);
+        if settle_delegation_route(route, keep_route).await.is_err() {
+            return delegation_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "delegation_route_unavailable",
+            );
+        }
+    }
+    match started {
         Ok(response) => {
             super::imessage_input_notice::echo(
                 pool,
@@ -1155,6 +916,19 @@ pub async fn agent_handoff(
             (error.status(), Json(error.body()))
         }
     }
+}
+
+#[tracing::instrument(skip_all, level = "debug", err(Debug))]
+async fn settle_delegation_route(
+    route: sqlx::Transaction<'_, sqlx::Postgres>,
+    keep: bool,
+) -> Result<(), anyhow::Error> {
+    let result = if keep {
+        route.commit().await
+    } else {
+        route.rollback().await
+    };
+    result.map_err(|error| anyhow::Error::new(error).context("delegation route settlement failed"))
 }
 
 #[cfg(all(test, unix))]

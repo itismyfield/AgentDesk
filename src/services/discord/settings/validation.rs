@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::channel_roles::RegisteredChannelBinding;
+pub use crate::services::channel_roles::list_registered_channel_bindings;
 use crate::services::provider::ProviderRuntimeExt;
 
 pub fn channel_supports_provider(
@@ -180,34 +180,11 @@ pub fn resolve_role_binding(
         .map(|projection| projection.into())
 }
 
-/// Resolve the prompt-cache TTL bucket (#1088) for a Discord channel.
-/// Currently only `agentdesk_config` channels expose this field; other
-/// binding sources fall back to `None` (default 5m).
-pub fn resolve_cache_ttl_minutes(channel_id: ChannelId, channel_name: Option<&str>) -> Option<u32> {
-    agentdesk_config::resolve_cache_ttl_minutes(channel_id, channel_name)
-}
-
 pub fn resolve_dispatch_profile(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<super::super::DispatchProfile> {
     agentdesk_config::resolve_dispatch_profile(channel_id, channel_name)
-}
-
-pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
-    let mut merged = std::collections::BTreeMap::<u64, RegisteredChannelBinding>::new();
-
-    if org_schema::org_schema_exists() {
-        for binding in org_schema::list_registered_channel_bindings() {
-            merged.insert(binding.channel_id, binding);
-        }
-    }
-
-    for binding in agentdesk_config::list_registered_channel_bindings() {
-        merged.insert(binding.channel_id, binding);
-    }
-
-    merged.into_values().collect()
 }
 
 use crate::services::channel_roles::resolve_workspace;
@@ -225,8 +202,8 @@ mod voice_channel_guard_tests {
 
     use super::*;
 
-    // A normal text-channel binding for the owning (codex) agent.
-    const TEXT_CHANNEL_ID: u64 = 1479671301387059200;
+    // A synthetic text-channel binding for the owning (codex) agent.
+    const TEXT_CHANNEL_ID: u64 = 9_000_000_000_000_008_476;
     // An unrelated channel that is not in the allowlist.
     const UNRELATED_CHANNEL_ID: u64 = 1111111111111111111;
 
@@ -243,7 +220,8 @@ mod voice_channel_guard_tests {
         fs::create_dir_all(&settings_dir).unwrap();
         fs::write(
             settings_dir.join("agentdesk.yaml"),
-            r#"
+            format!(
+                r#"
 server:
   port: 8791
 agents:
@@ -252,9 +230,10 @@ agents:
     provider: codex
     channels:
       codex:
-        id: "1479671301387059200"
+        id: "{TEXT_CHANNEL_ID}"
         name: "adk-cdx"
 "#,
+            ),
         )
         .unwrap();
         let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -264,6 +243,21 @@ agents:
         let _config =
             crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
         f(&root);
+    }
+
+    #[test]
+    fn voice_guard_fixture_binds_only_synthetic_channel() {
+        with_temp_root(|_root| {
+            let text_channel = ChannelId::new(TEXT_CHANNEL_ID);
+            assert!(
+                has_configured_channel_binding(text_channel, None),
+                "the synthetic text channel must be bound by the fixture",
+            );
+            assert!(!has_configured_channel_binding(
+                ChannelId::new(UNRELATED_CHANNEL_ID),
+                None,
+            ));
+        });
     }
 
     use crate::config::test_env::panic_probe::{assert_root_restored, checkpoint};
@@ -289,6 +283,42 @@ agents:
             agent: Some("project-agentdesk".to_string()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn retired_yaml_channel_binding_blocks_claude_suffix_fallback() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+
+        isolated(|| {
+            let fixture = Fixture::new();
+            let settings = DiscordBotSettings {
+                provider: ProviderKind::Claude,
+                ..Default::default()
+            };
+            let route = |name| {
+                validate_bot_channel_routing_with_provider_channel(
+                    &settings,
+                    &ProviderKind::Claude,
+                    ChannelId::new(TEXT_CHANNEL_ID),
+                    Some(name),
+                    Some(name),
+                    false,
+                )
+            };
+            for key in ["codex", "qwen"] {
+                fixture.install(
+                    &format!(
+                        "agents:\n  - id: retired-agent\n    name: Retired\n    provider: claude\n    channels:\n      {key}: {{provider: qwen, name: dev-cc}}\n"
+                    ),
+                    "agents: []",
+                );
+                assert_eq!(
+                    route("dev-cc"),
+                    Err(BotChannelRoutingGuardFailure::ProviderMismatch)
+                );
+                assert_eq!(route("unbound-cc"), Ok(()));
+            }
+        });
     }
 
     // #3869: the restart recovery engine (`recovery_engine::restore_inflight_turns`)

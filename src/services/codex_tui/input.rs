@@ -96,6 +96,7 @@ use super::host_input::{TuiActionExecutor, run_actions_with_executor};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HostKey;
 pub use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
+use crate::services::tui_input::literal_chunks::split_literal_chunks;
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::Notify;
 
@@ -119,8 +120,8 @@ mod composer_status;
 mod herdr_cancel;
 pub use herdr_cancel::herdr_turn_in_progress;
 mod inline_banner;
+pub use composer_content::ComposerContent;
 use composer_content::boxed_composer_body;
-pub use composer_content::{ComposerContent, active_composer_content_in_pane};
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
 use composer_lock::with_composer_mutation_lock;
@@ -225,26 +226,12 @@ impl PromptReadinessKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PromptDraftPolicy {
-    RejectDraft,
-    // #3034: the accept-for-clear policy fed the retired draft-clear path;
-    // retained as the second policy state pinned by `accepts`.
-    #[allow(dead_code)]
-    AcceptDraftForClear,
+fn screen_ready(snapshot: &PromptReadinessSnapshot) -> bool {
+    snapshot.composer_marker_detected && !snapshot.prompt_draft_detected
 }
 
-impl PromptDraftPolicy {
-    fn accepts(self, snapshot: &PromptReadinessSnapshot) -> bool {
-        snapshot.composer_marker_detected
-            && (matches!(self, Self::AcceptDraftForClear) || !snapshot.prompt_draft_detected)
-    }
-
-    fn should_block_rollout_ready(self, snapshot: &PromptReadinessSnapshot) -> bool {
-        matches!(self, Self::RejectDraft)
-            && snapshot.capture_available
-            && snapshot.prompt_draft_detected
-    }
+fn has_captured_draft(snapshot: &PromptReadinessSnapshot) -> bool {
+    snapshot.capture_available && snapshot.prompt_draft_detected
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,24 +252,17 @@ enum SourceReady {
 
 /// Judges the pane's bound rollout for a readiness wait. A draft that was read still blocks an
 /// idle pane. A judgment that differs from the pane read is logged once per change and decides.
-fn source_ready(
-    session_name: &str,
-    snapshot: &PromptReadinessSnapshot,
-    draft_policy: PromptDraftPolicy,
-) -> SourceReady {
+fn source_ready(session_name: &str, snapshot: &PromptReadinessSnapshot) -> SourceReady {
     use super::readiness::Verdict;
     let verdict = super::readiness::judge(session_name);
     let judged = match &verdict {
-        Verdict::Idle(_) if draft_policy.should_block_rollout_ready(snapshot) => {
-            SourceReady::NotReady
-        }
+        Verdict::Idle(_) if has_captured_draft(snapshot) => SourceReady::NotReady,
         Verdict::Idle(_) => SourceReady::Ready,
         Verdict::Busy(_) => SourceReady::NotReady,
         Verdict::Gone => SourceReady::Gone,
         Verdict::Unknown(_) => SourceReady::Unproven,
     };
-    let screen_ready = draft_policy.accepts(snapshot);
-    note_ready_disagreement(session_name, &verdict, judged, screen_ready);
+    note_ready_disagreement(session_name, &verdict, judged, screen_ready(snapshot));
     judged
 }
 
@@ -313,15 +293,11 @@ fn note_ready_disagreement(
 
 /// A readiness wait's answer for one pane read: the rollout judgment when it proves anything,
 /// the pane read otherwise.
-fn wait_ready(
-    session_name: &str,
-    snapshot: &PromptReadinessSnapshot,
-    draft_policy: PromptDraftPolicy,
-) -> bool {
-    match source_ready(session_name, snapshot, draft_policy) {
+fn wait_ready(session_name: &str, snapshot: &PromptReadinessSnapshot) -> bool {
+    match source_ready(session_name, snapshot) {
         SourceReady::Ready => true,
         SourceReady::NotReady | SourceReady::Gone => false,
-        SourceReady::Unproven => draft_policy.accepts(snapshot),
+        SourceReady::Unproven => screen_ready(snapshot),
     }
 }
 
@@ -330,15 +306,13 @@ fn wait_ready(
 fn decide_latched_ready(
     session_name: &str,
     snapshot: &PromptReadinessSnapshot,
-    draft_policy: PromptDraftPolicy,
 ) -> RolloutReadySnapshotDecision {
-    match source_ready(session_name, snapshot, draft_policy) {
+    match source_ready(session_name, snapshot) {
         SourceReady::Ready => RolloutReadySnapshotDecision::Accept,
         SourceReady::NotReady => RolloutReadySnapshotDecision::Ignore,
         SourceReady::Gone => RolloutReadySnapshotDecision::SessionDead,
         SourceReady::Unproven => decide_rollout_ready_snapshot(
             snapshot,
-            draft_policy,
             super::warm_followup::codex_tui_warm_followup_enabled(),
         ),
     }
@@ -346,14 +320,13 @@ fn decide_latched_ready(
 
 fn decide_rollout_ready_snapshot(
     snapshot: &PromptReadinessSnapshot,
-    draft_policy: PromptDraftPolicy,
     warm_followup_enabled: bool,
 ) -> RolloutReadySnapshotDecision {
     if !warm_followup_enabled {
         // Exact pre-#4411 ordering for the kill-switch path: a visible draft
         // blocks first, then a captured dead pane fails, and an otherwise
         // uncorroborated rollout-ready envelope is accepted.
-        if draft_policy.should_block_rollout_ready(snapshot) {
+        if has_captured_draft(snapshot) {
             return RolloutReadySnapshotDecision::Ignore;
         }
         if snapshot.capture_available && !snapshot.tmux_pane_alive {
@@ -364,7 +337,7 @@ fn decide_rollout_ready_snapshot(
     if snapshot.capture_available && !snapshot.tmux_pane_alive {
         return RolloutReadySnapshotDecision::SessionDead;
     }
-    if snapshot.capture_available && !draft_policy.accepts(snapshot) {
+    if snapshot.capture_available && !screen_ready(snapshot) {
         return RolloutReadySnapshotDecision::Ignore;
     }
     RolloutReadySnapshotDecision::Accept
@@ -560,20 +533,6 @@ pub fn wait_until_codex_tui_input_ready(
     readiness: PromptReadinessKind,
     cancel_token: Option<&Arc<CancelToken>>,
 ) -> Result<(), String> {
-    wait_until_codex_tui_input_ready_with_policy(
-        session_name,
-        readiness,
-        cancel_token,
-        PromptDraftPolicy::RejectDraft,
-    )
-}
-
-fn wait_until_codex_tui_input_ready_with_policy(
-    session_name: &str,
-    readiness: PromptReadinessKind,
-    cancel_token: Option<&Arc<CancelToken>>,
-    draft_policy: PromptDraftPolicy,
-) -> Result<(), String> {
     let timeout = readiness.timeout();
     let start = Instant::now();
     let deadline = start + timeout;
@@ -613,7 +572,6 @@ fn wait_until_codex_tui_input_ready_with_policy(
         readiness.event_budget(),
         deadline,
         cancel_token.cloned(),
-        draft_policy,
     );
 
     match fast_path {
@@ -626,7 +584,7 @@ fn wait_until_codex_tui_input_ready_with_policy(
                 return Err(timeout_error(&snapshot));
             }
             let snapshot = prompt_readiness_snapshot(session_name);
-            match decide_latched_ready(session_name, &snapshot, draft_policy) {
+            match decide_latched_ready(session_name, &snapshot) {
                 RolloutReadySnapshotDecision::SessionDead => {
                     return Err(PROMPT_READY_SESSION_DEAD_ERROR.to_string());
                 }
@@ -681,7 +639,7 @@ fn wait_until_codex_tui_input_ready_with_policy(
         return Err(err);
     }
     if let Some(snapshot) = post_event_snapshot {
-        if wait_ready(session_name, &snapshot, draft_policy) {
+        if wait_ready(session_name, &snapshot) {
             if let Some(err) = cancel_check() {
                 return Err(err);
             }
@@ -723,7 +681,7 @@ fn wait_until_codex_tui_input_ready_with_policy(
         }
         if observe_rollout_composer_ready_for_prompt_wait(session_name) {
             let snapshot = prompt_readiness_snapshot(session_name);
-            match decide_latched_ready(session_name, &snapshot, draft_policy) {
+            match decide_latched_ready(session_name, &snapshot) {
                 RolloutReadySnapshotDecision::SessionDead => {
                     return Err(PROMPT_READY_SESSION_DEAD_ERROR.to_string());
                 }
@@ -767,7 +725,7 @@ fn wait_until_codex_tui_input_ready_with_policy(
         if Instant::now() >= deadline {
             return Err(timeout_error(&snapshot));
         }
-        if wait_ready(session_name, &snapshot, draft_policy) {
+        if wait_ready(session_name, &snapshot) {
             return Ok(());
         }
         if !snapshot.tmux_pane_alive {
@@ -803,7 +761,6 @@ fn run_prompt_ready_fast_path(
     budget: Duration,
     deadline: Instant,
     cancel_token: Option<Arc<CancelToken>>,
-    draft_policy: PromptDraftPolicy,
 ) -> (HookFastPathOutcome, Option<PromptReadinessSnapshot>) {
     let fut = async move {
         let rollout_ready_notify = rollout_composer_ready_notify();
@@ -825,7 +782,7 @@ fn run_prompt_ready_fast_path(
         if cancel_requested(cancel_token.as_deref()) {
             return (HookFastPathOutcome::Cancelled, None);
         }
-        if wait_ready(&session_name, &pre_snapshot, draft_policy) {
+        if wait_ready(&session_name, &pre_snapshot) {
             return (HookFastPathOutcome::PreSnapshotReady, None);
         }
         if !pre_snapshot.tmux_pane_alive {
@@ -1118,6 +1075,17 @@ const CODEX_INTERACTIVE_MODAL_MARKERS: &[&str] = &[
     CODEX_STARTUP_UPDATE_MODAL_MARKERS[1],
     CODEX_STARTUP_UPDATE_MODAL_MARKERS[2],
 ];
+
+/// Reads the compact composer only after ruling out a running turn and a modal.
+pub fn active_composer_content_in_pane(pane: &str) -> ComposerContent {
+    let plain = strip_ansi_escape_sequences(pane);
+    if pane_has_codex_active_turn_in_pane(&plain)
+        || pane_has_codex_interactive_modal_in_pane(&plain)
+    {
+        return ComposerContent::Unread;
+    }
+    composer_content::compact_content(pane, &plain)
+}
 
 fn pane_has_codex_interactive_modal_in_pane(pane: &str) -> bool {
     composer_status::pane_has_interactive_modal(pane)
@@ -1550,14 +1518,12 @@ fn line_is_codex_active_turn_marker(line: &str) -> bool {
 }
 
 fn recent_has_codex_compact_prompt(recent: &[&str]) -> bool {
-    recent_has_codex_compact_composer(recent)
-        && recent
-            .get(1)
-            .is_some_and(|line| line_is_legacy_codex_prompt(line))
+    composer_status::compact_composer_prompt(recent)
+        .is_some_and(|prompt| line_is_legacy_codex_prompt(recent[prompt]))
 }
 
 fn recent_has_codex_compact_composer(recent: &[&str]) -> bool {
-    composer_status::recent_has_compact_composer(recent)
+    composer_status::compact_composer_prompt(recent).is_some()
 }
 
 fn pane_has_codex_prompt_draft(pane: &str) -> bool {
@@ -1741,28 +1707,6 @@ fn validate_prompt_not_empty(input: &str) -> Result<(), String> {
         return Err("prompt must contain non-whitespace text".to_string());
     }
     Ok(())
-}
-
-fn split_literal_chunks(input: &str, max_chars: usize) -> Vec<String> {
-    if input.is_empty() {
-        return Vec::new();
-    }
-    let max_chars = max_chars.max(1);
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    let mut current_chars = 0usize;
-    for ch in input.chars() {
-        if current_chars >= max_chars {
-            chunks.push(std::mem::take(&mut current));
-            current_chars = 0;
-        }
-        current.push(ch);
-        current_chars += 1;
-    }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    chunks
 }
 
 #[cfg(test)]

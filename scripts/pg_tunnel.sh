@@ -144,6 +144,84 @@ canonical_forward_kind() {
     printf '%s\n' "${kind:-none}"
 }
 
+# Prints the destination of an ssh command line: the first argument that is
+# neither an option nor an option's value (ssh accepts options after the host
+# too, so the last word is not necessarily the host).
+ssh_destination() {
+    local word rest letter skip=0 options=1
+    local -a words
+    read -r -a words <<< "$1"
+    for word in "${words[@]:1}"; do
+        if [ "$skip" = 1 ]; then
+            skip=0
+            continue
+        fi
+        if [ "$options" = 1 ]; then
+            case "$word" in
+                --) options=0; continue ;;
+                -?*)
+                    rest=${word#-}
+                    while [ -n "$rest" ]; do
+                        letter=${rest:0:1}
+                        rest=${rest:1}
+                        case "$letter" in
+                            [BbcDEeFIiJLlmOoPpQRSWw])
+                                [ -n "$rest" ] || skip=1
+                                break
+                                ;;
+                        esac
+                    done
+                    continue
+                    ;;
+            esac
+        fi
+        printf '%s\n' "$word"
+        return 0
+    done
+    return 1
+}
+
+# Succeeds only when every running Unix-socket forward on the canonical
+# listener reaches the configured SSH target. An unchanged wrapper and plist do
+# not prove the live ssh process was started with the current config.
+canonical_target_matches() {
+    local pids pid command target seen=0
+    pids=$(/usr/bin/pgrep -f "$TAKEOVER_PATTERN" 2>/dev/null || true)
+    # pgrep returns one numeric pid per line; intentional whitespace splitting.
+    # shellcheck disable=SC2086
+    for pid in $pids; do
+        case "$pid" in *[!0-9]*|"") continue ;; esac
+        command=$(/bin/ps -p "$pid" -o command= 2>/dev/null || true)
+        printf '%s\n' "$command" | /usr/bin/grep -Eq "$UNIX_FORWARD_PATTERN" || continue
+        target=$(ssh_destination "$command") || return 1
+        [ "$target" = "$PG_TUNNEL_SSH_TARGET" ] || return 1
+        seen=1
+    done
+    [ "$seen" = 1 ]
+}
+
+# Prints the SSH target of the running canonical forwards (Unix or TCP), or
+# nothing when none runs. A rollback restarts the previous tunnel against this
+# target even after the operator has already retargeted the config.
+canonical_forward_target() {
+    local pids pid command target found=""
+    pids=$(/usr/bin/pgrep -f "$TAKEOVER_PATTERN" 2>/dev/null || true)
+    # pgrep returns one numeric pid per line; intentional whitespace splitting.
+    # shellcheck disable=SC2086
+    for pid in $pids; do
+        case "$pid" in *[!0-9]*|"") continue ;; esac
+        command=$(/bin/ps -p "$pid" -o command= 2>/dev/null || true)
+        printf '%s\n' "$command" | /usr/bin/grep -Eq "$TAKEOVER_PATTERN" || continue
+        target=$(ssh_destination "$command") || target=""
+        case "$target" in
+            ""|-*|*[!A-Za-z0-9_.:@-]*) die "running canonical tunnel has an unsafe target" ;;
+        esac
+        [ -z "$found" ] || [ "$found" = "$target" ] || die "ambiguous canonical tunnel target"
+        found=$target
+    done
+    printf '%s\n' "$found"
+}
+
 restore_canonical_forward() {
     local kind=$1 endpoint
     case "$kind" in
@@ -171,6 +249,17 @@ case "${1:-}" in
         [ "$#" -eq 1 ] || die "usage: $0 --canonical-kind"
         canonical_forward_kind
         exit 0
+        ;;
+    --canonical-target)
+        [ "$#" -eq 1 ] || die "usage: $0 --canonical-target"
+        canonical_forward_target
+        exit 0
+        ;;
+    --canonical-target-matches)
+        [ "$#" -eq 2 ] || die "usage: $0 --canonical-target-matches CONFIG"
+        load_config "$2"
+        canonical_target_matches
+        exit $?
         ;;
     --take-over-canonical)
         [ "$#" -eq 1 ] || die "usage: $0 --take-over-canonical"

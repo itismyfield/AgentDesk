@@ -58,7 +58,7 @@ describe("HomePageView stale session cleanup", () => {
     document.body.innerHTML = "";
   });
 
-  it("cleans up a 7+ day idle unlinked session via kill-tmux and refreshes with includeMerged=true", async () => {
+  it("cleans up a 7+ day idle unlinked session via kill-tmux and refreshes live sessions", async () => {
     const agKey = "antigravity/discord_fb5/MacBook-Pro-14:AgentDesk-antigravity-게임-ag";
     mockSessions = [{
       id: "144925",
@@ -87,7 +87,7 @@ describe("HomePageView stale session cleanup", () => {
 
     expect(cleanupStaleIdleSession).toHaveBeenCalledWith(agKey);
     expect(reconcileStaleSessionTurn).not.toHaveBeenCalled();
-    expect(getDispatchedSessions).toHaveBeenCalledWith(true, { suppressErrorToast: true, maxRetries: 0, shareInflight: false });
+    expect(getDispatchedSessions).toHaveBeenCalledWith("live", { suppressErrorToast: true, maxRetries: 0, shareInflight: false });
     await act(async () => root.unmount());
   });
 
@@ -175,7 +175,7 @@ describe("HomePageView stale session cleanup", () => {
         <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={() => undefined} />
       </MemoryRouter>,
     ));
-    const rereads = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/api/dispatched-sessions?includeMerged=1")).length;
+    const rereads = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/api/dispatched-sessions?view=live")).length;
     const cleanups = [...container.querySelectorAll("button")].filter((el) => el.textContent?.trim() === "정리");
     expect(cleanups).toHaveLength(2);
     await act(async () => cleanups[0].click());

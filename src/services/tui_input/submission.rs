@@ -155,14 +155,14 @@ mod tests {
 ✻ Churned for 1m 4s · done 7:47 AM
 
 ────────────────────────────────────────────────────────────────────────────────
-❯\u{00a0}[📱 adk-e2e-phase-b · 343742347365974026 · b9bf9a71]
+❯\u{00a0}[📱 adk-e2e-phase-b · 900000000008476002 · b9bf9a71]
   응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.
 ────────────────────────────────────────────────────────────────────────────────
   ⏱ 34m │ █░░░░░░░░░ │ 11% │ 105K/1.0M │ 📦️ 100% │ $0.43
   MCP: 2 │ Tools: 2 done
   ⏵⏵ bypass permissions on (shift+tab to cycle)
 ";
-    const FRAME: &str = "[📱 adk-e2e-phase-b · 343742347365974026 · b9bf9a71]\n응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.";
+    const FRAME: &str = "[📱 adk-e2e-phase-b · 900000000008476002 · b9bf9a71]\n응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.";
 
     fn submission(frame: &str) -> Submission<'_> {
         Submission {

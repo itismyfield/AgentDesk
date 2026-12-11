@@ -24,33 +24,23 @@ impl RelayActiveTurn {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelayStallState {
-    Healthy,
-    ActiveForegroundStream,
-    ExplicitBackgroundWork,
-    TmuxAliveRelayDead,
-    StaleThreadProof,
-    OrphanPendingToken,
-    UnpairedActiveToken,
-    QueueBlocked,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RelayStallState {
+        Healthy => "healthy",
+        ActiveForegroundStream => "active_foreground_stream",
+        ExplicitBackgroundWork => "explicit_background_work",
+        TmuxAliveRelayDead => "tmux_alive_relay_dead",
+        StaleThreadProof => "stale_thread_proof",
+        OrphanPendingToken => "orphan_pending_token",
+        UnpairedActiveToken => "unpaired_active_token",
+        QueueBlocked => "queue_blocked",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl RelayStallState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Healthy => "healthy",
-            Self::ActiveForegroundStream => "active_foreground_stream",
-            Self::ExplicitBackgroundWork => "explicit_background_work",
-            Self::TmuxAliveRelayDead => "tmux_alive_relay_dead",
-            Self::StaleThreadProof => "stale_thread_proof",
-            Self::OrphanPendingToken => "orphan_pending_token",
-            Self::UnpairedActiveToken => "unpaired_active_token",
-            Self::QueueBlocked => "queue_blocked",
-        }
-    }
-
     pub fn should_log_at_debug(self) -> bool {
         !matches!(
             self,

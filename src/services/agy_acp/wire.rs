@@ -1,6 +1,10 @@
 //! ACP v1 message shapes AgentDesk sends to and reads from `agy acp`.
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
+
+use super::protocol::{ToolCall, native_command};
 
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 
@@ -59,9 +63,13 @@ pub(super) fn parse_session_id(result: &Value) -> Result<String, String> {
         .ok_or_else(|| "agy acp session/new returned no sessionId".to_string())
 }
 
-/// `session/prompt`; `session/cancel` takes the same `sessionId` alone.
 pub(super) fn prompt_params(session: &str, text: &str) -> Value {
     json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]})
+}
+
+/// The `session/cancel` notification; agy still answers the open prompt with `cancelled`.
+pub(super) fn cancel_notification(session: &str) -> Value {
+    super::rpc::notification("session/cancel", json!({"sessionId": session}))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,13 +118,22 @@ pub(super) enum Update {
 const TOOL_TEXT_BYTES: usize = 2000;
 
 /// Reads one `session/update` notification for `session`; another session's update is `None`.
-pub(super) fn parse_update(params: &Value, session: &str) -> Option<Update> {
+/// `executing` keeps the ids of calls announced as commands until they settle.
+pub(super) fn parse_update(
+    params: &Value,
+    session: &str,
+    executing: &mut HashSet<String>,
+) -> Option<Update> {
     if params.get("sessionId")?.as_str()? != session {
         return None;
     }
     let update = params.get("update")?;
     let field = |key: &str| update.get(key).unwrap_or(&Value::Null);
     let id = field("toolCallId").as_str().map(str::to_owned);
+    let call = ToolCall::from_update(update);
+    if call.kind == Some("execute") {
+        executing.insert(call.id.to_owned());
+    }
     Some(match field("sessionUpdate").as_str().unwrap_or("") {
         "agent_message_chunk" => Update::Text(flatten_content(field("content"))),
         "agent_thought_chunk" => Update::Thought,
@@ -130,11 +147,22 @@ pub(super) fn parse_update(params: &Value, session: &str) -> Option<Update> {
             }
         }
         "tool_call_update" => match field("status").as_str() {
-            Some(status @ ("completed" | "failed")) => Update::ToolResult {
-                id,
-                content: bounded(&flatten_content(field("content"))),
-                is_error: status == "failed",
-            },
+            Some("completed" | "failed") => {
+                let settled = executing.remove(call.id);
+                let kind = call.kind.or(settled.then_some("execute"));
+                let native = native_command(&ToolCall { kind, ..call });
+                let output = native.output.filter(|output| {
+                    native.kind.as_deref() == Some("execute") && !output.is_empty()
+                });
+                Update::ToolResult {
+                    id,
+                    content: match output {
+                        Some(output) => bounded_tail(&output),
+                        None => bounded(&flatten_content(field("content"))),
+                    },
+                    is_error: native.status.as_deref() == Some("failed"),
+                }
+            }
             _ => Update::Other,
         },
         _ => Update::Other,
@@ -163,6 +191,18 @@ fn bounded(text: &str) -> String {
         end -= 1;
     }
     format!("{}…", &text[..end])
+}
+
+fn bounded_tail(text: &str) -> String {
+    if text.len() <= TOOL_TEXT_BYTES {
+        return text.to_owned();
+    }
+    let marker = "…";
+    let mut start = text.len() - (TOOL_TEXT_BYTES - marker.len());
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("{marker}{}", &text[start..])
 }
 
 /// D1 = A: pick `allow_once`, else `allow_always`; with neither, or while cancelling, cancel.

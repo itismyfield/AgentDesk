@@ -119,7 +119,7 @@ pub async fn run_with_registry_adapter_sink(shutdown: Arc<AtomicBool>) {
 mod tests {
     use super::*;
     use crate::services::cluster::session_matcher::{MatchedChannel, expected_rollout_path_for};
-    use crate::services::cluster::stream_relay::{StreamFrame, spawn_stream_relay};
+    use crate::services::cluster::stream_relay::spawn_stream_relay;
     use crate::services::provider::ProviderKind;
 
     fn matched(channel: &str) -> MatchedChannel {
@@ -131,61 +131,6 @@ mod tests {
             expected_session_name: session.clone(),
             expected_rollout_path: expected_rollout_path_for(&session),
         }
-    }
-
-    #[tokio::test]
-    async fn deliver_counts_per_session() {
-        let sink = Arc::new(RegistryAdapterSink::new());
-        let m = matched("c1");
-        let frame = StreamFrame {
-            session_name: m.expected_session_name.clone(),
-            binding: m.clone(),
-            payload: "{}".into(),
-            sequence: 7,
-            terminal_consumed_end: None,
-            turn_user_msg_id: 0,
-            turn_started_at: String::new(),
-            turn_start_offset: None,
-            relay_range: None,
-            relay_generation_mtime_ns: None,
-            relay_source_stamp: None,
-            source_span: None,
-            read_source: None,
-        };
-        sink.deliver(&frame).await.expect("infallible");
-        sink.deliver(&frame).await.expect("infallible");
-
-        assert_eq!(sink.frames_total(), 2);
-        assert_eq!(sink.frames_for(&m.expected_session_name), 2);
-        let snap = sink.snapshot();
-        assert_eq!(snap.get(&m.expected_session_name).unwrap().last_sequence, 7);
-    }
-
-    #[tokio::test]
-    async fn end_to_end_relay_through_sink_records_matched_channel_binding() {
-        let sink_arc = Arc::new(RegistryAdapterSink::new());
-        let sink_trait: Arc<dyn RelaySink> = sink_arc.clone();
-        let m = matched("c-e2e");
-
-        let handle = spawn_stream_relay(m.clone(), sink_trait);
-        assert!(handle.try_send_frame("hello".into()));
-        assert!(handle.try_send_frame("world".into()));
-
-        // Wait until the relay drained both frames into the sink.
-        for _ in 0..200 {
-            if sink_arc.frames_for(&m.expected_session_name) >= 2 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        assert_eq!(sink_arc.frames_for(&m.expected_session_name), 2);
-        assert_eq!(sink_arc.frames_total(), 2);
-        // MatchedChannel binding is preserved across the path: the sink
-        // observes frames keyed by the supervisor-chosen tmux session name.
-        let snap = sink_arc.snapshot();
-        assert!(snap.contains_key(&m.expected_session_name));
-
-        handle.shutdown().await;
     }
 
     #[tokio::test]

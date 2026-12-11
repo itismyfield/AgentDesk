@@ -109,15 +109,14 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn(LANE, select(self.filters, [path]))
 
-    def test_ci_main_runs_the_lane_unconditionally(self) -> None:
-        """Main's nextest build plans every lib test, this lane included, on every merge;
-        a path filter there would silently skip it, so main keeps none."""
+    def test_ci_main_runs_the_lane_on_cache_miss(self) -> None:
+        """High-risk recovery runs whenever verified evidence is unavailable."""
         workflow = WORKFLOW_DIR / "ci-main.yml"
         main = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         self.assertIn("main", main["on"]["push"]["branches"])
         self.assertIn("workflow_dispatch", main["on"])
-        self.assertNotIn("if", main["jobs"]["rust_build"])
-        self.assertNotIn("needs", main["jobs"]["rust_build"])
+        self.assertEqual(main["jobs"]["rust_build"]["needs"], "reuse_pr_sweep")
+        self.assertEqual(main["jobs"]["rust_build"]["if"], "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}")
         for name in ("rust_tests", "test_evidence"):
             self.assertNotIn("needs.changes", main["jobs"][name]["if"])
         self.assertEqual(list(filter_blocks(workflow)), [])
@@ -133,7 +132,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         _, heading, rest = GATES_DOC.read_text(encoding="utf-8").partition(ALWAYS_ON)
         self.assertTrue(heading, f"release-gates.md: `{ALWAYS_ON}` section is gone")
         self.assertEqual(
-            not {"if", "needs"} & job.keys(),
+            job["needs"] == "reuse_pr_sweep" and "needs.changes" not in job["if"],
             job["name"] in rest.split("\n###", 1)[0],
             "ci-main gating and the release-gates.md always-on list disagree",
         )
@@ -154,8 +153,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     def test_accepted_turn_provider_inputs_select_regressions(self) -> None:
         for path in (
             "src/services/codex_tmux_wrapper.rs", "src/services/gemini.rs",
-            "src/services/qwen.rs", "src/services/qwen_tmux_wrapper.rs",
-            "src/services/opencode.rs", "src/services/provider.rs", "src/services/provider_runtime.rs",
+            "src/services/provider.rs",
             "src/services/provider/cancel_watchdog.rs",
             "src/services/process.rs", "src/services/process/stream_child.rs",
             "src/services/stream_json_cli/runner.rs",
@@ -167,7 +165,6 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         for path in (
             "src/services/claude.rs", "src/services/claude/tui_session_launch.rs",
             "src/services/codex.rs", "src/services/codex/followup_reader.rs",
-            "src/services/qwen/session_lifecycle.rs",
             "src/services/session_host.rs", "src/services/session_host/resolve.rs",
         ):
             with self.subTest(path=path):

@@ -216,7 +216,9 @@ impl Candidate {
                 let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
                 codex_end::read(&root, self.context.channel_id.ok_or("channel absent")?)?
                     .into_iter()
-                    .find(|end| end.end_id == *end_id)
+                    .find(|end| {
+                        end.end_id == *end_id && end.basis != codex_end::EndBasis::HerdrClear
+                    })
                     .ok_or("End evicted or missing".into())
             }
         }
@@ -362,7 +364,7 @@ impl Candidate {
     }
 }
 
-fn first_source<'a>(
+pub(super) fn first_source<'a>(
     first: &'a BindingEvent,
     rows: &[&'a BindingEvent],
     nonce: &str,

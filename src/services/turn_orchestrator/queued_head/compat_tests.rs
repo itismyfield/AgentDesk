@@ -128,6 +128,11 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
     let _root = TestRuntimeRootGuard::new();
     let ctx = context();
     let mut expected = Vec::new();
+    assert!(
+        shared_ownership_cases()[0].1["retained_inputs"][0]["input"]["original"]["channel_id"]
+            == 900_000_000_008_476_231_u64,
+        "shared case channel is not the synthetic fixture id"
+    );
     for (index, (case, snapshot)) in shared_ownership_cases().into_iter().enumerate() {
         let channel = ChannelId::new(7_962_000 + index as u64);
         let (path, bytes) = seed(channel.get(), &snapshot);
@@ -164,6 +169,87 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
             case["name"]
         );
         assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn expired_unattempted_legacy_opaque_recovers_only_with_exact_terminal_proof() {
+    use super::super::pending_queue_persistence as persistence;
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+
+    let _root = TestRuntimeRootGuard::new();
+    let ctx = context();
+    let channel = ChannelId::new(7_962_794);
+    let _policy = force_pre_key_hold_for_test(channel.get());
+    let path = pending_queue_file_path(&ctx.provider, &ctx.token_hash, channel).unwrap();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let handle = registry.handle(channel);
+        handle
+            .v2_adopt(path.clone(), "legacy-opaque".into())
+            .await
+            .unwrap();
+        let original = serde_json::from_value(item(channel.get(), 100)).unwrap();
+        handle
+            .v2_admit_ticket(original, "old-expiry".into())
+            .await
+            .unwrap();
+        handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let front = owner.front().ok_or("no front")?;
+                owner.keep_episode(&front, 1_000)?;
+                owner.tick(601_000)?;
+                let identity = owner.snapshot.retained_inputs[0].input.identity.clone();
+                owner.attemptless_notice_enqueued(identity)
+            })
+            .await
+            .unwrap();
+    });
+
+    let mut old: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    old["admission_binds"][0]["at"] = json!({"kind":"opaque"});
+    let mut different_original = old.clone();
+    different_original["retained_inputs"][0]["input"]["original"]["text"] = json!("different body");
+    let mut untold = old.clone();
+    untold["retained_inputs"][0]["notice"]["enqueued"] = json!(false);
+    let mut attempted = old.clone();
+    let golden: Value = serde_json::from_str(WRITER_V2_GOLDEN).unwrap();
+    attempted["retained_inputs"][0]["input"]["attempt"] =
+        golden["retained_inputs"][0]["input"]["attempt"].clone();
+    attempted["retained_inputs"][0]["input"]["phase"] = json!("unknown");
+    attempted["retained_inputs"][0]["reason"] = json!({"kind":"unconfirmed"});
+    attempted["retained_inputs"][0]["disposition"] = Value::Null;
+    attempted["retained_inputs"][0]["notice"]["kind"] = json!("unconfirmed");
+    for (case, snapshot, busy) in [
+        ("exact completed retention", old, false),
+        (
+            "opaque with another body under the same identity",
+            different_original,
+            true,
+        ),
+        ("notice still owed", untold, true),
+        ("attempt result unknown", attempted, true),
+    ] {
+        let (path, bytes) = seed(channel.get(), &snapshot);
+        let boot = persistence::load_pending_queues_checked(&ctx.provider, &ctx.token_hash);
+        assert_eq!(
+            boot.quarantined.iter().any(|(c, _)| *c == channel),
+            busy,
+            "{case}"
+        );
+        assert_eq!(boot.v2_idle.contains(&channel), !busy, "{case}");
+        assert_eq!(
+            persistence::v2_channels(&ctx.provider, &ctx.token_hash).contains(&channel),
+            busy,
+            "{case}"
+        );
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            bytes,
+            "{case}: original and receipt stay on disk"
+        );
     }
 }
 

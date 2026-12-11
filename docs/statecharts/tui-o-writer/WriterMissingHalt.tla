@@ -3,10 +3,22 @@ EXTENDS Naturals
 CONSTANTS HoldMissing, ObserveResume, Case, RetireMarkerLoss
 VARIABLES phase, claim, ready, boots, evidence, consumed, sourcePresent,
           presence, nonce, binding, otherPaneLive, changed, retired,
-          metadataReadable, ioSeen, orphan
-vars == <<phase, claim, ready, boots, evidence, consumed, sourcePresent,
+          metadataReadable, ioSeen, orphan, cycle
+legacy == <<phase, claim, ready, boots, evidence, consumed, sourcePresent,
           presence, nonce, binding, otherPaneLive, changed, retired,metadataReadable,ioSeen,orphan>>
-Init == /\ phase = "booting" /\ claim = TRUE /\ ready = FALSE /\ boots = 1
+vars == <<legacy, cycle>>
+
+CycleInit(proof) ==
+    [state |-> "initial", owner |-> TRUE, claim |-> TRUE, actors |-> 1,
+     cause |-> "none", retries |-> 0, checked |-> FALSE, fresh |-> FALSE,
+     freshProof |-> proof,
+     bound |-> FALSE, post |-> "pending", sends |-> 0, notices |-> 0,
+     effect |-> "idle"]
+
+Init == /\ \E proof \in (CASE Case = "cycle-progress" -> {TRUE}
+                                 [] Case = "cycle" -> BOOLEAN
+                                 [] OTHER -> {FALSE}): cycle = CycleInit(proof)
+        /\ phase = "booting" /\ claim = TRUE /\ ready = FALSE /\ boots = 1
         /\ evidence = 0 /\ consumed = 0 /\ sourcePresent = FALSE
         /\ presence \in (IF Case = "orphan" THEN {"unknown"} ELSE {"unknown", "present"}) /\ nonce = 0 /\ binding = 0
         /\ otherPaneLive = FALSE /\ changed = FALSE /\ retired = FALSE
@@ -76,15 +88,100 @@ AttachNewSource == /\ orphan = "launched" /\ orphan' = "source"
                    /\ UNCHANGED <<phase,claim,ready,boots,consumed,nonce,binding,
                                    otherPaneLive,changed,retired,metadataReadable,ioSeen>>
 Rest == UNCHANGED vars
-Next == RetireOrphan \/ PresenceRecovery \/ NormalInput \/ AttachNewSource \/ ReadFailure \/ ReadRecovery \/ Rest \/ Halt \/ Run \/ Hold \/ End \/ Boot \/ Wake \/ NewEvidence \/ OtherPane \/ Retire
-Spec == Init /\ [][Next]_vars /\ WF_vars(Halt) /\ WF_vars(Run)
-        /\ WF_vars(Hold) /\ WF_vars(End) /\ WF_vars(Boot) /\ WF_vars(Wake)
-        /\ WF_vars(ReadRecovery) /\ WF_vars(RetireOrphan) /\ WF_vars(PresenceRecovery)
-        /\ WF_vars(NormalInput) /\ WF_vars(AttachNewSource)
+Next == /\ UNCHANGED cycle
+        /\ (RetireOrphan \/ PresenceRecovery \/ NormalInput \/ AttachNewSource
+            \/ ReadFailure \/ ReadRecovery \/ Rest \/ Halt \/ Run \/ Hold
+            \/ End \/ Boot \/ Wake \/ NewEvidence \/ OtherPane \/ Retire)
+Spec == Init /\ [][Next]_vars /\ WF_vars(Halt /\ UNCHANGED cycle) /\ WF_vars(Run /\ UNCHANGED cycle)
+        /\ WF_vars(Hold /\ UNCHANGED cycle) /\ WF_vars(End /\ UNCHANGED cycle) /\ WF_vars(Boot /\ UNCHANGED cycle) /\ WF_vars(Wake /\ UNCHANGED cycle)
+        /\ WF_vars(ReadRecovery /\ UNCHANGED cycle) /\ WF_vars(RetireOrphan /\ UNCHANGED cycle) /\ WF_vars(PresenceRecovery /\ UNCHANGED cycle)
+        /\ WF_vars(NormalInput /\ UNCHANGED cycle) /\ WF_vars(AttachNewSource /\ UNCHANGED cycle)
 NoUnchangedReboot == boots <= evidence + 1
 HeldOwnsClaim == phase = "held" => (claim /\ ~ready)
 HaltVisible == phase \in {"held", "halted"} => ~ready
 RetiredCannotBoot == retired => phase = "ended"
 EvidenceResumes == (evidence > consumed /\ ~retired) ~> (consumed = evidence \/ retired)
 OrphanRecovers == Case = "orphan" => <>(orphan = "source" /\ phase = "running")
+
+\* Single-channel joined actor, with the launch authorization separate from POST.
+CycleHalt ==
+    /\ cycle.state \in {"initial", "booting", "ready"}
+    /\ \E cause \in (IF Case = "cycle-progress" THEN {"missing"}
+                     ELSE {"missing", "io", "unknown", "tail"}):
+        /\ cycle.state = "initial" \/ Case # "cycle-progress"
+        /\ cause # "unknown" \/ cycle.post # "posted"
+        /\ cycle' = [cycle EXCEPT !.state = "halted", !.actors = 0,
+                      !.cause = cause, !.notices = 1, !.checked = FALSE,
+                      !.post = IF cause = "unknown" THEN "unknown" ELSE @,
+                      !.effect = "idle"]
+
+CheckLedger ==
+    /\ cycle.state = "halted"
+    /\ LET safe == cycle.post # "unknown" IN
+       cycle' = [cycle EXCEPT
+                 !.state = IF ~safe \/ cycle.retries = 1 \/ cycle.cause = "tail"
+                           THEN "isolated" ELSE "waiting",
+                 !.checked = safe /\ cycle.cause \in {"missing", "io"},
+                 !.effect = "idle"]
+
+FreshStart ==
+    /\ cycle.state \in {"waiting", "isolated"}
+    /\ cycle.checked /\ cycle.freshProof /\ cycle.owner /\ cycle.claim /\ ~cycle.fresh
+    /\ cycle' = [cycle EXCEPT !.fresh = TRUE, !.effect = "start"]
+
+ConfirmEvidence ==
+    /\ cycle.state = "waiting" /\ cycle.retries = 0
+    /\ cycle.cause \in {"missing", "io"}
+    /\ (cycle.cause = "io" \/ cycle.fresh \/ Case # "cycle-progress")
+    /\ cycle' = [cycle EXCEPT !.state = "evidence", !.bound = TRUE, !.effect = "idle"]
+
+ReplayLedger ==
+    /\ cycle.state = "evidence" /\ cycle.post # "unknown"
+    /\ cycle' = [cycle EXCEPT !.state = "replayed", !.effect = "idle"]
+
+RestartClaimed ==
+    /\ cycle.state = "replayed" /\ cycle.claim /\ cycle.owner
+    /\ cycle.retries = 0 /\ cycle.actors = 0
+    /\ cycle' = [cycle EXCEPT !.state = "booting", !.actors = 1, !.retries = 1,
+                 !.effect = "idle"]
+
+RestoreReady ==
+    /\ cycle.state = "booting" /\ cycle.bound /\ cycle.cause # "tail"
+    /\ cycle' = [cycle EXCEPT !.state = "ready", !.effect = "idle"]
+
+PublishOnce ==
+    /\ cycle.state = "ready" /\ cycle.owner /\ cycle.claim /\ cycle.actors = 1
+    /\ cycle.post = "pending"
+    /\ cycle' = [cycle EXCEPT !.post = "posted", !.sends = @ + 1, !.effect = "publish"]
+
+LoseOwnership ==
+    /\ Case # "cycle-progress" /\ cycle.owner
+    /\ cycle' = [cycle EXCEPT !.owner = FALSE, !.effect = "idle"]
+
+StopHost ==
+    /\ Case # "cycle-progress" /\ cycle.claim
+    /\ cycle' = [cycle EXCEPT !.state = "released", !.owner = FALSE,
+                 !.claim = FALSE, !.actors = 0, !.effect = "idle"]
+
+CycleStep ==
+    /\ UNCHANGED legacy
+    /\ (CycleHalt \/ CheckLedger \/ FreshStart \/ ConfirmEvidence \/ ReplayLedger
+        \/ RestartClaimed \/ RestoreReady \/ PublishOnce \/ LoseOwnership \/ StopHost \/ UNCHANGED cycle)
+
+CycleSpec == Init /\ [][CycleStep]_vars
+    /\ WF_vars(CycleHalt /\ UNCHANGED legacy) /\ WF_vars(CheckLedger /\ UNCHANGED legacy) /\ WF_vars(FreshStart /\ UNCHANGED legacy)
+    /\ WF_vars(ConfirmEvidence /\ UNCHANGED legacy) /\ WF_vars(ReplayLedger /\ UNCHANGED legacy) /\ WF_vars(RestartClaimed /\ UNCHANGED legacy)
+    /\ WF_vars(RestoreReady /\ UNCHANGED legacy) /\ WF_vars(PublishOnce /\ UNCHANGED legacy)
+
+SingleWriter ==
+    /\ cycle.actors \in 0..1
+    /\ cycle.actors = 1 => cycle.claim
+    /\ cycle.state \in {"halted", "waiting", "isolated", "released"} => cycle.actors = 0
+OneRestart == cycle.retries <= 1 /\ cycle.notices <= 1
+FreshNeedsProof == cycle.fresh => cycle.freshProof
+NoUnknownResend == cycle.sends <= 1 /\ (cycle.post = "unknown" => cycle.sends = 0)
+OwnerOnlyEffects == cycle.effect \in {"start", "publish"} => cycle.owner /\ cycle.claim
+NoUnreadTailPost == cycle.cause = "tail" => cycle.effect # "publish"
+FreshDelivers == <>(cycle.fresh /\ cycle.sends = 1)
+
 =============================================================================

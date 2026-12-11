@@ -40,12 +40,11 @@ impl std::fmt::Display for TransientStartError {
 
 impl std::error::Error for TransientStartError {}
 
-/// A routine thread this run may not try to prepare again: Discord refused the create, or the
-/// create went unanswered and may have made a thread nobody recorded.
+/// A terminal thread setup failure: a saved target was refused, or a create failed.
 #[derive(Debug)]
 pub(crate) struct ThreadSetupError {
     pub(crate) create_unconfirmed: bool,
-    message: String,
+    pub(super) message: String,
 }
 
 impl std::fmt::Display for ThreadSetupError {
@@ -357,6 +356,7 @@ impl RoutineAgentExecutor {
         tracing::info!(
             routine_id = %claimed.routine_id,
             run_id = %claimed.run_id,
+            attempt_kind = start.attempt_kind,
             reason = kind.reason(),
             next_retry_at = %next_retry_at,
             "routine agent start deferred"

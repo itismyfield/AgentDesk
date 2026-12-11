@@ -87,30 +87,21 @@ pub(crate) fn claude_tui_force_initial_offset_for_adopted_transcript(
 
     Some(synthetic_initial_offset)
 }
-/// Why a TUI-direct row's saved offsets cannot be kept on the live transcript.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdoptFenceForwardCause {
-    TranscriptRotated,
-    CoordinateSpaceMismatch,
-    NewerTurnMixed,
-    /// No live lease names the running turn (a restart, or a turn past the lease TTL), so the
-    /// unread range may already hold a newer turn.
-    TurnIdentityUnknown,
-    /// An operator `output_path` override rebased the row to the output's EOF.
-    OperatorOverride,
-}
-
-impl AdoptFenceForwardCause {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::TranscriptRotated => "transcript_rotated",
-            Self::CoordinateSpaceMismatch => "coordinate_space_mismatch",
-            Self::NewerTurnMixed => "newer_turn_mixed",
-            Self::TurnIdentityUnknown => "turn_identity_unknown",
-            Self::OperatorOverride => "operator_override",
-        }
+enum_labels!(
+    /// Why a TUI-direct row's saved offsets cannot be kept on the live transcript.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AdoptFenceForwardCause {
+        TranscriptRotated => "transcript_rotated",
+        CoordinateSpaceMismatch => "coordinate_space_mismatch",
+        NewerTurnMixed => "newer_turn_mixed",
+        /// No live lease names the running turn (a restart, or a turn past the lease TTL), so the
+        /// unread range may already hold a newer turn.
+        TurnIdentityUnknown => "turn_identity_unknown",
+        /// An operator `output_path` override rebased the row to the output's EOF.
+        OperatorOverride => "operator_override",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TuiDirectAdoptOffsets {

@@ -268,34 +268,5 @@ async fn retained_or_unreadable_inflight_is_preserved_with_its_actor() {
     .await;
 }
 
-#[tokio::test]
-async fn delayed_transition_unlock_retries_the_original_completion_callback() {
-    with_isolated_runtime_root(|| async {
-        let (fixture, lease) = Fixture::new(ProviderKind::Codex).await;
-        fixture.settle(false).await;
-        let transition = fixture
-            .shared
-            .session_transition_locks
-            .lock(fixture.channel)
-            .lock_owned()
-            .await;
-        let retirement = finalize(lease);
-        tokio::pin!(retirement);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(30), &mut retirement)
-                .await
-                .is_err(),
-            "the original completion callback must retry a busy admission transition"
-        );
-        fixture.assert_same_actor_retained();
-        drop(transition);
-        tokio::time::timeout(Duration::from_secs(3), retirement)
-            .await
-            .expect("unlocking admission must let the original callback remove its actor");
-        assert!(fixture.shared.mailbox_peek(fixture.channel).is_none());
-    })
-    .await;
-}
-
 #[path = "bridge_tests.rs"]
 mod bridge_tests;

@@ -9,17 +9,16 @@ import {
 describe("MiniRateLimitBar model helpers", () => {
   it("normalizes provider labels for compact cards", () => {
     expect(normalizeMiniRateLimitProviderLabel("gemini")).toBe("Gemini");
-    expect(normalizeMiniRateLimitProviderLabel("qwen")).toBe("Qwen");
   });
 
   it("drops unsupported providers without measurable buckets but keeps stale measurable rows", () => {
     const rows = transformRLProviders([
       {
-        provider: "qwen",
+        provider: "antigravity",
         buckets: [],
         stale: false,
         unsupported: true,
-        reason: "No Qwen rate-limit telemetry source is implemented yet.",
+        reason: "No Antigravity rate-limit telemetry source is implemented yet.",
       },
       {
         provider: "gemini",
@@ -27,7 +26,7 @@ describe("MiniRateLimitBar model helpers", () => {
         stale: false,
       },
       {
-        provider: "qwen",
+        provider: "antigravity",
         buckets: [{ name: "1h", limit: 50, used: 10, remaining: 40, reset: 1_700_000_600 }],
         stale: true,
         unsupported: true,
@@ -43,7 +42,7 @@ describe("MiniRateLimitBar model helpers", () => {
       level: "warning",
     });
     expect(rows[1]).toMatchObject({
-      provider: "Qwen",
+      provider: "Antigravity",
       stale: true,
       unsupported: true,
       reason: "Rendering last known measurable bucket until live telemetry lands.",

@@ -6,7 +6,7 @@ use thiserror::Error;
 // module's long-standing local names while the bodies moved to the canonical
 // reducer shared with the dispatch finalize path.
 use super::phase_gate_verdict::{
-    DEFAULT_PASS_VERDICT, diagnostic_verdict, pass_verdict_of, resolve_verdict,
+    diagnostic_verdict, expected_pass_verdict, resolve_verdict,
     verdict_matches as phase_gate_verdict_matches,
 };
 
@@ -363,11 +363,7 @@ pub async fn write_phase_gate_reconcile_on_pg_tx(
     // Each dispatch context is the authority for selecting a registry snapshot,
     // but never for declaration contents. Legacy contexts are reconstructed only
     // after the persisted entries for this run/phase prove NULL/blank kinds.
-    let pass_verdict = authoritative_context
-        .as_ref()
-        .and_then(|context| context.get("phase_gate"))
-        .map(pass_verdict_of)
-        .unwrap_or_else(|| DEFAULT_PASS_VERDICT.to_string());
+    let pass_verdict = expected_pass_verdict(authoritative_context.as_ref());
     // #1980 + #699: legacy / checks-only results do not carry an explicit
     // verdict, so `resolve_verdict` falls back to checks inference — the same
     // fallback the dispatch finalize path applies before persisting a result.
@@ -847,11 +843,7 @@ async fn load_sibling_phase_gate_dispatches_on_pg_tx(
             }
         }
 
-        let expected_verdict = authoritative_context
-            .as_ref()
-            .and_then(|value| value.get("phase_gate"))
-            .map(pass_verdict_of)
-            .unwrap_or_else(|| DEFAULT_PASS_VERDICT.to_string());
+        let expected_verdict = expected_pass_verdict(authoritative_context.as_ref());
         // Sibling rows go through the same explicit-or-inferred resolution as
         // the primary dispatch so an aggregate gate decision cannot disagree
         // with the per-dispatch one (#699 round 2, #4884).

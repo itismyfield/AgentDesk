@@ -1,7 +1,7 @@
 //! A managed writer waits for the binding that an independent relay restores after boot.
 
 use super::*;
-use crate::services::tui_o::store::OEra;
+use crate::services::tui_o::{store::OEra, writer::local_retry};
 
 #[derive(Clone, Copy)]
 pub(super) enum BindingBoot {
@@ -85,7 +85,13 @@ pub(super) async fn wait_retry_post(
     output: &Discord,
     serial: u64,
     prior: &[String],
+    advance_clock: bool,
 ) {
+    if advance_clock {
+        tokio::time::pause();
+        tokio::time::advance(local_retry::LOCAL_RETRY_DELAY).await;
+        tokio::time::resume();
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
     loop {
         let channel = store.open_channel(era, CANARY_CHANNEL).unwrap().unwrap();
@@ -95,9 +101,7 @@ pub(super) async fn wait_retry_post(
             .is_some_and(|piece| matches!(piece.outcome, Some(PieceOutcome::Posted(_))))
         {
             assert_eq!(channel.ledger().next_serial(), serial + 1);
-            assert!(
-                crate::services::tui_o::writer::local_retry::pending(channel.ledger()).is_none()
-            );
+            assert!(local_retry::pending(channel.ledger()).is_none());
             break;
         }
         assert!(

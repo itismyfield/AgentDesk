@@ -9,35 +9,28 @@ use super::super::{Intervention, InterventionMode, MailboxEnqueueOutcome};
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueueCommitSource {
-    BusyActiveTurn,
-    ThreadGuard,
-    DispatchGuard,
-    ReconcileGate,
-    DrainMode,
-    IdleBacklog,
-}
-
-impl IntakeQueueCommitSource {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::BusyActiveTurn => "busy_active_turn",
-            Self::ThreadGuard => "thread_guard",
-            Self::DispatchGuard => "dispatch_guard",
-            Self::ReconcileGate => "reconcile_gate",
-            Self::DrainMode => "drain_mode",
-            Self::IdleBacklog => "idle_backlog",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum IntakeQueueCommitSource {
+        BusyActiveTurn => "busy_active_turn",
+        ThreadGuard => "thread_guard",
+        DispatchGuard => "dispatch_guard",
+        ReconcileGate => "reconcile_gate",
+        DrainMode => "drain_mode",
+        IdleBacklog => "idle_backlog",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueueAuthorClass {
-    Human,
-    AllowedBot,
-    OtherBot,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum IntakeQueueAuthorClass {
+        Human => "human",
+        AllowedBot => "allowed_bot",
+        OtherBot => "other_bot",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl IntakeQueueAuthorClass {
     pub(super) fn from_flags(author_is_bot: bool, is_allowed_bot: bool) -> Self {
@@ -47,14 +40,6 @@ impl IntakeQueueAuthorClass {
             Self::OtherBot
         } else {
             Self::Human
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Human => "human",
-            Self::AllowedBot => "allowed_bot",
-            Self::OtherBot => "other_bot",
         }
     }
 }
@@ -165,41 +150,26 @@ impl SoftInterventionCommitRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueueCommittedStep {
-    MailboxEnqueued,
-    PendingReactionApplied,
-    CheckpointAdvanced,
-    IdleKickoffScheduled,
-}
-
-impl IntakeQueueCommittedStep {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::MailboxEnqueued => "mailbox_enqueued",
-            Self::PendingReactionApplied => "pending_reaction_applied",
-            Self::CheckpointAdvanced => "checkpoint_advanced",
-            Self::IdleKickoffScheduled => "idle_kickoff_scheduled",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum IntakeQueueCommittedStep {
+        MailboxEnqueued => "mailbox_enqueued",
+        PendingReactionApplied => "pending_reaction_applied",
+        CheckpointAdvanced => "checkpoint_advanced",
+        IdleKickoffScheduled => "idle_kickoff_scheduled",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PendingReactionSkipReason {
-    Disabled,
-    Refused,
-    Failed,
-}
-
-impl PendingReactionSkipReason {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Refused => "refused",
-            Self::Failed => "failed",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum PendingReactionSkipReason {
+        Disabled => "disabled",
+        Refused => "refused",
+        Failed => "failed",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PendingReactionDecision {

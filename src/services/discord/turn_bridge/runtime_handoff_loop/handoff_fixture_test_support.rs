@@ -31,7 +31,6 @@ pub(super) async fn dispatch_process_handoff_with_pin(
         .as_ref()
         .map(|_| state.last_offset);
     let mut watcher_owner_channel_id = channel_id;
-    let mut standby_relay_owns_output = false;
     let mut watcher_relay_available_for_turn = false;
     let mut watcher_delivery_pin = initial_watcher_delivery_pin;
     let mut watcher_handoff_claim_outcome = WatcherHandoffClaimOutcome::None;
@@ -61,7 +60,6 @@ pub(super) async fn dispatch_process_handoff_with_pin(
             tmux_last_offset: &mut tmux_last_offset,
             inflight_state: state,
             watcher_owner_channel_id: &mut watcher_owner_channel_id,
-            standby_relay_owns_output: &mut standby_relay_owns_output,
             watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
             watcher_delivery_pin: &mut watcher_delivery_pin,
             watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
@@ -107,7 +105,7 @@ pub fn runtime_seed(provider: ProviderKind, channel_id: u64) -> InflightTurnStat
         provider,
         channel_id,
         Some("adk-4259-r2".to_string()),
-        343_742_347_365_974_026,
+        42_001,
         77_010,
         18,
         "runtime handoff".to_string(),

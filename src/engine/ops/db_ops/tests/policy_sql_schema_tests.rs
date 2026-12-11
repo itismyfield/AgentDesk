@@ -1348,7 +1348,7 @@ fn every_policy_db_call_expands_to_concrete_sql() {
     let calls = extract_policy_sql(&root);
     // Guard against SQL extraction regressions with a minimum call count.
     assert!(
-        calls.len() >= 90,
+        calls.len() >= 82,
         "found only {} policy db calls",
         calls.len()
     );

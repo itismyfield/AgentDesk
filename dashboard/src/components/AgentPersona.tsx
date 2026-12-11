@@ -81,7 +81,7 @@ export default function AgentPersona({ agent, state, size = 32, animated, classN
     const el = rootRef.current;
     if (!el) return;
     const ancestor = el.closest<HTMLElement>("button, a, [role='button'], [role='option']");
-    // Multi-avatar buttons (department stacks, fold rows) only wake the hovered avatar itself.
+    // Multi-avatar buttons only wake the hovered avatar itself.
     const singleInAncestor = () => Boolean(ancestor && ancestor.querySelectorAll("[data-bot-avatar]").length <= 1);
     const onSelfEnter = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;

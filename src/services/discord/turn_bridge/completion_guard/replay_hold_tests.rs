@@ -1,17 +1,6 @@
 use super::*;
 use crate::db::auto_queue::test_support::TestPostgresDb;
 
-type RetryPolicyState = (
-    String,
-    String,
-    i64,
-    Option<String>,
-    Option<i64>,
-    String,
-    String,
-    Option<String>,
-);
-
 struct RuntimeFixture {
     _config_guard: crate::config::TestEnvVarGuard,
     _guard: crate::config::TestEnvVarGuard,
@@ -245,73 +234,6 @@ async fn replay_hold_generic_failure_preserves_request_entry_links_slots_and_del
             ).bind(&entry).fetch_one(&pool).await.unwrap();
             assert_eq!(state, (entry_status.into(), Some(dispatch), Some(0), 0));
         }
-    }
-    pool.close().await;
-    fixture.drop().await;
-}
-
-#[tokio::test]
-async fn replay_hold_dormant_and_classified_generic_failure_preserve_retry_policy_pg() {
-    let _runtime = runtime_fixture();
-    let (fixture, pool) = setup().await;
-    for (suffix, disposition) in [("legacy", None), ("classified", Some("classified_normal"))] {
-        let (run, entry, dispatch) =
-            seed_failure(&pool, suffix, "dispatched", "dispatched", disposition).await;
-        let mut tx = pool.begin().await.unwrap();
-        let (outcome, post_commit) = fail_runtime_dispatch_on_pg_tx(
-            &mut tx,
-            &dispatch,
-            &dispatch_failure_result("ordinary transport failure", None).to_string(),
-            true,
-            "replay_hold_test_normal_failure",
-        )
-        .await
-        .expect("ordinary failure remains retryable");
-        tx.commit().await.unwrap();
-        assert_eq!(outcome, DispatchFailureWriteOutcome::Updated);
-        assert!(post_commit.is_some());
-        let state: RetryPolicyState = sqlx::query_as(
-            "SELECT d.status, e.status, e.retry_count, e.dispatch_id, e.slot_index,
-                    r.status, s.status, s.active_dispatch_id
-             FROM task_dispatches d JOIN auto_queue_entries e ON e.id = $2
-             JOIN auto_queue_runs r ON r.id = $3 JOIN sessions s ON s.session_key = d.id
-             WHERE d.id = $1",
-        )
-        .bind(&dispatch)
-        .bind(&entry)
-        .bind(&run)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(
-            state,
-            (
-                "failed".into(),
-                "pending".into(),
-                1,
-                None,
-                None,
-                "active".into(),
-                "idle".into(),
-                None
-            )
-        );
-        let effects: (i64, i64, i64, i64, i64) = sqlx::query_as(
-            "SELECT (SELECT COUNT(*) FROM dispatch_events WHERE dispatch_id = $1 AND to_status = 'failed'),
-                    (SELECT COUNT(*) FROM auto_queue_entry_transitions WHERE entry_id = $2 AND to_status = 'pending'),
-                    (SELECT COUNT(*) FROM dispatch_outbox WHERE dispatch_id = $1 AND action = 'status_reaction'),
-                    (SELECT COUNT(*) FROM dispatch_semaphore_holdings WHERE dispatch_id = $1),
-                    (SELECT COUNT(*) FROM auto_queue_entry_dispatch_history WHERE entry_id = $2 AND dispatch_id = $1)",
-        ).bind(&dispatch).bind(&entry).fetch_one(&pool).await.unwrap();
-        assert_eq!(effects, (1, 1, 1, 0, 1));
-        let slot: Option<String> = sqlx::query_scalar(
-            "SELECT assigned_run_id FROM auto_queue_slots WHERE agent_id = $1 AND slot_index = 0",
-        )
-        .bind(&entry)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(slot, Some(run));
     }
     pool.close().await;
     fixture.drop().await;

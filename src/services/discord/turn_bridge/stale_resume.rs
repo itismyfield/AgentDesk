@@ -137,8 +137,6 @@ pub fn stream_error_requires_terminal_session_reset(message: &str, stderr: &str)
     // Its persisted selector is the only repeatable input across attempts, so
     // retain neither it nor the in-memory provider session for the next turn.
     lower.contains(crate::services::stream_json_cli::runner::NO_OUTPUT_ERROR_MARKER)
-        || lower.contains("qwen session could not be recovered after retry")
-        || lower.contains("qwen stream ended without a terminal result")
 }
 
 #[cfg(test)]
@@ -287,14 +285,6 @@ mod tests {
         assert!(stream_error_requires_terminal_session_reset(
             "[stream-json-no-output] StreamJson CLI produced no output for 90 seconds",
             ""
-        ));
-        assert!(stream_error_requires_terminal_session_reset(
-            "Qwen session could not be recovered after retry",
-            ""
-        ));
-        assert!(stream_error_requires_terminal_session_reset(
-            "",
-            "Qwen stream ended without a terminal result"
         ));
         assert!(!stream_error_requires_terminal_session_reset(
             "claude error: no conversation found",

@@ -12,8 +12,10 @@ import unittest
 import uuid
 
 from scripts.dev_instance.files import InstanceError
-from scripts.dev_instance.manifest import child_environment, prepare, read_json, validate
-from scripts.dev_instance.profile import Unevaluable, require_preconditions
+from scripts.dev_instance.manifest import (
+    API_PORTS, PG_PORTS, allocate_port, child_environment, prepare, read_json, validate,
+)
+from scripts.dev_instance.profile import Unevaluable, require_preconditions, validate_profile
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -119,6 +121,85 @@ class InstanceDeclarationTests(unittest.TestCase):
         environment = child_environment(manifest, {})
         self.assertEqual((environment["AGENTDESK_AGY_PATH"], environment["HOME"]), (login["cli"], str(root / "home")))
         self.assertEqual(validate(self.base, self.instance_id, {}), manifest)
+
+    def test_agy_acp_dry_run_declares_a_separate_relay_instance(self):
+        login = agy_login(self.home)
+        headless = agy_profile()
+        headless["features"].update(tui_writer=False, tui_turn=False)
+        legacy = self.prepare(headless, agy_login=login)
+        selected = copy.deepcopy(headless)
+        channel = "900006"
+        selected.update(name="agy-acp", channels=[channel], human_user="900042")
+        selected["features"]["tui_writer"] = True
+        selected["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = [channel]
+        api_port = allocate_port(None, [port for port in API_PORTS if port != legacy["api"]["port"]])
+        pg_port = allocate_port(None, [port for port in PG_PORTS if port != legacy["postgres"]["port"]])
+        acp = prepare(self.base, str(uuid.uuid4()), self.worktree, selected, {}, api_port, pg_port, agy_login=login)
+
+        for key in ("instance_id", "root", "config_path"):
+            self.assertNotEqual(legacy[key], acp[key], key)
+        for key in ("port", "database", "role", "data_dir", "socket_dir"):
+            self.assertNotEqual(legacy["postgres"][key], acp["postgres"][key], key)
+        self.assertNotEqual(legacy["api"]["port"], acp["api"]["port"])
+        spool_paths = []
+        for manifest, declared, enabled in ((legacy, headless["channels"][0], False), (acp, channel, True)):
+            instance = manifest["instance_id"]
+            validated = self.cli("validate", "--instance", instance)
+            self.assertEqual((validated.returncode, json.loads(validated.stdout)),
+                             (0, {"status": "DECLARATION_VALID", "live_ready": False, "instance_id": instance}))
+            root = Path(manifest["root"])
+            config = read_json(root / "config/agentdesk.yaml")
+            org = read_json(root / "config/org.yaml")
+            self.assertEqual(manifest["profile"]["channels"], [declared])
+            runtime_root = Path(child_environment(manifest, {})["AGENTDESK_ROOT_DIR"])
+            self.assertEqual(runtime_root, root)
+            spool_paths.append(runtime_root / "o_store" / declared / "agy/v1")
+            agent, = config["agents"]
+            self.assertEqual(list(config["discord"]["bots"]), ["antigravity"])
+            self.assertEqual(agent["channels"]["antigravity"]["id"], declared)
+            self.assertEqual(list(org["channels"]["by_id"]), [declared])
+            self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_channel_ids"], [int(declared)])
+            # Only the ACP cell's declared human may deliver HTTP inputs (otherwise 403 author_not_allowed).
+            self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"], [900042] if enabled else [])
+            self.assertEqual(config["discord"].get("owner_id"), 900042 if enabled else None)
+            self.assertEqual(config.get("agy_acp", {}).get("enabled", False), enabled)
+            self.assertEqual(config["tui_o"]["writer"]["channels"], [int(declared)] if enabled else [])
+            self.assertFalse(config["tui_o"]["writer"]["all_tui"])
+            self.assertEqual((config["server"]["host"], config["server"]["port"]),
+                             ("127.0.0.1", manifest["api"]["port"]))
+            self.assertEqual((config["database"]["host"], config["database"]["port"]),
+                             ("127.0.0.1", manifest["postgres"]["port"]))
+            self.assertFalse(manifest["postgres"]["cluster_started"])
+        self.assertNotEqual(*spool_paths)
+        for refused in ({**headless, "human_user": "900042"}, {**selected, "human_user": channel}):
+            with self.assertRaises(InstanceError):
+                validate_profile(refused)
+
+    def test_down_removes_an_agy_acp_root_written_before_its_owner_declaration(self):
+        # Category 1+4: an older head's agy-acp config lacks discord.owner_id; teardown accepts only that difference.
+        selected = agy_profile()
+        selected.update(name="agy-acp", human_user="900042")
+        selected["features"].update(tui_writer=True, tui_turn=False)
+        self.prepare(selected, agy_login=agy_login(self.home))
+        root = self.base / self.instance_id
+        path = root / "config/agentdesk.yaml"
+        declared = read_json(path)
+        legacy = copy.deepcopy(declared)
+        del legacy["discord"]["owner_id"]
+        tampered = copy.deepcopy(legacy)
+        tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
+        path.write_text(json.dumps(tampered))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {}, check_ports=False, check_head=False, teardown=True)
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual((result.returncode, json.loads(result.stdout)["status"]), (2, "REJECTED"))
+        self.assertTrue(root.exists())
+        path.write_text(json.dumps(legacy))
+        with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+            validate(self.base, self.instance_id, {})  # startup stays strict
+        result = self.cli("down", "--instance", self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_agy_declaration_refuses_foreign_app_or_login_and_an_mcp_login_home(self):
         from scripts.dev_instance.config import BlockedAgyLogin
@@ -301,7 +382,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         configured = read_json(root / "config/agentdesk.yaml")["session_hosts"]["herdr"]
         self.assertEqual(configured["channels"], {})
         self.assertEqual(configured["endpoints"], {hosts["herdr"]["endpoint_key"]: {
-            "mode": "legacy_dedicated", "execution_node": self.instance_id,
+            "mode": "user_default", "execution_node": self.instance_id,
             "socket_path": hosts["herdr"]["socket"], "herdr_home": hosts["herdr"]["home"],
             "herdr_session": hosts["herdr"]["session"],
         }})
@@ -323,7 +404,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.base.chmod(0o700)
         manifest = self.prepare()
         root = Path(manifest["root"])
-        os.utime(root / "herdr-home/config.toml", (1, 1))
+        os.utime(root / "herdr-home/.config/herdr/config.toml", (1, 1))
         binary = self.home / "fake-herdr"
         binary.write_text("#!/bin/sh\nexit 0\n")
         binary.chmod(0o700)
@@ -361,8 +442,8 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(calls[0][0], [str(binary), "server"])
         environment = calls[0][1]["env"]
         self.assertEqual(environment["HERDR_SOCKET_PATH"], manifest["hosts"]["herdr"]["socket"])
-        self.assertEqual(environment["HERDR_CONFIG_PATH"], str(root / "herdr-home/config.toml"))
-        self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "herdr-home/xdg"))
+        self.assertEqual(environment["HERDR_CONFIG_PATH"], str(root / "herdr-home/.config/herdr/config.toml"))
+        self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "herdr-home/.config"))
         self.assertNotIn(SENTINEL, json.dumps(environment))
         self.assertTrue(calls[0][1]["close_fds"])
         receipt_path = root / OWNER_FILE
@@ -400,7 +481,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         from scripts.dev_instance.host import start_herdr
         import time
         manifest = self.prepare()
-        config = Path(manifest["root"]) / "herdr-home/config.toml"
+        config = Path(manifest["root"]) / "herdr-home/.config/herdr/config.toml"
         future = time.time_ns() + 60_000_000_000
         os.utime(config, ns=(future, future))
         binary = self.home / "fake-herdr"
@@ -420,7 +501,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         for held in (False, True):
             self.instance_id = str(uuid.uuid4())
             manifest = self.prepare()
-            os.utime(Path(manifest["root"]) / "herdr-home/config.toml", (1, 1))
+            os.utime(Path(manifest["root"]) / "herdr-home/.config/herdr/config.toml", (1, 1))
 
             class Child:
                 pid = 812401

@@ -2,6 +2,7 @@ from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import check_crate_cfg_test as gate
+from scripts.rust_lex import COMMENT, LITERAL, blank_segments
 
 
 SCRIPT = Path(gate.__file__).resolve()
@@ -49,9 +51,9 @@ class CrateCfgTest(unittest.TestCase):
         rows = sorted(gate.scan(self.root))
         self.write(gate.BASELINE, "".join(f"{key}\n" for key in rows))
 
-    def run_gate(self, base="HEAD"):
+    def run_gate(self, base="HEAD", *options):
         return subprocess.run(
-            [sys.executable, str(SCRIPT), "--base-ref", base],
+            [sys.executable, str(SCRIPT), "--base-ref", base, *options],
             cwd=self.root, text=True, capture_output=True, check=False,
         )
 
@@ -166,6 +168,37 @@ mod external;
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("CFG_TEST_IN_CRATE src/dep.rs:2 cfg-test-statement\n", result.stdout)
 
+    def test_stale_baseline_warns_without_failing(self):
+        self.write("src/dep.rs", "#[cfg(test)] fn gone() {}\n")
+        self.snapshot()
+        self.commit_base()
+        baseline = self.root / gate.BASELINE
+        original = baseline.read_bytes()
+        self.write("src/dep.rs", "")
+
+        result = self.run_gate()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"CFG_TEST_BASELINE_STALE {original.decode().strip()}\n", result.stdout)
+        self.assertEqual(baseline.read_bytes(), original)
+
+    def test_prune_removes_only_stale_rows(self):
+        first = "#[cfg(test)] fn alpha() {}\n"
+        last = "#[cfg(test)] fn zeta() {}\n"
+        self.write("src/dep.rs", first + "#[cfg(test)] fn gone() {}\n" + last)
+        self.snapshot()
+        baseline = self.root / gate.BASELINE
+        first_row, stale_row, last_row = baseline.read_bytes().splitlines(keepends=True)
+        first_row = first_row.replace(b"\n", b"\r\n")
+        baseline.write_bytes(first_row + stale_row + last_row)
+        self.commit_base()
+        self.write("src/dep.rs", first + last)
+
+        result = self.run_gate("HEAD", "--prune")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(baseline.read_bytes(), first_row + last_row)
+
     def test_removed_probe_requires_cleanup_and_cannot_reuse_its_row(self):
         self.write("src/dep.rs", "fn old() {\n    #[cfg(test)] probe();\n}\n")
         self.snapshot()
@@ -176,11 +209,6 @@ mod external;
         self.assertEqual(moved.returncode, 0, moved.stdout + moved.stderr)
 
         self.write("src/dep.rs", "fn old() {}\n")
-        stale = self.run_gate()
-        self.assertEqual(stale.returncode, 1, stale.stdout + stale.stderr)
-        self.assertIn("CFG_TEST_BASELINE_FAIL stale row", stale.stdout)
-        self.assertIn("baseline=1 sites=0 new=0 baseline_growth=0 baseline_stale=1", stale.stdout)
-
         self.snapshot()
         cleaned = self.run_gate()
         self.assertEqual(cleaned.returncode, 0, cleaned.stdout + cleaned.stderr)
@@ -195,6 +223,31 @@ mod external;
         growth = self.run_gate()
         self.assertEqual(growth.returncode, 1, growth.stdout + growth.stderr)
         self.assertIn("CFG_TEST_BASELINE_FAIL added row", growth.stdout)
+
+    def test_retired_tmux_session_probe_stays_removed(self):
+        root = SCRIPT.parent.parent
+        diagnostics = "src/services/tmux_diagnostics.rs"
+        source = (root / diagnostics).read_text(encoding="utf-8")
+        (code,) = blank_segments(source, {COMMENT, LITERAL})
+        baseline = (root / gate.BASELINE).read_text(encoding="utf-8")
+        definition = re.compile(r"\bfn\s+(?:r#)?probe_tmux_session_exists\s*\(")
+        for path, contents in ((diagnostics, code), (gate.BASELINE, baseline)):
+            with self.subTest(path=path):
+                self.assertIsNone(definition.search(contents), f"Retired tmux probe in {path}")
+
+    def test_retired_claude_screen_unread_veto_stays_removed(self):
+        root = SCRIPT.parent.parent
+        retired = re.compile(r"\b(?:ScreenUnread|screen_unread)\b")
+        for path in (
+            "src/services/claude_tui/busy_inject.rs",
+            "src/services/claude_tui/host_input/busy.rs",
+            "src/services/claude_tui/host_input/busy/tmux.rs",
+            "src/services/discord/health/turn_deliver/inject/names.rs",
+        ):
+            with self.subTest(path=path):
+                source = (root / path).read_text(encoding="utf-8")
+                (code,) = blank_segments(source, {COMMENT})
+                self.assertIsNone(retired.search(code), f"Retired Claude veto in {path}")
 
     def test_allow_comment_must_be_in_base_as_an_allowance(self):
         ordinary = "#[cfg(test)]\nfn ordinary() {}\n"

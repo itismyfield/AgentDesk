@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
-import type { Department, DispatchedSession } from "../../types";
+import type { DispatchedSession } from "../../types";
 import { getProviderMeta } from "../../app/providerTheme";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
@@ -22,14 +22,14 @@ import { fetchSessionOutput, normalizeTimestamp, sessionStateText, type SessionO
 export function inferSessionContextLimit(model: string | null | undefined): number {
   const normalized = (model ?? "").toLowerCase();
   if (/\[1m\]|-1m\b|\b1m\b|1000k|gemini/.test(normalized)) return 1_000_000;
-  if (/256k|qwen/.test(normalized)) return 256_000;
+  if (/256k/.test(normalized)) return 256_000;
   if (/128k|gpt-4o\b/.test(normalized)) return 128_000;
   return 200_000;
 }
 
 /** What the server sends about one unlinked session, under its row: state, Provider, summary, signals, key and live output preview. */
 export function SessionInfoCard({ id, session: s, tr, isKo }: {
-  id: string; session: DispatchedSession; departments?: Department[]; locale?: string; tr: Translator; isKo: boolean;
+  id: string; session: DispatchedSession; locale?: string; tr: Translator; isKo: boolean;
 }) {
   const [output, setOutput] = useState<SessionOutputSnapshot | null | undefined>(undefined);
   const [loadingOutput, setLoadingOutput] = useState(false);

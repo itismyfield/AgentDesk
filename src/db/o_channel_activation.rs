@@ -62,16 +62,24 @@ pub async fn activation_rows(
     })
 }
 
+/// A prelaunch read skips an unclaimed Claude input row for this instance no other owner stamped:
+/// its worker holds it for the launch. Another provider's row blocks until its worker settles it.
 async fn read_activation_rows(
     connection: &mut PgConnection,
     channel_id: &str,
     local_instance: &str,
+    prelaunch: bool,
 ) -> Result<ActivationRows, sqlx::Error> {
     let open_intake: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM intake_outbox
-          WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"
+          WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
+            AND NOT ($2::boolean AND status = 'pending' AND claim_owner IS NULL
+                     AND COALESCE(owner_instance_id, $3) = $3 AND target_instance_id = $3
+                     AND LOWER(BTRIM(provider)) = 'claude')"
     )))
     .bind(channel_id)
+    .bind(prelaunch)
+    .bind(local_instance)
     .fetch_one(&mut *connection)
     .await?;
     let foreign_sessions: i64 = sqlx::query_scalar(
@@ -91,11 +99,13 @@ async fn read_activation_rows(
     })
 }
 
-/// SHARE conflicts with every intake DML path, including writes made by another node.
+/// SHARE conflicts with every intake DML path, including writes made by another node. For a
+/// `prelaunch` init this instance's unclaimed pending input rows do not block.
 pub async fn fenced_activation_rows(
     pool: &PgPool,
     channel_id: &str,
     local_instance: &str,
+    prelaunch: bool,
 ) -> Result<(IntakeFence, ActivationRows, i64), sqlx::Error> {
     let mut transaction = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout = '2s'")
@@ -104,7 +114,8 @@ pub async fn fenced_activation_rows(
     sqlx::query("LOCK TABLE intake_outbox IN SHARE MODE")
         .execute(&mut *transaction)
         .await?;
-    let rows = read_activation_rows(&mut transaction, channel_id, local_instance).await?;
+    let rows =
+        read_activation_rows(&mut transaction, channel_id, local_instance, prelaunch).await?;
     let queued_bodies = sqlx::query_scalar(
         "SELECT COUNT(*) FROM message_outbox
          WHERE target = $1 AND source = 'headless_turn' AND status IN ('pending', 'processing')",

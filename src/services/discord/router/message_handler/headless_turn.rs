@@ -76,7 +76,6 @@ async fn start_reserved_headless_turn_admitted(
         let settings = shared.settings.read().await;
         (settings.provider.clone(), settings.allowed_tools.clone())
     };
-    let routine_role_binding = routine_metadata_role_binding(metadata.as_ref(), &settings_provider);
     let (early_stale_session_id, early_channel_name) = {
         let data = shared.core.lock().await;
         data.sessions
@@ -85,7 +84,7 @@ async fn start_reserved_headless_turn_admitted(
             .unwrap_or_default()
     };
     let early_thread_parent =
-        super::super::super::resolve_thread_parent(&ctx.http, channel_id).await;
+        session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;
@@ -93,28 +92,31 @@ async fn start_reserved_headless_turn_admitted(
     } else {
         None
     };
-    let mut resolved_role_binding = if let Some(binding) = routine_role_binding {
-        ResolvedThreadRoleBinding::direct(Some(binding))
-    } else {
-        resolve_thread_role_binding(
-            channel_id,
-            early_channel_name
-                .as_deref()
-                .or(channel_name_hint.as_deref())
-                .or(early_resolved_channel_name.as_deref())
-                .or(
-                    super::super::super::adk_session::registered_channel_fallback_name(
-                        channel_id,
-                        &settings_provider,
-                    )
-                    .as_deref(),
-                ),
-            early_thread_parent.as_ref(),
-        )
-    };
+    let mut resolved_role_binding = resolve_thread_role_binding(
+        channel_id,
+        early_channel_name
+            .as_deref()
+            .or(channel_name_hint.as_deref())
+            .or(early_resolved_channel_name.as_deref())
+            .or(
+                super::super::super::adk_session::registered_channel_fallback_name(
+                    channel_id,
+                    &settings_provider,
+                )
+                .as_deref(),
+            ),
+        early_thread_parent.as_ref(),
+    );
     if resolved_role_binding.role_binding.is_none() && early_thread_parent.is_none() {
         resolved_role_binding.role_binding = metadata_parent_channel_id(metadata.as_ref())
             .and_then(|parent_id| resolve_role_binding(parent_id, None));
+    }
+    if let Some(binding) = routine_metadata_role_binding(
+        metadata.as_ref(),
+        &settings_provider,
+        resolved_role_binding.role_binding.as_ref(),
+    ) {
+        resolved_role_binding = ResolvedThreadRoleBinding::direct(Some(binding));
     }
     let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
     let role_binding = resolved_role_binding.role_binding.take();
@@ -152,18 +154,19 @@ async fn start_reserved_headless_turn_admitted(
         return Ok(outcome);
     }
     // Use intake admission before claiming; the driver rechecks the selected host before spawn.
-    let (kept, label) = (metadata.as_ref(), tmux_session_label.as_deref());
-    let session_key = || headless_session_key(shared, channel_id, &provider, kept, label);
+    let start_key = replay_request.start_key(early_thread_parent.as_ref()).await;
+    let (kept, label) = (
+        metadata.as_ref(),
+        start_key.label(replay_request.tmux_label),
+    );
     let pool = shared.pg_pool.as_ref();
-    let host = admission::refusal_before_start;
-    let standing = admission::Standing::of(kept, label, owner.is_some());
-    if !prepared_herdr
-        && let Some(refusal) = host(pool, &provider, channel_id.get(), session_key, standing).await
-    {
+    let standing = admission::observe_standing(kept, label, owner.is_some());
+    if !prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
         #[cfg(unix)]
         if let Some(owner) = owner.as_ref() {
             owner.refused(refusal.clone());
         }
+        admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     let result_thread = routine_result_process::authorize(
@@ -240,9 +243,8 @@ async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_herdr
-        && let Some(refusal) = host(pool, &provider, channel_id.get(), session_key, standing).await
-    {
+    if prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
+        admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     let identity = (
@@ -379,18 +381,27 @@ async fn start_reserved_headless_turn_admitted(
     let shares_channel_session = isolated_run.is_none();
     let routine_agent_identity_changed =
         shares_channel_session && replay_request.identity_changed().await;
-    if routine_agent_identity_changed {
-        if let Err(error) = crate::db::session_transcripts::record_channel_clear_boundary(
-            shared.pg_pool.as_ref(),
-            &channel_id.get().to_string(),
+    let identity_boundary = if routine_agent_identity_changed {
+        let boundary = record_fresh_session_context_boundary(
+            shared,
+            &provider,
+            channel_id,
+            super::super::super::previous_provider_session::Selection {
+                session_id: session_id.as_deref(),
+                cwd: Some(std::path::Path::new(&current_path)),
+                ..Default::default()
+            },
         )
-        .await
-        {
-            unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
-            return Err(HeadlessTurnStartError::Internal(format!(
-                "failed to persist routine agent identity context boundary: {error}"
-            )));
-        }
+        .await;
+        let boundary = match boundary {
+            Ok(boundary) => boundary,
+            Err(error) => {
+                unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+                return Err(HeadlessTurnStartError::Internal(format!(
+                    "failed to persist routine agent identity context boundary: {error}"
+                )));
+            }
+        };
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
             session.channel_name = channel_name_hint.clone();
@@ -399,7 +410,10 @@ async fn start_reserved_headless_turn_admitted(
             memento_context_loaded = false;
             session_strategy_reason = "routine_agent_identity_changed";
         }
-    }
+        Some(boundary)
+    } else {
+        None
+    };
     if shares_channel_session {
         replay_request
             .isolate(
@@ -461,14 +475,9 @@ async fn start_reserved_headless_turn_admitted(
     let scheduled_snapshot_turn = scheduled_snapshot_session_label(metadata.as_ref()).is_some();
     // Both kinds of turn cold-start under their own session key without touching the channel's.
     let turn_local_session = scheduled_snapshot_turn || isolated_run.is_some();
-    let label = tmux_session_label.as_deref();
-    let adk_session_key =
-        headless_session_key(shared, channel_id, &provider, metadata.as_ref(), label).await;
-    let canonical_registration = super::super::super::session_locator::headless_registration(
-        &mut tmux_session_name,
-        adk_session_key.as_deref(),
-        headless_session_basis(metadata.as_ref(), label).is_none() && label.is_none(),
-    );
+    let (adk_session_key, canonical_registration) = start_key
+        .register(&replay_request, &mut tmux_session_name)
+        .await;
     if !turn_local_session
         && valid_routine_metadata(metadata.as_ref()).is_some()
         && let (Some(pool), Some(binding), Some(session_key)) = (
@@ -539,7 +548,7 @@ async fn start_reserved_headless_turn_admitted(
     let goal_fresh = matches!(headless_goal_kind, GoalCommandKind::FreshStart);
     // Routine metadata reasserts the fresh boundary on every routine run, while
     // later user-authored turns carry no routine marker. Persist both deliberate
-    // severances so no later turn can re-inject transcript pairs from before one.
+    // severances so the next fresh prompt can find the correct transcript frontier.
     // #4658: a scheduled-snapshot turn must NOT join the channel-mutating
     // `fresh_context_severance` path — that path records a DURABLE channel clear
     // boundary (breaking future live turns' recent-context) and wipes the
@@ -555,10 +564,35 @@ async fn start_reserved_headless_turn_admitted(
     // clear in-memory, DB, stale IDs, and live-TUI bindings; skip restoration;
     // and force a cold provider launch. Prompt rewriting remains goal-only.
     let force_fresh_provider_session = fresh_context_severance || routine_agent_identity_changed;
+    let previous_session_id = fresh_context_severance
+        .then(|| session_id.clone())
+        .flatten();
     let severance = persist_boundary_before_provider_clear(
         fresh_context_severance,
         force_fresh_provider_session,
-        || record_fresh_session_context_boundary(shared, channel_id),
+        || async {
+            if let Some(boundary) = identity_boundary.as_ref() {
+                return crate::db::session_transcripts::record_recent_context_boundary(
+                    shared.pg_pool.as_ref(),
+                    &channel_id.get().to_string(),
+                    boundary,
+                )
+                .await;
+            }
+            record_fresh_session_context_boundary(
+                shared,
+                &provider,
+                channel_id,
+                super::super::super::previous_provider_session::Selection {
+                    key: adk_session_key.as_deref(),
+                    session_id: previous_session_id.as_deref(),
+                    cwd: Some(std::path::Path::new(&current_path)),
+                    logical: tmux_session_name.as_deref(),
+                },
+            )
+            .await
+            .map(|_| ())
+        },
         || {
             clear_codex_goal_start_provider_session(
                 shared,
@@ -626,7 +660,8 @@ async fn start_reserved_headless_turn_admitted(
         let channel_pane = channel_name
             .as_deref()
             .map(|name| provider.build_tmux_session_name(name));
-        let own = channel_pane.is_some() && channel_pane == tmux_session_name;
+        let own =
+            start_key.is_thread() || channel_pane.is_some() && channel_pane == tmux_session_name;
         owner.read_late(own, force_fresh_provider_session || turn_local_session);
         owner
     });
@@ -663,11 +698,11 @@ async fn start_reserved_headless_turn_admitted(
             )
             .await;
             if let Some(restored_session_id) = restored {
-                session_strategy_reason = "db_provider_session_restored";
-                let ts = chrono::Local::now().format("%H:%M:%S");
+                session_strategy_reason = "selector_loaded";
                 tracing::info!(
-                    "  [{ts}] ↻ Restored provider session_id from DB for headless {}",
-                    key
+                    session_key = key.as_str(),
+                    reason = session_strategy_reason,
+                    "loaded headless provider session selector"
                 );
                 let mut data = shared.core.lock().await;
                 if let Some(session) = data.sessions.get_mut(&channel_id) {
@@ -725,24 +760,6 @@ async fn start_reserved_headless_turn_admitted(
         memento_context_loaded,
     )
     .await;
-    let cli_was_just_spawned = cli_just_spawned_for_emit(tmux_session_name.as_deref());
-    let recovery_message_count = session_retry_context
-        .as_ref()
-        .map(|ctx| ctx.recovery_message_count())
-        .filter(|&count| count > 0);
-    emit_session_strategy_lifecycle(
-        shared,
-        channel_id,
-        &turn_id,
-        adk_session_key.as_deref(),
-        None,
-        session_id.as_deref(),
-        session_strategy_reason,
-        cli_was_just_spawned,
-        recovery_message_count,
-    )
-    .await;
-
     drop(session_transition_guard);
 
     // General recall stays model-owned; session anchors use the native instruction layer.
@@ -762,6 +779,14 @@ async fn start_reserved_headless_turn_admitted(
         session_retry_context.as_ref(),
     )
     .await;
+    let selected_strategy = (
+        session_id.clone(),
+        session_strategy_reason,
+        super::turn_context::panel_history_count(
+            channel_recent_context.as_ref(),
+            session_retry_context.as_ref(),
+        ),
+    );
     let materialized_uploads =
         match crate::services::cluster::attachment_transfer::materialize::prepare(
             &pending_uploads,
@@ -955,6 +980,10 @@ async fn start_reserved_headless_turn_admitted(
             source,
             routine_metadata::routine_process_turn(metadata.as_ref()),
         );
+    inflight_state
+        .routine_presentation
+        .pin_scheduled_start(pool, metadata.as_ref(), &turn_id)
+        .await;
     if isolated_run.is_some() {
         inflight_state.routine_presentation = inflight_state.routine_presentation.isolate_run();
     }
@@ -1000,6 +1029,20 @@ async fn start_reserved_headless_turn_admitted(
     let channel_key = headless_session_basis(metadata.as_ref(), label).is_none();
     let host = crate::services::turn_host::for_key;
     let turn_host = host(pool, &provider, channel_id.get(), key, channel_key).await;
+    emit_planned_session_strategy(
+        shared,
+        channel_id,
+        &turn_id,
+        key,
+        None,
+        (
+            &selected_strategy,
+            &turn_host,
+            &provider,
+            tmux_session_name.as_deref(),
+        ),
+    )
+    .await;
     routine_result_process::pin(
         &replay_request,
         result_thread,
@@ -1014,6 +1057,13 @@ async fn start_reserved_headless_turn_admitted(
         &current_path,
         (&turn_host, standing),
     );
+    admission::observe_host(
+        &replay_request,
+        standing,
+        Ok(&turn_host),
+        inflight_state.headless_process_start,
+    )
+    .await;
     let submission = crate::services::discord::inflight::install_managed_submission_boundary(
         &mut inflight_state,
         &turn_host,
@@ -1104,9 +1154,7 @@ async fn start_reserved_headless_turn_admitted(
             .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
     };
     // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-    let cache_ttl_minutes =
-        super::super::super::settings::resolve_cache_ttl_minutes(channel_id, None);
-    let provider_execution_context = super::provider_isolation::execution_context(
+    let mut provider_execution_context = super::provider_isolation::execution_context(
         &provider,
         role_binding.as_ref(),
         channel_id.get(),
@@ -1114,6 +1162,7 @@ async fn start_reserved_headless_turn_admitted(
         tmux_session_name.clone(),
         channel_name.clone(),
     );
+    routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     #[cfg(test)]
     let seen = (&provider_execution_context, &current_path, source);
     #[cfg(test)]
@@ -1143,6 +1192,14 @@ async fn start_reserved_headless_turn_admitted(
             tmux_session_name.as_deref(),
         )
         .await;
+        super::typing_indicator::start_launched_turn(
+            shared,
+            ctx.http.clone(),
+            &provider,
+            &inflight_state,
+            &turn_host,
+            channel_key && !turn_local_session && label.is_none(),
+        );
         tokio::task::spawn_blocking(move || {
             let _original_registration = producer_registration;
             let _upload_lifetime = materialized_uploads;
@@ -1175,7 +1232,6 @@ async fn start_reserved_headless_turn_admitted(
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
-                                cache_ttl_minutes,
                                 dispatch_type: None,
                                 force_fresh: force_fresh_provider_session,
                                 submission: submission.as_ref(),
@@ -1206,14 +1262,6 @@ async fn start_reserved_headless_turn_admitted(
         })
     };
 
-    if !inflight_state.silent_turn {
-        super::typing_indicator::spawn_native_typing_indicator(
-            shared,
-            ctx.http.clone(),
-            channel_id,
-            inflight_state.effective_finalizer_turn_id(),
-        );
-    }
     let completion_tx = process_mailbox.map(|mailbox| mailbox.watch(producer));
     spawn_turn_bridge(
         shared.clone(),
@@ -1253,12 +1301,6 @@ async fn start_reserved_headless_turn_admitted(
 
     Ok(HeadlessTurnStartOutcome::started(turn_id, receipt))
 }
-
-#[cfg(test)]
-mod foreign_row_refusal_tests;
-
-#[cfg(test)]
-mod recovery_context_take_order_tests;
 
 #[cfg(test)]
 mod fresh_routine_tests {

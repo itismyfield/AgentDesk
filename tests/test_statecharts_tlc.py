@@ -332,6 +332,25 @@ class FairnessCheckTest(unittest.TestCase):
             self.check(tlc.CheckError("timed out"))
 
 
+class JvmThreadCapTest(unittest.TestCase):
+    def test_tlc_jvm_caps_gc_and_jit_threads_and_validates_env_overrides(self) -> None:
+        caps, files = ("-XX:ParallelGCThreads=", "-XX:CICompilerCount="), {
+            "M.tla": "---- MODULE M ----\n====\n", "M.cfg": "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+            "expected.tsv": "M.cfg\tM\t-\n", "t.jar": ""}
+        for env, want in (({}, "12"), ({"TLC_GC_THREADS": " "}, "12"), ({"TLC_GC_THREADS": "3", "TLC_JIT_THREADS": "4"}, "34"),
+                          ({"TLC_GC_THREADS": "0"}, None), ({"TLC_GC_THREADS": "x"}, None), ({"TLC_JIT_THREADS": "1"}, None)):
+            with self.subTest(env), tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), mock.patch.object(tlc.subprocess, "Popen") as popen, \
+                    mock.patch.dict(os.environ, {"TLC_GC_THREADS": "", "TLC_JIT_THREADS": "", **env}):
+                for name, text in files.items():
+                    (Path(tmp) / name).write_text(text, encoding="utf-8")
+                popen.return_value.configure_mock(returncode=0, **{"communicate.return_value": (SUCCESS, None)})
+                with contextlib.nullcontext() if want else self.assertRaises(SystemExit):
+                    self.assertEqual(tlc.main(["--root", tmp, "--jar", f"{tmp}/t.jar"]), 0)
+                self.assertEqual([[a for a in c.args[0][:c.args[0].index("-cp")] if a.startswith(caps)]
+                                  for c in popen.call_args_list], [[c + w for c, w in zip(caps, want)]] if want else [])
+
+
 @unittest.skipUnless(os.environ.get("TLA2TOOLS"), "set TLA2TOOLS to run real TLC regressions")
 class FairnessIntegrationTest(unittest.TestCase):
     def setUp(self) -> None:

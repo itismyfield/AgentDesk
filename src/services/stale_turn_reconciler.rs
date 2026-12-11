@@ -24,27 +24,21 @@ pub use test_barriers::{
     StaleSweepApplyBarrier, StaleSweepApplyBarrierPoint, install_stale_sweep_apply_barrier,
 };
 
-/// Which guard qualified a session for reconciliation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StaleTurnQualification {
-    /// The historical guard: no active dispatch AND an expired heartbeat.
-    StaleHeartbeat,
-    /// #5176: no active dispatch AND no persistent inflight-turn record for the
-    /// session's channel, with the heartbeat still fresh. A session whose turn
-    /// record is gone has no turn — the heartbeat is being kept alive by
-    /// something that is not the turn, which is exactly why the heartbeat-only
-    /// guard reported the incident channel as "live" and left it locked.
-    IdleWithoutInflight,
-}
-
-impl StaleTurnQualification {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::StaleHeartbeat => "stale_heartbeat",
-            Self::IdleWithoutInflight => "idle_without_inflight",
-        }
+enum_labels!(
+    /// Which guard qualified a session for reconciliation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum StaleTurnQualification {
+        /// The historical guard: no active dispatch AND an expired heartbeat.
+        StaleHeartbeat => "stale_heartbeat",
+        /// #5176: no active dispatch AND no persistent inflight-turn record for the
+        /// session's channel, with the heartbeat still fresh. A session whose turn
+        /// record is gone has no turn — the heartbeat is being kept alive by
+        /// something that is not the turn, which is exactly why the heartbeat-only
+        /// guard reported the incident channel as "live" and left it locked.
+        IdleWithoutInflight => "idle_without_inflight",
     }
-}
+    pub const fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionReconcileOutcome {

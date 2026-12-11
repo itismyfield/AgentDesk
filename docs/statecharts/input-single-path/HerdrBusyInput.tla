@@ -31,6 +31,7 @@ Init == s = [phase |-> "queued", up |-> TRUE, awake |-> TRUE,
 
 HostReady == Host = "tmux" \/ (Policy = "fixed" /\ Mutant # "ExcludeHerdr")
 Eligible == HostReady /\ (Host = "tmux" \/ OReady)
+            /\ (Host = "tmux" \/ Mutant # "WrappedChromeGate")
             /\ ~s.blocked /\ s.target = s.generation
             /\ (Host = "tmux" \/ (s.globalPin /\ s.nonceCurrentPin))
 

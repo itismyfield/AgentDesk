@@ -79,22 +79,6 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     );
 }
 
-/// A mailbox token's own turn types for itself, so a busy channel holding one gets no presence send.
-#[tokio::test(start_paused = true)]
-async fn a_mailbox_token_keeps_presence_from_typing() {
-    let channel = 6_200_003;
-    let _confirmed = TestConfirmation::new(channel);
-    let fake = Fake::new(&[channel], BUSY);
-    fake.token.store(true, Ordering::SeqCst);
-    let run = supervise(&fake);
-    wait(TYPING_EVERY.as_secs() * 5 + 1).await;
-    assert!(fake.typed_secs(channel).is_empty());
-    fake.token.store(false, Ordering::SeqCst);
-    wait(TYPING_EVERY.as_secs()).await;
-    run.abort();
-    assert_eq!(fake.typed_secs(channel), [TYPING_EVERY.as_secs() * 6]);
-}
-
 /// Waiting input sees one notice after a minute; recovery starts a fresh grace and a
 /// continuous cause then remains suppressed.
 #[tokio::test(start_paused = true)]
@@ -292,8 +276,8 @@ async fn a_marker_left_on_disk_alone_is_woken_at_once_and_every_half_minute() {
     assert_eq!(fake.kick_secs(), [12, 42, 72]);
 }
 
-/// A front only an input owner holds is read from that owner: the idle transition wakes the owner
-/// once, and an unchanged Idle at 2, 5, 30 and 60 seconds wakes neither it nor a kickoff.
+/// A front only an input owner holds is read from that owner: the busy spell and the idle transition
+/// each wake the owner once, and an unchanged Idle at 2, 5, 30 and 60 seconds wakes neither.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by_time() {
@@ -329,9 +313,46 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
     };
     for at in [5, 2, 30, 60] {
         wait(at).await;
-        assert_eq!(owner_wakes(), [12], "{at}s more");
+        assert_eq!(owner_wakes(), [0, 12], "{at}s more");
     }
     run.abort();
+    assert_eq!(fake.kick_secs(), Vec::<u64>::new());
+}
+
+/// Self-started turns hold no token and leave idle gaps too short to admit an owned front: each
+/// busy spell wakes the owner once so the front joins the running turn instead of starving.
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell() {
+    use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let channel = 6_200_019;
+    let _confirmed = TestConfirmation::new(channel);
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let mailbox = shared.mailbox(ChannelId::new(channel));
+    let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+    let file = dir.join(format!("claude/presence-busy/{channel}.json"));
+    mailbox
+        .v2_adopt(file, "presence-busy".into())
+        .await
+        .unwrap();
+    let original = serde_json::from_value(serde_json::json!({"author_id":7,"message_id":62_000_191,
+        "channel_id":channel,"source_message_ids":[62_000_191],"queued_generation":1,"text":"owned"}))
+    .unwrap();
+    let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
+    let fake = Fake::new(&[channel], IDLE);
+    *lock(&fake.live_mailbox) = Some(shared.clone());
+    let run = supervise(&fake);
+    for (observed, spell) in [(IDLE, 1), (BUSY, 30), (IDLE, 4), (BUSY, 30)] {
+        fake.set(channel, observed);
+        wait(spell).await;
+    }
+    run.abort();
+    let wakes: Vec<u64> = lock(&fake.owner_wakes)
+        .iter()
+        .map(|w| w.1.as_secs())
+        .collect();
+    assert_eq!(wakes, [0, 3, 33, 36], "idle, busy, idle, busy");
     assert_eq!(fake.kick_secs(), Vec::<u64>::new());
 }
 
@@ -407,7 +428,8 @@ async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
         "text":"owned"}))
         .unwrap();
     let _ = admit(&mailbox, &original, AdmissionTicket::new()).await;
-    let granted = || mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()));
+    let granted =
+        || mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().last_grant_number_for_test() != 0));
     assert!(!granted().await.unwrap(), "no grant before the wake");
     let effects = LiveEffects {
         shared: shared.clone(),
@@ -554,4 +576,56 @@ fn injection_hourglass_requires_registration_confirmation_and_a_running_supervis
         "a stopped supervisor cannot finish hourglasses"
     );
     lock(&REGISTERED).remove(provider.as_str());
+}
+
+/// A channel config binds only through a binding that does not run leaves the supervised set and
+/// health, even with turn mode confirmed and an Unknown already held.
+#[tokio::test(start_paused = true)]
+async fn a_channel_whose_binding_does_not_run_is_neither_supervised_nor_reported() {
+    let channel = 6_200_041;
+    let provider = ProviderKind::Unsupported("stopped-binding-scope".into());
+    let _confirmed = TestConfirmation::new(channel);
+    let fake = Fake::new(&[channel], UNKNOWN);
+    let mut supervisor = Supervisor::new(fake.clone());
+    supervisor.presence(channel);
+    tick_settled(&supervisor, channel).await;
+    tokio::time::advance(NOTICE_EVERY + Duration::from_secs(1)).await;
+    tick_settled(&supervisor, channel).await;
+    register(&provider, &[channel]);
+    let reported = || unknown_snapshots().iter().any(|s| s.channel_id == channel);
+    assert!(registered(&provider).contains(&channel) && reported());
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(
+        serde_json::from_value(serde_json::json!({
+            "server": {},
+            "agents": [{
+                "id": "stopped-agent",
+                "name": "stopped",
+                "channels": {"claude": {"id": channel.to_string(), "provider": "qwen"}},
+            }],
+        }))
+        .unwrap(),
+    );
+    assert!(!registered(&provider).contains(&channel));
+    assert!(!reported(), "a stopped binding leaves no health reason");
+    lock(&REGISTERED).remove(provider.as_str());
+}
+
+/// A worker ends with its channel's supervision, so a Busy spell left behind refreshes no typing.
+#[tokio::test(start_paused = true)]
+async fn a_channel_leaving_supervision_ends_its_worker_and_its_typing() {
+    let channel = 6_200_042;
+    let _confirmed = TestConfirmation::new(channel);
+    let fake = Fake::new(&[channel], BUSY);
+    let run = supervise(&fake);
+    wait(TYPING_EVERY.as_secs() + 1).await;
+    let typed = fake.typed_secs(channel);
+    assert_eq!(typed, [0, TYPING_EVERY.as_secs()]);
+    lock(&fake.channels).clear();
+    wait(TYPING_EVERY.as_secs() * 3).await;
+    run.abort();
+    assert_eq!(fake.typed_secs(channel), typed);
 }

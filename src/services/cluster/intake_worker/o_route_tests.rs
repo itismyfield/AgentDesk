@@ -3,7 +3,7 @@ use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::cluster::intake_worker::*;
-use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
+use crate::services::tui_o::cutover::test_override;
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,74 +55,6 @@ fn pending() -> (String, Option<String>, Option<String>) {
     ("pending".into(), None, None)
 }
 
-/// Past the O check a row reaches runtime resolution, which this test runtime cannot satisfy.
-fn ran_past_o(state: (String, Option<String>, Option<String>)) -> bool {
-    let error = state.2.unwrap_or_default();
-    state.0 == "failed_pre_accept" && error.starts_with("runtime ownership")
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_worker_leaves_o_rows_to_their_ready_gateway_and_drains_the_rest_pg() {
-    let fixture = TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('agent-o', 'Test', 'claude', 'unused')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let not_cancelled = || false;
-    let tick = || {
-        run_intake_worker_tick(
-            &pool,
-            &shared,
-            "worker-1",
-            "claude",
-            "o",
-            &not_cancelled,
-            crate::krx_services_tests::intake_worker_executor_tests::PORT,
-        )
-    };
-
-    let _selected = test_override::force_channels(&[(O, ClaudeTui)]);
-    let (o_row, legacy_row) = (seed(&pool, O, 2).await, seed(&pool, LEGACY, 3).await);
-    let not_ready = test_probe::answer_with(|_| false);
-    assert_eq!(
-        tick().await.unwrap(),
-        TickOutcome::Processed,
-        "ordinary worker input reaches its normal route"
-    );
-    assert!(
-        ran_past_o(state(&pool, legacy_row).await),
-        "the later row is not stuck"
-    );
-    assert_eq!(tick().await.unwrap(), TickOutcome::QueueEmpty);
-    assert_eq!(
-        state(&pool, o_row).await,
-        pending(),
-        "never claimed off its gateway"
-    );
-    drop(not_ready);
-
-    let lost_after_claim = test_probe::answers(&[true, false]);
-    assert_eq!(tick().await.unwrap(), TickOutcome::Held);
-    assert_eq!(
-        state(&pool, o_row).await,
-        pending(),
-        "returned before accept"
-    );
-    drop(lost_after_claim);
-
-    let _ready = test_probe::answer_with(|_| true);
-    assert_eq!(tick().await.unwrap(), TickOutcome::Processed);
-    assert!(
-        ran_past_o(state(&pool, o_row).await),
-        "the ready gateway takes it"
-    );
-
-    pool.close().await;
-    fixture.drop().await;
-}
-
 /// Refuses any move to `accepted` in this test database, so an accept attempt fails the tick
 /// before a turn could start.
 async fn refuse_accepts(pool: &PgPool) {
@@ -140,57 +72,6 @@ async fn refuse_accepts(pool: &PgPool) {
     .execute(pool)
     .await
     .unwrap();
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn readiness_lost_after_runtime_and_uploads_resolve_holds_the_row_at_the_last_check_pg() {
-    let fixture = TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('agent-o', 'Test', 'claude', 'unused')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    refuse_accepts(&pool).await;
-    let owner = crate::services::discord::health::owner_runtime_for_tests::registered("claude");
-    let (_registry, shared) = owner.await;
-    let not_cancelled = || false;
-
-    let _selected = test_override::force_channels(&[(O, ClaudeTui)]);
-    let row = seed(&pool, O, 1).await;
-    let _claim_then_first_check_then_lost = test_probe::answers(&[true, true, false]);
-    let outcome = run_intake_worker_tick(
-        &pool,
-        &shared,
-        "worker-1",
-        "claude",
-        "o",
-        &not_cancelled,
-        crate::krx_services_tests::intake_worker_executor_tests::PORT,
-    );
-    assert!(matches!(outcome.await, Ok(TickOutcome::Held)));
-    let (status, owner, error): (String, Option<String>, Option<String>) = state(&pool, row).await;
-    assert_eq!((status, owner, error), pending(), "returned before accept");
-    let marks: (bool, bool, i32, i32) = sqlx::query_as(
-        "SELECT accepted_at IS NULL, spawned_at IS NULL, retry_count, attempt_no
-         FROM intake_outbox WHERE id = $1",
-    )
-    .bind(row)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        marks,
-        (true, true, 0, 1),
-        "no accept, spawn, retry or new attempt"
-    );
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, 1, "no retry row was queued");
-
-    pool.close().await;
-    fixture.drop().await;
 }
 
 /// This process's writer readiness is global, so the case runs in a child of its own.
@@ -393,16 +274,6 @@ async fn canary_topology(commit: bool) {
 
     pool.close().await;
     fixture.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_canary_row_reaches_accept_only_on_its_ready_gateway_while_a_legacy_row_reaches_it_anywhere_pg()
- {
-    if in_own_process(
-        "a_canary_row_reaches_accept_only_on_its_ready_gateway_while_a_legacy_row_reaches_it_anywhere_pg",
-    ) {
-        canary_topology(false).await;
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]

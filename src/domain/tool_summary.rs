@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 mod code_mode;
+#[cfg(test)]
+mod redact_boundary_tests;
 
 fn tool_key(name: &str) -> String {
     name.trim()
@@ -333,10 +335,12 @@ fn redact_urls(input: &str) -> String {
 
 fn redact_token_prefixes(input: &str) -> String {
     static KNOWN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
+        // Only match at a token boundary (start, or after a char that is not
+        // alphanumeric/'-'/'_') so words like `task-notification` stay intact.
+        Regex::new(r"(?i)(^|[^a-z0-9_-])(?:gh[pousr]_[a-z0-9_]+|github_pat_[a-z0-9_]+|sk-(?:ant-)?[a-z0-9_-]+|xox[bp]-[a-z0-9-]+|(?:AKIA|ASIA)[a-z0-9]+|AIza[a-z0-9_-]+|eyJ[a-z0-9_-]+(?:\.[a-z0-9_-]+){0,2})").expect("known token prefixes")
     });
     let masked = redact_extra_tokens(input);
-    KNOWN.replace_all(&masked, "***").into_owned()
+    KNOWN.replace_all(&masked, "${1}***").into_owned()
 }
 
 fn redact_tokens(input: &str) -> String {
@@ -892,6 +896,70 @@ pub fn safe_tool_summary(name: &str, input: &str, cwd: Option<&str>) -> Option<S
         }
         _ => None,
     }
+}
+
+/// Executables whose bare name may prefix a described Bash card row.
+const CARD_EXECUTABLES: &[&str] = &[
+    "cargo", "curl", "gh", "git", "grep", "ls", "make", "npm", "python3", "rg", "sed", "wc",
+];
+
+/// Card-only extras: a validated skill name and a richer row detail. They stay apart from
+/// `safe_tool_summary` because card boundaries and keys are measured on that summary.
+pub fn tool_card_extras(
+    name: &str,
+    input: &str,
+    summary: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let value = tool_input_value(input);
+    if input.len() > 262_144 || !value.is_object() {
+        return (None, None);
+    }
+    let identifier = |raw: &str, extra: &[char]| {
+        (1..=48).contains(&raw.len())
+            && !raw.starts_with(['-', ':'])
+            && !raw.ends_with(['-', ':', '_', '.'])
+            && !raw.split("__").any(str::is_empty)
+            && raw.chars().all(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | ':') || extra.contains(&ch)
+            })
+    };
+    let key = tool_key(name);
+    if key == "skill" {
+        // Only the skill name is displayed, so only it needs the secret-shaped checks.
+        let skill = field(&value, &["skill"]).filter(|skill| {
+            identifier(skill, &[])
+                && redact_tokens(skill) == *skill
+                && !crate::utils::redact::contains_registered_secret(skill)
+        });
+        return (skill.map(str::to_owned), None);
+    }
+    if key == "toolsearch" {
+        let count = field(&value, &["query"])
+            .and_then(|query| query.strip_prefix("select:"))
+            .filter(|names| names.split(',').all(|name| identifier(name, &['.'])))
+            .map(|names| format!("도구 {}개 선택", names.split(',').count()));
+        return (None, count);
+    }
+    let detail = summary.and_then(|summary| match class(name).as_str() {
+        // Only a description-backed summary gets a prefix; a rejected one stays absent.
+        "Bash" if field(&value, &["description"]).is_some() => {
+            let command = field(&value, &["command", "cmd"])?;
+            let first = command.split_whitespace().next()?;
+            let executable = CARD_EXECUTABLES.iter().find(|safe| **safe == first)?;
+            (!credential_command(command)).then(|| format!("{executable} · {summary}"))
+        }
+        "Read" => {
+            let line = |key| value.get(key).and_then(Value::as_u64).filter(|n| *n > 0);
+            let range = [
+                line("offset").map(|n| format!("{n}줄부터")),
+                line("limit").map(|n| format!("최대 {n}줄")),
+            ];
+            let range: Vec<_> = range.into_iter().flatten().collect();
+            (!range.is_empty()).then(|| format!("{summary} · {}", range.join(" ")))
+        }
+        _ => None,
+    });
+    (None, detail)
 }
 
 pub fn tool_input_value(input: &str) -> Value {

@@ -72,11 +72,13 @@ CreateNotSent ==
     /\ UNCHANGED <<srv, pane, fresh, stray, input, closing, crashes, lost, exits>>
 
 \* Re-read the row, then record the pane on this nonce's Pending (herdr_launch.rs:484-496).
-RecordPane ==
+PlacePane(occupant) ==
     /\ launch = "placing"
-    /\ rec' = "placed" /\ pane' = "agent" /\ fresh' = FALSE /\ launch' = "evidence"
+    /\ rec' = "placed" /\ pane' = occupant /\ fresh' = FALSE /\ launch' = "evidence"
     /\ landed' = "none"
     /\ UNCHANGED <<srv, stray, input, closing, crashes, lost, exits>>
+
+RecordPane == PlacePane("agent")
 
 \* The re-read or the CAS fails: the launch ends Indeterminate and the pane is not recorded
 \* (herdr_launch.rs:485-496).
@@ -633,4 +635,113 @@ RawAliasReachesRow == Naming!RawAliasReachesRow
 RawProviderFromRecord == Naming!RawProviderFromRecord
 GcKeepsLive == Naming!GcKeepsLive
 RawSettles == Naming!RawSettles
+
+\* A Claude launch whose recorded pane returned NoneYet (#8513).
+\* The channel and knowledge of an attempted close outlive a dcserver crash.
+PlacedInit ==
+    /\ SessionInit
+    /\ \E c \in HandoffCases :
+        handoff = [case |-> c, step |-> "queued", original |-> TRUE, due |-> 0,
+                   liveCloses |-> 0, successors |-> 0, deliveries |-> 0, notices |-> 0]
+
+PLaunch ==
+    /\ handoff.step \in {"queued", "retry"} /\ StartLaunch
+    /\ handoff' = [handoff EXCEPT !.step = "create",
+        !.successors = IF handoff.step = "retry" THEN @ + 1 ELSE @]
+PCreate ==
+    /\ handoff.step = "create" /\ CreateOk
+    /\ handoff' = [handoff EXCEPT !.step = "place"]
+PPlace ==
+    /\ handoff.step = "place"
+    /\ PlacePane(IF handoff.successors = 0 THEN "shell" ELSE "agent")
+    /\ handoff' = [handoff EXCEPT !.step = "evidence"]
+PGap ==
+    /\ handoff.step = "evidence" /\ handoff.successors = 0 /\ EvidenceGap
+    /\ handoff' = [handoff EXCEPT !.step = "waiting"]
+PEvidence ==
+    /\ handoff.step = "evidence" /\ handoff.successors = 1 /\ RecordEvidence
+    /\ handoff' = [handoff EXCEPT !.step = "bind"]
+
+\* A late provider may appear before the due or after a claim takes the fence.
+PLate ==
+    /\ srv = "up" /\ handoff.case = "late" /\ pane = "shell"
+    /\ handoff.step \in {"waiting", "eligible", "fenced"}
+    /\ pane' = "agent"
+    /\ UNCHANGED <<srv, rec, fresh, stray, launch, input, landed, closing, crashes, lost, exits, handoff>>
+PProbe ==
+    /\ handoff.step \in {"probe", "waiting", "eligible"} /\ ~closing /\ ProbeAgain
+    /\ handoff' = [handoff EXCEPT !.step = "bind"]
+PVetoLive ==
+    /\ srv = "up" /\ handoff.step = "fenced" /\ pane = "agent"
+    /\ closing' = FALSE
+    /\ handoff' = [handoff EXCEPT !.step = "probe"]
+    /\ UNCHANGED <<srv, rec, pane, fresh, stray, launch, input, landed, crashes, lost, exits>>
+PBind ==
+    /\ handoff.step = "bind" /\ Bind
+    /\ handoff' = [handoff EXCEPT !.step = "deliver"]
+PDeliver ==
+    /\ srv = "up" /\ rec = "bound" /\ pane = "agent"
+    /\ handoff.step = "deliver" /\ handoff.original
+    /\ handoff' = [handoff EXCEPT !.step = "done", !.original = FALSE, !.deliveries = @ + 1]
+    /\ UNCHANGED sessionVars
+
+\* A front consumes its due. A user clear requests proof immediately and discards its input.
+PEligible ==
+    /\ srv = "up" /\ handoff.step = "waiting"
+    /\ handoff' = [handoff EXCEPT !.step = "eligible",
+        !.due = IF handoff.case = "clear" THEN @ ELSE @ + 1,
+        !.original = handoff.case # "clear"]
+    /\ UNCHANGED sessionVars
+PFence ==
+    /\ HandoffPolicy = "placed-fixed" /\ srv = "up" /\ handoff.step = "eligible"
+    /\ handoff.case \in {"front", "clear", "late"} /\ pane = "shell"
+    /\ closing' = TRUE
+    /\ handoff' = [handoff EXCEPT !.step = "fenced"]
+    /\ UNCHANGED <<srv, rec, pane, fresh, stray, launch, input, landed, crashes, lost, exits>>
+PClose ==
+    /\ srv = "up" /\ closing /\ handoff.step = "fenced" /\ pane = "shell"
+    /\ handoff' = [handoff EXCEPT !.step = "closed",
+        !.liveCloses = IF pane = "agent" THEN @ + 1 ELSE @]
+    /\ pane' = "closed"
+    /\ UNCHANGED <<srv, rec, fresh, stray, launch, input, landed, closing, crashes, lost, exits>>
+PConfirm ==
+    /\ srv = "up" /\ handoff.step = "closed" /\ pane = "closed"
+    /\ closing' = TRUE
+    /\ handoff' = [handoff EXCEPT !.step = "confirmed"]
+    /\ UNCHANGED <<srv, rec, pane, fresh, stray, launch, input, landed, crashes, lost, exits>>
+PRetire ==
+    /\ srv = "up" /\ handoff.step = "confirmed" /\ OperatorRetire
+    /\ handoff' = [handoff EXCEPT !.step = IF handoff.original THEN "retry" ELSE "done"]
+PWithheld ==
+    /\ srv = "up" /\ handoff.step = "eligible"
+    /\ handoff.case \in {"unreadable", "replaced", "disabled"}
+    /\ handoff' = IF handoff.due < 5 THEN [handoff EXCEPT !.step = "waiting"]
+                   ELSE [handoff EXCEPT !.step = "kept", !.notices = @ + 1]
+    /\ UNCHANGED sessionVars
+
+PCrash ==
+    /\ handoff.step \in {"evidence", "waiting", "eligible", "fenced", "closed", "confirmed", "retry"}
+    /\ Crash
+    /\ handoff' = [handoff EXCEPT !.step =
+         CASE @ = "fenced" -> "eligible" [] @ = "confirmed" -> "closed" [] OTHER -> @]
+PBoot ==
+    /\ Boot
+    /\ handoff' = [handoff EXCEPT !.step =
+         IF @ = "evidence" THEN IF pane = "shell" THEN "waiting" ELSE "probe" ELSE @]
+
+PlacedNext ==
+    /\ \/ PLaunch \/ PCreate \/ PPlace \/ PGap \/ PEvidence \/ PLate \/ PProbe \/ PVetoLive \/ PBind \/ PDeliver
+       \/ PEligible \/ PFence \/ PClose \/ PConfirm \/ PRetire \/ PWithheld \/ PCrash \/ PBoot
+    /\ UNCHANGED rowEndRead
+PlacedSpec == PlacedInit /\ [][PlacedNext]_vars /\ WF_vars(PlacedNext)
+
+PlacedProgress ==
+    (handoff.case \in {"front", "clear"} /\ rec = "placed" /\ handoff.successors = 0)
+        ~> (rec = "retired" \/ handoff.successors = 1)
+PlacedOriginalProgress ==
+    (handoff.case = "front" /\ handoff.step = "retry") ~> (handoff.deliveries = 1)
+PlacedNoticeProgress ==
+    (handoff.case \in {"unreadable", "replaced", "disabled"}) ~> (handoff.notices = 1)
+PlacedProviderSafe == handoff.liveCloses = 0
+PlacedOriginalOnce == handoff.deliveries <= 1 /\ handoff.successors <= 1 /\ handoff.notices <= 1
 ====

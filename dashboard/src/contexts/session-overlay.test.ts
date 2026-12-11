@@ -8,7 +8,6 @@ function makeAgent(overrides: Partial<Agent> = {}): Agent {
     id: "project-agentdesk",
     name: "AgentDesk",
     name_ko: "AgentDesk",
-    department_id: "engineering",
     avatar_emoji: "🤖",
     personality: null,
     status: "idle",
@@ -22,9 +21,8 @@ function makeAgent(overrides: Partial<Agent> = {}): Agent {
 function makeSession(overrides: Partial<DispatchedSession> = {}): DispatchedSession {
   return {
     id: "session-1",
-    session_key: "mac-mini:AgentDesk-codex-adk-cdx-t1485506232256168011",
-    name: "adk-cdx-t1485506232256168011",
-    department_id: "engineering",
+    session_key: "mac-mini:AgentDesk-codex-adk-cdx-t100000000000000073",
+    name: "adk-cdx-t100000000000000073",
     linked_agent_id: "project-agentdesk",
     provider: "codex",
     model: null,
@@ -34,7 +32,7 @@ function makeSession(overrides: Partial<DispatchedSession> = {}): DispatchedSess
     tokens: 10,
     connected_at: 0,
     last_seen_at: 0,
-    thread_channel_id: "1485506232256168011",
+    thread_channel_id: "100000000000000073",
     ...overrides,
   };
 }
@@ -49,7 +47,7 @@ describe("session-overlay", () => {
 
     expect(overlaid[0].status).toBe("working");
     expect(overlaid[0].activity_source).toBe("agentdesk");
-    expect(overlaid[0].current_thread_channel_id).toBe("1485506232256168011");
+    expect(overlaid[0].current_thread_channel_id).toBe("100000000000000073");
     expect(dispatched).toHaveLength(0);
   });
 

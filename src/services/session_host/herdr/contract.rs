@@ -345,6 +345,29 @@ pub(crate) fn created_result(call: &HerdrCall, outcome: HerdrOutcome) -> Created
     }
 }
 
+pub(crate) fn renamed_result(call: &HerdrCall, outcome: HerdrOutcome) -> Result<(), HostError> {
+    let HerdrRequest::WorkspaceRename {
+        workspace_id,
+        label,
+    } = &call.request
+    else {
+        return Err(HostError::Protocol(
+            "rename without workspace.rename".into(),
+        ));
+    };
+    match reply_result(call, outcome)? {
+        HerdrResult::WorkspaceInfo { workspace }
+            if &workspace.workspace_id == workspace_id && &workspace.label == label =>
+        {
+            Ok(())
+        }
+        HerdrResult::WorkspaceInfo { .. } => Err(HostError::Protocol(
+            "workspace rename returned a different workspace or label".into(),
+        )),
+        other => Err(unexpected(&other).into()),
+    }
+}
+
 /// The pane's foreground processes; a reply without the list is not an empty list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ForegroundProcesses {
@@ -367,6 +390,20 @@ pub(crate) fn foreground_result(
                 process_info.shell_pid,
                 listed.unwrap_or(ForegroundProcesses::Unreported),
             ))
+        }
+        other => Err(unexpected(&other).into()),
+    }
+}
+
+pub(crate) fn process_info_result(
+    call: &HerdrCall,
+    outcome: HerdrOutcome,
+    pane_id: &str,
+) -> Result<super::model::HerdrProcessInfo, HostError> {
+    match reply_result(call, outcome)? {
+        HerdrResult::PaneProcessInfo { process_info } => {
+            same_pane(pane_id, &process_info.pane_id)?;
+            Ok(process_info)
         }
         other => Err(unexpected(&other).into()),
     }

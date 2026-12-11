@@ -21,6 +21,7 @@ pub use queued_recovery::v2_channels;
 pub use queued_recovery::{load_pending_queues_checked, queue_holds_source, v2_held_sources};
 
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
+const RECOVERY_LOG_TARGET: &str = module_path!();
 
 /// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -706,6 +707,33 @@ pub fn pending_queue_item_to_intervention(
     }
 }
 
+/// A claimed front and its merged followers as one input whose receipt names every source.
+pub fn joined_intervention(
+    front: PendingQueueItem,
+    followers: &[PendingQueueItem],
+    (wall, instant): (SystemTime, Instant),
+) -> Intervention {
+    let mut joined = pending_queue_item_to_intervention(front, wall, instant);
+    if !followers.is_empty() {
+        joined.source_text_segments = joined.source_text_segments();
+    }
+    for item in followers {
+        let item = pending_queue_item_to_intervention(item.clone(), wall, instant);
+        joined
+            .source_text_segments
+            .extend(item.source_text_segments());
+        joined.text = format!("{}\n{}", joined.text, item.text);
+        joined.pending_uploads.extend(item.pending_uploads);
+        for owner in item.source_message_queued_generations {
+            if !joined.source_message_ids.contains(&owner.message_id) {
+                joined.source_message_ids.push(owner.message_id);
+                joined.source_message_queued_generations.push(owner);
+            }
+        }
+    }
+    joined
+}
+
 pub fn load_channel_pending_dispatch_marker(
     provider: &ProviderKind,
     token_hash: &str,
@@ -764,23 +792,7 @@ pub fn load_pending_queues(
     HashMap<ChannelId, ChannelId>,
 ) {
     let loaded = load_pending_queues_checked(provider, token_hash);
-    queued_recovery::report_scan_errors(provider, &loaded.scan_errors);
-    if !loaded.quarantined.is_empty() {
-        tracing::warn!(
-            provider = provider.as_str(),
-            quarantined_channels = loaded.quarantined.len(),
-            "pending queue recovery kept quarantined channels"
-        );
-        for (channel, error) in &loaded.quarantined {
-            tracing::warn!(channel_id = channel.get(), %error, "pending queue recovery quarantined channel");
-        }
-    }
-    for channel in &loaded.v2_idle {
-        tracing::info!(
-            channel_id = channel.get(),
-            "pending queue recovery left a V2 file holding no input"
-        );
-    }
+    queued_recovery::report_recovery(provider, token_hash, &loaded);
     (loaded.queues, loaded.overrides)
 }
 
@@ -788,7 +800,7 @@ pub fn load_pending_queues(
 pub struct PendingQueueRecovery {
     pub(crate) queues: HashMap<ChannelId, Vec<Intervention>>,
     pub(crate) overrides: HashMap<ChannelId, ChannelId>,
-    pub(crate) quarantined: Vec<(ChannelId, String)>,
+    pub(crate) quarantined: Vec<(ChannelId, queued_recovery::QuarantineReason)>,
     /// V2 files whose retained inputs no owner owes and that hold nothing else; logged, not restored.
     pub(crate) v2_idle: Vec<ChannelId>,
     pub(crate) scan_errors: Vec<String>,

@@ -77,13 +77,14 @@ use crate::services::memory::{
 use crate::services::provider::cancel_requested;
 use output_lifecycle::BridgeOutputOwner;
 pub(super) use panel_lifecycle::record_placeholder_live_event;
+pub use panel_lifecycle::{emit_session_strategy_lifecycle, process_resumed_event};
 use panel_lifecycle::{
     ensure_active_placeholder_card, refresh_session_panel_line_from_lifecycle,
     refresh_task_panel_line_from_dispatch,
 };
 use response_delivery::{
     done_replaces_posted_parts, done_result_requires_full_terminal_replay, no_answer,
-    push_transcript_event, response_portion_after_offset, rollover_parts_stay_posted,
+    response_portion_after_offset, rollover_parts_stay_posted,
     terminal_delivery_response_after_offset,
 };
 use std::collections::VecDeque;
@@ -142,9 +143,7 @@ pub use tmux_runtime::{
     ChannelJudgement, ChannelStop, CommandStop, NativeStop, begin_user_stop, keeps_turn,
 };
 pub use tmux_runtime::{stop_active_turn, stop_active_turn_with_outcome, stop_approved_turn};
-pub(in crate::services::discord) use two_message_panel::{
-    two_message_should_reanchor_panel_on_rollover, two_message_status_edit_generation_is_stale,
-};
+pub(in crate::services::discord) use two_message_panel::two_message_status_edit_generation_is_stale;
 pub(super) use watcher_orphan_cleanup::{
     cleanup_or_preserve_watcher_orphan_spinner,
     should_delete_bridge_created_watcher_orphan_response,
@@ -181,8 +180,7 @@ use memory_lifecycle::{
 };
 pub use memory_lifecycle::{spawn_memory_reflect_task, take_memento_reflect_request};
 use recall_feedback::{
-    analyze_recall_feedback_turn, build_voluntary_feedback_reminder, reminder_transcript_event,
-    transcript_contains_explicit_memento_tool_call,
+    analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
 };
 pub(super) use retry_state::spawn_retry_with_history_with_release;
 use retry_state::{
@@ -438,7 +436,7 @@ pub fn spawn_turn_bridge_with_pin(
         resume_pin_tests::after_bridge_capture(channel_id).await;
         // #3813: observation-only bridge latency spans share `turn_start`.
         let mut bridge_spans = BridgeLatencySpans::starting_at(turn_start);
-        // #3805: pinned panel epoch; create bumps it and completion proves it.
+        // Pin the panel epoch. Panel creation advances it, and completion verifies it.
         let mut status_panel_generation = inflight_state.status_panel_generation;
         inflight_state.long_running_placeholder_active = false;
         let (mut resumed_placeholder_clear_applied, mut entry_was_rowless) = (false, false);
@@ -525,25 +523,6 @@ pub fn spawn_turn_bridge_with_pin(
             .await;
             status_panel_msg_id = None;
         }
-        maybe_create_bridge_separate_status_panel_response(
-            shared_owned.ui.two_message_panel_enabled,
-            single_message_panel_footer_mode,
-            gateway.as_ref(),
-            channel_id,
-            SPINNER[0],
-            &mut current_msg_id,
-            &mut status_panel_msg_id,
-            &mut bridge_created_response_placeholder_msg_id,
-            &mut last_edit_text,
-            &mut inflight_state,
-            &mut status_panel_generation,
-            response_sent_offset,
-            &full_response,
-            &mut status_panel_dirty,
-            &shared_owned,
-            &provider,
-        )
-        .await;
 
         if let Some(dispatch_id) = dispatch_id.as_deref() {
             status_panel_dirty |= refresh_task_panel_line_from_dispatch(
@@ -933,6 +912,7 @@ pub fn spawn_turn_bridge_with_pin(
                 spin_idx,
                 status_panel_generation,
                 preserve_inflight_for_cleanup_retry,
+                body_held_for_child_writer: terminal_outcome_delivery_output.body_held_for_child_writer,
                 tmux_last_offset,
                 watcher_owner_channel_id,
                 bridge_relay_delegated_to_watcher,

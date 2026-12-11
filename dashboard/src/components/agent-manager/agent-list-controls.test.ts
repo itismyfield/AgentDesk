@@ -9,7 +9,7 @@ const entry = (state: HomeAgent["state"], overrides: Partial<Agent>): HomeAgent 
   info: null,
   seenAt: null,
   agent: {
-    id: "a1", name: "Alpha", name_ko: "알파", department_id: null, avatar_emoji: "🤖", personality: null,
+    id: "a1", name: "Alpha", name_ko: "알파", avatar_emoji: "🤖", personality: null,
     status: "idle", stats_tasks_done: 0, stats_tokens: 0, created_at: 0, ...overrides,
   } as Agent,
 });

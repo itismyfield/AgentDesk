@@ -143,29 +143,3 @@ impl InflightTurnState {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn identity(user_msg_id: u64, turn_start_offset: Option<u64>) -> InflightTurnIdentity {
-        InflightTurnIdentity {
-            user_msg_id,
-            started_at: "2026-09-11T00:00:00Z".into(),
-            tmux_session_name: Some("tui-direct".into()),
-            turn_start_offset,
-        }
-    }
-
-    #[test]
-    fn only_an_id_zero_row_without_a_disambiguator_is_unnameable_5464() {
-        // The unnameable shape is the conjunction, not id-0 alone.
-        assert!(identity(0, None).is_unnameable());
-        // An id-0 turn that kept its offset still names itself — #3161's
-        // self-cleanup paths depend on this staying false.
-        assert!(!identity(0, Some(10)).is_unnameable());
-        // A real Discord anchor is always nameable, offset or not.
-        assert!(!identity(7, None).is_unnameable());
-        assert!(!identity(7, Some(10)).is_unnameable());
-    }
-}

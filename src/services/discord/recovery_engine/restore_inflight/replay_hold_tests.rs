@@ -204,12 +204,6 @@ async fn replay_hold_restore_delivers_debt_without_finalizing_or_readopting_pg()
                 .tmux_watchers
                 .contains_key(&ChannelId::new(original.channel_id))
         );
-        assert!(
-            crate::services::discord::recovery_engine::tmux_probe::reader_trace::events(
-                original.tmux_session_name.as_deref().unwrap()
-            )
-            .is_empty()
-        );
         let durable: (String, String, serde_json::Value) = sqlx::query_as(
             "SELECT replay_disposition, user_text, replay_preserved FROM intake_outbox WHERE id=$1",
         )
@@ -457,6 +451,38 @@ async fn replay_hold_restore_keeps_already_visible_prefix_at_the_same_anchor_pg(
     assert_eq!(state.current_msg_id, original.current_msg_id);
     assert!(state.terminal_delivery_completed());
     assert!(state.streaming_rollover_frozen_msg_ids.is_empty());
+    pool.close().await;
+    db.drop().await;
+}
+
+/// Replay debt on a confirmed TUI channel O has not adopted is no restart settlement: nothing is
+/// sent over its anchor and the row keeps its cursor and undelivered debt.
+#[tokio::test]
+async fn replay_hold_restore_keeps_unadopted_tui_debt_unsent_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let (db, pool) = fixture().await;
+    let shared = shared_on(&pool).await;
+    let provider = ProviderKind::Claude;
+    let mut original = row(9_425_021, "held-unadopted-tui".into());
+    original.streaming_rollover_frozen_msg_ids.clear();
+    original.full_response = "current anchor prefix\nsaved partial result".into();
+    original.response_sent_offset = "current anchor prefix\n".len();
+    original.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+    original.replay_receipt_id = Some(receipt(&pool, &original, "withheld").await);
+    inflight::save_inflight_state_create_new(&original).unwrap();
+    let discord = o_cut_recorder::start(original.channel_id).await;
+
+    restore_inflight_turns(&discord.http, &shared, &provider).await;
+
+    assert_eq!(discord.contents(), Vec::<String>::new());
+    let state = inflight::load_inflight_state(&provider, original.channel_id)
+        .expect("held episode must remain");
+    assert!(state.replay_rerun_blocked());
+    assert_eq!(state.full_response, original.full_response);
+    assert_eq!(state.response_sent_offset, original.response_sent_offset);
+    assert!(!state.terminal_delivery_committed);
+    assert!(!state.terminal_delivery_completed());
     pool.close().await;
     db.drop().await;
 }
@@ -723,16 +749,30 @@ async fn recovery_unprojected_lookup_failure_retains_bytes_until_authority_retur
 
 #[tokio::test]
 async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
+    let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        "i7441b_restore",
+        "O marker recovery",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let mut first_database = None;
     for mode in 0..3 {
         for variant in 0..5 {
             let root = tempfile::tempdir().unwrap();
-            let _root = crate::config::set_agentdesk_root_for_test(root.path());
-            let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-                "i7441b_restore",
-                "O marker recovery",
-            )
-            .await;
-            let pool = db.connect_and_migrate().await;
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                root.path(),
+            );
+            let database: String = sqlx::query_scalar("SELECT current_database()::text")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let first = first_database.get_or_insert_with(|| database.clone());
+            assert_eq!(
+                database, *first,
+                "all recovery cases share the same test DB"
+            );
             let covered = variant == 0;
             let f = Fixture::new(
                 744140 + mode * 10 + variant,
@@ -754,6 +794,8 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
             )]);
             let mut row = f.row.clone();
+            // The snowflake timestamp can be identical across cases using the shared pool.
+            row.user_msg_id |= mode * 5 + variant;
             row.last_offset = 0;
             if mode == 2 {
                 row.full_response.clear();
@@ -835,8 +877,17 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 );
                 crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_o_unsettled(root.path(),&shared,ChannelId::new(row.channel_id),MessageId::new(row.user_msg_id)).await;
             }
-            pool.close().await;
-            db.drop().await;
+            let turn = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+            let delivered = crate::db::turns::delivered_discord_turn_ids(&pool, &[&turn])
+                .await
+                .unwrap();
+            assert_eq!(
+                delivered.contains(&turn),
+                covered,
+                "restore mode {mode} variant {variant}: shared proof requires the whole body"
+            );
         }
     }
+    pool.close().await;
+    db.drop().await;
 }

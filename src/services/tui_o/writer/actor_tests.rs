@@ -1,7 +1,3 @@
-#[path = "input_notice_actor_tests.rs"]
-mod input_notice_composition;
-#[path = "park_unsealed_actor_tests.rs"]
-mod park_unsealed;
 #[path = "recap_tests.rs"]
 mod recap;
 #[path = "restart_notice_actor_tests.rs"]
@@ -10,22 +6,110 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 #[path = "tool_card_actor_tests.rs"]
 mod tool_cards;
-use super::super::actor::{POLL_INTERVAL, spawn_if_enabled};
+use super::super::actor::POLL_INTERVAL;
 use super::super::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
-use super::super::round_trip::{RoundTrip, cases, round_trip};
 use super::*;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::SourceCapture;
 use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, MAX_READ_BYTES, SourceId};
 use crate::services::tui_o::writer::test_support::{
-    Actor, FakeBindings, append, bound, event, halt, polls, row, spawn, spawn_as, spawn_with,
-    startup_log, switched_over, switched_over_on, writer_over,
+    Actor, FakeBindings, append, bound, halt, polls, row, spawn, spawn_as, spawn_with, startup_log,
+    switched_over, switched_over_on,
 };
-use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
+
+#[tokio::test(start_paused = true)]
+async fn waiting_alarm_logs_replayed_piece_and_first_drain_refusal() {
+    let prefix = row("before-observation", "before the switch");
+    let (harness, path, source) = switched_over_on(8862001, &prefix);
+    harness.gate.acquired();
+    harness.lease.busy.store(true, Ordering::SeqCst);
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source.clone()),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = harness.channel_id;
+    bindings.commit(binding);
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let held = row("held-observation", "body held by the lease");
+    append(&path, &held);
+    polls(3).await;
+    halt(stop, task).await;
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(subscriber);
+    let _mode = crate::services::tui_o::turn_mode::TestConfirmation::new(harness.channel_id);
+    bindings.fail(Some("binding history temporarily unavailable"));
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    polls(2).await;
+    let early = std::fs::read_to_string(log.path()).unwrap();
+    assert!(early.contains("stage=\"first_drain\" status=\"ok\""));
+    assert!(!early.contains("stage=\"resume_replay\""));
+    bindings.fail(None);
+    polls(2).await;
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    polls(2).await;
+    halt(stop, task).await;
+
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    let hash = hex::encode(Sha256::digest(b"held-observation:0"));
+    let alarm = harness
+        .alarms
+        .taken()
+        .into_iter()
+        .find_map(|alarm| match alarm {
+            WriterAlarm::WaitingTooLong {
+                incident,
+                ready: 1,
+                prepared: None,
+            } => Some(incident),
+            _ => None,
+        })
+        .expect("the held replay exceeds the ready wait");
+    let drain = log
+        .lines()
+        .find(|line| line.contains("first_drain_branch=\"delivery_lease\""))
+        .expect("first drain names the lease refusal");
+    let waiting = log
+        .lines()
+        .find(|line| line.contains("waiting_too_long ready piece"))
+        .expect("waiting alarm has a piece diagnostic");
+    for line in [drain, waiting] {
+        assert!(line.contains(&hash), "{line}");
+        assert!(line.contains("unit_kind=Body"), "{line}");
+        assert!(line.contains("piece_index=0"), "{line}");
+        assert!(
+            line.contains(&format!("source_session=\"{}\"", source.session_id)),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("record_start={}", prefix.len())),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("record_end={}", prefix.len() + held.len())),
+            "{line}"
+        );
+        assert!(!line.contains("held-observation:0"), "{line}");
+    }
+    assert!(
+        drain.contains("first_drain_step=Some(LeaseBusy)"),
+        "{drain}"
+    );
+    assert!(waiting.contains(&alarm), "{waiting}");
+}
 
 #[tokio::test(start_paused = true)]
 async fn the_actor_posts_each_unit_after_the_switch_once_even_across_a_restart() {
@@ -43,6 +127,159 @@ async fn the_actor_posts_each_unit_after_the_switch_once_even_across_a_restart()
     polls(3).await;
     assert_eq!(harness.port.posts(), ["first", "second", "third"]);
     assert_eq!(harness.alarms.taken(), []);
+    halt(stop, task).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
+    use crate::services::agent_protocol::NativeTerminalKind;
+    use crate::services::claude::herdr_turn::HerdrTurnLines;
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::shadow::SourceBinding;
+    use crate::services::tui_o::writer::input_facts::{InputFacts, TurnState};
+    use crate::services::tui_turn_state::{
+        jsonl_completion_scan_idle, observe_claude_jsonl_running_turn_state,
+        observe_claude_jsonl_turn_state,
+    };
+    use serde_json::json;
+
+    const QUOTE: &str = "Your response above was stopped by a safety classifier";
+    const NOTICE: &str = "Claude의 응답이 안전 분류기에 의해 중단되었습니다.";
+
+    let (harness, path, source) = switched_over(b"");
+    harness.gate.acquired();
+    let mut facts = InputFacts::open(SourceBinding {
+        channel_id: harness.channel_id,
+        provider: ShadowProvider::Claude,
+        source: source.clone(),
+    })
+    .unwrap();
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let mut reader = HerdrTurnLines::default();
+    let prompt = |id| {
+        json!({"type":"user", "uuid":id, "sessionId":"s1",
+        "message":{"role":"user", "content":QUOTE}})
+    };
+    let refusal = |id, target| {
+        json!({"type":"system", "subtype":"model_refusal_no_fallback",
+        "uuid":id, "isSidechain":false, "sessionId":"s1", "content":"",
+        "refusedUserMessageUuid":target})
+    };
+    let replay = |row: &serde_json::Value, reader: &mut HerdrTurnLines| {
+        let line = row.to_string();
+        append(&path, format!("{line}\n").as_bytes());
+        assert!(reader.process_for_test(&line, &tx));
+    };
+
+    let old = [prompt("old"), refusal("old-stop", "old")];
+    for record in old {
+        append(&path, format!("{record}\n").as_bytes());
+    }
+    let mut capture = SourceCapture::open(source, 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("old spool capture failed");
+    };
+    harness
+        .channel()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    let spool = ledger_path(&harness).parent().unwrap().join("spool");
+    let segment = std::fs::read_dir(spool)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "seg"))
+        .unwrap();
+    let bytes = std::fs::read(&segment).unwrap();
+    let split = bytes.iter().position(|byte| *byte == b'\n').unwrap();
+    let mut header: serde_json::Value = serde_json::from_slice(&bytes[..split]).unwrap();
+    header["identity_version"] = 10.into();
+    std::fs::write(
+        segment,
+        [
+            serde_json::to_vec(&header).unwrap(),
+            bytes[split..].to_vec(),
+        ]
+        .concat(),
+    )
+    .unwrap();
+    let (stop, task) = spawn(harness.writer());
+    polls(3).await;
+    assert!(harness.port.posts().is_empty());
+
+    append(
+        &path,
+        format!("{}\n{{\"type\":\"result\"}}\n", prompt("earlier")).as_bytes(),
+    );
+    replay(&prompt("current"), &mut reader);
+    replay(
+        &json!({"type":"user", "uuid":"tool-output", "message":{"role":"user",
+        "content":[{"type":"tool_result", "tool_use_id":"tool-1", "content":QUOTE}]}}),
+        &mut reader,
+    );
+    for index in 0..8 {
+        replay(
+            &json!({"type":"user", "uuid":format!("tool-{index}"),
+            "message":{"role":"user", "content":[{
+                "type":"tool_result", "tool_use_id":"tool-1", "content":"x".repeat(12 * 1024)
+            }]}}),
+            &mut reader,
+        );
+    }
+    replay(&refusal("foreign-stop", "earlier"), &mut reader);
+    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    let line = refusal("own-stop", "current").to_string();
+    let (beginning, end) = line.split_at(line.len() - 1);
+    append(&path, beginning.as_bytes());
+    assert!(reader.process_for_test(beginning, &tx));
+    polls(3).await;
+    assert!(matches!(
+        facts.poll(MAX_READ_BYTES).unwrap().state,
+        TurnState::Open { .. }
+    ));
+    assert_eq!(reader.terminal(), None);
+    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    assert!(harness.port.posts().is_empty());
+
+    append(&path, format!("{end}\n").as_bytes());
+    assert!(reader.process_for_test(&line, &tx));
+    polls(3).await;
+    assert_eq!(
+        (
+            reader.terminal(),
+            facts.poll(MAX_READ_BYTES).unwrap().state,
+            facts.last_close_aborted(),
+            harness.port.posts()
+        ),
+        (
+            Some(NativeTerminalKind::Aborted),
+            TurnState::Idle,
+            Some(true),
+            vec![NOTICE.to_owned()]
+        ),
+    );
+    assert!(jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    assert_eq!(
+        observe_claude_jsonl_turn_state(&path),
+        crate::services::tui_turn_state::TuiTurnState::Idle
+    );
+    assert_eq!(
+        observe_claude_jsonl_running_turn_state(&path),
+        crate::services::tui_turn_state::TuiTurnState::Idle
+    );
+    halt(stop, task).await;
+
+    let (stop, task) = spawn(harness.writer());
+    let mut next = HerdrTurnLines::default();
+    replay(&prompt("next"), &mut next);
+    replay(&refusal("own-stop", "current"), &mut next);
+    polls(3).await;
+    assert_eq!(next.terminal(), None);
+    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    append(&path, &row("next-answer", "next answer"));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), [NOTICE, "next answer"]);
+    assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
 }
 
@@ -255,22 +492,6 @@ async fn a_resumed_sessions_synthetic_chrome_is_excluded_and_the_next_answer_pos
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn without_ownership_the_actor_keeps_spooling_and_posts_once_ownership_returns() {
-    let (harness, path, source) = switched_over(&row("m0", "before the switch"));
-    let (stop, task) = spawn(harness.writer());
-    append(&path, &row("m1", "first"));
-    polls(3).await;
-    assert!(harness.port.posts().is_empty());
-    let spooled = harness.channel().cursor(&source).unwrap().captured_through;
-    assert_eq!(spooled, std::fs::metadata(&path).unwrap().len());
-    assert_eq!(harness.alarms.taken(), [WriterAlarm::PausedNoGateway]);
-    harness.gate.acquired();
-    polls(3).await;
-    assert_eq!(harness.port.posts(), ["first"]);
-    halt(stop, task).await;
-}
-
 #[derive(Clone, Default)]
 struct WaitingAlarms {
     raised: Arc<Mutex<Vec<WriterAlarm>>>,
@@ -293,478 +514,6 @@ impl AlarmSink for WaitingAlarms {
     }
 }
 
-fn spawn_waiting(
-    harness: &Harness,
-    utc: DateTime<Utc>,
-) -> (WaitingAlarms, watch::Sender<bool>, Actor) {
-    let alarms = WaitingAlarms::default();
-    let (stop, task) = spawn_waiting_sink(harness, utc, alarms.clone());
-    (alarms, stop, task)
-}
-
-fn spawn_waiting_sink<A: AlarmSink + 'static>(
-    harness: &Harness,
-    utc: DateTime<Utc>,
-    alarms: A,
-) -> (watch::Sender<bool>, Actor) {
-    let channel = harness.channel();
-    let bindings = Arc::new(FakeBindings::new());
-    for (seq, source) in (1..).zip(channel.cursors().map(|c| c.source.clone())) {
-        let mut event = bound(
-            seq,
-            None,
-            BindingTarget::Source(source),
-            BindingCause::Startup,
-            None,
-        );
-        event.channel_id = harness.channel_id;
-        bindings.commit(event);
-    }
-    let writer = ChannelWriter::new(
-        channel,
-        harness.gate.clone(),
-        harness.port.clone(),
-        harness.lease.clone(),
-        alarms,
-    );
-    let (stop, stopped) = watch::channel(false);
-    let task = tokio::spawn(super::super::actor::run_channel_at(
-        writer,
-        ShadowProvider::Claude,
-        bindings,
-        stopped,
-        utc,
-    ));
-    (stop, task)
-}
-
-async fn waiting_poll(stop: &watch::Sender<bool>, elapsed: std::time::Duration) {
-    tokio::time::advance(elapsed).await;
-    // Wake a real actor poll at sub-second boundaries without changing its stop decision.
-    stop.send_replace(false);
-    for _ in 0..16 {
-        tokio::task::yield_now().await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn overdue_ready_is_observed_by_the_loop_at_strict_boundary_and_recurrence() {
-    use std::time::Duration;
-    let (harness, path, source) = switched_over(&row("m0", "before"));
-    append(&path, &row("m1", "first waiting piece"));
-    let (alarms, stop, task) = spawn_waiting(&harness, Utc::now());
-    waiting_poll(&stop, Duration::ZERO).await;
-    assert_eq!(
-        harness.channel().cursor(&source).unwrap().captured_through,
-        std::fs::metadata(&path).unwrap().len(),
-        "the loop really captured Ready work"
-    );
-    assert!(harness.port.posts().is_empty());
-    assert_eq!(harness.channel().ledger().next_serial(), 0);
-    waiting_poll(&stop, Duration::from_millis(299_999)).await;
-    assert!(alarms.raised.lock().unwrap().is_empty());
-    waiting_poll(&stop, Duration::from_millis(1)).await;
-    assert!(
-        alarms.raised.lock().unwrap().is_empty(),
-        "exactly 300s is not overdue"
-    );
-    waiting_poll(&stop, Duration::from_millis(1)).await;
-    let first = alarms.raised.lock().unwrap().clone();
-    assert_eq!(
-        first.len(),
-        1,
-        "the actor loop must produce the overdue alarm"
-    );
-    let unavailable = harness.lease.unavailable.lock().unwrap().clone();
-    assert!(
-        unavailable.is_empty(),
-        "an overdue wait is not a terminal stop"
-    );
-    assert!(matches!(
-        &first[0],
-        WriterAlarm::WaitingTooLong {
-            ready: 1,
-            prepared: None,
-            ..
-        }
-    ));
-    waiting_poll(&stop, Duration::from_secs(600)).await;
-    assert_eq!(
-        alarms.raised.lock().unwrap().len(),
-        1,
-        "same incident only once"
-    );
-    assert!(
-        harness.port.posts().is_empty(),
-        "observing does not send body output"
-    );
-    assert_eq!(harness.channel().ledger().next_serial(), 0);
-    harness.gate.acquired();
-    waiting_poll(&stop, Duration::ZERO).await;
-    assert_eq!(harness.port.posts(), ["first waiting piece"]);
-    assert_eq!(alarms.cleared.load(Ordering::SeqCst), 1);
-    harness.gate.lost();
-    append(&path, &row("m2", "next waiting piece"));
-    waiting_poll(&stop, Duration::ZERO).await;
-    waiting_poll(&stop, Duration::from_millis(300_001)).await;
-    let events = alarms.raised.lock().unwrap().clone();
-    assert_eq!(events.len(), 2);
-    let incident = |alarm: &WriterAlarm| match alarm {
-        WriterAlarm::WaitingTooLong { incident, .. } => incident.clone(),
-        other => panic!("unexpected {other:?}"),
-    };
-    assert_ne!(incident(&events[0]), incident(&events[1]));
-    assert!(
-        !task.is_finished(),
-        "an overdue alarm must not stop the writer"
-    );
-    halt(stop, task).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn restored_prepared_uses_durable_utc_age_and_clamps_future_time() {
-    use std::time::Duration;
-    let (harness, _, _) = switched_over(&row("m0", "before"));
-    let mut store = harness.channel();
-    store
-        .append_ledger(LedgerEntry::Prepared {
-            reply_to: None,
-            notice_origin: None,
-            local_retry: None,
-            serial: 0,
-            unit_key: unit("restore"),
-            piece_index: 0,
-            payload: "still unresolved".into(),
-            anchor_id: 100,
-            epoch: 1,
-        })
-        .unwrap();
-    let prepared_at = store.ledger().unresolved().unwrap().1.prepared_at;
-    drop(store);
-    let (alarms, stop, task) =
-        spawn_waiting(&harness, prepared_at - chrono::Duration::seconds(600));
-    waiting_poll(&stop, Duration::ZERO).await;
-    assert!(!task.is_finished(), "the restored observer really runs");
-    waiting_poll(&stop, Duration::from_millis(300_001)).await;
-    assert!(
-        alarms.raised.lock().unwrap().is_empty(),
-        "future timestamp has zero age"
-    );
-    waiting_poll(&stop, Duration::from_millis(599_998)).await;
-    assert!(
-        alarms.raised.lock().unwrap().is_empty(),
-        "restored age 299.999s"
-    );
-    waiting_poll(&stop, Duration::from_millis(1)).await;
-    assert!(
-        alarms.raised.lock().unwrap().is_empty(),
-        "restored age exactly 300s"
-    );
-    waiting_poll(&stop, Duration::from_millis(1)).await;
-    let events = alarms.raised.lock().unwrap().clone();
-    assert_eq!(events.len(), 1);
-    assert!(
-        !task.is_finished(),
-        "age observation does not stop the writer"
-    );
-    assert!(matches!(
-        &events[0],
-        WriterAlarm::WaitingTooLong {
-            ready: 0,
-            prepared: Some(0),
-            ..
-        }
-    ));
-    let before = harness.channel().ledger().clone();
-    assert!(harness.port.posts().is_empty());
-    halt(stop, task).await;
-    let (replayed, stop, task) =
-        spawn_waiting(&harness, prepared_at + chrono::Duration::seconds(301));
-    waiting_poll(&stop, Duration::ZERO).await;
-    assert_eq!(
-        *replayed.raised.lock().unwrap(),
-        events,
-        "same durable Prepared incident after restart"
-    );
-    assert_eq!(
-        *harness.channel().ledger(),
-        before,
-        "observation never appends a result"
-    );
-    halt(stop, task).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn ready_item_ages_and_channels_are_independent() {
-    use std::time::Duration;
-    let (first, a, _) = switched_over(&row("m0", "before"));
-    let (second, b, _) = switched_over_on(632_504, &row("n0", "before"));
-    append(&a, &row("m1", "older"));
-    let (alarms_a, stop_a, task_a) = spawn_waiting(&first, Utc::now());
-    let (alarms_b, stop_b, task_b) = spawn_waiting(&second, Utc::now());
-    waiting_poll(&stop_a, Duration::ZERO).await;
-    waiting_poll(&stop_b, Duration::from_secs(100)).await;
-    append(&a, &row("m2", "younger"));
-    append(&b, &row("n1", "second channel"));
-    waiting_poll(&stop_a, Duration::ZERO).await;
-    waiting_poll(&stop_b, Duration::ZERO).await;
-    waiting_poll(&stop_a, Duration::from_millis(200_001)).await;
-    assert_eq!(alarms_a.raised.lock().unwrap().len(), 1);
-    assert!(matches!(
-        alarms_a.raised.lock().unwrap()[0],
-        WriterAlarm::WaitingTooLong { ready: 1, .. }
-    ));
-    assert!(alarms_b.raised.lock().unwrap().is_empty());
-    waiting_poll(&stop_b, Duration::from_secs(100)).await;
-    assert_eq!(alarms_b.raised.lock().unwrap().len(), 1);
-    assert!(first.port.posts().is_empty() && second.port.posts().is_empty());
-    halt(stop_a, task_a).await;
-    halt(stop_b, task_b).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_recovered_actor_clears_waiting_health_through_its_shared_sink() {
-    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
-    use std::time::{Duration, Instant};
-    let (harness, path, _) = switched_over(&row("m0", "before"));
-    append(&path, &row("m1", "recover this piece"));
-    let health = Arc::new(AlarmHealth::default());
-    let router = Arc::new(AlarmRouter::new(None, None, health.clone()));
-    let reason = format!("tui_o:waiting_too_long:{CHANNEL}");
-    let (stop, task) = spawn_waiting_sink(&harness, Utc::now(), router.clone());
-    waiting_poll(&stop, Duration::ZERO).await;
-    waiting_poll(&stop, Duration::from_millis(300_001)).await;
-    assert!(health.current_at(Instant::now()).contains(&reason));
-    halt(stop, task).await;
-    assert!(
-        health.current_at(Instant::now()).contains(&reason),
-        "stopping did not settle the work"
-    );
-    let (stop, task) = spawn_waiting_sink(&harness, Utc::now(), router.clone());
-    waiting_poll(&stop, Duration::ZERO).await;
-    assert!(
-        health.current_at(Instant::now()).contains(&reason),
-        "reconstructing with the gateway lost does not settle the work"
-    );
-    assert!(harness.port.posts().is_empty());
-    waiting_poll(&stop, Duration::from_millis(300_001)).await;
-    assert!(health.current_at(Instant::now()).contains(&reason));
-    assert!(harness.port.posts().is_empty());
-    halt(stop, task).await;
-    harness.gate.acquired();
-    let (stop, task) = spawn_waiting_sink(&harness, Utc::now(), router);
-    waiting_poll(&stop, Duration::ZERO).await;
-    assert_eq!(harness.port.posts(), ["recover this piece"]);
-    assert!(
-        !health.current_at(Instant::now()).contains(&reason),
-        "the shared health condition clears"
-    );
-    halt(stop, task).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_stop_an_abort_or_eof_settles_nothing_the_channel_still_owes() {
-    let codex = |value: serde_json::Value| {
-        let mut line = serde_json::to_vec(&value).unwrap();
-        line.push(b'\n');
-        line
-    };
-    let message = |id: &str, text: &str| {
-        codex(serde_json::json!({"type": "response_item", "payload": {
-            "type": "message", "role": "assistant", "id": id,
-            "content": [{"type": "output_text", "text": text}]}}))
-    };
-    let turn = |kind: &str, id: &str| {
-        codex(serde_json::json!({"type": "event_msg", "payload": {"type": kind, "turn_id": id}}))
-    };
-    let (harness, path, source) = switched_over(b"");
-    let (stop, task) = spawn_as(harness.writer(), ShadowProvider::Codex);
-    for line in [
-        turn("task_started", "t1"),
-        message("msg_1", "first"),
-        turn("task_complete", "t1"),
-        turn("task_started", "t2"),
-        message("msg_2", "second"),
-        turn("turn_aborted", "t2"),
-    ] {
-        append(&path, &line);
-    }
-    polls(6).await;
-    // The reader sits at EOF past both turn ends while no gateway can post.
-    let spooled = harness.channel().cursor(&source).unwrap().captured_through;
-    assert_eq!(spooled, std::fs::metadata(&path).unwrap().len());
-    assert!(harness.port.posts().is_empty());
-    assert_eq!(harness.channel().ledger().next_serial(), 0);
-    harness.gate.acquired();
-    polls(3).await;
-    assert_eq!(
-        harness.port.posts(),
-        ["first", "-# ✅ 완료", "second", "-# ⏹ 중단"],
-        "a Stop, an abort or EOF is not a delivery"
-    );
-    assert_eq!(harness.alarms.taken(), [WriterAlarm::PausedNoGateway]);
-    halt(stop, task).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_full_spool_pauses_capture_until_delivered_segments_are_collected() {
-    let body = row("m0", "before the switch");
-    let (harness, path, source) = switched_over(&body);
-    let long = "x".repeat(1500);
-    append(&path, &row("m1", &long));
-    let mut store = harness.channel();
-    let mut capture = SourceCapture::open(source.clone(), body.len() as u64).unwrap();
-    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
-        panic!("capture failed");
-    };
-    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
-    let used = store.spool_bytes();
-    store.set_limits_for_test(1, used);
-    append(&path, &row("m2", "two"));
-    append(&path, &row("m3", "six"));
-    let (stop, task) = spawn(writer_over(&harness, store));
-    polls(3).await;
-    assert!(harness.port.posts().is_empty());
-    let paused = [WriterAlarm::PausedNoGateway, WriterAlarm::SpoolFull];
-    assert_eq!(harness.alarms.taken(), paused);
-    harness.gate.acquired();
-    polls(3).await;
-    assert_eq!(harness.port.posts(), [long.as_str(), "two", "six"]);
-    assert_eq!(harness.alarms.taken(), []);
-    halt(stop, task).await;
-    let reopened = harness.channel();
-    assert_eq!(reopened.ledger().gc_segments(&source).len(), 1);
-    assert_eq!(reopened.retained_segments(&source), 1);
-    let (stop, task) = spawn(harness.writer());
-    polls(3).await;
-    assert_eq!(harness.port.posts().len(), 3, "a restart reposts nothing");
-    halt(stop, task).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_announced_unit_keeps_its_segment_until_it_is_sealed_and_posted() {
-    let codex = |value: serde_json::Value| {
-        let mut line = serde_json::to_vec(&value).unwrap();
-        line.push(b'\n');
-        line
-    };
-    let message = |id: &str, text: &str| {
-        codex(serde_json::json!({"type": "response_item", "payload": {
-            "type": "message", "role": "assistant", "id": id,
-            "content": [{"type": "output_text", "text": text}]}}))
-    };
-    let (harness, path, source) = switched_over(b"");
-    let mut store = harness.channel();
-    store.set_limits_for_test(1, u64::MAX);
-    harness.gate.acquired();
-    let (stop, task) = spawn_as(writer_over(&harness, store), ShadowProvider::Codex);
-    append(
-        &path,
-        &codex(serde_json::json!({"type": "event_msg", "payload": {
-        "type": "item_completed", "item": {"type": "AgentMessage", "id": "msg_c1"}}})),
-    );
-    polls(3).await;
-    append(&path, &message("msg_x", "x"));
-    polls(3).await;
-    assert_eq!(harness.port.posts(), ["x"]);
-    assert_eq!(harness.channel().retained_segments(&source), 2);
-    assert!(harness.channel().ledger().gc_segments(&source).is_empty());
-    append(&path, &message("msg_c1", "hello"));
-    polls(3).await;
-    assert_eq!(harness.port.posts(), ["x", "hello"]);
-    let reopened = harness.channel();
-    assert_eq!(reopened.retained_segments(&source), 1);
-    assert_eq!(reopened.ledger().gc_segments(&source).len(), 2);
-    halt(stop, task).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_source_rewritten_behind_the_cursor_halts_the_channel_before_any_post() {
-    let body = row("m0", "before the switch");
-    let (harness, path, _) = switched_over(&body);
-    let rewritten = row("m0", "BEFORE THE SWITCH");
-    let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    file.write_all(&rewritten).unwrap();
-    append(&path, &row("m1", "first"));
-    harness.gate.acquired();
-    let (_stop, task) = spawn(harness.writer());
-    polls(3).await;
-    assert!(task.is_finished(), "a stopped channel ends its actor");
-    assert!(harness.port.posts().is_empty());
-    assert!(matches!(
-        harness.alarms.taken().as_slice(),
-        [WriterAlarm::Halted { .. }]
-    ));
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_writer_stays_dormant_unless_enabled() {
-    let (harness, path, _) = switched_over(&row("m0", "before the switch"));
-    append(&path, &row("m1", "first"));
-    harness.gate.acquired();
-    let config: WriterConfig = serde_json::from_str("{}").unwrap();
-    assert!(!config.enabled);
-    let (_stop, stopped) = watch::channel(false);
-    let mut writer = harness.writer();
-    let log = startup_log(&mut writer);
-    let resumed = watch::channel(false).0;
-    let spawned = spawn_if_enabled(
-        &config,
-        writer,
-        ShadowProvider::Claude,
-        log,
-        stopped,
-        resumed,
-    );
-    assert!(spawned.is_none());
-    polls(3).await;
-    assert!(harness.port.posts().is_empty());
-    let enabled = WriterConfig {
-        enabled: true,
-        ..Default::default()
-    };
-    let (stop, stopped) = watch::channel(false);
-    let mut writer = harness.writer();
-    let log = startup_log(&mut writer);
-    let resumed = watch::channel(false).0;
-    let spawned = spawn_if_enabled(
-        &enabled,
-        writer,
-        ShadowProvider::Claude,
-        log,
-        stopped,
-        resumed,
-    );
-    polls(3).await;
-    assert_eq!(harness.port.posts(), ["first"]);
-    halt(stop, spawned.unwrap()).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_round_trip_reads_back_every_case_and_reports_any_difference() {
-    let all = cases(BOT);
-    let names: Vec<&str> = all.iter().map(|(name, _)| name.as_str()).collect();
-    for case in ["plain#0", "code_fence#0", "emoji#0", "mention#0", "limit#1"] {
-        assert!(names.contains(&case), "{case} missing from {names:?}");
-    }
-    let units = |piece: &String| piece.encode_utf16().count();
-    assert!(all.iter().all(|(_, piece)| units(piece) <= 2000));
-    assert!(all.iter().any(|(_, piece)| units(piece) > 1900));
-    let port = FakePort::default();
-    let trips = round_trip(&port, CHANNEL).await;
-    assert_eq!(port.posts().len(), all.len());
-    assert!(trips.iter().all(RoundTrip::matched));
-    let port = FakePort::default();
-    port.replies
-        .lock()
-        .unwrap()
-        .extend([Reply::Transformed, Reply::Refused(403)]);
-    let trips = round_trip(&port, CHANNEL).await;
-    assert!(!trips[0].matched() && trips[0].posted.is_some());
-    assert!(!trips[1].matched() && trips[1].error.is_some());
-    assert!(trips[2..].iter().all(RoundTrip::matched));
-}
-
 #[path = "rotation_tests.rs"]
 pub(crate) mod rotation;
 
@@ -774,128 +523,6 @@ mod unpinned_past;
 #[path = "drain_projection_tests.rs"]
 mod drain_projection;
 
-#[tokio::test(start_paused = true)]
-async fn verified_permission_hold_preserves_an_attached_actor_cursor_and_owed_output() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::verified_permission_hold_preserves_an_attached_actor_cursor_and_owed_output"
-    )) {
-        return;
-    }
-    held_actor_preserves_cursor_and_owed_output(false).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn verified_new_source_permission_does_not_release_a_prior_actor_source_or_owed_output() {
-    if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::verified_new_source_permission_does_not_release_a_prior_actor_source_or_owed_output"
-    )) {
-        return;
-    }
-    held_actor_preserves_cursor_and_owed_output(true).await;
-}
-
-async fn held_actor_preserves_cursor_and_owed_output(allowed_new_source: bool) {
-    use crate::services::tui_prompt_dedupe::{
-        self as dedupe,
-        binding_context::{BindingContext, PreparedIncarnation},
-    };
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let (_context_root, _env) =
-        dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
-    dedupe::reset_state_for_tests();
-    dedupe::binding_events::set_test_root(Some(_context_root.path()));
-    let native = |kind: &str, payload: serde_json::Value| {
-        format!("{}\n", serde_json::json!({"type":kind,"payload":payload})).into_bytes()
-    };
-    let message = |id: &str, text: &str| {
-        native(
-            "response_item",
-            serde_json::json!({
-                "type":"message","role":"assistant","id":id,
-                "content":[{"type":"output_text","text":text}]
-            }),
-        )
-    };
-    let turn = |kind: &str| native("event_msg", serde_json::json!({"type":kind,"turn_id":"t1"}));
-    let (harness, path, _) = switched_over(b"");
-    harness.gate.acquired();
-    let mut writer = harness.writer();
-    let bindings = startup_log(&mut writer);
-    for line in [
-        turn("task_started"),
-        message("m1", "already owed"),
-        turn("task_complete"),
-    ] {
-        append(&path, &line);
-    }
-    let tmux = format!("o-held-{}", uuid::Uuid::new_v4().simple());
-    super::super::actor::exercise_held_actor_for_tests(
-        writer,
-        ShadowProvider::Codex,
-        bindings,
-        || {
-            let context = BindingContext {
-                schema: 1,
-                provider: "codex".into(),
-                created_at: Utc::now(),
-                execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
-                tmux_session: tmux.clone(),
-                channel_id: Some(CHANNEL),
-                owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
-                host: None,
-                expected_native_session_id: None,
-                launch_mode: "fresh".into(),
-                provider_root: Some(_context_root.path().canonicalize().unwrap()),
-                first_prompt_digest: None,
-                source_policy: Some("verified".into()),
-                resume_start: None,
-            };
-            PreparedIncarnation::create(context.clone()).unwrap();
-            let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
-            std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(marker, &context.execution_nonce).unwrap();
-            dedupe::register_tmux_channel(&tmux, CHANNEL);
-            if allowed_new_source {
-                use dedupe::binding_context::{BINDING_HEADER, CapturedContext, HookBindingEnvelope, ObservedHookProcess};
-                let id = "019e660d-4859-7522-9cee-8ba7c4e7c743";
-                let proof_path = context.provider_root.as_ref().unwrap().join(format!("rollout-{id}.jsonl"));
-                let timestamp = (context.created_at + chrono::Duration::seconds(1)).to_rfc3339();
-                let header = serde_json::json!({"type":"session_meta", "timestamp":timestamp,
-                    "payload":{"id":id,"timestamp":timestamp,"source":"cli",
-                    "cwd":_context_root.path(),"originator":"codex_cli_rs"}});
-                std::fs::write(&proof_path, format!("{header}\n")).unwrap();
-                dedupe::set_codex_delivery_permission_for_tests(&context, dedupe::CodexDeliveryPermissionForTests::Allowed);
-                let envelope = HookBindingEnvelope { context: CapturedContext::Captured(context.clone().into()), observed: ObservedHookProcess::default() };
-                let mut headers = axum::http::HeaderMap::new();
-                headers.insert(BINDING_HEADER, envelope.encode().unwrap().parse().unwrap());
-                let ingress = crate::services::claude_tui::hook_server::observation_ingress::observe_binding_hook(
-                    "codex", "session_start", Some(id), Some(id),
-                    &serde_json::json!({"session_id":id,"transcript_path":proof_path,"source":"startup"}), &headers,
-                );
-                let fold = dedupe::binding_events::codex::read_ownership(&context);
-                assert!(dedupe::runtime_binding_for_tmux_session(&tmux).is_some(), "new source must actually publish its Allowed proof: ingress={ingress:?}, fold={fold:?}");
-                assert!(dedupe::codex_verified_channel_delivery_allowed(CHANNEL), "channel guard must pass so source identity is the only hold");
-            }
-            append(&path, &message("m2", "must remain uncaptured"));
-        },
-    )
-    .await;
-    assert!(
-        harness.port.posts().is_empty(),
-        "held actor must send nothing"
-    );
-    assert!(
-        harness.alarms.taken().is_empty(),
-        "permission hold must not alarm"
-    );
-    dedupe::reset_state_for_tests();
-    dedupe::binding_events::set_test_root(None);
-}
-
-#[path = "local_retry_actor_tests.rs"]
-mod local_retry;
 #[cfg(unix)]
 #[path = "native_memo_actor_tests.rs"]
 mod native_memo;

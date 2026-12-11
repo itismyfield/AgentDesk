@@ -165,6 +165,13 @@ fn start(seconds: u64) -> ProcessStart {
     }
 }
 
+fn workspace_renamed(request: &Value) -> Value {
+    json!({"type": "workspace_info", "workspace": {
+        "workspace_id": request["params"]["workspace_id"], "label": request["params"]["label"],
+        "pane_count": 1, "tab_count": 1
+    }})
+}
+
 fn reply(request: &Value, answers: &Answers) -> Value {
     let method = request["method"].as_str().unwrap_or("");
     if let Some(results) = answers.lock().unwrap().get_mut(method) {
@@ -176,6 +183,7 @@ fn reply(request: &Value, answers: &Answers) -> Value {
         return json!({"id": request["id"], "result": result});
     }
     let result = match method {
+        "workspace.rename" => workspace_renamed(request),
         "pane.process_info" => json!({"type": "pane_process_info", "process_info": {
             "pane_id": PANE, "shell_pid": SHELL, "foreground_process_group_id": PROVIDER,
             "foreground_processes": [{"pid": PROVIDER, "name": "claude"}]
@@ -686,6 +694,7 @@ pub fn native_server_child() -> bool {
         let result = match request["method"].as_str().unwrap() {
             "ping" => json!({"type":"pong","version":"0.9.3","protocol":22}),
             "workspace.create" => json!({"type":"workspace_created","root_pane":pane}),
+            "workspace.rename" => workspace_renamed(&request),
             "pane.process_info" => {
                 json!({"type":"pane_process_info","process_info":{"pane_id":"w1:p1","shell_pid":std::process::id(),"foreground_process_group_id":std::process::id(),"foreground_processes":[]}})
             }

@@ -19,11 +19,14 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::turn_mode::{TurnConfig, transcript_turns};
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::activation::test_hook::{self, Step};
-use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
+#[cfg(unix)]
+use crate::services::tui_o::writer::adoption::LegacyCursor;
+use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::late_adopt;
+#[cfg(unix)]
 use poise::serenity_prelude as serenity;
 
 /// Binds as the hook writer would; reads are counted so a bind can land after the baseline.
@@ -360,11 +363,13 @@ async fn gateway_takeover() {
 }
 
 /// Legacy's delivery for a Claude transcript: its cursor at EOF and the frontier the test sets.
+#[cfg(unix)]
 struct Delivered {
     path: std::path::PathBuf,
     frontier: std::sync::atomic::AtomicU64,
 }
 
+#[cfg(unix)]
 impl LegacyView for Delivered {
     fn started(&self) -> bool {
         true
@@ -388,22 +393,31 @@ impl LegacyView for Delivered {
 }
 
 /// Discord's REST API as the writer's port meets it, recording each posted message's content.
+#[cfg(unix)]
 struct Rest {
     http: Arc<serenity::Http>,
     posts: Arc<Mutex<Vec<String>>>,
+    release_posts: watch::Sender<bool>,
     server: tokio::task::AbortHandle,
 }
 
+#[cfg(unix)]
 impl Rest {
-    async fn start(channel: u64) -> Self {
+    const BOT_ID: u64 = 1;
+
+    async fn start(channel: u64, reply: &'static str) -> Self {
         use axum::{body::Bytes, http::Method, http::Uri, response::IntoResponse};
         let posts: Arc<Mutex<Vec<String>>> = Arc::default();
         let recorded = Arc::clone(&posts);
+        let (release_posts, released) = watch::channel(false);
+        let messages_path = format!("/channels/{channel}/messages");
         let app = axum::Router::new().fallback(axum::routing::any(
             move |method: Method, uri: Uri, body: Bytes| {
                 let recorded = Arc::clone(&recorded);
+                let mut released = released.clone();
+                let creates_message = method == Method::POST && uri.path().ends_with(&messages_path);
                 async move {
-                    let bot = json!({"id": "1", "username": "o-bot", "discriminator": "0001",
+                    let bot = json!({"id": Self::BOT_ID.to_string(), "username": "o-bot", "discriminator": "0001",
                         "avatar": null, "bot": true});
                     if uri.path().ends_with("/users/@me") {
                         return axum::Json(bot).into_response();
@@ -414,9 +428,18 @@ impl Rest {
                     let payload: serde_json::Value =
                         serde_json::from_slice(&body).unwrap_or_default();
                     let content = payload["content"].as_str().unwrap_or_default().to_owned();
-                    let mut posts = recorded.lock().unwrap();
-                    posts.push(content.clone());
-                    let message = json!({"id": (900_001 + posts.len() as u64).to_string(),
+                    let id = {
+                        let mut posts = recorded.lock().unwrap();
+                        posts.push(content.clone());
+                        900_001 + posts.len() as u64
+                    };
+                    if creates_message
+                        && content.contains(reply)
+                        && released.wait_for(|ready| *ready).await.is_err()
+                    {
+                        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let message = json!({"id": id.to_string(),
                         "channel_id": channel.to_string(), "content": content, "author": bot,
                         "timestamp": "2026-11-01T00:00:00+00:00", "edited_timestamp": null,
                         "tts": false, "mention_everyone": false, "mentions": [],
@@ -436,6 +459,7 @@ impl Rest {
         Self {
             http: Arc::new(http),
             posts,
+            release_posts,
             server: server.abort_handle(),
         }
     }
@@ -446,6 +470,7 @@ impl Rest {
     }
 }
 
+#[cfg(unix)]
 async fn within(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
     for _ in 0..seconds * 20 {
         if ready() {
@@ -458,6 +483,7 @@ async fn within(seconds: u64, mut ready: impl FnMut() -> bool) -> bool {
 
 /// Through the real gateway writer, a new Discord turn holds the mailbox and a Row as the next
 /// transcript binds: O takes it, posts its answer once over REST, and Legacy sends none.
+#[cfg(unix)]
 #[test]
 fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -468,11 +494,13 @@ fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg
     runtime.block_on(busy_takeover());
 }
 
+#[cfg(unix)]
 async fn busy_takeover() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
-    use crate::services::tui_o::store::InitOrigin;
+    use crate::services::tui_o::shadow::{UnitKey, UnitKind};
+    use crate::services::tui_o::store::{InitOrigin, delivery_evidence};
     use crate::services::tui_o::writer::host;
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     let fixture = TestPostgresDb::create().await;
@@ -480,7 +508,8 @@ async fn busy_takeover() {
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = 64_700_511;
-    let rest = Rest::start(channel).await;
+    let reply = "the new turn's answer";
+    let rest = Rest::start(channel, reply).await;
     let _reserved = reserve_as("claude", &[channel]);
     let session = "c1a0de00-0000-4000-8000-000000700511";
     let record = |value: serde_json::Value| format!("{value}\n");
@@ -583,19 +612,39 @@ async fn busy_takeover() {
     );
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
 
-    let reply = "the new turn's answer";
+    let reply_id = "msg_1";
+    let piece = (
+        UnitKey {
+            channel_id: channel,
+            provider: Claude,
+            native_key: format!("{reply_id}:0"),
+            kind: UnitKind::Body,
+        },
+        0,
+    );
+    let confirmed = || {
+        delivery_evidence::local(
+            &root,
+            channel,
+            std::slice::from_ref(&piece),
+            tokio::time::Instant::now() + Duration::from_secs(1),
+        )
+        .and_then(|receipt| receipt.confirmed_post(&piece.0, piece.1, Rest::BOT_ID))
+        .is_some()
+    };
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(&new_path)
         .unwrap();
-    std::io::Write::write_all(&mut file, answer("msg_1", reply).as_bytes()).unwrap();
+    std::io::Write::write_all(&mut file, answer(reply_id, reply).as_bytes()).unwrap();
     assert!(
         within(60, || rest.posts_with(reply) > 0).await,
         "O posts the answer while the turn holds the mailbox"
     );
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(rest.posts_with(reply), 1, "O posts the answer once");
-    assert_eq!(rest.posts_with("the delivered old answer"), 0);
+    assert_eq!(rest.posts_with(reply), 1, "REST recorded the request");
+    assert!(!confirmed(), "the held response has no posting receipt yet");
+    rest.release_posts.send_replace(true);
+    assert!(within(60, confirmed).await, "O records the posting receipt");
     // Legacy's own body send for the same answer goes through the one gate every body takes.
     let sends = AtomicUsize::new(0);
     let legacy_send = || async {
@@ -612,11 +661,13 @@ async fn busy_takeover() {
         "O owns the answer's body: {sent:?}"
     );
     assert_eq!(sends.load(Ordering::SeqCst), 0, "Legacy's send never runs");
-    assert_eq!(rest.posts_with(reply), 1, "the answer is posted once, by O");
     for handle in handles.drain(..) {
-        let stopped = tokio::time::timeout(Duration::from_secs(20), handle.stop_and_join());
-        stopped.await.expect("the writer stops").unwrap();
+        crate::test_support::wait::await_within(handle.stop_and_join(), Duration::from_secs(20))
+            .await
+            .unwrap();
     }
+    assert_eq!(rest.posts_with(reply), 1, "the answer is posted once, by O");
+    assert_eq!(rest.posts_with("the delivered old answer"), 0);
     rest.server.abort();
     pool.close().await;
     fixture.drop().await;

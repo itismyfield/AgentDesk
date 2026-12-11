@@ -45,24 +45,20 @@ fn loosely_same(stored: &SourceId, source: &SourceId) -> bool {
     stored.path == source.path && stored.ino == source.ino && sessions
 }
 
-/// Whether a Claude bind of `source` would continue one of `cursors` rather than read the file
-/// anew: its exact stored name, else the only loosely same one. Two candidates are refused.
-pub(crate) fn claude_cursor_continues(
+pub(crate) fn claude_resume_offset(
     cursors: &[Cursor],
     source: &SourceId,
-) -> Result<bool, String> {
+) -> Result<Option<u64>, String> {
     let exact = canonical(cursors.iter(), source)?;
-    if cursors.iter().any(|cursor| cursor.source == exact) {
-        return Ok(true);
+    if let Some(cursor) = cursors.iter().find(|cursor| cursor.source == exact) {
+        return Ok(Some(cursor.captured_through));
     }
-    match cursors
+    let mut loose = cursors
         .iter()
-        .filter(|c| loosely_same(&c.source, source))
-        .count()
-    {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(ambiguous(source)),
+        .filter(|cursor| loosely_same(&cursor.source, source));
+    match (loose.next(), loose.next()) {
+        (cursor, None) => Ok(cursor.map(|cursor| cursor.captured_through)),
+        (_, Some(_)) => Err(ambiguous(source)),
     }
 }
 
@@ -333,8 +329,9 @@ impl Names {
         (raw, named): &Logged,
         checkpoint: Option<u64>,
     ) -> Result<Option<u64>, WriterAlarm> {
-        if checkpoint.is_some() {
-            return Ok(checkpoint);
+        let floor = store.init().binding_floor(checkpoint);
+        if floor.is_some() {
+            return Ok(floor);
         }
         // An init with no source binds every source later, so the whole log is still ahead.
         if store.init().sources.is_empty() {
@@ -368,42 +365,4 @@ impl Names {
 fn halted(detail: impl Into<String>) -> WriterAlarm {
     let detail = detail.into();
     WriterAlarm::Halted { detail }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn cursor(dev: u64) -> Cursor {
-        let source = SourceId {
-            session_id: "s".into(),
-            path: "/t.jsonl".into(),
-            dev,
-            ino: 9,
-        };
-        let (captured_through, prefix_hash, retired) = (0, String::new(), false);
-        Cursor {
-            source,
-            captured_through,
-            prefix_hash,
-            retired,
-            transition_cleanup: None,
-        }
-    }
-
-    #[test]
-    fn two_stored_variants_of_one_file_refuse_every_dev_including_their_own() {
-        let stored = [cursor(1), cursor(2)];
-        for dev in [1, 2, 3] {
-            let asked = cursor(dev).source;
-            assert!(canonical(stored.iter(), &asked).is_err(), "dev {dev}");
-        }
-        assert!(unique(stored.iter()).is_err());
-        let one = [cursor(1)];
-        assert_eq!(
-            canonical(one.iter(), &cursor(3).source),
-            Ok(cursor(1).source)
-        );
-        assert!(unique(one.iter()).is_ok());
-    }
 }

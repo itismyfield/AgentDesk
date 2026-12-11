@@ -67,7 +67,7 @@ pub use self::watch_host::{HostSnapshot, WatchHost, watch_host_of};
 
 #[path = "lifecycle/restore_support.rs"]
 mod restore_support;
-pub(in crate::services::discord) use self::restore_support::inflight_duration_ms;
+pub(in crate::services::discord) use crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms as inflight_duration_ms;
 pub(super) use self::restore_support::*;
 #[cfg(test)]
 #[path = "lifecycle/tests.rs"]
@@ -100,17 +100,13 @@ pub use self::claims::{
     thread_follow_up_parent_channel_id, thread_follow_up_parent_from_live,
 };
 
-#[cfg(test)]
-#[path = "lifecycle/n4d2_boundary_tests.rs"]
-mod n4d2_boundary_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "lifecycle/watcher_install_process_test_support.rs"]
 pub mod watcher_install_fixture;
 
 #[path = "lifecycle/restore.rs"]
 mod restore;
-pub use self::restore::retry as restore_retry;
-pub use self::restore_retry::restore_tmux_watchers;
+pub use self::restore::restore_tmux_watchers;
 #[path = "lifecycle/restore_mapping.rs"]
 mod restore_mapping;
 use self::restore_mapping::add_configured_channel_bindings;

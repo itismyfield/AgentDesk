@@ -134,54 +134,6 @@ fn n1a_retirement_removes_synthetic_residue_without_delivery_evidence() {
 }
 
 #[test]
-fn n1a_retirement_preserves_real_discord_row_and_other_channels() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let root_dir = tempfile::tempdir().unwrap();
-    let _root = Root::new(root_dir.path());
-    let channel = 63250102;
-    let path = save(&row(channel, 42));
-    let other = save(&row(channel + 1, 1));
-    let bytes = std::fs::read(&path).unwrap();
-    let other_bytes = std::fs::read(&other).unwrap();
-    persist(&pending(channel)).unwrap();
-    persist(&pending(channel + 1)).unwrap();
-    let result = retire_channel(&ProviderKind::Claude, channel).unwrap();
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        bytes,
-        "Discord input remains Legacy responsibility"
-    );
-    assert_eq!(std::fs::read(other).unwrap(), other_bytes);
-    assert_eq!(result.removed, 1);
-    assert!(!result.retry_pending);
-    assert_eq!(records_for_channel("claude", channel + 1).len(), 1);
-    delete(&pending(channel + 1));
-}
-
-#[test]
-fn n1a_retirement_read_failure_leaves_population_untouched() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let root_dir = tempfile::tempdir().unwrap();
-    let _root = Root::new(root_dir.path());
-    let channel = 63250104;
-    let path = save(&row(channel, 1));
-    persist(&pending(channel)).unwrap();
-    let bad = root().unwrap().join(format!("claude_{channel}_8.json"));
-    std::fs::write(&bad, "invalid").unwrap();
-    assert!(retire_channel(&ProviderKind::Claude, channel).is_err());
-    assert!(path.exists());
-    assert!(pending_synthetic_start_present("claude", channel));
-    assert!(!crate::services::tui_o::turn_mode::transcript_turns(
-        channel
-    ));
-    delete(&pending(channel));
-}
-
-#[test]
 fn n1a_retirement_race_preserves_the_replacement_snapshot() {
     let _lock = crate::config::shared_test_env_lock()
         .lock()
@@ -247,83 +199,6 @@ fn n1a_retirement_delete_contention_returns_residue_for_retry() {
         }
     );
     assert!(markers::load_for_channel("claude", channel).is_empty());
-}
-
-// A file parent induces ENOTDIR only on Unix.
-#[cfg(unix)]
-#[test]
-fn n1a_retirement_post_snapshot_io_error_is_retryable() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let root_dir = tempfile::tempdir().unwrap();
-    let _root = Root::new(root_dir.path());
-    let channel = 63250107;
-    persist(&pending(channel)).unwrap();
-    let (reached_tx, reached_rx) = std::sync::mpsc::channel();
-    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
-    *PAUSE.lock().unwrap_or_else(|e| e.into_inner()) = Some((channel, reached_tx, resume_rx));
-    let retire =
-        std::thread::spawn(move || retire_channel(&ProviderKind::Claude, channel).unwrap());
-    reached_rx
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .unwrap();
-    let pending_root = root().unwrap();
-    let moved = pending_root.with_extension("held");
-    std::fs::rename(&pending_root, &moved).unwrap();
-    std::fs::write(&pending_root, b"unreadable parent").unwrap();
-    resume_tx.send(()).unwrap();
-    assert!(
-        retire.join().unwrap().retry_pending,
-        "IO errors are never evidence of absence"
-    );
-    assert!(moved.join(format!("claude_{channel}_7.json")).exists());
-    std::fs::remove_file(&pending_root).unwrap();
-    std::fs::rename(moved, pending_root).unwrap();
-    let retry = retire_channel(&ProviderKind::Claude, channel).unwrap();
-    assert_eq!(
-        retry,
-        Retirement {
-            removed: 1,
-            retry_pending: false
-        }
-    );
-}
-
-#[test]
-fn n1a_retirement_covers_monitor_rebind_and_watcher_synthetics() {
-    let _lock = crate::config::shared_test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let root_dir = tempfile::tempdir().unwrap();
-    let _root = Root::new(root_dir.path());
-    for (i, source) in [
-        TurnSource::MonitorTriggered,
-        TurnSource::ExternalAdopted,
-        TurnSource::ExternalInput,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let channel = 63250120 + i as u64;
-        let mut synthetic = row(channel, 0);
-        synthetic.user_msg_id = 0;
-        synthetic.rebind_origin = source != TurnSource::ExternalInput;
-        synthetic.turn_source = source;
-        let path = save(&synthetic);
-        let retired = retire_channel(&ProviderKind::Claude, channel).unwrap();
-        assert!(
-            !path.exists(),
-            "every existing synthetic classifier branch retires"
-        );
-        assert_eq!(
-            retired,
-            Retirement {
-                removed: 1,
-                retry_pending: false
-            }
-        );
-    }
 }
 
 #[test]

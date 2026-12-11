@@ -15,6 +15,7 @@ use super::{ChannelId, SharedData, serenity};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::cutover::BodyClaim;
 use crate::services::turn_summary_line::{Footer, Model, Outcome, quota, render};
 
 const TTL: Duration = Duration::from_secs(60 * 60);
@@ -70,7 +71,7 @@ impl Latch {
 #[derive(Clone)]
 pub struct LiveSummary {
     key: TurnKey,
-    runtime_kind: Option<RuntimeHandoffKind>,
+    output_claim: BodyClaim<'static>,
     outcome: Outcome,
     elapsed_ms: Option<u64>,
     context_pct: Option<u8>,
@@ -124,7 +125,11 @@ impl LiveSummary {
         Self {
             key: TurnKey::new(channel, state.effective_finalizer_turn_id(), generation)
                 .with_episode_nonce(state.turn_nonce.as_deref()),
-            runtime_kind: state.runtime_kind,
+            output_claim: if state.routine_presentation.process_thread.is_some() {
+                state.tui_body_claim(channel.get())
+            } else {
+                BodyClaim::new(channel.get(), state.runtime_kind)
+            },
             outcome,
             elapsed_ms,
             context_pct: None,
@@ -186,7 +191,7 @@ impl LiveSummary {
         Some(
             Self {
                 key,
-                runtime_kind: state.runtime_kind,
+                output_claim: BodyClaim::new(key.channel_id.get(), state.runtime_kind),
                 outcome: if cancelled {
                     Outcome::Cancelled
                 } else {
@@ -265,11 +270,10 @@ pub async fn post_live<G: TurnGateway + ?Sized>(
     provider: &ProviderKind,
     summary: LiveSummary,
 ) {
-    if crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
-        summary.key.channel_id.get(),
-        summary.runtime_kind,
-    )
-    .unwrap_or(true)
+    if summary
+        .output_claim
+        .peek_o_owns_tui_output_for_channel()
+        .unwrap_or(true)
         || !SENT
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

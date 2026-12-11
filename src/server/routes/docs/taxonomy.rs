@@ -32,16 +32,14 @@ pub(super) const CANONICAL_CATEGORIES: [&str; 8] = [
 pub(super) fn canonical_category(category: &str) -> &'static str {
     match category {
         "agents" => "agents",
-        "kanban" | "kanban-repos" | "pipeline" | "pm" | "reviews" | "automation-candidates" => {
-            "kanban"
-        }
+        "kanban" | "kanban-repos" | "pipeline" | "pm" | "reviews" => "kanban",
         "dispatches" | "dispatched-sessions" | "internal" | "messages" | "sessions" => "dispatches",
         "auto-queue" | "campaigns" | "cron" | "queue" => "queue",
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
-        "discord" | "github" | "github-dashboard" | "kakao-calendar" => "integrations",
-        "departments" | "memory" | "onboarding" | "policies" | "settings" | "skills" => "admin",
+        "discord" | "github" | "github-dashboard" => "integrations",
+        "memory" | "onboarding" | "policies" | "settings" | "skills" => "admin",
         _ => "ops",
     }
 }
@@ -86,18 +84,11 @@ pub(super) fn category_to_group(category: &str) -> &'static str {
         // agents — agents, agent-setup, roles
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
-        "discord" | "github" | "github-dashboard" | "kakao-calendar" => "integrations",
+        "discord" | "github" | "github-dashboard" => "integrations",
         // automation — auto-queue, policies, scheduler, cron, maintenance
-        "auto-queue"
-        | "automation-candidates"
-        | "campaigns"
-        | "queue"
-        | "cron"
-        | "policies"
-        | "routines" => "automation",
-        // config — settings, onboarding, knowledge, source-of-truth, skills,
-        // departments, memory (#1066 /api/memory dual-mode)
-        "settings" | "onboarding" | "skills" | "departments" | "memory" => "config",
+        "auto-queue" | "campaigns" | "queue" | "cron" | "policies" | "routines" => "automation",
+        // config — settings, onboarding, knowledge, source-of-truth, skills, memory
+        "settings" | "onboarding" | "skills" | "memory" => "config",
         // observability — analytics, metrics, events, slo, diagnostics,
         // monitoring, stats, health, auth
         "analytics" | "cluster" | "monitoring" | "stats" | "health" | "auth" => "observability",
@@ -168,21 +159,17 @@ pub(super) fn category_description(category: &str) -> &'static str {
         }
         "ops" => "Health, auth, docs, analytics, stats, and monitoring surfaces.",
         "integrations" => "Discord, GitHub, and calendar integration entrypoints.",
-        "admin" => "Onboarding, settings, policies, skills, and departments.",
+        "admin" => "Onboarding, settings, policies, and skills.",
         "api-friction" => {
             "Structured API-friction events, repeated-pattern aggregation, and auto issue creation."
         }
-        "analytics" => "Operational analytics, receipts, machine status, and rate-limit views.",
+        "analytics" => "Operational analytics, receipts, and rate-limit views.",
         "auth" => "Current authentication session state.",
         "auto-queue" => {
             "Auto-queue generation, activation, slot repair, and queue execution control."
         }
-        "automation-candidates" => {
-            "Loop-enabled automation candidate cards, iteration results, worktrees, and final gates."
-        }
         "cron" => "Registered cron jobs per agent.",
         "cluster" => "Multinode worker-node registry, heartbeat, and role diagnostics.",
-        "departments" => "Department CRUD and ordering.",
         "discord" => {
             "Discord delivery helpers, bindings, message reads, and DM reply hooks. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
         }

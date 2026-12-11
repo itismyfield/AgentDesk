@@ -389,6 +389,7 @@ mod tests {
         let finalizer = TurnFinalizer {
             tx,
             guarded_finish_residues: Default::default(),
+            native_boot_held: Default::default(),
         };
         let mut source_nonce = "episode-a".to_string();
         let request = finalizer.submit_terminal_with_episode_nonce(
@@ -935,6 +936,7 @@ mod host_terminated_tests {
         let snapshot = super::super::cleanup::SyntheticClaimSnapshot {
             recovery_actor: None,
             user_msg_id: 42,
+            completed_input_generation: None,
             turn_nonce: None,
             turn_source_external: false,
             relay_owner_watcher: false,

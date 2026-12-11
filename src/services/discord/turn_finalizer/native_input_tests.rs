@@ -2367,7 +2367,7 @@ async fn native_8148_merge_real_custody_refuses_clear_before_and_after_v2_adopti
             .open(history_path.with_extension("lock"))
             .unwrap();
         if !read_only {
-            lock.lock().unwrap();
+            lock.try_lock().expect("fixture must own the history lock");
         }
         let signal = crate::services::turn_orchestrator::ChannelMailboxRegistry::default()
             .turn_finished(key.channel_id);
@@ -2389,6 +2389,12 @@ async fn native_8148_merge_real_custody_refuses_clear_before_and_after_v2_adopti
             }]
         );
         assert!(refused.removed_token.is_none());
+        assert!(
+            await_within(shared.turn_finalizer.native_scope(key, &actor), WAIT_CAP)
+                .await
+                .unwrap(),
+            "the finalizer must answer while the fixture still holds the history lock"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(std::fs::read(&history_path).unwrap(), history_before);
         assert!(signal.wait().now_or_never().is_none());
@@ -2668,6 +2674,7 @@ impl SupplyCapture {
         let era = store
             .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     channel,
                     sources: vec![InitSource {
                         source_id: source.clone(),
@@ -4672,7 +4679,8 @@ async fn native_8148_barrier_ambiguous_follower_supply_rechecks_before_marker_pg
                     .into_iter()
                     .find(|r| r.ticket.key == input.ticket.key)
                     .unwrap()
-                    .ticket;
+                    .ticket
+                    .clone();
                 let bound = input
                     .history
                     .native_boot_record("native-fixture", &bound_ticket)

@@ -1,6 +1,7 @@
 //! Shared re-post rows (`o_piece_delivery`, `o_piece_receipts`), one per admitted piece. A failed
 //! read is an error, never "no row": nothing here falls back to a local budget.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use sqlx::postgres::{PgArguments, PgRow};
@@ -142,32 +143,29 @@ pub(crate) fn kind_name(kind: UnitKind) -> &'static str {
 #[path = "o_piece_delivery/input_notice_tests.rs"]
 mod input_notice_tests;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdmittedBy {
-    /// An on original whose result went uncertain.
-    Uncertain,
-    /// An operator approved re-sending a rejected piece.
-    Operator,
-}
-
-impl AdmittedBy {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Uncertain => "uncertain",
-            Self::Operator => "operator",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AdmittedBy {
+        /// An on original whose result went uncertain.
+        Uncertain => "uncertain",
+        /// An operator approved re-sending a rejected piece.
+        Operator => "operator",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
-/// Why a piece ended without a confirmed message; payload and history stay.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failure {
-    NotFound,
-    UnknownAtCap,
-    Rejected,
-    Cap,
-    CapUnknown,
-}
+enum_labels!(
+    /// Why a piece ended without a confirmed message; payload and history stay.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Failure {
+        NotFound => "not_found",
+        UnknownAtCap => "unknown_at_cap",
+        Rejected => "rejected",
+        Cap => "cap",
+        CapUnknown => "cap_unknown",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl Failure {
     const ALL: [Self; 5] = [
@@ -177,16 +175,6 @@ impl Failure {
         Self::Cap,
         Self::CapUnknown,
     ];
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NotFound => "not_found",
-            Self::UnknownAtCap => "unknown_at_cap",
-            Self::Rejected => "rejected",
-            Self::Cap => "cap",
-            Self::CapUnknown => "cap_unknown",
-        }
-    }
 
     pub(super) fn parse(raw: &str) -> Result<Self, LedgerError> {
         let found = Self::ALL
@@ -412,28 +400,19 @@ pub async fn admitted_keys(pool: &PgPool, channel_id: u64) -> Result<Vec<PieceKe
     rows.iter().map(PieceKey::read).collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReceiptMethod {
-    /// The POST response of a send of this piece.
-    PostResponse,
-    /// A durable local `Posted`, whatever Discord did to the content.
-    LocalPosted,
-    Marker,
-    Nonce,
-    ExactMatch,
-}
-
-impl ReceiptMethod {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::PostResponse => "post_response",
-            Self::LocalPosted => "local_posted",
-            Self::Marker => "marker",
-            Self::Nonce => "nonce",
-            Self::ExactMatch => "exact_match",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ReceiptMethod {
+        /// The POST response of a send of this piece.
+        PostResponse => "post_response",
+        /// A durable local `Posted`, whatever Discord did to the content.
+        LocalPosted => "local_posted",
+        Marker => "marker",
+        Nonce => "nonce",
+        ExactMatch => "exact_match",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 /// A validated message of one piece, by the expected sender.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -542,6 +521,38 @@ pub async fn record_receipt(
     };
     tx.commit().await?;
     Ok(outcome)
+}
+
+/// Distinct channels with any unreceipted admitted piece or open attempt slot.
+pub async fn active_channels(pool: &PgPool) -> Result<BTreeSet<u64>, LedgerError> {
+    let sql = "SELECT DISTINCT d.channel_id \
+               FROM o_piece_delivery d \
+               WHERE NOT EXISTS ( \
+                   SELECT 1 FROM o_piece_receipts r \
+                   WHERE r.channel_id = d.channel_id \
+                     AND r.provider = d.provider \
+                     AND r.native_key = d.native_key \
+                     AND r.kind = d.kind \
+                     AND r.piece_index = d.piece_index \
+               ) OR EXISTS ( \
+                   SELECT 1 FROM o_piece_attempts a \
+                   WHERE a.channel_id = d.channel_id \
+                     AND a.provider = d.provider \
+                     AND a.native_key = d.native_key \
+                     AND a.kind = d.kind \
+                     AND a.piece_index = d.piece_index \
+                     AND a.result IS NULL \
+               )";
+    let rows = sqlx::query(sql).fetch_all(pool).await?;
+    let mut active = BTreeSet::new();
+    for row in rows {
+        let raw: String = row.try_get("channel_id")?;
+        let channel = raw
+            .parse::<u64>()
+            .map_err(|_| LedgerError::Invalid(format!("channel_id {raw:?} is not a channel")))?;
+        active.insert(channel);
+    }
+    Ok(active)
 }
 
 /// Bumps the row's revision inside `tx`, so evidence read before the change no longer grants.

@@ -3,7 +3,7 @@ use super::*;
 use crate::services::discord::inflight::GuardedClearOutcome;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
-    native::{Disposition, Ticket, control::Intent},
+    native::{Disposition, Outcome, Ticket, control::Intent},
 };
 use crate::services::turn_orchestrator::policy_close::ControlCustody;
 
@@ -39,11 +39,21 @@ impl ControlCustody for Custody {
     }
 
     fn admit(&self, operator: bool) -> Result<(), String> {
+        self.admit_release(operator, None)
+    }
+
+    fn admit_hold_bound(&self, notice_id: uuid::Uuid) -> Result<(), String> {
+        self.admit_release(true, Some(notice_id))
+    }
+}
+
+impl Custody {
+    fn admit_release(&self, operator: bool, notice_id: Option<uuid::Uuid>) -> Result<(), String> {
         let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
             &ProviderKind::Claude,
             self.key.channel_id.get(),
         )?;
-        self.history.try_native_control(
+        self.history.try_native_control_with_notice(
             &self.namespace,
             &self.ticket,
             if operator {
@@ -54,6 +64,7 @@ impl ControlCustody for Custody {
             row.map(serde_json::to_value)
                 .transpose()
                 .map_err(|e| e.to_string())?,
+            notice_id,
         )
     }
 }
@@ -148,17 +159,22 @@ impl NativePrepared {
         });
     }
 
+    fn control_settlement(&self) -> Result<Option<(super::Settlement, Intent)>, String> {
+        self.history
+            .try_native_control_settlement(&self.namespace, &self.ticket, |ticket| {
+                self.check_bound_ticket(ticket)
+            })
+    }
+
     async fn settle_control(
         &self,
         shared: &Arc<SharedData>,
         history: &Registry,
     ) -> Result<Option<bool>, String> {
-        let ticket = self.bound_ticket(history)?;
-        let settlement = history.native_settlement(&self.namespace, &ticket)?;
-        let Some(value) = settlement.extra.get("control_intent") else {
+        let Some((settlement, intent)) = self.control_settlement()? else {
             return Ok(None);
         };
-        let intent: Intent = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let ticket = settlement.ticket;
         let outcome = settlement
             .outcome
             .as_ref()
@@ -171,11 +187,12 @@ impl NativePrepared {
         {
             return Err("native control proof invalid".into());
         }
-        history.try_native_control(
+        history.try_native_control_with_notice(
             &self.namespace,
             &ticket,
             intent.disposition.clone(),
             intent.row.clone(),
+            intent.hold_bound_notice,
         )?;
         let slot = shared.mailbox(self.key.channel_id).snapshot().await;
         if slot
@@ -230,8 +247,16 @@ impl NativePrepared {
                 wake = false;
             }
         }
-        history.ack_native_cleanup(&self.namespace, &ticket, outcome)?;
-        let record = history.native_boot_record(&self.namespace, &ticket)?;
+        if wake {
+            wake = !shared
+                .mailbox(self.key.channel_id)
+                .has_active_turn()
+                .await
+                .unwrap_or(true);
+        }
+        publish_hold_bound_notice(&intent.namespace, outcome)?;
+        history.try_ack_native_cleanup(&self.namespace, &ticket, outcome)?;
+        let record = history.try_native_boot_record(&self.namespace, &ticket)?;
         let root = crate::services::discord::runtime_store::runtime_root()
             .ok_or("native control root unavailable")?;
         crate::services::discord::inflight::persist_native_boot_record_off_worker(root, record)
@@ -240,21 +265,65 @@ impl NativePrepared {
     }
 }
 
+pub(in crate::services::discord::turn_finalizer) fn publish_hold_bound_notice(
+    namespace: &str,
+    outcome: &Outcome,
+) -> Result<(), String> {
+    if outcome.disposition == Disposition::OperatorReleased
+        && let Some(id) = outcome
+            .extra
+            .get("control_proof")
+            .and_then(|proof| proof.get("hold_bound_notice"))
+    {
+        let id = serde_json::from_value(id.clone()).map_err(|error| error.to_string())?;
+        let token_hash = namespace
+            .strip_prefix("claude/")
+            .filter(|token| {
+                std::path::Path::new(token).file_name() == Some(std::ffi::OsStr::new(token))
+            })
+            .ok_or("invalid native hold-bound notice namespace")?;
+        crate::services::discord::queue_io::retained_notice::confirm_native_hold_bound(
+            token_hash, id,
+        )?;
+    }
+    Ok(())
+}
+
 pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     if entry.completion_admission.native_input != Some(false) || entry.native_inputs.is_empty() {
         return;
     }
-    let mut wake = true;
-    for input in entry.native_inputs.values() {
-        match input.settle_control(shared, &input.history).await {
-            Ok(Some(allowed)) => wake &= allowed,
+    let wake = match &entry.native_control {
+        Some(task) if !task.is_finished() => return,
+        Some(_) => match entry
+            .native_control
+            .take()
+            .expect("native control task")
+            .await
+        {
+            Ok(Some(wake)) => wake,
             Ok(None) => return,
             Err(error) => {
-                tracing::warn!(%error, "native control debt retained");
+                tracing::warn!(%error, "native control task failed; durable work retained");
                 return;
             }
+        },
+        None => {
+            if !entry
+                .native_inputs
+                .values()
+                .any(|input| matches!(input.control_settlement(), Ok(Some(_))))
+            {
+                return;
+            }
+            let shared = shared.clone();
+            let inputs: Vec<_> = entry.native_inputs.values().cloned().collect();
+            entry.native_control = Some(tokio::spawn(async move {
+                settle_controls(&shared, &inputs).await
+            }));
+            return;
         }
-    }
+    };
     entry.completion_admission.native_input = Some(true);
     entry.completion_admission.note_mailbox_released();
     entry.phase = Phase::Finalized;
@@ -264,4 +333,20 @@ pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
     } else {
         entry.completion_admission.queue_eligible_published = true;
     }
+}
+
+async fn settle_controls(shared: &Arc<SharedData>, inputs: &[NativePrepared]) -> Option<bool> {
+    let mut wake = true;
+    for input in inputs {
+        match input.settle_control(shared, &input.history).await {
+            Ok(Some(allowed)) => wake &= allowed,
+            Ok(None) => return None,
+            Err(error) if Registry::is_native_control_busy(&error) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "native control debt retained");
+                return None;
+            }
+        }
+    }
+    Some(wake)
 }

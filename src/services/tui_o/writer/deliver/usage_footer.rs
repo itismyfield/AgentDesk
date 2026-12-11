@@ -70,6 +70,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     Some(rejected_serial),
                 )
             }
+            PieceDisposition::Fresh
+                if piece.payload.is_empty()
+                    && piece.unit_key.kind == UnitKind::Tool
+                    && piece.unit_key.native_key.ends_with("#card") =>
+            {
+                return self
+                    .record(LedgerEntry::Excluded {
+                        unit_key: piece.unit_key.clone(),
+                        reason: "tool_card_empty".into(),
+                    })
+                    .map_or_else(|step| step, |()| Step::Done);
+            }
             PieceDisposition::Fresh => (
                 apply_preference(self.port.usage_footer_pool(), piece).await,
                 None,
@@ -87,6 +99,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 unit_key: piece.unit_key.clone(),
                 piece_index: piece.index,
                 payload: piece.payload.clone(),
+                posted_payload_nonblank: false,
                 anchor_id,
                 epoch: 0,
                 prepared_at: chrono::Utc::now(),
@@ -100,7 +113,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 // Re-post owns an admitted piece's sends; its original is never sent again.
                 OriginalGate::Admitted => return Step::Done,
                 // Unknown admission holds the piece and retries it on a later poll.
-                OriginalGate::Unknown => return Step::LeaseBusy,
+                OriginalGate::Unknown => {
+                    return super::super::diagnostics::before_prepare(
+                        &piece,
+                        "original_repost_route",
+                        Step::LeaseBusy,
+                    );
+                }
             }
         }
         let local_retry =

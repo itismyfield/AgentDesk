@@ -62,7 +62,7 @@ async fn claim_task_dispatches_with_cluster_config(
     request: &TaskDispatchClaimRequest,
     cluster_config: &ClusterConfig,
 ) -> Result<TaskDispatchClaimOutcome, String> {
-    let claim_owner = normalize_required("claim_owner", &request.claim_owner)?;
+    let claim_owner = super::validation::normalize_required("claim_owner", &request.claim_owner)?;
     let ttl_secs = request
         .ttl_secs
         .unwrap_or(DEFAULT_TASK_DISPATCH_CLAIM_TTL_SECS)
@@ -389,17 +389,6 @@ fn claim_from_row(row: sqlx::postgres::PgRow) -> TaskDispatchClaim {
         claim_expires_at: row.get("claim_expires_at"),
         required_capabilities: row.get("required_capabilities"),
     }
-}
-
-fn normalize_required(field: &str, value: &str) -> Result<String, String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(format!("{field} is required"));
-    }
-    if trimmed.len() > 256 {
-        return Err(format!("{field} is too long"));
-    }
-    Ok(trimmed.to_string())
 }
 
 fn clean_optional(value: Option<&str>) -> Option<String> {

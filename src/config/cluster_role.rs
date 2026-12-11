@@ -2,24 +2,19 @@
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", try_from = "String")]
-pub enum ClusterRole {
-    Hub,
-    Runner,
-    #[default]
-    Auto,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case", try_from = "String")]
+    pub enum ClusterRole {
+        Hub => "hub",
+        Runner => "runner",
+        #[default]
+        Auto => "auto",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl ClusterRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Hub => "hub",
-            Self::Runner => "runner",
-            Self::Auto => "auto",
-        }
-    }
-
     /// Keep the v1 shared registry readable by nodes that have not upgraded yet.
     pub(crate) fn registry_value(self) -> &'static str {
         match self {
