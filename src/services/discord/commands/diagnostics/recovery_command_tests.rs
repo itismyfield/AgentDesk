@@ -239,3 +239,24 @@ async fn diagnostic_reports_show_herdr_presence_pg() {
     }
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn health_never_probes_tmux_by_name_without_a_stored_execution_pg() {
+    use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, map_channel, postgres};
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = ScriptedTmux::install();
+    let (db, pool) = postgres().await;
+    let shared = shared_on(&pool).await;
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(1_479_671_302_387_087_090);
+    let channel_name = "i8709-health-no-execution";
+    map_channel(&shared, channel, channel_name).await;
+    tmux.live(&provider.build_tmux_session_name(channel_name));
+    tmux.take_calls();
+    let health = build_health_report(&shared, &provider, channel).await;
+    assert!(health.contains("- tmux: `unsupported-host`"), "{health}");
+    assert_eq!(tmux.take_calls(), Vec::<String>::new());
+    db.drop().await;
+}
