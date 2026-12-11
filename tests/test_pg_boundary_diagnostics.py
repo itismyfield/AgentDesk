@@ -380,6 +380,20 @@ class BoundaryVerifierTests(unittest.TestCase):
             self.assertNotIn("Traceback", p.stderr)
             return p.returncode
 
+    def test_rejects_extra_rows_before_json_decoding(self):
+        raw = "".join(f"{json.dumps(record)}\n" for record in valid_records()) + "{not json}\n"
+        self.assertLessEqual(len(raw.encode("utf-8")), M.FILE_CAP)
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "samples.jsonl").write_text(raw, encoding="utf-8")
+            options = SimpleNamespace(
+                directory=directory, run_id=META["run_id"], run_attempt=META["run_attempt"], commit_sha=META["commit_sha"]
+            )
+            errors = io.StringIO()
+            with mock.patch.object(M.json, "loads", wraps=json.loads) as loads, contextlib.redirect_stderr(errors):
+                self.assertEqual(M.verify(options), 1)
+            self.assertEqual(loads.call_count, 0)
+            self.assertIn("exactly two boundary records are required", errors.getvalue())
+
     def test_valid_boundaries_and_failure_postmortem(self):
         for status in (0, 101, 130, 143):
             self.assertEqual(self.check(valid_records(status)), 0)
