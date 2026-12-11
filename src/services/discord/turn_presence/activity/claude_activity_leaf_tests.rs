@@ -272,8 +272,8 @@ impl Ports for Immediate {
     fn session_present(&self, session: &str) -> bool {
         self.0.session_present(session)
     }
-    fn final_ready(&self, session: &str) -> bool {
-        self.0.final_ready(session)
+    fn final_ready(&self, _: &str) -> bool {
+        false
     }
     fn claude_busy(&self, session: &str) -> claude_activity::Busy {
         self.0.claude_busy(session)
@@ -285,6 +285,65 @@ impl Ports for Immediate {
         job();
         true
     }
+}
+
+#[tokio::test]
+async fn operator_release_retires_only_the_observed_open_transcript() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let r = Rig::new();
+    r.append(json!({"type":"system","subtype":"turn_duration"}));
+    r.append(json!({"type":"user","uuid":"released","message":{"content":"work"}}));
+    r.append(
+        json!({"type":"assistant","apiBlockIndex":0,"message":{"id":"reply",
+        "stop_reason":"end_turn","content":[{"type":"text","text":"finished"}]}}),
+    );
+    let ports: Arc<dyn Ports> = Arc::new(Immediate(LivePorts {
+        root: events::test_root(),
+    }));
+    let channel = r.ctx.channel_id.unwrap();
+    let watch = Arc::new(Mutex::new(Watch::default()));
+    let ask = || {
+        let (answer, stamp) = judge_presence(
+            &watch,
+            &ports,
+            ShadowProvider::Claude,
+            channel,
+            Target::Bound(r.session.clone()),
+        );
+        Reading::bound(answer, stamp, Some(watch.clone()), None)
+    };
+    assert_eq!(ask().observed.activity, Activity::Unknown);
+    assert_eq!(ask().observed.activity, Activity::Busy);
+    let release = {
+        let prev = lock(&WATCHES).insert(channel, watch.clone());
+        let release = operator_boundary::capture(ChannelId::new(channel), &r.session);
+        let mut watches = lock(&WATCHES);
+        watches.remove(&channel);
+        watches.extend(prev.map(|watch| (channel, watch)));
+        release.unwrap()
+    };
+    release.commit();
+    assert_eq!(ask().observed.activity, Activity::Unknown);
+    r.hook_payload(
+        "Stop",
+        json!({"session_id":r.ctx.expected_native_session_id,
+        "transcript_path":r.path,"hook_event_name":"Stop","last_assistant_message":"finished",
+        "stop_hook_active":false}),
+    )
+    .await;
+    let idle = ask();
+    assert_eq!(idle.observed, observed(Activity::Idle, "operator_released"));
+    assert_eq!(idle.publish_if_current(|| ()).await, Some(()));
+    r.hook_payload(
+        "UserPromptSubmit",
+        json!({"session_id":r.ctx.expected_native_session_id,
+        "transcript_path":r.path,"hook_event_name":"UserPromptSubmit","prompt":"next"}),
+    )
+    .await;
+    assert_eq!(idle.publish_if_current(|| ()).await, None);
+    r.append(json!({"type":"user","uuid":"successor","message":{"content":"next"}}));
+    assert_eq!(idle.publish_if_current(|| ()).await, None);
+    assert_eq!(ask().observed.activity, Activity::Busy);
 }
 #[tokio::test]
 async fn stale_six_hundred_second_presence_consumes_tools_and_closes_without_frame_changes() {

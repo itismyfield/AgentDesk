@@ -27,7 +27,7 @@ impl From<String> for Stopped {
 
 impl Stopped {
     fn at_owner_deadline(watched: &mut Watched) -> Self {
-        match watched.expired(|| None) {
+        match watched.expired() {
             Expiry::ConfirmedTurn(turn) => Self::waiting_for_turn(turn),
             _ => PreparationHold::OWNER_READINESS_DEADLINE.to_string().into(),
         }
@@ -81,16 +81,15 @@ pub(crate) fn prepare(
             if owner_deadline.is_some_and(|due| Instant::now() >= due) {
                 return Err(Stopped::at_owner_deadline(&mut watched));
             }
-            let unproven =
-                match watched.expired(|| super::super::host_input::observe_draft(session)) {
-                    Expiry::Requiet => {
-                        deadline = bounded(Instant::now() + budget.min(super::WINDOW));
-                        continue;
-                    }
-                    Expiry::Unproven(end) => Some(end),
-                    Expiry::ConfirmedTurn(turn) => return Err(Stopped::waiting_for_turn(turn)),
-                    Expiry::Waits(_) => None,
-                };
+            let unproven = match watched.expired() {
+                Expiry::Requiet => {
+                    deadline = bounded(Instant::now() + budget.min(super::WINDOW));
+                    continue;
+                }
+                Expiry::Unproven(end) => Some(end),
+                Expiry::ConfirmedTurn(turn) => return Err(Stopped::waiting_for_turn(turn)),
+                Expiry::Waits(_) => None,
+            };
             return Err(Stopped {
                 unproven,
                 ..TIMEOUT.to_string().into()
