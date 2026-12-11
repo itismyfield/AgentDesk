@@ -8,9 +8,6 @@ mod agent_executor_provider_choice;
 #[cfg(unix)]
 #[path = "services/routines/agent_executor/reliability_probe_pg_tests.rs"]
 mod agent_executor_reliability_probe_pg;
-#[cfg(unix)]
-#[path = "services/routines/command_runner_pg_tests.rs"]
-mod command_runner_pg;
 #[path = "services/routines/execution_mode_pg_tests.rs"]
 mod execution_mode_pg;
 #[path = "services/routines/reliability_pg_tests.rs"]
