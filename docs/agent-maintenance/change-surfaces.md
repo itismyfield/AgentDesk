@@ -1746,8 +1746,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 
 - canonical_modules: `src/services/discord/execution_identity.rs` (the
   `.spawn_nonce` read model, mounted at
-  `services::discord::tmux::execution_identity` by a `#[path]` declaration in
-  `tmux.rs`, so it inherits that file's unix gate) and the
+  `services::discord::execution_identity` by a unix-gated `#[path]` declaration
+  in the `services::discord` module) and the
   `WatcherIdentityFence` / `IdentityFencedRegistry` pair — since #5457 the fence
   itself lives in the `tmux_watcher_registry/fences.rs` child module and the
   fenced view stays in the registry root. Neither is unix-gated, and `fences.rs`

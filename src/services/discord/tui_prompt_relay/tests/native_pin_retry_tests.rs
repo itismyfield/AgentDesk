@@ -2,6 +2,7 @@ use super::*;
 use crate::services::discord::inflight;
 use crate::services::discord::runtime_store::rename_fault;
 use crate::services::discord::turn_bridge::cancel_backstop_test_support::BridgePause;
+use crate::services::session_host;
 
 #[test]
 fn native_pin_direct_none_reader_retries_io_on_the_first_forwarded_frame() {
@@ -26,7 +27,7 @@ fn native_pin_direct_none_reader_retries_io_on_the_first_forwarded_frame() {
             "message":{"role":"assistant","content":[{"type":"text","text":"first direct frame"}]}}).to_string() + "\n";
         std::fs::write(&output, format!("{user}{assistant}{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\"}}\n")).unwrap();
         for (suffix, value) in [("spawn_nonce", "retry-live-pane"), ("generation", "1")] {
-            std::fs::write(crate::services::tmux_common::session_temp_path(tmux, suffix), value).unwrap();
+            std::fs::write(session_host::session_temp_path(tmux, suffix), value).unwrap();
         }
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(tmux,
             crate::services::tui_prompt_dedupe::TuiRuntimeBinding {

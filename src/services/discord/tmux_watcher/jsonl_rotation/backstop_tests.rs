@@ -2,6 +2,7 @@
 //! file's EOF (L4'), and reporting a cap that has stopped being enforced (L4).
 
 use super::*;
+use crate::services::session_host;
 
 const CAP: u64 = crate::services::tmux_common::JSONL_SIZE_CAP_BYTES;
 
@@ -94,14 +95,15 @@ fn s2a1_rotation_rename_reset_gap_refusal_cancel_retry_and_old_fd_are_fenced() {
     let _host = crate::config::pin_runtime_host_for_test();
     let session = "s2a1-rotation-gap";
     let channel = ChannelId::new(59_960_501);
-    let path = std::path::PathBuf::from(tc::session_temp_path(session, "jsonl"));
+    let path = std::path::PathBuf::from(session_host::session_temp_path(session, "jsonl"));
     let bytes = b"{\"type\":\"assistant\"}\n".repeat(40);
     std::fs::write(&path, &bytes).expect("owned source");
     crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(session)
         .expect("generation");
     let generation =
         crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(session);
-    let pin = tc::with_tmux_source_authority(session, |authority| authority.pin()).expect("pin");
+    let pin = session_host::with_tmux_source_authority(session, |authority| authority.pin())
+        .expect("pin");
     let fd = Arc::new(std::fs::File::open(&path).expect("original fd"));
     let proof = SourceReadProof::capture(
         fd.clone(),
@@ -175,8 +177,8 @@ fn s2a1_rotation_rename_reset_gap_refusal_cancel_retry_and_old_fd_are_fenced() {
         !seal.is_current(),
         "a retained old fd cannot certify the replacement"
     );
-    let current =
-        tc::with_tmux_source_authority(session, |authority| authority.pin()).expect("new pin");
+    let current = session_host::with_tmux_source_authority(session, |authority| authority.pin())
+        .expect("new pin");
     let admission = shared
         .acquire_relay_frontier_mutation(channel, shared.relay_frontier_token(channel))
         .expect("admission");

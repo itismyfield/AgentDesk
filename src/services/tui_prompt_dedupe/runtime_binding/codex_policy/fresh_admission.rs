@@ -1,10 +1,10 @@
 //! Fresh input placement and scoped source restoration share identity, never consumption grants.
 
 use super::*;
-use crate::services::discord::codex_absence::InflightObs;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::{file_identity, same_file};
 use crate::services::tui_prompt_dedupe::codex_verified::VerifiedSourceSnapshot;
+use crate::services::{discord::codex_absence::InflightObs, session_host};
 
 #[cfg(any(test, feature = "test-support"))]
 static OWNERSHIP_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -50,7 +50,7 @@ pub fn with_current_scope_nonce<T>(channel: u64, inspect: impl FnOnce(Option<&st
     let Some(tmux) = input_target(channel) else {
         return inspect(None);
     };
-    tc::with_tmux_source_authority(&tmux, |_| {
+    session_host::with_tmux_source_authority(&tmux, |_| {
         let SpawnNonceMarker::Known(nonce) = absent_open::read_nonce(&tmux) else {
             return inspect(None);
         };
@@ -70,8 +70,9 @@ pub fn input_reason_for_channel(channel: u64) -> Option<FreshReason> {
     if !hooks_ready {
         return None;
     }
-    let reason =
-        tc::with_tmux_source_authority(&tmux, |authority| input_reason(authority, &observation))?;
+    let reason = session_host::with_tmux_source_authority(&tmux, |authority| {
+        input_reason(authority, &observation)
+    })?;
     (reason.captured().context.channel_id == Some(channel)).then_some(reason)
 }
 
@@ -79,7 +80,7 @@ pub fn input_hold_reason_for_channel(channel: u64) -> &'static str {
     let Some(tmux) = input_target(channel) else {
         return "fresh_evidence_missing";
     };
-    tc::with_tmux_source_authority(&tmux, |authority| {
+    session_host::with_tmux_source_authority(&tmux, |authority| {
         if absent_open::custody_pending_under(authority) {
             "absence_custody_pending"
         } else {
@@ -111,7 +112,7 @@ pub fn successor_unproved_for_channel(channel: u64) -> bool {
     let Some(tmux) = input_target(channel) else {
         return false;
     };
-    tc::with_tmux_source_authority(&tmux, |authority| {
+    session_host::with_tmux_source_authority(&tmux, |authority| {
         let SpawnNonceMarker::Known(nonce) = absent_open::read_nonce(&tmux) else {
             return false;
         };
@@ -126,7 +127,7 @@ pub fn fresh_scope_eligible(channel: u64) -> bool {
     let Some(tmux) = input_target(channel) else {
         return false;
     };
-    tc::with_tmux_source_authority(&tmux, |authority| {
+    session_host::with_tmux_source_authority(&tmux, |authority| {
         let context = match absent_open::read_nonce(&tmux) {
             SpawnNonceMarker::Known(nonce) => {
                 binding_context::execution_context("codex", &nonce).ok()
@@ -212,7 +213,7 @@ pub fn with_fresh_scope(
     let Some(tmux) = input_target(channel) else {
         return Ok(false);
     };
-    tc::try_with_tmux_source_authority(&tmux, |authority| {
+    session_host::try_with_tmux_source_authority(&tmux, |authority| {
         let SpawnNonceMarker::Known(nonce) = absent_open::read_nonce(&tmux) else {
             return Ok(false);
         };
