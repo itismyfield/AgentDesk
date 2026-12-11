@@ -1494,7 +1494,7 @@ class DiscriminationTests(unittest.TestCase):
     def frontier_fixture(self):
         root = self.fixture()
         upper = "src/services/discord/relay_health/frontier.rs"
-        lower = "src/services/engine_runtime/relay_state.rs"
+        lower = "src/services/discord/health/relay_state.rs"
         write(root, upper, """
 impl TmuxRelayCoord {
     fn advance_untyped_frontier(&self, end: u64, generation: Option<i64>) {

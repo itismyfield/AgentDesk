@@ -39,8 +39,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
 
 pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePorts {
     catch_up_retry_sweep: |_, _, _, _| unexpected_port("catch_up_retry_sweep"),
-    announce_restart: |_| unexpected_port("announce_restart"),
-    clear_restart_report: |_, _, _| unexpected_port("clear_restart_report"),
     clear_restart_report_for_orphan: |_, _| unexpected_port("clear_restart_report_for_orphan"),
     load_restart_report: |_, _| unexpected_port("load_restart_report"),
     clear_loaded_restart_report: |_| unexpected_port("clear_loaded_restart_report"),
