@@ -26,6 +26,7 @@ agy-acp/AgyAcpNoWatchdog.cfg	AgyAcpSession	-	CancelSettles
 agy-acp/AgyAcpPathBoot.cfg	AgyAcpSession	-	-
 agy-acp/AgyAcpPathPerTurn.cfg	AgyAcpSession	SessionKeepsPath	-
 agy-acp/AgyAcpPerTurn.cfg	AgyAcpSession	-	-
+agy-acp/AgyAcpQueueCompletion.cfg	AgyAcpQueueCompletion	-	-
 agy-acp/AgyAcpReceiptBeforeKeep.cfg	AgyAcpRelay	NoFailedReceiptOnOwn	-
 agy-acp/AgyAcpReceiptFromMemory.cfg	AgyAcpSession	NoMissingOrigin	-
 agy-acp/AgyAcpRecordWaiter.cfg	AgyAcpSession	ChildRecorded	-
