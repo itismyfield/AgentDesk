@@ -388,8 +388,14 @@ pub async fn bootstrap_thread_session(
     http: &Arc<serenity::http::Http>,
     cache: Option<&Arc<serenity::cache::Cache>>,
 ) -> bool {
-    // A Herdr-configured thread gets no tmux-side session, worktree or inflight context here.
-    if crate::config::session_hosts::herdr_endpoint(thread_channel_id.get()).is_some() {
+    if !crate::services::session_host::host_decision::admits_thread_bootstrap(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        &shared.provider,
+        thread_channel_id.get(),
+    )
+    .await
+    {
         return false;
     }
     let (thread_title, cat_name) = resolve_channel_category(http, cache, thread_channel_id).await;

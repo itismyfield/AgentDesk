@@ -209,14 +209,21 @@ def classify_worker(ci, plan, artifacts, worker, attempt, infra_evidence=False):
         root = ci._junit_root(wdir / "junit.xml")
     except ci.PlanError as exc:
         return "unknown", str(exc)
-    failed = [case.get("name") for _, case in ci._cases(root) if ci.classify(case)[0] == "failed"]
-    if failed:
-        return "test", f"{len(failed)} test(s) failed, e.g. {failed[0]}"
+    has_cases = False
+    failure_count, first_failed_name = 0, None
+    for _, case in ci._cases(root):
+        has_cases = True
+        if ci.classify(case)[0] == "failed":
+            if failure_count == 0:
+                first_failed_name = case.get("name")
+            failure_count += 1
+    if failure_count:
+        return "test", f"{failure_count} test(s) failed, e.g. {first_failed_name}"
     try:
         code = int((wdir / "exit-code").read_text().strip())
     except (OSError, ValueError):
         return "unknown", "JUnit is clean but the exit code is unreadable"
-    if code != 0 or not list(ci._cases(root)):
+    if code != 0 or not has_cases:
         return "unknown", f"nextest exited {code} with a clean JUnit"
     return "pass", "exit 0 and every testcase passed"
 
