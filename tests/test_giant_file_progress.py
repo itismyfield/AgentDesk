@@ -15,6 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 P = PROGRESS = importlib.import_module("giant_file_progress")
+C = importlib.import_module("audit_maintainability.common")
 G = P.inventory
 META_ROOT = ("shrink", "team", "2026-08-31", "#4712", "")
 
@@ -435,3 +436,28 @@ class GiantProtectedMainDispatchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditRustFileListTest(unittest.TestCase):
+    def test_one_tree_walk_per_audit_with_isolated_lists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "src"
+            for name in ("a.rs", "a_tests.rs", "tests.rs", "m/integration_tests.rs", "m/b.rs"):
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text("fn f() {}\n")
+            walk = Path.rglob
+            with mock.patch.object(C, "REPO_ROOT", root), mock.patch.object(C, "SRC_ROOT", src), \
+                    mock.patch.object(Path, "rglob", autospec=True, side_effect=walk) as rglob:
+                with C.run_cache():
+                    production, everything = C.production_rust_files(), C.all_rust_files()
+                    production.clear()
+                    everything.append(src / "ghost.rs")
+                    self.assertEqual([p.relative_to(src).as_posix() for p in C.production_rust_files()],
+                                     ["a.rs", "m/b.rs"])
+                    self.assertEqual(len(C.all_rust_files()), 5)
+                    self.assertEqual(rglob.call_count, 1)
+                (src / "c.rs").write_text("fn g() {}\n")
+                with C.run_cache():
+                    self.assertIn(src / "c.rs", C.production_rust_files())
+                    self.assertEqual(rglob.call_count, 2)

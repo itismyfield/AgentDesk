@@ -10,7 +10,7 @@ use poise::serenity_prelude::{self as serenity, ChannelId, MessageId, UserId};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::inject_hook;
 use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
 use crate::services::discord::inflight::TurnSource;

@@ -25,11 +25,8 @@ use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
 use crate::services::tui_o::cutover::test_override::force_channels;
 use poise::serenity_prelude::ChannelId;
 
-async fn fixture() -> (
-    crate::db::auto_queue::test_support::TestPostgresDb,
-    sqlx::PgPool,
-) {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+async fn fixture() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let version: String = sqlx::query_scalar("SELECT version()")
         .fetch_one(&pool)
@@ -750,7 +747,7 @@ async fn recovery_unprojected_lookup_failure_retains_bytes_until_authority_retur
 #[tokio::test]
 async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
     let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i7441b_restore",
         "O marker recovery",
     )
