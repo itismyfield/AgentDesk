@@ -24,7 +24,7 @@ pub(super) struct ToolCardRun {
 }
 
 pub(super) struct ToolMeta {
-    id: String,
+    pub(super) id: String,
     label: String,
     summary: Option<String>,
     repl_summary: Option<String>,
