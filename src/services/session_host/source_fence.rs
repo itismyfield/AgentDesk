@@ -167,12 +167,10 @@ fn ensure_sessions_dir_inner(dir: &PathBuf) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(dir) {
-            let mut perms = meta.permissions();
-            if perms.mode() & 0o777 != 0o700 {
-                perms.set_mode(0o700);
-                let _ = std::fs::set_permissions(dir, perms);
-            }
+        let mut perms = std::fs::metadata(dir)?.permissions();
+        if perms.mode() & 0o777 != 0o700 {
+            perms.set_mode(0o700);
+            std::fs::set_permissions(dir, perms)?;
         }
     }
     Ok(())
