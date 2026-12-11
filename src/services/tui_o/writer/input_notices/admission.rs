@@ -100,7 +100,9 @@ pub(crate) fn admit_notice<R>(
     let floored = super::evidence::before_migration_floor(
         notices,
         &evidence.record,
-        evidence.raw_record(),
+        evidence
+            .raw_record()
+            .ok_or_else(|| withheld("input notice record already settled"))?,
         evidence.origin.as_deref(),
     );
     let prompt = evidence

@@ -50,7 +50,8 @@ impl Rig {
             ctx,
         };
         r.append(json!({"type":"user","uuid":"turn-a","message":{"content":"work"}}));
-        r.append(json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool-a","name":"Bash","input":{}}]}}));
+        r.append(json!({"type":"assistant","uuid":"assistant-tool-a","apiBlockIndex":0,
+            "message":{"id":"message-tool-a","content":[{"type":"tool_use","id":"tool-a","name":"Bash","input":{}}]}}));
         let source = crate::services::tui_o::shadow::binding_reader::source_id_for(
             r.ctx.expected_native_session_id.as_deref().unwrap(),
             &r.path,
@@ -112,31 +113,33 @@ impl Rig {
             context: context::CapturedContext::Captured(self.ctx.clone().into()),
             observed: context::ObservedHookProcess::default(),
         };
-        let response =
-            hook_server::hook_receiver_router_with_state(hook_server::HookServerState::new())
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri(format!(
-                            "/hooks/claude/{kind}?session_id={}",
-                            self.ctx.expected_native_session_id.as_deref().unwrap()
-                        ))
-                        .header("content-type", "application/json")
-                        .header(context::BINDING_HEADER, envelope.encode().unwrap())
-                        .header(
-                            "x-agentdesk-relay-request-id",
-                            uuid::Uuid::new_v4().to_string(),
-                        )
-                        .header("x-agentdesk-relay-published-at", Utc::now().to_rfc3339())
-                        .header(
-                            "x-agentdesk-relay-deadline",
-                            (Utc::now() + chrono::Duration::minutes(1)).to_rfc3339(),
-                        )
-                        .body(Body::from(payload.to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
+        let state = hook_server::HookServerState::new_with_claude_projects_root(
+            self.ctx.provider_root.clone().unwrap(),
+        );
+        let response = hook_server::hook_receiver_router_with_state(state)
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/hooks/claude/{kind}?session_id={}",
+                        self.ctx.expected_native_session_id.as_deref().unwrap()
+                    ))
+                    .header("content-type", "application/json")
+                    .header(context::BINDING_HEADER, envelope.encode().unwrap())
+                    .header(
+                        "x-agentdesk-relay-request-id",
+                        uuid::Uuid::new_v4().to_string(),
+                    )
+                    .header("x-agentdesk-relay-published-at", Utc::now().to_rfc3339())
+                    .header(
+                        "x-agentdesk-relay-deadline",
+                        (Utc::now() + chrono::Duration::minutes(1)).to_rfc3339(),
+                    )
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
     }
 }

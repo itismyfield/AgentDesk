@@ -258,8 +258,6 @@ async fn a_nameless_channel_clears_whatever_its_own_row_says_pg() {
     db.drop().await;
 }
 
-// The status and health reports show a kept session's host as unsupported without probing
-// tmux by its name; a legacy row or no row reads tmux as in main.
 #[tokio::test]
 async fn reports_name_a_kept_host_without_probing_tmux_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -277,17 +275,14 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
         tmux.take_calls();
         let status = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider, channel).await;
-        let expected = if case.admitted() {
-            "`missing`"
-        } else {
-            "`unsupported-host`"
-        };
         for report in [&status, &health] {
-            assert!(report.contains(expected), "{case:?}: {report}");
+            assert!(
+                report.contains("- tmux: `unsupported-host`"),
+                "{case:?}: {report}"
+            );
         }
         let probes = tmux.take_calls();
-        let named = probes.iter().filter(|call| call.contains(&name)).count();
-        assert_eq!(named == 0, !case.admitted(), "{case:?}: {probes:?}");
+        assert!(probes.is_empty(), "{case:?}: {probes:?}");
     }
     db.drop().await;
 }

@@ -252,7 +252,7 @@ enum ReachabilityVerdict {
 | **S1 변경** | 의무 좌표를 `IncarnationRange`로 (turn_nonce 제거), `Reachable`에 화신 생존 양성 증거 요구 | `health/reachability/**` | 없음 | – |
 | **S1 변경** | **B1 확대**: Python `assistant_blocks_from_lines` 스키마 확장 (byte offset/CRLF/partial line/multi-byte/rotation) | `scripts/relay_watchdog.py` | 없음 | 1라운드 추정보다 **작업량 큼** |
 | **S3 변경** | `TransportUnknown` 추가, I13 typed 소멸 사유, I15 파괴적 variant private 생성자 리팩터 | `relay_recovery/decision.rs` 등 | 없음 | I15 리팩터는 **비용 있음**. 안 하면 I15는 규율 수준 |
-| **S6 축소** | 워치독 sidecar에 화신 identity + `read_complete` 추가, **identity-gated monotonic** 권위로 제한 | `relay_watchdog.py`, `reachability/external_verdict.rs` | 없음 | `read_complete=false` → `Unknown` |
+| **S6 축소** | 워치독 sidecar에 화신 identity + `read_complete` 추가, **identity-gated monotonic** 권위로 제한 | `relay_watchdog.py`, `reachability/external_verdict.rs` (삭제됨) | 없음 | `read_complete=false` → `Unknown` |
 | **신규 게이트** | `scripts/check_reachability_row_independence.py` (소스 린트) | `scripts/`, `ci-script-checks.sh` | 없음 | 타입 증명 아님을 명시 |
 
 `AnchorWithoutReceipt`(S4 일부)는 **삭제**. `RowlessActiveTurn`은 판정 생산자에서
@@ -1200,7 +1200,7 @@ S7에 대해서만 선행조건이 된다.
 | **S3** | 판정 합성 + 권한 부여 | `relay_health.rs`, `health/snapshot.rs`, `relay_recovery/decision.rs`, `server/routes/health_api.rs` | +~210 / `stall_verdict` 경로 제거로 −~40 | 없음 | 직렬 (S1·S2 후) | S1, S2, **30일 관측** |
 | **S4** | divergence / rowless 파생 신호 | `health/reachability/divergence.rs` (신규), `health/snapshot.rs` (비교 쌍 배선) | +~260 | 없음 | 직렬 (S1 후), S3와 병렬 가능 | S1 |
 | **S5** | Tier C 영수증 재확인 프로브 | `health/reachability/reconfirm.rs` (신규) | +~280 | 없음 | **병렬 가능** (S3 후) | S2 |
-| **S6** | 워치독 판정 인테이크 | `scripts/relay_watchdog.py`, `health/reachability/external_verdict.rs` (신규) | py +~120, rs +~180 | 없음 | **병렬 가능** | – |
+| **S6** | 워치독 판정 인테이크 | `scripts/relay_watchdog.py`, `health/reachability/external_verdict.rs` (삭제됨) | py +~120, rs +~180 | 없음 | **병렬 가능** | – |
 | **S7** | 미커버 range 재배달 | **범위 밖** — §9.3 | – | **YES** | 직렬 단독 | #4229 W7b |
 
 ### 9.3 S7을 분리하는 이유
@@ -1273,7 +1273,7 @@ cargo test --lib services::discord::outbound::receipt_index::tests         -- --
 | `verdict.rs` | 뺄셈 + `ReachabilityVerdict` 합성 (순수 함수) | ≤200 |
 | `divergence.rs` (S4) | 행 좌표 ↔ 해결 좌표 비교 | ≤260 |
 | `reconfirm.rs` (S5) | Tier C 프로브 + rate budget | ≤280 |
-| `external_verdict.rs` (S6) | 워치독 sidecar 읽기 | ≤180 |
+| `external_verdict.rs` (삭제됨) (S6) | 워치독 sidecar 읽기 | ≤180 |
 
 `verdict.rs`는 **순수 함수**로 유지한다 — `relay_health.rs`의
 `RelayStallClassifier::classify`가 순수 테이블 구동인 것과 같은 규율

@@ -281,9 +281,13 @@ fn unit_key(derived: &Derived) -> Option<&UnitKey> {
     }
 }
 
-/// Only a recorded Posted or a legitimate Excluded settles work; any other outcome is kept debt.
 pub(super) fn acked(ledger: &LedgerState, derived: &Derived) -> bool {
     match derived {
+        Derived::Piece(piece)
+            if piece.unit_key.kind == UnitKind::InputNotice && piece.index == 0 =>
+        {
+            ledger.input_notice_settled(&piece.unit_key)
+        }
         Derived::Piece(piece) | Derived::Image(piece, _) => {
             let latest = ledger.latest_piece(&piece.unit_key, piece.index);
             let posted =
