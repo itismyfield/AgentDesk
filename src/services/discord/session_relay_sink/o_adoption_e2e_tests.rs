@@ -1,5 +1,5 @@
-//! A candidate channel against its real Legacy sink and the real writer host: whichever of the
-//! first Legacy body and the first `init` comes first owns the channel, and each unit posts once.
+//! A candidate channel against its real Legacy sink and the real writer host: the sink posts no
+//! TUI body before O adopts, and O posts each unit once after it does.
 
 use super::*;
 use crate::services::discord::SharedData;
@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 const A: u64 = 640030;
 const B: u64 = 640031;
 
-/// Candidate `A` beside Legacy neighbour `B`, each with an empty transcript and an open turn.
+/// Candidate TUI `A` beside non-TUI Legacy neighbour `B`, each with an empty transcript and an
+/// open turn.
 struct Pair {
     root: PathBuf,
     shared: Arc<SharedData>,
@@ -37,7 +38,7 @@ impl Pair {
         registry.register("claude".into(), shared.clone()).await;
         let legs = [
             Leg::new(A, &registry, RuntimeHandoffKind::ClaudeTui),
-            Leg::new(B, &registry, RuntimeHandoffKind::ClaudeTui),
+            Leg::new(B, &registry, RuntimeHandoffKind::LegacyTmuxWrapper),
         ];
         let io = TestHost::new(legs.iter().map(|leg| (leg.channel, leg.source())));
         let gate = Arc::new(OwnershipGate::default());
@@ -97,17 +98,26 @@ async fn finish(leg: &Leg) {
     );
 }
 
+/// Hands the leg's terminal frame to its Legacy sink, which leaves a TUI body before adoption to O.
+async fn withheld(leg: &Leg) {
+    let outcome = leg.finish_turn().await;
+    assert!(
+        matches!(outcome, Ok(RelaySinkOutcome::TerminalNotDelivered)),
+        "{outcome:?}"
+    );
+}
+
 async fn settle() {
     tokio::time::sleep(Duration::from_secs(3)).await;
 }
 
-/// Asserts the rejected outcome: Legacy posted A's unit once, O nothing, and no init was written.
+/// Asserts the rejected outcome: neither Legacy nor O posted A's unit, and no init was written.
 fn assert_released(pair: &Pair) {
     assert_eq!(adoption(A), Adoption::Released);
     assert_eq!(
         pair.posts(&pair.io, 0, None),
-        (0, 1),
-        "A goes through Legacy only"
+        (0, 0),
+        "A's unit before adoption is posted by neither"
     );
     assert!(!pair.init_exists(), "a rejected adoption writes no init");
     assert_eq!(pair.posts(&pair.io, 1, None), (0, 1), "B stays Legacy");
@@ -125,18 +135,17 @@ async fn open_intake_releases() {
         Adoption::Released,
         "rejected before any store write"
     );
-    for leg in &pair.legs {
-        finish(&leg).await;
-    }
+    withheld(&pair.legs[0]).await;
+    finish(&pair.legs[1]).await;
     settle().await;
     assert_released(&pair);
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_candidate_with_open_intake_is_released_and_its_unit_posts_once_through_legacy() {
+async fn a_candidate_with_open_intake_is_released_and_legacy_posts_none_of_its_units() {
     if isolated(
-        "adoption::a_candidate_with_open_intake_is_released_and_its_unit_posts_once_through_legacy",
+        "adoption::a_candidate_with_open_intake_is_released_and_legacy_posts_none_of_its_units",
     ) {
         open_intake_releases().await;
     }
@@ -148,23 +157,29 @@ async fn legacy_body_first() {
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
     let check = crate::services::tui_o::channel_policy::BodyCheck::watch(A, &pair.legs[0].body);
     pair.legs[0].gateway.check.set(check.clone()).unwrap();
-    finish(&pair.legs[0]).await;
+    withheld(&pair.legs[0]).await;
     check.assert_settled();
     assert_eq!(
         adoption(A),
-        Adoption::Released,
-        "the sink's body judgement took the channel"
+        Adoption::Pending,
+        "the sink's body judgement leaves the channel to O"
     );
     let hosts = pair.host(&pair.io);
     finish(&pair.legs[1]).await;
     settle().await;
-    assert_released(&pair);
+    assert_eq!(adoption(A), Adoption::Committed);
+    assert_eq!(
+        pair.posts(&pair.io, 0, Some(&pair.legs[0].body)),
+        (1, 0),
+        "O posts the withheld unit once"
+    );
+    assert_eq!(pair.posts(&pair.io, 1, None), (0, 1), "B stays Legacy");
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_legacy_body_before_activation_keeps_the_candidate_on_legacy() {
-    if isolated("adoption::a_legacy_body_before_activation_keeps_the_candidate_on_legacy") {
+async fn a_body_before_activation_is_withheld_and_o_posts_it_after_adoption() {
+    if isolated("adoption::a_body_before_activation_is_withheld_and_o_posts_it_after_adoption") {
         legacy_body_first().await;
     }
 }
@@ -197,14 +212,14 @@ async fn body_during_the_write() {
         resume.send(()).unwrap();
     });
     let judged = Instant::now();
-    finish(&pair.legs[0]).await;
+    withheld(&pair.legs[0]).await;
     let waited = judged.elapsed();
     eprintln!(
-        "T3c neighbour judged {neighbour:?} into A's lock; A's body judgement waited {waited:?}"
+        "T3c neighbour judged {neighbour:?} into A's lock; A's body judgement took {waited:?}"
     );
     assert!(
-        waited >= Duration::from_millis(250),
-        "A's judgement waited for the lock: {waited:?}"
+        waited < Duration::from_millis(250),
+        "A's judgement only reads the adoption: {waited:?}"
     );
     release.join().unwrap();
     assert_eq!(activation.join().unwrap(), Ok(()));
@@ -212,7 +227,7 @@ async fn body_during_the_write() {
     assert_eq!(
         pair.legs[0].legacy_posts(),
         0,
-        "Legacy consumed the unit behind the commit"
+        "Legacy withheld the unit before the commit"
     );
     let hosts = pair.host(&pair.io);
     settle().await;
@@ -225,10 +240,9 @@ async fn body_during_the_write() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_body_judged_while_the_first_init_is_written_waits_for_it_and_goes_to_o() {
-    if isolated(
-        "adoption::a_body_judged_while_the_first_init_is_written_waits_for_it_and_goes_to_o",
-    ) {
+async fn a_body_judged_while_the_first_init_is_written_is_withheld_and_goes_to_o() {
+    if isolated("adoption::a_body_judged_while_the_first_init_is_written_is_withheld_and_goes_to_o")
+    {
         body_during_the_write().await;
     }
 }
@@ -381,7 +395,7 @@ fn write_second(path: &str, body: &str) -> (u64, String) {
 }
 
 /// Hands the second turn to A's Legacy sink over its own open turn, as its tail would.
-async fn deliver_second(leg: &Leg, start: u64, rows: &str) {
+async fn deliver_second(leg: &Leg, start: u64, rows: &str, expected: RelaySinkOutcome) {
     let session = &leg.binding.expected_session_name;
     let mut row =
         inflight_with_identity_offset(leg.channel, session, 711, SECOND_STARTED, Some(start));
@@ -393,10 +407,7 @@ async fn deliver_second(leg: &Leg, start: u64, rows: &str) {
         terminal_frame_offset(&leg.binding, rows, 1, end, 711, SECOND_STARTED, Some(start));
     frame.relay_generation_mtime_ns = Some(dr::current_generation_mtime_ns(session));
     let outcome = leg.sink.deliver(&frame).await;
-    assert!(
-        matches!(outcome, Ok(RelaySinkOutcome::TerminalDelivered)),
-        "{outcome:?}"
-    );
+    assert_eq!(outcome.ok(), Some(expected));
 }
 
 /// Legacy's cursor where a rehydrate pass of this process leaves it: the transcript's length.
@@ -434,11 +445,23 @@ impl Pair {
         legacy
     }
 
-    /// A's warm-up turn, delivered by Legacy up to where its own reader ends the turn, before A
-    /// was selected; returns Legacy's cursor after a restart's rehydrate pass.
+    /// A's warm-up turn, delivered by Legacy up to where its own reader ends the turn while A ran
+    /// a non-TUI runtime; returns Legacy's cursor after a restart's rehydrate pass as a TUI.
     async fn delivered_history(&self) -> u64 {
         let unselected = cutover::test_override::force_channels(&[]);
         let leg = &self.legs[0];
+        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+            &leg.binding.expected_session_name,
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::LegacyTmuxWrapper,
+                output_path: leg.binding.expected_rollout_path.clone(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some("e2e".into()),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
         let path = &leg.binding.expected_rollout_path;
         std::fs::write(path, warm_up(&leg.body)).unwrap();
         let end = legacy_turn_end(path);
@@ -510,20 +533,26 @@ async fn unit_after_the_pin() {
         .take()
         .expect("the unit was written");
     assert_eq!(start, cursor, "the unit starts at Legacy's cursor");
-    deliver_second(&pair.legs[0], start, &rows).await;
+    deliver_second(
+        &pair.legs[0],
+        start,
+        &rows,
+        RelaySinkOutcome::TerminalNotDelivered,
+    )
+    .await;
     settle().await;
     assert_eq!(
         pair.posts(&pair.io, 0, None),
-        (0, 2),
-        "Legacy posts the unit from its cursor"
+        (0, 1),
+        "Legacy posts only the history, not the unit after the pin"
     );
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_unit_written_after_the_pin_keeps_the_channel_on_legacy_from_its_cursor() {
+async fn a_unit_written_after_the_pin_releases_the_channel_and_legacy_withholds_it() {
     if isolated(
-        "adoption::a_unit_written_after_the_pin_keeps_the_channel_on_legacy_from_its_cursor",
+        "adoption::a_unit_written_after_the_pin_releases_the_channel_and_legacy_withholds_it",
     ) {
         unit_after_the_pin().await;
     }
@@ -543,24 +572,31 @@ async fn undelivered_closed_turn() {
     let hosts = pair.host(&pair.io);
     tokio::time::sleep(Duration::from_secs(39 * 60)).await;
     assert_eq!(adoption(A), Adoption::Deferred);
-    // The late delivery of that turn goes through Legacy, as a tail started below the cursor would.
-    finish(leg).await;
-    tokio::time::sleep(Duration::from_secs(2 * 60)).await;
+    withheld(leg).await;
+    tokio::time::sleep(Duration::from_secs(3 * 60)).await;
     assert_eq!(
         pair.posts(&pair.io, 0, None),
-        (0, 1),
-        "Legacy posts the turn once"
+        (0, 0),
+        "the turn before adoption is posted by neither"
     );
     assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
     assert_eq!(pair.o_start(), cursor);
-    assert_eq!(pair.alarms(), [], "what Legacy delivered is not reported");
+    let abandoned = crate::services::tui_o::writer::WriterAlarm::Abandoned {
+        source: leg.source(),
+        from: 0,
+        to: cursor,
+    };
+    assert_eq!(
+        pair.alarms(),
+        [(A, abandoned)],
+        "the withheld turn is reported once"
+    );
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_closed_turn_legacy_delivers_late_goes_through_legacy_before_o_adopts() {
-    if isolated("adoption::a_closed_turn_legacy_delivers_late_goes_through_legacy_before_o_adopts")
-    {
+async fn a_closed_turn_before_o_adopts_is_withheld_and_abandoned_once() {
+    if isolated("adoption::a_closed_turn_before_o_adopts_is_withheld_and_abandoned_once") {
         undelivered_closed_turn().await;
     }
 }
@@ -592,7 +628,13 @@ async fn adopted_by_the_host() {
         .unwrap()
         .take()
         .expect("the unit was written");
-    deliver_second(&pair.legs[0], start, &rows).await;
+    deliver_second(
+        &pair.legs[0],
+        start,
+        &rows,
+        RelaySinkOutcome::TerminalDelivered,
+    )
+    .await;
     settle().await;
     let seconds = pair.io.posts.to(A);
     assert_eq!(
@@ -647,7 +689,13 @@ async fn unit_after_the_recheck() {
         resume.send(()).unwrap();
     });
     let judged = Instant::now();
-    deliver_second(&pair.legs[0], start, &rows).await;
+    deliver_second(
+        &pair.legs[0],
+        start,
+        &rows,
+        RelaySinkOutcome::TerminalNotDelivered,
+    )
+    .await;
     let waited = judged.elapsed();
     release.join().unwrap();
     let held_for = activation.join().unwrap().unwrap();
@@ -657,8 +705,8 @@ async fn unit_after_the_recheck() {
         locked_at.elapsed()
     );
     assert!(
-        waited >= Duration::from_millis(250),
-        "the judgement waited: {waited:?}"
+        waited < Duration::from_millis(250),
+        "the judgement only reads the adoption: {waited:?}"
     );
     assert_eq!(adoption(A), Adoption::Committed);
     assert_eq!(
@@ -669,7 +717,7 @@ async fn unit_after_the_recheck() {
     assert_eq!(
         pair.legs[0].legacy_posts(),
         1,
-        "Legacy consumed the second turn"
+        "Legacy withheld the second turn"
     );
     let hosts = pair.host(&pair.io);
     settle().await;
@@ -682,14 +730,16 @@ async fn unit_after_the_recheck() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_unit_written_after_the_recheck_goes_to_o_from_legacys_cursor() {
-    if isolated("adoption::a_unit_written_after_the_recheck_goes_to_o_from_legacys_cursor") {
+async fn a_unit_written_after_the_recheck_is_withheld_and_goes_to_o_from_legacys_cursor() {
+    if isolated(
+        "adoption::a_unit_written_after_the_recheck_is_withheld_and_goes_to_o_from_legacys_cursor",
+    ) {
         unit_after_the_recheck().await;
     }
 }
 
-/// Another holder's lease on the range leaves the sink's controller sending nothing, so the
-/// candidate stays pending for the next body.
+/// Whoever holds the range's lease, the sink sends no TUI body before adoption, so the candidate
+/// stays pending for O.
 async fn lost_lease() {
     use crate::services::discord::{LeaseHolder, lease_now_ms};
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -716,23 +766,17 @@ async fn lost_lease() {
     let cell = shared.delivery_lease(channel);
     assert!(cell.try_acquire(key, watcher, 0, u64::MAX, deadline));
 
-    let outcome = leg.finish_turn().await;
-    assert!(
-        matches!(outcome, Err(RelaySinkError::Transient(_))),
-        "{outcome:?}"
-    );
-    assert_eq!(
-        leg.legacy_posts(),
-        0,
-        "the lease holder delivers this range"
-    );
+    withheld(&leg).await;
+    assert_eq!(leg.legacy_posts(), 0, "Legacy withholds this range");
     check.assert_settled();
     assert_eq!(adoption(A), Adoption::Pending);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_sink_that_loses_its_delivery_lease_leaves_a_pending_adoption() {
-    if isolated("adoption::a_sink_that_loses_its_delivery_lease_leaves_a_pending_adoption") {
+async fn a_sink_beside_another_lease_holder_withholds_and_leaves_a_pending_adoption() {
+    if isolated(
+        "adoption::a_sink_beside_another_lease_holder_withholds_and_leaves_a_pending_adoption",
+    ) {
         lost_lease().await;
     }
 }
@@ -819,7 +863,7 @@ async fn row_over_delivered_history() {
         "the retried turn is posted by neither"
     );
     let (start, rows) = write_second(&leg.binding.expected_rollout_path, &leg.body);
-    deliver_second(leg, start, &rows).await;
+    deliver_second(leg, start, &rows, RelaySinkOutcome::TerminalDelivered).await;
     settle().await;
     let posts = pair.io.posts.to(A);
     assert_eq!(
@@ -878,7 +922,7 @@ async fn row_over_a_dead_tail() {
         "the retried tail is posted by neither"
     );
     let (start, rows) = write_second(&leg.binding.expected_rollout_path, &leg.body);
-    deliver_second(leg, start, &rows).await;
+    deliver_second(leg, start, &rows, RelaySinkOutcome::TerminalDelivered).await;
     settle().await;
     let posts = pair.io.posts.to(A);
     assert_eq!(
@@ -920,35 +964,40 @@ async fn tail_left_by_a_restart_drain() {
     assert_eq!(adoption(A), Adoption::Deferred, "{:?}", pair.alarms());
     assert!(!pair.init_exists());
     assert_eq!(pair.alarms(), []);
-    deliver_second(leg, start, &rows).await;
-    tokio::time::sleep(Duration::from_secs(60)).await;
+    deliver_second(leg, start, &rows, RelaySinkOutcome::TerminalNotDelivered).await;
+    tokio::time::sleep(Duration::from_secs(42 * 60)).await;
     assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
     assert_eq!(pair.o_start(), cursor);
-    assert_eq!(pair.alarms(), [], "what Legacy delivered is not reported");
+    let owed = pair.alarms();
+    assert!(
+        matches!(owed.as_slice(), [(A, crate::services::tui_o::writer::WriterAlarm::Abandoned { to, .. })] if *to == cursor),
+        "the withheld owed turn is reported once: {owed:?}"
+    );
     assert_eq!(
         pair.posts(&pair.io, 0, None),
-        (0, 2),
-        "Legacy posts the owed turn once"
+        (0, 1),
+        "Legacy posts only the history, not the owed turn"
     );
     let (start, rows) = write_second(&leg.binding.expected_rollout_path, &leg.body);
-    deliver_second(leg, start, &rows).await;
+    deliver_second(leg, start, &rows, RelaySinkOutcome::TerminalDelivered).await;
     settle().await;
     assert_eq!(
         pair.posts(&pair.io, 0, Some(&format!("{} second", leg.body))),
-        (1, 2),
+        (1, 1),
         "O posts the next turn once"
     );
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
     drop(candidates);
     let io = pair.restarted().await;
-    assert_eq!(pair.posts(&io, 0, None), (0, 2), "restart is silent");
+    assert_eq!(pair.posts(&io, 0, None), (0, 1), "restart is silent");
     assert_eq!(*io.alarms.0.lock().unwrap(), []);
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_turn_legacy_owes_after_a_restart_goes_through_legacy_before_o_adopts() {
-    if isolated("adoption::a_turn_legacy_owes_after_a_restart_goes_through_legacy_before_o_adopts")
-    {
+async fn a_turn_owed_after_a_restart_is_withheld_before_o_adopts_and_reported_once() {
+    if isolated(
+        "adoption::a_turn_owed_after_a_restart_is_withheld_before_o_adopts_and_reported_once",
+    ) {
         tail_left_by_a_restart_drain().await;
     }
 }

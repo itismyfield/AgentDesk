@@ -1,10 +1,9 @@
 use super::*;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::test_override;
-use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[test]
-fn a_sink_frame_waits_only_for_its_confirmed_admission() {
+fn a_sink_frame_before_adoption_is_withheld_without_waiting_for_its_admission() {
     let root = crate::config::TestRuntimeRootGuard::new();
     crate::services::tui_prompt_dedupe::run_serial_test(async {
         for mismatch in ["user", "started", "offset", "missing-offset", "own"] {
@@ -69,17 +68,15 @@ fn a_sink_frame_waits_only_for_its_confirmed_admission() {
             let mut work = Box::pin(sink.deliver_response(delivery));
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             let first = std::future::Future::poll(work.as_mut(), &mut cx);
-            if mismatch == "own" {
-                assert!(first.is_pending());
-                assert_eq!(gateway.replace_calls.load(Ordering::SeqCst), 0);
-                assert_eq!(candidate.sends(), (0, 0));
-                candidate.invalidate_first(token.turn_nonce(), None);
-                await_within(work, WAIT_CAP).await.expect("Legacy response");
-                assert_eq!(gateway.replace_calls.load(Ordering::SeqCst), 1);
-            } else if first.is_pending() {
-                await_within(work, WAIT_CAP).await.expect("Legacy response");
-            }
-            // An unrelated delivery may claim Legacy, but cannot consume B's admission.
+            assert!(
+                matches!(
+                    first,
+                    std::task::Poll::Ready(Ok(SessionRelayDeliveryOutcome::NotDelivered))
+                ),
+                "{mismatch}: a TUI frame before adoption is withheld without waiting"
+            );
+            assert_eq!(gateway.replace_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(candidate.sends(), (0, 0));
             let mut held = Box::pin(crate::services::tui_o::cutover::wait_codex_first(
                 channel,
                 token.turn_nonce(),
