@@ -11,8 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
+
+from scripts.ci import rust_test_sources
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -300,6 +303,45 @@ class UnionMergeGuardTest(unittest.TestCase):
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("a test ID appears in more than one row", result.stderr)
+
+
+class SourceRelocationTest(unittest.TestCase):
+    def test_relocations_reuse_package_features_within_and_across_binaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base_root, head_root = Path(tmp) / "base", Path(tmp) / "head"
+            features = '[features]\ndefault = ["enabled"]\nenabled = []\n'
+            for root, module in ((base_root, "old"), (head_root, "new")):
+                other = root / "other"
+                (root / "src").mkdir(parents=True)
+                (other / "src").mkdir(parents=True)
+                (root / "Cargo.toml").write_text('[package]\nname = "root"\n'
+                                                '[workspace]\nmembers = ["other"]\n' + features)
+                (other / "Cargo.toml").write_text('[package]\nname = "other"\n' + features)
+                (root / "src/within.rs").write_text(
+                    'mod left { #[test] fn within() {} }\n'
+                    'mod right { #[allow(dead_code)] #[test] fn within() {} }\n')
+                from_root = '#[path = "../other/src/shared.rs"] mod shared;\n'
+                (root / "src/lib.rs").write_text(f'#[path = "within.rs"] mod {module};\n'
+                                                 + (from_root if root == base_root else ""))
+                (other / "src/lib.rs").write_text("" if root == base_root else "mod shared;\n")
+                (other / "src/shared.rs").write_text(
+                    '#[cfg(all(unix, feature = "enabled"))]\n'
+                    + ("" if root == base_root else "#[allow(dead_code)]\n") + "#[test] fn across() {}\n")
+
+            base, _, base_libs = rust_test_sources.platform_tests(base_root)
+            head, _, head_libs = rust_test_sources.platform_tests(head_root)
+            with patch.object(rust_test_sources, "default_features",
+                              wraps=rust_test_sources.default_features) as lookup:
+                losses = rust_test_sources._source_losses(base_root, head_root, base, head, base_libs, head_libs)
+
+            within = [(("root", f"old::{side}::within"), ("root", f"new::{side}::within"))
+                      for side in ("left", "right")]
+            across = [(("root", "shared::across"), ("other", "shared::across"))]
+            self.assertEqual(losses["relocated"], {"linux": within + across, "macos": within + across,
+                                                   "windows": within})
+            self.assertEqual(losses["removed"], dict.fromkeys(rust_test_sources.PLATFORMS, []))
+            self.assertCountEqual([call.args[0] for call in lookup.call_args_list],
+                                  [base_root, base_root / "other", head_root, head_root / "other"])
 
 
 class RequiredListGuardWiringTest(unittest.TestCase):

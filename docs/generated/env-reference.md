@@ -7,8 +7,8 @@ Test-only modules and `#[cfg(test)]` items are excluded. `Defined at`
 lists each source file once: the file defining the name constant first when
 one exists, then the other files that read the variable, in path order.
 Line numbers are left out so edits that only shift lines do not change this
-file. `Description` is the comment adjacent to the variable's site (blank
-when the code has none).
+file. `Description` comes from the variable-name table in
+`scripts/env_descriptions.py` and is blank when the table has no entry.
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
@@ -74,7 +74,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_KAKAO_ENABLED` | `src/services/kakao.rs`, `src/services/operator_connectors.rs` |  |
 | `AGENTDESK_KAKAO_LANDING_URL` | `src/services/kakao.rs` |  |
 | `AGENTDESK_KAKAO_TOKEN_STORE_DIR` | `src/services/kakao.rs`, `src/services/kakao/token_store.rs` | Offline settings probe. |
-| `AGENTDESK_MALLOC_RELIEF` | `src/services/process_boot.rs` | Set `AGENTDESK_MALLOC_RELIEF=0` to disable macOS 10-minute `malloc_zone_pressure_relief` (enabled by default). |
+| `AGENTDESK_MALLOC_RELIEF` | `src/services/process_boot.rs` |  |
 | `AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR` | `src/services/routines/migrated.rs` |  |
 | `AGENTDESK_OBSIDIAN_AGENTS_SRC` | `src/services/operator_connectors.rs`, `src/services/routines/migrated.rs` |  |
 | `AGENTDESK_OBSIDIAN_SKILL_ROOT` | `src/services/operator_connectors.rs`, `src/services/routines/migrated.rs` |  |

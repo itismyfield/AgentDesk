@@ -41,12 +41,12 @@ verify_helper_hash() {
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 9cc215102bc91f691c056426a6b83b3c7b540bba760238b11dc658744a3f5b5b || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py a79ba7309ebabce3c90b1dedc24ad223d979c1a4395179a5e05db6f86ab45f89 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 7360367a180c9fc6ae3995ba36f2ca12b31f5655ecb34f9e534bc227ee96b36d || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 18ef2f7a8133c42aaa47a3dd0d0edf4e6ad08de5583be2f7040d99aca4d4c763 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1
-verify_helper_hash scripts/ci/runner-memory.sh 8f480c0afa02b866679d69e42bc02103eb94c4105031527f2cf87aee118b6260 || exit 1
+verify_helper_hash scripts/ci/runner-memory.sh 5f9ff1269f16dd52b7ac3fb15f2d701c10f1dbff9fd951d612802fe5a2262904 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then

@@ -1,0 +1,2 @@
+key: native-settlement
+| `native-settlement` native settlement redesign, Before model (P1) | `4c3b982d0c` | ChannelSettlementBefore (one shared history lock, one finalizer actor) is expected RED | 1 cfg: a stalled publish or DB write of one channel holds other channels, `/clear` answers count_unknown, a NotSent sibling refuses the delivered attempt's receipt. See [report](native-settlement/channel-settlement.report.md). |
