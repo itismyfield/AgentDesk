@@ -1,0 +1,4 @@
+decision-request/ForumFixed.cfg	DecisionForum	-	-
+decision-request/ForumRace.cfg	DecisionForum	NoDuplicateForum	-
+decision-request/ForumReuse.cfg	DecisionForum	-	-
+decision-request/ForumUnknown.cfg	DecisionForum	NoDuplicateForum	-
