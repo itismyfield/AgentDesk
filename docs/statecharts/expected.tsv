@@ -2763,3 +2763,4 @@ turn-view/IdleAcceptPending.cfg	IdleAcceptPending	-	-
 turn-view/IdleAcceptPreHeadVerdict.cfg	IdleAcceptPending	NoStuckFollower	Converges
 turn-view/IdleAcceptStartReAdds.cfg	IdleAcceptPending	StartAddsOnce	-
 turn-view/QueueMembershipBefore.cfg	TurnView	NoInvisibleSettled,ClosedGateKeepsPending	AcceptedEventuallyVisible
+native-settlement/ChannelSettlementBefore.cfg	ChannelSettlement	NoCrossChannelIoWait,NoCrossChannelDbWait,ClearCountKnown,NoNotSentRival,NoFalseInputNotSent	IndependentChannelEventuallySettles
