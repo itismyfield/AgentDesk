@@ -137,10 +137,7 @@ def _package(directory, executable, metadata, root, inventory=None, members=None
         ignored = _capture([str((target / "lib-tests").resolve()),
                             "--list", "--ignored"], root)
         plain_ids = _inventory(plain)
-        if not plain_ids:
-            raise ValueError("empty or inconsistent compiled inventory")
-        ignored_ids = _inventory(ignored)
-        if not ignored_ids <= plain_ids:
+        if not plain_ids or not (ignored_ids := _inventory(ignored)) <= plain_ids:
             raise ValueError("empty or inconsistent compiled inventory")
         if expected is not None and (plain_ids, ignored_ids) != expected:
             raise ValueError("binary inventory differs from the nextest plan")
@@ -198,14 +195,16 @@ def prepare_nextest(directory, source, root=ROOT):
     if ROOT_PACKAGE not in binaries:
         raise ValueError("nextest archive lacks the agentdesk lib binary")
 
-    def expected(package):
-        return ({name for lib, name in runnable | ignored if lib == package},
-                {name for lib, name in ignored if lib == package})
-
-    # `cargo test --lib` runs the root package's harness; `-p <member>` runs that member's.
+    inventories = {binary_id: (set(), set()) for binary_id in binaries}
+    for binary_id, name in runnable:
+        inventories[binary_id][0].add(name)
+    for binary_id, name in ignored:
+        plain_ids, ignored_ids = inventories[binary_id]
+        plain_ids.add(name)
+        ignored_ids.add(name)
     metadata["build"] = NEXTEST_BUILD
-    _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, expected(ROOT_PACKAGE),
-             {name: (path, expected(name)) for name, path in binaries.items()})
+    _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, inventories[ROOT_PACKAGE],
+             {name: (path, inventories[name]) for name, path in binaries.items()})
     print("lib-test artifact: reused validated nextest archive (no build)", file=sys.stderr)
 
 

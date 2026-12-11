@@ -385,8 +385,8 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
         .await;
         assert_eq!(
             discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
-            [0, 0, 0],
-            "snapshot/reclaim/failure budget must all remain untouched"
+            [0, 0],
+            "snapshot/failure budget must all remain untouched"
         );
         assert!(!respawned);
         assert!(
@@ -434,7 +434,7 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
         .await;
         assert_eq!(
             discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
-            [0, 0, 0]
+            [0, 0]
         );
         assert!(!respawned);
         assert_eq!(

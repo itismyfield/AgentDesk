@@ -507,7 +507,7 @@ pub async fn force_pause_with_pg(
 #[cfg(test)]
 mod reset_run_scope_pg_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use sqlx::PgPool;
 
     const AGENT_ID: &str = "agent-reset-scope";

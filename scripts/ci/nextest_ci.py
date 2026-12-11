@@ -38,6 +38,7 @@ from nextest_removal import (  # noqa: E402
 
 
 PLAN_KIND = "agentdesk-nextest-plan"
+TIMINGS_KIND = "agentdesk-nextest-timings"
 PLAN_VERSION = 2
 WORKER_VERSION = 1
 VERDICT_VERSION = 1
@@ -187,6 +188,40 @@ def load_timings(paths):
             key = (binary_id, case.get("name"))
             timings[key] = max(total, timings.get(key, 0.0))
     return timings, invalid
+
+
+def _keep_slowest(timings, more):
+    for key, seconds in more.items():
+        timings[key] = max(seconds, timings.get(key, 0.0))
+    return timings
+
+
+def validated_timings(paths):
+    timings = {}
+    for path in paths:
+        report, invalid = load_timings([path])
+        if invalid:
+            raise PlanError(f"JUnit {path} has {invalid} testcases without a valid time")
+        if not report:
+            raise PlanError(f"JUnit {path} has no timed testcase")
+        _keep_slowest(timings, report)
+    return timings
+
+
+def cmd_timing_table(args):
+    rows = [[*key, seconds] for key, seconds in validated_timings(args.reports).items()]
+    Path(args.output).write_text(json.dumps({"kind": TIMINGS_KIND, "timings": rows}) + "\n")
+    return 0
+
+
+def load_timing_table(path):
+    try:
+        doc = json.loads(Path(path).read_text())
+        if doc["kind"] != TIMINGS_KIND:
+            raise ValueError(f"kind {doc['kind']!r}")
+        return {(binary_id, test): float(seconds) for binary_id, test, seconds in doc["timings"]}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise PlanError(f"cannot read timing table {path}: {exc}") from exc
 
 
 def weights_for(universe, timings):
@@ -452,6 +487,8 @@ def cmd_plan(args):
     if args.only:
         universe, ignored = only_listed(universe, ignored, args.only)
     timings, invalid = load_timings(args.timings or [])
+    if args.timing_table:
+        _keep_slowest(timings, load_timing_table(args.timing_table))
     weights, timing = weights_for(universe, timings)
     timing["invalid_records"] = invalid
     phase = None
@@ -891,6 +928,7 @@ def main(argv=None):
     p.add_argument("--nextest-profile", default="ci")
     p.add_argument("--build-option", action="append", help="KEY=VALUE build env such as RUSTFLAGS= (repeatable)")
     p.add_argument("--timings", action="append", help="nextest JUnit from an earlier run (repeatable)")
+    p.add_argument("--timing-table", help="nextest-timings.sh JSON of validated JUnit times")
     p.add_argument("--base-config", default=".config/nextest.toml")
     p.add_argument("--retry-policy", default="scripts/ci/nextest-retry-policy.toml")
     p.add_argument("--retry-mode", choices=RETRY_MODES, default="policy",
@@ -917,6 +955,9 @@ def main(argv=None):
     a.add_argument("--pr-scope-out")
     a.add_argument("--pr-scope-result")
     a.add_argument("--pr-full-result")
+    t = sub.add_parser("timing-table")
+    t.add_argument("--output", required=True)
+    t.add_argument("reports", nargs="+")
     b = sub.add_parser("base-diff")
     b.add_argument("--plan", required=True)
     b.add_argument("--baseline", required=True)
@@ -931,7 +972,8 @@ def main(argv=None):
     delegated = nextest_required.register(sub) | pr_nextest.register(sub) | nextest_archives.register(sub)
     args = parser.parse_args(argv)
     handler = {"plan": cmd_plan, "verify-archive": cmd_verify_archive,
-               "audit": cmd_audit, "base-diff": cmd_base_diff}.get(args.command)
+               "audit": cmd_audit, "base-diff": cmd_base_diff,
+               "timing-table": cmd_timing_table}.get(args.command)
     try:
         return handler(args) if handler else delegated[args.command](_SELF, args)
     except PlanError as exc:

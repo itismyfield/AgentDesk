@@ -483,7 +483,7 @@ mod coldstop_recovery_tests {
     async fn coldstop_real_checkpoint_wakeup_positive_stop_off_and_absent_pg() {
         let root = tempfile::tempdir().unwrap();
         let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         for (stop, enabled, indexed, channel) in [
             (false, true, true, 920),
