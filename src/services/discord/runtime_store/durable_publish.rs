@@ -460,8 +460,17 @@ pub mod flush_probe {
     pub struct Plan {
         /// Every attempt of these steps fails with `EIO`.
         pub fail: Vec<Step>,
-        /// Parent flushes wait here before running.
-        pub block: Option<Arc<Gate>>,
+        pub block: Option<(Step, Arc<Gate>)>,
+    }
+
+    impl Plan {
+        fn block_before(&self, step: Step) {
+            if let Some((blocked, gate)) = &self.block
+                && *blocked == step
+            {
+                gate.pass();
+            }
+        }
     }
 
     struct Entry {
@@ -537,7 +546,10 @@ pub mod flush_probe {
 
     /// Injected failure of a pre-publication step; every attempt is recorded.
     pub(super) fn inject(target: &Path, step: Step, tmp: &Path) -> std::io::Result<()> {
-        let fail = plan_for(target).is_some_and(|plan| plan.fail.contains(&step));
+        let fail = plan_for(target).is_some_and(|plan| {
+            plan.block_before(step);
+            plan.fail.contains(&step)
+        });
         push(target, step, tmp, !fail);
         if fail { Err(eio()) } else { Ok(()) }
     }
@@ -551,16 +563,12 @@ pub mod flush_probe {
         let Some(plan) = plan_for(target) else {
             return Decision::Proceed;
         };
-        if open_stage == SyncStage::ParentOpen
-            && let Some(gate) = &plan.block
-        {
-            gate.pass();
-        }
         let sync_stage = match open_stage {
             SyncStage::ParentOpen => SyncStage::ParentSync,
             other => other,
         };
         for stage in [open_stage, sync_stage] {
+            plan.block_before(Step::of(stage));
             if plan.fail.contains(&Step::of(stage)) {
                 record(target, stage, dir, false);
                 return Decision::Fail(stage, eio());

@@ -1,6 +1,10 @@
 use super::super::native::{Disposition, barrier::Barrier};
 use super::super::native_support::Fixture;
 use super::*;
+use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+    Gate, Plan, Step, Watch,
+};
+use crate::test_support::wait::{WAIT_CAP, join_within};
 use std::io::Write;
 
 const NS: &str = "native-fixture";
@@ -434,9 +438,6 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
     let raw = std::fs::read_to_string(&path).unwrap();
     let before = cache.reads;
     drop(cache);
-    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
-        Plan, Step, Watch,
-    };
     let watch = Watch::new(&path, Plan::default());
     for _ in 0..2 {
         assert!(
@@ -462,6 +463,49 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
     assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
     assert!(f.history.try_native_settlement(NS, &f.ticket).is_ok());
     assert_eq!(watch.flushed(Step::ParentSync).len(), 1);
+}
+
+struct ReleasePublish(Arc<Gate>);
+
+impl Drop for ReleasePublish {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+#[test]
+fn native_settlement_read_succeeds_while_another_channel_publishes() {
+    let (_runtime, dir) = scratch();
+    for (at, step) in [Step::Write, Step::FileSync, Step::ParentSync]
+        .into_iter()
+        .enumerate()
+    {
+        let path = dir.path().join(format!("frames-{at}.json"));
+        let first = Fixture::at(path.clone(), 80810101, true);
+        let second = Fixture::at(path.clone(), 80810102, true);
+        let gate = Arc::new(Gate::default());
+        let _watch = Watch::new(
+            &path,
+            Plan {
+                block: Some((step, gate.clone())),
+                ..Plan::default()
+            },
+        );
+        let release = ReleasePublish(gate.clone());
+        let history = second.history.clone();
+        let writer = std::thread::spawn(move || history.try_native_not_sent(NS, &first.ticket));
+        assert!(gate.wait_entered(WAIT_CAP), "writer did not reach {step:?}");
+
+        let reader =
+            std::thread::spawn(move || second.history.try_native_settlement(NS, &second.ticket));
+        let settlement = join_within(reader, WAIT_CAP);
+        drop(release);
+        join_within(writer, WAIT_CAP).unwrap();
+        assert!(
+            settlement.is_ok(),
+            "settlement during {step:?} failed: {settlement:?}"
+        );
+    }
 }
 
 #[test]

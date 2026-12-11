@@ -470,7 +470,7 @@ fn blocked_sync_other_channel_keeps_progress() {
     let (a, b) = (ChannelId::new(7_190_004), ChannelId::new(7_190_005));
     let gate = Arc::new(Gate::default());
     let plan = Plan {
-        block: Some(gate.clone()),
+        block: Some((Step::ParentOpen, gate.clone())),
         ..Plan::default()
     };
     let _blocked = Watch::new(&env.queue(a.get()), plan);

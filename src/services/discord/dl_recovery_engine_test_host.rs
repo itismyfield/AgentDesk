@@ -720,7 +720,7 @@ mod custody_notice_drain_tests {
     async fn local_input_notice_survives_concurrent_custody_publication_pg() {
         use crate::domain::bot_role::UtilityBotRole;
         use crate::server::outbox_worker::{drain_message_outbox_once, origin_fixture::Discord};
-        use crate::services::discord::runtime_store::durable_probe::{Gate, Plan, Watch};
+        use crate::services::discord::runtime_store::durable_probe::{Gate, Plan, Step, Watch};
         use crate::services::discord::session_notice_delivery::register_test_provider;
 
         let (env, db, pool) = harness("input notice during local custody publication")
@@ -749,7 +749,7 @@ mod custody_notice_drain_tests {
         let _watch = Watch::new(
             &manifest,
             Plan {
-                block: Some(gate.clone()),
+                block: Some((Step::ParentOpen, gate.clone())),
                 ..Plan::default()
             },
         );

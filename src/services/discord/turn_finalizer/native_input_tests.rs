@@ -4949,7 +4949,7 @@ async fn receipt_visible_unconfirmed(strict: bool, boot: bool) {
             path.parent().unwrap(),
             Plan {
                 fail: vec![Step::ParentSync],
-                block: Some(gate.clone()),
+                block: Some((Step::ParentOpen, gate.clone())),
             },
         );
         let (poke, ready) = tokio::sync::oneshot::channel();
