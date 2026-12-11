@@ -1090,6 +1090,11 @@
       "path": "migrations/postgres/0226_drop_kakao_calendar_tables.sql",
       "sha256": "a37ceeb6ad43e878f278d18ec4de7416171a25d06ee8dc5f71183d6a5baa575f",
       "version": 226
+    },
+    {
+      "path": "migrations/postgres/0227_routine_command_runner.sql",
+      "sha256": "40149e7d66575bb396301e44994f6636c0f1c30abad4da3c9fad28fe0b7c326e",
+      "version": 227
     }
   ],
   "version": 1

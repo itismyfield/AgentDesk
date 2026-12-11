@@ -174,7 +174,7 @@ async fn attach_routine(store: &RoutineStore, strategy: &str) -> RoutineRecord {
             agent_id: Some("busy-entry".into()),
             fallback_agent_id: None,
             max_retries: Some(0),
-            script_ref: "settlement.js".into(),
+            script_ref: Some("settlement.js".into()),
             name: "Herdr routine".into(),
             status: None,
             execution_strategy: strategy.into(),

@@ -56,7 +56,11 @@ async fn manual_run_history_records_processing_node_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let definition = new_routine("placement-observe", None, Some("8484999"));
-    std::fs::write(root.path().join(&definition.script_ref), COMPLETE_SCRIPT).unwrap();
+    std::fs::write(
+        root.path().join(definition.script_ref.as_deref().unwrap()),
+        COMPLETE_SCRIPT,
+    )
+    .unwrap();
     let routine = store(&pool).attach_routine(definition).await.unwrap();
 
     let node = "fixture-manual-instance";
@@ -108,7 +112,7 @@ async fn i8117_attention_survives_expiry_and_concurrent_loggers_pg() {
         let outcome = RoutineRunOutcome {
             run_id: claimed.run_id,
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "error".into(),
             status: "failed".into(),
             result_json: None,
@@ -181,7 +185,7 @@ async fn i8117_loggerless_actions_keep_run_api_diagnostics_pg() {
         )
         .unwrap();
         let mut routine = new_routine(name, None, None);
-        routine.script_ref = loader.load_script(root.path(), &path).unwrap();
+        routine.script_ref = Some(loader.load_script(root.path(), &path).unwrap());
         let routine = store.attach_routine(routine).await.unwrap();
         let outcomes = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
             .await
@@ -241,7 +245,7 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
         let outcome = RoutineRunOutcome {
             run_id: claimed.run_id,
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "error".into(),
             status: status.into(),
             result_json: Some(json!({"assistant_message_preview":"raw-preview-fixture"})),
@@ -263,7 +267,7 @@ async fn i8117_failed_paused_notices_are_safe_and_nonturn_pg() {
             "raw-error-fixture",
             "raw-preview-fixture",
             "checkpoint-fixture",
-            &routine.script_ref,
+            routine.script_ref.as_deref().unwrap(),
         ] {
             assert!(!text.contains(raw), "{text}");
         }
@@ -319,7 +323,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
     for manual in [false, true] {
         let mut definition =
             new_routine(if manual { "manual" } else { "due" }, None, Some("8117999"));
-        definition.script_ref = script.clone();
+        definition.script_ref = Some(script.clone());
         let routine = store.attach_routine(definition).await.unwrap();
         if manual {
             let state = routine_api_state(&pool, root.path(), None);
@@ -378,7 +382,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
     }
     insert_boot_agent(&pool).await;
     let mut definition = new_routine("deferred-diagnostics", Some("boot-agent"), None);
-    let path = root.path().join(&definition.script_ref);
+    let path = root.path().join(definition.script_ref.as_deref().unwrap());
     std::fs::write(
         &path,
         "agentdesk.routines.register({name:'deferred',tick(){return {action:'agent',prompt:'fixture'};}});",

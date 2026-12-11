@@ -28,7 +28,7 @@ fn routine(script_ref: &str, strategy: &str, thread: Option<&str>) -> NewRoutine
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
-        script_ref: script_ref.into(),
+        script_ref: Some(script_ref.into()),
         name: script_ref.trim_end_matches(".js").into(),
         status: None,
         execution_strategy: strategy.into(),
@@ -43,7 +43,7 @@ fn routine(script_ref: &str, strategy: &str, thread: Option<&str>) -> NewRoutine
 fn thread_definition(script_ref: &str) -> ExecutionDefinition {
     ExecutionDefinition {
         mode: RoutineExecutionMode::Thread,
-        runner: json!({"kind": "quickjs", "script_ref": script_ref}),
+        runner: RunnerSpec::quickjs(&script_ref),
     }
 }
 

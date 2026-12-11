@@ -42,7 +42,7 @@ pub struct AttachRoutineBody {
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
-    pub script_ref: String,
+    pub script_ref: Option<String>,
     pub name: Option<String>,
     pub execution_strategy: Option<String>,
     pub schedule: Option<String>,
@@ -169,6 +169,9 @@ impl PatchRoutineBody {
 #[path = "routines/audit.rs"]
 mod audit;
 #[cfg(test)]
+#[path = "routines/command_runner_http_tests.rs"]
+mod command_runner_http_tests;
+#[cfg(test)]
 #[path = "routines/execution_mode_http_tests.rs"]
 mod execution_mode_http_tests;
 #[path = "routines/handlers.rs"]
@@ -199,7 +202,7 @@ mod tests {
             execution_mode: None,
             runner: None,
             execution_strategy: "fresh".into(),
-            script_ref: "daily.js".into(),
+            script_ref: Some("daily.js".into()),
             headless_failure_notice_limit: 3,
             execution_node: None,
         };

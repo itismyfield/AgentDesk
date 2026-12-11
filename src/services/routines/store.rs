@@ -222,7 +222,7 @@ pub struct NewRoutine {
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
-    pub script_ref: String,
+    pub script_ref: Option<String>,
     pub name: String,
     pub status: Option<String>,
     pub execution_strategy: String,

@@ -17,7 +17,7 @@ async fn recovery_target_keeps_the_claimed_provider_after_definition_patch_pg() 
             agent_id: Some("duo".into()),
             fallback_agent_id: None,
             max_retries: Some(0),
-            script_ref: "provider.js".into(),
+            script_ref: Some("provider.js".into()),
             name: "provider".into(),
             status: None,
             execution_strategy: "fresh".into(),
