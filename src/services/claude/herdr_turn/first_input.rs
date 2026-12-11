@@ -1,7 +1,7 @@
 //! The gated content write returns before Source and provider completion observation.
 use super::*;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
-use crate::services::tui_o::shadow::capture::file_identity;
+use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
 mod submitted {
     use super::Attached;
@@ -503,10 +503,10 @@ fn before_payload(
 fn publishes(
     logical: &str,
     nonce: &str,
-    publish: impl FnOnce(&crate::services::tmux_common::TmuxSourceAuthority<'_>),
+    publish: impl FnOnce(&session_host::TmuxSourceAuthority<'_>),
 ) -> bool {
-    crate::services::tmux_common::with_tmux_source_authority(logical, |authority| {
-        let live = !crate::services::session_host::execution_closing(nonce);
+    session_host::with_tmux_source_authority(logical, |authority| {
+        let live = !session_host::execution_closing(nonce);
         if live {
             publish(authority);
         }
@@ -716,10 +716,11 @@ pub(crate) fn held_input_screen(
         return Screen::Unknown;
     }
     let capture = pane.capture_ansi(-80);
+    let modal = (capture.as_deref()).is_some_and(|capture| composer::modal_open(session, capture));
     if composer::unread_after_settled_stop(clear_path, capture.as_deref())
         || capture.as_deref().is_none_or(|capture| {
             use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner};
-            !composer::modal_open(capture)
+            !modal
                 && !matches!(
                     composer_owner(capture),
                     ComposerOwner::Person | ComposerOwner::AgentDesk
@@ -818,7 +819,7 @@ pub mod regression_tests {
     }
 
     pub fn regression_attached(
-        rig: &crate::services::session_host::herdr_socket_rig_tests::HerdrRig,
+        rig: &session_host::herdr_socket_rig_tests::HerdrRig,
         logical: &str,
         transcript: &Path,
     ) -> (HostedOwner, Attached) {

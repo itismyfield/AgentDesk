@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::turn_bridge::BridgeCompletionSignal;
@@ -254,7 +255,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
     }
     inflight::save_inflight_state(&driver.inflight).unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "generation"),
+        session_host::session_temp_path(DRIVER_TMUX_SESSION, "generation"),
         "g",
     )
     .unwrap();

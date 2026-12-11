@@ -4,6 +4,7 @@ use crate::services::discord::turn_presence::{
     activity::tests::{BindingRoot, ReadyPane, bind_turn_mode_transcript},
     supervisor::{self, tests::LiveSupervisor},
 };
+use crate::services::session_host;
 use std::io::Write;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -306,7 +307,7 @@ esac
         "execution_nonce": nonce,
         "tmux_session": session,
         "channel_id": CHANNEL_ID,
-        "owner_runtime_root": crate::services::tmux_common::current_tmux_owner_marker(),
+        "owner_runtime_root": session_host::current_tmux_owner_marker(),
         "host": "reaction-owner-test",
         "expected_native_session_id": null,
         "launch_mode": "fresh",
@@ -316,10 +317,7 @@ esac
         serde_json::from_value(context).unwrap(),
     )
     .unwrap();
-    let marker = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(
-        &session,
-        "spawn_nonce",
-    ));
+    let marker = std::path::PathBuf::from(session_host::session_temp_path(&session, "spawn_nonce"));
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(marker, nonce).unwrap();
     crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(path.parent().unwrap())

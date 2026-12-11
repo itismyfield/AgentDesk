@@ -1,6 +1,7 @@
 use super::*;
 #[cfg(unix)]
 use crate::services::discord::inflight;
+use crate::services::session_host;
 
 pub(super) struct HandoffReader {
     thread: Option<std::thread::JoinHandle<()>>,
@@ -204,7 +205,7 @@ fn synthetic_bridge_handoff_fixture(
             // The thread case uses a generated name whose truncation hides the parent channel name.
             let thread_tmux = provider.build_tmux_session_name(UNBOUND_THREAD_CHANNEL_NAME);
             let tmux = if unbound_thread { thread_tmux.as_str() } else { "synthetic-bridge-handoff-5833" };
-            let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+            let generation_path = session_host::session_temp_path(tmux, "generation");
             std::fs::write(&generation_path, b"1").unwrap();
             let output = temp.path().join("transcript.jsonl");
             let body = "첫 프레임 배달과 실행 중 owner 유지 ".repeat(16);

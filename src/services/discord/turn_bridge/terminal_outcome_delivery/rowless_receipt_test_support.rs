@@ -128,7 +128,6 @@ pub async fn run_postlude_for_owner(
         provider_failure: output.provider_failure,
         api_friction_reports: Vec::new(),
         cancelled,
-        restart_followup_pending: None,
         bridge_skip_holder_owns_inflight: output.bridge_skip_holder_owns_inflight,
         completion_guard,
         inflight_guard,
@@ -177,7 +176,7 @@ pub fn receipt_parts(
         relay_last_offset: None,
     };
     tui_prompt_dedupe::register_tmux_runtime_binding(tmux, binding.clone());
-    let generation = crate::services::tmux_common::session_temp_path(tmux, "generation");
+    let generation = crate::services::session_host::session_temp_path(tmux, "generation");
     std::fs::write(&generation, "g").unwrap();
     filetime::set_file_mtime(
         &generation,

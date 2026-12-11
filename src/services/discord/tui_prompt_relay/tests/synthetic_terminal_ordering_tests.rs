@@ -1,5 +1,6 @@
 //! A recovered synthetic terminal keeps a same-nonce successor actor from its duplicate finalizer.
 use super::*;
+use crate::services::session_host;
 
 #[test]
 fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() {
@@ -22,7 +23,7 @@ fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() 
             let channel = ChannelId::new(583_310_001);
             let anchor = MessageId::new(583_310_002_000_000);
             let tmux = "synthetic-terminal-ordering-5833";
-            let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+            let generation_path = session_host::session_temp_path(tmux, "generation");
             std::fs::write(&generation_path, b"1").unwrap();
             let output = temp.path().join("transcript.jsonl");
             let body = "synthetic terminal publication keeps its original actor ".repeat(12);

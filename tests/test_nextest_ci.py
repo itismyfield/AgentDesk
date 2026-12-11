@@ -351,7 +351,14 @@ class SweepReuse(Fixture):
 
     def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
         self.prepare_sweep()
-        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        read = ZipFile.read
+
+        def read_without_junit(bundle, name, *args):
+            self.assertFalse(str(name).endswith("junit.xml"), name)
+            return read(bundle, name, *args)
+
+        with mock.patch.object(ZipFile, "read", read_without_junit):
+            self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
         published = self.dir / "nextest-reused"
         plan = self.sweep.nextest.load_plan(published / "plan.json")
         self.assertEqual(plan["identity"]["sha"], self.LANDED)
@@ -1246,6 +1253,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
+                    "scripts/ci/pg_self_exec.py",
                     "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
@@ -2954,6 +2962,27 @@ mod tests {
         out = json.loads((self.root / "out.json").read_text())
         self.assertLessEqual({"t::tests::parent", "t::tests::cycle_a", "t::tests::cycle_b"}, set(out["pg"]))
         self.assertEqual(out["non_pg"], ["s::tests::child_pure", "t::tests::pure_parent", "t::tests::reruns_itself"])
+
+    def test_self_exec_propagation_visits_each_pg_id_and_reverse_edge_once(self):
+        runs = {"link_1": ["link_2"], "link_2": ["link_3"], "link_3": ["link_4"],
+                "ring_a": ["ring_b"], "ring_b": ["ring_a", "link_1"],
+                "loop_a": ["loop_b"], "loop_b": ["loop_a", "plain"]}
+        calls = {name: " ".join(f'run("w::tests::{child}");' for child in children) for name, children in runs.items()}
+        body = "".join(f"    #[test]\n    fn {name}() {{ {call} }}\n" for name, call in calls.items())
+        self.tree({"src/lib.rs": "mod db;\nmod support;\nmod w;\n",
+                   "src/w.rs": "#[cfg(test)]\nmod tests {\n    use std::process::Command;\n"
+                               "    fn run(test: &str) { Command::new(std::env::current_exe().unwrap())"
+                               ".args([\"--exact\", test]).output().unwrap(); }\n" + body
+                               + "    #[test]\n    fn link_4() { TestPostgresDb::new(); }\n"
+                               "    #[test]\n    fn plain() {}\n}\n"})
+        findings = []
+        pg = set(pgc.discover_pg_inventory(self.root, findings).tests)
+        expected = {f"w::tests::{name}" for name in ("link_1", "link_2", "link_3", "link_4", "ring_a", "ring_b")}
+        self.assertEqual({name for name in pg if name.startswith("w::")}, expected)
+        counter = next(f.detail for f in findings if f.kind == "operation-counter")
+        work = dict(re.findall(r"(self_exec_\w+)=(\d+)", counter))
+        self.assertLessEqual(int(work.get("self_exec_visits", 10**9)), len(expected))
+        self.assertLessEqual(int(work.get("self_exec_edges", 10**9)), sum(map(len, runs.values())))
 
     def test_a_self_exec_naming_no_resolvable_test_is_a_problem(self):
         text = ("#[cfg(test)]\nmod tests {\n    #[test]\n    fn opaque() {\n        let name = pick();\n"

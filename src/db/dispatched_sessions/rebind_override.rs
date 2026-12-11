@@ -1,5 +1,7 @@
 use sqlx::PgPool;
 
+use crate::db::session_agent_resolution::parse_thread_channel_id_from_session_key;
+
 /// Persist an operator-supplied provider session selector without disturbing
 /// the rest of the live session row. The `recorded_at` CASE is intentionally
 /// identical to `upsert_hook_session_pg`: repeated observations of the same
@@ -76,16 +78,18 @@ pub async fn upsert_rebind_session_override_pg(
             sqlx::query(
                 "INSERT INTO sessions (
                 session_key, provider, status, claude_session_id,
-                raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat
+                raw_provider_session_id, claude_session_id_recorded_at, last_heartbeat,
+                thread_channel_id
              ) VALUES (
                 $1, $2, 'idle', $3, $4,
-                CASE WHEN $3 IS NOT NULL THEN NOW() ELSE NULL END, NOW()
+                CASE WHEN $3 IS NOT NULL THEN NOW() ELSE NULL END, NOW(), $5
              )",
             )
             .bind(session_key)
             .bind(provider)
             .bind(claude_session_id)
             .bind(session_id)
+            .bind(parse_thread_channel_id_from_session_key(session_key))
             .execute(&mut *tx)
             .await
             .map_err(|error| format!("insert rebind session override: {error}"))?;
@@ -170,6 +174,39 @@ mod tests {
         assert_eq!(row.get::<String, _>("claude_session_id"), second_id);
         assert_eq!(row.get::<String, _>("raw_provider_session_id"), second_id);
         assert!(row.get::<i64, _>("age") < 60);
+
+        pool.close().await;
+        pg_db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn health_rebind_override_insert_records_thread_channel_id_pg() {
+        let pg_db = TestPostgresDb::create().await;
+        let pool = pg_db.connect_and_migrate().await;
+        let thread_key = "claude/test/host:AgentDesk-claude-adk-cc-t100000000000000081";
+        let channel_key = "claude/test/host:AgentDesk-claude-adk-cc";
+        let session_id = "4c474e5d-37e7-4b6a-bcf7-d68854a31c49";
+
+        for key in [thread_key, channel_key] {
+            upsert_rebind_session_override_pg(&pool, key, "claude", session_id)
+                .await
+                .expect("insert override row");
+        }
+        let thread_channel_id = |key: &'static str| {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT thread_channel_id FROM sessions WHERE session_key = $1",
+            )
+            .bind(key)
+            .fetch_one(&pool)
+        };
+        assert_eq!(
+            thread_channel_id(thread_key).await.expect("thread row"),
+            Some("100000000000000081".to_string())
+        );
+        assert_eq!(
+            thread_channel_id(channel_key).await.expect("channel row"),
+            None
+        );
 
         pool.close().await;
         pg_db.drop().await;

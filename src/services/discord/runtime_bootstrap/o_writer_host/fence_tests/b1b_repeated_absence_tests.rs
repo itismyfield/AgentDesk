@@ -5,6 +5,7 @@ use crate::services::cluster::intake_router_hook::IntakeBlockedReason;
 use crate::services::codex::actual_submit_tests::source_io::Watch;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::CanaryFixture;
 use crate::services::discord::router::IntakeAdmission;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::rotation::Successor;
 use crate::services::tui_o::store::spool::Cursor;
@@ -66,7 +67,7 @@ pub(super) async fn unproved_successor_holds_actual_input(
     ));
     assert_eq!(
         crate::services::platform::tmux::session_presence(CANARY_TMUX),
-        crate::services::platform::tmux::SessionPresence::Missing,
+        session_host::SessionPresence::Missing,
     );
     assert!(
         dedupe::binding_events::codex::read_ownership(&prepared.context)

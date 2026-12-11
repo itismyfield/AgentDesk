@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -255,9 +256,9 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
     );
     std::fs::write(&rollout, native.as_bytes()).unwrap();
     let tmux = row.tmux_session_name.as_deref().unwrap();
-    let _alive = crate::services::session_host::test_support::InjectedLivenessGuard::set(
-        crate::services::session_host::HostSessionRef::tmux(tmux),
-        crate::services::session_host::HostLiveness::Live,
+    let _alive = session_host::test_support::InjectedLivenessGuard::set(
+        session_host::HostSessionRef::tmux(tmux),
+        session_host::HostLiveness::Live,
     );
     crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
         tmux,
@@ -266,11 +267,7 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
         Some(0),
     )
     .unwrap();
-    std::fs::write(
-        crate::services::tmux_common::session_temp_path(tmux, "generation"),
-        b"1",
-    )
-    .unwrap();
+    std::fs::write(session_host::session_temp_path(tmux, "generation"), b"1").unwrap();
     assert!(
         discord::mailbox_try_start_turn(
             &shared,
@@ -366,8 +363,8 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
     .await;
     assert_eq!(
         discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
-        [0, 0, 0],
-        "snapshot/reclaim/failure budget must all remain untouched"
+        [0, 0],
+        "snapshot/failure budget must all remain untouched"
     );
     assert!(!respawned);
     assert!(
@@ -399,7 +396,7 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
     assert!(gateway.dispatched.lock().unwrap().is_empty());
     assert_eq!(
         discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
-        [0, 0, 0]
+        [0, 0]
     );
 }
 
@@ -494,9 +491,9 @@ async fn live_original_blocks_both_pinned_and_unpinned_manual_rebind_before_pref
     let durable = discord::inflight::load_inflight_state(&ProviderKind::Codex, channel).unwrap();
     let pin = discord::inflight::InflightEpisodePin::from_state(&durable);
     let tmux = row.tmux_session_name.as_deref().unwrap();
-    let _alive = crate::services::session_host::test_support::InjectedLivenessGuard::set(
-        crate::services::session_host::HostSessionRef::tmux(tmux),
-        crate::services::session_host::HostLiveness::Live,
+    let _alive = session_host::test_support::InjectedLivenessGuard::set(
+        session_host::HostSessionRef::tmux(tmux),
+        session_host::HostLiveness::Live,
     );
     let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
     for expected in [None, Some(&pin)] {

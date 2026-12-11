@@ -1,6 +1,7 @@
 use super::ready_without_output_fixture_tests::Fixture;
 use super::*;
 use crate::services::discord::mailbox_snapshot;
+use crate::services::session_host;
 
 fn ready_fixture(channel: u64) -> Fixture {
     let root = tempfile::tempdir().expect("runtime root");
@@ -503,7 +504,7 @@ async fn ready_eof_exact_fallback_receipt_skips_retransport_before_terminal_mirr
             let path = std::fs::canonicalize(fixture.state.output_path.as_ref().unwrap()).unwrap();
             fixture.state.output_path = Some(path.display().to_string());
             std::fs::write(
-                crate::services::tmux_common::session_temp_path(&tmux, "generation"),
+                session_host::session_temp_path(&tmux, "generation"),
                 b"ready-receipt",
             )
             .unwrap();

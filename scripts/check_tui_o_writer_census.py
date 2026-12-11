@@ -248,7 +248,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "turn_bridge/bridge_entry_persist.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/tmux_runtime/native_stop.rs": {"send_terminal_notice_http_once": 1},
     "turn_end_summary.rs": {"send_terminal_notice": 1},
-    "turn_bridge/current_message_anchor.rs": {"TurnGateway::edit_message": 1, "TurnGateway::send_message": 1},
+    "turn_bridge/current_message_anchor.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/headless_delivery.rs": {"edit_channel_message*": 1, "send_long_message*": 1},
     "turn_bridge/mod.rs": {"TurnGateway::edit_message": 1},
     "turn_bridge/status_panel.rs": {".edit_message": 1, "TurnGateway::edit_message": 1, "edit_channel_message*": 2},
