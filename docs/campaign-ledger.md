@@ -84,13 +84,14 @@ before it existed read it as null. It is independent of the free-text `stage`.
 | `ci` | CI |
 | `deploy_check` | 배포 확인 |
 
-`attempts` counts repair legs: every PUT or PATCH that moves `phase` into
-`repair` from any other value (including null or a new node) adds one; writing
+`attempts` is null until entering a structured phase establishes a count. Older documents
+that lack a count also read as null. A recorded 0 means no repair legs have been
+counted, and clearing `phase` preserves the count. Every write that moves `phase`
+into `repair` from any other value (including null or a new node) adds one. Writing
 `repair` again while it is already `repair` does not. A writer marks the start of a repair leg
 by setting `phase: "repair"`; to count a second leg, the node must leave `repair`
-first (for example to `review`). Clients cannot set it: PUT ignores a supplied
-value and PATCH rejects the field. A stored null or a document without the field
-reads as null until the node's next write stores a count.
+first (for example to `review`). PUT ignores a client-supplied count. PATCH rejects
+the field.
 `group` is an optional, caller-supplied organizational label independent of
 stage and status. Surrounding whitespace is trimmed; blank, null or omitted
 values become null (unclassified). Existing documents without this field stay
