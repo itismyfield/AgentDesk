@@ -181,6 +181,31 @@ stateDiagram-v2
 | 결과 없이 빠져나갈 때 감지한 종료 `src/services/discord/tmux_watcher/no_result_exits.rs:574` | 같은 watcher 종료 통지 |
 | 공용 종료 통지 이후 `src/services/discord/tmux_restart_handoff.rs:500` | 행이 있으면 `src/services/discord/tmux_restart_handoff.rs:588`에서 편집 진입. 행이 없고 mailbox가 유휴면 기존 대기열 wake. |
 
+### D13 라이브 RuntimeReady 전이
+
+`I7651RestartD13Before`와 `I7651RestartD13After`는 라이브 Claude·Codex TUI 턴의 `RuntimeReady → 종료 영수증 → 대기열 진행`을 더한다. `RuntimeReady`는 기존 실행·새 실행·후속 턴의 행 재소유(stamp 거절)를 고르고, 시작 직후 종료로 `RuntimeReady` 없이 끝나는 경우와 재부팅으로 끊기는 경우도 포함한다. 대기열 drive는 이 영수증이 정산된 뒤에만 움직인다. 수정 전 소유 stamp는 출력 watcher를 claim해 영수증을 watcher가 쥐고, watcher는 본문 뒤에서 재개할 수 있어 종료가 보장되지 않는다. 수정 후 stamp는 locator만 기록하고 bridge가 영수증을 정산한다.
+
+| 설정 | `NoLiveRuntimeWatcher` | `LiveReceiptEventuallySettled` | `NoticeAtMostOnce` | `NoInputLoss` | `NextInputEventuallyProcessed` |
+|---|---|---|---|---|---|
+| 수정 전 (`I7651RestartD13Before`) | **RED** | **RED** | GREEN | GREEN | **RED** |
+| 수정 후 (`I7651RestartD13After`) | **GREEN** | **GREEN** | GREEN | GREEN | **GREEN** |
+
+| 전이 | 코드 좌표 |
+|---|---|
+| `LiveRuntimeReady` | stream loop 수신 `src/services/discord/turn_bridge/stream_loop.rs:676`. Claude·Codex·ProcessBackend는 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:605`에서 `RuntimeLocator`로 바뀌고 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:637`에서 `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:188`의 guarded stamp만 한다. 재소유 행은 같은 stamp가 거절하고 행·watcher를 건드리지 않는다. wrapper만 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:559`에서 기존 watcher 인계를 유지한다. |
+| `LiveEndsBeforeReady` | Herdr Claude 미확인 종료는 `RuntimeReady`를 보내지 않는다 `src/services/claude/herdr_turn/first_input.rs:666`. Codex는 `Completed`가 아니면 보내지 않는다 `src/services/codex/herdr_turn.rs:862`. |
+| `BridgeSettlesReceipt` | watcher 위임 판정 `src/services/discord/turn_bridge/post_loop_finalize.rs:389`가 거짓이 되어 bridge가 종료 전달을 소유하고, `src/services/discord/turn_bridge/completion_postlude.rs:1064`에서 `src/services/discord/turn_bridge/finalize_epilogue.rs:44`가 대기 턴 하나를 진행한다. |
+| `WatcherSettlesReceipt` | 수정 전에만 도달. 지운 watcher claim·spawn은 `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs`의 wrapper 경로로만 남는다. |
+| `Reboot` | 끊긴 턴은 기존 `RecoverNotice`·`Queue` 전이로 간다. |
+
+| 진입점 | `RuntimeReady` 생산 | 합류 |
+|---|---|---|
+| Discord | `src/services/discord/router/message_handler/intake_turn.rs:2128` | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:605`. |
+| HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 provider 생산자와 같은 합류. |
+| 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 생산자와 같은 합류. |
+| 직접 TUI | bridge와 `RuntimeReady`가 없다. 본문은 tui_o가 맡는다. | 해당 없음. |
+| 부팅 | `src/services/discord/recovery_engine/restore_inflight.rs:2292`의 복원 bridge, 생산 `src/services/discord/recovery_engine/restore_inflight.rs:2423` | 같은 합류. 복원된 TUI 턴도 watcher 없이 bridge가 정산한다. 부팅 watcher 복원 자체는 범위 밖. |
+
 ### W35 확정 완료 행
 
 `I7651RestartW35Before`와 `I7651RestartW35After`는 재부팅 뒤 같은 채널의 사라진 TUI 앵커를 각각 재게시하거나 건너뛴 뒤 mailbox를 완료한다. 두 설정 모두 TLC에서 깊이 24, 고유 상태 6,300개를 탐색했고 `NoInputLoss`와 `NextInputEventuallyProcessed`를 통과했다. 수정 후 설정은 `NoCommittedAnchorRepost`도 통과했다. 수정 전 설정에 같은 불변식을 적용하면 재부팅 후 `DecideCommittedAnchor`가 `reposted`를 선택하는 세 번째 상태에서 위반한다.
