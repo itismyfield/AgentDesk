@@ -5068,6 +5068,9 @@ mod native_receipt_tests;
 #[path = "native_memo_port_tests.rs"]
 mod memo_port;
 
+#[path = "native_clear_busy_tests.rs"]
+mod clear_busy;
+
 mod renumber {
     //! Re-pinning a writer source keeps its captured prefix across a synthetic device change.
     //! The native history continues to stat the fixture file on its actual device.
