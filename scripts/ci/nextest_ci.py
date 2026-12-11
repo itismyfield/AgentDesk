@@ -166,10 +166,15 @@ def _seconds(element):
     return value if math.isfinite(value) and value >= 0 else None
 
 
-def case_seconds(case):
+def _retry_children(case):
+    return [child for tag in RETRY_TAGS for child in case.findall(tag)]
+
+
+def case_seconds(case, retry_children=None):
     """(wall seconds of the reported attempt, seconds summed over every attempt); None when unreadable."""
     wall = _seconds(case)
-    retries = [_seconds(child) for tag in RETRY_TAGS for child in case.findall(tag)]
+    children = _retry_children(case) if retry_children is None else retry_children
+    retries = [_seconds(child) for child in children]
     if wall is None or None in retries:
         return None, None
     return wall, wall + sum(retries)
@@ -568,11 +573,11 @@ def cmd_verify_archive(args):
     return 0
 
 
-def classify(case):
+def classify(case, retry_children=None):
     """(outcome, attempts) for one nextest JUnit testcase."""
     if case.find("skipped") is not None:
         return "skipped", 0
-    retries = sum(len(case.findall(tag)) for tag in RETRY_TAGS)
+    retries = len(_retry_children(case) if retry_children is None else retry_children)
     failed = case.find("failure") is not None or case.find("error") is not None
     return ("failed" if failed else "passed"), 1 + retries
 
@@ -619,7 +624,8 @@ def audit_worker(plan, index, wdir, policy_ids):
     executed, cases, all_once = set(), [], retry_mode(plan) == "all-once"
     for binary_id, case in _cases(root):
         test_id = (binary_id, case.get("name"))
-        outcome, attempts = classify(case)
+        retry_children = _retry_children(case)
+        outcome, attempts = classify(case, retry_children)
         if outcome == "skipped":
             bad("unexpected-skip", "testcase reported as skipped", test_id)
             continue
@@ -627,7 +633,7 @@ def audit_worker(plan, index, wdir, policy_ids):
             bad("duplicate", "testcase reported twice", test_id)
             continue
         executed.add(test_id)
-        seconds, total = case_seconds(case)
+        seconds, total = case_seconds(case, retry_children)
         if total is None:
             bad("bad-time", "testcase or retry time is missing or invalid", test_id)
             seconds = total = 0.0

@@ -709,6 +709,33 @@ class Audit(Fixture):
         timings, invalid = nci.load_timings([self.write("t.xml", junit(cases))])
         self.assertEqual((timings[(BIN, FLAKY)], invalid), (121.0, 0))
 
+    def test_audit_reads_each_retry_tag_once_per_testcase(self):
+        i = self.flaky_worker
+        body = '<flakyFailure time="2"/><rerunError time="3"/>'
+        self.worker_artifacts(self.p, overrides={i: self.cases_for(i, **{FLAKY: body})})
+        lookups, cases = [], nci._cases
+
+        class Counted:
+            def __init__(self, case):
+                self.case = case
+
+            def __getattr__(self, name):
+                return getattr(self.case, name)
+
+            def findall(self, tag):
+                if self.case.get("name") == FLAKY:
+                    lookups.append(tag)
+                return self.case.findall(tag)
+
+        counted = lambda root: ((b, Counted(c)) for b, c in cases(root))  # noqa: E731
+        with mock.patch.object(nci, "_cases", counted):
+            rc, verdict, _ = self.audit()
+        self.assertEqual((rc, self.kinds(verdict)), (1, {"retry-over-limit"}))
+        flaky = [p for p in verdict["problems"] if p["kind"] == "retry-over-limit"]
+        self.assertEqual(flaky[0]["detail"], "3 attempts; at most one retry is allowed")
+        self.assertEqual(verdict["workers"][i]["total_attempt_seconds"] - verdict["workers"][i]["seconds"], 5.0)
+        self.assertEqual(sorted(lookups), sorted(nci.RETRY_TAGS))
+
     def test_unreadable_retry_time_is_red(self):
         i = self.flaky_worker
         cases = [(n, '<flakyFailure time="x"/>' if n == FLAKY else "", 0.5) for n in self.worker_tests(self.p, i)]
