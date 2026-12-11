@@ -222,6 +222,30 @@ raise SystemExit(HARNESS.main(['--check', '--format', 'json', '--allowlist', str
         self.assertEqual(self.count(rows, "with_boot"), 1)
         self.assertEqual(self.count(rows, "configured_channel_ids"), 1)
 
+    def test_scan_preserves_accessor_sites_without_tracing_ordinary_methods(self):
+        with mock.patch.object(self.check, "receiver_start", wraps=self.check.receiver_start) as trace:
+            rows = self.scan("""\
+use crate::config::session_hosts::herdr_endpoint as lookup;
+fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
+    channel.value();
+    lookup(channel);
+    hosts.unwrap().channels();
+    hosts.unwrap().channels();
+}
+""")
+
+        self.assertEqual(
+            [(self.check.identity(row), row["line"], row["count"]) for row in rows],
+            [
+                (("boot_channels", "src/consumer.rs", "caller",
+                  "09dc7948303470c749440a692ae4d6ff500a32df65d94e1c64f1dc600f340449"), 5, 2),
+                (("herdr_endpoint", "src/consumer.rs", "caller",
+                  "3c964ddd70773d5beeb45f5715db54a692f7cd931bdd0b7542adcc39959ce040"), 4, 1),
+            ],
+        )
+        tracked_methods = [values[start] for values, start, _ in (call.args for call in trace.call_args_list)]
+        self.assertEqual(tracked_methods, ["channels", "channels"])
+
     def test_method_and_function_pointer_references_are_detected(self):
         rows = self.scan("""fn caller(boot: &BootSessionHosts) {
             let lookup = crate::config::session_hosts::herdr_endpoint;

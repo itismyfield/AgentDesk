@@ -1294,8 +1294,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 15776d3233a3ce01d1d405bb3fc156e39220022d9013a7c2abb4ea29a9458d6c
-          pin scripts/check-ci-runner-hardening.sh 017935c56e8ce39da41bc572287d321b4db34d0a7359f265c9540253d7725d41
+          pin scripts/ci/nextest_required.py 394f572fb880d3af971d6fd81ec0a6078fd7aa8d03a46590c1cbd56ba30811aa
+          pin scripts/check-ci-runner-hardening.sh 6b74eaa3962d995849fb126ac4eb176518f447e0ae91a897515a6062471aa9a2
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
