@@ -40,13 +40,16 @@ def mapping(node):
     return entries
 
 
-def signature(node):
-    # Keep scalar tags and text distinct; Python equality would conflate true and 1.
-    if isinstance(node, yaml.ScalarNode):
-        return node.tag, node.value
-    if isinstance(node, yaml.SequenceNode):
-        return node.tag, [signature(item) for item in node.value]
-    return node.tag, {key: (tag, signature(value)) for key, (tag, value) in mapping(node).items()}
+def signature(node, signed):
+    if id(node) not in signed:
+        if isinstance(node, yaml.ScalarNode):
+            signed[id(node)] = node.tag, node.value
+        elif isinstance(node, yaml.SequenceNode):
+            signed[id(node)] = node.tag, [signature(item, signed) for item in node.value]
+        else:
+            entries = mapping(node).items()
+            signed[id(node)] = node.tag, {key: (tag, signature(value, signed)) for key, (tag, value) in entries}
+    return signed[id(node)]
 
 
 def test_wiring(raw):
@@ -55,7 +58,8 @@ def test_wiring(raw):
     jobs = mapping(workflow["jobs"][1])
     if "<<" in workflow or "<<" in jobs:
         raise ValueError("workflow and jobs must declare their keys explicitly")
-    selected = {f"jobs.{job}": signature(jobs[job][1]) for job in PROTECTED_JOBS & jobs.keys()}
+    signed = {}
+    selected = {f"jobs.{job}": signature(jobs[job][1], signed) for job in PROTECTED_JOBS & jobs.keys()}
     if selected:
-        selected.update({key: signature(workflow[key][1]) for key in JOB_DEFAULTS if key in workflow})
+        selected.update({key: signature(workflow[key][1], signed) for key in JOB_DEFAULTS if key in workflow})
     return selected
