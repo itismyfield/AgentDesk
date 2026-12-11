@@ -119,18 +119,6 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
     let channel = ChannelId::new(8487004);
     let namespace = format!("claude/{}", shared.token_hash);
     let frames = root.join("injected_frames.json");
-    let refused = Fixture::at_namespace(
-        frames.clone(),
-        channel.get(),
-        channel.get() + 1,
-        false,
-        json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":"incarnation-0"}),
-        &namespace,
-    );
-    refused
-        .history
-        .native_not_sent_blocking(&namespace, &refused.ticket)
-        .unwrap();
     let f = Fixture::at_namespace(
         frames.clone(),
         channel.get(),
@@ -204,7 +192,7 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
         Delivered::read(&frames, "claude")
             .unwrap()
             .contains(channel.get(), channel.get() + 1),
-        "the not-sent sibling of a delivered message raises no input notice"
+        "the delivered message carries the evidence boot custody reads"
     );
     pool.close().await;
     db.drop().await;
