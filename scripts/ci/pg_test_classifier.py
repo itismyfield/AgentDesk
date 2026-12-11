@@ -485,7 +485,7 @@ def _external_test_files(repo_root: Path, inventory: rust_test_sources.Inventory
     targets: set[Path] = set()
     for path in sorted(inventory.modules):
         source = path.read_text("utf-8")
-        clean = strip_rust(source)
+        clean = strip_rust(source) if "mod" in source and ";" in source else ""
         ranges = _module_ranges(source, clean, counter)
         attributes = {match.start("name"): match for match in _ATTR_MOD.finditer(clean)}
         children = declarations.setdefault(path.resolve(), [])
