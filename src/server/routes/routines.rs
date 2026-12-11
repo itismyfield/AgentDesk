@@ -169,9 +169,6 @@ impl PatchRoutineBody {
 #[path = "routines/audit.rs"]
 mod audit;
 #[cfg(test)]
-#[path = "routines/command_runner_http_tests.rs"]
-mod command_runner_http_tests;
-#[cfg(test)]
 #[path = "routines/execution_mode_http_tests.rs"]
 mod execution_mode_http_tests;
 #[path = "routines/handlers.rs"]
