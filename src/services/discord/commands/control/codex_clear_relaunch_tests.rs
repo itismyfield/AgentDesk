@@ -134,19 +134,9 @@ pub(in crate::services::discord) struct CanaryFixture {
     _binding_env: crate::config::TestEnvVarGuard,
     _hosting: Hosting,
     _isolation: Isolation,
-    relay: std::sync::Once,
 }
 
 impl CanaryFixture {
-    pub(in crate::services::discord) fn serve(&self) {
-        self.relay.call_once(|| {
-            crate::services::discord::tui_prompt_relay::spawn_tui_prompt_relay(
-                self.shared.clone(),
-                ProviderKind::Codex,
-            );
-        });
-    }
-
     pub(in crate::services::discord) async fn new() -> Self {
         Self::new_with_audit_prefix(0).await
     }
@@ -377,7 +367,6 @@ impl CanaryFixture {
             },
         );
         Self {
-            relay: std::sync::Once::new(),
             fake,
             shared,
             context,
@@ -823,7 +812,6 @@ async fn clear_and_first_input_at_tick(
         assert!(!dedupe::clear_relaunch::relaunch_open(CANARY_TMUX));
     }
     clear_persist_failure_tests::seed_backlog(&fixture.shared, &ProviderKind::Codex, channel).await;
-    fixture.serve();
     let cleared = clear_channel_session_state(
         &api.http,
         &fixture.shared,

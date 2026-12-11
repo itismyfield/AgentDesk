@@ -175,7 +175,6 @@ pub(in crate::services::discord) async fn kickoff(
     fixture: &CanaryFixture,
     api: &crate::services::discord::admin_host_guard::tests::Recorder,
 ) -> bool {
-    fixture.serve();
     let deps = crate::services::discord::router::IntakeDeps {
         http: &api.http,
         cache: None,
