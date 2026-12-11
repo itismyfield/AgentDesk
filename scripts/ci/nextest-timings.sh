@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print `--timings <junit.xml>` plan arguments from the newest CI Main run whose every nextest worker kept
+# Print `--timing-table <json>` plan arguments from the newest CI Main run whose every nextest worker kept
 # its JUnit report. On any gap it prints nothing and warns, so the plan splits by test count; the step never fails.
 # Usage: nextest-timings.sh <work dir, emptied first>   (env: GITHUB_REPOSITORY, GH_TOKEN)
 set -uo pipefail
@@ -63,32 +63,15 @@ if [ "$reports_dir" = "$work" ]; then
     fallback "cannot download the worker artifacts of CI Main run $run"
 fi
 
-# Every attempt of a worker is passed on; the plan keeps each test's slowest observation.
 reports=()
 for ((i = 0; i < workers; i++)); do
   found=("$reports_dir/nextest-worker-$i-attempt-"*/junit.xml)
   [ "${#found[@]}" -gt 0 ] || fallback "CI Main run $run has no JUnit report for worker $i"
   reports+=("${found[@]}")
 done
-# The plan rejects an unreadable report and skips bad times silently, so each report is read here with the
-# plan's own parser first and any bad time drops the whole set.
-bad="$(python3 -I - "$here" "${reports[@]}" 2>&1 <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import nextest_ci
-for path in sys.argv[2:]:
-    try:
-        timings, invalid = nextest_ci.load_timings([path])
-    except nextest_ci.PlanError as exc:
-        sys.exit(str(exc))
-    if invalid:
-        sys.exit(f"JUnit {path} has {invalid} testcases without a valid time")
-    if not timings:
-        sys.exit(f"JUnit {path} has no timed testcase")
-PY
-)" || fallback "unusable JUnit from CI Main run $run: ${bad//$'\n'/ }"
+table="$work/timings.json"
+bad="$(python3 -I "$here/nextest_ci.py" timing-table --output "$table" "${reports[@]}" 2>&1)" ||
+  fallback "unusable JUnit from CI Main run $run: ${bad//$'\n'/ }"
 
 echo "nextest timings: ${#reports[@]} JUnit reports from CI Main run $run" | tee -a "$summary" >&2
-for report in "${reports[@]}"; do
-  printf -- '--timings\n%s\n' "$report"
-done
+printf -- '--timing-table\n%s\n' "$table"
