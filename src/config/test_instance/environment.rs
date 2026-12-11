@@ -534,7 +534,7 @@ struct ClaudeLogin {
     config_dir: PathBuf,
     cli: PathBuf,
     account_slot: u64,
-    test_slot: bool,
+    slot: Option<PathBuf>,
     user: String,
 }
 
@@ -567,19 +567,15 @@ impl ClaudeLogin {
         let account_slot = value["account_slot"]
             .as_u64()
             .ok_or_else(|| rejected("claude_login.slot"))?;
-        let test_slot = value["mode"] == claude_slot::MODE;
-        let declared = if test_slot {
-            claude_slot::directory(&home, account_slot)
-        } else {
-            home_at(root, "claude")?
-        };
         if root.parent() != Some(home.join(".adk/dev/instances").as_path())
-            || config_dir != declared
+            || config_dir != home_at(root, "claude")?
             || !cli.starts_with(home.join(".local"))
         {
             return Err(rejected("claude_login.layout"));
         }
-        for p in [&home, &config_dir, &cli] {
+        let slot = (value["mode"] == claude_slot::MODE)
+            .then(|| claude_slot::directory(&home, account_slot));
+        for p in [&home, &config_dir, &cli].into_iter().chain(&slot) {
             checked_path(p)?;
         }
         let user = Command::new("/usr/bin/id")
@@ -596,7 +592,7 @@ impl ClaudeLogin {
             config_dir,
             cli,
             account_slot,
-            test_slot,
+            slot,
             user: user.trim().to_owned(),
         }))
     }
@@ -610,7 +606,13 @@ impl ClaudeLogin {
             ),
             ("USER".into(), self.user.clone()),
             ("LOGNAME".into(), self.user.clone()),
-            ("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), String::new()),
+            (
+                "CLAUDE_SECURESTORAGE_CONFIG_DIR".into(),
+                self.slot
+                    .as_ref()
+                    .map(|slot| slot.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
             ("DISABLE_AUTOUPDATER".into(), "1".into()),
             ("AGENTDESK_TEST_CLAUDE_LOGIN".into(), "1".into()),
         ])
@@ -770,12 +772,12 @@ pub fn claude_login_presence() -> Option<bool> {
         return None;
     }
     if let Ok(Some(snapshot)) = scope()
-        && let Some(login) = snapshot
+        && let Some(slot) = snapshot
             .claude_login
             .as_ref()
-            .filter(|login| login.test_slot)
+            .and_then(|login| login.slot.as_ref())
     {
-        return Some(claude_slot::logged_in(&login.config_dir));
+        return Some(claude_slot::logged_in(slot));
     }
     Some(metadata_command_present(
         &mut claude_login_metadata_command(),
@@ -904,8 +906,8 @@ fn admission_command(login: &ClaudeLogin) -> Command {
 
 pub fn claude_launch_admission() -> Result<(), String> {
     if let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref())
-        && !(if login.test_slot {
-            claude_slot::logged_in(&login.config_dir)
+        && !(if let Some(slot) = &login.slot {
+            claude_slot::logged_in(slot)
         } else {
             bounded_success(
                 &mut admission_command(login),
@@ -938,8 +940,8 @@ pub(crate) fn claude_pre_exec_admission() -> Result<String, String> {
     let Some(login) = scope()?.and_then(|snapshot| snapshot.claude_login.as_ref()) else {
         return Ok(String::new());
     };
-    if login.test_slot {
-        let credentials = login.config_dir.join(".credentials.json");
+    if let Some(slot) = &login.slot {
+        let credentials = slot.join(".credentials.json");
         let credentials = crate::services::process::shell_escape(&credentials.to_string_lossy());
         return Ok(format!("test -s {credentials} || exit 1\n"));
     }

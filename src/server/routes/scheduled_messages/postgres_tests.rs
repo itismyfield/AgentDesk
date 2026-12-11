@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_scheduled_push_rejects_agent_id_before_foreign_key_insert() {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_smsg_push_agent_id",
         "scheduled push rejects agent-only foreign key input",
     )
@@ -51,7 +51,7 @@ async fn postgres_scheduled_push_rejects_agent_id_before_foreign_key_insert() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_scheduled_push_patch_distinguishes_values_from_null_clears() {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_smsg_push_patch_fields",
         "scheduled push patch agent-only field policy",
     )
@@ -148,7 +148,7 @@ async fn postgres_scheduled_push_patch_distinguishes_values_from_null_clears() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn postgres_scheduled_message_explicit_target_still_requires_agent_primary_channel() {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_smsg_primary_channel",
         "scheduled message agent primary channel validation",
     )

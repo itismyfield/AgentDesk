@@ -14,7 +14,7 @@ use crate::services::discord::herdr_terminate::{probe_after_close, probe_after_f
 use crate::services::discord::{ChannelId, SharedData};
 #[path = "herdr_terminate/never_started_tests.rs"]
 mod never_started_tests;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::herdr_terminate_test_app as app;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;

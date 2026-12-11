@@ -157,7 +157,7 @@ pub(crate) fn when_idle(
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
             Err(WaitStop::TimedOut) => (),
         }
-        match watched.expired(|| None) {
+        match watched.expired() {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
             Expiry::Unproven(end @ readiness::Unproven::Refused) if !pre_key_hold => {
                 let cause = readiness::WaitCause::OwnTurn;

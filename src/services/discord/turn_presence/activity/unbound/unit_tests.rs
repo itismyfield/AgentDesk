@@ -99,7 +99,7 @@ async fn lookup(pool: &sqlx::PgPool, key: &str) -> HostedLookup {
 
 #[tokio::test]
 async fn u_local_row_identity_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = test_owner(CHANNEL);
     let config = config(CHANNEL, false);
@@ -251,7 +251,7 @@ async fn u_local_row_identity_pg() {
 // marker keeps the same row held.
 #[tokio::test]
 async fn u_host_scope_herdr_legacy_disconnected_quiet_row_is_absent_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (owner, herdr) = (test_owner(CHANNEL), HostKindMarker::Known(HostKind::Herdr));
     let key =
