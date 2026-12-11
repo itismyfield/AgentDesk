@@ -482,26 +482,23 @@ fn check_not_sent(state: &Snapshot, namespace: &str, ticket: &Ticket) -> Result<
 }
 
 fn mark_not_sent(state: &mut Snapshot, namespace: &str, ticket: &Ticket) -> Result<(), String> {
-    let native = settlement_mut(state, namespace, &ticket.key)?;
-    native.extra.insert("not_sent".into(), Value::Bool(true));
+    let key = &ticket.key;
+    let mark = |registration: Option<&mut Registration>| -> Result<(), String> {
+        (registration.and_then(|r| r.native_settlement.as_mut()))
+            .ok_or("native control registration missing")?
+            .extra
+            .insert("not_sent".into(), Value::Bool(true));
+        Ok(())
+    };
+    if let Some(at) = state.live.find(namespace, key) {
+        mark(Some(&mut state.live.item_mut(at).registration))?;
+    } else if let Some(at) = state.planned.find(namespace, key) {
+        mark(Some(&mut *state.planned.item_mut(at)))?;
+    } else {
+        let at =
+            (state.passive.find(namespace, key)).ok_or("native control registration missing")?;
+        mark(state.passive.item_mut(at).registration.as_mut())?;
+    }
     state.version = 3;
     Ok(())
-}
-
-fn settlement_mut<'a>(
-    state: &'a mut Snapshot,
-    namespace: &str,
-    key: &Value,
-) -> Result<&'a mut Settlement, String> {
-    let matches = |r: &Registration| r.namespace == namespace && r.key == *key;
-    let passive = (state.passive.iter()).position(|p| p.registration.as_ref().is_some_and(matches));
-    state
-        .live
-        .iter_mut()
-        .map(|b| &mut b.registration)
-        .chain(state.planned.iter_mut())
-        .chain(passive.and_then(|at| state.passive[at].registration.as_mut()))
-        .find(|r| matches(r))
-        .and_then(|r| r.native_settlement.as_mut())
-        .ok_or_else(|| "native control registration missing".into())
 }

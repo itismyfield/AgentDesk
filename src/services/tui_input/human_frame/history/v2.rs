@@ -25,6 +25,7 @@ mod read_stamp;
 pub(super) mod reader;
 mod retention;
 mod slots;
+use slots::Slots;
 
 /// A 64-bit content digest; equal digests stand for equal bytes.
 fn digest(bytes: &[u8]) -> u64 {
@@ -198,10 +199,10 @@ impl Passive {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Snapshot {
     version: u32,
-    live: Vec<Bound>,
+    live: Slots<Bound>,
     #[serde(default)]
-    planned: Vec<Registration>,
-    passive: Vec<Digested<Passive>>,
+    planned: Slots<Registration>,
+    passive: Slots<Digested<Passive>>,
 }
 impl Snapshot {
     fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
@@ -215,32 +216,26 @@ impl Snapshot {
             encoded_digest(&self.live)?,
             encoded_digest(&self.planned)?,
         ];
-        for passive in &mut self.passive {
-            parts.push(passive.digest()?);
+        for at in 0..self.passive.len() {
+            parts.push(self.passive.digest_at(at)?);
         }
         let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
         Ok(digest(&bytes))
     }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
-        self.live
-            .iter()
-            .map(|b| (&b.registration, Some(&b.entry)))
-            .chain(self.planned.iter().map(|r| (r, None)))
-            .chain(
-                self.passive
-                    .iter()
-                    .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref()))),
-            )
-            .find(|(r, _)| slots::same_key(r, namespace, key))
+        if let Some(at) = self.live.find(namespace, key) {
+            return Some((&self.live[at].registration, Some(&self.live[at].entry)));
+        }
+        if let Some(at) = self.planned.find(namespace, key) {
+            return Some((&self.planned[at], None));
+        }
+        let passive = &self.passive[self.passive.find(namespace, key)?];
+        Some((passive.registration.as_ref()?, passive.entry.as_ref()))
     }
     /// The queue proved this attempt was never sent, so no native row can be its own.
     fn abandoned(&self, namespace: &str, key: &Value) -> bool {
-        self.passive.iter().any(|p| {
-            p.state == collision::ABANDONED
-                && p.registration
-                    .as_ref()
-                    .is_some_and(|r| slots::same_key(r, namespace, key))
-        })
+        (self.passive.positions(namespace, key))
+            .any(|at| self.passive[at].state == collision::ABANDONED)
     }
     fn entries(&self) -> impl Iterator<Item = (Option<&Registration>, &Entry)> {
         self.live
@@ -449,11 +444,7 @@ impl Registry {
                     .then_some(())
                     .ok_or_else(|| "source already bound".into());
             }
-            if let Some(at) = state
-                .planned
-                .iter()
-                .position(|r| r.namespace == namespace && r.key == *key)
-            {
+            if let Some(at) = state.planned.find(namespace, key) {
                 let mut registration = state.planned.remove(at);
                 registration.source = Some(source.clone());
                 if let Some(native) = &mut registration.native_settlement {
@@ -465,16 +456,9 @@ impl Registry {
                 });
                 return Ok(());
             }
-            let passive = state
-                .passive
-                .iter_mut()
-                .find(|p| {
-                    p.registration
-                        .as_ref()
-                        .is_some_and(|r| r.namespace == namespace && r.key == *key)
-                })
-                .ok_or("attempt registration missing")?;
-            let passive = &mut **passive;
+            let at = (state.passive.find(namespace, key)).ok_or("attempt registration missing")?;
+            let mut slot = state.passive.item_mut(at);
+            let passive: &mut Passive = &mut slot;
             let registration = passive.registration.as_mut().ok_or("legacy registration")?;
             registration.source = Some(source.clone());
             if let Some(native) = &mut registration.native_settlement {
@@ -542,7 +526,7 @@ impl Registry {
                     live.push(bound);
                 }
             }
-            state.live = live;
+            state.live = live.into();
             let mut planned = Vec::new();
             for registration in state.planned.drain(..) {
                 if let Some(status) = disposition(&registration) {
@@ -558,21 +542,23 @@ impl Registry {
                     planned.push(registration);
                 }
             }
-            state.planned = planned;
+            state.planned = planned.into();
             // Evidence only advances: retained to abandoned or settled, abandoned to settled.
             let rank = |state: &str| {
                 ["retained", collision::ABANDONED, "settled"]
                     .iter()
                     .position(|s| *s == state)
             };
-            for passive in &mut state.passive {
-                if let Some(r) = &passive.registration
-                    && let Some(next) = disposition(r)
-                    && rank(next) > rank(&passive.state)
-                {
-                    passive.state = next.into();
-                    passive.compact();
-                }
+            let advanced: Vec<_> = (state.passive.iter().enumerate())
+                .filter_map(|(at, passive)| {
+                    let next = disposition(passive.registration.as_ref()?)?;
+                    (rank(next) > rank(&passive.state)).then_some((at, next))
+                })
+                .collect();
+            for (at, next) in advanced {
+                let mut passive = state.passive.item_mut(at);
+                passive.state = next.into();
+                passive.compact();
             }
             Ok(())
         })
@@ -655,18 +641,10 @@ impl Registry {
                 row: row.map(str::to_string),
                 kind: kind.into(),
             };
-            if let Some(bound) = state
-                .live
-                .iter_mut()
-                .find(|b| b.registration.namespace == namespace && b.registration.key == *key)
-            {
-                bound.entry.events.push(event);
-            } else if let Some(passive) = state.passive.iter_mut().find(|p| {
-                p.registration
-                    .as_ref()
-                    .is_some_and(|r| r.namespace == namespace && r.key == *key)
-            }) {
-                passive
+            if let Some(at) = state.live.find(namespace, key) {
+                state.live.item_mut(at).entry.events.push(event);
+            } else if let Some(at) = state.passive.find(namespace, key) {
+                (state.passive.item_mut(at))
                     .entry
                     .as_mut()
                     .ok_or("unbound passive")?
