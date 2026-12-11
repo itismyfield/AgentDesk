@@ -11,7 +11,7 @@ import hashlib
 import posixpath
 from dataclasses import dataclass
 
-from rust_include_reads import CODE, LITERAL, decode, git_bytes, group_end, pieces, read_blobs, tokens, tree_sites
+from rust_include_reads import CODE, LITERAL, Site, decode, git_bytes, group_end, pieces, read_blobs, tokens, tree_sites
 
 READ_NAMES = frozenset({
     "read", "read_to_string", "read_to_end", "read_dir", "open", "exists", "try_exists",
@@ -159,7 +159,7 @@ def scan(path: str, text: str, changed: set[str], path_changes: set[str] | None 
 
 
 def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[str],
-                    path_changes: set[str] | None = None) -> list[str]:
+                    path_changes: set[str] | None = None, sites: set[Site] | None = None) -> list[str]:
     """Blocking readers; git/lexer failures propagate so callers must fail closed.
 
     ``yaml_inplace`` must contain only M YAML paths already proven token-identical
@@ -171,7 +171,7 @@ def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[st
     changed = changed | path_changes
     if not changed:
         return []
-    splices = {site for site in tree_sites(root, rev) if site.macro == "include"}
+    splices = {site for site in (tree_sites(root, rev) if sites is None else sites) if site.macro == "include"}
     unresolved = sorted(site.describe() for site in splices if site.target is None)
     if unresolved:
         return [f"{site}: unresolved Rust splice may contain runtime readers" for site in unresolved]
