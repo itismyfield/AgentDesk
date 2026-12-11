@@ -59,7 +59,8 @@ def git(repo, *args, check=True):
 
 
 def extract(repo, sha, dest):
-    present = [p for p in TREE_PATHS if git(repo, "ls-tree", "--name-only", sha, "--", p).strip()]
+    available = set(git(repo, "ls-tree", "--name-only", "-z", sha, "--", *TREE_PATHS).split("\0"))
+    present = [path for path in TREE_PATHS if path in available]
     archive = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", sha, "--", *present],
                                stdout=subprocess.PIPE)
     tar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, capture_output=True)
