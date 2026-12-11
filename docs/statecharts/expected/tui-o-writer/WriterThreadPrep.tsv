@@ -1,0 +1,7 @@
+tui-o-writer/WriterThreadPrepAlias.cfg	WriterThreadPrep	OwnCandidate	-
+tui-o-writer/WriterThreadPrepBefore.cfg	WriterThreadPrep	SharedSnapshot	-
+tui-o-writer/WriterThreadPrepFixed.cfg	WriterThreadPrep	-	-
+tui-o-writer/WriterThreadPrepRest.cfg	WriterThreadPrep	RecordedRestZero	-
+tui-o-writer/WriterThreadPrepReverse.cfg	WriterThreadPrep	FloorBeforeInit	-
+tui-o-writer/WriterThreadPrepRollback.cfg	WriterThreadPrep	OldTargetRefused	-
+tui-o-writer/WriterThreadPrepUnshared.cfg	WriterThreadPrep	SharedSnapshot	-

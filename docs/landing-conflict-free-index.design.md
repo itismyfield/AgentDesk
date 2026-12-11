@@ -34,7 +34,7 @@ Rust 선언과 책임 분류 설정에는 일반 텍스트 union을 적용하지
 | `scripts/audit_maintainability/layers.toml` | 손수 편집 책임 설정; rank·prefix 우선순위가 의미를 가짐 | ② 정적 rank는 유지, 책임 기록은 키별 `layers.d`로 이동; 전환 전에는 ④ | C3b. #7353 대기 조각 착지 뒤. 배열 행 순서는 무의미하나 같은 키의 책임 변경은 의미 충돌 |
 | `ARCHITECTURE.md` | 손수 문서 + 생성 구간 | ① 표시된 두 블록만 충돌 해소하고 전체 병합 뒤 공식 생성 | C1a. 기존 해소기 재사용. 블록 밖 충돌은 실패 |
 | `docs/architecture/layers.md` | **전부 손수 편집 문서** | ② 검토 기록을 항목별 문서로 분리, 안내 본문 유지 | C3a. 현 base에는 생성 표식·생성 경로가 없다. 전체 파일 재생성 금지 |
-| `docs/statecharts/expected.tsv` | 순서가 무의미한 cfg 키 목록; 기대 위반은 검사 정책 | ③ 키 검사 + 정렬 + `merge=union` | C2a. 기존 중복·cfg 누락 검사 보존, 필수 CI에 가벼운 검사를 새로 연결 |
+| `docs/statecharts/expected.tsv` (삭제됨) | 순서가 무의미한 cfg 키 목록; 기대 위반은 검사 정책 | ③ 키 검사 + 정렬 + `merge=union` | C2a. 기존 중복·cfg 누락 검사 보존, 필수 CI에 가벼운 검사를 새로 연결 |
 | `scripts/ci/test-removal-justifications.txt` | 순서가 무의미한 예외 목록 | ③ 범위가 겹치는 키 검사 + 정렬 + `merge=union` | C2a. 삭제·수정 경합을 파서만으로 잡을 수 없어 별도 병합 검사 필요 |
 | `docs/statecharts/README.md` 색인 | 손수 편집 색인 + 설명 | ② `index.d/<stable-key>.md`를 모아 색인 블록 생성 | C2b. 현 문서는 중복·충돌 행 검사가 없으므로 union 금지. 설명은 보존 |
 

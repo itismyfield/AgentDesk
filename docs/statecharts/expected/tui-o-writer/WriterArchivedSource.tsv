@@ -1,0 +1,17 @@
+tui-o-writer/WriterArchivedSourceAfter.cfg	WriterArchivedSource	-
+tui-o-writer/WriterArchivedSourceBefore.cfg	WriterArchivedSource	ArchiveAtVerifiedEofRetires
+tui-o-writer/WriterArchivedSourceBootAfter.cfg	WriterArchivedSource	-	-
+tui-o-writer/WriterArchivedSourceBootBefore.cfg	WriterArchivedSource	-	VerifiedArchiveOnlyProgress
+tui-o-writer/WriterArchivedSourceBootNoDebt.cfg	WriterArchivedSource	NoArchiveObligationLost	-
+tui-o-writer/WriterArchivedSourceBootNoDecoder.cfg	WriterArchivedSource	NoArchiveObligationLost	-
+tui-o-writer/WriterArchivedSourceBootNoHash.cfg	WriterArchivedSource	NoArchiveObligationLost	-
+tui-o-writer/WriterArchivedSourceBootNoLength.cfg	WriterArchivedSource	NoArchiveObligationLost	-
+tui-o-writer/WriterArchivedSourceBootNoParkGuard.cfg	WriterArchivedSource	NoHistoricalParkOverOriginal	-
+tui-o-writer/WriterArchivedSourceBootNoPostedGuard.cfg	WriterArchivedSource	NoDuplicatePostedBodies	-
+tui-o-writer/WriterArchivedSourceBootNoQuestionFilter.cfg	WriterArchivedSource	-	VerifiedArchiveOnlyProgress
+tui-o-writer/WriterArchivedSourceBootNoRace.cfg	WriterArchivedSource	NoArchiveObligationLost	-
+tui-o-writer/WriterArchivedSourceBootNoReopen.cfg	WriterArchivedSource	-	VerifiedArchiveOnlyProgress
+tui-o-writer/WriterArchivedSourceBootNoUnsealedGuard.cfg	WriterArchivedSource	NoRealUnsealedRetired	-
+tui-o-writer/WriterArchivedSourceNoDrain.cfg	WriterArchivedSource	NoUnsentTailLost
+tui-o-writer/WriterArchivedSourceRebindAfter.cfg	WriterArchivedSource	-	-
+tui-o-writer/WriterArchivedSourceRebindBefore.cfg	WriterArchivedSource	-	NewBindingProgress
