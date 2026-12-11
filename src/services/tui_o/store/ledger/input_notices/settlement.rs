@@ -60,6 +60,28 @@ pub(crate) fn policy_proven(prompt: &str) -> bool {
         || text.starts_with("/loop ")
 }
 
+impl LedgerState {
+    pub(crate) fn input_notice_settled(&self, key: &UnitKey) -> bool {
+        self.excluded(key).is_some()
+            || self.latest_piece(key, 0).is_some_and(|(_, piece)| {
+                use super::super::{LocalRetryMark, PieceOutcome};
+                match piece.outcome {
+                    Some(
+                        PieceOutcome::Posted(_)
+                        | PieceOutcome::NotSent
+                        | PieceOutcome::Ambiguous(_)
+                        | PieceOutcome::Unresolved(_),
+                    ) => true,
+                    Some(PieceOutcome::NotFound) => {
+                        piece.local_retry != Some(LocalRetryMark::Budget)
+                            || piece.outcome_at.is_none()
+                    }
+                    None | Some(PieceOutcome::Rejected(_)) => false,
+                }
+            })
+    }
+}
+
 impl NoticeState {
     pub(crate) fn revision(&self, id: &RecordId) -> u64 {
         self.evidence.get(id).map_or(0, |e| {
@@ -89,12 +111,10 @@ impl NoticeState {
         evidence: &RetainedNoticeEvidence,
     ) -> bool {
         self.settled.contains_key(id)
-            || evidence.unit_key.as_ref().is_some_and(|key| {
-                ledger.excluded(key).is_some()
-                    || ledger.latest_piece(key, 0).is_some_and(|(_, piece)| {
-                        matches!(piece.outcome, Some(super::super::PieceOutcome::Posted(_)))
-                    })
-            })
+            || evidence
+                .unit_key
+                .as_ref()
+                .is_some_and(|key| ledger.input_notice_settled(key))
     }
 
     pub(super) fn settle(
