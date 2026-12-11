@@ -1,6 +1,4 @@
 use crate::services::codex_tui::input::strip_ansi_escape_sequences;
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogKind {
@@ -26,27 +24,46 @@ fn plain_dialog_kind(plain: &str) -> Option<DialogKind> {
     numbered_dialog(plain).then_some(DialogKind::Numbered)
 }
 
-static PAUSED_SESSIONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-
 fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
-    let mut sessions = PAUSED_SESSIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if !paused {
-        sessions.remove(session);
-        return;
-    }
-    if !sessions.insert(session.to_owned()) {
-        return;
-    }
-    drop(sessions);
-    let Some(dir) = crate::config::runtime_root() else {
-        tracing::warn!(session, "session paused screen not kept: no runtime root");
+    let Some(root) = crate::config::runtime_root() else {
+        if paused {
+            tracing::warn!(session, "session paused screen not kept: no runtime root");
+        }
         return;
     };
-    let dir = dir.join("captures").join("session-paused");
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
-    let file = dir.join(format!("{stamp}-{}.txt", session.replace(['/', '\\'], "_")));
+    let name = session.replace(['/', '\\'], "_");
+    let open = root
+        .join("captures")
+        .join("session-paused-open")
+        .join(&name);
+    if !paused {
+        if let Err(error) = std::fs::remove_file(&open)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(session, %error, "session paused event not closed");
+        }
+        return;
+    }
+    let opened = open
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&open)
+        });
+    match opened {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return,
+        Err(error) => {
+            tracing::warn!(session, %error, "session paused screen not kept");
+            return;
+        }
+    }
+    let dir = root.join("captures").join("session-paused");
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.9fZ");
+    let file = dir.join(format!("{stamp}-{name}.txt"));
     if let Err(error) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, plain)) {
         tracing::warn!(session, %error, "session paused screen not kept");
     }
@@ -166,10 +183,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let test = concat!(
-            module_path!(),
-            "::paused_capture_keeps_the_same_event_once_across_restart"
-        );
+        let test = "services::claude_tui::dialog::tests::paused_capture_keeps_the_same_event_once_across_restart";
         for _ in 0..2 {
             let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
             child
