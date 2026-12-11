@@ -11,7 +11,9 @@ use crate::services::discord::health::routine_ports::{
     build_routine_agent_executor, build_routine_discord_logger,
 };
 use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
-use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
+use crate::services::routines::execution_mode::{
+    ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
+};
 use crate::services::routines::store::{ClaimedRoutineRun, NewRoutine, RoutineStore};
 use crate::services::routines::{
     RoutineScriptLoader, after_startup_grace, run_due_tick, runtime::RoutineRunOutcome,
@@ -30,7 +32,7 @@ fn new_routine(name: &str, agent_id: Option<&str>, thread: Option<&str>) -> NewR
         agent_id: agent_id.map(str::to_string),
         fallback_agent_id: None,
         max_retries: Some(0),
-        script_ref: format!("{name}.js"),
+        script_ref: Some(format!("{name}.js")),
         name: name.to_string(),
         status: None,
         execution_strategy: "persistent".to_string(),
@@ -208,7 +210,7 @@ async fn slot_missed_during_startup_grace_runs_exactly_once_after_it_pg() {
     let script_ref = loader.load_script(temp.path(), &script_path).unwrap();
     let store = store(&pool);
     let mut routine = new_routine("grace-slot", None, None);
-    routine.script_ref = script_ref;
+    routine.script_ref = Some(script_ref);
     let routine = store.attach_routine(routine).await.unwrap();
     let dirs = [temp.path().to_path_buf()];
     let tick = |secs: u64| {
@@ -254,7 +256,7 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
         )
         .unwrap();
         let mut routine = new_routine(name, None, None);
-        routine.script_ref = loader.load_script(temp.path(), &script_path).unwrap();
+        routine.script_ref = Some(loader.load_script(temp.path(), &script_path).unwrap());
         let routine = store.attach_routine(routine).await.unwrap();
         let outcomes = run_due_tick(&store, &loader, &dirs, None, Some(&logger), 1, false)
             .await
@@ -380,7 +382,7 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     .unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let mut routine = new_routine("oversized-checkpoint", None, Some("1479671301387069002"));
-    routine.script_ref = loader.load_script(temp.path(), &script_path).unwrap();
+    routine.script_ref = Some(loader.load_script(temp.path(), &script_path).unwrap());
     // A 64-byte checkpoint limit makes the store close the requested `complete` as `failed`.
     let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
         Arc::new(pool.clone()),
@@ -583,7 +585,7 @@ async fn a_run_whose_turn_was_submitted_never_starts_a_second_turn_pg() {
     let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800);
     let headless = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
-        runner: serde_json::json!({"kind": "quickjs", "script_ref": "x.js"}),
+        runner: RunnerSpec::quickjs(&"x.js"),
     };
     sqlx::query("INSERT INTO agents (id, name, provider) VALUES ('spare', 'spare', 'claude')")
         .execute(&pool)
