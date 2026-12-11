@@ -30,11 +30,12 @@ impl TokenStore {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::super::validate_account_id;
     use super::{KakaoError, StoredTokens};
 
     impl super::TokenStore {
         fn open(path: &std::path::Path, account: &str) -> Result<Self, KakaoError> {
-            super::validate_account_id(account)?;
+            validate_account_id(account)?;
             let dir = crate::utils::secret_file::private_directory::PrivateDirectory::open(path)
                 .map_err(|_| KakaoError::CredentialPersistence)?;
             let lock = dir
