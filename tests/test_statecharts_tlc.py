@@ -482,6 +482,31 @@ class SelectionTest(unittest.TestCase):
         self.write("a/Bridge.tla", "---- MODULE Bridge ----\nEXTENDS First\n====\n")
         self.assertEqual(self.select("docs/statecharts/a/Bridge.tla"), ["a/First.cfg", "a/Variant.cfg"])
 
+    def test_deleted_shared_module_work_stays_constant_as_cycle_variants_grow(self) -> None:
+        shared = Path("shared/Shared.tla")
+        hashes = []
+
+        class CountingPath(type(Path())):
+            def __hash__(self) -> int:
+                hashes.append(self == shared)
+                return super().__hash__()
+
+        (self.root / shared).unlink()
+        self.write("a/Bridge.tla", "---- MODULE Bridge ----\nEXTENDS First\nS == INSTANCE Shared\n====\n")
+        counts = []
+        for variants in (2, 40):
+            for n in range(variants):
+                self.expected[f"a/V{n}.cfg"] = ("First", set())
+                self.write(f"a/V{n}.cfg", "INIT Init\nNEXT Next\n")
+            hashes.clear()
+            with mock.patch.object(tlc, "Path", CountingPath):
+                selected = tlc.select_configs(CountingPath(self.root), self.expected,
+                                              ["docs/statecharts/shared/Shared.tla"])
+            self.assertEqual(selected, sorted(["a/First.cfg", "a/Variant.cfg", "b/Second.cfg",
+                                               *(f"a/V{n}.cfg" for n in range(variants))]))
+            counts.append(sum(hashes))
+        self.assertEqual(counts[0], counts[1])
+
     def test_module_names_can_start_with_digits(self) -> None:
         self.write("shared/1Shared.tla", "---- MODULE 1Shared ----\n====\n")
         self.write("a/First.tla", "---- MODULE First ----\nEXTENDS 1Shared\n====\n")
