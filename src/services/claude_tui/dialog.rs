@@ -31,41 +31,32 @@ fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
         }
         return;
     };
-    let name = session.replace(['/', '\\'], "_");
-    let open = root
-        .join("captures")
-        .join("session-paused-open")
-        .join(&name);
-    if !paused {
-        if let Err(error) = std::fs::remove_file(&open)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(session, %error, "session paused event not closed");
-        }
-        return;
-    }
-    let opened = open
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&open)
-        });
-    match opened {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return,
-        Err(error) => {
-            tracing::warn!(session, %error, "session paused screen not kept");
-            return;
-        }
-    }
     let dir = root.join("captures").join("session-paused");
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.9fZ");
-    let file = dir.join(format!("{stamp}-{name}.txt"));
-    if let Err(error) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, plain)) {
-        tracing::warn!(session, %error, "session paused screen not kept");
+    let name = session.replace(['/', '\\'], "_");
+    let open = dir.join(format!("{name}.txt"));
+    let kept = if paused {
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&open)
+            })
+            .and_then(|mut file| std::io::Write::write_all(&mut file, plain.as_bytes()))
+    } else {
+        std::fs::metadata(&open)
+            .and_then(|meta| meta.modified())
+            .and_then(|opened| {
+                let stamp = chrono::DateTime::<chrono::Utc>::from(opened);
+                let stamp = stamp.format("%Y%m%dT%H%M%S%.9fZ");
+                std::fs::rename(&open, dir.join(format!("{stamp}-{name}.txt")))
+            })
+    };
+    match kept {
+        Ok(()) => {}
+        Err(error) if paused && error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) if !paused && error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(session, %error, "session paused screen not kept"),
     }
 }
 
