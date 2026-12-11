@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path, PurePosixPath
 
 import yaml
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1241,7 +1242,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_giant_file_progress_selector_wiring(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        aggregate = registry_text(REPO_ROOT)
         self.assertIn('GFP_REFRESH_DOCS=1 "$PYTHON" scripts/giant_file_progress.py', aggregate)
         self.assertNotIn('"$PYTHON" scripts/generate_inventory_docs.py\n', aggregate)
         self.assertIn("tests.test_giant_file_progress tests.test_inventory_giant_split", aggregate)
@@ -2897,7 +2898,7 @@ jobs:
                 self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_nightly_notification_suite_is_executable_and_failure_is_fatal(self) -> None:
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(REPO_ROOT)
         start = aggregate.index("# Nightly notification contract (#6006).")
         end = aggregate.index("# End nightly notification contract.", start)
         block = aggregate[start:end]
@@ -2924,7 +2925,7 @@ jobs:
             env={**env, "SCRIPT_CHECK_LIST": "1", "SCRIPT_CHECK_SHARD": "contracts"},
         )
         self.assertIn(f"contracts\t{title}", listing.stdout.splitlines(), listing.stderr)
-        lines = script.read_text(encoding="utf-8").splitlines()
+        lines = registry_text(REPO_ROOT).splitlines()
         start = lines.index(f'if run_check contracts "{title}"; then') + 1
         after = next(i for i in range(start, len(lines)) if lines[i].startswith("if run_check "))
         block = "\n".join(lines[start:max(i for i in range(start, after) if lines[i] == "fi")])
@@ -2956,7 +2957,7 @@ jobs:
         placed = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
                   if "rust_test_sources.py check" in str(step.get("run", ""))]
         self.assertEqual(placed, [])
-        self.assertEqual(script.read_text(encoding="utf-8").count("rust_test_sources.py check"), 1)
+        self.assertEqual(registry_text(REPO_ROOT).count("rust_test_sources.py check"), 1)
         contracts = jobs["scripts_contracts"]
         self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
         self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")

@@ -17,6 +17,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci import script_check_inputs as selector
+from scripts.ci.script_check_registry import registry_text, runner_prelude
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -272,10 +273,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
 
     def fixture_runner(self, *, remove_helper: bool = False, child_probe: bool = False,
                        **extra: str) -> subprocess.CompletedProcess[str]:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
-        marker = 'if run_check guards "shellcheck scripts"; then'
-        self.assertIn(marker, aggregate)
-        prefix = aggregate.split(marker, 1)[0]
+        prefix = runner_prelude(ROOT)
         bodies = []
         for title in ("fixture current source", *selector.SELF_TEST_INPUTS):
             child = ('/bin/bash -c \'test -z "${SCRIPT_CHECK_SELF_TESTS_ONLY:-}"\'\n'
@@ -296,9 +294,9 @@ class ScriptCheckInputSelection(unittest.TestCase):
                                   capture_output=True, text=True, timeout=30)
 
     def test_shellcheck_batches_file_arguments_and_propagates_failure(self) -> None:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         marker = 'if run_check guards "shellcheck scripts"; then\n'
-        prefix, remainder = aggregate.split(marker, 1)
+        prefix, remainder = runner_prelude(ROOT), aggregate.split(marker, 1)[1]
         block = remainder.split("\nif run_check ", 1)[0]
         files = ("./plain.sh", "./nested/two words.sh", "./nested/line\nbreak.sh")
         with tempfile.TemporaryDirectory(prefix="shellcheck-batch-") as directory:
@@ -346,7 +344,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                                      done.stdout + done.stderr)
 
     def test_tui_o_writer_census_block_keeps_census_without_retired_delete_gate(self) -> None:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
         blocks = [block for block in sections[1:]
                   if '"TUI O writer census: ' in block.splitlines()[0]]
@@ -358,7 +356,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual([call for call in calls if "legacy_body_gate" in call], [])
 
     def test_isolated_guards_execute_real_declarations_without_rust_tools(self) -> None:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
         blocks = [block for block in sections[1:]
                   if ' "Isolated instance ' in block.splitlines()[0]]
@@ -375,7 +373,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertIsNotNone(target)
                 (tools / name).symlink_to(target)
             runner = root / "checks.sh"
-            runner.write_text(sections[0] + "".join(blocks))
+            runner.write_text(runner_prelude(ROOT) + "".join(blocks))
             done = subprocess.run(
                 ["/bin/bash", str(runner)], cwd=ROOT,
                 env={"PATH": str(tools), "PYTHON": sys.executable, "BASH_ENV": "/dev/null",

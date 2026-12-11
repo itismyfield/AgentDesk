@@ -16,6 +16,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci import rust_test_sources
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +41,7 @@ SEED = {**fixture_state("base"), **EXTRA_SEEDS}
 
 
 def production_body():
-    script = (ROOT / "scripts/ci-script-checks.sh").read_text()
+    script = registry_text(ROOT)
     registration = 'if run_check contracts "Union list merge guard and required CI contract"; then\n'
     return script.split(registration, 1)[1].split('"$PYTHON" -m unittest tests.test_list_merge_guard\n', 1)[0]
 

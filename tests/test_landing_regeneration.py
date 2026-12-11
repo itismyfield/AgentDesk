@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -606,7 +607,7 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'
                       '"$PYTHON" -m unittest -v tests.test_landing_regeneration\nfi',
-                      (ROOT / "scripts/ci-script-checks.sh").read_text())
+                      registry_text(ROOT))
 
     def test_head_check_recovers_expired_runner_temp_and_cleans_up_on_reuse(self) -> None:
         with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw:

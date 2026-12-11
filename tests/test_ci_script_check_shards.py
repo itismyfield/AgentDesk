@@ -19,6 +19,8 @@ from pathlib import Path
 
 import yaml
 
+from scripts.ci.script_check_registry import registry_text, runner_prelude
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts/ci-script-checks.sh"
@@ -93,7 +95,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             return args[1:3] == ["-m", "unittest"] and any(mod == name or mod.endswith("." + name) for mod in modules)
 
         owner, calls = None, []
-        for line in SCRIPT.read_text(encoding="utf-8").splitlines():
+        for line in registry_text(REPO_ROOT).splitlines():
             owner = (m := re.match(r'\s*if run_check (\S+) "(.*)"; then', line)) and m.groups() or owner
             names = pattern.findall(re.sub(r"(^|\s)#.*", "", line))
             args, target = [], False
@@ -126,9 +128,9 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             for job_id in SHARD_JOBS
             for step in jobs[job_id]["steps"]
         )
-        aggregate = len(invocation.findall(SCRIPT.read_text(encoding="utf-8")))
+        aggregate = len(invocation.findall(registry_text(REPO_ROOT)))
         self.assertEqual(explicit + aggregate, 1, f"{explicit} explicit, {aggregate} in aggregate")
-        guards = check_block(SCRIPT, "guards", "CI runner hardening guard")
+        guards = check_block("guards", "CI runner hardening guard")
         self.assertEqual(len(invocation.findall(guards)), 1)
 
     def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
@@ -222,8 +224,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                         self.assertNotIn("unassigned fixture", result.stdout.splitlines())
 
     def test_executed_checks_each_report_one_timing_row(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        prelude = source[:source.index("\nif run_check ")]
+        prelude = runner_prelude(REPO_ROOT)
         checks = "".join(
             f'\nif run_check {shard} "{title}"; then\n{body}\nfi\n'
             for shard, title, body in [("guards", "timing ok", "true"),
@@ -278,8 +279,8 @@ GIANT_DEADLINE_CHECK = "Giant deadline warning reporter contract"
 GIANT_DEADLINE_ACS = [f"c1_{number:02d}" for number in range(1, 14)]
 
 
-def check_block(script: Path, shard: str, title: str) -> str:
-    lines = script.read_text(encoding="utf-8").splitlines()
+def check_block(shard: str, title: str) -> str:
+    lines = registry_text(REPO_ROOT).splitlines()
     start = lines.index(f'if run_check {shard} "{title}"; then') + 1
     return "\n".join(lines[start:lines.index("fi", start)])
 
@@ -292,7 +293,7 @@ class GiantDeadlineReporterRegistration(unittest.TestCase):
 
     def test_registered_block_runs_every_acceptance_test_unskipped(self) -> None:
         done = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block(SCRIPT, "contracts", GIANT_DEADLINE_CHECK)],
+            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block("contracts", GIANT_DEADLINE_CHECK)],
             cwd=REPO_ROOT, env=clean_env(PYTHON=sys.executable), capture_output=True, text=True, timeout=300,
         )
         output = done.stdout + done.stderr
@@ -311,10 +312,10 @@ RETIRED_WATCHDOG_SUITE = "tests/test_deploy_retired_relay_watchdog_6597.sh"
 SHELL_SUITES_CHECK = "Shell test suites (tests/*.sh)"
 
 
-def contracts_blocks(script: Path) -> dict[str, str]:
+def contracts_blocks() -> dict[str, str]:
     """Every contracts-family block body, keyed by title; nested `fi` lines stay in the body."""
     blocks, title, body = {}, None, []
-    for line in script.read_text(encoding="utf-8").splitlines() + ["if run_check end"]:
+    for line in registry_text(REPO_ROOT).splitlines() + ["if run_check end"]:
         if line.startswith("if run_check "):
             if title is not None:
                 while body and body[-1].strip() in ("", "fi"):
@@ -332,7 +333,7 @@ class RetiredRelayWatchdogRunsOnce(unittest.TestCase):
     """#8464: the contracts shards must execute the retired watchdog suite exactly once."""
 
     def test_contracts_blocks_execute_retired_watchdog_suite_once(self) -> None:
-        blocks = contracts_blocks(SCRIPT)
+        blocks = contracts_blocks()
         chosen = [body for title, body in blocks.items()
                   if title == SHELL_SUITES_CHECK or RETIRED_WATCHDOG_SUITE in body]
         with tempfile.TemporaryDirectory() as tmp:

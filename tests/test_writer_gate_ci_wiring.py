@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from scripts.ci.script_check_registry import registry_text
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts/check_writer_gate_ci_wiring.py"
@@ -123,7 +125,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 self.assertIn("found 0", result.stderr)
 
     def test_process_rejects_destructive_ratchet_block_deletion(self) -> None:
-        text = (REPO_ROOT / guard.CI_SCRIPT).read_text(encoding="utf-8")
+        text = registry_text(REPO_ROOT)
         header = 'if run_check census "Destructive call-site per-file ratchet (#5071 T3-A4)"; then\n'
         before, separator, after = text.partition(header)
         self.assertTrue(separator)

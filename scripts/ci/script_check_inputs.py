@@ -12,6 +12,7 @@ from fnmatch import fnmatchcase
 
 COMMON_INPUTS = (
     "scripts/ci-script-checks.sh",
+    "scripts/ci/checks.d/**",
     "scripts/ci/script_check_inputs.py",
     "scripts/ci/script_check_timing.sh",
     "tests/test_script_check_inputs.py",

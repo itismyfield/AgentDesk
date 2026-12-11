@@ -33,6 +33,7 @@ from pathlib import Path
 
 
 CI_SCRIPT = Path("scripts/ci-script-checks.sh")
+CHECKS_DIR = Path("scripts/ci/checks.d")
 FORBIDDEN_AGGREGATE_TEXT = "--write-baseline"
 
 
@@ -183,7 +184,7 @@ def _defines_test_case(path: Path) -> bool:
 
 def check_test_module_wiring(repo_root: Path) -> list[str]:
     """Return test modules that no CI entry point names outside a comment."""
-    ci_files = [repo_root / CI_SCRIPT]
+    ci_files = registry_files(repo_root)
     ci_files += sorted((repo_root / ".github/workflows").glob("*.yml"))
     ci_files += sorted((repo_root / "tests").glob("*.sh"))
     # Full-line and whitespace-led trailing comments do not run anything.
@@ -207,10 +208,13 @@ def check_test_module_wiring(repo_root: Path) -> list[str]:
     return errors
 
 
+def registry_files(repo_root: Path) -> list[Path]:
+    return [repo_root / CI_SCRIPT, *sorted((repo_root / CHECKS_DIR).glob("*.sh"))]
+
+
 def check(repo_root: Path) -> list[str]:
-    path = repo_root / CI_SCRIPT
     try:
-        text = path.read_text(encoding="utf-8")
+        text = "".join(path.read_text(encoding="utf-8") for path in registry_files(repo_root))
     except OSError as error:
         return [f"cannot read {CI_SCRIPT}: {error}"]
     errors = check_text(text)
