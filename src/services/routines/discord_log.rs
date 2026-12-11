@@ -75,10 +75,9 @@ impl RoutineDiscordLogger {
         routine: &RoutineRecord,
         event: RoutineLifecycleEvent,
     ) -> RoutineDiscordLogStatus {
-        // A headless routine has no thread of its own and announces no lifecycle event.
-        match self.headless_routine(store, routine).await {
-            Ok(false) => {}
-            Ok(true) => return RoutineDiscordLogStatus::skipped(),
+        match self.routine_attention_in_thread(store, routine).await {
+            Ok(true) => {}
+            Ok(false) => return RoutineDiscordLogStatus::skipped(),
             Err(error) => return RoutineDiscordLogStatus::failed(error),
         }
         self.log_to_routine_target(
@@ -205,6 +204,11 @@ impl RoutineDiscordLogger {
             .await
         {
             return status;
+        }
+        match self.routine_attention_in_thread(store, routine).await {
+            Ok(true) => {}
+            Ok(false) => return RoutineDiscordLogStatus::skipped(),
+            Err(error) => return RoutineDiscordLogStatus::failed(error),
         }
 
         if routine

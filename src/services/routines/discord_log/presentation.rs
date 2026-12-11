@@ -110,8 +110,7 @@ impl RoutineDiscordLogger {
 }
 
 impl RoutineDiscordLogger {
-    /// Whether the routine's stored definition is headless; a failed read is an error, not "no".
-    pub(super) async fn headless_routine(
+    pub(super) async fn routine_attention_in_thread(
         &self,
         store: &RoutineStore,
         routine: &RoutineRecord,
@@ -121,7 +120,9 @@ impl RoutineDiscordLogger {
             .await
             .map_err(|error| error.to_string())?;
         let mode = definitions.get(&routine.id);
-        Ok(mode.and_then(|row| row.execution_mode.as_deref()) == Some("headless"))
+        Ok(run_attention_in_routine_thread(
+            mode.and_then(|row| row.execution_mode.as_deref()),
+        ))
     }
 
     /// `agent:<id>` for a routine whose stored definition is headless.

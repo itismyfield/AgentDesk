@@ -476,6 +476,7 @@ mod command_runner {
     };
     use crate::services::routines::store::{NewRoutine, RoutineStore};
     use crate::services::routines::{RoutineScriptLoader, run_due_tick};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
     fn store(pool: &PgPool) -> RoutineStore {
         RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -536,6 +537,81 @@ mod command_runner {
         .unwrap()
     }
 
+    async fn closed_run(
+        pool: &PgPool,
+        routine_id: &str,
+    ) -> (String, Option<String>, Option<String>, Option<Value>) {
+        poll_within(
+            async || {
+                sqlx::query_as(
+                    "SELECT status, action, turn_id, result_json FROM routine_runs
+                     WHERE routine_id = $1 AND status <> 'running'",
+                )
+                .bind(routine_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "command run still open".to_owned())
+            },
+            WAIT_CAP,
+            "command run closes",
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_long_command_run_leaves_later_due_runs_to_the_next_tick_pg() {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let store = store(&pool);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("quick.js");
+        std::fs::write(
+            &path,
+            r#"agentdesk.routines.register({
+                 name: "quick",
+                 tick() { return { action: "complete" }; }
+               });"#,
+        )
+        .unwrap();
+        let loader = RoutineScriptLoader::new().unwrap();
+        loader.load_script(dir.path(), &path).unwrap();
+        let long = attach_command(&store, "long", "sleep 600", true).await;
+
+        let first = await_within(
+            run_due_tick(&store, &loader, &[], None, None, 5, false),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+        assert!(first.is_empty(), "{first:?}");
+        let quick = store
+            .attach_routine(new_routine("quick", Some("quick.js")))
+            .await
+            .unwrap()
+            .id;
+        let second = await_within(
+            run_due_tick(&store, &loader, &[], None, None, 5, false),
+            WAIT_CAP,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(second[0].routine_id, quick);
+        let running: String =
+            sqlx::query_scalar("SELECT status FROM routine_runs WHERE routine_id = $1")
+                .bind(&long)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(running, "running");
+
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn command_run_closes_from_its_exit_and_boot_recovery_interrupts_without_respawn_pg() {
         let db = TestPostgresDb::create().await;
@@ -546,13 +622,13 @@ mod command_runner {
             Arc::new(pool.clone()),
             None,
         );
-        attach_command(&store, "exit-two", "exit 2", true).await;
+        let exit_two = attach_command(&store, "exit-two", "exit 2", true).await;
 
         let outcomes = run_due_tick(&store, &loader, &[], None, Some(&logger), 1, false)
             .await
             .unwrap();
-        assert_eq!(outcomes.len(), 1);
-        let (status, action, turn_id, result) = run_row(&pool, &outcomes[0].run_id).await;
+        assert!(outcomes.is_empty(), "{outcomes:?}");
+        let (status, action, turn_id, result) = closed_run(&pool, &exit_two).await;
         assert_eq!(
             (status.as_str(), action.as_deref()),
             ("failed", Some("command"))
@@ -583,6 +659,17 @@ mod command_runner {
         assert_eq!(recovered[0].run_id, claimed.run_id);
         assert_eq!(run_row(&pool, &claimed.run_id).await.0, "interrupted");
         logger.log_recovery(&store, &recovered[0]).await;
+        let routine = store.get_routine(&recovered_id).await.unwrap().unwrap();
+        logger
+            .log_stale_paused(&store, &routine, 86_400, 3_600)
+            .await;
+        logger
+            .log_routine_event_by_id(
+                &store,
+                &recovered_id,
+                crate::services::routines::RoutineLifecycleEvent::Paused,
+            )
+            .await;
         let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
             .fetch_one(&pool)
             .await
