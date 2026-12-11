@@ -334,6 +334,17 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual((target / "ignored.list").read_text(), ignored)
         self.assertCountEqual(parse.call_args_list, [call(text) for text in (PLAIN, IGNORED, *self.member)])
 
+    def test_member_artifact_run_resolves_package_dir_once(self):
+        source, listing = self.workspace_nextest_source()
+        self.import_nextest(source, listing)
+        member = self.directory / "packages/adk-runtime/lib-tests"
+        command = ["cargo", "test", "-p", "adk-runtime", "--lib", "--", "--exact", "gamma::pg"]
+        with patch.object(artifact, "_package_dir", wraps=artifact._package_dir) as lookup:
+            self.assertEqual(artifact.run(command, self.root, require_artifact=True), 0)
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(self.executed, [[str(member), "--exact", "gamma::pg"]])
+        self.assertEqual(self.cwds, [self.root / "crates/adk-runtime"])
+
     def test_workspace_archive_runs_each_package_from_its_own_binary(self):
         source, listing = self.workspace_nextest_source()
         member_suite = listing["rust-suites"].pop("adk-runtime")

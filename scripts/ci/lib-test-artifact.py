@@ -318,7 +318,7 @@ def run(command, root=ROOT, require_artifact=False):
         if not directory:
             raise ValueError("artifact input absent")
         binary = validate(Path(directory), root, package)
-        _package_dir(root, package)
+        cwd = _package_dir(root, package)
     except (OSError, ValueError, TypeError, KeyError) as error:
         if require_artifact:
             print(f"lib-test artifact: required artifact invalid: {error}", file=sys.stderr)
@@ -328,7 +328,7 @@ def run(command, root=ROOT, require_artifact=False):
     print("lib-test artifact: using validated binary", file=sys.stderr)
     # An executed test failure is final; only validation failure permits Cargo.
     try:
-        return subprocess.call([str(binary), *args], cwd=_package_dir(root, package))
+        return subprocess.call([str(binary), *args], cwd=cwd)
     except OSError as error:
         print(f"lib-test artifact: execution failed: {error}", file=sys.stderr)
         return 1
