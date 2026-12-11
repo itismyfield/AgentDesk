@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from itertools import chain
 from pathlib import Path
 
 COMMAND_ROLLOUT = (
@@ -16,9 +17,13 @@ ENVIRONMENT = ("toolchain", "host", "rustc_commit", "runner", "command")
 
 
 def measure(text):
+    return measure_lines(text.splitlines())
+
+
+def measure_lines(lines):
     warnings = 0
     finished = False
-    for line in text.splitlines():
+    for line in lines:
         event = json.loads(line)
         if not isinstance(event, dict) or event.get("reason") not in {"compiler-message", "compiler-artifact", "build-script-executed", "build-finished"} or finished:
             raise ValueError("invalid or post-finish Cargo event")
@@ -105,7 +110,9 @@ def main():
             baseline = load_baseline(args.baseline.read_text())
             if any(report[key] != baseline[key] for key in ENVIRONMENT):
                 raise ValueError("observation environment differs from warning baseline")
-        report.update(valid=True, warnings=measure(Path(args.input).read_text()))
+        with Path(args.input).open() as diagnostics:
+            warnings = measure_lines(chain.from_iterable(map(str.splitlines, diagnostics)))
+        report.update(valid=True, warnings=warnings)
         if args.baseline:
             enforce(report, args.baseline, args.base_ref)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
