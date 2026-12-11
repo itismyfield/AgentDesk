@@ -72,8 +72,8 @@ pub fn set_execution_identity_mode_for_tests(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use crate::services::engine_runtime::relay_state::registry::set_delivery_fence_permitted_hook_for_tests;
-pub use crate::services::engine_runtime::relay_state::registry::{
+pub use crate::services::discord::health::relay_state::registry::set_delivery_fence_permitted_hook_for_tests;
+pub use crate::services::discord::health::relay_state::registry::{
     TerminalDeliveryFence, WatcherIdentityFence,
 };
 

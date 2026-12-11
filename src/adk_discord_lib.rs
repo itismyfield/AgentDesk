@@ -106,7 +106,6 @@ pub mod services {
     pub(crate) use adk_engine::services::dispatched_sessions;
     pub(crate) use adk_engine::services::dispatches;
     pub(crate) use adk_engine::services::dispatches_followup;
-    pub(crate) use adk_engine::services::engine_runtime;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::hang_forensics;
     pub(crate) use adk_engine::services::imsg_reply;
@@ -190,6 +189,7 @@ pub mod services {
 
     pub mod discord {
         pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
+        pub(crate) use adk_engine::services::discord::health;
         pub(crate) use adk_engine::services::discord::inject_disposition;
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
@@ -348,11 +348,11 @@ pub mod services {
         pub mod zombie_foreground_release;
 
         use crate::services::agent_protocol::{DEFAULT_ALLOWED_TOOLS, StreamMessage};
+        use crate::services::discord::health::state::EngineRuntime;
+        #[cfg(any(test, feature = "test-support"))]
+        pub(super) use crate::services::discord::health::state::session::CoreState;
         #[cfg(any(test, feature = "test-support"))]
         pub use crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg;
-        use crate::services::engine_runtime::EngineRuntime;
-        #[cfg(any(test, feature = "test-support"))]
-        pub(super) use crate::services::engine_runtime::session::CoreState;
         use crate::services::provider::{CancelToken, ProviderKind, ReadOutputResult};
         use crate::services::turn_orchestrator::ChannelMailboxHandle;
         #[cfg(any(test, feature = "test-support"))]
@@ -554,7 +554,7 @@ pub mod services {
         };
         use turn_bridge::{TurnBridgeContext, spawn_turn_bridge, tmux_runtime_paths};
         pub(in crate::services::discord) use {
-            crate::services::engine_runtime::relay_state::lease::DeliveryLeaseKey,
+            crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
             relay_health::RelayFrontierMutationGuard,
         };
     }

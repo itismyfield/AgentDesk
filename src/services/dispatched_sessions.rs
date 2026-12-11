@@ -7,7 +7,7 @@ use crate::db::session_agent_resolution::{
 use crate::db::session_status::{is_user_wait_status, normalize_incoming_session_status};
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::engine_runtime::health_port::ManagedResetPort;
+use crate::services::discord::health::health_port::ManagedResetPort;
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_resume_selector_with_claude_home, selected_provider_session,

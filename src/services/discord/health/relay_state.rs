@@ -1,8 +1,6 @@
-//! Pure watcher registry, frontier and lease state.
-
 pub mod coord;
 
-pub use super::lease;
+pub mod lease;
 pub use registry::RegistryState;
 
 pub mod registry {
@@ -180,6 +178,10 @@ pub mod registry {
 
         pub fn len(&self) -> usize {
             self.by_tmux_session.len()
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.by_tmux_session.is_empty()
         }
 
         pub fn contains_key(&self, channel_id: &ChannelId) -> bool {
