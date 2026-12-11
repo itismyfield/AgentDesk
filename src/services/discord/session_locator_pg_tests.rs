@@ -7,6 +7,7 @@ use crate::services::discord::session_locator_fixture_test_support::{
 };
 use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use std::sync::Arc;
 
@@ -336,7 +337,7 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: name.clone(),
             channel_id: Some(rig.channel.get()),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -361,7 +362,7 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
             String::from_utf8_lossy(&output.stderr)
         );
         crate::services::tmux_common::write_tmux_owner_marker(&name).unwrap();
-        crate::services::tmux_common::host_marker::record_tmux_host_marker(&name);
+        session_host::record_tmux_host_marker(&name);
         crate::services::tmux_common::spawn_markers::stamp_spawn_markers(&name, Some(prepared))
     };
     let a = prepare();

@@ -1,6 +1,7 @@
 use super::tests::{inflight_with_identity_offset, matched, terminal_frame_offset};
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
+use crate::services::session_host;
 use crate::services::tui_o::channel_policy::SinkOp;
 
 #[path = "o_delivery_e2e_tests.rs"]
@@ -38,7 +39,7 @@ async fn relay_deliver_propagates_injected_transport_error() {
     let channel_id = 44_002;
     let binding = matched(&channel_id.to_string());
     let session = &binding.expected_session_name;
-    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let generation_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(
         std::path::Path::new(&generation_path)
             .parent()
@@ -107,7 +108,7 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
     let channel_id = 44_003;
     let binding = matched(&channel_id.to_string());
     let session = &binding.expected_session_name;
-    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let generation_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(
         std::path::Path::new(&generation_path)
             .parent()
@@ -193,7 +194,7 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
         let channel = 44_100 + index as u64;
         let binding = matched(&channel.to_string());
         let session = &binding.expected_session_name;
-        let generation = crate::services::tmux_common::session_temp_path(session, "generation");
+        let generation = session_host::session_temp_path(session, "generation");
         std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
         std::fs::write(generation, "census-entry").unwrap();
         let text = if case == "sink_chunks" {
@@ -327,7 +328,7 @@ async fn native_codex_restart_sink_fixture() {
         let binding = super::tests::matched_codex(&channel.get().to_string());
         assert_ne!(binding.expected_rollout_path, path.to_string_lossy());
         let tmux = &binding.expected_session_name;
-        let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        let generation_path = session_host::session_temp_path(tmux, "generation");
         std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
         std::fs::write(&generation_path, "117").unwrap();
         let generation = dr::current_generation_mtime_ns(tmux);
@@ -673,7 +674,7 @@ async fn relay_deliver_observes_landed_unrecorded_proof() {
     let channel_id = 44_005;
     let binding = matched(&channel_id.to_string());
     let session = &binding.expected_session_name;
-    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let generation_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(
         std::path::Path::new(&generation_path)
             .parent()
@@ -731,7 +732,7 @@ async fn o_delegated_idle_range_is_consumed_once_without_transport_or_evidence()
     let channel = ChannelId::new(channel_id);
     let binding = matched(&channel_id.to_string());
     let session = &binding.expected_session_name;
-    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let generation_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
     std::fs::write(&generation_path, b"o-delegated").expect("generation marker");
     let generation = dr::current_generation_mtime_ns(session);

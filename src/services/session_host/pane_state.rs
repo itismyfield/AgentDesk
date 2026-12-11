@@ -1,7 +1,3 @@
-//! `.host_kind` session marker. The marker is location evidence, not recovery
-//! authority; the Claude TUI launch writes it for its tmux session.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::sync::LazyLock;
 
 use super::session_temp_path;
@@ -9,9 +5,15 @@ use crate::domain::host_observation::HostKind;
 pub use crate::domain::host_observation::HostKindMarker;
 use crate::logging::observation::{Change, Observations};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPresence {
+    Present,
+    Missing,
+    ProbeFailed,
+}
+
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
 
-/// Reads only the canonical path: the pre-migration `/tmp` location never held this marker.
 pub fn read_host_kind_marker(session_name: &str) -> HostKindMarker {
     let path = session_temp_path(session_name, HOST_KIND_TEMP_EXT);
     match std::fs::read_to_string(&path) {
@@ -24,8 +26,6 @@ pub fn read_host_kind_marker(session_name: &str) -> HostKindMarker {
     }
 }
 
-/// Marks a tmux-hosted session before its launch. A failed write only warns: the
-/// launch proceeds as before and the marker reads as absent or unrecognized.
 pub fn record_tmux_host_marker(session_name: &str) {
     let path = session_temp_path(session_name, HOST_KIND_TEMP_EXT);
     if let Err(error) = std::fs::write(&path, HostKind::Tmux.as_str()) {
@@ -33,7 +33,6 @@ pub fn record_tmux_host_marker(session_name: &str) {
     }
 }
 
-/// Whether the marker alone admits a tmux observation; rows can still refuse it.
 pub fn marker_is_tmux(marker: &HostKindMarker) -> bool {
     matches!(
         marker,
@@ -41,7 +40,6 @@ pub fn marker_is_tmux(marker: &HostKindMarker) -> bool {
     )
 }
 
-/// The `.host_kind` marker check alone, for a path holding only a tmux name.
 pub fn marker_refusal(tmux_name: &str) -> Option<String> {
     let marker = read_host_kind_marker(tmux_name);
     let tmux = marker_is_tmux(&marker);
