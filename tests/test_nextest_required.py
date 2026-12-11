@@ -194,6 +194,14 @@ class ComparisonBase(Fixture):
         self.assertEqual(self.base(self.p), (0, {"base_sha": self.a, "mode": "head"}))
         self.assertEqual(self.base(self.b)[0], 1)
 
+    def test_only_merge_candidates_require_parent_lookup(self):
+        with mock.patch.object(nreq, "_git", wraps=nreq._git) as git:
+            self.assertEqual(self.base(self.p), (0, {"base_sha": self.a, "mode": "head"}))
+            self.assertNotIn("rev-list", [call.args[1] for call in git.call_args_list])
+            self.assertEqual(self.base(self.m), (0, {"base_sha": self.b, "mode": "merge"}))
+            git.assert_any_call(str(self.dir / "repo"), "rev-list", "--parents", "-n", "1", self.m)
+        self.assertEqual(self.base(self.m, "--pr-head-sha", self.b), (1, {}))
+
     def test_baseline_must_exist_and_belong_to_the_base_and_scope(self):
         self.assertEqual(self.base(self.p, "--baseline", self.dir / "none.json", "--scope", "linux-lib")[0], 2)
         self.plan_ok(["m::a"], workers=1, out="newer", sha=self.b)

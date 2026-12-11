@@ -154,12 +154,12 @@ def comparison_base(repo, head, pr_head, base_ref):
     pr_sha = _git(repo, "rev-parse", "--verify", f"{pr_head}^{{commit}}")
     if not head_sha or not pr_sha:
         raise ValueError(f"cannot resolve {head!r} or PR head {pr_head!r}")
-    parents = (_git(repo, "rev-list", "--parents", "-n", "1", head_sha) or "").split()[1:]
     if head_sha == pr_sha:
         base = _git(repo, "merge-base", base_ref, head_sha)
         if not base:
             raise ValueError(f"no merge-base between {base_ref} and {head_sha}")
         return "head", base
+    parents = (_git(repo, "rev-list", "--parents", "-n", "1", head_sha) or "").split()[1:]
     if len(parents) == 2 and parents[1] == pr_sha:
         return "merge", parents[0]
     raise ValueError(f"{head_sha} is neither the PR head {pr_sha} nor a merge of it")
