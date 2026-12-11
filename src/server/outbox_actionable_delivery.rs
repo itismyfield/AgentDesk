@@ -239,7 +239,11 @@ async fn routine_thread_owner(
     else {
         return Ok(None);
     };
-    match crate::services::routines::routine_thread_delivery_bot(pg_pool, registry, thread).await {
+    match crate::services::routines::discord_log::routine_thread_delivery_bot(
+        pg_pool, registry, thread,
+    )
+    .await
+    {
         None => Ok(None),
         Some(Ok(owner)) => Ok(Some(owner)),
         Some(Err(unread)) if unread.transient => {
