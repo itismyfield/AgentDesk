@@ -105,7 +105,7 @@ def parent_test_residue() -> list[tuple[str, int, int, float]]:
     for path in common.production_rust_files():
         if path in test_only:
             continue
-        prod, test = giant_files._INVENTORY.split_prod_test_lines(common.read_text(path))
+        prod, test = giant_files.production_test_loc(path)
         raw = prod + test
         if prod <= 0 or raw < MIN_RAW_LOC:
             continue
