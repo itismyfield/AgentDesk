@@ -212,6 +212,10 @@ pub trait HerdrTurnPorts {
     fn hold_notice(&self) -> Option<Arc<HoldNotice>> {
         None
     }
+    fn provider_exited(&self, record: &HostedExecution) -> bool {
+        gate(record)
+            .is_ok_and(|target| target.provider_absent() == Ok(true) && !target.execution_alive())
+    }
 }
 
 /// Enqueues the notice of hold `(execution nonce, hold id)`; a repeat returns the same row.

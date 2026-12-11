@@ -4,6 +4,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{ResumeStart, execution
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::AtomicBool;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
@@ -166,6 +167,8 @@ struct ResumePorts {
     host: Arc<FakeHost>,
     home: PathBuf,
     after_selection: Box<dyn Fn()>,
+    exited: AtomicBool,
+    hooks: broadcast::Sender<HookEvent>,
 }
 
 struct Ended;
@@ -187,7 +190,14 @@ impl HerdrTurnPorts for ResumePorts {
 
     fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
         (self.after_selection)();
-        broadcast::channel(1).1
+        match self.exited.load(Ordering::SeqCst) {
+            true => self.hooks.subscribe(),
+            false => broadcast::channel(1).1,
+        }
+    }
+
+    fn provider_exited(&self, _: &HostedExecution) -> bool {
+        self.exited.load(Ordering::SeqCst)
     }
 
     fn attach(&self, _: &AttachRequest<'_>) -> Result<bool, String> {
@@ -236,6 +246,8 @@ enum ResumeDrift {
     LegacyStatus,
     AfterPendingTarget,
     AfterPendingOwner,
+    DeadTwice,
+    DeadThenLate,
 }
 
 async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
@@ -402,7 +414,9 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             | ResumeDrift::ResetJournal
             | ResumeDrift::FreshRetry
             | ResumeDrift::AfterPendingTarget
-            | ResumeDrift::AfterPendingOwner => (),
+            | ResumeDrift::AfterPendingOwner
+            | ResumeDrift::DeadTwice
+            | ResumeDrift::DeadThenLate => (),
             ResumeDrift::Owner => {
                 run(replace_hosted_owner(&drift_pool));
             }
@@ -433,6 +447,11 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
                 .unwrap();
             }
         }),
+        exited: AtomicBool::new(matches!(
+            drift,
+            ResumeDrift::DeadTwice | ResumeDrift::DeadThenLate
+        )),
+        hooks: broadcast::channel(1).0,
     };
     let turn = HerdrTurn {
         pool,
@@ -474,9 +493,17 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             | ResumeDrift::ResetJournal
             | ResumeDrift::FreshRetry
             | ResumeDrift::LegacyStatus
+            | ResumeDrift::DeadTwice
+            | ResumeDrift::DeadThenLate
     ) {
         assert_eq!(host.creates.load(Ordering::SeqCst), 1, "{drift:?}: {error}");
-        assert!(error.contains("hook events closed"), "{error}");
+        let exited = ports.exited.load(Ordering::SeqCst);
+        let ended = if exited {
+            "provider exited"
+        } else {
+            "hook events closed"
+        };
+        assert!(error.contains(ended), "{error}");
         let raw = raw.unwrap();
         assert_eq!(raw["state"], "pending");
         assert_eq!(raw["execution_nonce"], marker_nonce.trim());
@@ -540,7 +567,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             let reset = matches!(drift, ResumeDrift::ResetJournal);
             started["seq"] = serde_json::json!(if reset { 1 } else { 2 });
             started["execution_nonce"] = marker_nonce.trim().into();
-            started["new"]["source"] = serde_json::to_value(source).unwrap();
+            started["new"]["source"] = serde_json::to_value(&source).unwrap();
             started["committed_at"] = chrono::Utc::now().to_rfc3339().into();
             let journal = if reset {
                 format!("{started}\n")
@@ -594,9 +621,94 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             assert_ne!(retry["target_version"], first["target_version"]);
         }
     }
+    if matches!(drift, ResumeDrift::DeadTwice | ResumeDrift::DeadThenLate) {
+        let late = matches!(drift, ResumeDrift::DeadThenLate);
+        let mut previous = marker_nonce.trim().to_owned();
+        let mut launched = vec![];
+        for attempt in 0..3 {
+            let lookup =
+                || load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(SESSION_KEY));
+            let HostedLookup::Found(pending) = lookup().await else {
+                panic!("missing pending")
+            };
+            assert_eq!(
+                crate::db::dispatched_sessions::hosted_execution::retire_pg(
+                    pool,
+                    &pending,
+                    &turn.owner,
+                    &previous
+                )
+                .await,
+                Ok(HostedCasOutcome::Written)
+            );
+            events::forget_channel_for_tests(channel);
+            let HostedLookup::Found(retired) = lookup().await else {
+                panic!("missing retired")
+            };
+            let next = HerdrTurn {
+                pool,
+                owner: turn.owner.clone(),
+                channel_id: channel,
+                endpoint: endpoint(),
+                row: Some(&retired.record),
+                prompt: "original",
+                working_dir: turn.working_dir,
+                session_id: turn.session_id,
+                force_fresh: false,
+                system_prompt: None,
+                model: None,
+                effort: None,
+                hook_endpoint: turn.hook_endpoint.clone(),
+                cancel: None,
+            };
+            ports
+                .exited
+                .store(!(late && attempt == 0), Ordering::SeqCst);
+            let error = launch(&next, 71).err().expect("no start was sent");
+            let current = std::fs::read_to_string(&marker).unwrap().trim().to_owned();
+            assert_ne!(current, previous, "{drift:?} attempt {attempt}: {error}");
+            let context = execution_context("claude", &current).unwrap();
+            let resumed =
+                context.expected_native_session_id.as_deref() == Some(session_id.as_str());
+            assert_eq!(context.launch_mode == "resume", resumed, "{error}");
+            launched.push(resumed);
+            if late && attempt == 0 {
+                let mut started = binding.clone();
+                started["seq"] = 2.into();
+                started["execution_nonce"] = current.as_str().into();
+                started["new"]["source"] = serde_json::to_value(&source).unwrap();
+                started["committed_at"] = chrono::Utc::now().to_rfc3339().into();
+                std::fs::write(&log, format!("{binding}\n{started}\n")).unwrap();
+            }
+            previous = current;
+        }
+        assert_eq!(host.creates.load(Ordering::SeqCst), 4);
+        let notices = crate::services::claude::fresh_notice::posted_for_tests(&session_id);
+        if late {
+            assert_eq!(launched, [true, true, true]);
+            assert_eq!(notices, 0);
+        } else {
+            assert_eq!(launched, [true, false, false]);
+            assert_eq!(notices, 1);
+        }
+    }
     events::forget_channel_for_tests(channel);
     events::set_test_root(old_log_root.as_deref());
     pinned
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_whose_provider_exits_twice_starts_the_same_original_fresh_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::DeadTwice).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_that_starts_late_between_exits_keeps_resuming_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::DeadThenLate).await;
 }
 
 async fn replace_hosted_owner(pool: &PgPool) {
