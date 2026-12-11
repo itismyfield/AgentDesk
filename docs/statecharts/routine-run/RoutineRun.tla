@@ -443,4 +443,76 @@ WindowClosedHasNoCheck == s.calledAt \subseteq {1, 3}
 WindowQuietHasNoCheck == ~s.quietCheck
 WindowConsecutiveIdsFireOnce == ~s.duplicateDetection
 WindowNextAllowsCheck == (s.now = 3 /\ s.quietUntil <= 2 /\ s.phase = "claimed") => ENABLED WindowCheck
+
+ConditionalHashes == {1, 2}
+ConditionalDeadline == 3
+ConditionalFailureCap == 3
+
+ConditionalInit ==
+    \E once \in BOOLEAN, gated \in BOOLEAN:
+        s = [now |-> 0, phase |-> "idle", once |-> once, gated |-> gated,
+             consumed |-> FALSE, failures |-> 0, candidate |-> 1, verdict |-> "none",
+             reserved |-> {}, turns |-> [h \in ConditionalHashes |-> 0],
+             openedAt |-> {}, scriptCheckpoint |-> 0]
+
+ConditionalAdvance == s.now < 4 /\ s' = [s EXCEPT !.now = @ + 1]
+
+ConditionalClaim ==
+    /\ s.phase = "idle" /\ ~s.consumed
+    /\ s' = [s EXCEPT !.verdict = "none",
+                      !.phase = IF s.now >= ConditionalDeadline \/ s.failures >= ConditionalFailureCap
+                                THEN "skipped" ELSE "checking"]
+
+ConditionalCheckFailed ==
+    /\ s.phase = "checking"
+    /\ s' = [s EXCEPT !.phase = "skipped", !.failures = @ + 1]
+
+ConditionalDetect ==
+    /\ s.phase = "checking"
+    /\ \E h \in ConditionalHashes:
+        s' = [s EXCEPT !.candidate = h, !.failures = 0,
+                      !.phase = IF h \in s.reserved THEN "skipped" ELSE "gate"]
+
+ConditionalGate ==
+    /\ s.phase = "gate"
+    /\ \E answer \in (IF s.gated THEN {"yes", "no", "error"} ELSE {"yes"}):
+        s' = [s EXCEPT !.verdict = answer,
+                      !.phase = IF answer = "yes" THEN "approved" ELSE "skipped"]
+
+ConditionalReserve ==
+    /\ s.phase = "approved" /\ s.now < ConditionalDeadline
+    /\ s.candidate \notin s.reserved /\ ~s.consumed
+    /\ s' = [s EXCEPT !.phase = "reserved", !.reserved = @ \cup {s.candidate},
+                      !.consumed = s.once]
+
+ConditionalOpen ==
+    /\ s.phase = "reserved" /\ s.now < ConditionalDeadline
+    /\ s' = [s EXCEPT !.phase = "opened", !.turns[s.candidate] = @ + 1,
+                      !.openedAt = @ \cup {s.now}]
+
+ConditionalExpire ==
+    /\ s.phase \in {"approved", "reserved"} /\ s.now >= ConditionalDeadline
+    /\ s' = [s EXCEPT !.phase = "skipped"]
+
+ConditionalSettle ==
+    /\ s.phase \in {"opened", "skipped"}
+    /\ s' = [s EXCEPT !.phase = "idle",
+                      !.scriptCheckpoint = IF s.phase = "opened" THEN s.candidate ELSE @]
+
+ConditionalRestart == s.phase # "idle" /\ s' = [s EXCEPT !.phase = "idle"]
+ConditionalPatch == s.scriptCheckpoint # 0 /\ s' = [s EXCEPT !.scriptCheckpoint = 0]
+
+ConditionalNext ==
+    ConditionalAdvance \/ ConditionalClaim \/ ConditionalCheckFailed \/ ConditionalDetect
+    \/ ConditionalGate \/ ConditionalReserve \/ ConditionalOpen \/ ConditionalExpire
+    \/ ConditionalSettle \/ ConditionalRestart \/ ConditionalPatch
+
+ConditionalSpec == ConditionalInit /\ [][ConditionalNext]_vars
+
+SameHashOpensOnce == \A h \in ConditionalHashes: s.turns[h] <= 1
+NoTurnAfterExpiry == \A t \in s.openedAt: t < ConditionalDeadline
+OneShotOpensOnce == s.once => s.turns[1] + s.turns[2] <= 1
+ConditionalFailuresCapped == s.failures <= ConditionalFailureCap
+ConditionalGateAllowsOpen == s.phase \in {"reserved", "opened"} => s.verdict = "yes"
+
 =============================================================================
