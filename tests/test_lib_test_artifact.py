@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 import sys
 
 
@@ -293,27 +293,45 @@ class LibTestArtifactTests(unittest.TestCase):
         os.environ["GITHUB_RUN_ATTEMPT"] = "3"
         self.assertEqual(artifact.validate(self.directory, self.root), self.directory / "lib-tests")
 
-    def test_workspace_archive_runs_each_package_from_its_own_binary(self):
+    def workspace_nextest_source(self):
         (self.root / "crates/adk-runtime").mkdir(parents=True)
         (self.root / "Cargo.toml").write_text('[package]\nname = "agentdesk"\n[workspace]\nmembers = ["crates/adk-runtime"]\n')
         (self.root / "crates/adk-runtime/Cargo.toml").write_text('[package]\nname = "adk-runtime"\n[lib]\npath = "lib.rs"\n')
         (self.root / "crates/adk-runtime/lib.rs").write_text("")
         source, plan = self.nextest_source()
         plan["workers"][0]["tests"].append(["adk-runtime", "gamma::pg"])
+        plan["ignored"].append(["adk-runtime", "alpha::test"])
         plan["universe_count"] = 2
         plan["universe_digest"] = nextest_ci._digest(sorted(plan["workers"][0]["tests"]))
         self.save_plan(source, plan)
         listing = self.nextest_list(source)
-        with self.assertRaisesRegex(ValueError, "workspace plan"):
-            self.import_nextest(source, listing)
         child = source / "extract/target/debug/deps/adk-runtime-fixture"
         child.write_bytes(b"fake member executable\n")
         child.chmod(0o755)
         listing["rust-suites"]["adk-runtime"] = {
             "binary-id": "adk-runtime", "kind": "lib", "binary-path": str(child),
-            "testcases": {"gamma::pg": {"ignored": False}},
+            "testcases": {"gamma::pg": {"ignored": False}, "alpha::test": {"ignored": True}},
         }
-        self.member = ("gamma::pg: test\n\n1 test, 0 benchmarks\n", "0 tests, 0 benchmarks\n")
+        self.member = ("alpha::test: test\ngamma::pg: test\n\n2 tests, 0 benchmarks\n",
+                       "alpha::test: test\n\n1 test, 0 benchmarks\n")
+        return source, listing
+
+    def test_workspace_producer_parses_each_package_inventory_once(self):
+        source, listing = self.workspace_nextest_source()
+        with patch.object(artifact, "_inventory", wraps=artifact._inventory) as parse:
+            self.import_nextest(source, listing)
+        for target, (plain, ignored) in ((self.directory, (PLAIN, IGNORED)),
+                                         (self.directory / "packages/adk-runtime", self.member)):
+            self.assertEqual((target / "plain.list").read_text(), plain)
+            self.assertEqual((target / "ignored.list").read_text(), ignored)
+        self.assertCountEqual(parse.call_args_list, [call(text) for text in (PLAIN, IGNORED, *self.member)])
+
+    def test_workspace_archive_runs_each_package_from_its_own_binary(self):
+        source, listing = self.workspace_nextest_source()
+        member_suite = listing["rust-suites"].pop("adk-runtime")
+        with self.assertRaisesRegex(ValueError, "workspace plan"):
+            self.import_nextest(source, listing)
+        listing["rust-suites"]["adk-runtime"] = member_suite
         self.import_nextest(source, listing)
         member = self.directory / "packages/adk-runtime/lib-tests"
         for command, binary in ((["-p", "adk-runtime", "--lib", "--", "--exact", "gamma::pg"], member),

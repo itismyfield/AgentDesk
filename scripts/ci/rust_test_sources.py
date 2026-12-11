@@ -130,7 +130,7 @@ def rust_tokens(text, *, extended=False):
     return tokens
 
 
-def production_tokens(path, *, unreadable=None, diagnostic_path=None):
+def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
     """Return production tokens, or None when a file-level test gate excludes the file."""
     try:
         from rust_production import _production_text, production_lines
@@ -142,7 +142,7 @@ def production_tokens(path, *, unreadable=None, diagnostic_path=None):
         from scripts.rust_lex import StripState, cfg_item_end, strip_line
         from scripts.rust_cfg import find_test_only_cfg_attributes
         from scripts.generate_inventory_docs import scan_balanced
-    raw = path.read_text("utf-8")
+    raw = path.read_text("utf-8") if raw is None else raw
     tokens = rust_tokens(raw, extended=True)
     state = StripState()
     code = "".join(strip_line(line, state).ljust(len(line)) for line in raw.splitlines(keepends=True))
@@ -306,6 +306,7 @@ class Inventory:
     logical_modules: set = field(default_factory=set)
     read_failures: list = field(default_factory=list)
     source_tokens: dict = field(default_factory=dict)
+    source_texts: dict = field(default_factory=dict)
 
 
 def _include_target(tokens, index, source, manifest_dir, repo_root):
@@ -357,13 +358,15 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         inv.modules.setdefault(source.resolve(), set()).add(outer)
         inv.module_dirs.setdefault(source.resolve(), set()).add(base_dir)
         try:
-            text = source.read_text("utf-8")
             if production:
                 if source.resolve() not in inv.source_tokens:
+                    inv.source_texts[source.resolve()] = source.read_text("utf-8")
                     inv.source_tokens[source.resolve()] = production_tokens(
-                        source, unreadable=inv.unreadable, diagnostic_path=source.relative_to(repo_root).as_posix())
-                tokens = inv.source_tokens[source.resolve()]
+                        source, raw=inv.source_texts[source.resolve()], unreadable=inv.unreadable,
+                        diagnostic_path=source.relative_to(repo_root).as_posix())
+                text, tokens = inv.source_texts[source.resolve()], inv.source_tokens[source.resolve()]
             else:
+                text = source.read_text("utf-8")
                 tokens = rust_tokens(text)
         except (OSError, UnicodeError) as exc:
             if not production:
