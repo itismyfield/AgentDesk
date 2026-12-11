@@ -1686,7 +1686,12 @@ fn execute_streaming_local_tui_tmux(
     if let Some(lost) = substitution.filter(|_| !resume) {
         let pool = crate::db::cancel_tombstones::global_pool();
         let missing = lost.missing_transcript.as_path();
-        fresh_notice::announce(pool, report_channel_id, &lost.requested, missing);
+        fresh_notice::announce(
+            pool,
+            report_channel_id,
+            &lost.requested,
+            fresh_notice::Lost::Missing(missing),
+        );
     }
 
     if session_exists && has_live_pane && resume {

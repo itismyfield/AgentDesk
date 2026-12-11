@@ -10,21 +10,36 @@ const REASON: &str = "lifecycle.session_resume_failed";
 /// Lost sessions this process already announced, by channel; the outbox key covers a restart.
 static ANNOUNCED: LazyLock<Mutex<HashSet<(u64, String)>>> = LazyLock::new(Default::default);
 
-/// Logs that `requested` starts fresh because its transcript at `missing` is gone, and posts the
-/// channel one notice through the lifecycle outbox; later launches of the same lost session post none.
+pub(super) enum Lost<'a> {
+    Missing(&'a Path),
+    Unresumable,
+    OtherAccount,
+}
+
+/// Logs why `requested` starts fresh and posts the channel one notice through the lifecycle
+/// outbox; later launches of the same lost session post none.
 pub(super) fn announce(
     pool: Option<&sqlx::PgPool>,
     channel: Option<u64>,
     requested: &str,
-    missing: &Path,
+    lost: Lost<'_>,
 ) {
+    let (reason, missing, why) = match lost {
+        Lost::Missing(missing) => (
+            "transcript_missing",
+            Some(missing.display().to_string()),
+            " 기록을 찾지 못해",
+        ),
+        Lost::Unresumable => ("provider_exited_on_resume", None, "을 이어받지 못해"),
+        Lost::OtherAccount => ("other_account", None, "은 이 계정에서 이어받을 수 없어"),
+    };
     tracing::warn!(
         channel_id = channel,
         requested_session_id = requested,
-        missing_transcript = %missing.display(),
+        missing_transcript = ?missing,
         resumed = false,
-        reason = %"transcript_missing",
-        "Claude resume transcript missing; launching a fresh session instead"
+        reason,
+        "Claude resume unavailable; launching a fresh session instead"
     );
     let Some(channel) = channel else {
         return;
@@ -32,9 +47,8 @@ pub(super) fn announce(
     let Some(short) = claim(channel, requested) else {
         return;
     };
-    // A session notice shows only its first line, so the whole notice is that line.
     let content = format!(
-        "♻️ 이전 세션 {short} 기록을 찾지 못해 새 세션으로 시작했습니다. 이전 대화 맥락은 이어지지 않습니다."
+        "♻️ 이전 세션 {short}{why} 새 세션으로 시작했습니다. 이전 대화 맥락은 이어지지 않습니다."
     );
     let session_key = format!("claude_resume_lost:{requested}");
     crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(

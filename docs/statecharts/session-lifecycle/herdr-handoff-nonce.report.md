@@ -236,3 +236,30 @@ request with the legacy end evidence. Both configurations use
 expects all enabled rules to hold. When the last resume goes unlogged and
 leaves a different nonce, the absent marker cannot prove tmux ownership at
 the earlier nonce check, so that combination remains outside the guarantee.
+
+## A resume whose provider exits before SessionStart (#8521)
+
+`Start = "deadresume"` starts like `killed` (tmux ended, `tmux` marker, renumbered transcript), but
+every resume's provider exits at once ("can't be resumed"). The failed execution h2 rewrites the
+marker, the host kind and the row (Retired h2), and the owner retries the same input.
+
+Before the fix the next judgment has no end proof: the marker names h2, the host kind is `herdr`
+and the Retired row names h2, not the binding's execution. Every retry is refused with
+`handoff transcript identity changed`, and even without that refusal the same session would be
+resumed forever. The fix adds two rules:
+
+- `SuccessorRetired`: a Retired row whose own launch resumed the recorded session proves the
+  binding's execution ended, since that launch was only made after it ended.
+- `Stale`: after two consecutive exits of resumes of the same session (no start logged in
+  between) the next launch skips selection and starts fresh, telling the channel once.
+
+`ResumeOrFresh` asks that the input is eventually delivered, and that a fresh delivery was told.
+
+| Config | Mutant | `ResumeOrFresh` |
+|---|---|---|
+| DeadBefore | neither rule | RED |
+| DeadNoSuccessor | no `SuccessorRetired` | RED |
+| DeadNoFresh | no `Stale` | RED |
+| DeadFixed | none | GREEN |
+
+Earlier configs never set `succ` or `deaths`, so their results are unchanged.

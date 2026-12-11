@@ -689,8 +689,12 @@ fn session_started(
     hooks: &mut broadcast::Receiver<HookEvent>,
     (session_id, nonce, resume): (&str, &str, bool),
     cancel: Option<&CancelToken>,
+    exited: &mut dyn FnMut() -> bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + SESSION_START_WAIT;
+    let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
+        nonce: nonce.to_owned(),
+    };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let missing = || format!("herdr turn: no SessionStart of {session_id}");
@@ -698,9 +702,6 @@ fn session_started(
             return Err(missing());
         }
         if left.is_zero() {
-            let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
-                nonce: nonce.to_owned(),
-            };
             return Err(cause.refusal(&missing()));
         }
         let poll = left.min(Duration::from_millis(200));
@@ -714,6 +715,11 @@ fn session_started(
                 return Ok(());
             }
             Ok(Err(RecvError::Closed)) => return Err("herdr turn: hook events closed".into()),
+            _ if exited() => {
+                let detail =
+                    format!("herdr turn: provider exited before SessionStart of {session_id}");
+                return Err(cause.refusal(&detail));
+            }
             _ => {}
         }
     }
@@ -986,6 +992,7 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     own_bound
 }
 
+mod dead_resume;
 mod live_reader;
 mod never_attached;
 mod pending;
