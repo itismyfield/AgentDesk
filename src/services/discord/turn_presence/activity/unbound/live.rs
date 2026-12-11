@@ -381,7 +381,8 @@ impl Snapshot {
         .await;
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
             && files.binding_only()
-            && local_registration(&config, channel.get(), registration, provider)
+            && registered_tui(&config, registration, provider)
+            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
         } else {

@@ -43,9 +43,9 @@ Base `9d60fd0b33ef`, Refs #8591 #8328. The restart configuration models the two 
 
 `RestartLocalScheduledInputStarts` checks progress with a stable local Legacy row and a verified completed pane left in inventory. The model treats that pane as the only relevant remaining pane and also explores conflicting ownership and inflight reservations. Test category ⑥ covers this model.
 
-`routine-thread-settled` and `routine-thread-running` (#8591) model a routine's result thread whose Discord parent is Herdr-hosted, so canonical recovery is skipped. Its binding history names the routine tmux, and its idle canonical row has another name. Absence is proven only while the routine ledger lists runs for the thread and none is `running` (`activity/unbound/routine_owner.rs`, `activity/unbound/live_scope.rs`). A running run keeps the hold.
+`routine-thread-settled`, `routine-thread-running` and `routine-thread-active-row` (#8591) model a routine's result thread whose Discord parent is Herdr-hosted. Its binding history names the routine tmux, and its canonical row has another name. Canonical recovery reads the thread's own hosting, not the parent's (`activity/unbound/live.rs`). The recovered row must be Legacy and ended: status `idle`, `disconnected` or `aborted`, with no active dispatch (`activity/unbound/canonical_target.rs`). A routine run still `running` for the thread holds, whether the thread is named in its pinned `run_spec` or in its result (`activity/unbound/routine_owner.rs`, `activity/unbound/live_scope.rs`).
 
-TLC 1.7.4 checked 18,276 generated states and 9,982 distinct states for `TurnPresenceRestart.cfg`. Both invariants and all three temporal properties passed.
+TLC 1.7.4 checked 23,698 generated states and 12,940 distinct states for `TurnPresenceRestart.cfg`. Both invariants and all three temporal properties passed.
 
 The existing PG canonical-lookup test now expects `Idle/no_session` when both locators miss and inventory is empty. A deleted row and a row outside the requested tuple at an unrelated key both leave only binding history in scope. A live historical pane still yields `watcher_unbound`. The tuple-mismatch cases also attach the historical key to the foreign row and assert `session_identity_unresolved` when that mismatch is visible. The invalid primary keys, ambiguous result, and failed read retain their Hold assertions.
 

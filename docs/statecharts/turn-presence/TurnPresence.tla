@@ -504,11 +504,13 @@ RestartInputs ==
      RestartTrace("read-failed", "absent", "clear", FALSE)}
     \cup {RestartTrace(kind, inventory, "clear", FALSE) :
            kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected",
-                    "routine-thread-settled", "routine-thread-running"},
+                    "routine-thread-settled", "routine-thread-running",
+                    "routine-thread-active-row"},
            inventory \in {"absent", "present", "failed"}}
     \cup {RestartTrace(kind, "absent", "conflict", FALSE) :
            kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected",
-                    "routine-thread-settled", "routine-thread-running"}}
+                    "routine-thread-settled", "routine-thread-running",
+                    "routine-thread-active-row"}}
     \cup {RestartTrace(kind, "absent", "clear", TRUE) :
            kind \in {"legacy-disconnected", "binding-history"}}
     \* The local Legacy row survives idle cleanup. The remaining pane has a terminal scheduled

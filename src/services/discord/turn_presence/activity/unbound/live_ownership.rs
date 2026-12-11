@@ -197,10 +197,11 @@ impl OwnerInputs {
 
     /// Whether every runtime's watcher owner and routine receipt for `name` was read and names no
     /// channel but `target`; a conflicting claim or an unread source leaves the owner unresolved.
-    pub(super) fn routine_thread_settled(&self) -> bool {
-        self.evidence.routines.as_ref().is_ok_and(|routines| {
-            routines.thread == super::super::routine_owner::ThreadRuns::Settled
-        })
+    pub(super) fn routine_thread_running(&self) -> bool {
+        self.evidence
+            .routines
+            .as_ref()
+            .is_ok_and(|routines| routines.thread_running)
     }
 
     pub(super) fn admits(&self, name: &str, target: u64) -> bool {

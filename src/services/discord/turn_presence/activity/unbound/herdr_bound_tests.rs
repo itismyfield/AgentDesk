@@ -472,13 +472,17 @@ async fn routine_thread(id: u64, herdr_parent: bool, run: Option<&str>) -> Routi
             .await
             .unwrap();
         let thread = id.to_string();
-        sqlx::query("INSERT INTO routine_runs (id, routine_id, status, action, turn_id, result_json) VALUES ('run', 'r', $1, 'agent', $2, $3)")
-            .bind(status)
-            .bind(format!("discord:{id}:1"))
-            .bind(serde_json::json!({
+        let result = (status != "running").then(|| {
+            serde_json::json!({
                 "channel_id": thread, "discord_thread_id": thread,
                 "parent_channel_id": parent.to_string(), "execution_mode": "process",
-            }))
+            })
+        });
+        sqlx::query("INSERT INTO routine_runs (id, routine_id, status, action, turn_id, result_json, run_spec) VALUES ('run', 'r', $1, 'agent', $2, $3, $4)")
+            .bind(status)
+            .bind(format!("discord:{id}:1"))
+            .bind(result)
+            .bind(serde_json::json!({"discord_thread_id": thread, "execution_mode": "process"}))
             .execute(pool)
             .await
             .unwrap();
@@ -531,28 +535,36 @@ async fn restarted_routine_thread_with_only_history_and_idle_canonical_row_drain
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_routine_thread_stays_unresolved_while_its_run_is_running_pg() {
+async fn restarted_routine_thread_holds_while_a_run_or_its_canonical_row_may_run_pg() {
     let id = 71_340_510;
     let thread = routine_thread(id, true, Some("running")).await;
     let rig = &thread.rig;
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let running = tick(rig).await;
+    let claimed = tick(rig).await;
     sqlx::query(
-        "UPDATE routine_runs SET status = 'succeeded', finished_at = NOW() WHERE id = 'run'",
+        "UPDATE routine_runs SET status = 'succeeded', finished_at = NOW(),
+                result_json = jsonb_build_object('discord_thread_id', $1::text) WHERE id = 'run'",
     )
-    .execute(rig.shared.pg_pool.as_ref().unwrap())
+    .bind(id.to_string())
+    .execute(pool)
     .await
     .unwrap();
     let finished = tick(rig).await;
+    sqlx::query("UPDATE sessions SET status = 'turn_active' WHERE channel_id = $1")
+        .bind(id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let active = tick(rig).await;
+    let unresolved = (Activity::Unknown, "session_identity_unresolved");
     assert_eq!(
-        (
-            (running.activity, running.reason),
-            (finished.activity, finished.reason)
-        ),
-        (
-            (Activity::Unknown, "session_identity_unresolved"),
-            (Activity::Idle, "no_session")
-        )
+        [
+            (claimed.activity, claimed.reason),
+            (finished.activity, finished.reason),
+            (active.activity, active.reason),
+        ],
+        [unresolved, (Activity::Idle, "no_session"), unresolved]
     );
 }
 

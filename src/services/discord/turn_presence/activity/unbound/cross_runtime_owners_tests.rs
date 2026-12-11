@@ -44,7 +44,7 @@ fn evidence(
         },
         routines: receipts.map(|keys| RoutineEvidence {
             keys: keys.into_iter().collect(),
-            thread: Default::default(),
+            thread_running: false,
         }),
     }
 }
