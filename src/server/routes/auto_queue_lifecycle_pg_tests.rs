@@ -10,7 +10,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::super::domains;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::server::routes::api_transport_tests::pg_route_state;
 
     const AUTH_TOKEN: &str = "auto-queue-lifecycle-test-token";

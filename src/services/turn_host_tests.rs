@@ -81,7 +81,7 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
 #[tokio::test(flavor = "multi_thread")]
 async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_needs_a_readable_row_pg()
  {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let judge = || {
         for_turn(
@@ -144,7 +144,7 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finishes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _local = force_hosts(Some("test-node"), &[]);
     let judge = |provider: ProviderKind| {
@@ -248,7 +248,7 @@ async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
 async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::session_host::thread_host::{Execution, current_execution_cached};
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (8_118_310, 8_118_311);
     let _hosts = force_hosts(Some("mac-mini"), &[(parent, "mac-mini")]);
@@ -304,7 +304,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::session_host::thread_host::{Execution, current_execution_cached};
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (8_118_320, 8_118_321);
     let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
@@ -456,7 +456,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     use crate::services::agy_acp::plan::ExecutionPlan;
     use crate::services::session_host::thread_host::current_execution_cached;
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let other = CHANNEL + 1;
     let _hosts = force_hosts(
