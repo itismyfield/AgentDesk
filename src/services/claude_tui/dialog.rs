@@ -1,6 +1,7 @@
 use crate::services::codex_tui::input::strip_ansi_escape_sequences;
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::fs::File;
+use std::io::Write;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DialogKind {
@@ -12,10 +13,12 @@ pub fn dialog_kind(pane: &str) -> Option<DialogKind> {
     plain_dialog_kind(&strip_ansi_escape_sequences(pane))
 }
 
-pub fn session_dialog_kind(session: &str, pane: &str) -> Option<DialogKind> {
+pub fn session_dialog_kind(session: &str, transcript: &Path, pane: &str) -> Option<DialogKind> {
     let plain = strip_ansi_escape_sequences(pane);
     let kind = plain_dialog_kind(&plain);
-    keep_paused_screen(session, &plain, kind == Some(DialogKind::SessionPaused));
+    if kind == Some(DialogKind::SessionPaused) {
+        keep_paused_screen(session, transcript, &plain);
+    }
     kind
 }
 
@@ -26,28 +29,24 @@ fn plain_dialog_kind(plain: &str) -> Option<DialogKind> {
     numbered_dialog(plain).then_some(DialogKind::Numbered)
 }
 
-static PAUSED_SESSIONS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-
-fn keep_paused_screen(session: &str, plain: &str, paused: bool) {
-    let mut sessions = PAUSED_SESSIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if !paused {
-        sessions.remove(session);
-        return;
-    }
-    if !sessions.insert(session.to_owned()) {
-        return;
-    }
-    drop(sessions);
-    let Some(dir) = crate::config::runtime_root() else {
-        tracing::warn!(session, "session paused screen not kept: no runtime root");
+fn keep_paused_screen(session: &str, transcript: &Path, plain: &str) {
+    let (Some(root), Ok(meta)) = (crate::config::runtime_root(), std::fs::metadata(transcript))
+    else {
+        tracing::warn!(
+            session,
+            "session paused screen not kept: no runtime root or transcript"
+        );
         return;
     };
-    let dir = dir.join("captures").join("session-paused");
-    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ");
-    let file = dir.join(format!("{stamp}-{}.txt", session.replace(['/', '\\'], "_")));
-    if let Err(error) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, plain)) {
+    let dir = root.join("captures").join("session-paused");
+    let name = format!("{}-{}.txt", session.replace(['/', '\\'], "_"), meta.len());
+    let kept = std::fs::create_dir_all(&dir)
+        .and_then(|()| File::create_new(dir.join(name)))
+        .and_then(|mut file| file.write_all(plain.as_bytes()));
+    if let Err(error) = kept.or_else(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => Ok(()),
+        _ => Err(error),
+    }) {
         tracing::warn!(session, %error, "session paused screen not kept");
     }
 }
