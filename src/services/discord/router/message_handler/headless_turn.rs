@@ -980,7 +980,10 @@ async fn start_reserved_headless_turn_admitted(
             source,
             routine_metadata::routine_process_turn(metadata.as_ref()),
         )
-        .show_final_only(routine_metadata::explicit_thread_process(metadata.as_ref()));
+        .show_final_only(
+            &provider,
+            routine_metadata::explicit_thread_process(metadata.as_ref()),
+        );
     inflight_state
         .routine_presentation
         .pin_scheduled_start(pool, metadata.as_ref(), &turn_id)

@@ -205,7 +205,7 @@ fn i8216_restart_keeps_final_only_pin_and_final_message() {
     let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
     driver.inflight.full_response = "보고\n\n완료".into();
     let mut pin = RoutinePresentation::at_start(&ProviderKind::Claude, Some("routine"), true)
-        .show_final_only(true);
+        .show_final_only(&ProviderKind::Claude, true);
     pin.observe_message("보고");
     pin.observe_message("\n\n완료");
     pin.observe_terminal("완료");

@@ -383,7 +383,7 @@ pub(super) async fn handle_stream_content_message(
                                             truncate_str(&result, 120).to_string()
                                         }),
                                         content: result,
-                                        status: Some("success".to_string()),
+                                        status: Some(inflight_state.routine_presentation.result_status().to_string()),
                                         ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                                     },
                                 );

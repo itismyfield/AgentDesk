@@ -307,6 +307,9 @@ async fn i8216_explicit_thread_posts_only_the_final_message() {
     )
     .await;
     let quiet = isolated_turn(ProviderKind::Claude, true, claude("NO_REPLY")).await;
+    let mut terminal_only = claude("NO_REPLY");
+    terminal_only.remove(terminal_only.len() - 2);
+    let terminal_quiet = isolated_turn(ProviderKind::Claude, true, terminal_only).await;
 
     let bodies = |(shown, _): &(Vec<(&'static str, String)>, String), word: &str| {
         shown.iter().filter(|(_, text)| text.contains(word)).count()
@@ -325,11 +328,10 @@ async fn i8216_explicit_thread_posts_only_the_final_message() {
     assert!(final_only.1.contains("보고 메시지 R8216") && final_only.1.ends_with("/0"));
     assert_eq!(bodies(&codex, "최종 A8216"), 1, "{codex:?}");
     assert_eq!(bodies(&codex, "진행 P8216"), 0, "{codex:?}");
-    assert_eq!(
-        bodies(&quiet, "NO_REPLY") + bodies(&quiet, "보고 메시지 R8216"),
-        0,
-        "{quiet:?}"
-    );
+    for quiet in [quiet, terminal_quiet] {
+        let shown = bodies(&quiet, "NO_REPLY") + bodies(&quiet, "보고 메시지 R8216");
+        assert_eq!(shown, 0, "{quiet:?}");
+    }
 }
 
 async fn isolated_turn(
@@ -385,7 +387,7 @@ async fn routine_turn(
             Some("routine"),
             true,
         )
-        .show_final_only(final_only);
+        .show_final_only(&provider, final_only);
     inflight::save_inflight_state(&row).unwrap();
     crate::services::discord::increment_global_active(&shared, "test_8216_bridge");
     let shown = Arc::new(RecordingDirectGateway::default());

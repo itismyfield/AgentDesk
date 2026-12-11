@@ -1,5 +1,6 @@
 //! Policy pinned at a routine start: the wire-only presentation, whose terminal evidence never
 //! replaces the raw body, and whether the run is isolated from its channel's shared session.
+use crate::db::session_transcripts::NO_REPLY_RESULT_STATUS;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::ProviderKind;
 use crate::utils::format::is_no_reply_only;
@@ -61,7 +62,14 @@ enum Policy {
     #[default]
     Legacy,
     ClaudeProcessC1,
-    FinalOnly,
+    FinalResult,
+    FinalMessage,
+}
+
+impl Policy {
+    fn final_only(self) -> bool {
+        matches!(self, Self::FinalResult | Self::FinalMessage)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,9 +131,16 @@ impl RoutinePresentation {
         }
     }
 
-    pub fn show_final_only(mut self, explicit_thread_process: bool) -> Self {
+    pub fn show_final_only(
+        mut self,
+        provider: &ProviderKind,
+        explicit_thread_process: bool,
+    ) -> Self {
         if self.routine && explicit_thread_process {
-            self.policy = Policy::FinalOnly;
+            self.policy = match provider {
+                ProviderKind::Claude => Policy::FinalResult,
+                _ => Policy::FinalMessage,
+            };
         }
         self
     }
@@ -135,15 +150,23 @@ impl RoutinePresentation {
     }
 
     pub fn observe_message(&mut self, message: &str) {
-        if self.policy == Policy::FinalOnly && !message.trim().is_empty() {
+        if self.policy.final_only() && !message.trim().is_empty() {
             self.final_message = Some(message.trim().to_owned());
         }
     }
 
     pub fn final_body<'a>(&'a self, body: &'a str) -> &'a str {
         match (&self.final_message, self.terminal) {
-            (Some(message), TerminalEvidence::Full) if self.policy == Policy::FinalOnly => message,
+            (Some(message), TerminalEvidence::Full) if self.policy.final_only() => message,
             _ => body,
+        }
+    }
+
+    pub fn result_status(&self) -> &'static str {
+        if self.policy.final_only() && self.terminal == TerminalEvidence::NoReply {
+            NO_REPLY_RESULT_STATUS
+        } else {
+            "success"
         }
     }
 
@@ -181,11 +204,13 @@ impl RoutinePresentation {
         if !self.holds_body() && !self.routine {
             return;
         }
-        if self.policy == Policy::FinalOnly && self.final_message.is_none() {
+        if self.policy == Policy::FinalResult && !result.trim().is_empty()
+            || self.policy == Policy::FinalMessage && self.final_message.is_none()
+        {
             self.observe_message(result);
         }
-        let result = match self.policy {
-            Policy::FinalOnly => self.final_message.as_deref().unwrap_or(result),
+        let result = match self.final_message.as_deref() {
+            Some(message) if self.policy.final_only() => message,
             _ => result,
         };
         self.terminal = match self.terminal {
