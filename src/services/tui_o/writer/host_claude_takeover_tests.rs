@@ -537,7 +537,7 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
     const PARENT: u64 = 8_118_271;
     const CURRENT: &str = "c1a0de00-0000-4000-8000-000000007627";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_resume_row(&pool, CH, &Binds::new(CH).tmux).await;
     tokio::time::pause();
