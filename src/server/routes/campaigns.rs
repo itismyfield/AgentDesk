@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use crate::db::campaigns::issue_sync::drift_entries;
+use crate::db::campaigns::stale::stale_nodes;
 use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput, CampaignStatus};
 use crate::error::{AppError, AppResult, ErrorCode};
 
@@ -155,10 +156,19 @@ async fn list_with_live(
             (!entries.is_empty()).then(|| (campaign.id.clone(), json!(entries)))
         })
         .collect();
+    let now = chrono::Utc::now();
+    let stale: serde_json::Map<String, Value> = campaigns
+        .iter()
+        .filter_map(|campaign| {
+            let entries = stale_nodes(campaign, now);
+            (!entries.is_empty()).then(|| (campaign.id.clone(), json!(entries)))
+        })
+        .collect();
     Ok(json!({
         "campaigns": campaign_list_json(&campaigns, view),
         "live": live,
         "issue_drift": issue_drift,
+        "stale": {"nodes": stale},
     }))
 }
 
@@ -174,7 +184,9 @@ pub async fn get(
         .map_err(error)?;
     let live = live.remove(&campaign.id).unwrap_or_default();
     let issue_drift = drift_entries(&campaign);
-    let body = json!({ "campaign": campaign, "live": live, "issue_drift": issue_drift });
+    let stale = stale_nodes(&campaign, chrono::Utc::now());
+    let body =
+        json!({ "campaign": campaign, "live": live, "issue_drift": issue_drift, "stale": stale });
     Ok(revalidated_json(&headers, &body))
 }
 
