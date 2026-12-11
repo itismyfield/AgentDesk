@@ -163,15 +163,15 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         self.assertFalse(result["collection"]["partial"])
 
     def test_long_log_streams_lines_without_full_line_list(self):
-        def sample(repeat):
+        def sample(repeat, endings):
             head = (f"{END} [command]/usr/bin/git log -1 --format=%H\r\n{END} \x1b[32m{SHA}\x1b[0m\r"
                     f"TRY 1 FAIL [ 1.50s] agentdesk m::recovers\x0bTRY 2 PASS [ 0.50s] agentdesk m::recovers\n"
-                    "FAIL [ 2.0s] agentdesk m::broken\u2028bad \xff\n")
-            filler = "".join(f"{END} \x1b[0mtest m::filler_{i} ... ok\r\n" if i % 2 else f"noise {i}\n"
-                             for i in range(repeat))
-            return head.encode("utf-8", "surrogateescape") + filler.encode() + b"tail without newline\r"
+                    "FAIL [ 2.0s] agentdesk m::broken\u2028bad ").encode() + b"\xff\xc3(\xe2\x82\n"
+            filler = "".join((f"{END} \x1b[0mtest m::filler_{i} ... ok" if i % 2 else f"noise \u00e9 {i}")
+                             + endings[i % len(endings)] for i in range(repeat))
+            return head + filler.encode() + b"tail \xf0\x9f without newline"
 
-        raw = sample(20_000)
+        raw = sample(20_000, ("\v", "\r\n", "\u2028", "\n", "\f", "\r", "\x85", "\r\n"))
         expected = [history.LOG_TIME.sub("", history.ANSI.sub("", line)).strip()
                     for line in raw.decode(errors="replace").splitlines()]
         self.assertEqual(list(history.log_lines(raw)), expected)
@@ -181,16 +181,17 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         self.assertEqual(cases["agentdesk", "m::broken"], ("failed", 2.0))
         self.assertEqual(cases["agentdesk", "m::filler_19999"], ("passed", None))
 
-        def first_line_peak(size):
-            log = sample(size)
+        def streaming_peak(size):
+            log = sample(size, ("\v", "\u2028", "\f", "\x1e"))
             tracemalloc.start()
             try:
-                next(history.log_lines(log))
+                for _ in history.log_lines(log):
+                    pass
                 return tracemalloc.get_traced_memory()[1]
             finally:
                 tracemalloc.stop()
 
-        small, large = first_line_peak(2_000), first_line_peak(80_000)
+        small, large = streaming_peak(2_000), streaming_peak(80_000)
         self.assertLess(large, small * 2 + 65_536, (small, large))
 
 
