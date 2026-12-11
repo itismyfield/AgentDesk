@@ -6,12 +6,15 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 import zipfile
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci/rust_test_failure_history.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import rust_test_failure_history as history  # noqa: E402
 REPO = "repos/itismyfield/AgentDesk/actions/"
 END = "2026-11-22T02:11:00Z"
 WINDOW = f"2026-10-23T02:11:00Z..{END}"
@@ -158,6 +161,37 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         self.assertEqual(result["timing_run_ids"], [1, 2, 3, 5, 6])
         self.assertEqual(len(result["coverage"]), 48)
         self.assertFalse(result["collection"]["partial"])
+
+    def test_long_log_streams_lines_without_full_line_list(self):
+        def sample(repeat):
+            head = (f"{END} [command]/usr/bin/git log -1 --format=%H\r\n{END} \x1b[32m{SHA}\x1b[0m\r"
+                    f"TRY 1 FAIL [ 1.50s] agentdesk m::recovers\x0bTRY 2 PASS [ 0.50s] agentdesk m::recovers\n"
+                    "FAIL [ 2.0s] agentdesk m::broken\u2028bad \xff\n")
+            filler = "".join(f"{END} \x1b[0mtest m::filler_{i} ... ok\r\n" if i % 2 else f"noise {i}\n"
+                             for i in range(repeat))
+            return head.encode("utf-8", "surrogateescape") + filler.encode() + b"tail without newline\r"
+
+        raw = sample(20_000)
+        expected = [history.LOG_TIME.sub("", history.ANSI.sub("", line)).strip()
+                    for line in raw.decode(errors="replace").splitlines()]
+        self.assertEqual(list(history.log_lines(raw)), expected)
+        cases, sha, _ = history.rust_log(raw)
+        self.assertEqual(sha, SHA)
+        self.assertEqual(cases["agentdesk", "m::recovers"], ("retry-pass", 2.0))
+        self.assertEqual(cases["agentdesk", "m::broken"], ("failed", 2.0))
+        self.assertEqual(cases["agentdesk", "m::filler_19999"], ("passed", None))
+
+        def first_line_peak(size):
+            log = sample(size)
+            tracemalloc.start()
+            try:
+                next(history.log_lines(log))
+                return tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+
+        small, large = first_line_peak(2_000), first_line_peak(80_000)
+        self.assertLess(large, small * 2 + 65_536, (small, large))
 
 
 if __name__ == "__main__":
