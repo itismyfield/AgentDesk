@@ -139,6 +139,9 @@ impl StreamChild {
             unsafe {
                 libc::kill(-(self.pid as i32), libc::SIGKILL);
             }
+            self.detach();
+            self.status = Some(child.wait()?);
+            self.exited_at = Some(Instant::now());
         }
         self.terminate(child);
         self.status

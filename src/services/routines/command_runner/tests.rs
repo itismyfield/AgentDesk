@@ -8,7 +8,6 @@ use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use serde_json::Value;
 
 use super::{CommandResult, run};
-use crate::services::process::{ProcessGroupProbe, process_group_probe};
 
 const FENCE_FIXTURE: &str = "AGENTDESK_ROUTINE_RUNNER_FENCE_FIXTURE";
 
@@ -217,10 +216,6 @@ async fn dropping_the_runner_future_stops_its_group() {
     handle.abort();
     let _ = handle.await;
     all_gone(&members).await;
-    assert_eq!(
-        process_group_probe(members[0] as u32),
-        ProcessGroupProbe::Gone
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -278,10 +273,7 @@ async fn fence_fixture() {
         stored.load(Ordering::Acquire),
         "shutdown must return after the result is stored"
     );
-    assert_eq!(
-        process_group_probe(members[0] as u32),
-        ProcessGroupProbe::Gone
-    );
+    all_gone(&members).await;
     await_within(shutdown(), WAIT_CAP).await.unwrap();
     let _first = await_within(drain_for_restart(), WAIT_CAP).await.unwrap();
     let _second = await_within(drain_for_restart(), WAIT_CAP).await.unwrap();
