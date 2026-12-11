@@ -43,7 +43,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "e6a1f191fbd2c5c6cc2bf421a77551e610a15ef6bc0e0bac7886562a4c4fea0b",
+    "rust_build" => "75f220aec46bad90b51ea6cfe12c480f3caf4b68fa8d938cd10c5ff22db1ee4c",
     "rust_tests" => "be5533f7c9b5f4a723ca3bdbfdcdeeaa4a4d87ff75105267b8429a202b4a8355",
     "test_evidence" => "e33db54573815b05b6fb731bf1dfe8331bb74f318c062d5bdbd87161d8955c77",
   }.freeze

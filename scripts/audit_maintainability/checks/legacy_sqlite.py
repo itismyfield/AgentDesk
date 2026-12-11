@@ -36,6 +36,8 @@ PATTERN = re.compile(
     r"|sqlx::Sqlite\b",
 )
 
+CANDIDATE_MARKERS = ("sqlite", "Sqlite", "/*")
+
 SCRIPT_PATTERN = re.compile(r"\bsqlite3\b|agentdesk\.sqlite")
 
 
@@ -47,7 +49,10 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         rel = rel_posix(path)
         if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
             continue
-        text = strip_rust_comments(read_text(path))
+        source = read_text(path)
+        if not any(marker in source for marker in CANDIDATE_MARKERS):
+            continue
+        text = strip_rust_comments(source)
         for match in PATTERN.finditer(text):
             line = line_of(text, match.start())
             if is_allowlisted(allowlist, rel, line):
