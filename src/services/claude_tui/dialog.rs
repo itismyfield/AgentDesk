@@ -132,3 +132,66 @@ fn numbered_dialog(plain: &str) -> bool {
         && numbers[0] == "1"
         && !(lines[footer + 1..].iter()).any(|line| line.starts_with('\u{276f}'))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{DialogKind, session_dialog_kind};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::path::Path;
+
+    const SESSION: &str = "paused-capture-fixture";
+    const PAUSED: &str = "Session paused\nSonnet's safeguards flagged this session.\n\
+                          ❯ 1. Switch to Sonnet 4.6\n  2. Edit prompt and retry";
+
+    fn assert_captures(root: &Path, count: usize) {
+        let captures: Vec<_> = std::fs::read_dir(root.join("captures/session-paused"))
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(captures, vec![PAUSED; count]);
+    }
+
+    fn observe_pause() {
+        assert_eq!(
+            session_dialog_kind(SESSION, PAUSED),
+            Some(DialogKind::SessionPaused)
+        );
+    }
+
+    #[tokio::test]
+    async fn paused_capture_keeps_the_same_event_once_across_restart() {
+        const CHILD: &str = "ADK_PAUSED_CAPTURE_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            observe_pause();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let test = concat!(
+            module_path!(),
+            "::paused_capture_keeps_the_same_event_once_across_restart"
+        );
+        for _ in 0..2 {
+            let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", test])
+                .env(CHILD, "1")
+                .env("AGENTDESK_ROOT_DIR", root.path())
+                .kill_on_drop(true);
+            let output = await_within(child.output(), WAIT_CAP).await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
+            assert_captures(root.path(), 1);
+        }
+    }
+
+    #[test]
+    fn paused_capture_keeps_a_new_event_without_transcript_growth() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        observe_pause();
+        observe_pause();
+        assert_captures(root.path(), 1);
+        assert_eq!(session_dialog_kind(SESSION, "✻ Baked for 2s"), None);
+        observe_pause();
+        assert_captures(root.path(), 2);
+    }
+}
