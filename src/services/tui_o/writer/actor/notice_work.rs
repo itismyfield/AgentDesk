@@ -44,7 +44,7 @@ fn settled(ledger: &LedgerState, key: &UnitKey) -> bool {
 }
 fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
     // The projection derived next.prompt from these bytes with the same extractor as validation.
-    kept.raw_record() == next.raw_record.as_slice()
+    kept.same_record(&next.raw_record)
         && (next.prompt.is_none() || kept.has_prompt())
         && next
             .prompt_sha256
@@ -288,7 +288,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .evidence
                 .get(&id)
             {
-                if kept.raw_record() == evidence.raw_record.as_slice() && kept.payload.is_some() {
+                if kept.same_record(&evidence.raw_record) && kept.payload.is_some() {
                     evidence.payload = kept.payload.clone();
                 }
                 if covers(kept, &evidence) {

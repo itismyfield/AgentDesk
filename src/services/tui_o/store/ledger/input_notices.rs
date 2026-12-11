@@ -39,7 +39,9 @@ pub struct NoticeEvidence {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedNoticeEvidence {
     pub record: SourceRange,
-    raw_record: Vec<u8>,
+    raw_record: Option<Vec<u8>>,
+    raw_sha256: [u8; 32],
+    absorbed_remove: bool,
     has_prompt: bool,
     pub prompt_sha256: Option<String>,
     pub unit_key: Option<UnitKey>,
@@ -235,7 +237,9 @@ impl RetainedNoticeEvidence {
         evidence.validate()?;
         Ok(Self {
             record: evidence.record,
-            raw_record: evidence.raw_record,
+            raw_sha256: Sha256::digest(&evidence.raw_record).into(),
+            absorbed_remove: is_absorbed_remove(&evidence.raw_record),
+            raw_record: Some(evidence.raw_record),
             has_prompt: evidence.prompt.is_some(),
             prompt_sha256: evidence.prompt_sha256,
             unit_key: evidence.unit_key,
@@ -245,7 +249,7 @@ impl RetainedNoticeEvidence {
     }
 
     fn merged(&self, mut next: Self) -> Result<Self, String> {
-        if self.raw_record != next.raw_record {
+        if self.raw_sha256 != next.raw_sha256 {
             return Err("input notice source record changed".into());
         }
         // Validation pins each present prompt to the same source bytes.
@@ -262,29 +266,42 @@ impl RetainedNoticeEvidence {
         self.has_prompt
     }
 
-    pub(crate) fn raw_record(&self) -> &[u8] {
-        &self.raw_record
+    pub(crate) fn raw_record(&self) -> Option<&[u8]> {
+        self.raw_record.as_deref()
+    }
+
+    pub(crate) fn same_record(&self, raw_record: &[u8]) -> bool {
+        self.raw_sha256 == <[u8; 32]>::from(Sha256::digest(raw_record))
+    }
+
+    pub(crate) fn raw_sha256(&self) -> &[u8; 32] {
+        &self.raw_sha256
+    }
+
+    fn retained_record(&self) -> Result<&[u8], String> {
+        self.raw_record()
+            .ok_or_else(|| "settled input notice keeps only its record digest".into())
     }
 
     pub(crate) fn prompt(&self) -> Result<Option<String>, String> {
         self.has_prompt
-            .then(|| classified_input(&self.raw_record).map(|input| input.prompt))
+            .then(|| classified_input(self.retained_record()?).map(|input| input.prompt))
             .transpose()
     }
 
     pub(crate) fn is_absorbed_remove(&self) -> bool {
-        is_absorbed_remove(&self.raw_record)
+        self.absorbed_remove
     }
 
     pub(crate) fn command_row_uuid(&self) -> Option<String> {
-        command_row_uuid(&self.raw_record)
+        self.raw_record().and_then(command_row_uuid)
     }
 
     pub(crate) fn into_materialized(self) -> Result<NoticeEvidence, String> {
         let prompt = self.prompt()?;
         Ok(NoticeEvidence {
+            raw_record: self.retained_record()?.to_vec(),
             record: self.record,
-            raw_record: self.raw_record,
             prompt,
             prompt_sha256: self.prompt_sha256,
             unit_key: self.unit_key,
@@ -378,11 +395,11 @@ impl NoticeState {
                         return Err("input notice UUID changed its content".into());
                     }
                 }
-                let terminal_key = self
-                    .settled
-                    .contains_key(&id)
-                    .then(|| next.unit_key.clone())
-                    .flatten();
+                let settled = self.settled.contains_key(&id);
+                if settled {
+                    next.raw_record = None;
+                }
+                let terminal_key = settled.then(|| next.unit_key.clone()).flatten();
                 self.evidence.insert(id, next);
                 if terminal_key.is_some() {
                     return Ok(terminal_key);

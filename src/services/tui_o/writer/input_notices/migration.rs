@@ -34,7 +34,7 @@ fn complete(input: &RetainedNoticeEvidence) -> bool {
 /// proven absence, so that notice is a legacy candidate beside the writer's own payload.
 fn legacy_typed_notice(input: &RetainedNoticeEvidence) -> Option<String> {
     use crate::services::tui_o::writer::input_notices::native_input;
-    let row: serde_json::Value = serde_json::from_slice(input.raw_record()).ok()?;
+    let row: serde_json::Value = serde_json::from_slice(input.raw_record()?).ok()?;
     native_input(&row)?.legacy_typed_notice()
 }
 
@@ -143,12 +143,9 @@ async fn plan<P: DiscordPort>(
         .iter()
         .filter(|(id, input)| {
             !state.settled.contains_key(*id)
-                && !before_migration_floor(
-                    state,
-                    &input.record,
-                    input.raw_record(),
-                    input.origin.as_deref(),
-                )
+                && input.raw_record().is_some_and(|raw| {
+                    !before_migration_floor(state, &input.record, raw, input.origin.as_deref())
+                })
                 && !state.unresolved.contains_key(*id)
                 && input
                     .unit_key

@@ -1,4 +1,4 @@
-//! Terminal evidence retains its original record and never withdraws a prepared send.
+//! Settled evidence keeps only its record digest and never withdraws a prepared send.
 use super::super::LedgerState;
 use super::super::exclusion_reason::{
     ExclusionReason, INPUT_NOTICE_LEGACY_IMPORTED, INPUT_NOTICE_SOURCE,
@@ -107,6 +107,12 @@ impl NoticeState {
             .evidence
             .get(&id)
             .ok_or("settled notice has no evidence")?;
+        if let Some(kept) = self.settled.get(&id) {
+            if *kept != settlement {
+                return Err("settled notice disposition changed".into());
+            }
+            return Ok(evidence.unit_key.clone());
+        }
         let prompt = evidence.prompt()?.ok_or("settled notice has no prompt")?;
         let digest = hex::encode(Sha256::digest(prompt.as_bytes()));
         match &settlement.proof {
@@ -140,15 +146,12 @@ impl NoticeState {
                 }
             }
         }
-        if self
-            .settled
-            .get(&id)
-            .is_some_and(|kept| *kept != settlement)
-        {
-            return Err("settled notice disposition changed".into());
+        let key = evidence.unit_key.clone();
+        if let Some(evidence) = self.evidence.get_mut(&id) {
+            evidence.raw_record = None;
         }
-        self.settled.entry(id).or_insert(settlement);
-        Ok(evidence.unit_key.clone())
+        self.settled.insert(id, settlement);
+        Ok(key)
     }
 }
 

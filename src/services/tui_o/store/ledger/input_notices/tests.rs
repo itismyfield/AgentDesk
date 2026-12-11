@@ -678,7 +678,10 @@ fn settled_state(input: &NoticeEvidence) -> (LedgerState, usize) {
             evidence: Box::new(input.clone()),
         },
     );
-    assert_eq!(only_materialized(state.input_notices()).as_ref(), Some(input));
+    assert_eq!(
+        only_materialized(state.input_notices()).as_ref(),
+        Some(input)
+    );
     let unsettled = state.notice_bytes_for_test();
     apply(&mut state, owned_settlement(input));
     assert!(state.violation().is_none());
