@@ -1,4 +1,5 @@
 use crate::services::discord::krx_tui_o_test_host::admission::bind;
+use crate::services::session_host;
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
@@ -55,7 +56,7 @@ impl DiscordPort for Port {
                 let (held, taken) = std::sync::mpsc::channel();
                 let (release, released) = std::sync::mpsc::channel::<()>();
                 let thread = std::thread::spawn(move || {
-                    crate::services::tmux_common::with_tmux_source_authority(&logical, |_| {
+                    session_host::with_tmux_source_authority(&logical, |_| {
                         held.send(()).unwrap();
                         let _ = released.recv();
                     })

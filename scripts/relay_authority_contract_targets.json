@@ -29,7 +29,7 @@
     },
     {
       "name": "S4-m5",
-      "file": "src/services/engine_runtime/relay_state.rs",
+      "file": "src/services/discord/health/relay_state.rs",
       "target": "services::discord::relay_recovery::tests::post_gate_identity_matched_live_delivery_lease_blocks_dead_frontier_watcher_cancel",
       "judge": "src/services/discord/relay_recovery/tests.rs"
     },
@@ -41,7 +41,7 @@
     },
     {
       "name": "S4-m7",
-      "file": "src/services/engine_runtime/relay_state.rs",
+      "file": "src/services/discord/health/relay_state.rs",
       "target": "services::discord::tmux_watcher_registry_restore_tests::delivery_fence_judgment_and_destruction_are_atomic_against_a_racing_acquire",
       "judge": "src/services/discord/tmux_watcher_registry_restore_tests.rs"
     }
@@ -56,6 +56,13 @@
         "mutation_row:M6",
         "mutation_row:M8",
         "named_target:t1-sink-terminal-handoff"
+      ]
+    },
+    {
+      "path": "src/services/discord/delivery_journal.rs",
+      "decides": "whether an obligation window proves an exact delivery and which intake row it settles",
+      "guards": [
+        "named_target:t1-delivery-journal"
       ]
     },
     {
@@ -74,7 +81,7 @@
       ]
     },
     {
-      "path": "src/services/engine_runtime/relay_state.rs",
+      "path": "src/services/discord/health/relay_state.rs",
       "decides": "the destructive watcher fence against a live delivery lease",
       "guards": [
         "mutation_row:S4-m5",
@@ -231,8 +238,22 @@
         "--lib",
         "services::discord::session_relay_sink"
       ],
-      "minimum": 98,
-      "derivation": "On fb951e68494a36bee5741ed14529900df3889d79, GCP ran cargo test --lib services::discord::session_relay_sink -- --list and listed 100 tests. Landing CI run 48510768789 counted 98 runnable tests with nextest, setting the floor after #7651 removed tests for the legacy orphan reclaim path."
+      "minimum": 96,
+      "derivation": "On fb951e68494a36bee5741ed14529900df3889d79, GCP ran cargo test --lib services::discord::session_relay_sink -- --list and listed 100 tests; landing CI run 48510768789 counted 98 runnable with nextest after #7651 removed tests for the legacy orphan reclaim path. #8705 L1①a then moved the DeliveryJournal and its two unit tests to services::discord::delivery_journal, leaving 96 runnable here; lane t1-delivery-journal selects the two moved journal tests, so the two lanes together keep the 98 runnable floor. The single-writer contract stays: delivery_journal/pg_store.rs exposes the raw append entry point only within the journal module, check_delivery_journal_raw_writer.py enforces its exact allowlist, and ci-script-checks.sh runs that gate."
+    },
+    {
+      "name": "t1-delivery-journal",
+      "boundary": "T1",
+      "status": "active",
+      "module": "services::discord::delivery_journal",
+      "command": [
+        "cargo",
+        "test",
+        "--lib",
+        "services::discord::delivery_journal"
+      ],
+      "minimum": 2,
+      "derivation": "#8705 L1①a moved the DeliveryJournal out of session_relay_sink with its two unit tests, obligation_window_exact_delivery_predicate_is_exhaustive_and_fail_closed and stored_journal_event_mapping_is_closed_and_fail_closed; this lane keeps them under the T1 contract run."
     },
     {
       "name": "t2-intake-dispatched-terminal-receipt",

@@ -154,7 +154,7 @@ fn rig() -> Rig {
 type Os = fn(&Rig) -> Arc<dyn ProcessOs>;
 
 fn marker_path() -> String {
-    crate::services::tmux_common::session_temp_path(LOGICAL, "host_kind")
+    crate::services::session_host::session_temp_path(LOGICAL, "host_kind")
 }
 
 /// The launch's own provider: its environment names this execution's context.

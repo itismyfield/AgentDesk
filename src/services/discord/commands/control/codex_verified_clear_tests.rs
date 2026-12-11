@@ -3,6 +3,7 @@ use crate::config::TestEnvVarGuard;
 use crate::services::discord::commands::config::test_rt as runtime;
 use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_host;
 use crate::services::tui_o::{
     shadow::{ShadowProvider, UnitKey, UnitKind},
     store::{Initialized, OStore, StoreConfig, ledger::LedgerEntry},
@@ -41,7 +42,7 @@ impl Fixture {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: tmux.clone(),
             channel_id: Some(channel),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -51,7 +52,7 @@ impl Fixture {
             resume_start: None,
         };
         let prepared = PreparedIncarnation::create(context.clone()).unwrap();
-        let tc = crate::services::tmux_common::session_temp_path;
+        let tc = session_host::session_temp_path;
         let nonce = PathBuf::from(tc(&tmux, "spawn_nonce"));
         fs::create_dir_all(nonce.parent().unwrap()).unwrap();
         fs::write(&nonce, &context.execution_nonce).unwrap();
@@ -60,10 +61,7 @@ impl Fixture {
             &context,
             dedupe::CodexDeliveryPermissionForTests::Allowed,
         );
-        let marker = PathBuf::from(tc(
-            &tmux,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-        ));
+        let marker = PathBuf::from(tc(&tmux, session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT));
         fs::write(&marker, br#"{"output_path":"pre-hook","last_offset":12}"#).unwrap();
         let native = PathBuf::from(tc(&tmux, "out"));
         let relay = PathBuf::from(tc(&tmux, "jsonl"));
@@ -327,9 +325,9 @@ fn codex_verified_low_level_reset_and_unavailable_context_preserve_evidence() {
     ));
     fixture.assert_files_and_process_unchanged();
     fs::write(&fixture.canonical, b"unreadable canonical context").unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(
+    let marker = session_host::session_temp_path(
         &fixture.context.tmux_session,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     );
     fs::write(marker, br#"{"codex_ownership":{"proof_seq":1}}"#).unwrap();
     runtime().block_on(async {

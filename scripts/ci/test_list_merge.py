@@ -9,7 +9,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 FORMATS = {
-    "docs/statecharts/expected.tsv": ("# Configs\n", "{key}.cfg\tModel\t{value}\n"),
     "scripts/ci/test-removal-justifications.txt": ("# Removals\n", "crate {key}::test | removed | {value}\n"),
     "scripts/ci/source_text_guard_allowlist.txt": ("# Guards\n# Rows\n", "crate {key}::test | lexer | {value}\n"),
     "scripts/ci/rust_test_relocations.txt": (

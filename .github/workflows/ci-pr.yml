@@ -268,10 +268,6 @@ jobs:
             # sync with `rust_compile` and document every relay exception.
             cross_os_rust:
               - 'crates/**'
-              - 'src/services/engine_runtime/mod.rs'
-              - 'src/services/engine_runtime/health_port/stale_sweep.rs'
-              - 'src/services/engine_runtime/relay_state.rs'
-              - 'src/services/engine_runtime/relay_state/coord.rs'
               - 'src/services/decision_gate/**'
               - 'scripts/ci/run-writer-namespace-windows-targets.sh'
               - 'scripts/exact_rust_test_proof.py'
@@ -1294,8 +1290,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 370f0a8bf6bd5c25c0efe68d0e8b0354c515bb0b6784628f190d679592bd0468
-          pin scripts/check-ci-runner-hardening.sh 2ba9e7edd699276e5653abae5dcc5142d44331397173fb3b26a552bc05728b92
+          pin scripts/ci/nextest_required.py 03bbe58a6dcfe0182bd364a69ff30f8b8b2b2e2002f8fe887a23a1ead9a93a0c
+          pin scripts/check-ci-runner-hardening.sh c22709e6e6dee10d0cb8941cf8835dcae063e0a324b276e0988befcaf3d4f861
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -2158,7 +2154,7 @@ jobs:
               - 'src/services/discord/session_relay_sink/terminal_handoff.rs'
               - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'
               - 'src/services/discord/session_relay_sink/tests.rs'
-              - 'src/services/engine_runtime/relay_state.rs'
+              - 'src/services/discord/health/relay_state.rs'
               - 'src/services/discord/tmux_watcher_registry.rs'
               - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/destructive_cancel_gate.rs'

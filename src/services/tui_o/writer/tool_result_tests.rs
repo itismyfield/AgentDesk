@@ -184,6 +184,7 @@ fn nightly_replay_counts_blocked_claude_transcripts() {
             scanned: 4,
             blocked: 2,
             read_failed: 1,
+            blocked_locations: vec![(broken.clone(), 1), (active.clone(), 1)],
         }
     );
     assert_eq!(

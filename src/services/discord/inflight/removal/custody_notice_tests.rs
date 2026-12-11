@@ -212,10 +212,9 @@ async fn restart_notifies_an_original_once_across_custody_paths_pg() {
         }
     }
 
-    let custody = custody(&env);
     assert_eq!(episode_dirs(&env).len(), 3);
-    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
-    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    boot(&env, Some(&pool)).await;
+    boot(&env, Some(&pool)).await;
 
     // The V1 bootstrap leaves this read-only file to the V2 owner, including its owed notice.
     use crate::services::turn_orchestrator::{load_pending_queues, v2_channels};
@@ -342,6 +341,30 @@ async fn native_not_sent_with_executed_copy_enqueues_nothing_pg() {
     finish(db, pool).await;
     assert_eq!(enqueued, 0);
     assert!(notices.is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn sent_input_notice_is_not_reposted_across_reboots_and_attempts_pg() {
+    let (env, db, pool) = harness("input notice once across reboots")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (runtime, channel) = (env.dir().with_file_name(""), 791);
+    native_attempt(&runtime, channel, "first-boot", NativeOutcome::NotSent);
+    assert_eq!(boot(&env, Some(&pool)).await, 1);
+    boot(&env, Some(&pool)).await;
+    assert_eq!(rows(&pool).await.len(), 1);
+    settle(&pool, "sent").await;
+    native_attempt(&runtime, channel, "second-boot", NativeOutcome::NotSent);
+    let [episode] = episode_dirs(&env).try_into().unwrap();
+    let revisions = fs::read_dir(&episode).unwrap().flatten();
+    assert!(revisions.filter(|rev| rev.path().is_dir()).count() >= 2);
+    let reboots = [boot(&env, Some(&pool)).await, boot(&env, Some(&pool)).await];
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert_eq!(reboots, [0, 0]);
+    let statuses: Vec<_> = notices.iter().map(|row| row.6.as_str()).collect();
+    assert_eq!(statuses, ["sent"], "{notices:?}");
 }
 
 #[cfg(unix)]

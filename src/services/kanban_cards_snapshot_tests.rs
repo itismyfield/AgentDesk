@@ -1,5 +1,7 @@
-use super::*;
+use axum::http::{HeaderMap, StatusCode};
+
 use crate::config::snapshot_reader_support::{Fixture, isolated};
+use crate::services::explicit_auth_route::require_explicit_bearer_token;
 
 fn headers(token: &'static str, channel: &'static str) -> HeaderMap {
     let mut headers = HeaderMap::new();
