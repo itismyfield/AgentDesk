@@ -64,7 +64,7 @@ too. The After configs must keep it while the cross-channel rules hold.
 
 ## Code RED harness
 
-`src/services/discord/turn_finalizer/native_redesign_red_tests.rs` replays each trace through
+`mod native_redesign_red` in `src/services/discord/turn_finalizer/native_input_tests.rs` replays each trace through
 the real paths; every test is `#[ignore = "native-redesign RED — GREEN at P6"]`:
 
 | Trace | Test |

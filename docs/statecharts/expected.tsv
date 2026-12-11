@@ -1634,6 +1634,7 @@ intake-readiness/IntakeReadinessCurrent.cfg	IntakeReadiness	-	-
 intake-readiness/IntakeReadinessEarlyTxEnd.cfg	IntakeReadiness	ApplyUsesLockedTransaction	-
 intake-readiness/IntakeReadinessProposed.cfg	IntakeReadiness	-	-
 intake-readiness/IntakeReadinessStaleSnapshot.cfg	IntakeReadiness	NoStaleSnapshot	-
+native-settlement/ChannelSettlementBefore.cfg	ChannelSettlement	NoCrossChannelIoWait,NoCrossChannelDbWait,ClearCountKnown,NoNotSentRival,NoFalseInputNotSent	IndependentChannelEventuallySettles
 org-auth/OrgAuthReadAfter.cfg	OrgAuthRead	-	-
 org-auth/OrgAuthReadAuthInstalls.cfg	OrgAuthRead	AuthNoEffects	-
 org-auth/OrgAuthReadBefore.cfg	OrgAuthRead	-	-
@@ -2763,4 +2764,3 @@ turn-view/IdleAcceptPending.cfg	IdleAcceptPending	-	-
 turn-view/IdleAcceptPreHeadVerdict.cfg	IdleAcceptPending	NoStuckFollower	Converges
 turn-view/IdleAcceptStartReAdds.cfg	IdleAcceptPending	StartAddsOnce	-
 turn-view/QueueMembershipBefore.cfg	TurnView	NoInvisibleSettled,ClosedGateKeepsPending	AcceptedEventuallyVisible
-native-settlement/ChannelSettlementBefore.cfg	ChannelSettlement	NoCrossChannelIoWait,NoCrossChannelDbWait,ClearCountKnown,NoNotSentRival,NoFalseInputNotSent	IndependentChannelEventuallySettles
