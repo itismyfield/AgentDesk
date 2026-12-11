@@ -22,7 +22,7 @@ impl Registry {
 
     /// Prunes retired evidence inside a blocking transaction once the last prune is old enough.
     pub(super) fn prune_due(&self, state: &mut Snapshot) {
-        let mut pruned = self.state.pruned.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pruned = self.pruned.lock().unwrap_or_else(|e| e.into_inner());
         if pruned.is_some_and(|at| at.elapsed() < EVERY) {
             return;
         }

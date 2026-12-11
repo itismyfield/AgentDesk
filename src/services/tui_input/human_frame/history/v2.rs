@@ -268,6 +268,8 @@ const PUBLICATION_UNCONFIRMED: &str = "history publication unconfirmed; preserve
 pub struct Registry {
     path: PathBuf,
     state: Arc<RegistryState>,
+    /// When a blocking transaction last pruned retired evidence.
+    pruned: Arc<Mutex<Option<std::time::Instant>>>,
     /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
     capacity: usize,
 }
@@ -281,8 +283,6 @@ struct RegistryState {
     /// The file stamp whose directory entry this process last confirmed durable.
     #[cfg(unix)]
     confirmed: Mutex<Option<crate::services::tui_o::shadow::capture::Fingerprint>>,
-    /// When a blocking transaction last pruned retired evidence.
-    pruned: Mutex<Option<std::time::Instant>>,
 }
 
 impl Registry {
@@ -293,7 +293,8 @@ impl Registry {
         static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<RegistryState>>>> =
             LazyLock::new(Default::default);
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-        let state = open.get(&path).and_then(Weak::upgrade).unwrap_or_else(|| {
+        let existing = open.get(&path).and_then(Weak::upgrade);
+        let state = existing.clone().unwrap_or_else(|| {
             open.retain(|_, state| state.strong_count() != 0);
             let state = Arc::new(RegistryState {
                 cached: Mutex::default(),
@@ -302,14 +303,22 @@ impl Registry {
                 encode_fault: Default::default(),
                 #[cfg(unix)]
                 confirmed: Mutex::default(),
-                pruned: Mutex::default(),
             });
             open.insert(path.clone(), Arc::downgrade(&state));
             state
         });
+        drop(open);
+        if let Some(existing) = existing {
+            existing
+                .cached
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reopen();
+        }
         Self {
             path,
             state,
+            pruned: Arc::default(),
             capacity: CAPACITY,
         }
     }

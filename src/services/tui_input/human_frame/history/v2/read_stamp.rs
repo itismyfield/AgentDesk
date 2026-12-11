@@ -44,6 +44,15 @@ impl Cache {
         self.publishing || self.draft.is_some()
     }
 
+    pub(super) fn reopen(&mut self) {
+        if !self.publishing() {
+            self.kept = None;
+            #[cfg(unix)]
+            self.views.invalidate();
+            self.measure();
+        }
+    }
+
     pub(super) fn digest(&self) -> Option<blake3::Hash> {
         self.kept.as_ref().map(|kept| kept.digest)
     }
