@@ -1,12 +1,9 @@
-//! Host checks and runtime verdicts for auto-queue slot reset.
-
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
-/// Judges a runtime reset without writes. `None` means there is no runtime to clear.
 pub trait ManagedResetPort: Send + Sync + 'static {
     fn managed_reset_verdict<'a>(
         &'a self,
@@ -22,7 +19,6 @@ pub trait SlotResetVerdict: Send {
     fn apply(self: Box<Self>) -> BoxFuture<'static, SlotResetOutcome>;
 }
 
-/// The applied tmux name, if present, or the refusal reason.
 pub type SlotResetOutcome = Result<Option<String>, String>;
 
 pub type SlotRuntimeHealth = Arc<dyn ManagedResetPort>;
@@ -33,7 +29,6 @@ pub fn slot_runtime_health<R: ManagedResetPort>(
     registry.map(|registry| registry as SlotRuntimeHealth)
 }
 
-/// Why teardown of the stored row must be refused.
 pub type SlotRowGuard = for<'a> fn(
     pool: &'a PgPool,
     stored_provider: Option<&'a str>,
@@ -43,7 +38,6 @@ pub type SlotRowGuard = for<'a> fn(
     caller: &'a str,
 ) -> BoxFuture<'a, Option<String>>;
 
-/// Tests that carry no runtime registry take `()` for it.
 #[cfg(any(test, feature = "test-support"))]
 impl ManagedResetPort for () {
     fn managed_reset_verdict<'a>(

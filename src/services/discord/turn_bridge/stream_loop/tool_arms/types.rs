@@ -33,7 +33,6 @@ pub(in crate::services::discord::turn_bridge::stream_loop) struct StreamToolArmC
     pub(in crate::services::discord::turn_bridge::stream_loop) channel_id: ChannelId,
     pub(in crate::services::discord::turn_bridge::stream_loop) provider: &'a ProviderKind,
     pub(in crate::services::discord::turn_bridge::stream_loop) adk_session_key: &'a Option<String>,
-    pub(in crate::services::discord::turn_bridge::stream_loop) adk_session_name: &'a Option<String>,
     pub(in crate::services::discord::turn_bridge::stream_loop) role_binding:
         &'a Option<RoleBinding>,
     pub(in crate::services::discord::turn_bridge::stream_loop) single_message_panel_footer_mode:
@@ -83,9 +82,6 @@ pub(in crate::services::discord::turn_bridge::stream_loop) struct StreamToolArmS
         &'a mut PendingLongRunningOpenAfterStateSave,
     pub(in crate::services::discord::turn_bridge::stream_loop) pending_long_running_retarget_after_state_save:
         &'a mut PendingLongRunningRetargetAfterStateSave,
-    pub(in crate::services::discord::turn_bridge::stream_loop) restart_followup_pending:
-        &'a mut Option<RestartAttempt>,
-    pub(in crate::services::discord::turn_bridge::stream_loop) last_edit_text: &'a mut String,
     pub(in crate::services::discord::turn_bridge::stream_loop) full_response: &'a mut String,
     pub(in crate::services::discord::turn_bridge::stream_loop) response_sent_offset: &'a mut usize,
     /// The stream loop's `bridge_confirmed_response_sent_offset`; abbreviated

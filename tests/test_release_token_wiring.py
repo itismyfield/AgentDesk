@@ -46,6 +46,7 @@ class ReleaseTokenWiringTests(unittest.TestCase):
                 with self.subTest(script=script, profile=profile):
                     report = observe(REPO, script, profile)
                     self.assertEqual(report["errors"], [], report)
+                    self.assertNotIn("command not found", report["stderr"], report)
                     calls = report["cargo"]
                     self.assertTrue(all(c["held"] for c in calls if c["release"]), calls)
                     phases = {c["argv"][0] for c in calls}

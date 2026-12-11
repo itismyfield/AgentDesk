@@ -16,6 +16,10 @@ from rust_lex import StripState, cfg_item_end, strip_line
 import audit_maintainability.common as audit_common
 from audit_maintainability.checks import legacy_sqlite
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "ci"))
+import pg_test_classifier
+import rust_test_sources
+
 
 class CfgItemEndTests(unittest.TestCase):
     def test_rejects_multiple_top_level_match_arms(self):
@@ -157,6 +161,33 @@ class RustLexStripperTests(unittest.TestCase):
         # After b quote should be blanked
         self.assertTrue(any(c == ' ' for c in result[8:]))
 
+
+class PgClassifierExternalModuleTests(unittest.TestCase):
+    def test_external_scan_lexes_only_files_with_declaration_candidates(self):
+        files = {
+            "Cargo.toml": '[package]\nname = "x"\n',
+            "src/lib.rs": "mod plain;\n#[cfg(test)] /* gap */\nmod /* gap */ ext_tests;\n",
+            "src/plain.rs": "pub fn plain() -> u8 { 1 }\n",
+            "src/ext_tests.rs": "#[test]\nfn ext() {}\n",
+        }
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            inventory = rust_test_sources.lib_inventory(root)
+            lexed: list[str] = []
+            real = pg_test_classifier.strip_rust
+
+            def recording(source: str) -> str:
+                lexed.append(source)
+                return real(source)
+
+            with mock.patch.object(pg_test_classifier, "strip_rust", recording):
+                found = pg_test_classifier._external_test_files(root, inventory, [0], [])
+        self.assertEqual(found, {(root / "src/ext_tests.rs").resolve()})
+        self.assertNotIn(files["src/plain.rs"], lexed)
+        self.assertNotIn(files["src/ext_tests.rs"], lexed)
 
 
 class FunctionIndexLineTests(unittest.TestCase):
