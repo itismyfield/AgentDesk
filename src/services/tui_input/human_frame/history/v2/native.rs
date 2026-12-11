@@ -723,7 +723,7 @@ impl Registry {
                         .iter()
                         .filter_map(|p| p.registration.as_ref()),
                 )
-                .find(|r| r.namespace == namespace && r.key == *key)
+                .find(|r| super::slots::same_key(r, namespace, key))
                 .ok_or("native registration missing")?;
             let current = registration
                 .native_settlement
@@ -792,7 +792,7 @@ impl Registry {
                         .iter()
                         .filter_map(|p| p.registration.as_ref()),
                 )
-                .find(|r| r.namespace == namespace && r.key == ticket.key)
+                .find(|r| super::slots::same_key(r, namespace, &ticket.key))
                 .ok_or("native registration missing")?;
             let current = registration
                 .native_settlement
@@ -856,7 +856,7 @@ impl Registry {
                 .map(|b| &mut b.registration)
                 .chain(snapshot.planned.iter_mut());
             let (result, channel) = if let Some(registration) =
-                active.find(|r| r.namespace == namespace && r.key == *key)
+                active.find(|r| super::slots::same_key(r, namespace, key))
             {
                 let result = apply(registration)?;
                 (result, native_channel(registration))
@@ -867,7 +867,7 @@ impl Registry {
                     .find(|p| {
                         p.registration
                             .as_ref()
-                            .is_some_and(|r| r.namespace == namespace && r.key == *key)
+                            .is_some_and(|r| super::slots::same_key(r, namespace, key))
                     })
                     .ok_or("native registration missing")?;
                 let registration = passive
