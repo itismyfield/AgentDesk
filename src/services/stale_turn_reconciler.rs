@@ -3,7 +3,7 @@ use sqlx::PgPool;
 
 use crate::domain::lifecycle::STALE_TURN_GRACE;
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::engine_runtime::health_port::{AxisBSite, StaleSweepPort};
+use crate::services::discord::health::health_port::{AxisBSite, StaleSweepPort};
 use crate::services::provider::ProviderKind;
 
 /// The registry an automatic sweep asks for its destructive warrant, as a caller passes it in.
