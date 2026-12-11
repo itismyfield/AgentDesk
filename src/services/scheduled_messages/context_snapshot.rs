@@ -429,11 +429,8 @@ mod postgres_tests {
     use super::*;
     use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
 
-    async fn create_pool() -> (
-        crate::dispatch::test_support::DispatchPostgresTestDb,
-        PgPool,
-    ) {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    async fn create_pool() -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_context_snapshot_4658",
             "context snapshot capture/validate/immutability",
         )

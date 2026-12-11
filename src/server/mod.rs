@@ -873,7 +873,7 @@ mod message_outbox_retry_tests {
     /// event, see the `relay_signal_alert` tests) and never becomes an outbox row.
     #[tokio::test]
     async fn relay_signal_threshold_report_enqueues_nothing_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_relay_signal_report",
             "relay signal threshold report",
         )
@@ -992,7 +992,7 @@ mod message_outbox_retry_tests {
 
     #[tokio::test]
     async fn old_owner_completion_after_stale_reclaim_is_noop_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_message_outbox_lease",
             "message outbox lease fencing tests",
         )
@@ -1063,7 +1063,7 @@ mod message_outbox_retry_tests {
     /// The real claim/drain path keeps the stall alert's provider-owned DM identity.
     #[tokio::test]
     async fn stall_alert_dm_row_drains_with_provider_bot_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_alert_outbox_drain",
             "stall alert message-outbox drain routing tests",
         )
@@ -1135,7 +1135,7 @@ mod message_outbox_retry_tests {
     /// Mutation sentinel: removing the drain loop's fence call turns this into a delivery.
     #[tokio::test]
     async fn drain_fences_superseded_circuit_row_before_delivery_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_drain_delivery_fence",
             "worker delivery fence drain integration",
         )

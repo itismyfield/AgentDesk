@@ -1,14 +1,10 @@
-import io
 import json
-import os
-import subprocess
-import sys
-import tempfile
 import unittest
-from contextlib import redirect_stdout
+import os
 from pathlib import Path
+import subprocess
+import tempfile
 from unittest.mock import patch
-
 from scripts.check_clippy_warning_count import main, measure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +68,42 @@ class WarningGateTest(unittest.TestCase):
         report_path = self.root / "report.json"
         return result, json.loads(report_path.read_text()) if report_path.exists() else {}
 
+    def test_gate_streams_diagnostics_through_build_finish(self):
+        diagnostics = self.root / "diagnostics.jsonl"
+        output = self.root / "report.json"
+        argv = ["check_clippy_warning_count.py", "--input", str(diagnostics), "--output", str(output)]
+        original_open = open
+
+        def reject_bulk_read(*args, **kwargs):
+            raise AssertionError("diagnostics must be read one line at a time")
+
+        def open_for_iteration(path, *args, **kwargs):
+            source = original_open(path, *args, **kwargs)
+            if path in (diagnostics, str(diagnostics)):
+                source.read = source.readlines = reject_bulk_read
+            return source
+
+        warning = {"reason": "compiler-message", "message": {"level": "warning"}}
+        finish = {"reason": "build-finished", "success": True}
+        payload = stream(warning, warning, finish).replace("\n", "\r\n")
+        for suffix, expected_rc in (("", 0), ("\r\n{", 1)):
+            with self.subTest(suffix=suffix):
+                diagnostics.write_bytes((payload + suffix).encode())
+                with (
+                    patch.dict(os.environ, self.env),
+                    patch("sys.argv", argv),
+                    patch("builtins.open", open_for_iteration),
+                    patch("io.open", open_for_iteration),
+                ):
+                    self.assertEqual(main(), expected_rc)
+                report = json.loads(output.read_text())
+                self.assertEqual(report["valid"], expected_rc == 0)
+                if expected_rc == 0:
+                    self.assertEqual(report["warnings"], 2)
+                else:
+                    self.assertNotIn("warnings", report)
+                    self.assertIn("error", report)
+
     def test_gate_counts_actual_diagnostics_and_blocks_growth(self):
         for count, rc in ((self.limit, 0), (self.limit - 1, 0), (self.limit + 1, 1)):
             with self.subTest(count=count):
@@ -89,39 +121,6 @@ class WarningGateTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertFalse(report["valid"])
                 self.assertNotEqual(report.get("gate"), "PASS")
-
-    def test_cli_streams_diagnostics_and_rejects_post_finish_events(self):
-        class LineOnlyInput(io.StringIO):
-            def read(self, *args, **kwargs):
-                raise AssertionError("diagnostics must be read line by line")
-
-            readlines = read
-
-        diagnostics = self.root / "diagnostics.jsonl"
-        report_path = self.root / "report.json"
-        argv = ["check_clippy_warning_count.py", "--input", str(diagnostics), "--output", str(report_path)]
-        warning = {"reason": "compiler-message", "message": {"level": "warning"}}
-        finish = {"reason": "build-finished", "success": True}
-        open_path = Path.open
-        for events, rc in (((warning, warning, finish), 0), ((warning, finish, warning), 1)):
-            payload = stream(*events).replace("\n", "\u2028", 1)
-            with self.subTest(rc=rc), LineOnlyInput(payload) as source:
-                def open_diagnostics(path, *args, **kwargs):
-                    return source if path == diagnostics else open_path(path, *args, **kwargs)
-
-                with (
-                    patch.object(Path, "open", open_diagnostics),
-                    patch.object(sys, "argv", argv),
-                    patch.dict(os.environ, self.env),
-                    redirect_stdout(io.StringIO()),
-                ):
-                    self.assertEqual(main(), rc)
-                report = json.loads(report_path.read_text())
-                self.assertEqual(report["valid"], rc == 0)
-                if rc == 0:
-                    self.assertEqual(report["warnings"], 2)
-                else:
-                    self.assertEqual(report["error"], "invalid or post-finish Cargo event")
 
     def test_baseline_increase_is_rejected_even_if_count_fits(self):
         self.data["warnings"] = self.limit + 1

@@ -166,7 +166,7 @@ async fn held_front(shared: &Arc<SharedData>, channel: ChannelId) -> HeldFront {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_warm_rebind_reap_resumes_the_held_front_once_and_a_kept_row_gives_no_notice_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let discord = MockDiscord::start().await;
