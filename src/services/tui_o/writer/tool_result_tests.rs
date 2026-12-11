@@ -450,15 +450,39 @@ async fn tool_image_post_skips_current_user_upload_and_settles_results() {
         ino: 1,
     };
     let upload = b"\x89PNG\r\n\x1a\n";
-    let sha256 = crate::services::cluster::attachment_transfer::attachment_sha256_hex(upload);
-    let directory = crate::services::discord::runtime_store::discord_uploads_root()
-        .unwrap()
-        .join(CHANNEL.to_string());
-    let path = directory.join(format!("c3898bde681d45858138171fb8d4a8ed_0-{sha256}.png"));
+    use super::super::{owed, rotation::Owe};
+    use crate::services::cluster::attachment_transfer::{
+        ATTACHMENT_BUNDLE_V1, AttachmentBundleV1, AttachmentEntryV1, AttachmentMessageIdentity,
+        attachment_sha256_hex, materialize, staged, uploads::Upload, validate_attachment_bundle_v1,
+    };
+
+    let sha256 = attachment_sha256_hex(upload);
+    let identity = AttachmentMessageIdentity {
+        provider: "codex".into(),
+        channel_id: CHANNEL.to_string(),
+        user_msg_id: "8964".into(),
+    };
+    let bundle = validate_attachment_bundle_v1(
+        AttachmentBundleV1 {
+            version: ATTACHMENT_BUNDLE_V1,
+            identity: identity.clone(),
+            source_attachment_count: 1,
+            entries: vec![AttachmentEntryV1 {
+                filename: "original.png".into(),
+                sha256: sha256.clone(),
+                bytes: upload.to_vec(),
+            }],
+        },
+        &identity,
+    )
+    .unwrap();
+    let reference = staged::save(bundle).await.unwrap();
+    let materialized = materialize::prepare(&[Upload::Staged(reference)], None)
+        .await
+        .unwrap();
     let input = format!(
-        "[File uploaded] \"original.png\" → {} ({} bytes)\n\nRead the copy and the new image.",
-        path.display(),
-        upload.len()
+        "{}\n\nRead the copy and the new image.",
+        materialized.records[0]
     );
     let turn = |kind, id| json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}});
     let call = |id: &str, path: &str| {
@@ -498,9 +522,24 @@ async fn tool_image_post_skips_current_user_upload_and_settles_results() {
             writer.store().ledger(),
         );
         deriver.enter_source(&source);
-        for row in &rows {
-            for item in derive_scoped_output(&mut deriver, &source, row) {
-                assert_eq!(writer.deliver(&item).await, Step::Done);
+        let mut verified = owed::OwedLog::new(CHANNEL, provider);
+        for (index, row) in rows.iter().enumerate() {
+            let work = derive_scoped_output(&mut deriver, &source, row);
+            if index == 3 {
+                let (result, other): (Vec<_>, Vec<_>) = work.into_iter().partition(|item| {
+                    matches!(item, Derived::Image(..))
+                        || matches!(item, Derived::Excluded { unit_key, .. } if unit_key.kind == UnitKind::ToolResult)
+                });
+                verified.owe(&source, row, result);
+                owed::deliver_owed(&mut writer, &mut verified, |_, _| ()).await;
+                assert!(verified.work.is_empty());
+                for item in other {
+                    assert_eq!(writer.deliver(&item).await, Step::Done);
+                }
+            } else {
+                for item in work {
+                    assert_eq!(writer.deliver(&item).await, Step::Done);
+                }
             }
         }
         for id in ["copy", "new"] {

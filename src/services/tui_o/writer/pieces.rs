@@ -636,10 +636,7 @@ impl UnitDeriver {
 }
 
 fn user_upload_hashes(channel: u64, prompt: &str) -> HashSet<String> {
-    let Some(root) = crate::services::discord::runtime_store::discord_uploads_root() else {
-        return HashSet::new();
-    };
-    let directory = root.join(channel.to_string());
+    let channel = channel.to_string();
     prompt
         .lines()
         .filter_map(|line| {
@@ -649,16 +646,10 @@ fn user_upload_hashes(channel: u64, prompt: &str) -> HashSet<String> {
             let upload = record.get(fields.byte_offset()..)?.strip_prefix(" → ")?;
             let (path, size) = upload.strip_suffix(" bytes)")?.rsplit_once(" (")?;
             size.parse::<u64>().ok()?;
-            let path = Path::new(path);
-            if path.parent()? != directory || !path.is_absolute() {
-                return None;
-            }
-            let (copy, file) = path.file_stem()?.to_str()?.split_once('_')?;
-            let (ordinal, hash) = file.split_once('-')?;
-            uuid::Uuid::parse_str(copy).ok()?;
-            ordinal.parse::<usize>().ok()?;
-            (hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-                .then(|| hash.to_owned())
+            crate::services::cluster::attachment_transfer::materialize::uploaded_hash(
+                &channel,
+                Path::new(path),
+            )
         })
         .collect()
 }

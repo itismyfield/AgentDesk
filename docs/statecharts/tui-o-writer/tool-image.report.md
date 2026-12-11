@@ -90,7 +90,7 @@ Writer paths below are relative to `src/services/tui_o/writer/`.
 | `Capture` | `rotation/retained_capture.rs:74`, `src/services/tui_o/store/spool.rs:549` |
 | `OldCommit` | `pieces.rs:273`, `pieces.rs:582`, `deliver.rs:471`. The earlier-binary variant derives with image delivery disabled. |
 | `Settle` | `deliver.rs:692`, `deliver/prepared.rs:58` |
-| `Derive` | `rotation/owe.rs:125`, `pieces.rs:273`, `pieces.rs:406`, `pieces.rs:582`, `pieces.rs:638`, `pieces.rs:666` |
+| `Derive` | `rotation/owe.rs:125`, `pieces.rs:273`, `pieces.rs:406`, `pieces.rs:582`, `pieces.rs:638`, `pieces.rs:657` |
 | `Filter`, `Refilter` | `rotation/readers.rs:326`, `replay.rs:17`, `actor.rs:435`, `owed.rs:153` |
 | `DeliverCommit` | `pieces.rs:591`, `deliver.rs:471` |
 | `DeliverBody` | `deliver.rs:480`, `deliver.rs:499` |
@@ -102,7 +102,7 @@ Writer paths below are relative to `src/services/tui_o/writer/`.
 
 | Entry point | Corresponding input, derivation or delivery path |
 |---|---|
-| Channel upload | `src/services/discord/router/message_handler/attachments/busy_inject.rs:17` and `src/services/cluster/attachment_transfer/materialize.rs:25` supply the channel directory and the copied SHA-256 filename. |
+| Channel upload | `src/services/cluster/attachment_transfer/materialize.rs:175` writes the channel and SHA-256 into the temporary filename. Retained copies enter at `src/services/discord/router/message_handler/attachments/busy_inject.rs:17` and use `src/services/cluster/attachment_transfer/materialize.rs:25`. Both reach the validator at `src/services/cluster/attachment_transfer/materialize.rs:79`. |
 | Claude user row and Codex user response item | `src/services/tui_o/shadow/identity.rs:224` and `src/services/tui_o/shadow/identity.rs:293` feed `pieces.rs:406`. |
 | Tool call and result | `pieces.rs:294` reads image bytes through `tool_images.rs:67`, `pieces.rs:325` relates a call to the active input, and `pieces.rs:582` derives the image and result disposition. |
 | Live capture and newly owed source boundary | `rotation/retained_capture.rs:112`, `rotation/claude_boundary.rs:61`, `rotation/claude_boundary.rs:130` and `rotation/codex_fresh.rs:245` enter `rotation/owe.rs:45`. |
@@ -110,5 +110,8 @@ Writer paths below are relative to `src/services/tui_o/writer/`.
 | New prompt, native start, named idle, physical end and source change | `pieces.rs:406`, `pieces.rs:236` and `pieces.rs:201`. |
 | Plain and verified queues | `actor.rs:472` and `owed.rs:301` both reach `deliver.rs:447` and then `deliver/prepared.rs:39`. |
 
-Validation uses channel-scoped retained paths. Private temporary bundles and older
-local uploads without a complete hash follow the existing image delivery path.
+The temporary materializer places the bundle identity's channel in the filename with
+the content hash. The validator accepts that identity under the temporary bundle root
+and recognizes channel-scoped retained copies. Older local uploads without a complete
+hash follow the existing image delivery path. The verified configuration exercises
+skip and commit after restart while a fresh image can wait for its delivery permit.
