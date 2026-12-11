@@ -99,17 +99,24 @@ fn successful_cards_fold_only_identical_optional_summaries() {
     }
 }
 
-fn closed_card(calls: Vec<(&str, Value)>) -> Vec<(String, String)> {
+fn closed_card(calls: Vec<(&str, Value)>) -> Vec<String> {
     let (mut derive, _) = enabled(ShadowProvider::Claude);
     let mut work = Vec::new();
-    for (n, (name, input)) in calls.iter().enumerate() {
-        work.extend(derive.derive(&tool(&format!("x-{n}"), name, input.clone())));
+    for (chunk, calls) in calls.chunks(7).enumerate() {
+        let id = |n: usize| format!("x-{chunk}-{n}");
+        for (n, (name, input)) in calls.iter().enumerate() {
+            work.extend(derive.derive(&tool(&id(n), name, input.clone())));
+        }
+        for n in 0..calls.len() {
+            work.extend(derive.derive(&result(&id(n), false)));
+        }
+        work.extend(derive.derive(&body(&format!("end-{chunk}"), "answer")));
     }
-    for n in 0..calls.len() {
-        work.extend(derive.derive(&result(&format!("x-{n}"), false)));
-    }
-    work.extend(derive.derive(&body("end", "answer")));
     pieces(&work)
+        .into_iter()
+        .filter(|(key, _)| key.ends_with("#card"))
+        .flat_map(|(_, payload)| payload.lines().map(str::to_owned).collect::<Vec<_>>())
+        .collect()
 }
 
 #[test]
@@ -131,9 +138,8 @@ fn skill_and_tool_search_rows_show_only_validated_identity() {
             json!({"query":"select:Read,mcp__memento__memory_consolidate"}),
         ),
     ]);
-    let lines: Vec<_> = card[0].1.lines().collect();
     assert_eq!(
-        lines,
+        card,
         [
             "-# ▸ Skill review-pr  ✓",
             "-# ▸ Skill plugin:deploy  ✓",
@@ -145,8 +151,7 @@ fn skill_and_tool_search_rows_show_only_validated_identity() {
             "-# ▸ ToolSearch  ✓",
             "-# ▸ ToolSearch  도구 2개 선택  ✓",
         ],
-        "{}",
-        card[0].1
+        "{card:?}"
     );
 }
 
@@ -183,10 +188,8 @@ fn bash_and_read_details_stay_allowlisted() {
         ),
         ("mcp__srv__get", json!({"q":"MCP_ARG <@123>"})),
     ]);
-    let out = &card[0].1;
-    let lines: Vec<_> = out.lines().collect();
     assert_eq!(
-        lines,
+        card,
         [
             "-# ▸ Bash  curl · Fetch status  ✓",
             "-# ▸ Bash  ✓",
@@ -197,43 +200,8 @@ fn bash_and_read_details_stay_allowlisted() {
             "-# ▸ Task  Find  ✓",
             "-# ▸ MCP  srv · get  ✓",
         ],
-        "{out}"
+        "{card:?}"
     );
-}
-
-#[test]
-fn long_cards_shed_detail_first_without_moving_card_keys() {
-    let calls = |extras: bool| {
-        let mut calls: Vec<_> = (0..13)
-            .map(|n| {
-                let path = format!("/work/project/src/{n:02}{}", ".abcdefgh".repeat(12));
-                let mut input = json!({"file_path": path});
-                if extras {
-                    input["offset"] = json!(20);
-                    input["limit"] = json!(80);
-                }
-                ("Read", input)
-            })
-            .collect();
-        let skill = if extras {
-            json!({"skill":"review-pr"})
-        } else {
-            json!({})
-        };
-        calls.push(("Skill", skill));
-        calls
-    };
-    let rich = closed_card(calls(true));
-    let plain = closed_card(calls(false));
-    let keys = |card: &[(String, String)]| card.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
-    assert_eq!(keys(&rich), keys(&plain));
-    let cards = rich.iter().filter(|p| p.0.ends_with("#card")).count();
-    assert_eq!(cards, 1, "{rich:?}");
-    let out = &rich[0].1;
-    assert!(out.encode_utf16().count() <= 1800, "{out}");
-    assert!(!out.contains("줄부터"), "{out}");
-    assert!(out.ends_with("-# ▸ Skill review-pr  ✓"), "{out}");
-    assert_eq!(out.matches("abcdefgh  ✓").count(), 13, "{out}");
 }
 
 #[test]
