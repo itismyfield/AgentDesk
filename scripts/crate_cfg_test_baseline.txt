@@ -155,7 +155,6 @@
 ["src/services/discord/runtime_store/durable_ancestors.rs", "cfg-test-statement", "# [ cfg ( test ) ] let born = born . filter ( | _ | ! no_birth_time : : covers ( dir ) ) ;", "site", 1]
 ["src/services/git/runner.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn stderr ( & self ) - > & [ u8 ]", "site", 1]
 ["src/services/git/worktree_resolver.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn ensure_worktree_for_issue ( repo_dir : & str , issue_number : i64 , ) - > Result < EnsuredWorktreeInfo , String >", "site", 1]
-["src/services/herdr_launch.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn admissions_on_this_thread ( ) - > usize", "site", 1]
 ["src/services/herdr_launch.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn readiness_reads_on_this_thread ( ) - > usize", "site", 1]
 ["src/services/herdr_launch/retired_hold/tests.rs", "cfg-test-item", "# [ cfg ( test ) ] use crate : : services : : herdr_launch : : retired_hold : : { RetiredHoldOutcome , release }", "site", 1]
 ["src/services/legacy_body_census/collector.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( crate ) fn collect_for_test ( & mut self , root : & Path , current : & str , now_ms : i64 , state : Option < & super : : Shared > , ) - > Value", "site", 1]

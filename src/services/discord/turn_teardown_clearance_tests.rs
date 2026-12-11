@@ -103,8 +103,8 @@ async fn a_snapshot_turn_is_judged_by_its_own_row_only_pg() {
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
+#[test]
+fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
     use crate::config::TestEnvVarGuard;
     use crate::config::session_hosts::{force_for_test, herdr_endpoint};
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -133,163 +133,169 @@ async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
     let _claude =
         TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
-
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let (herdr_parent, tmux_parent) = (8_118_701, 8_118_702);
-    let _hosts = force_for_test(Some("test-node"), &[(herdr_parent, "test-node")]);
-    let endpoint = herdr_endpoint(herdr_parent).unwrap();
-    let child_of = |parent| Relation::Child { parent };
-    let _rels = [
-        force_relation_for_test(8_118_711, child_of(herdr_parent)),
-        force_relation_for_test(8_118_712, child_of(herdr_parent)),
-        force_relation_for_test(8_118_713, Relation::Unresolved),
-        force_relation_for_test(8_118_714, child_of(tmux_parent)),
-        force_relation_for_test(8_118_715, child_of(herdr_parent)),
-    ];
-    let load = async |k: &str| match load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(k))
-        .await
-    {
-        HostedLookup::Found(o) => o,
-        other => panic!("unexpected lookup for {k}: {other:?}"),
-    };
-    let rows = [
-        ("herdr_root", herdr_parent, None, false),
-        (
-            "bound_child",
-            8_118_711,
-            Some(Some(HostedState::Bound)),
-            false,
-        ),
-        (
-            "pending_child",
-            8_118_712,
-            Some(Some(HostedState::Pending)),
-            false,
-        ),
-        ("unresolved_child", 8_118_713, None, false),
-        ("tmux_child", 8_118_714, Some(None), true),
-        ("legacy_herdr_child", 8_118_715, Some(None), true),
-    ];
-    for (label, channel, seed, _) in &rows {
-        let Some(state) = seed else { continue };
-        let tmux = format!("AgentDesk-claude-s2g-{label}");
-        let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
-        seed_session_row_keyed(&pool, &session_key, *channel, None).await;
-        let Some(state) = state else { continue };
-        let mut row_owner = owner(&channel.to_string());
-        row_owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
-        row_owner.logical_key = tmux;
-        let nonce = format!("s2g-nonce-{channel}");
-        let pending_row = pending(&row_owner, &nonce);
-        assert_eq!(
-            install_pending_pg(&pool, &load(&session_key).await, pending_row).await,
-            Ok(Written)
-        );
-        if *state == HostedState::Bound {
-            let mut loc = location("pane-s2g");
-            loc.endpoint_config_key.clone_from(&endpoint.key);
-            loc.socket_addr = endpoint.socket_path.display().to_string();
-            let obs = load(&session_key).await;
-            let ev = record_launch_evidence_pg(
-                &pool,
-                &obs,
-                &row_owner,
-                &nonce,
-                loc,
-                expected(&nonce, 100),
-            );
-            assert_eq!(ev.await, Ok(Written));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let (herdr_parent, tmux_parent) = (8_118_701, 8_118_702);
+        let _hosts = force_for_test(Some("test-node"), &[(herdr_parent, "test-node")]);
+        let endpoint = herdr_endpoint(herdr_parent).unwrap();
+        let child_of = |parent| Relation::Child { parent };
+        let _rels = [
+            force_relation_for_test(8_118_711, child_of(herdr_parent)),
+            force_relation_for_test(8_118_712, child_of(herdr_parent)),
+            force_relation_for_test(8_118_713, Relation::Unresolved),
+            force_relation_for_test(8_118_714, child_of(tmux_parent)),
+            force_relation_for_test(8_118_715, child_of(herdr_parent)),
+        ];
+        let load =
+            async |k: &str| match load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(k))
+                .await
+            {
+                HostedLookup::Found(o) => o,
+                other => panic!("unexpected lookup for {k}: {other:?}"),
+            };
+        let rows = [
+            ("herdr_root", herdr_parent, None, false),
+            (
+                "bound_child",
+                8_118_711,
+                Some(Some(HostedState::Bound)),
+                false,
+            ),
+            (
+                "pending_child",
+                8_118_712,
+                Some(Some(HostedState::Pending)),
+                false,
+            ),
+            ("unresolved_child", 8_118_713, None, false),
+            ("tmux_child", 8_118_714, Some(None), true),
+            ("legacy_herdr_child", 8_118_715, Some(None), true),
+        ];
+        for (label, channel, seed, _) in &rows {
+            let Some(state) = seed else { continue };
+            let tmux = format!("AgentDesk-claude-s2g-{label}");
+            let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
+            seed_session_row_keyed(&pool, &session_key, *channel, None).await;
+            let Some(state) = state else { continue };
+            let mut row_owner = owner(&channel.to_string());
+            row_owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+            row_owner.logical_key = tmux;
+            let nonce = format!("s2g-nonce-{channel}");
+            let pending_row = pending(&row_owner, &nonce);
             assert_eq!(
-                bind_pg(&pool, &load(&session_key).await, &row_owner, &nonce).await,
+                install_pending_pg(&pool, &load(&session_key).await, pending_row).await,
                 Ok(Written)
             );
+            if *state == HostedState::Bound {
+                let mut loc = location("pane-s2g");
+                loc.endpoint_config_key.clone_from(&endpoint.key);
+                loc.socket_addr = endpoint.socket_path.display().to_string();
+                let obs = load(&session_key).await;
+                let ev = record_launch_evidence_pg(
+                    &pool,
+                    &obs,
+                    &row_owner,
+                    &nonce,
+                    loc,
+                    expected(&nonce, 100),
+                );
+                assert_eq!(ev.await, Ok(Written));
+                assert_eq!(
+                    bind_pg(&pool, &load(&session_key).await, &row_owner, &nonce).await,
+                    Ok(Written)
+                );
+            }
         }
-    }
 
-    let cwd = root.path().to_str().unwrap();
-    for (label, channel, _, admitted) in &rows {
-        let tmux = format!("AgentDesk-claude-s2g-{label}");
-        let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
-        let clearance = for_turn(
-            Some(&pool),
-            &ProviderKind::Claude,
-            *channel,
-            Some(&session_key),
-            Some(&tmux),
-        )
-        .await
-        .expect(label);
-        let _ = fake.take_calls();
-        let err = crate::services::claude::tmux_tui_turn_for_tests(
-            cwd,
-            None,
-            Arc::new(CancelToken::new()),
-            &tmux,
-            &clearance,
-            *channel,
-        )
-        .expect_err(label);
-        let created = fake
-            .take_calls()
-            .iter()
-            .any(|c| c.starts_with("new-session"));
-        assert_eq!(err == NOT_ADMITTED, !*admitted, "claude {label}: {err}");
-        assert_eq!(created, *admitted, "claude {label}: {err}");
-    }
+        let cwd = root.path().to_str().unwrap();
+        for (label, channel, _, admitted) in &rows {
+            let tmux = format!("AgentDesk-claude-s2g-{label}");
+            let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
+            let clearance = for_turn(
+                Some(&pool),
+                &ProviderKind::Claude,
+                *channel,
+                Some(&session_key),
+                Some(&tmux),
+            )
+            .await
+            .expect(label);
+            let _ = fake.take_calls();
+            let err = crate::services::claude::tmux_tui_turn_for_tests(
+                cwd,
+                None,
+                Arc::new(CancelToken::new()),
+                &tmux,
+                &clearance,
+                *channel,
+            )
+            .expect_err(label);
+            let created = fake
+                .take_calls()
+                .iter()
+                .any(|c| c.starts_with("new-session"));
+            assert_eq!(err == NOT_ADMITTED, !*admitted, "claude {label}: {err}");
+            assert_eq!(created, *admitted, "claude {label}: {err}");
+        }
 
-    fake.enable_fixture_launch();
-    crate::services::platform::tmux::invalidate_availability_cache();
-    struct ResetTmuxCache;
-    impl Drop for ResetTmuxCache {
-        fn drop(&mut self) {
-            crate::services::platform::tmux::invalidate_availability_cache();
+        fake.enable_fixture_launch();
+        crate::services::platform::tmux::invalidate_availability_cache();
+        struct ResetTmuxCache;
+        impl Drop for ResetTmuxCache {
+            fn drop(&mut self) {
+                crate::services::platform::tmux::invalidate_availability_cache();
+            }
         }
-    }
-    let _reset = ResetTmuxCache;
-    for (label, channel, _, admitted) in &rows {
-        let tmux = format!("AgentDesk-claude-s2g-{label}");
-        let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
-        let clearance = for_turn(
-            Some(&pool),
-            &ProviderKind::Codex,
-            *channel,
-            Some(&session_key),
-            Some(&tmux),
-        )
-        .await
-        .expect(label);
-        let _ = fake.take_calls();
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let err = crate::services::codex::execute_command_streaming(
-            "hello",
-            None,
-            cwd,
-            tx,
-            None,
-            None,
-            None,
-            None,
-            Some(&tmux),
-            Some(&clearance),
-            Some(*channel),
-            Some(ProviderKind::Codex),
-            None,
-            None,
-            None,
-            None,
-            false,
-        )
-        .expect_err(label);
-        let created = fake
-            .take_calls()
-            .iter()
-            .any(|c| c.starts_with("new-session"));
-        assert_eq!(err == NOT_ADMITTED, !*admitted, "codex {label}: {err}");
-        if !*admitted {
-            assert!(!created, "codex {label} must create 0 tmux sessions");
+        let _reset = ResetTmuxCache;
+        for (label, channel, _, admitted) in &rows {
+            let tmux = format!("AgentDesk-claude-s2g-{label}");
+            let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
+            let clearance = for_turn(
+                Some(&pool),
+                &ProviderKind::Codex,
+                *channel,
+                Some(&session_key),
+                Some(&tmux),
+            )
+            .await
+            .expect(label);
+            let _ = fake.take_calls();
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let err = crate::services::codex::execute_command_streaming(
+                "hello",
+                None,
+                cwd,
+                tx,
+                None,
+                None,
+                None,
+                None,
+                Some(&tmux),
+                Some(&clearance),
+                Some(*channel),
+                Some(ProviderKind::Codex),
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .expect_err(label);
+            let created = fake
+                .take_calls()
+                .iter()
+                .any(|c| c.starts_with("new-session"));
+            assert_eq!(err == NOT_ADMITTED, !*admitted, "codex {label}: {err}");
+            if !*admitted {
+                assert!(!created, "codex {label} must create 0 tmux sessions");
+            }
         }
-    }
-    pool.close().await;
-    db.drop().await;
+        pool.close().await;
+        db.drop().await;
+    });
 }

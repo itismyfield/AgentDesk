@@ -311,7 +311,6 @@ pub enum HerdrLaunchError {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static ADMISSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WRITER_ACCEPTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static READINESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -389,15 +388,8 @@ pub fn o_store_for_test(
     (store, era)
 }
 
-#[cfg(test)]
-pub(crate) fn admissions_on_this_thread() -> usize {
-    ADMISSIONS.with(std::cell::Cell::get)
-}
-
 /// First step of every Herdr launch; it reads nothing and refuses an incomplete endpoint.
 fn admit(endpoint: Option<&HerdrLaunchEndpoint>) -> Result<&HerdrLaunchEndpoint, HerdrLaunchError> {
-    #[cfg(any(test, feature = "test-support"))]
-    ADMISSIONS.with(|count| count.set(count.get() + 1));
     let filled = |values: [&str; 3]| values.iter().all(|value| !value.trim().is_empty());
     endpoint
         .filter(|e| filled([&e.execution_node, &e.config_key, &e.herdr_session]))
