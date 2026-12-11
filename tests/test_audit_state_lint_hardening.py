@@ -248,7 +248,8 @@ class AuditRepoCase(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
 
     def run_audit(
-        self, added: dict[str, str], *, base: bool = True, base_files: dict[str, str] | None = None
+        self, added: dict[str, str], *, base: bool = True, base_files: dict[str, str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> tuple[int, str]:
         """``base=False`` is a one-commit clone: no main, no origin/main and no HEAD^."""
         with tempfile.TemporaryDirectory() as directory:
@@ -265,6 +266,7 @@ class AuditRepoCase(unittest.TestCase):
             env = {key: value for key, value in os.environ.items() if key != "AGENTDESK_AUDIT_BASE"}
             if base:
                 env["AGENTDESK_AUDIT_BASE"] = base_sha
+            env.update(extra_env or {})
             result = subprocess.run(
                 [sys.executable, str(SCRIPT_PATH)], cwd=root, env=env, capture_output=True, text=True
             )
@@ -527,6 +529,25 @@ class TestInflowAuditTests(AuditRepoCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn("src/owner/second_tests.rs", out)
                 self.assertIn(f"existing tests in {existing}", out)
+
+    def test_new_test_directories_read_only_their_base_subtrees(self):
+        inline = "pub fn f() {}\n#[cfg(test)]\nmod tests {}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "trace"
+            rc, out = self.run_audit(
+                {"src/owner/a_tests.rs": "#[test]\nfn a() {}\n",
+                 "src/owner/inner/b_tests.rs": "#[test]\nfn b() {}\n"},
+                base_files={"src/owner.rs": inline, "src/owner/inner.rs": inline,
+                            "src/unrelated/deep/x.rs": inline},
+                extra_env={"GIT_TRACE": str(trace)},
+            )
+            requests = [line for line in trace.read_text().splitlines() if "ls-tree" in line]
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out.count("existing tests in src/owner/inner.rs"), 2, out)
+        self.assertTrue(requests)
+        for request in requests:
+            self.assertIn(" -- ", request)
+            self.assertNotIn("unrelated", request)
 
     def test_adding_cases_to_an_existing_file_leaves_old_source_reads_alone(self):
         path = "src/owner/first_tests.rs"
