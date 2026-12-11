@@ -208,6 +208,15 @@ fn empty_v2_recovery_is_silent() {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     Owner::adopt(path.clone(), token.to_owned()).unwrap();
     let bytes = fs::read(&path).unwrap();
+    let settled = ChannelId::new(2);
+    let settled_path = path.with_file_name(format!("{}.json", settled.get()));
+    let mut snapshot = cleared_unconfirmed_snapshot();
+    let source = snapshot["admission_binds"][0]["at"]["attempt"]["source"].clone();
+    snapshot["retained_inputs"] = serde_json::json!([]);
+    snapshot["admission_binds"] = serde_json::json!([{"receipt": "tk:discord-r1", "at": {
+        "kind": "settled", "attempt": "e64c0508", "source": source, "settled_at_ms": 1_794_105_480_000_u64}}]);
+    let settled_bytes = serde_json::to_vec(&snapshot).unwrap();
+    fs::write(&settled_path, &settled_bytes).unwrap();
 
     let logs = Arc::new(Mutex::new(Vec::new()));
     let writer = CapturedLogs(logs.clone());
@@ -229,8 +238,12 @@ fn empty_v2_recovery_is_silent() {
         (0, 0),
         "{captured}"
     );
-    assert!(loaded.v2_idle.is_empty());
+    assert!(
+        loaded.v2_idle.contains(&settled),
+        "settled-only V2 reported idle"
+    );
     assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(&settled_path).unwrap(), settled_bytes);
 }
 
 #[test]

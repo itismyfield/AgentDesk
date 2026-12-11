@@ -10,7 +10,7 @@ fn held(decision: &HostDecision) -> bool {
 // provider read from the key; a thread with no row at all is no execution, a failed probe holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_legacy_key_in_hand_and_a_rowless_thread_decide_without_a_token_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child, gone) = (8_118_450, 8_118_451, 8_118_452);
     let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
@@ -71,7 +71,7 @@ async fn thread_launch_decision_table_pg() {
     use Answer::*;
 
     let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (herdr_parent, tmux_parent) = (8_118_470, 8_118_480);
     let _hosts = force_hosts(Some("test-node"), &[(herdr_parent, "test-node")]);
