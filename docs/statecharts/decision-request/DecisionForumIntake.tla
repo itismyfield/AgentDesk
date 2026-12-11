@@ -54,17 +54,20 @@ Journal(e) == Move(e, "waiting", "journaled") \/ Move(e, "retry", "journaled")
 
 Write(e) ==
     /\ jobs[e] = "journaled"
-    /\ jobs' = [jobs EXCEPT ![e] = "delivered"]
+    /\ jobs' = [jobs EXCEPT ![e] = "written"]
     /\ writes' = [writes EXCEPT ![e] = @ + 1]
     /\ UNCHANGED <<post, approval, admitted, restarted>>
+
+Receipt(e) == Move(e, "written", "delivered")
+Refused(e) == Move(e, "retry", "failed")
 
 Restart ==
     /\ ~restarted
     /\ restarted' = TRUE
-    /\ jobs' = [e \in Events |-> IF jobs[e] = "journaled" THEN "unknown_closed" ELSE jobs[e]]
+    /\ jobs' = [e \in Events |-> IF jobs[e] \in {"journaled", "written"} THEN "unknown_closed" ELSE jobs[e]]
     /\ UNCHANGED <<post, approval, admitted, writes>>
 
-Terminal == {"delivered", "unknown_closed"}
+Terminal == {"delivered", "failed", "unknown_closed"}
 
 Close ==
     /\ post = "selected"
@@ -76,14 +79,15 @@ Next ==
     \/ Post \/ Arm \/ Restart \/ Close
     \/ \E c \in Choices : Choose(c)
     \/ \E e \in Replies : Reply(e)
-    \/ \E e \in Events : Dispatch(e) \/ Retry(e) \/ Journal(e) \/ Write(e)
+    \/ \E e \in Events : Dispatch(e) \/ Retry(e) \/ Journal(e) \/ Write(e) \/ Receipt(e) \/ Refused(e)
 
 Spec ==
     /\ Init /\ [][Next]_Vars
     /\ WF_Vars(Close)
-    /\ \A e \in Events : WF_Vars(Dispatch(e)) /\ WF_Vars(Journal(e)) /\ WF_Vars(Write(e))
+    /\ \A e \in Events : WF_Vars(Dispatch(e)) /\ WF_Vars(Journal(e)) /\ WF_Vars(Write(e)) /\ WF_Vars(Receipt(e))
 
 AtMostOneWrite == \A e \in Events : writes[e] <= 1
+DeliveredExactlyOnce == \A e \in Events : jobs[e] = "delivered" => writes[e] = 1
 AdmissionSurvives == \A e \in Events : (e \in admitted) <=> (jobs[e] # "absent")
 SelectionRecorded == (Selection \in admitted) <=> (approval \in Choices)
 ClosedKeepsSelection == post = "closed" => jobs[Selection] \in Terminal

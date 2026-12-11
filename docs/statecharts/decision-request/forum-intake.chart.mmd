@@ -12,6 +12,9 @@ stateDiagram-v2
         Waiting --> Retry: Confirmed refusal
         Waiting --> Journaled: Reserve write
         Retry --> Journaled: Reserve write
-        Journaled --> Delivered: Delivery evidence
+        Retry --> Failed: Confirmed refusal
+        Journaled --> Written: Apply input
+        Written --> Delivered: Delivery evidence
+        Written --> Unknown: Restart without receipt
         Journaled --> Unknown: Restart without receipt
     }
