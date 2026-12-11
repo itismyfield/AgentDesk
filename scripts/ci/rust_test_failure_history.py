@@ -6,6 +6,7 @@ Re-use --cache and --until to resume a snapshot without re-fetching evidence.
 """
 
 import argparse
+import codecs
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
@@ -201,11 +202,18 @@ CHECKOUT_SHA = re.compile(r"[0-9a-f]{40}")
 AUDIT_HEADER = re.compile(r"SHA `([0-9a-f]{40})` .*?executed (\d+)/(\d+) · failed (\d+) · retry-pass (\d+) · retry mode \S+")
 AUDIT_RETRY = re.compile(rf"\| `({ID}) ({ID})` \| \d+ \| [\d.]+ \| ([\d.]+) \| .*")
 AUDIT_FAILURE = re.compile(rf"- worker (\d+) `(?:failed|retry-exhausted)` ({ID}) ({ID}) .*")
+LOG_CHUNK = 1 << 16
 
 
 def log_lines(raw):
-    for line in raw.decode(errors="replace").splitlines():
-        yield LOG_TIME.sub("", ANSI.sub("", line)).strip()
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    view, pending = memoryview(raw), ""
+    for offset in range(0, len(raw) + 1, LOG_CHUNK):
+        final = offset + LOG_CHUNK > len(raw)
+        lines = (pending + decoder.decode(view[offset:offset + LOG_CHUNK], final)).splitlines(True)
+        pending = "" if final or not lines else lines.pop()
+        for line in lines:
+            yield LOG_TIME.sub("", ANSI.sub("", line)).strip()
 
 
 def rust_log(raw):
