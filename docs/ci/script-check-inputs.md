@@ -4,7 +4,7 @@
 
 선택 입력의 정본은 `scripts/ci/script_check_inputs.py:SELF_TEST_INPUTS`다. 표의 b 경로에는 다음 공통 입력을 항상 더한다. 넓은 scripts/tests glob은 import·source·fixture 복사의 전이 의존성을 보수적으로 포함한다.
 
-`scripts/ci-script-checks.sh`, `scripts/ci/script_check_inputs.py`, `tests/test_script_check_inputs.py`, `.github/workflows/**`
+`scripts/ci-script-checks.sh`, `scripts/ci/checks.d/**`, `scripts/ci/script_check_inputs.py`, `tests/test_script_check_inputs.py`, `.github/workflows/**`
 
 PR의 changes job이 기존 단일 `dorny/paths-filter@v3` step의 JSON 파일 목록을 전달한다. comment-only gate의 정확한 필터 집합에도 자체 시험 입력 필터를 포함한다. 루트 `*`와 하위 `*/**`를 OR해 새 디렉터리·숨김 경로도 포함한다. 파일의 존재 여부로 거르지 않으므로 삭제도 선택한다. action은 rename의 이전/이후 이름을 모두 제공한다([v3 구현](https://github.com/dorny/paths-filter/blob/v3/src/main.ts#L183-L195)).
 
