@@ -280,8 +280,8 @@ pub async fn turn_tmux_create_permit(
             via_parent: None, ..
         } => Ok(None),
     };
-    let key = session_key.unwrap_or_default();
-    ThreadLaunchFacts::from_observation(channel_id, key, &row)
+    ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn)
+        .with_observation(session_key, &row)
         .judge(provider)
         .tmux_create_permit(Some(channel_id), provider.clone())
         .ok()
