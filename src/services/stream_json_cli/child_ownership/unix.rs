@@ -127,8 +127,6 @@ pub(super) fn admit(cancel: &mut Option<Arc<CancelToken>>) -> io::Result<Option<
     Ok(Some(turns.admit(token)))
 }
 
-/// Spawns a daemon-owned group leader only while the fence is open; shutdown and restart cancel
-/// `cancel` and wait until the returned admission drops.
 pub(super) fn spawn_daemon_child(
     command: &mut Command,
     cancel: &Arc<CancelToken>,
@@ -149,7 +147,6 @@ pub(super) async fn shutdown() -> io::Result<()> {
     cancel_and_drain("sigterm").await
 }
 
-/// Keeps daemon child groups fenced until the restart attempt exits or rolls back.
 pub struct RestartDrain(());
 
 impl Drop for RestartDrain {

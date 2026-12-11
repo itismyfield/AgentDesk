@@ -127,7 +127,6 @@ impl StreamChild {
         Ok(self.status)
     }
 
-    /// Signals the owned group while the live leader still pins its PGID, then reaps it.
     pub fn stop_group(&mut self, child: &mut Child) -> io::Result<ExitStatus> {
         self.observe_exit(child)?;
         #[cfg(unix)]

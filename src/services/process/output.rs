@@ -35,8 +35,6 @@ pub struct GroupOutput {
     pub capture_incomplete: bool,
 }
 
-/// Runs a group leader to exit, timeout or cancel and stops its group while the PGID is pinned;
-/// pipes still held by escaped descendants end capture one drain window later as incomplete.
 pub fn capture_group_output(
     mut child: Child,
     timeout: Duration,
@@ -114,7 +112,6 @@ impl BoundedReader {
     }
 }
 
-/// Wait for process output and kill the child process group on timeout.
 pub fn wait_with_output_timeout(
     child: Child,
     timeout: Duration,

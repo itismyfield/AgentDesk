@@ -1,5 +1,3 @@
-//! Daemon ownership of child process groups: the shutdown/restart fence and agy print groups.
-
 use std::{
     io,
     process::{Child, Command},
@@ -17,13 +15,11 @@ pub(super) mod unix;
 #[cfg(unix)]
 pub use unix::{drain_for_restart, initialize};
 
-/// Fence daemon child launches and wait for admitted owners to stop and settle their results.
 #[cfg(unix)]
 pub async fn shutdown() -> io::Result<()> {
     unix::shutdown().await
 }
 
-/// Held by a daemon-owned child group's owner until its result is stored.
 pub struct DaemonChildAdmission {
     #[cfg(unix)]
     _admission: unix::Admission,

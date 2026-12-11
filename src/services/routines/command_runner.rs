@@ -50,7 +50,6 @@ impl Drop for CancelOnDrop {
     }
 }
 
-/// Runs one command to a terminal result; dropping the future cancels and stops its group.
 pub(super) async fn run(
     program: String,
     args: Vec<String>,
