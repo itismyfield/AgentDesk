@@ -8,6 +8,7 @@ pub(in crate::services::tui_o) struct LedgerBytes {
     pub excluded: usize,
     pub gc: usize,
     pub resolved: usize,
+    pub notices: usize,
 }
 
 impl LedgerState {
@@ -42,6 +43,11 @@ impl LedgerState {
                             + evidence.prefix_hash.len()
                             + evidence.parent_hash.len()
                     })
+            }),
+            notices: map_bytes(self.input_notices.evidence.iter(), |(id, evidence)| {
+                source_heap_bytes(&id.0)
+                    + evidence.raw_record().len()
+                    + evidence.payload.as_ref().map_or(0, String::len)
             }),
         }
     }
