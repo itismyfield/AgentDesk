@@ -53,7 +53,7 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: session.into(),
         channel_id: Some(channel_id),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
         host: None,
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -64,7 +64,7 @@ fn claude_tui_session_stop_refuses_a_replaced_source_under_a_live_pane() {
     })
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(session, "spawn_nonce"),
+        crate::services::session_host::session_temp_path(session, "spawn_nonce"),
         &context.context.execution_nonce,
     )
     .unwrap();

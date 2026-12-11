@@ -120,7 +120,7 @@ impl Case {
             let project = root.join(&logical);
             std::fs::create_dir(&project).unwrap();
             std::fs::write(
-                crate::services::tmux_common::session_temp_path(&logical, "spawn_nonce"),
+                crate::services::session_host::session_temp_path(&logical, "spawn_nonce"),
                 &nonce,
             )
             .unwrap();
