@@ -798,19 +798,47 @@ async fn o_delegated_idle_range_is_consumed_once_without_transport_or_evidence()
 
 #[tokio::test]
 async fn w20_tui_placeholder_waits_for_o() {
+    w20_tui_placeholder_case(
+        44_012,
+        concat!(module_path!(), "::w20_tui_placeholder_waits_for_o"),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn w20_released_tui_placeholder_posts_legacy_body() {
+    w20_tui_placeholder_case(
+        44_013,
+        concat!(
+            module_path!(),
+            "::w20_released_tui_placeholder_posts_legacy_body"
+        ),
+        Some(300),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn w20_released_short_tui_answer_posts_once() {
+    w20_tui_placeholder_case(
+        44_014,
+        concat!(module_path!(), "::w20_released_short_tui_answer_posts_once"),
+        Some(1),
+    )
+    .await;
+}
+
+async fn w20_tui_placeholder_case(channel_id: u64, case: &str, released: Option<usize>) {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
     use crate::services::tui_o::cutover::test_override;
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::w20_tui_placeholder_waits_for_o"
-    )) {
+    if !test_override::isolated_binding_case(case) {
         return;
     }
 
     let temp = tempfile::tempdir().expect("temp runtime root");
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    let channel_id = 44_012;
     let channel = ChannelId::new(channel_id);
     let binding = matched(&channel_id.to_string());
     let session = &binding.expected_session_name;
@@ -831,7 +859,7 @@ async fn w20_tui_placeholder_waits_for_o() {
     let gateway = Arc::new(RelayContractFakeGateway::edited());
     let mut sink = SessionBoundDiscordRelaySink::new(registry);
     sink.test_gateway = Some(gateway.clone());
-    let answer = "long answer ".repeat(300);
+    let answer = "long answer ".repeat(released.unwrap_or(300));
     let payload = format!(
         "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{answer}\"}}]}}}}\n{{\"type\":\"result\",\"result\":\"{answer}\"}}\n"
     );
@@ -854,7 +882,39 @@ async fn w20_tui_placeholder_waits_for_o() {
         )
     };
 
-    let pending = test_override::force_candidates(&[(channel_id, ClaudeTui)]);
+    let candidates = test_override::force_candidates(&[(channel_id, ClaudeTui)]);
+    if released.is_some() {
+        let check = BodyCheck::watch(channel_id, "long answer");
+        test_override::with_channels(|boot| {
+            boot.unwrap()
+                .candidate(channel_id)
+                .unwrap()
+                .release_for_test(channel_id)
+        });
+        gateway.check.set(check.clone()).unwrap();
+        let outcome = sink.deliver(&idle).await.expect("released placeholder");
+        assert_eq!(outcome, RelaySinkOutcome::TerminalDelivered);
+        let posted = transport();
+        assert!(posted.0 + posted.1 > 0, "Legacy posts the body O released");
+        assert_eq!(committed(), end, "the posted answer is committed");
+        let watcher_floor = dr::committed_floor_for_resend_dedup(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+            session,
+            Some(end),
+        );
+        assert!(
+            dr::range_already_committed(end, watcher_floor),
+            "the watcher skips the range the sink posted"
+        );
+        sink.deliver(&idle).await.expect("released replay");
+        assert_eq!(transport(), posted, "a replay posts nothing more");
+        assert_eq!(check.adoption(), Adoption::Released);
+        check.assert_settled();
+        crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel_id);
+        return;
+    }
     let check = BodyCheck::watch(channel_id, &answer);
     let outcome = sink.deliver(&idle).await.expect("pending placeholder");
     assert_eq!(outcome, RelaySinkOutcome::TerminalNotDelivered);
@@ -862,7 +922,7 @@ async fn w20_tui_placeholder_waits_for_o() {
     assert!(committed() < end, "an answer O still owes is not committed");
     assert_eq!(check.adoption(), Adoption::Pending);
     check.assert_settled();
-    drop(pending);
+    drop(candidates);
 
     let _o = test_override::force_channels(&[(channel_id, ClaudeTui)]);
     for attempt in ["adopted", "replay"] {
