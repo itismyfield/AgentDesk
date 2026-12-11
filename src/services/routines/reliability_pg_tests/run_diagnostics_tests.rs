@@ -388,7 +388,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
         "agentdesk.routines.register({name:'deferred',tick(){return {action:'agent',prompt:'fixture'};}});",
     )
     .unwrap();
-    definition.script_ref = loader.load_script(root.path(), &path).unwrap();
+    definition.script_ref = Some(loader.load_script(root.path(), &path).unwrap());
     let routine = store.attach_routine(definition).await.unwrap();
     let executor = build_routine_agent_executor(
         Arc::new(pool.clone()),
@@ -454,7 +454,7 @@ async fn i8117_diagnostic_storage_failure_is_sticky_in_run_api_pg() {
     let path = root.path().join("storage-failure.js");
     std::fs::write(&path, "agentdesk.routines.register({name:'fixture',tick(ctx){return {action:'complete',result:{ok:true}};}});").unwrap();
     let mut definition = new_routine("storage-failure", None, None);
-    definition.script_ref = loader.load_script(root.path(), &path).unwrap();
+    definition.script_ref = Some(loader.load_script(root.path(), &path).unwrap());
     let routine = store.attach_routine(definition).await.unwrap();
     sqlx::raw_sql("CREATE FUNCTION reject_diagnostics() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.discord_log_sections IS DISTINCT FROM OLD.discord_log_sections THEN RAISE EXCEPTION 'fixture diagnostics unavailable'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_diagnostics BEFORE UPDATE ON routine_runs FOR EACH ROW EXECUTE FUNCTION reject_diagnostics();")
         .execute(&pool).await.unwrap();

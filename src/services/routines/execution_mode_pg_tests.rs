@@ -10,7 +10,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::routines::execution_mode::{
-    ExecutionDefinition, RoutineExecutionMode, is_definition_constraint_violation,
+    ExecutionDefinition, RoutineExecutionMode, RunnerSpec, is_definition_constraint_violation,
 };
 use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
 use crate::services::routines::{RoutineScriptLoader, run_due_tick};
