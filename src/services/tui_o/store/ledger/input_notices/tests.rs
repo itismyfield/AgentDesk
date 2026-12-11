@@ -693,7 +693,12 @@ fn i8471_settled_notice_drops_its_record_and_still_judges_replays_by_digest() {
     let input = evidence("owned", "registered frame", 0);
     let (mut state, unsettled) = settled_state(&input);
     let settled = state.notice_bytes_for_test();
-    assert_eq!(unsettled - settled, input.raw_record.len());
+    assert_eq!(
+        unsettled - settled,
+        input.raw_record.len() + input.payload.as_ref().unwrap().len()
+    );
+    let kept = state.input_notices().evidence.values().next().unwrap();
+    assert_eq!(kept.payload, None);
     apply(
         &mut state,
         NoticeEntry::Materialized {

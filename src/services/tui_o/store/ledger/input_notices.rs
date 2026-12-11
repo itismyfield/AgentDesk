@@ -46,6 +46,7 @@ pub struct RetainedNoticeEvidence {
     pub prompt_sha256: Option<String>,
     pub unit_key: Option<UnitKey>,
     pub payload: Option<String>,
+    payload_sha256: Option<[u8; 32]>,
     pub origin: Option<Box<NoticeOrigin>>,
 }
 
@@ -131,6 +132,8 @@ pub struct NoticeState {
     pub imported: BTreeMap<UnitKey, u64>,
     pub reserved_ids: BTreeSet<u64>,
 }
+
+const RELEASED: &str = "settled input notice keeps only its record digest";
 
 fn record_id(record: &SourceRange) -> RecordId {
     (record.source.clone(), record.start, record.end)
@@ -244,6 +247,7 @@ impl RetainedNoticeEvidence {
             prompt_sha256: evidence.prompt_sha256,
             unit_key: evidence.unit_key,
             payload: evidence.payload,
+            payload_sha256: None,
             origin: evidence.origin,
         })
     }
@@ -257,7 +261,11 @@ impl RetainedNoticeEvidence {
         merge(&mut next.prompt_sha256, self.prompt_sha256.clone())?;
         merge(&mut next.unit_key, self.unit_key.clone())?;
         // Rendering may change between builds; the first stored payload stays canonical.
-        next.payload = self.payload.clone().or(next.payload);
+        next.payload_sha256 = self.payload_sha256;
+        next.payload = match next.payload_sha256 {
+            Some(_) => None,
+            None => self.payload.clone().or(next.payload),
+        };
         merge(&mut next.origin, self.origin.clone())?;
         Ok(next)
     }
@@ -279,8 +287,25 @@ impl RetainedNoticeEvidence {
     }
 
     fn retained_record(&self) -> Result<&[u8], String> {
-        self.raw_record()
-            .ok_or_else(|| "settled input notice keeps only its record digest".into())
+        self.raw_record().ok_or_else(|| RELEASED.into())
+    }
+
+    pub(crate) fn has_payload(&self) -> bool {
+        self.payload.is_some() || self.payload_sha256.is_some()
+    }
+
+    pub(crate) fn same_payload(&self, payload: &str) -> bool {
+        match self.payload_sha256 {
+            Some(digest) => digest == <[u8; 32]>::from(Sha256::digest(payload)),
+            None => self.payload.as_deref() == Some(payload),
+        }
+    }
+
+    fn release(&mut self) {
+        self.raw_record = None;
+        if let Some(payload) = self.payload.take() {
+            self.payload_sha256 = Some(Sha256::digest(payload).into());
+        }
     }
 
     pub(crate) fn prompt(&self) -> Result<Option<String>, String> {
@@ -300,7 +325,7 @@ impl RetainedNoticeEvidence {
     pub(crate) fn into_materialized(self) -> Result<NoticeEvidence, String> {
         let prompt = self.prompt()?;
         Ok(NoticeEvidence {
-            raw_record: self.retained_record()?.to_vec(),
+            raw_record: self.raw_record.ok_or(RELEASED)?,
             record: self.record,
             prompt,
             prompt_sha256: self.prompt_sha256,
@@ -324,7 +349,7 @@ impl RetainedNoticeEvidence {
         self.has_prompt
             && self.prompt_sha256.is_some()
             && self.unit_key.is_some()
-            && self.payload.is_some()
+            && self.has_payload()
             && self.origin.is_some()
     }
 }
@@ -397,7 +422,7 @@ impl NoticeState {
                 }
                 let settled = self.settled.contains_key(&id);
                 if settled {
-                    next.raw_record = None;
+                    next.release();
                 }
                 let terminal_key = settled.then(|| next.unit_key.clone()).flatten();
                 self.evidence.insert(id, next);

@@ -66,7 +66,7 @@ impl NoticeState {
             u64::from(e.has_prompt())
                 | (u64::from(e.prompt_sha256.is_some()) << 1)
                 | (u64::from(e.unit_key.is_some()) << 2)
-                | (u64::from(e.payload.is_some()) << 3)
+                | (u64::from(e.has_payload()) << 3)
                 | (u64::from(e.origin.is_some()) << 4)
                 | (u64::from(self.unresolved.contains_key(id)) << 5)
         })
@@ -148,7 +148,7 @@ impl NoticeState {
         }
         let key = evidence.unit_key.clone();
         if let Some(evidence) = self.evidence.get_mut(&id) {
-            evidence.raw_record = None;
+            evidence.release();
         }
         self.settled.insert(id, settlement);
         Ok(key)

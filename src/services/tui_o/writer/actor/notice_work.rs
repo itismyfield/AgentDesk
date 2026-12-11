@@ -54,10 +54,7 @@ fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
             .unit_key
             .as_ref()
             .is_none_or(|v| kept.unit_key.as_ref() == Some(v))
-        && next
-            .payload
-            .as_ref()
-            .is_none_or(|v| kept.payload.as_ref() == Some(v))
+        && next.payload.as_ref().is_none_or(|v| kept.same_payload(v))
         && next
             .origin
             .as_ref()
@@ -288,7 +285,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .evidence
                 .get(&id)
             {
-                if kept.same_record(&evidence.raw_record) && kept.payload.is_some() {
+                if kept.same_record(&evidence.raw_record) && kept.has_payload() {
                     evidence.payload = kept.payload.clone();
                 }
                 if covers(kept, &evidence) {
@@ -673,7 +670,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     );
                     ledger.input_notices().evidence.get(&id).is_some_and(|e| {
                         e.unit_key.as_ref() == Some(&piece.unit_key)
-                            && e.payload.as_ref() == Some(&piece.payload)
+                            && e.same_payload(&piece.payload)
                             && e.origin.as_ref() == Some(origin)
                     })
                 })
