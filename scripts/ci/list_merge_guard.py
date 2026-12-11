@@ -19,6 +19,10 @@ import sys
 from list_merge import LISTS, GuardError, comments, key_order, merge_rows, merge_text, parse, render
 from merge_candidate import pr_comparison_base
 from rust_test_relocations import RELOCATIONS, RELOCATION_DIR, parse_relocation_records, read_relocation_files
+from statecharts_tlc import CheckError, EXPECTED_REPO_PATH, is_expected_file, parse_expected_files, read_expected
+
+
+EXPECTATIONS = EXPECTED_REPO_PATH.as_posix()
 
 
 class InputError(Exception):
@@ -64,6 +68,12 @@ def relocation_files_at(repo: Path, ref: str) -> dict[str, str]:
     paths = git(repo, "ls-tree", "-rz", "--name-only", ref, "--", f"{RELOCATION_DIR}/").split("\0")
     return {path.removeprefix(f"{RELOCATION_DIR}/"): git(repo, "show", f"{ref}:{path}")
             for path in paths if path}
+
+
+def expectations_at(repo: Path, ref: str) -> dict[str, tuple[str, set[str]]]:
+    paths = git(repo, "ls-tree", "-rz", "--name-only", ref, "--", EXPECTATIONS).split("\0")
+    return parse_expected_files((f"{ref}:{path}", git(repo, "show", f"{ref}:{path}"))
+                                for path in paths if is_expected_file(path))
 
 
 def main(argv=None) -> int:
@@ -125,10 +135,18 @@ def main(argv=None) -> int:
             parse_relocation_records(updates[RELOCATIONS], records)
         except ValueError as error:
             raise GuardError(str(error)) from error
+        expectation_dir = result_root / EXPECTATIONS
+        if result_ref:
+            actual_expected = expectations_at(repo, result_ref)
+        else:
+            actual_expected = read_expected(expectation_dir) if expectation_dir.exists() else {}
+        parent_expectations = {ref: expectations_at(repo, ref) for ref in dict.fromkeys(refs)}
+        wanted_expected = merge_rows(*(parent_expectations[ref] for ref in refs), EXPECTATIONS)
+        check_result(wanted_expected, actual_expected, EXPECTATIONS)
         if args.normalize:
             for path, text in updates.items():
                 (result_root / path).write_text(text, encoding="utf-8", newline="\n")
-    except GuardError as error:
+    except (GuardError, CheckError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
     except (InputError, OSError, UnicodeError, subprocess.CalledProcessError) as error:

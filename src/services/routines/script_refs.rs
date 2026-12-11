@@ -10,9 +10,10 @@ use sqlx::PgPool;
 /// (enabled/paused/detached all count as "registered"). Used by the boot
 /// warning and `agentdesk doctor` to spot scripts on disk nobody attached.
 pub async fn registered_routine_script_refs(pool: &PgPool) -> Result<HashSet<String>> {
-    let refs: Vec<String> = sqlx::query_scalar("SELECT DISTINCT script_ref FROM routines")
-        .fetch_all(pool)
-        .await
-        .map_err(|e| anyhow!("list registered routine script refs: {e}"))?;
+    let refs: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT script_ref FROM routines WHERE script_ref IS NOT NULL")
+            .fetch_all(pool)
+            .await
+            .map_err(|e| anyhow!("list registered routine script refs: {e}"))?;
     Ok(refs.into_iter().collect())
 }

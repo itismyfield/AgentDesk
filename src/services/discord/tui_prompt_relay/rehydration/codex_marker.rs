@@ -1,8 +1,11 @@
 use super::*;
 use crate::services::discord::outbound::delivery_record::parked_owner::finish_confirmed_parked_owners;
+use crate::services::session_host::{
+    TmuxSourceAuthority, resolve_session_temp_path, session_temp_path, with_tmux_source_authority,
+};
 
 pub(super) fn normalize_existing(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     existing: Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
 ) -> Option<Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding>> {
     let Some(mut binding) = existing else {
@@ -137,7 +140,7 @@ pub(super) fn bootstrap(tmux: &str, path: &Path, session: Option<String>) -> Opt
 }
 
 pub(super) fn relay_checkpoint(tmux: &str, native: &Path) -> (Option<String>, Option<u64>) {
-    let path = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
+    let path = session_temp_path(tmux, "jsonl");
     if crate::services::codex_tui::session::codex_tui_rollout_paths_same(Path::new(&path), native) {
         return (None, None);
     }
@@ -264,7 +267,7 @@ pub(super) fn restore_codex_owner_channel(
     channel: u64,
     epoch: &TmuxMirrorEpoch,
 ) -> Option<bool> {
-    crate::services::tmux_common::with_tmux_source_authority(tmux, |authority| {
+    with_tmux_source_authority(tmux, |authority| {
         (epoch.is_current(authority)
             && crate::services::tui_prompt_dedupe::codex_verified_channel_allowed_under_source_authority(
                 authority, channel,
@@ -334,7 +337,7 @@ pub(in crate::services::discord::tui_prompt_relay) fn codex_rollout_session_id(
 
 #[cfg(unix)]
 pub(super) fn codex_tui_launch_modified_since(tmux_session_name: &str) -> std::time::SystemTime {
-    crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "sh")
+    resolve_session_temp_path(tmux_session_name, "sh")
         .and_then(|path| {
             std::fs::metadata(path)
                 .and_then(|meta| meta.modified())

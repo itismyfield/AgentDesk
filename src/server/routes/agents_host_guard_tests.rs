@@ -1,5 +1,6 @@
 //! HTTP diagnostics and provider-auth routes on every stored host case, through their handlers.
 
+use crate::services::session_host;
 use std::sync::Arc;
 
 use axum::Json;
@@ -75,7 +76,7 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     let profile = "p4c2-herdr-login";
     let session =
         crate::services::provider_auth_profile::login_tmux_session_name(&provider, profile);
-    let marker = crate::services::tmux_common::session_temp_path(&session, "host_kind");
+    let marker = session_host::session_temp_path(&session, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "herdr").unwrap();
     let home = crate::services::provider_auth_profile::extra_account_home(&provider, profile);
@@ -144,7 +145,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
         if other_host {
             // The runtime's turn moved to a session whose marker names another host.
             let moved = format!("{name}-moved");
-            let marker = crate::services::tmux_common::session_temp_path(&moved, "host_kind");
+            let marker = session_host::session_temp_path(&moved, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             token.bind_claude_tmux_session(&moved);

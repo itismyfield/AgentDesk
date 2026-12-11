@@ -2,6 +2,7 @@
 //! hook capability decision.
 #![cfg(unix)]
 
+use crate::services::session_host;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -360,7 +361,7 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     )
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path(tmux, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();
@@ -669,13 +670,13 @@ fn shadow_ingress_is_readonly_before_equality_and_without_a_source_map() {
     )
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path(tmux, "spawn_nonce"),
         "stale",
     )
     .unwrap();
     assert!(route(Some(id.as_str()), CodexSourceMode::Shadow, &headers).contains("rejected"));
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path(tmux, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();

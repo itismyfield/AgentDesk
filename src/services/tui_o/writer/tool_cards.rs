@@ -1,15 +1,29 @@
-//! Bounded tool runs. Only native record boundaries close a run, so replay needs no toggle log.
-
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use super::pieces::{Derived, PieceWork, TOOL_CALL_CARD, TOOL_CALL_PANEL};
 use crate::domain::tool_summary::{
     class as tool_class, description_text, safe_tool_summary, tool_card_extras,
 };
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
+pub(super) use crate::services::tui_o::store::ledger::tool_cards::ToolMeta;
+use crate::services::tui_o::store::ledger::{
+    LedgerState,
+    tool_cards::{Row, card_key},
+};
+
+pub(super) mod edits;
+use edits::Edits;
+
+const WINDOW: Duration = Duration::from_secs(3);
+const MAX_CALLS: usize = 8;
+const MAX_ROWS: usize = 14;
+const MAX_UNITS: usize = 1800;
 
 pub struct ToolCardInputs {
     pub known: BTreeSet<UnitKey>,
@@ -21,22 +35,14 @@ pub(super) struct ToolCardRun {
     inputs: ToolCardInputs,
     rows: Vec<Row>,
     cwd: Option<String>,
-}
-
-pub(super) struct ToolMeta {
-    id: String,
-    label: String,
-    summary: Option<String>,
-    repl_summary: Option<String>,
-    skill: Option<String>,
-    detail: Option<String>,
-    claude_poll: bool,
-}
-
-struct Row {
-    key: UnitKey,
-    meta: ToolMeta,
-    status: char,
+    clock: (Instant, DateTime<Utc>),
+    observed_at: Option<DateTime<Utc>>,
+    first_at: Option<DateTime<Utc>>,
+    deadline: Option<Instant>,
+    recorded: HashMap<UnitKey, bool>,
+    unpublished: HashMap<UnitKey, String>,
+    pub(super) closed: Vec<Vec<Row>>,
+    pub(super) edits: Edits,
 }
 
 impl ToolCardRun {
@@ -45,19 +51,70 @@ impl ToolCardRun {
             inputs,
             rows: Vec::new(),
             cwd: None,
+            clock: (Instant::now(), Utc::now()),
+            observed_at: None,
+            first_at: None,
+            deadline: None,
+            recorded: HashMap::new(),
+            unpublished: HashMap::new(),
+            closed: Vec::new(),
+            edits: Edits::default(),
         }
     }
 
-    pub(super) fn has_pending_projection_probe(&self) -> bool {
-        !self.rows.is_empty()
+    pub(super) fn projection_debt(&self) -> usize {
+        usize::from(!self.rows.is_empty()) + self.closed.len() + self.edits.dirty()
     }
 
-    pub(super) fn observe(&mut self, value: &Value) {
+    pub(super) fn restore(&mut self, ledger: &LedgerState) {
+        for (key, card) in ledger.tool_cards() {
+            let posted = ledger.tool_card_message(key).is_some();
+            let unpublished = !posted && ledger.excluded(key).is_none();
+            self.recorded
+                .extend(card.members.iter().cloned().map(|key| (key, unpublished)));
+            if unpublished {
+                let content = ledger.latest_piece(key, 0).map_or_else(
+                    || payload(&card.original, false),
+                    |(_, piece)| piece.payload.clone(),
+                );
+                self.unpublished.insert(key.clone(), content);
+            }
+            self.edits.track(key.clone(), &card.original, &card.edited);
+        }
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.deadline.into_iter().chain(self.edits.deadline()).min()
+    }
+
+    pub(super) fn expire(&mut self, now: Instant) -> Vec<Derived> {
+        if self.deadline.is_some_and(|deadline| deadline <= now) {
+            self.close()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn observe(&mut self, value: &Value) -> Vec<Derived> {
         let cwd = value
             .get("cwd")
             .or_else(|| value.get("payload")?.get("cwd"));
         if let Some(cwd) = cwd.and_then(Value::as_str) {
             self.cwd = Some(cwd.into());
+        }
+        self.observed_at = value
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok())
+            .map(|at| at.to_utc());
+        if self
+            .first_at
+            .zip(self.observed_at)
+            .is_some_and(|(first, now)| (now - first).to_std().is_ok_and(|age| age >= WINDOW))
+        {
+            self.close()
+        } else {
+            Vec::new()
         }
     }
 
@@ -116,14 +173,27 @@ impl ToolCardRun {
 
     pub(super) fn tool(&mut self, key: UnitKey, meta: ToolMeta) -> Vec<Derived> {
         let mut out = Vec::new();
+        if let Some(unpublished) = self.recorded.get(&key) {
+            if *unpublished {
+                let closing = card_key(&key);
+                out.push(Derived::Excluded {
+                    unit_key: key,
+                    reason: TOOL_CALL_CARD.into(),
+                });
+                if let Some(content) = self.unpublished.remove(&closing) {
+                    out.push(piece(closing, content));
+                }
+            }
+            return out;
+        }
         let known = self.inputs.known.contains(&key);
         let row = Row {
             key: key.clone(),
             meta,
             status: '?',
         };
-        if self.rows.len() == 14
-            || units(&render(self.rows.iter().chain([&row]), Layout::Boundary)) > 1800
+        if self.rows.len() == MAX_ROWS
+            || units(&render(self.rows.iter().chain([&row]), Layout::Boundary)) > MAX_UNITS
         {
             out.extend(self.close());
         }
@@ -141,72 +211,100 @@ impl ToolCardRun {
             });
             return out;
         }
+        if self.rows.is_empty() {
+            let now = Instant::now();
+            self.first_at = self.observed_at;
+            let age = self
+                .first_at
+                .and_then(|first| {
+                    let elapsed = chrono::Duration::from_std(now - self.clock.0).ok()?;
+                    (self.clock.1.checked_add_signed(elapsed)? - first)
+                        .to_std()
+                        .ok()
+                })
+                .unwrap_or_default();
+            self.deadline = Some(now + WINDOW.saturating_sub(age));
+        }
         self.rows.push(row);
         out.push(Derived::Excluded {
             unit_key: key,
             reason: TOOL_CALL_CARD.into(),
         });
+        if self.rows.len() >= MAX_CALLS {
+            out.extend(self.close());
+        }
         out
     }
 
-    pub(super) fn result(&mut self, id: &str, failed: bool) -> Vec<Derived> {
-        self.resolve(id, if failed { '✗' } else { '✓' })
-    }
-
-    pub(super) fn result_unknown(&mut self, id: &str) -> Vec<Derived> {
-        self.resolve(id, '·')
-    }
-
-    fn resolve(&mut self, id: &str, status: char) -> Vec<Derived> {
+    pub(super) fn resolve(&mut self, id: &str, failed: Option<bool>) {
+        let status = match failed {
+            Some(true) => '✗',
+            Some(false) => '✓',
+            None => '·',
+        };
         if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
             row.status = status;
         }
-        if self.rows.len() >= 8 && self.rows.iter().all(|row| row.status != '?') {
-            self.close()
-        } else {
-            Vec::new()
-        }
+        self.edits.resolve(id, status);
     }
 
     pub(super) fn close(&mut self) -> Vec<Derived> {
         let Some(last) = self.rows.last() else {
             return Vec::new();
         };
-        let mut unit_key = last.key.clone();
-        unit_key.native_key.push_str("#card");
-        // Shed the card-only detail first; skill names and results stay until the count line.
-        let mut payload = render(self.rows.iter(), Layout::Full);
-        for layout in [Layout::Plain, Layout::Labels] {
-            if units(&payload) > 1800 {
-                payload = render(self.rows.iter(), layout);
-            }
-        }
-        if units(&payload) > 1800 {
-            let visible = self.rows.iter().filter(|row| !row.hidden_poll()).count();
-            payload = format!("-# ▸ 도구 {visible}개");
-        }
-        self.rows.clear();
-        // Keep the closing key even when no lines are visible. Delivery settles a fresh
-        // empty card, while an older Prepared at that key still owns its saved bytes.
-        vec![Derived::Piece(PieceWork {
-            output_origin: None,
-            unit_key,
-            index: 0,
-            payload,
-            notice_origin: None,
-            reply: None,
-        })]
+        let key = card_key(&last.key);
+        let rows = std::mem::take(&mut self.rows);
+        self.recorded
+            .extend(rows.iter().map(|row| (row.key.clone(), false)));
+        let piece = piece(key.clone(), payload(&rows, false));
+        self.edits.track(key, &rows, &[]);
+        self.closed.push(rows);
+        self.first_at = None;
+        self.deadline = None;
+        vec![piece]
     }
 
     pub(super) fn end_keys(&mut self, keys: &BTreeSet<UnitKey>) -> Vec<Derived> {
         let (ended, remaining) = std::mem::take(&mut self.rows)
             .into_iter()
             .partition(|row| keys.contains(&row.key));
+        let time = (self.first_at, self.deadline);
         self.rows = ended;
         let out = self.close();
         self.rows = remaining;
+        if !self.rows.is_empty() {
+            (self.first_at, self.deadline) = time;
+        }
         out
     }
+}
+
+fn piece(unit_key: UnitKey, payload: String) -> Derived {
+    Derived::Piece(PieceWork {
+        output_origin: None,
+        unit_key,
+        index: 0,
+        payload,
+        notice_origin: None,
+        reply: None,
+    })
+}
+
+fn payload(rows: &[Row], posted: bool) -> String {
+    let mut payload = render(rows.iter(), Layout::Full);
+    for layout in [Layout::Plain, Layout::Labels] {
+        if units(&payload) > MAX_UNITS {
+            payload = render(rows.iter(), layout);
+        }
+    }
+    if units(&payload) > MAX_UNITS {
+        let visible = rows.iter().filter(|row| !row.hidden_poll()).count();
+        payload = format!("-# ▸ 도구 {visible}개");
+    }
+    if posted && payload.is_empty() {
+        payload = render(rows.iter(), Layout::PostedPoll);
+    }
+    payload
 }
 
 fn units(text: &str) -> usize {
@@ -221,16 +319,16 @@ impl Row {
 
 #[derive(Clone, Copy)]
 enum Layout {
-    // Measure the original rows and summaries to preserve existing card identities.
     Boundary,
     Full,
     Plain,
     Labels,
+    PostedPoll,
 }
 
 impl Layout {
     fn includes(self, row: &Row) -> bool {
-        matches!(self, Self::Boundary) || !row.hidden_poll()
+        matches!(self, Self::Boundary | Self::PostedPoll) || !row.hidden_poll()
     }
 
     fn summary(self, row: &Row) -> Option<&str> {
@@ -245,7 +343,7 @@ impl Layout {
                 let repl = row.meta.repl_summary.as_deref();
                 repl.or(detail).or(row.meta.summary.as_deref())
             }
-            Self::Labels => None,
+            Self::Labels | Self::PostedPoll => None,
         }
     }
 
@@ -268,7 +366,7 @@ fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
         }
         let summary = layout.summary(row);
         let mut count = 1;
-        if matches!(row.status, '✓' | '·') {
+        if !matches!(layout, Layout::Boundary) && matches!(row.status, '✓' | '·') {
             while rows.get(at + count).is_some_and(|next| {
                 layout.includes(next)
                     && next.status == row.status

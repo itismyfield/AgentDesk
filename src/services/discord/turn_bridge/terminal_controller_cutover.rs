@@ -1081,7 +1081,7 @@ mod tests {
         #[cfg(unix)]
         #[rustfmt::skip]
         fn stamp(tmux: &str, seconds: i64) -> i64 {
-            let path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+            let path = crate::services::session_host::session_temp_path(tmux, "generation");
             std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap(); std::fs::write(&path, "g").unwrap();
             filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(seconds, 1)).unwrap(); dr::current_generation_mtime_ns(tmux)
         }
