@@ -285,6 +285,7 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
     discord::inflight::save_inflight_state(&row).unwrap();
     let durable = discord::inflight::load_inflight_state(&provider, channel.get()).unwrap();
     let queued = ChannelMailboxRegistry::queued_for_test(channel.get() + 3);
+    let queued_id = queued.message_id;
     shared
         .mailbox(channel)
         .replace_queue(
@@ -382,18 +383,35 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
         .await
         .unwrap()
         .unwrap();
-    assert!(
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while gateway.dispatched.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
         gateway
             .bodies
             .lock()
             .unwrap()
             .iter()
-            .all(|body| !body.contains(BODY)),
-        "the live bridge never posts an unowned TUI body"
+            .filter(|body| body.contains(BODY))
+            .count(),
+        1,
+        "the uncaptured answer posts live exactly once"
     );
-    assert!(discord::inflight::load_inflight_state(&provider, channel.get()).is_some());
+    assert_eq!(*gateway.dispatched.lock().unwrap(), vec![queued_id]);
+    assert_eq!(
+        shared
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .active_user_message_id,
+        Some(queued_id)
+    );
+    assert!(discord::inflight::load_inflight_state(&provider, channel.get()).is_none());
     assert!(recorder.calls().is_empty());
-    assert!(gateway.dispatched.lock().unwrap().is_empty());
     assert_eq!(
         discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
         [0, 0]
