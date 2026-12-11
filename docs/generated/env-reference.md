@@ -12,7 +12,7 @@ when the code has none).
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 88
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 89
 - Platform and third-party variables: 33
 
 ## AgentDesk variables
@@ -75,6 +75,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_KAKAO_ENABLED` | `src/services/kakao.rs`, `src/services/operator_connectors.rs` |  |
 | `AGENTDESK_KAKAO_LANDING_URL` | `src/services/kakao.rs` |  |
 | `AGENTDESK_KAKAO_TOKEN_STORE_DIR` | `src/services/kakao.rs`, `src/services/kakao/token_store.rs` | Offline settings probe. |
+| `AGENTDESK_MALLOC_RELIEF` | `src/services/process_boot.rs` | Schedule the memory samples of one server process: the boot sample ten minutes after boot, then periodic samples at fifteen and sixty minutes and every hour af… |
 | `AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR` | `src/services/routines/migrated.rs` |  |
 | `AGENTDESK_OBSIDIAN_AGENTS_SRC` | `src/services/operator_connectors.rs`, `src/services/routines/migrated.rs` |  |
 | `AGENTDESK_OBSIDIAN_SKILL_ROOT` | `src/services/operator_connectors.rs`, `src/services/routines/migrated.rs` |  |
