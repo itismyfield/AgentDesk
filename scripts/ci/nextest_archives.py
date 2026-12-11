@@ -226,7 +226,9 @@ def cmd_archive(ci, args):
     (out / "archives.json").write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n")
     if code:
         return code
-    (out / "universe.json").write_text(json.dumps(merged) + "\n")
+    with (out / "universe.json").open("w") as universe:
+        json.dump(merged, universe)
+        universe.write("\n")
     (out / "archive-args").write_text(
         "".join(f"{arg}\n" for arg in archive_args), encoding="utf-8", newline="\n"
     )
