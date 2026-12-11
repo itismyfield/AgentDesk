@@ -256,7 +256,14 @@ impl ChannelSettlement {
                     return Err(Refusal::UnprovenSupersession);
                 }
             }
-            Command::MarkKeyed => delivered_elsewhere(next, input, &id)?,
+            Command::MarkKeyed
+                if matches!(
+                    current,
+                    AttemptPhase::Planned { .. } | AttemptPhase::Bound { .. }
+                ) =>
+            {
+                delivered_elsewhere(next, input, &id)?
+            }
             _ => {}
         }
         let Some(phase) = current.apply(command)? else {
