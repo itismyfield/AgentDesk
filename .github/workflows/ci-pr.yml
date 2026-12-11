@@ -450,6 +450,7 @@ jobs:
               - 'src/services/discord/turn_bridge/**'
               - 'src/services/discord/turn_end_summary.rs'
               - 'src/services/discord/turn_end_summary_tests.rs'
+              - 'src/services/discord/turn_evidence.rs'
               - 'src/services/discord/turn_finalizer.rs'
               - 'src/services/discord/turn_finalizer/**'
               - 'src/services/discord/turn_lease.rs'
