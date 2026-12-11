@@ -547,7 +547,7 @@ mod tests {
         let id = "11111111-1111-4111-8111-111111111111";
         let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
             None,
-            ProviderKind::Claude,
+            crate::services::provider::ProviderKind::Claude,
         )
         .unwrap();
         crate::services::tui_prompt_dedupe::binding_context::tests::launch_failures(
@@ -622,7 +622,7 @@ mod herdr_off_tests {
         let run = |tmux: &str, channel| {
             let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
                 Some(channel),
-                ProviderKind::Claude,
+                crate::services::provider::ProviderKind::Claude,
             )?;
             launch(
                 tmux,
@@ -819,7 +819,7 @@ mod herdr_env_tests {
             let name = format!("AgentDesk-claude-{tag}");
             let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
                 channel,
-                ProviderKind::Claude,
+                crate::services::provider::ProviderKind::Claude,
             )
             .unwrap();
             prepare_and_create_claude_tui_session(

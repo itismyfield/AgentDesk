@@ -76,8 +76,8 @@ fn tmux_create_permit_only_admits_matching_tmux_judgement() {
         key: "ep".into(),
         execution_node: "node".into(),
         socket_path: std::path::PathBuf::from("/tmp/herdr.sock"),
+        herdr_home: std::path::PathBuf::from("/tmp/herdr-home"),
         herdr_session: "main".into(),
-        mode: crate::config::session_hosts::EndpointMode::UserDefault,
     };
     for denied in [
         ThreadLaunch::Herdr {
