@@ -14,11 +14,10 @@ pub use runner::RunnerSpec;
 use runner::validate_runner;
 
 /// DB constraints that back the API checks when a concurrent writer races past them.
-const DEFINITION_CONSTRAINTS: [&str; 7] = [
+const DEFINITION_CONSTRAINTS: [&str; 6] = [
     "routines_execution_mode_check",
     "routines_runner_shape_check",
     "routines_script_ref_runner_check",
-    "routines_command_runner_inactive_check",
     "routines_explicit_mode_fresh_check",
     "routines_headless_failure_notice_limit_check",
     "routines_model_requires_provider_check",
