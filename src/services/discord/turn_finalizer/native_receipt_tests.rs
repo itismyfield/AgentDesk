@@ -158,10 +158,12 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
     absorbed["reason"] = json!("absorbed_mid_turn");
     let mut enqueue = queue("enqueue");
     enqueue["content"] = json!(pasted);
-    let rows = [
+    let slot = [
         queue("enqueue"),
         queue("dequeue"),
         user("slot-turn", "slot turn"),
+    ];
+    let absorption = [
         enqueue,
         absorbed,
         json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
@@ -172,7 +174,7 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
         close,
     ];
     let mut transcript = std::fs::File::create(&source.transcript).unwrap();
-    for row in rows {
+    for row in slot {
         writeln!(transcript, "{row}").unwrap();
     }
     f.history
@@ -190,6 +192,10 @@ async fn a_busy_paste_absorbed_after_a_contentless_enqueue_is_delivered_across_r
         .unwrap();
 
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    capture.poll(&shared).await;
+    for row in absorption {
+        writeln!(transcript, "{row}").unwrap();
+    }
     capture.poll(&shared).await;
     let settled = f.history.native_settlement(&namespace, &f.ticket).unwrap();
     let outcome = settled.outcome.expect("the absorbed input's turn ended");
