@@ -234,7 +234,7 @@ pub(super) async fn handle_text_message(
                 pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
             pending_uploads.splice(0..0, taken_uploads);
             session_was_cleared = Some(cleared);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::super::intake_dispatch::after_upload_take(original_channel_id).await;
         }
         let provider = settings_provider;

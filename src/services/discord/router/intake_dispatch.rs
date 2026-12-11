@@ -38,14 +38,16 @@ mod notice;
 mod policy_channel;
 mod queued;
 mod writer_hold;
-#[cfg(test)]
-pub(super) use queued::transition_busy_tests::after_upload_take;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) use upload_take::after_upload_take;
 pub(crate) mod replay_admission;
 #[cfg(test)]
 mod replay_admission_tests;
 mod skill;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, feature = "test-support"))]
+mod upload_take;
 
 pub(in crate::services::discord) use crate::services::discord::queue_io::input_owner::ingress::TRANSIENT_HELD;
 pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
