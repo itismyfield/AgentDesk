@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> Running: TUI placeholder answer reaches the session sink
+    Running --> Waiting: Pending or Deferred, o_answer NotDelivered (W20Pending)
+    Waiting --> Released: Activation refused by the open row (Reject)
+    Running --> Released: Reject before the answer
+    Waiting --> Committed: O adopts
+    Committed --> Done: D08TerminalLong settles once through O
+    Released --> Done: Legacy posts the body (W20ReleasedLegacyAnswer)
+    Released --> Stuck: Head cut, no producer posts the body
+    Released --> Waiting: Restart reseeds the adoption
+    Done --> [*]

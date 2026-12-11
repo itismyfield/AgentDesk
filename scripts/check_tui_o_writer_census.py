@@ -99,7 +99,7 @@ TUI_O_ROOT = "src/services/tui_o/"
 TUI_O_RAW_CLAIM_RE = re.compile(rf"{_RAW_CLAIM}|\.\s*{_CLAIM_METHOD}\s*\(|::\s*{_CLAIM_METHOD}\b")
 GATE_RES = {
     "claim": re.compile(rf"{_RAW_CLAIM}|\bclaim_then_(?:direct_)?send(?:_held)?(?:_at)?\b|\bclaim_at_post\b"),
-    "peek": re.compile(rf"\b(?:peek_{_OWNS}(?:_quiet)?|bridge_o_body_peek_decision)\b"),
+    "peek": re.compile(rf"\b(?:peek_{_OWNS}(?:_quiet)?|bridge_o_body_peek_decision|peek_claimed)\b"),
 }
 FLAG_RE = re.compile(r"\bO_TUI_WRITER\b")
 TURN_MARK_RES = {

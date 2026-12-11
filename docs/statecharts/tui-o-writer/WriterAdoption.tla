@@ -1557,11 +1557,38 @@ ChildDeliveryEventuallyAnswered == <>(agy.posted = agy.actual)
 \*   W20a short controller  src/services/discord/session_relay_sink.rs:572
 \*   W20b long chunks       src/services/discord/session_relay_sink.rs:596
 \*   W20  raw EDIT/POST     src/services/discord/session_relay_sink.rs:672,680
-\* After, before O adopts: settle_o_answer (session_relay_sink.rs:551; o_answer at
-\*   session_relay_sink/task_notification_context.rs:169) returns NotDelivered (W21Pending):
-\*   no POST, EDIT or anchor delete; row, dispatch and range stay open, and the watcher
-\*   reconciling TerminalNotDelivered answers a range Legacy keeps (W21WatcherResponse).
+\* After, while O may still adopt (Pending, Deferred): o_answer
+\*   (session_relay_sink/task_notification_context.rs:170) returns NotDelivered (W20Pending):
+\*   no POST, EDIT or anchor delete; row, dispatch and range stay open.
 \* After, once O adopts: D08TerminalLong(TRUE) settles the same range once through O.
+\* After, once O released the channel (Reject): no watcher, idle or restart path posts a
+\*   confirmed TUI body, so the head cut (released = FALSE) leaves the answer unposted.
+\*   The repair keeps the Released channel on the Legacy route (W20ReleasedLegacyAnswer).
+W20Pending ==
+    /\ adopt # "Released" /\ W21Pending
+
+W20ReleasedLegacyAnswer ==
+    /\ turn = "running" /\ adopt = "Released" /\ Answer = "legacy"
+    /\ lp' = lp + 1 /\ turn' = "done" /\ rowCleared' = TRUE
+    /\ dispatchSettled' = TRUE /\ waitMark' = FALSE
+    /\ Fixed
+    /\ UNCHANGED <<store, adopt, oStart, otherCustody, op, attempts, restarts, recovered,
+                    rejected, commitWithOther, hturn, hp>>
+
+W20AfterNext(released) ==
+    /\ (Input \/ D08TerminalLong(TRUE) \/ D08FreshAdopt \/ Reject \/ OPost \/ OtherTurnEnds
+        \/ Restart \/ HeadlessInput \/ HeadlessTerminal \/ Rest
+        \/ IF released THEN W20Pending \/ W20ReleasedLegacyAnswer ELSE W21Pending)
+    /\ UNCHANGED <<lateVars, agy>>
 W20BeforeSpec == D08LongBeforeSpec
-W20AfterSpec == W21AfterSpec
+W20HeadSpec == D08CohortInit /\ [][W20AfterNext(FALSE)]_<<vars, lateVars, agy>>
+    /\ D08LongFair(TRUE) /\ WF_vars(W21Pending)
+W20AfterSpec == D08CohortInit /\ [][W20AfterNext(TRUE)]_<<vars, lateVars, agy>>
+    /\ D08LongFair(TRUE) /\ WF_vars(W20Pending) /\ WF_vars(W20ReleasedLegacyAnswer)
+
+W20LegacyBodyOnlyReleased == lp >= 1 => adopt = "Released"
+W20AnswerAtMostOnce == lp + op <= 1
+W20SettlementHasEvidence == (rowCleared \/ dispatchSettled) => (Duty \/ op = 1 \/ lp = 1)
+W20ReleasedAnswered ==
+    (turn = "running" /\ adopt = "Released") ~> (op = 1 \/ lp = 1 \/ adopt # "Released")
 ====

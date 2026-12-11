@@ -1,0 +1,2 @@
+key: tui-o-writer-w20-released-legacy
+| `tui-o-writer` W20 Released placeholder answer (#7651) | `455e46496e` + W20 Released repair | Head: a TUI placeholder answer on a channel O released stays unposted (`W20ReleasedAnswered`, 645 states) | Fixed: a Released channel posts through Legacy, while Pending, Deferred and Committed keep the W20 wait and O settles once after adoption; 693 states. [Report](tui-o-writer/w20-released-legacy.report.md) |

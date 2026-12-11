@@ -22,6 +22,7 @@ use crate::services::agent_protocol::{RuntimeHandoffKind, TaskNotificationKind};
 use crate::services::cluster::stream_relay::RelaySinkError;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::channel_policy::ClaimReason;
 use crate::services::tui_o::cutover::{BodyClaim, BodySite, claim_then_send_at};
 use serenity::model::id::{ChannelId, MessageId};
 
@@ -172,10 +173,12 @@ pub(super) fn o_answer(
     card: Option<MessageId>,
     placeholder: bool,
 ) -> Result<Option<bool>, RelaySinkError> {
-    let o_owns = claim
-        .peek_o_owns_tui_output_for_channel()
+    let peeked = claim
+        .peek_claimed()
         .map_err(|error| RelaySinkError::Transient(format!("TUI output identity held: {error}")))?;
-    let tui_answer = (placeholder
+    let o_owns = peeked.owned;
+    let o_adopts = peeked.reason != ClaimReason::Released;
+    let tui_answer = (placeholder && o_adopts
         || card.is_some() && delivery.task_notification_context.is_some())
         && matches!(
             claim.runtime_kind(),

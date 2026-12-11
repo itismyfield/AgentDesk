@@ -200,6 +200,10 @@ impl<'a> BodyClaim<'a> {
         self.judge(Use::Peek).map(|claimed| claimed.owned)
     }
 
+    pub fn peek_claimed(self) -> Result<BodyClaimed, IdentityError> {
+        self.judge(Use::Peek)
+    }
+
     pub fn peek_o_owns_tui_output_for_channel(self) -> Result<bool, IdentityError> {
         self.peek()
     }
