@@ -166,7 +166,7 @@ fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
         }) else {
             continue;
         };
-        let digest = encoded_digest(&*passive)?;
+        let digest = passive.digest()?;
         items.push(Indexed { digest, ..item });
     }
     Ok(items)
