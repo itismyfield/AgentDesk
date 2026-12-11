@@ -169,7 +169,7 @@ fn source_matches(
 mod idle_evidence;
 
 enum TurnIdentity {
-    Claude(ClaudeStopTurnIdentity),
+    Claude(Box<ClaudeStopTurnIdentity>),
     Codex(CodexStopTurnIdentity),
 }
 
@@ -178,7 +178,7 @@ impl TurnIdentity {
     fn capture(provider: &ProviderKind, path: &str) -> Result<Option<Self>, ()> {
         match provider {
             ProviderKind::Claude => ClaudeStopTurnIdentity::capture(path)
-                .map(|identity| Some(Self::Claude(identity)))
+                .map(|identity| Some(Self::Claude(Box::new(identity))))
                 .ok_or(()),
             ProviderKind::Codex => {
                 CodexStopTurnIdentity::observe(Path::new(path)).map(|turn| turn.map(Self::Codex))

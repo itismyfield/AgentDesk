@@ -7,7 +7,7 @@ use super::interrupt_policy::{
 };
 use super::process_table::{pane_foreground_is_provider_wrapper, write_line_to_wrapper_fifo};
 use super::tmux_runtime_paths;
-use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::provider::CancelToken;
 use crate::services::tui_o::shadow::SourceBinding;
 use crate::services::tui_turn_state::TuiTurnState;
 use std::sync::Arc;
