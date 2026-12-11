@@ -242,8 +242,12 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
   (`ARCHITECTURE.md`, `change-surfaces.md` GIANT PATHS, route·worker inventory,
   env·CLI reference, user feature map)가 낡아도 PR은 실패하지 않는다.
 - `.github/workflows/regen-docs.yml`이 main push(경로 필터)·주간 schedule·수동 실행으로
-  생성 문서를 재생성하고, drift가 있으면 maintenance PR을 열어 auto-merge(squash)로 둔다.
-  `cancel-in-progress: true`라 마지막 main만 재생성한다.
+  생성 문서를 재생성한다. drift가 있으면 단일 브랜치 `regen-docs/main`을 최신 main 결과로
+  덮어쓰고 maintenance PR에 auto-merge(squash)를 건다. 최신 main에 drift가 없으면 열린
+  maintenance PR을 닫는다. `cancel-in-progress: true`라 마지막 main만 재생성한다.
+- 인증은 저장소 secret `REGEN_DOCS_TOKEN`(contents·pull requests 쓰기)으로 한다.
+  `GITHUB_TOKEN`으로 만든 PR은 `CI required`를 무인 실행하지 못한다. secret이 없으면
+  워크플로가 checkout에서 실패한다.
 
 ### Script checks Python runtime
 

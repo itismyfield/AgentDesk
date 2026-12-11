@@ -6,12 +6,23 @@ on:
     paths:
       - "src/**"
       - "docs/data/**"
+      - "docs/user-feature-map.rows.yaml"
+      - "tests/e2e/tui_relay/scenarios/**"
+      - "scripts/e2e/tui_relay/**"
       - "scripts/generate_inventory_docs.py"
       - "scripts/generate_env_reference.py"
       - "scripts/generate_cli_reference.py"
+      - "scripts/generate_user_feature_map.py"
       - "scripts/env_descriptions.py"
       - "scripts/rust_lex.py"
       - "scripts/rust_cfg.py"
+      - "ARCHITECTURE.md"
+      - "docs/agent-maintenance/change-surfaces.md"
+      - "docs/user-feature-map.md"
+      - "docs/generated/route-inventory.md"
+      - "docs/generated/worker-inventory.md"
+      - "docs/generated/env-reference.md"
+      - "docs/generated/cli-reference.md"
   workflow_dispatch:
   schedule:
     - cron: "0 1 * * 1"
@@ -21,18 +32,24 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   regen:
     name: Regen inventory docs
     runs-on: ubuntu-24.04
+    env:
+      GENERATED_DOCS: >-
+        ARCHITECTURE.md docs/agent-maintenance/change-surfaces.md docs/user-feature-map.md
+        docs/generated/route-inventory.md docs/generated/worker-inventory.md
+        docs/generated/env-reference.md docs/generated/cli-reference.md
+      REGEN_BRANCH: regen-docs/main
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
+          token: ${{ secrets.REGEN_DOCS_TOKEN }}
 
       - name: Configure git identity
         run: |
@@ -41,9 +58,11 @@ jobs:
 
       - name: Generate inventory docs
         run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
           python3 scripts/generate_inventory_docs.py --review-docs-only --sync-giant-docs
           python3 scripts/generate_env_reference.py
           python3 scripts/generate_cli_reference.py
+          python3 scripts/generate_user_feature_map.py --write --base-ref HEAD
 
       - name: Detect tracked-doc drift
         id: drift
@@ -51,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           drift_status=0
-          git diff --quiet -- ARCHITECTURE.md docs/agent-maintenance/change-surfaces.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md || drift_status=$?
+          git diff --quiet -- $GENERATED_DOCS || drift_status=$?
           if [ "$drift_status" -eq 0 ]; then
             echo "has_drift=false" >> "$GITHUB_OUTPUT"
             echo "Tracked inventory docs are up to date."
@@ -61,32 +80,31 @@ jobs:
             exit "$drift_status"
           fi
 
-      - name: Open maintenance PR with regenerated docs
-        if: steps.drift.outputs.has_drift == 'true'
+      - name: Publish latest main regeneration
         env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.sha }}
-          SERVER_URL: ${{ github.server_url }}
-          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.REGEN_DOCS_TOKEN }}
+          HAS_DRIFT: ${{ steps.drift.outputs.has_drift }}
         shell: bash
         run: |
           set -euo pipefail
-          short_sha="${BASE_SHA:0:7}"
-          branch="regen-docs/${short_sha}"
-
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-            echo "Branch $branch already exists on remote; another regen run handled it."
+          short_sha="$(git rev-parse --short HEAD)"
+          open_pr=false
+          if gh pr view "$REGEN_BRANCH" --json state --jq .state 2>/dev/null | grep -qx OPEN; then
+            open_pr=true
+          fi
+          if [ "$HAS_DRIFT" != true ]; then
+            if [ "$open_pr" = true ]; then
+              gh pr close "$REGEN_BRANCH" --delete-branch --comment "main ${short_sha} already has current generated docs."
+            fi
             exit 0
           fi
-
-          git checkout -b "$branch"
-          git add ARCHITECTURE.md docs/agent-maintenance/change-surfaces.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md
+          git switch -C "$REGEN_BRANCH"
+          git add -- $GENERATED_DOCS
           git commit -m "chore: regenerate generated docs after main ${short_sha}"
-          git push -u origin "$branch"
-
-          gh pr create \
-            --base main \
-            --head "$branch" \
-            --title "chore: regenerate generated docs (${short_sha})" \
-            --body "Generated docs regenerated after main [\`${short_sha}\`](${SERVER_URL}/${REPOSITORY}/commit/${BASE_SHA})."
-          gh pr merge "$branch" --auto --squash
+          git push --force origin "HEAD:refs/heads/$REGEN_BRANCH"
+          if [ "$open_pr" != true ]; then
+            gh pr create --base main --head "$REGEN_BRANCH" \
+              --title "chore: regenerate generated docs" \
+              --body "Generated docs regenerated after the latest main. Each main push replaces this branch."
+          fi
+          gh pr merge "$REGEN_BRANCH" --auto --squash
