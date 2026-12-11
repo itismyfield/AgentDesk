@@ -131,7 +131,7 @@ impl RoutineStore {
         let should_update_next_due_at =
             !from_hook && (close.next_due_at.should_update() || scheduled_next_due_at.is_some());
         let checkpoint =
-            checkpoint::preserve_quiet_until(checkpoint, quiet_until, previous_checkpoint);
+            checkpoint::preserve_engine_state(checkpoint, quiet_until, previous_checkpoint);
 
         let routine_updated = sqlx::query(
             r#"

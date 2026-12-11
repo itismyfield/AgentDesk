@@ -17,6 +17,10 @@ pub(super) fn clock_override() -> Option<DateTime<Utc>> {
     None
 }
 
+pub(super) fn now() -> DateTime<Utc> {
+    clock_override().unwrap_or_else(Utc::now)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Window {

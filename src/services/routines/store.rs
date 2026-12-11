@@ -1,6 +1,7 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
 mod automation_inventory;
+mod conditional;
 mod definition_reads;
 mod definition_writes;
 mod execution_modes;
@@ -319,6 +320,7 @@ impl RoutineStore {
                    created_at, updated_at
             FROM routines
             WHERE status = 'paused'
+              AND checkpoint #>> '{$adk,once_completed}' IS DISTINCT FROM 'true'
               AND updated_at < $1
             ORDER BY updated_at ASC
             LIMIT 500

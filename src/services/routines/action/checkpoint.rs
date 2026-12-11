@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::without_engine_state;
 
@@ -42,34 +42,62 @@ pub(in crate::services::routines) fn settled_checkpoint(
     }
 }
 
-pub(in crate::services::routines) fn preserve_quiet_until(
+pub(in crate::services::routines) fn preserve_engine_state(
     checkpoint: Option<Value>,
     until: Option<DateTime<Utc>>,
     previous: Option<Value>,
 ) -> Option<Value> {
-    if let Some(until) = until {
-        let checkpoint = checkpoint.or_else(|| previous.and_then(script_checkpoint));
-        return Some(with_quiet_until(checkpoint, until));
+    if checkpoint.is_none() && until.is_none() {
+        return None;
     }
-    let checkpoint = checkpoint?;
-    Some(match quiet_until(previous.as_ref()) {
-        Some(until) => with_quiet_until(Some(checkpoint), until),
-        None => checkpoint,
-    })
+    let mut state = engine_state(previous.as_ref());
+    if let Some(until) = until {
+        state.insert("quiet_until".into(), json!(until));
+    }
+    let checkpoint = checkpoint.or_else(|| previous.and_then(script_checkpoint));
+    if state.is_empty() {
+        checkpoint
+    } else {
+        Some(with_engine_state(checkpoint, state))
+    }
+}
+
+pub(in crate::services::routines) fn engine_state(
+    checkpoint: Option<&Value>,
+) -> Map<String, Value> {
+    let mut state = checkpoint
+        .and_then(|value| value["$adk"].as_object())
+        .cloned()
+        .unwrap_or_default();
+    state.remove("checkpoint");
+    state
 }
 
 pub(in crate::services::routines) fn with_quiet_until(
     checkpoint: Option<Value>,
     until: DateTime<Utc>,
 ) -> Value {
+    with_engine_state(
+        checkpoint,
+        Map::from_iter([("quiet_until".into(), json!(until))]),
+    )
+}
+
+pub(in crate::services::routines) fn with_engine_state(
+    checkpoint: Option<Value>,
+    mut state: Map<String, Value>,
+) -> Value {
     match checkpoint {
         Some(Value::Object(mut object)) => {
-            object.insert("$adk".into(), json!({"quiet_until": until}));
+            object.insert("$adk".into(), Value::Object(state));
             Value::Object(object)
         }
-        // An array with zero or one entries preserves absence and arbitrary JSON values.
         payload => {
-            json!({"$adk": {"quiet_until": until, "checkpoint": payload.into_iter().collect::<Vec<_>>()}})
+            state.insert(
+                "checkpoint".into(),
+                json!(payload.into_iter().collect::<Vec<_>>()),
+            );
+            json!({"$adk": state})
         }
     }
 }

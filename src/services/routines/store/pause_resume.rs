@@ -24,7 +24,8 @@ impl RoutineStore {
             r#"
             UPDATE routines
             SET status = 'paused',
-                pause_reason = $2,
+                pause_reason = CASE WHEN checkpoint #>> '{$adk,once_completed}' = 'true'
+                                    THEN pause_reason ELSE $2 END,
                 updated_at = NOW()
             WHERE id = $1
               AND status IN ('enabled', 'paused')
@@ -65,6 +66,7 @@ impl RoutineStore {
                     FROM routines
                     WHERE id = $1
                       AND status = 'paused'
+                      AND checkpoint #>> '{$adk,once_completed}' IS DISTINCT FROM 'true'
                     FOR UPDATE
                     "#,
                 )
@@ -92,6 +94,8 @@ impl RoutineStore {
                     UPDATE routines
                     SET status = 'enabled',
                         pause_reason = NULL,
+                        checkpoint = CASE WHEN checkpoint #> '{$adk,check_failures}' IS NOT NULL
+                                          THEN checkpoint #- '{$adk,check_failures}' ELSE checkpoint END,
                         updated_at = NOW()
                     WHERE id = $1
                       AND status = 'paused'
@@ -111,10 +115,13 @@ impl RoutineStore {
                 UPDATE routines
                 SET status = 'enabled',
                     pause_reason = NULL,
+                    checkpoint = CASE WHEN checkpoint #> '{$adk,check_failures}' IS NOT NULL
+                                          THEN checkpoint #- '{$adk,check_failures}' ELSE checkpoint END,
                     next_due_at = $2,
                     updated_at = NOW()
                 WHERE id = $1
                   AND status = 'paused'
+                  AND checkpoint #>> '{$adk,once_completed}' IS DISTINCT FROM 'true'
                 "#,
             )
             .bind(routine_id)

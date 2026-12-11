@@ -488,7 +488,7 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
             "yes x | head -c 90000; yes e | head -c 90000 >&2",
             "complete",
         ),
-        ("slow", "exec sleep 60", "complete"),
+        ("slow", "exec sleep 60", "skip"),
     ] {
         let entry = format!("{mode}.sh");
         let path = root.path().join(&entry);
@@ -543,7 +543,10 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
             assert_eq!(result["stdoutTruncated"], true);
         }
         if mode == "slow" {
-            assert_eq!(runs[0].result_json.as_ref().unwrap()["status"], "timeout");
+            assert_eq!(
+                runs[0].result_json.as_ref().unwrap()["check"]["status"],
+                "timeout"
+            );
             assert!(start.elapsed() < WAIT_CAP);
         }
     }
@@ -811,8 +814,6 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
                     && ctx.trigger.body.value === 42 && !ctx.checkpoint?.$adk)
                     return {action:"agent", prompt:"received", checkpoint:{$adk:"ignored", accepted:true},
                             nextDueAt:"2100-01-01T00:00:00Z"};
-                if (ctx.trigger?.source === "check" && ctx.trigger.status === "error")
-                    return {action:"complete", result:{checkRan:true}};
                 throw new Error("unexpected trigger");
             }
         });
@@ -893,7 +894,9 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     let runs = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
         .await
         .unwrap();
-    assert_eq!(runs[0].result_json, Some(json!({"checkRan":true})));
+    let result = runs[0].result_json.as_ref().unwrap();
+    assert_eq!(result["reason"], "check_failed");
+    assert_eq!(result["check"]["error"], "entrypoint_invalid");
     let (status, _, updated) = conditional_request(
         &app,
         "PATCH",

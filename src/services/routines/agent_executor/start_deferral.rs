@@ -180,6 +180,10 @@ pub(super) enum StartFailure {
     },
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("routine condition expired before turn start")]
+pub(super) struct ConditionalExpired;
+
 impl StartFailure {
     /// A transient error gets here only after its deferral window closed.
     pub(super) fn of(error: &anyhow::Error, shared_primary: bool) -> Self {
@@ -187,6 +191,12 @@ impl StartFailure {
             status: "thread_unavailable",
             thread: Some(why),
         };
+        if error.is::<ConditionalExpired>() {
+            return Self::Final {
+                status: "expired",
+                thread: None,
+            };
+        }
         if let Some(setup) = error.downcast_ref::<ThreadSetupError>() {
             return thread(match setup.create_unconfirmed {
                 true => THREAD_CREATE_UNCONFIRMED,

@@ -274,6 +274,9 @@ impl RoutineAgentExecutor {
             execution_mode,
             ..start
         };
+        if store.conditional_expired(&claimed.run_id).await? {
+            return Err(start_deferral::ConditionalExpired.into());
+        }
         if let Some(started) = owner_input::custody::owned(self, store, &start, &planned).await? {
             return Ok(started);
         }

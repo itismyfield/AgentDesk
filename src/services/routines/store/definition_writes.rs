@@ -180,12 +180,10 @@ impl RoutineStore {
                 next_due_at = CASE WHEN $6 THEN $7 ELSE next_due_at END,
                 checkpoint = CASE
                     WHEN NOT $8 THEN checkpoint
-                    WHEN checkpoint #> '{$adk,quiet_until}' IS NULL THEN $9
+                    WHEN ((checkpoint->'$adk') - 'checkpoint') IS NULL THEN $9
                     WHEN jsonb_typeof($9::jsonb) = 'object' THEN
-                        $9 || jsonb_build_object('$adk', jsonb_build_object(
-                            'quiet_until', checkpoint #> '{$adk,quiet_until}'))
-                    ELSE jsonb_build_object('$adk', jsonb_build_object(
-                        'quiet_until', checkpoint #> '{$adk,quiet_until}',
+                        $9 || jsonb_build_object('$adk', (checkpoint->'$adk') - 'checkpoint')
+                    ELSE jsonb_build_object('$adk', checkpoint->'$adk' || jsonb_build_object(
                         'checkpoint', CASE WHEN $9 IS NULL THEN '[]'::jsonb ELSE jsonb_build_array($9) END))
                 END,
                 -- A new agent or provider gets its own thread under its own channel.

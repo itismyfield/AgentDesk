@@ -1,6 +1,7 @@
+use super::conditional::{self, ConditionalPolicy};
 use super::*;
 use crate::services::routines::action::checkpoint;
-use crate::services::routines::{check_window, run_diagnostics, trigger};
+use crate::services::routines::{check_window, run_diagnostics};
 
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
@@ -33,32 +34,34 @@ pub async fn execute_claimed_script_run(
             fresh_context_guaranteed: false,
         }));
     }
+    let policy = match ConditionalPolicy::read(script.as_ref().ok()) {
+        Ok(policy) => policy,
+        Err(action) => {
+            return close_action(
+                store,
+                agent_executor,
+                claimed,
+                action,
+                pause_on_terminal_failure,
+            )
+            .await;
+        }
+    };
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;
+    let mut hash = None;
     let mut quiet_until = None;
     if !from_hook
         && let Ok(script) = &script
         && script.metadata.get("check").is_some()
     {
-        let script = script.clone();
-        let clock_override = check_window::clock_override();
-        let previous_quiet_until = checkpoint::quiet_until(claimed.checkpoint.as_ref());
-        match tokio::task::spawn_blocking(move || {
-            let window_end = check_window::allow_check(
-                &script.metadata["check"],
-                clock_override.unwrap_or_else(chrono::Utc::now),
-                previous_quiet_until,
-            )?;
-            Ok::<_, &'static str>((trigger::run_check(&script), window_end))
-        })
-        .await?
-        {
-            Ok((result, window_end)) => {
-                trigger = Some(result);
-                quiet_until = window_end;
+        match conditional::check(store, &claimed, script.clone()).await? {
+            Ok(check) => {
+                trigger = Some(check.trigger);
+                hash = check.hash;
+                quiet_until = check.quiet_until;
             }
-            Err(reason) => {
-                let action = RoutineAction::validate(json!({"action": "skip", "reason": reason}))?;
+            Err(action) => {
                 return close_action(
                     store,
                     agent_executor,
@@ -168,8 +171,8 @@ pub async fn execute_claimed_script_run(
         },
         agent,
         checkpoint,
-        trigger,
-        now: check_window::clock_override().unwrap_or_else(chrono::Utc::now),
+        trigger: trigger.clone(),
+        now: check_window::now(),
         observations,
         automation_inventory,
         limits: ObservationLimits::default(),
@@ -224,6 +227,13 @@ pub async fn execute_claimed_script_run(
             }));
         }
     };
+    if matches!(action, RoutineAction::Agent { .. })
+        && let Some(skip) = policy
+            .authorize(store, &claimed, trigger.as_ref(), hash.as_deref())
+            .await?
+    {
+        action = skip;
+    }
     run_diagnostics::action(
         store,
         &claimed,
