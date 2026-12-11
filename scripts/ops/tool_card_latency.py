@@ -9,23 +9,26 @@ from statistics import median
 
 
 CARD_SUFFIX = "#card"
+ToolKey = tuple[int, str, str]
 
 
 @dataclass
 class Samples:
     calls: int = 0
+    ambiguous: int = 0
     seconds: list[float] = field(default_factory=list)
 
     def report(self, label: str) -> str:
         ordered = sorted(self.seconds)
         n = len(ordered)
         prefix = f"{label} n={n}"
-        if not n:
-            return f"{prefix} p50=- p95=- max=- unposted={self.calls}"
+        suffix = f"unposted={self.calls - n} ambiguous={self.ambiguous}"
+        if not n or self.ambiguous:
+            return f"{prefix} p50=- p95=- max=- {suffix}"
         p95 = ordered[ceil(0.95 * n) - 1]
         return (
             f"{prefix} p50={median(ordered):.6f}s p95={p95:.6f}s "
-            f"max={ordered[-1]:.6f}s unposted={self.calls - n}"
+            f"max={ordered[-1]:.6f}s {suffix}"
         )
 
 
@@ -34,28 +37,17 @@ def timestamp(value: str) -> datetime:
     return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
 
 
-def close_run(pending: dict[str, datetime | None], closing_key: str) -> list[datetime]:
-    if closing_key not in pending:
-        return []
-    members = []
-    for key in list(pending):
-        called_at = pending.pop(key)
-        if called_at is not None:
-            members.append(called_at)
-        if key == closing_key:
-            break
-    return members
-
-
 def measure(
     path: Path,
     since: datetime | None,
     until: datetime | None,
     channels: defaultdict[int, Samples],
 ) -> None:
-    pending: defaultdict[tuple[int, str], dict[str, datetime | None]] = defaultdict(dict)
-    cards: dict[tuple[int, str, str], list[datetime]] = {}
-    attempts: dict[int, tuple[int, str, str]] = {}
+    calls: dict[ToolKey, tuple[int, datetime]] = {}
+    boundaries: set[ToolKey] = set()
+    attempts: dict[int, ToolKey] = {}
+    receipts: dict[ToolKey, datetime] = {}
+    last_receipt: dict[tuple[int, str], int] = {}
     if path.parent.name.isdecimal():
         channels[int(path.parent.name)]
 
@@ -63,20 +55,15 @@ def measure(
         for line_number, raw in enumerate(ledger, 1):
             if not raw.endswith(b"\n"):
                 break
-            error_detail = "invalid ledger record"
             try:
                 row = json.loads(raw)
                 entry = row["entry"]
                 kind = entry["type"]
                 if kind == "posted":
                     card = attempts.pop(entry["serial"], None)
-                    if card is not None and card in cards:
-                        posted_at = timestamp(row["at"])
-                        delays = [(posted_at - at).total_seconds() for at in cards.pop(card)]
-                        if any(delay < 0 for delay in delays):
-                            error_detail = "posted receipt predates its tool record"
-                            raise ValueError(error_detail)
-                        channels[card[0]].seconds.extend(delays)
+                    if card is not None:
+                        receipts.setdefault(card, timestamp(row["at"]))
+                        last_receipt[card[:2]] = line_number
                     continue
                 if kind not in ("excluded", "prepared"):
                     continue
@@ -87,35 +74,43 @@ def measure(
                 if key["kind"] != "tool":
                     continue
                 provider, native_key = key["provider"], key["native_key"]
-                run = pending[channel, provider]
                 reason = entry["reason"] if kind == "excluded" else None
                 if reason in ("tool_call_card", "tool_call_panel"):
                     at = timestamp(row["at"])
                     selected = (since is None or since <= at) and (until is None or at < until)
                     if selected:
                         samples.calls += 1
-                    if reason == "tool_call_card":
-                        run[native_key] = at if selected else None
+                        if reason == "tool_call_card":
+                            calls[channel, provider, native_key] = line_number, at
                 elif native_key.endswith(CARD_SUFFIX) and (
                     kind == "prepared" or reason == "tool_card_empty"
                 ):
-                    card = (channel, provider, native_key)
-                    if card not in cards:
-                        members = close_run(run, native_key.removesuffix(CARD_SUFFIX))
-                        if kind == "prepared" and members:
-                            cards[card] = members
-                    if kind == "prepared" and card in cards:
+                    card = (channel, provider, native_key.removesuffix(CARD_SUFFIX))
+                    boundaries.add(card)
+                    if kind == "prepared":
                         attempts[entry["serial"]] = card
             except (AttributeError, KeyError, TypeError, ValueError):
-                raise ValueError(f"{path}:{line_number}: {error_detail}") from None
+                raise ValueError(f"{path}:{line_number}: invalid ledger record") from None
+
+    for key, (line_number, called_at) in calls.items():
+        samples = channels[key[0]]
+        posted_at = receipts.get(key)
+        if posted_at is not None:
+            delay = (posted_at - called_at).total_seconds()
+            if delay < 0:
+                raise ValueError(f"{path}:{line_number}: posted receipt predates its tool record")
+            samples.seconds.append(delay)
+        elif key not in boundaries and line_number < last_receipt.get(key[:2], 0):
+            samples.ambiguous += 1
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(
         description="Measure seconds from tui_o tool-call records to the first card receipt. "
-        "n counts posted calls. p50 is the median and p95 uses nearest rank.",
+        "n counts calls with confirmed receipts. p50 is the median and p95 uses nearest rank.",
         epilog="ISO timestamps without an offset use UTC. The window selects tool records. "
-        "Receipts after --until still count. Tool calls routed to the panel count as unposted.",
+        "Receipts after --until still count. Unposted counts calls without confirmed receipts. "
+        "Ambiguous card membership suppresses latency statistics and exits with status 2.",
     )
     parser.add_argument("ledgers", metavar="ledger.jsonl", type=Path, nargs="+")
     parser.add_argument("--since", metavar="ISO", type=timestamp, help="inclusive tool-record start")
@@ -135,9 +130,11 @@ def main() -> None:
     for channel, samples in sorted(channels.items()):
         print(samples.report(f"channel={channel}"))
         total.calls += samples.calls
+        total.ambiguous += samples.ambiguous
         total.seconds.extend(samples.seconds)
     print(total.report("total"))
+    return 2 if total.ambiguous else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
