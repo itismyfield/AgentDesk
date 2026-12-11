@@ -251,8 +251,11 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         sleep: &|interval| elapsed.set(elapsed.get() + interval),
     };
     let returned_clearance = TeardownClearance::returned(
-        crate::services::herdr_launch::TmuxCreatePermit::from_policy(None, ProviderKind::Claude)
-            .ok(),
+        crate::services::session_host::thread_launch::policy_tmux_create_permit(
+            None,
+            ProviderKind::Claude,
+        )
+        .ok(),
     );
     let error = execute_streaming_local_tui_tmux(
         "hello",
@@ -390,7 +393,7 @@ esac
                     .unwrap();
                 let (tx, _rx) = std::sync::mpsc::channel();
                 let returned_clearance = TeardownClearance::returned(
-                    crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+                    crate::services::session_host::thread_launch::policy_tmux_create_permit(
                         None,
                         ProviderKind::Claude,
                     )

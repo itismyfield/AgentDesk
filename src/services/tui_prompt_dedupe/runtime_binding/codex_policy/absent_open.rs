@@ -60,9 +60,19 @@ pub(super) fn candidate_under(authority: &TmuxSourceAuthority<'_>) -> Option<Cap
 }
 
 pub(super) fn scoped_context(context: &BindingContext, tmux: &str) -> bool {
+    use crate::services::provider_hosting::{
+        ProviderSessionDriver, resolve_provider_session_selection_with_channel,
+    };
     local_context(context, tmux)
+        && !crate::services::herdr_launch::herdr_canary(CANARY_CHANNEL)
         && runtime_markers_match(tmux)
-        && crate::services::discord::codex_absence::is_local_codex_tui_channel(CANARY_CHANNEL)
+        && resolve_provider_session_selection_with_channel(
+            &crate::services::provider::ProviderKind::Codex,
+            true,
+            Some(CANARY_CHANNEL),
+        )
+        .driver
+            == ProviderSessionDriver::TuiHosting
 }
 
 fn local_context(context: &BindingContext, tmux: &str) -> bool {

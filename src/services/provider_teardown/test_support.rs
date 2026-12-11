@@ -170,8 +170,8 @@ impl FakeTmux {
 }
 
 use super::TeardownClearance;
-use crate::services::herdr_launch::TmuxCreatePermit;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::thread_launch::policy_tmux_create_permit;
 use crate::services::session_host::{
     AutomaticEffect, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource,
     SessionTargetInput, StateChange, clear_legacy_session, resolve_session_target,
@@ -199,7 +199,7 @@ pub fn cleared_for(name: &str, channel: Option<u64>, provider: ProviderKind) -> 
         effect: AutomaticEffect::Kill,
         observed: None,
     };
-    let permit = TmuxCreatePermit::from_policy(channel, provider).ok();
+    let permit = policy_tmux_create_permit(channel, provider).ok();
     TeardownClearance::cleared(
         clear_legacy_session(&target, change).expect("legacy row"),
         permit,
@@ -215,7 +215,7 @@ pub fn refusals_for(
     channel: Option<u64>,
     provider: ProviderKind,
 ) -> Vec<(&'static str, Option<TeardownClearance>)> {
-    let permit = TmuxCreatePermit::from_policy(channel, provider.clone()).ok();
+    let permit = policy_tmux_create_permit(channel, provider.clone()).ok();
     vec![
         ("refused", Some(TeardownClearance::refused("kept", permit))),
         ("missing clearance", None),

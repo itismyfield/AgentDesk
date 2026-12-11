@@ -76,8 +76,8 @@ pub(super) fn execute_observed(
         compact_token_limit,
         force_fresh_provider_session,
     } = turn;
-    let create_permit = crate::services::provider_teardown::require_tmux_create_permit(
-        teardown,
+    let create_permit = crate::services::herdr_launch::TmuxCreatePermit::require(
+        teardown.map(|clearance| clearance.create_permit()),
         report_channel_id,
         ProviderKind::Codex,
     )?;

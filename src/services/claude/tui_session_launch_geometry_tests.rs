@@ -72,7 +72,7 @@ impl Lab {
     fn launch(&self, tmux: &str, channel: Option<u64>) -> Result<(), String> {
         let dir = self.root.path().to_str().unwrap();
         let id = "11111111-1111-4111-8111-111111111111";
-        let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+        let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
             channel,
             crate::services::provider::ProviderKind::Claude,
         )?;

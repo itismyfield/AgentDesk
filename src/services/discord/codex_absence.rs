@@ -25,17 +25,6 @@ enum ObservationKind {
     },
 }
 
-pub(crate) fn is_local_codex_tui_channel(channel: u64) -> bool {
-    !crate::services::session_host::thread_host::next_is_herdr(channel)
-        && resolve_provider_session_selection_with_channel(
-            &ProviderKind::Codex,
-            true,
-            Some(channel),
-        )
-        .driver
-            == ProviderSessionDriver::TuiHosting
-}
-
 fn local_tui(channel: u64, tmux: &str) -> bool {
     channel != 0
         && !tmux.trim().is_empty()
@@ -49,7 +38,14 @@ fn local_tui(channel: u64, tmux: &str) -> bool {
                 false
             }
         }
-        && is_local_codex_tui_channel(channel)
+        && !crate::services::session_host::thread_host::next_is_herdr(channel)
+        && resolve_provider_session_selection_with_channel(
+            &ProviderKind::Codex,
+            true,
+            Some(channel),
+        )
+        .driver
+            == ProviderSessionDriver::TuiHosting
 }
 
 pub fn readiness(channel: u64, tmux: &str) -> Option<InflightObs> {

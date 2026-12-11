@@ -50,7 +50,7 @@ fn adopt_under_symlinked_home(via_alias: bool) -> IngressOutcome {
         ProviderKind::Codex,
     );
     SOURCE_MODE_TEST.with(|m| m.set(Some(CodexSourceMode::Verified)));
-    let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+    let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
         Some(CANARY_CHANNEL),
         ProviderKind::Codex,
     )

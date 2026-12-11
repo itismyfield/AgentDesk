@@ -1639,8 +1639,8 @@ fn execute_streaming_local_tui_tmux(
     hook_endpoint: String,
 ) -> Result<(), String> {
     host_gate::tmux_turn_admitted(tmux_session_name)?;
-    let create_permit = crate::services::provider_teardown::require_tmux_create_permit(
-        teardown,
+    let create_permit = crate::services::herdr_launch::TmuxCreatePermit::require(
+        teardown.map(|clearance| clearance.create_permit()),
         report_channel_id,
         ProviderKind::Claude,
     )?;
@@ -2483,8 +2483,8 @@ fn execute_streaming_local_tmux(
     // Clean up any leftover files in both persistent and legacy locations.
     let fence = publisher_observation.acquire()?;
     fence.validate_tmux_publisher(tmux_session_name)?;
-    crate::services::provider_teardown::require_tmux_create_permit(
-        teardown,
+    crate::services::herdr_launch::TmuxCreatePermit::require(
+        teardown.map(|clearance| clearance.create_permit()),
         report_channel_id,
         ProviderKind::Claude,
     )?;

@@ -90,7 +90,7 @@ pub fn prepare_and_create_claude_tui_session_for_test(
     ),
     String,
 > {
-    let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+    let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
         Some(channel_id),
         ProviderKind::Claude,
     )?;
@@ -545,7 +545,7 @@ mod tests {
         let dir = "/private/tmp";
         let cwd = std::path::Path::new(dir);
         let id = "11111111-1111-4111-8111-111111111111";
-        let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+        let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
             None,
             crate::services::provider::ProviderKind::Claude,
         )
@@ -620,7 +620,7 @@ mod herdr_off_tests {
         let id = "11111111-1111-4111-8111-111111111111";
         let dir = root.path().to_str().unwrap();
         let run = |tmux: &str, channel| {
-            let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+            let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
                 Some(channel),
                 crate::services::provider::ProviderKind::Claude,
             )?;
@@ -817,7 +817,7 @@ mod herdr_env_tests {
 
         let run_tmux = |tag: &str, native: (&str, Option<&Path>), channel, inherited_mode| {
             let name = format!("AgentDesk-claude-{tag}");
-            let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+            let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
                 channel,
                 crate::services::provider::ProviderKind::Claude,
             )

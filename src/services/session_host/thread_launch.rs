@@ -8,9 +8,10 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, TmuxCreatePermit};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::{
-    expected_owner, is_live_thread_endpoint, returned, thread_location_matches,
+    expected_owner, is_live_thread_endpoint, read_row, returned, thread_location_matches,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,4 +184,54 @@ pub(super) fn cached_host(policy: PolicyHost, execution: &Execution) -> NextHost
         }
         _ => NextHost::Tmux,
     }
+}
+
+impl ThreadLaunch {
+    pub fn tmux_create_permit(
+        &self,
+        channel_id: Option<u64>,
+        provider: ProviderKind,
+    ) -> Result<TmuxCreatePermit, &'static str> {
+        match self {
+            Self::Tmux => Ok(TmuxCreatePermit::granted(channel_id, provider)),
+            Self::Herdr { .. } | Self::Hold(_) => Err(HERDR_NOT_ADMITTED),
+        }
+    }
+}
+
+pub fn policy_tmux_create_permit(
+    channel_id: Option<u64>,
+    provider: ProviderKind,
+) -> Result<TmuxCreatePermit, &'static str> {
+    let Some(channel) = channel_id else {
+        return Ok(TmuxCreatePermit::granted(None, provider));
+    };
+    match parent_policy(channel) {
+        PolicyHost::Tmux => Ok(TmuxCreatePermit::granted(Some(channel), provider)),
+        PolicyHost::Herdr { .. } | PolicyHost::Unknown(_) => Err(HERDR_NOT_ADMITTED),
+    }
+}
+
+pub async fn turn_tmux_create_permit(
+    pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+    channel_id: u64,
+    session_key: Option<&str>,
+) -> Option<TmuxCreatePermit> {
+    let row = match parent_policy(channel_id) {
+        PolicyHost::Herdr {
+            via_parent: Some(_),
+            ..
+        } => read_row(pool, session_key).await,
+        PolicyHost::Tmux
+        | PolicyHost::Unknown(_)
+        | PolicyHost::Herdr {
+            via_parent: None, ..
+        } => Ok(None),
+    };
+    let key = session_key.unwrap_or_default();
+    ThreadLaunchFacts::from_observation(channel_id, key, &row)
+        .judge(provider)
+        .tmux_create_permit(Some(channel_id), provider.clone())
+        .ok()
 }

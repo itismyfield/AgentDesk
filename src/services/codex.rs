@@ -1433,8 +1433,8 @@ fn execute_streaming_local_tmux(
     compact_token_limit: Option<u64>,
     force_fresh_provider_session: bool,
 ) -> Result<(), String> {
-    let create_permit = crate::services::provider_teardown::require_tmux_create_permit(
-        teardown,
+    let create_permit = crate::services::herdr_launch::TmuxCreatePermit::require(
+        teardown.map(|clearance| clearance.create_permit()),
         report_channel_id,
         ProviderKind::Codex,
     )?;

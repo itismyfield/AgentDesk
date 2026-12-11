@@ -3,9 +3,9 @@
 
 use sqlx::PgPool;
 
-use crate::services::herdr_launch::TmuxCreatePermit;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_teardown::TeardownClearance;
+use crate::services::session_host::thread_launch::turn_tmux_create_permit;
 
 pub(super) async fn for_turn(
     pool: Option<&PgPool>,
@@ -15,7 +15,7 @@ pub(super) async fn for_turn(
     tmux_name: Option<&str>,
 ) -> Option<TeardownClearance> {
     let tmux_name = tmux_name?;
-    let create_permit = TmuxCreatePermit::for_turn(pool, provider, channel_id, session_key).await;
+    let create_permit = turn_tmux_create_permit(pool, provider, channel_id, session_key).await;
     let Some(session_key) = session_key else {
         tracing::warn!(
             tmux_name,

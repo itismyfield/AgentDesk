@@ -1,7 +1,6 @@
 //! Host-guard verdict a provider turn carries into its sync tmux teardown sites.
 
-use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, TmuxCreatePermit};
-use crate::services::provider::ProviderKind;
+use crate::services::herdr_launch::TmuxCreatePermit;
 use crate::services::session_host::ClearedHostSession;
 
 #[derive(Debug)]
@@ -57,28 +56,6 @@ impl TeardownClearance {
 
     pub fn create_permit(&self) -> Option<&TmuxCreatePermit> {
         self.create_permit.as_ref()
-    }
-
-    pub fn tmux_create_permit(
-        &self,
-        channel_id: Option<u64>,
-        provider: &ProviderKind,
-    ) -> Result<&TmuxCreatePermit, &'static str> {
-        self.create_permit
-            .as_ref()
-            .filter(|permit| permit.admits(channel_id, provider))
-            .ok_or(HERDR_NOT_ADMITTED)
-    }
-}
-
-pub fn require_tmux_create_permit(
-    clearance: Option<&TeardownClearance>,
-    channel_id: Option<u64>,
-    provider: ProviderKind,
-) -> Result<TmuxCreatePermit, &'static str> {
-    match clearance {
-        Some(clearance) => clearance.tmux_create_permit(channel_id, &provider).cloned(),
-        None => TmuxCreatePermit::from_policy(channel_id, provider),
     }
 }
 

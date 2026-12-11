@@ -335,7 +335,7 @@ fn execute_inner(
     let returned;
     if let TurnHost::Return(plan) = turn.host {
         return_to_tmux(&turn, plan)?;
-        let permit = crate::services::herdr_launch::TmuxCreatePermit::from_policy(
+        let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
             Some(turn.channel_id),
             turn.provider.clone(),
         )
