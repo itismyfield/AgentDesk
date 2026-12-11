@@ -312,12 +312,15 @@ async fn receipt_cap_preserves_queued_and_unconfirmed_inputs_across_adoption() {
         })
         .await
         .unwrap();
+    let mut withdrawn_receipts = Vec::new();
     for n in 0..256 {
         let withdrawn = original(8_000_000_000_000_002_000 + n, "withdrawn before admission");
+        let ticket = format!("withdrawn-{n}");
+        withdrawn_receipts.push(Ticket::new(&ticket).unwrap().receipt(&withdrawn));
         assert_eq!(
             handle
                 .settle_routine_input(
-                    (namespace.into(), format!("withdrawn-{n}")),
+                    (namespace.into(), ticket),
                     withdrawn,
                     json!({"origin":"routine"}),
                     false,
@@ -332,6 +335,14 @@ async fn receipt_cap_preserves_queued_and_unconfirmed_inputs_across_adoption() {
 
     let mut restored = Owner::adopt(path, namespace.into()).unwrap();
     assert_eq!(restored.snapshot.admission_receipts.len(), 256);
+    assert_eq!(
+        withdrawn_receipts
+            .iter()
+            .filter(|receipt| !restored.snapshot.admission_receipts.contains(receipt))
+            .count(),
+        2,
+        "overflow must remove only withdrawn inputs' receipts"
+    );
     for (input, raw) in [(&retained, "retained"), (&queued, "queued")] {
         let ticket = Ticket::new(raw).unwrap();
         assert!(
