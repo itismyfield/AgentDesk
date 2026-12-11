@@ -7,6 +7,7 @@ use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::outbound::delivery_record;
 use crate::services::discord::recovery_engine::o_cut_recorder::{start_watching, start_with};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use crate::services::tui_o::cutover::test_override::force_channels;
 use poise::serenity_prelude::ChannelId;
 
@@ -52,7 +53,7 @@ fn committed_row(
     let output = root.join(format!("o-anchor-{destination}.jsonl"));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(&output, [b'x'; 200]).unwrap();
-    let generation = crate::services::tmux_common::session_temp_path(&tmux, "generation");
+    let generation = session_host::session_temp_path(&tmux, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
     std::fs::write(&generation, "g").unwrap();
     let generation_mtime_ns =
