@@ -176,7 +176,7 @@ impl HerdrLaunchHost for PolicyHost {
             "user_create_outside_port"
         };
         self.events.lock().unwrap().push(event);
-        self.inner.reply.clone()
+        self.inner.reply.lock().unwrap().clone()
     }
 
     fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {

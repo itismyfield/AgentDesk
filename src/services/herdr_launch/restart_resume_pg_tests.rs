@@ -248,6 +248,8 @@ enum ResumeDrift {
     AfterPendingOwner,
     DeadTwice,
     DeadThenLate,
+    FreshUnsent,
+    FreshUnconfirmed,
 }
 
 async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
@@ -399,6 +401,13 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         });
     }
     let host = Arc::new(host);
+    let dead = matches!(
+        drift,
+        ResumeDrift::DeadTwice
+            | ResumeDrift::DeadThenLate
+            | ResumeDrift::FreshUnsent
+            | ResumeDrift::FreshUnconfirmed
+    );
     let drift_pool = pool.clone();
     let (logical, native) = (owner.logical_key.clone(), session_id.clone());
     let (drift_log, drift_binding) = (log.clone(), binding.clone());
@@ -416,7 +425,9 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             | ResumeDrift::AfterPendingTarget
             | ResumeDrift::AfterPendingOwner
             | ResumeDrift::DeadTwice
-            | ResumeDrift::DeadThenLate => (),
+            | ResumeDrift::DeadThenLate
+            | ResumeDrift::FreshUnsent
+            | ResumeDrift::FreshUnconfirmed => (),
             ResumeDrift::Owner => {
                 run(replace_hosted_owner(&drift_pool));
             }
@@ -447,10 +458,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
                 .unwrap();
             }
         }),
-        exited: AtomicBool::new(matches!(
-            drift,
-            ResumeDrift::DeadTwice | ResumeDrift::DeadThenLate
-        )),
+        exited: AtomicBool::new(dead),
         hooks: broadcast::channel(1).0,
     };
     let turn = HerdrTurn {
@@ -496,6 +504,8 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             | ResumeDrift::LegacyStatus
             | ResumeDrift::DeadTwice
             | ResumeDrift::DeadThenLate
+            | ResumeDrift::FreshUnsent
+            | ResumeDrift::FreshUnconfirmed
     ) {
         assert_eq!(host.creates.load(Ordering::SeqCst), 1, "{drift:?}: {error}");
         let exited = ports.exited.load(Ordering::SeqCst);
@@ -622,26 +632,30 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             assert_ne!(retry["target_version"], first["target_version"]);
         }
     }
-    if matches!(drift, ResumeDrift::DeadTwice | ResumeDrift::DeadThenLate) {
+    if dead {
         let late = matches!(drift, ResumeDrift::DeadThenLate);
+        let unconfirmed = matches!(drift, ResumeDrift::FreshUnconfirmed);
         let mut previous = marker_nonce.trim().to_owned();
         let mut launched = vec![];
-        for attempt in 0..3 {
+        for attempt in 0..if unconfirmed { 2 } else { 3 } {
             let lookup =
                 || load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(SESSION_KEY));
             let HostedLookup::Found(pending) = lookup().await else {
                 panic!("missing pending")
             };
-            assert_eq!(
-                crate::db::dispatched_sessions::hosted_execution::retire_pg(
-                    pool,
-                    &pending,
-                    &retry_owner,
-                    &previous
-                )
-                .await,
-                Ok(HostedCasOutcome::Written)
-            );
+            if matches!(&pending.record, HostedRecord::Known(row) if row.state == HostedState::Pending)
+            {
+                assert_eq!(
+                    crate::db::dispatched_sessions::hosted_execution::retire_pg(
+                        pool,
+                        &pending,
+                        &retry_owner,
+                        &previous
+                    )
+                    .await,
+                    Ok(HostedCasOutcome::Written)
+                );
+            }
             events::forget_channel_for_tests(channel);
             let HostedLookup::Found(retired) = lookup().await else {
                 panic!("missing retired")
@@ -670,6 +684,16 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
                 true => Err(EvidenceGap::NoneYet),
                 false => Ok(100),
             };
+            *host.reply.lock().unwrap() = match (attempt, drift) {
+                (1, ResumeDrift::FreshUnsent) => HerdrCreateOutcome::NotSent("injected".into()),
+                (1, ResumeDrift::FreshUnconfirmed) => HerdrCreateOutcome::CreatedUnconfirmed {
+                    pane_id: "resume-pane".into(),
+                    detail: "unclear input reply".into(),
+                },
+                _ => HerdrCreateOutcome::Created {
+                    pane_id: "resume-pane".into(),
+                },
+            };
             let error = launch(&next, 71).err().expect("no start was sent");
             assert_eq!(error.contains(":unproven"), unproven, "{error}");
             let current = std::fs::read_to_string(&marker).unwrap().trim().to_owned();
@@ -689,19 +713,22 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             }
             previous = current;
         }
-        assert_eq!(host.creates.load(Ordering::SeqCst), 4);
+        assert_eq!(host.creates.load(Ordering::SeqCst), launched.len() + 1);
         let notices: i64 =
             sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE content LIKE $1")
                 .bind(format!("%{}을 이어받지 못해%", &session_id[..8]))
                 .fetch_one(pool)
                 .await
                 .unwrap();
-        if late {
-            assert_eq!(launched, [true, true, true]);
-            assert_eq!(notices, 0);
-        } else {
-            assert_eq!(launched, [true, false, false]);
-            assert_eq!(notices, 1);
+        match late {
+            true => assert_eq!((launched.as_slice(), notices), (&[true, true, true][..], 0)),
+            false if unconfirmed => {
+                assert_eq!((launched.as_slice(), notices), (&[true, false][..], 1))
+            }
+            false => assert_eq!(
+                (launched.as_slice(), notices),
+                (&[true, false, false][..], 1)
+            ),
         }
     }
     events::forget_channel_for_tests(channel);
@@ -714,6 +741,24 @@ async fn claude_resume_whose_provider_exits_twice_starts_the_same_original_fresh
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::DeadTwice).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_fresh_decision_survives_an_unsent_create_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::FreshUnsent).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_fresh_decision_is_told_once_when_its_create_is_unconfirmed_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(
+        &db.connect_and_migrate().await,
+        ResumeDrift::FreshUnconfirmed,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
