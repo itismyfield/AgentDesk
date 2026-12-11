@@ -577,7 +577,7 @@ def classify(case):
     return ("failed" if failed else "passed"), 1 + retries
 
 
-def audit_worker(plan, index, wdir, policy_ids):
+def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
     row = {"index": index, "planned": len(planned), "executed": 0, "exit_code": None, "seconds": 0.0,
@@ -598,6 +598,8 @@ def audit_worker(plan, index, wdir, policy_ids):
     except (OSError, ValueError) as exc:
         bad("bad-identity", f"worker.json unreadable: {exc}")
         meta = None
+    if run_attempts is not None:
+        run_attempts[index] = None if meta is None else meta.get("run_attempt")
     if meta is not None:
         ident = plan["identity"]
         want = {"version": WORKER_VERSION, "worker": index, "plan_digest": plan["plan_digest"],
@@ -654,7 +656,7 @@ def audit_worker(plan, index, wdir, policy_ids):
     return problems, cases, row
 
 
-def audit(plan, results, census_cases=None):
+def audit(plan, results, census_cases=None, run_attempts=None):
     policy = {(e["binary_id"], e["test"]): e for e in plan["retry_policy"]}
     mode = retry_mode(plan)
     problems, rows, retry_pass, totals = [], [], [], {"planned": plan["universe_count"], "executed": 0,
@@ -665,7 +667,7 @@ def audit(plan, results, census_cases=None):
         problems.append({"worker": None, "kind": "unplanned-artifact", "detail": f"{name} is not in the plan"})
     for worker in plan["workers"]:
         found, cases, row = audit_worker(plan, worker["index"], results / f"worker-{worker['index']}",
-                                         set(policy))
+                                         set(policy), run_attempts)
         problems += found
         if census_cases is not None:
             census_cases.extend(cases)
@@ -719,13 +721,13 @@ def cmd_audit(args):
     except PlanError as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
-    cases = []
-    verdict = audit(plan, Path(args.results), cases)
+    cases, run_attempts = [], {}
+    verdict = audit(plan, Path(args.results), cases, run_attempts)
     Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
     if args.pr_scope_out:
         if "pr_scope" not in plan:
             raise PlanError("PR audit requires a PR scope layout")
-        pr_nextest.audit_observation(_SELF, args, plan, verdict, cases)
+        pr_nextest.audit_observation(_SELF, args, plan, verdict, cases, run_attempts)
     census_artifact(args, plan, verdict, cases)
     summary = render_summary(verdict)
     Path(args.summary_out).write_text(summary)
