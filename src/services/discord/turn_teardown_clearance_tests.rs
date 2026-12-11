@@ -139,154 +139,83 @@ async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
     let (herdr_parent, tmux_parent) = (8_118_701, 8_118_702);
     let _hosts = force_for_test(Some("test-node"), &[(herdr_parent, "test-node")]);
     let endpoint = herdr_endpoint(herdr_parent).unwrap();
-
-    let (bound_child, pending_child, unresolved_child, tmux_child, legacy_herdr_child) =
-        (8_118_711, 8_118_712, 8_118_713, 8_118_714, 8_118_715);
-    let _r1 = force_relation_for_test(
-        bound_child,
-        Relation::Child {
-            parent: herdr_parent,
-        },
-    );
-    let _r2 = force_relation_for_test(
-        pending_child,
-        Relation::Child {
-            parent: herdr_parent,
-        },
-    );
-    let _r3 = force_relation_for_test(unresolved_child, Relation::Unresolved);
-    let _r4 = force_relation_for_test(
-        tmux_child,
-        Relation::Child {
-            parent: tmux_parent,
-        },
-    );
-    let _r5 = force_relation_for_test(
-        legacy_herdr_child,
-        Relation::Child {
-            parent: herdr_parent,
-        },
-    );
-
-    let load = async |session_key: &str| match load_hosted_execution_pg(
-        &pool,
-        HostedLookupKey::SessionKey(session_key),
-    )
-    .await
+    let child_of = |parent| Relation::Child { parent };
+    let _rels = [
+        force_relation_for_test(8_118_711, child_of(herdr_parent)),
+        force_relation_for_test(8_118_712, child_of(herdr_parent)),
+        force_relation_for_test(8_118_713, Relation::Unresolved),
+        force_relation_for_test(8_118_714, child_of(tmux_parent)),
+        force_relation_for_test(8_118_715, child_of(herdr_parent)),
+    ];
+    let load = async |k: &str| match load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(k))
+        .await
     {
-        HostedLookup::Found(observed) => observed,
-        other => panic!("unexpected lookup for {session_key}: {other:?}"),
+        HostedLookup::Found(o) => o,
+        other => panic!("unexpected lookup for {k}: {other:?}"),
     };
-    let seed_hosted = async |channel: u64, tmux_name: &str, state: HostedState| {
-        let session_key = format!("claude/{TOKEN}/test-node:{tmux_name}");
-        seed_session_row_keyed(&pool, &session_key, channel, None).await;
+    let rows = [
+        ("herdr_root", herdr_parent, None, false),
+        (
+            "bound_child",
+            8_118_711,
+            Some(Some(HostedState::Bound)),
+            false,
+        ),
+        (
+            "pending_child",
+            8_118_712,
+            Some(Some(HostedState::Pending)),
+            false,
+        ),
+        ("unresolved_child", 8_118_713, None, false),
+        ("tmux_child", 8_118_714, Some(None), true),
+        ("legacy_herdr_child", 8_118_715, Some(None), true),
+    ];
+    for (label, channel, seed, _) in &rows {
+        let Some(state) = seed else { continue };
+        let tmux = format!("AgentDesk-claude-s2g-{label}");
+        let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
+        seed_session_row_keyed(&pool, &session_key, *channel, None).await;
+        let Some(state) = state else { continue };
         let mut row_owner = owner(&channel.to_string());
         row_owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
-        row_owner.logical_key = tmux_name.to_string();
+        row_owner.logical_key = tmux;
         let nonce = format!("s2g-nonce-{channel}");
+        let pending_row = pending(&row_owner, &nonce);
         assert_eq!(
-            install_pending_pg(
-                &pool,
-                &load(&session_key).await,
-                pending(&row_owner, &nonce)
-            )
-            .await,
+            install_pending_pg(&pool, &load(&session_key).await, pending_row).await,
             Ok(Written)
         );
-        if state == HostedState::Bound {
+        if *state == HostedState::Bound {
             let mut loc = location("pane-s2g");
             loc.endpoint_config_key.clone_from(&endpoint.key);
             loc.socket_addr = endpoint.socket_path.display().to_string();
-            assert_eq!(
-                record_launch_evidence_pg(
-                    &pool,
-                    &load(&session_key).await,
-                    &row_owner,
-                    &nonce,
-                    loc,
-                    expected(&nonce, 100),
-                )
-                .await,
-                Ok(Written)
+            let ev = record_launch_evidence_pg(
+                &pool,
+                &load(&session_key).await,
+                &row_owner,
+                &nonce,
+                loc,
+                expected(&nonce, 100),
             );
+            assert_eq!(ev.await, Ok(Written));
             assert_eq!(
                 bind_pg(&pool, &load(&session_key).await, &row_owner, &nonce).await,
                 Ok(Written)
             );
         }
-        session_key
-    };
-
-    let bound_key = seed_hosted(
-        bound_child,
-        "AgentDesk-claude-s2g-bound",
-        HostedState::Bound,
-    )
-    .await;
-    let pending_key = seed_hosted(
-        pending_child,
-        "AgentDesk-claude-s2g-pending",
-        HostedState::Pending,
-    )
-    .await;
-    let tmux_child_key = format!("claude/{TOKEN}/test-node:AgentDesk-claude-s2g-tmux-child");
-    seed_session_row_keyed(&pool, &tmux_child_key, tmux_child, None).await;
-    let legacy_herdr_key = format!("claude/{TOKEN}/test-node:AgentDesk-claude-s2g-legacy-herdr");
-    seed_session_row_keyed(&pool, &legacy_herdr_key, legacy_herdr_child, None).await;
-
-    let cases = [
-        (
-            "herdr_root",
-            herdr_parent,
-            format!("claude/{TOKEN}/test-node:AgentDesk-claude-s2g-root"),
-            "AgentDesk-claude-s2g-root",
-            false,
-        ),
-        (
-            "bound_child",
-            bound_child,
-            bound_key,
-            "AgentDesk-claude-s2g-bound",
-            false,
-        ),
-        (
-            "pending_child",
-            pending_child,
-            pending_key,
-            "AgentDesk-claude-s2g-pending",
-            false,
-        ),
-        (
-            "unresolved_child",
-            unresolved_child,
-            format!("claude/{TOKEN}/test-node:AgentDesk-claude-s2g-unresolved"),
-            "AgentDesk-claude-s2g-unresolved",
-            false,
-        ),
-        (
-            "tmux_child",
-            tmux_child,
-            tmux_child_key,
-            "AgentDesk-claude-s2g-tmux-child",
-            true,
-        ),
-        (
-            "legacy_herdr_child",
-            legacy_herdr_child,
-            legacy_herdr_key,
-            "AgentDesk-claude-s2g-legacy-herdr",
-            true,
-        ),
-    ];
+    }
 
     let cwd = root.path().to_str().unwrap();
-    for (label, channel, session_key, tmux_name, admitted) in &cases {
+    for (label, channel, _, admitted) in &rows {
+        let tmux = format!("AgentDesk-claude-s2g-{label}");
+        let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
         let clearance = for_turn(
             Some(&pool),
             &ProviderKind::Claude,
             *channel,
-            Some(session_key.as_str()),
-            Some(tmux_name),
+            Some(&session_key),
+            Some(&tmux),
         )
         .await
         .expect(label);
@@ -295,7 +224,7 @@ async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
             cwd,
             None,
             Arc::new(CancelToken::new()),
-            tmux_name,
+            &tmux,
             &clearance,
             *channel,
         )
@@ -317,14 +246,15 @@ async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
         }
     }
     let _reset = ResetTmuxCache;
-
-    for (label, channel, session_key, tmux_name, admitted) in &cases {
+    for (label, channel, _, admitted) in &rows {
+        let tmux = format!("AgentDesk-claude-s2g-{label}");
+        let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
         let clearance = for_turn(
             Some(&pool),
             &ProviderKind::Codex,
             *channel,
-            Some(session_key.as_str()),
-            Some(tmux_name),
+            Some(&session_key),
+            Some(&tmux),
         )
         .await
         .expect(label);
@@ -339,7 +269,7 @@ async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
             None,
             None,
             None,
-            Some(tmux_name),
+            Some(&tmux),
             Some(&clearance),
             Some(*channel),
             Some(ProviderKind::Codex),
@@ -359,7 +289,6 @@ async fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
             assert!(!created, "codex {label} must create 0 tmux sessions");
         }
     }
-
     pool.close().await;
     db.drop().await;
 }
