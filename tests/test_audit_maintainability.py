@@ -973,6 +973,37 @@ class ManualJsonMappingCheck(unittest.TestCase):
         self.assertEqual(_files(hits), {"src/db/queries.rs"})
         self.assertEqual(len(hits), 2)
 
+    def test_skips_comment_analysis_for_files_without_candidates(self) -> None:
+        files = {
+            "src/db/plain.rs": "fn plain() -> i64 { 1 }\n",
+            "src/db/split.rs": (
+                "fn a() {}\n"
+                "let raw = row./* note */try_get::<serde_json::Value, _>(\"d\")?;\n"
+            ),
+            "src/db/direct.rs": (
+                "fn b() {}\n"
+                "fn c() {}\n"
+                "let raw = row.try_get::<Json<T>, _>(\"p\")?;\n"
+            ),
+        }
+        stripped: list[str] = []
+        real_strip = manual_json_mapping.strip_rust_comments
+
+        def counting_strip(text: str) -> str:
+            stripped.append(text)
+            return real_strip(text)
+
+        with _FakeSrcTree(files), mock.patch.object(
+            manual_json_mapping, "strip_rust_comments", counting_strip
+        ):
+            hits = list(manual_json_mapping.CHECK.runner(set()))
+        self.assertEqual(
+            [(f.file, f.line) for f in hits],
+            [("src/db/direct.rs", 3), ("src/db/split.rs", 2)],
+        )
+        self.assertNotIn(files["src/db/plain.rs"], stripped)
+        self.assertEqual(len(stripped), 2)
+
 
 class LimitClampDuplicationCheck(unittest.TestCase):
     def test_flags_when_3_or_more_files_share_signature(self) -> None:
