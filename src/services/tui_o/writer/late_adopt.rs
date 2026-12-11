@@ -117,6 +117,20 @@ fn reservation_boundary<I: HostIo>(
     })
 }
 
+pub(super) async fn unbound<I: HostIo>(
+    io: &I,
+    at: (u64, ShadowProvider),
+    ((store, log), candidate, gate): ((&OStore, &I::Bindings), &Candidate, &OwnershipGate),
+    events: &[BindingEvent],
+) -> Option<bool> {
+    if first_bound(events).is_some() || candidate.child_surface().is_some() {
+        return None;
+    }
+    let init =
+        super::host::first_init::prelaunch_once(io, at, store, log, candidate, (gate, false));
+    init.await.ok()
+}
+
 pub async fn activate<I: HostIo>(
     io: &I,
     channel: u64,
@@ -205,6 +219,10 @@ async fn attempt<I: HostIo>(
                     return false;
                 }
             };
+            let parts = ((store, log), candidate, gate);
+            if let Some(done) = unbound(io, (channel, provider), parts, &events).await {
+                return done;
+            }
             let boundary = reservation_boundary(io, (channel, provider), candidate, sends, &events);
             let floor = rebased.as_ref().map_or(
                 Ok(claude::Floor {

@@ -343,11 +343,11 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     while candidate.peek() == Adoption::Deferred {
         if io.late_adopt_enabled() {
             until_owned(gate).await;
-            let detail =
-                match prelaunch_once(io, (channel, provider), store, log, candidate, gate).await {
-                    Ok(done) => return done,
-                    Err(detail) => detail,
-                };
+            let at = (channel, provider);
+            let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
+                Ok(done) => return done,
+                Err(detail) => detail,
+            };
             if candidate.peek() == Adoption::Held {
                 hold(&io.alarms(), channel, &detail);
                 return false;
@@ -362,13 +362,13 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     false
 }
 
-async fn prelaunch_once<I: HostIo>(
+pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     io: &I,
     (channel, provider): (u64, ShadowProvider),
     store: &OStore,
     log: &I::Bindings,
     candidate: &Candidate,
-    gate: &OwnershipGate,
+    (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
     let legacy = io.legacy();
     let events = log.binding_events_since(channel, 0);
@@ -382,7 +382,10 @@ async fn prelaunch_once<I: HostIo>(
         Err(_) => None,
     };
     let expected = gate.current();
-    let fenced = io.prelaunch_fence(channel, provider).await?;
+    let fenced = match prelaunch {
+        true => io.prelaunch_fence(channel, provider).await?,
+        false => io.intake_fence(channel, provider).await?,
+    };
     // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
     let current = gate.current() == expected && owned_now(gate);
     let blocker = fenced.facts.final_blocker().filter(|_| current);
@@ -425,7 +428,7 @@ async fn pin_prelaunch(
     let cleared = current.is_some_and(|(_, tmux)| cleared(&*legacy, &tmux, channel));
     let pinned = tokio::task::spawn_blocking(move || match cleared {
         true => adoption::pin_at(&*legacy, &events, channel, adoption::At::Cleared),
-        false => adoption::pin_late_clearing(&*legacy, &events, channel),
+        false => adoption::pin_late_clearing(&*legacy, &events, channel, adoption::At::Cursor),
     });
     let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;
     pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
