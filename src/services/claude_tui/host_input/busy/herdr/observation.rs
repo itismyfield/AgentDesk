@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host::try_with_tmux_source_authority;
 
 impl Context {
     pub(in crate::services::claude_tui::host_input::busy) fn read(&self) -> Reading {
@@ -15,7 +16,7 @@ impl Context {
         if !self.accepts_output() {
             return Reading::held(HeldReason::OutputNotReady);
         }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+        try_with_tmux_source_authority(&self.logical, |authority| {
             // A clear delegates before a new file exists; no pane socket is read under this lock.
             if self.cleared() {
                 return Reading::idle();
@@ -33,7 +34,7 @@ impl Context {
         if !self.target.execution_alive() {
             return Reading::held(HeldReason::ExecutionDead);
         }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+        try_with_tmux_source_authority(&self.logical, |authority| {
             self.transcript(|| {
                 let (_, history) = binding_events::published_claude_history(
                     self.channel,

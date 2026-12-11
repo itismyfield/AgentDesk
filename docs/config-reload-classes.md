@@ -24,11 +24,6 @@ seconds with content comparison, independently of native filesystem notification
 | `decision_gate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
 | `decision_gate.features.api.enabled` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
 | `decision_gate.features.api.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
-| `decision_gate.features.host_assignment.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.host_assignment.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.routine_precheck.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.routine_precheck.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.repositories.*.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
 | `server.port` | restart | `src/server/mod.rs` run (listener bind); also seeded as kv server_port by `src/services/settings/startup.rs` startup_reseed |
 | `server.host` | restart | `src/server/mod.rs` run (bind addr) |
 | `server.auth_token` | restart | `src/server/routes/auth.rs` auth_middleware (AppState.config Arc built in server::run) |
@@ -125,7 +120,7 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.semaphores.*.capacity` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `cluster.semaphores.*.scope` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
-| `kanban.manager_channel_id` | restart | `src/services/kanban_cards.rs` require_explicit_bearer_token, `src/server/routes/kanban.rs` log_kanban_identity_consumption, `src/services/auto_queue/order_routes.rs` submit_order_with_pg (live runtime_config()); `src/services/auto_queue/control_routes.rs` repair_phase_gates (boot AppState.config authorization) |
+| `kanban.manager_channel_id` | restart | `src/services/explicit_auth_route.rs` require_explicit_bearer_token, `src/server/routes/kanban.rs` log_kanban_identity_consumption, `src/services/auto_queue/order_routes.rs` submit_order_with_pg (live runtime_config()); `src/services/auto_queue/control_routes.rs` repair_phase_gates (boot AppState.config authorization) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
 | `review.enabled` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv review_enabled |
 | `review.max_rounds` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv max_review_rounds |

@@ -6,18 +6,13 @@ pub(super) struct WatcherRuntimeHandoffContext<'a> {
     pub(super) shared_owned: &'a Arc<SharedData>,
     pub(super) provider: &'a ProviderKind,
     pub(super) channel_id: ChannelId,
-    pub(super) runtime_kind: RuntimeHandoffKind,
     pub(super) output_path: String,
-    pub(super) input_fifo_path: Option<String>,
+    pub(super) input_fifo_path: String,
     pub(super) tmux_session_name: String,
-    pub(super) session_id: Option<String>,
     pub(super) last_offset: u64,
     pub(super) done: bool,
     #[cfg(unix)]
     pub(super) host: super::super::tmux::WatchHost,
-    /// Where the producer read the handed-off body, so the watcher can re-read those records.
-    #[cfg(unix)]
-    pub(super) turn_read: Option<crate::services::agent_protocol::TurnReadSource>,
 }
 
 pub(super) struct WatcherRuntimeHandoffState<'a> {
@@ -56,11 +51,9 @@ pub(super) fn handle_watcher_runtime_handoff(
     let shared_owned = ctx.shared_owned;
     let provider = ctx.provider;
     let channel_id = ctx.channel_id;
-    let runtime_kind = ctx.runtime_kind;
     let output_path = ctx.output_path;
     let input_fifo_path = ctx.input_fifo_path;
     let tmux_session_name = ctx.tmux_session_name;
-    let session_id = ctx.session_id;
     let last_offset = ctx.last_offset;
     let done = ctx.done;
     let inflight_state = state.inflight_state;
@@ -81,24 +74,10 @@ pub(super) fn handle_watcher_runtime_handoff(
         crate::services::discord::inflight::InflightTurnIdentity::from_state(&persisted_baseline);
 
     *tmux_last_offset = Some(last_offset);
-    inflight_state.runtime_kind = Some(runtime_kind);
+    inflight_state.runtime_kind = Some(RuntimeHandoffKind::LegacyTmuxWrapper);
     inflight_state.tmux_session_name = Some(tmux_session_name.clone());
     inflight_state.output_path = Some(output_path.clone());
-    if let Some(session_id) = session_id {
-        inflight_state.session_id = Some(session_id);
-    }
-    let mut fifo_path = input_fifo_path.filter(|path| !path.is_empty());
-    // #2235 one-release compat window: ClaudeTui rows must still ship a
-    // populated `input_fifo_path` so a rollback to an old binary can satisfy
-    // its FIFO-required recovery branch. Synthesize from the canonical
-    // per-session tmux path when the caller didn't supply one.
-    if matches!(runtime_kind, RuntimeHandoffKind::ClaudeTui) && fifo_path.is_none() {
-        let (_, synthesized_fifo) = tmux_runtime_paths(&tmux_session_name);
-        if !synthesized_fifo.is_empty() {
-            fifo_path = Some(synthesized_fifo);
-        }
-    }
-    inflight_state.input_fifo_path = fifo_path;
+    inflight_state.input_fifo_path = Some(input_fifo_path).filter(|path| !path.is_empty());
     inflight_state.last_offset = last_offset;
     // No listing lands between this owner judgement and the claim.
     #[cfg(unix)]
@@ -298,8 +277,7 @@ pub(super) fn handle_watcher_runtime_handoff(
                     inflight_state,
                     &tmux_session_name,
                     true,
-                )
-                .map(|turn| turn.read_by_producer(ctx.turn_read, last_offset, &tmux_session_name));
+                );
                 if let Ok(mut guard) = resume_offset.lock() {
                     *guard = Some(last_offset);
                 }

@@ -33,7 +33,7 @@ inode 2로 교체된다. 대기자가 inode 1의 공유 잠금을 얻고 비교�
 `RecordedSidecarKept` 반례에서는 정리가 inode 1에서 고아를 확인한다. 쓰기가 같은 inode를
 열고 잠근 뒤 Update에 진입해 pending을 만든다. 이어 정리가 sidecar를 unlink한다.
 
-기대 결과는 `docs/statecharts/expected.tsv`에 같은 목록으로 적었다.
+기대 결과는 `docs/statecharts/expected/herdr-durable-lock/HerdrDurableLock.tsv`에 같은 목록으로 적었다.
 
 교체 전이는 이미 확인을 끝낸 현재 inode의 소유자를 교체자가 존중한다는 전제에서
 대기 중 경로 교체를 추상화한다. 부팅 정리는 이 전제를 코드로 지킨다. 잠금을 얻지

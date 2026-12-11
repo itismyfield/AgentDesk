@@ -3,9 +3,10 @@
 use super::claude_stop_delivery::{ClaudeStopTurnIdentity, interrupt_claude_native_turn};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::SharedData;
-use crate::services::platform::tmux::{SessionPresence, session_presence};
+use crate::services::platform::tmux::session_presence;
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::provider::{CancelToken, ProviderKind};
+use crate::services::session_host::SessionPresence;
 use crate::services::turn_orchestrator::{CancelActiveTurnResult, ChannelMailboxHandle};
 use poise::serenity_prelude::ChannelId;
 use std::sync::{Arc, atomic::Ordering};

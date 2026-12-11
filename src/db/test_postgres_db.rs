@@ -13,7 +13,7 @@ impl TestPostgresDb {
     pub async fn create() -> Self {
         let lock = crate::db::postgres::lock_test_lifecycle();
         let base = crate::db::postgres::postgres_test_database_url_base()
-            .expect("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests"); // agentdesk-audit: allow-unwrap — test-only fixture constructor requires an explicitly configured shared base
+            .expect("POSTGRES_TEST_DATABASE_URL_BASE required for shared PG tests"); // agentdesk-audit: allow-unwrap — test-only fixture constructor requires an explicitly configured shared base
         let admin_db = std::env::var("POSTGRES_TEST_ADMIN_DB")
             .ok()
             .filter(|value| !value.trim().is_empty())

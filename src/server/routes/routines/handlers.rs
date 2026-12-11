@@ -202,8 +202,11 @@ pub async fn attach_routine(
     Json(body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
     let store = routine_store(&state)?;
-    let script_ref = normalize_script_ref(&body.script_ref)?;
-    let name = body.name.unwrap_or_else(|| fallback_name(&script_ref));
+    let script_ref = body
+        .script_ref
+        .as_deref()
+        .map(normalize_script_ref)
+        .transpose()?;
     let execution_strategy = body
         .execution_strategy
         .unwrap_or_else(|| "fresh".to_string());
@@ -223,9 +226,16 @@ pub async fn attach_routine(
         body.execution_mode.as_deref(),
         body.runner.as_ref(),
         Some(&execution_strategy),
-        &script_ref,
+        script_ref.as_deref(),
     )
     .map_err(unprocessable)?;
+    let source = execution
+        .as_ref()
+        .map(|definition| definition.runner.source())
+        .or(script_ref.as_deref())
+        .unwrap_or_default();
+    let name = body.name.unwrap_or_else(|| fallback_name(source));
+    let initial_status = initial_attach_status(source).to_string();
     let notice_limit =
         notice_limit_for_create(body.headless_failure_notice_limit).map_err(unprocessable)?;
     let choice = choice_for_request(body.provider.as_deref(), body.model.as_deref())
@@ -236,7 +246,6 @@ pub async fn attach_routine(
         &[agent_id.as_deref(), fallback_agent_id.as_deref()],
     )
     .await?;
-    let initial_status = initial_attach_status(&script_ref).to_string();
     let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
     let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store
@@ -381,17 +390,19 @@ pub async fn resume_routine(
         .map_err(store_error)?
         .filter(|routine| routine.status == "paused")
         .ok_or_else(|| missing("paused ", &routine_id))?;
-    let metadata = migrated_launchd_metadata_for_state(&state, &routine.script_ref).await?;
-    validate_migrated_launchd_activation(
-        &routine.script_ref,
-        routine.checkpoint.as_ref(),
-        metadata.as_ref(),
-        &state.config.routines.script_dirs(),
-    )?;
+    if let Some(script_ref) = routine.script_ref.as_deref() {
+        let metadata = migrated_launchd_metadata_for_state(&state, script_ref).await?;
+        validate_migrated_launchd_activation(
+            script_ref,
+            routine.checkpoint.as_ref(),
+            metadata.as_ref(),
+            &state.config.routines.script_dirs(),
+        )?;
+    }
     let changed = store
         .resume_routine(&routine_id, body.next_due_at_update())
         .await
-        .map_err(store_error)?;
+        .map_err(definition_store_error)?;
     if !changed {
         return Err(missing("paused ", &routine_id));
     }
@@ -449,7 +460,11 @@ pub async fn delete_routine(
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let store = routine_store(&state)?;
     let caller_agent_id =
-        crate::services::kanban::resolve_requesting_agent_id_with_pg(store.pool(), &headers).await;
+        crate::services::agents::request_identity::resolve_requesting_agent_id_with_pg(
+            store.pool(),
+            &headers,
+        )
+        .await;
     let result = store
         .delete_detached_routine(
             &routine_id,
@@ -470,11 +485,16 @@ pub async fn run_routine_now(
 
     let store = routine_store(&state)?;
     let routine = require_routine(&store, &routine_id).await?;
+    let script_ref = routine.script_ref.as_deref().ok_or_else(|| {
+        AppError::conflict(format!(
+            "routine {routine_id} has a command runner, which this server cannot run yet"
+        ))
+    })?;
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
-    let metadata = migrated_launchd_metadata(&loader, &routine.script_ref)?;
+    let metadata = migrated_launchd_metadata(&loader, script_ref)?;
     validate_migrated_launchd_activation(
-        &routine.script_ref,
+        script_ref,
         routine.checkpoint.as_ref(),
         metadata.as_ref(),
         &dirs,

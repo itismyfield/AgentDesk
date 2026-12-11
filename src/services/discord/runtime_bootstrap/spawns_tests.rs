@@ -7,6 +7,108 @@
 use super::*;
 
 #[cfg(unix)]
+#[tokio::test]
+async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
+    use crate::services::discord::restart_report::{RestartCompletionReport, RestartReportContext};
+
+    let temp = tempfile::tempdir().unwrap();
+    let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+    let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let generation = runtime_store::load_generation();
+    let root = temp.path();
+    let provider = ProviderKind::Codex;
+    let channel_id = 8_764_001;
+    deferred_row(&provider, channel_id);
+    let row = inflight::load_inflight_state(&provider, channel_id).unwrap();
+    let context = RestartReportContext {
+        provider: provider.clone(),
+        channel_id,
+        current_msg_id: None,
+        channel_name: None,
+    };
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/_defaults.sh");
+    for (index, source) in ["cli", "deploy", "detached"].into_iter().enumerate() {
+        let nonce = uuid::Uuid::new_v4().to_string();
+        if source == "cli" {
+            crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(
+                root,
+                "test",
+                nonce.clone(),
+                Some(&context),
+            )
+            .unwrap();
+        } else {
+            let shell = |action: &str| {
+                let mut command = std::process::Command::new("bash");
+                command
+                    .args(["-c", action, "restart-fixture"])
+                    .arg(&script)
+                    .arg(root)
+                    .arg(&nonce)
+                    .env("BASH_ENV", "/dev/null")
+                    .env("AGENTDESK_REPORT_PROVIDER", provider.as_str())
+                    .env("AGENTDESK_REPORT_CHANNEL_ID", channel_id.to_string());
+                command
+            };
+            let captured = shell(r#"source "$1" && _restart_report_origin "$2""#)
+                .output()
+                .unwrap();
+            assert!(captured.status.success());
+            let origin = String::from_utf8(captured.stdout).unwrap();
+            assert!(
+                origin
+                    .trim_end()
+                    .ends_with(row.turn_nonce.as_deref().unwrap())
+            );
+            if source == "detached" {
+                assert!(inflight::clear_inflight_state(&provider, channel_id));
+                let mut successor = row.clone();
+                successor.user_msg_id += 100;
+                successor.turn_nonce = Some(uuid::Uuid::new_v4().to_string());
+                inflight::save_inflight_state_create_new(&successor).unwrap();
+            }
+            assert!(shell(r#"source "$1" && _restart_stage_marker_identity "$2" "$3" deploy-release release fixture "$4" && _restart_link_canonical_marker "$2" "$3""#)
+                .arg(origin.trim_end())
+                .status()
+                .unwrap()
+                .success());
+        }
+        assert!(deferred_restart_marked(&provider).await);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let mut guard =
+            DeferredRestartCancellationGuard::new(shared, root.to_path_buf(), nonce.clone());
+        for _ in 0..2 {
+            assert!(commit_deferred_restart_sentinel(root, &provider, &nonce, &guard).unwrap());
+        }
+        guard.disarm();
+        identity_safe_dispose_restart_marker(root, &nonce);
+
+        let dir = runtime_store::discord_restart_reports_root()
+            .unwrap()
+            .join(provider.as_str());
+        let reports = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+            .count();
+        assert_eq!(reports, index + 1);
+        let path = dir.join(format!("{channel_id}.{nonce}.json"));
+        let report: RestartCompletionReport =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(report.attempt.as_str(), nonce);
+        assert_eq!(
+            report.turn_id,
+            (source != "detached").then(|| row.effective_finalizer_turn_id())
+        );
+        assert_eq!(report.generation, generation);
+        assert_eq!(
+            crate::cli::restart_terminal_proof::terminal_proof(root, &nonce),
+            crate::cli::restart_terminal_proof::RestartTerminalProof::Persisted,
+        );
+    }
+}
+
+#[cfg(unix)]
 pub(in crate::services::discord) async fn carried_restart_marked(provider: &ProviderKind) -> bool {
     super::deferred_restart_marked(provider).await
 }

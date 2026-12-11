@@ -1,7 +1,7 @@
 //! Durable names can locate an absent target without granting permission to consume its source.
 
 use super::*;
-use crate::services::tmux_common;
+use crate::services::session_host::current_tmux_owner_marker;
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events as p5};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,7 +120,7 @@ pub(super) fn collect(
         || context.tmux_session != event.tmux_session
         || context.execution_nonce != nonce
         || context.source_policy.as_deref() != Some("verified")
-        || context.owner_runtime_root != tmux_common::current_tmux_owner_marker()
+        || context.owner_runtime_root != current_tmux_owner_marker()
         || !context
             .host
             .as_deref()

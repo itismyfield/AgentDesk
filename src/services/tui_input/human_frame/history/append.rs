@@ -1,5 +1,6 @@
 //! Codex append receipts extend the existing frame entry without changing exact-frame readers.
 use super::*;
+use crate::services::session_host::resolve_session_temp_path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,7 +27,7 @@ struct Incarnation {
 }
 
 fn incarnation(session: &str, transcript: &Path) -> Incarnation {
-    let temp = crate::services::tmux_common::resolve_session_temp_path;
+    let temp = resolve_session_temp_path;
     let generation = temp(session, "generation").and_then(|p| {
         let meta = std::fs::metadata(p).ok()?;
         let modified = meta

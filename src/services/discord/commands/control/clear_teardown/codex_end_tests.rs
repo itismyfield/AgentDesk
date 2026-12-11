@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::commands::config::test_rt as runtime;
+use crate::services::session_host;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -145,7 +146,7 @@ impl Pane {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: name.clone(),
             channel_id: Some(channel),
-            owner_runtime_root: tc::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: binding_context::stable_host_identity(),
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -156,7 +157,7 @@ impl Pane {
         };
         let context_path = PreparedIncarnation::create(context.clone()).unwrap().path;
         std::fs::write(
-            tc::session_temp_path(&name, "spawn_nonce"),
+            session_host::session_temp_path(&name, "spawn_nonce"),
             &context.execution_nonce,
         )
         .unwrap();
@@ -396,11 +397,11 @@ fn context_owner_root_host_and_source_mismatches_record_nothing() {
                 pane.rewrite_context(|context| context.owner_runtime_root.push_str("-other"))
             }
             "missing_owner" => {
-                std::fs::remove_file(tc::session_temp_path(&pane.name, "owner")).unwrap();
+                std::fs::remove_file(session_host::session_temp_path(&pane.name, "owner")).unwrap();
             }
             "foreign_owner" => {
                 std::fs::write(
-                    tc::session_temp_path(&pane.name, "owner"),
+                    session_host::session_temp_path(&pane.name, "owner"),
                     "foreign-runtime",
                 )
                 .unwrap();

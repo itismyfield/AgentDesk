@@ -367,17 +367,17 @@ EXPECTED_DEFINITION_FILE_COUNTS: dict[str, dict[str, int]] = {
     },
     "TmuxRelayCoord::reset_confirmed_frontier_with_generation": {
         "src/services/discord/relay_health/frontier.rs": 1,
-        "src/services/engine_runtime/relay_state.rs": 1,
+        "src/services/discord/health/relay_state.rs": 1,
     },
     "TmuxRelayCoord::advance_untyped_frontier": {
         "src/services/discord/relay_health/frontier.rs": 1,
-        "src/services/engine_runtime/relay_state.rs": 1,
+        "src/services/discord/health/relay_state.rs": 1,
     },
 }
 
 # Raw atomic pin by file; totals are derived from the map.
 EXPECTED_RAW_ATOMIC_MUTATIONS: dict[str, int] = {
-    "src/services/engine_runtime/relay_state.rs": 2,
+    "src/services/discord/health/relay_state.rs": 2,
 }
 
 # Bare-reference pin by symbol/file; current capture is the `record` binding.
@@ -495,10 +495,12 @@ def _production_texts(
     all_files: list[Path],
     whole_file_skips: frozenset[Path],
 ) -> dict[Path, str]:
-    return {
-        path: _production_text(path)
-        for path in _production_paths(all_files, whole_file_skips)
-    }
+    texts: dict[Path, str] = {}
+    for path in _production_paths(all_files, whole_file_skips):
+        raw = path.read_text(encoding="utf-8")
+        candidate = RAW_ATOMIC_FIELD in raw or any(_candidate_symbols(raw))
+        texts[path] = _production_text(path) if candidate else ""
+    return texts
 
 
 def _candidate_symbols(text: str) -> Iterable[str]:
@@ -586,8 +588,9 @@ RAW_ATOMIC_MUTATORS = (
     "fetch_update",
     "compare_and_swap",
 )
+RAW_ATOMIC_FIELD = "confirmed_end_offset"
 RAW_ATOMIC_RE = re.compile(
-    r"\bconfirmed_end_offset\s*\.\s*(?:"
+    rf"\b{RAW_ATOMIC_FIELD}\s*\.\s*(?:"
     + "|".join(re.escape(mutator) for mutator in RAW_ATOMIC_MUTATORS)
     + r")\s*\("
 )
