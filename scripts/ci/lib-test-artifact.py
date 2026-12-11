@@ -194,14 +194,17 @@ def prepare_nextest(directory, source, root=ROOT):
     if ROOT_PACKAGE not in binaries:
         raise ValueError("nextest archive lacks the agentdesk lib binary")
 
-    def expected(package):
-        return ({name for lib, name in runnable | ignored if lib == package},
-                {name for lib, name in ignored if lib == package})
+    inventories = {binary: (set(), set()) for binary in binaries}
+    for lib, name in runnable:
+        inventories[lib][0].add(name)
+    for lib, name in ignored:
+        inventories[lib][0].add(name)
+        inventories[lib][1].add(name)
 
     # `cargo test --lib` runs the root package's harness; `-p <member>` runs that member's.
     metadata["build"] = NEXTEST_BUILD
-    _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, expected(ROOT_PACKAGE),
-             {name: (path, expected(name)) for name, path in binaries.items()})
+    _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, inventories.pop(ROOT_PACKAGE),
+             {name: (path, inventories[name]) for name, path in binaries.items()})
     print("lib-test artifact: reused validated nextest archive (no build)", file=sys.stderr)
 
 

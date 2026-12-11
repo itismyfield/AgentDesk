@@ -299,8 +299,8 @@ class LibTestArtifactTests(unittest.TestCase):
         (self.root / "crates/adk-runtime/Cargo.toml").write_text('[package]\nname = "adk-runtime"\n[lib]\npath = "lib.rs"\n')
         (self.root / "crates/adk-runtime/lib.rs").write_text("")
         source, plan = self.nextest_source()
-        plan["workers"][0]["tests"].append(["adk-runtime", "gamma::pg"])
-        plan["universe_count"] = 2
+        plan["workers"][0]["tests"] += [["adk-runtime", name] for name in ("alpha::test", "beta::ignored", "gamma::pg")]
+        plan["universe_count"] = 4
         plan["universe_digest"] = nextest_ci._digest(sorted(plan["workers"][0]["tests"]))
         self.save_plan(source, plan)
         listing = self.nextest_list(source)
@@ -311,10 +311,37 @@ class LibTestArtifactTests(unittest.TestCase):
         child.chmod(0o755)
         listing["rust-suites"]["adk-runtime"] = {
             "binary-id": "adk-runtime", "kind": "lib", "binary-path": str(child),
-            "testcases": {"gamma::pg": {"ignored": False}},
+            "testcases": {name: {"ignored": False} for name in ("alpha::test", "beta::ignored", "gamma::pg")},
         }
-        self.member = ("gamma::pg: test\n\n1 test, 0 benchmarks\n", "0 tests, 0 benchmarks\n")
-        self.import_nextest(source, listing)
+        self.member = ("alpha::test: test\nbeta::ignored: test\ngamma::pg: test\n\n3 tests, 0 benchmarks\n",
+                       "0 tests, 0 benchmarks\n")
+        unrelated = []
+
+        class BinaryId(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                if isinstance(other, str) and str.__ne__(self, other):
+                    unrelated.append((str(self), str(other)))
+                return str.__eq__(self, other)
+
+        load_plan = nextest_ci.load_plan
+
+        def countable_plan(path):
+            loaded = load_plan(path)
+            for test in (*(test for worker in loaded["workers"] for test in worker["tests"]), *loaded["ignored"]):
+                test[0] = BinaryId(test[0])
+            return loaded
+
+        with patch.object(nextest_ci, "load_plan", countable_plan):
+            self.import_nextest(source, listing)
+        self.assertEqual(unrelated, [])
+        packaged = {name: tuple(artifact._inventory((folder / list_name).read_text())
+                                for list_name in ("plain.list", "ignored.list"))
+                    for name, folder in (("agentdesk", self.directory),
+                                         ("adk-runtime", self.directory / "packages/adk-runtime"))}
+        self.assertEqual(packaged, {"agentdesk": ({"alpha::test", "beta::ignored"}, {"beta::ignored"}),
+                                    "adk-runtime": ({"alpha::test", "beta::ignored", "gamma::pg"}, set())})
         member = self.directory / "packages/adk-runtime/lib-tests"
         for command, binary in ((["-p", "adk-runtime", "--lib", "--", "--exact", "gamma::pg"], member),
                                 (["--lib", "--", "--exact", "alpha::test"], self.directory / "lib-tests")):
