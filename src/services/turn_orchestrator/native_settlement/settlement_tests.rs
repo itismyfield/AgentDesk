@@ -541,3 +541,162 @@ fn a_supersession_from_another_generation_is_refused() {
         Err(Refusal::UnprovenSupersession)
     );
 }
+
+#[cfg(unix)]
+mod store {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{Gate, Plan, Watch};
+    use crate::services::discord::runtime_store::rename_fault::Armed;
+
+    fn owned_root() -> (tempfile::TempDir, OwnedRuntimeRoot, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("runtime")).unwrap();
+        let root = crate::services::dcserver_singleton::acquire_for_tests(dir.path()).unwrap();
+        let file = (dir.path().canonicalize().unwrap())
+            .join(format!("runtime/native-settlement/codex/{CHANNEL}.json"));
+        (dir, root, file)
+    }
+
+    fn open(root: &OwnedRuntimeRoot, budget: Budget) -> Result<ChannelStore, StoreError> {
+        ChannelStore::open(root, "codex", CHANNEL, budget)
+    }
+
+    fn planned(key: &str, input: u64) -> SettlementEvent {
+        SettlementEvent::Plan {
+            attempt: id(key),
+            ticket: Ticket {
+                input,
+                generation: 1,
+            },
+            frame: Frame {
+                hash: input,
+                offset: 10,
+            },
+        }
+    }
+
+    fn on(key: &str, command: Command) -> SettlementEvent {
+        SettlementEvent::Attempt {
+            attempt: id(key),
+            command,
+        }
+    }
+
+    fn commit(store: &mut ChannelStore, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
+        store.apply(store.settlement().epoch(), event)?;
+        store.wait_commit()
+    }
+
+    fn phase(store: &ChannelStore, key: &str) -> Option<&'static str> {
+        (store.settlement().attempt(&id(key))).map(|attempt| attempt.phase.name())
+    }
+
+    #[test]
+    fn a_crash_before_rename_reopens_at_the_last_durable_revision() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let durable = commit(&mut store, on("a", Command::MarkKeyed)).unwrap();
+        let first = store.settlement().epoch();
+
+        let crash = Armed::new(&file);
+        assert!(matches!(
+            commit(&mut store, planned("b", 2)),
+            Err(StoreError::PublishFailed(_))
+        ));
+        assert_eq!(crash.evidence().0, 1);
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(Some(store.settlement().revision()), durable);
+        assert_eq!(phase(&store, "a"), Some("Keyed"));
+        assert_eq!(phase(&store, "b"), None);
+        assert!(store.settlement().epoch() > first);
+        assert_eq!(
+            store.apply(first, planned("c", 3)),
+            Err(StoreError::Refused(Refusal::StaleEpoch))
+        );
+    }
+
+    #[test]
+    fn a_corrupt_envelope_is_refused_and_left_in_place() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        drop(store);
+
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let tampered = raw.replacen("\"revision\":1", "\"revision\":9", 1);
+        assert_ne!(raw, tampered);
+        for bytes in [tampered.as_str(), "{"] {
+            std::fs::write(&file, bytes).unwrap();
+            assert!(matches!(
+                open(&root, Budget::default()),
+                Err(StoreError::Corrupt(_))
+            ));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_successor_opens_only_after_the_late_rename_of_its_predecessor_joined() {
+        let (dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let gate = Arc::new(Gate::default());
+        let watch = Watch::new(
+            &dir.path().canonicalize().unwrap(),
+            Plan {
+                block: Some(gate.clone()),
+                ..Plan::default()
+            },
+        );
+        let epoch = store.settlement().epoch();
+        let late = store.apply(epoch, on("a", Command::MarkKeyed)).unwrap();
+        assert!(gate.wait_entered(Duration::from_secs(30)));
+
+        let closing = std::thread::spawn(move || drop(store));
+        assert!(matches!(
+            open(&root, Budget::default()),
+            Err(StoreError::PredecessorLive)
+        ));
+        gate.release();
+        closing.join().unwrap();
+        drop(watch);
+
+        let successor = open(&root, Budget::default()).unwrap();
+        assert_eq!(Some(successor.settlement().revision()), late);
+        assert_eq!(phase(&successor, "a"), Some("Keyed"));
+    }
+
+    #[test]
+    fn protected_records_over_the_cap_survive_reopen_and_hold_only_admission() {
+        let (_dir, root, _file) = owned_root();
+        let roomy = Budget {
+            debt: 300,
+            ..Budget::default()
+        };
+        let mut store = open(&root, roomy).unwrap();
+        for input in 0..257 {
+            commit(&mut store, planned(&format!("k{input}"), input + 1)).unwrap();
+        }
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert!((0..257).all(|input| phase(&store, &format!("k{input}")).is_some()));
+        assert_eq!(
+            commit(&mut store, planned("new", 1_000)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on("k0", Command::MarkNotSent)).unwrap();
+        drop(store);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "k0"), Some("NotSent"));
+        assert!((1..257).all(|input| phase(&store, &format!("k{input}")) == Some("Planned")));
+    }
+}
