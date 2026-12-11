@@ -589,7 +589,10 @@ pub async fn run_terminal_outcome_delivery(
                 let unowned_tui_answer =
                     !(answerless || provider_failure || terminal_empty_response_notice.is_some())
                         && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get());
-                let mut pinned_handled = unowned_tui_answer && (long || admitted.is_some());
+                let mut pinned_handled = unowned_tui_answer
+                    && (long
+                        || (admitted.is_some()
+                            && inflight_state.requires_pinned_terminal_recovery()));
                 preserve_inflight_for_cleanup_retry |= pinned_handled;
                 #[cfg(unix)]
                 if !pinned_handled {
