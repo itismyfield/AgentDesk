@@ -8,6 +8,7 @@ use crate::services::discord::announce_audit::AnnounceActor;
 use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_options,
 };
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 

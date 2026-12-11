@@ -37,6 +37,18 @@ fn key(name: &str) -> String {
     format!("claude/{TOKEN}/host:{name}")
 }
 
+async fn register_hook_session_pg(
+    pool: &PgPool,
+    params: HookSessionUpsert<'_>,
+    identity: CanonicalSessionIdentity<'_>,
+    witness: &RegistrationWitness<'_>,
+) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
+    stage_hook_session_registration_pg(pool, params, identity, witness)
+        .await?
+        .commit(witness.old_host_absent)
+        .await
+}
+
 #[tokio::test]
 async fn session_webhook_keeps_newer_active_dispatch_pg() {
     let db = TestPostgresDb::create().await;
@@ -224,12 +236,12 @@ async fn key_promotion_recreation_commits_primary_alias_and_outcome_pg() {
         .await
         .unwrap()
         .unwrap();
-    let absent = || observation.current() && matches!(observation.inventory, Inventory::Empty(_));
     let witness = RegistrationWitness {
         snapshot: &snapshot,
         new_key: &new,
         new_nonce: "new",
-        old_host_absent: &absent,
+        old_host_absent: observation.current()
+            && matches!(observation.inventory, Inventory::Empty(_)),
     };
     let outcome = register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
         .await
@@ -280,7 +292,7 @@ async fn promote(
         snapshot,
         new_key: new,
         new_nonce: "new",
-        old_host_absent: &|| true,
+        old_host_absent: true,
     };
     let mut fresh = params(new, "new");
     fresh.status = "turn_active";
@@ -402,7 +414,7 @@ async fn key_promotion_conflicts_roll_back_every_column_and_alias_pg() {
         snapshot: &snapshot,
         new_key: &new,
         new_nonce: "different",
-        old_host_absent: &|| true,
+        old_host_absent: true,
     };
     assert!(
         register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
@@ -424,12 +436,11 @@ async fn key_promotion_live_failed_unknown_foreign_server_and_pending_hold_pg() 
     let (db, pool, _old, new, snapshot) = setup().await;
     for label in ["live", "probe_failed", "unknown", "different_server"] {
         let before = state(&pool).await;
-        let absent = || false;
         let witness = RegistrationWitness {
             snapshot: &snapshot,
             new_key: &new,
             new_nonce: "new",
-            old_host_absent: &absent,
+            old_host_absent: false,
         };
         assert!(
             register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
@@ -440,20 +451,17 @@ async fn key_promotion_live_failed_unknown_foreign_server_and_pending_hold_pg() 
         assert_eq!(state(&pool).await, before, "{label}");
     }
     let before = state(&pool).await;
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let absence_changed = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
     let witness = RegistrationWitness {
         snapshot: &snapshot,
         new_key: &new,
         new_nonce: "new",
-        old_host_absent: &absence_changed,
+        old_host_absent: true,
     };
-    assert!(
-        register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
+    let staged =
+        stage_hook_session_registration_pg(&pool, params(&new, "new"), identity(), &witness)
             .await
-            .is_err()
-    );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            .unwrap();
+    assert!(staged.commit(false).await.is_err());
     assert_eq!(
         state(&pool).await,
         before,

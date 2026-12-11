@@ -275,7 +275,14 @@ pub async fn clear_stale_session_id<R>(
         return Err(AppError::bad_request("session_id required"));
     };
     if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_stale_session_id_pg(pool, sid).await {
+        let protected_channels = selector_protected_channels();
+        return match dispatched_sessions_db::clear_stale_session_id_pg(
+            pool,
+            sid,
+            &protected_channels,
+        )
+        .await
+        {
             Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
             Err(error) => {
                 Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
@@ -297,7 +304,14 @@ pub async fn clear_session_id_by_key<R>(
         return Err(AppError::bad_request("session_key required"));
     };
     if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key).await {
+        let protected_channels = selector_protected_channels();
+        return match dispatched_sessions_db::clear_session_id_by_key_pg(
+            pool,
+            key,
+            &protected_channels,
+        )
+        .await
+        {
             Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
             Err(error) => {
                 Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
@@ -306,6 +320,10 @@ pub async fn clear_session_id_by_key<R>(
     }
 
     Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
+}
+
+fn selector_protected_channels() -> Vec<String> {
+    crate::config::session_hosts::configured_channel_ids()
 }
 
 /// PATCH /api/dispatched-sessions/:id

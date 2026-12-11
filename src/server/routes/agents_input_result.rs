@@ -16,7 +16,7 @@ use crate::db::agents::AgentChannelBindings;
 use crate::services::agents::input_result::{
     FinalAnswer, InputResult, MAX_ORIGIN_ID_LEN, OriginChannel, final_answer, lookup,
 };
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{AgentChannelBindingsRuntimeExt, ProviderKind};
 
 const CONTRACT: &str = "input-result-v1";
 

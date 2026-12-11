@@ -2,6 +2,7 @@
 //! move; behavior unchanged. `/api/discord/send` target parsing and
 //! channel/agent/routine-thread target resolution.
 
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 

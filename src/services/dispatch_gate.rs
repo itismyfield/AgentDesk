@@ -38,6 +38,7 @@
 
 mod auth_profiles;
 
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock};

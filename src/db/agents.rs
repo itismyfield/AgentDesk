@@ -4,7 +4,6 @@ use anyhow::Result;
 use sqlx::{PgPool, Row as SqlxRow};
 
 use crate::domain::provider::ProviderKind;
-use crate::services::provider::ProviderRuntimeExt;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentChannelBindings {
@@ -145,56 +144,10 @@ impl AgentChannelBindings {
     }
 }
 
-impl AgentChannelBindings {
-    fn primary_provider_kind(&self) -> Option<ProviderKind> {
-        if self.retired_provider().is_some() {
-            return None;
-        }
-        self.configured_provider_kind()
-            .or_else(ProviderKind::default_channel_provider)
-    }
-
-    pub fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {
-        self.resolved_primary_provider_kind_with_provider(self.primary_provider_kind())
-    }
-
-    pub fn primary_channel(&self) -> Option<String> {
-        self.primary_channel_with_provider(self.primary_provider_kind())
-    }
-
-    pub fn counter_model_channel(&self) -> Option<String> {
-        self.counter_model_channel_with_provider(self.primary_provider_kind())
-    }
-
-    /// Explicit provider columns win over the legacy primary channel.
-    pub fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
-        let claude = self
-            .discord_channel_cc
-            .as_deref()
-            .is_some_and(|c| matches(c.trim()));
-        let codex = [
-            self.discord_channel_cdx.as_deref(),
-            self.discord_channel_alt.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|c| matches(c.trim()));
-        match (claude, codex) {
-            (true, false) => Some(ProviderKind::Claude),
-            (false, true) => Some(ProviderKind::Codex),
-            (true, true) => None,
-            (false, false) => self
-                .discord_channel_id
-                .as_deref()
-                .filter(|c| matches(c.trim()))
-                .and_then(|_| self.primary_provider_kind()),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::provider::AgentChannelBindingsRuntimeExt;
 
     impl AgentChannelBindings {
         /// The provider a claimed run launches with; a retired provider is refused with its reason.

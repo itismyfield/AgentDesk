@@ -1245,7 +1245,7 @@ pub mod selector_cleanup_tests {
                 .expect("prove growth before clear"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             }
 
-            clear_stale_session_id_pg(&pool, rows[0].1)
+            clear_stale_session_id_pg(&pool, rows[0].1, &[])
                 .await
                 .expect("clear by raw session id"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             let ids = load_provider_session_ids_pg(
@@ -1261,7 +1261,7 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key")
+            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key", &[])
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             let ids = load_provider_session_ids_pg(
@@ -1898,7 +1898,11 @@ pub async fn mark_raw_provider_transcript_growth_if_observed_pg(
 
 /// Clears a stale selector from Legacy rows only; a hosted row or a Herdr-configured
 /// channel's row keeps its selectors and transcript watermark.
-pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Result<u64, String> {
+pub async fn clear_stale_session_id_pg(
+    pool: &PgPool,
+    session_id: &str,
+    protected_channels: &[String],
+) -> Result<u64, String> {
     sqlx::query(
         "UPDATE sessions
          SET claude_session_id = NULL,
@@ -1913,14 +1917,18 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
            AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[])",
     )
     .bind(session_id)
-    .bind(crate::config::session_hosts::configured_channel_ids())
+    .bind(protected_channels)
     .execute(pool)
     .await
     .map(|result| result.rows_affected())
     .map_err(|error| format!("{error}"))
 }
 
-pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Result<u64, String> {
+pub async fn clear_session_id_by_key_pg(
+    pool: &PgPool,
+    session_key: &str,
+    protected_channels: &[String],
+) -> Result<u64, String> {
     let mut tx = pool
         .begin()
         .await
@@ -1947,7 +1955,7 @@ pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Res
                AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[])",
         )
         .bind(session_id)
-        .bind(crate::config::session_hosts::configured_channel_ids())
+        .bind(protected_channels)
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("clear postgres session selectors: {error}"))?

@@ -4,6 +4,7 @@
 //! `crate::db::scheduled_messages` and fire execution to
 //! `crate::services::scheduled_messages`.
 
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use axum::{
     Json,
     extract::{Path, Query, State},

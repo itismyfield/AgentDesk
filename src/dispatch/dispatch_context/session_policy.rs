@@ -2,7 +2,7 @@ use serde_json::json;
 
 use crate::db::agents::AgentChannelBindings;
 use crate::dispatch::dispatch_channel::provider_from_channel_suffix;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{AgentChannelBindingsRuntimeExt, ProviderKind};
 
 use super::{DispatchSessionStrategy, json_map_string_field};
 

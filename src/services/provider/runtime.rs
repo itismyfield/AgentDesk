@@ -2,6 +2,7 @@
 
 use super::codex_model_context_window;
 use super::{ProviderCapabilities, ProviderKind, ProviderRegistryEntry, provider_registry};
+use crate::db::agents::AgentChannelBindings;
 use crate::services::platform::BinaryResolution;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,4 +133,58 @@ impl ProviderRuntimeExt for ProviderKind {
 
 pub(super) fn resolve_context_window_with(provider: &ProviderKind, cached: Option<u64>) -> u64 {
     cached.unwrap_or_else(|| provider.default_context_window())
+}
+
+pub trait AgentChannelBindingsRuntimeExt {
+    fn resolved_primary_provider_kind(&self) -> Option<ProviderKind>;
+    fn primary_channel(&self) -> Option<String>;
+    fn counter_model_channel(&self) -> Option<String>;
+    fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind>;
+}
+
+impl AgentChannelBindingsRuntimeExt for AgentChannelBindings {
+    fn resolved_primary_provider_kind(&self) -> Option<ProviderKind> {
+        self.resolved_primary_provider_kind_with_provider(primary_provider_kind(self))
+    }
+
+    fn primary_channel(&self) -> Option<String> {
+        self.primary_channel_with_provider(primary_provider_kind(self))
+    }
+
+    fn counter_model_channel(&self) -> Option<String> {
+        self.counter_model_channel_with_provider(primary_provider_kind(self))
+    }
+
+    fn provider_for_channel(&self, matches: impl Fn(&str) -> bool) -> Option<ProviderKind> {
+        let claude = self
+            .discord_channel_cc
+            .as_deref()
+            .is_some_and(|c| matches(c.trim()));
+        let codex = [
+            self.discord_channel_cdx.as_deref(),
+            self.discord_channel_alt.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|c| matches(c.trim()));
+        match (claude, codex) {
+            (true, false) => Some(ProviderKind::Claude),
+            (false, true) => Some(ProviderKind::Codex),
+            (true, true) => None,
+            (false, false) => self
+                .discord_channel_id
+                .as_deref()
+                .filter(|c| matches(c.trim()))
+                .and_then(|_| primary_provider_kind(self)),
+        }
+    }
+}
+
+fn primary_provider_kind(bindings: &AgentChannelBindings) -> Option<ProviderKind> {
+    if bindings.retired_provider().is_some() {
+        return None;
+    }
+    bindings
+        .configured_provider_kind()
+        .or_else(ProviderKind::default_channel_provider)
 }

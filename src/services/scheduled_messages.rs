@@ -11,6 +11,7 @@
 //!     transcript evidence, terminal turn error, or timeout — the same
 //!     completion-evidence model as `RoutineAgentExecutor`.
 
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::sync::Arc;

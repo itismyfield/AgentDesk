@@ -18,7 +18,7 @@ use crate::config::{AgentChannel, Config};
 use crate::db::turns::OriginReceipt;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::services::channel_roles::config_projection::find_channel_binding;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{AgentChannelBindingsRuntimeExt, ProviderKind};
 
 const NONCE_LEN: usize = 16;
 /// Discord rejects a component whose custom_id is longer.

@@ -646,7 +646,11 @@ async fn canonical_identity_ambiguous_mutations_fail_closed_without_row_change_p
         .await
         .expect("seed conflicting alias evidence");
 
-    assert!(clear_session_id_by_key_pg(&pool, locator).await.is_err());
+    assert!(
+        clear_session_id_by_key_pg(&pool, locator, &[])
+            .await
+            .is_err()
+    );
     assert!(delete_session_by_key_pg(&pool, locator).await.is_err());
     assert!(
         crate::db::kanban_cards::clear_session_for_turn_target_pg(&pool, locator)

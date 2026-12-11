@@ -1,3 +1,4 @@
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use adk_runtime::services::discord_http::{HttpOutbound, discord_api_base_url};
 use anyhow::{Result, anyhow};
 use serde::Serialize;

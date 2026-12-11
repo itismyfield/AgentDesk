@@ -1,3 +1,4 @@
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use rquickjs::{Ctx, Function, Object, Result as JsResult};
 use serde_json::json;
 use sqlx::{PgPool, Row as SqlxRow};

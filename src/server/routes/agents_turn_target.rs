@@ -3,7 +3,7 @@
 use axum::{Json, http::StatusCode};
 use serde_json::json;
 
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{AgentChannelBindingsRuntimeExt, ProviderKind};
 
 mod thread;
 

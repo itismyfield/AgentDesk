@@ -15,12 +15,29 @@ pub struct RegistrationSnapshot {
     pub hosted: Option<serde_json::Value>,
 }
 
-/// The host reader retains its explicit namespace observation until commit.
 pub struct RegistrationWitness<'a> {
     pub snapshot: &'a RegistrationSnapshot,
     pub new_key: &'a str,
     pub new_nonce: &'a str,
-    pub old_host_absent: &'a (dyn Fn() -> bool + Send + Sync),
+    pub old_host_absent: bool,
+}
+
+pub struct StagedRegistration {
+    tx: Transaction<'static, Postgres>,
+    outcome: HookSessionUpsertOutcome,
+}
+
+impl StagedRegistration {
+    pub async fn commit(
+        self,
+        old_host_absent: bool,
+    ) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
+        if !old_host_absent {
+            return Err(refused("old host absence witness changed"));
+        }
+        self.tx.commit().await.map_err(database_error)?;
+        Ok(self.outcome)
+    }
 }
 
 pub async fn discover_registration_pg(
@@ -53,18 +70,18 @@ async fn load_snapshot<'e>(
         .transpose()
 }
 
-pub async fn register_hook_session_pg(
+pub async fn stage_hook_session_registration_pg(
     pool: &PgPool,
     params: HookSessionUpsert<'_>,
     identity: CanonicalSessionIdentity<'_>,
     witness: &RegistrationWitness<'_>,
-) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
+) -> Result<StagedRegistration, HookSessionUpsertError> {
     let pin = HookSessionActorPin::Existing {
         id: witness.snapshot.id,
         active_turn_nonce: witness.snapshot.nonce.clone(),
         status: witness.snapshot.status.clone(),
     };
-    upsert_hook_session_pg(
+    stage_hook_session_pg(
         pool,
         params,
         Some(identity),
@@ -73,7 +90,7 @@ pub async fn register_hook_session_pg(
         Some(witness),
     )
     .await
-    .map(|(outcome, _)| outcome)
+    .map(|(tx, (outcome, _))| StagedRegistration { tx, outcome })
 }
 
 pub(super) async fn lock_locators(
@@ -117,7 +134,7 @@ pub(super) async fn validate_registration(
         || params.turn_start_nonce != Some(witness.new_nonce)
         || snapshot.hosted.is_some()
         || pin.active_for_other_actor(Some(witness.new_nonce))
-        || !(witness.old_host_absent)()
+        || !witness.old_host_absent
     {
         return Err(refused(
             "registration has no fresh actor and old-host absence witness",
@@ -185,9 +202,6 @@ pub(super) async fn promote_primary(
     target: &SessionEvidence,
     witness: &RegistrationWitness<'_>,
 ) -> Result<String, HookSessionUpsertError> {
-    if !(witness.old_host_absent)() {
-        return Err(refused("old host absence witness changed"));
-    }
     // Consume only this row's incoming alias so the key can enter the primary namespace.
     sqlx::query("DELETE FROM session_key_aliases WHERE session_key = $1 AND session_id = $2")
         .bind(witness.new_key)

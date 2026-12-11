@@ -1,3 +1,4 @@
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use axum::{
     Json,
     extract::{Extension, Path, Query, State},

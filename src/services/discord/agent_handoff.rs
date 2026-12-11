@@ -7,7 +7,7 @@ use super::health::{self, HealthRegistry};
 use super::router::{HeadlessTurnStartError, HeadlessTurnStartOutcome};
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{AgentChannelBindingsRuntimeExt, ProviderKind};
 
 mod announce;
 pub(crate) use announce::{AgentAnnounceRequest, send_agent_handoff};

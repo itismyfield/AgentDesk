@@ -22,9 +22,10 @@ pub async fn clear_provider_session_id_pg(
     session_key: &str,
 ) -> Result<(), String> {
     let clear = crate::db::dispatched_sessions::clear_session_id_by_key_pg;
-    clear(pool, session_key).await?;
+    let protected_channels = crate::config::session_hosts::configured_channel_ids();
+    clear(pool, session_key, &protected_channels).await?;
     if let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) {
-        clear(pool, &legacy_key).await?;
+        clear(pool, &legacy_key, &protected_channels).await?;
     }
     Ok(())
 }

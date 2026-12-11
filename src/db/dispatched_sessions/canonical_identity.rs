@@ -168,7 +168,7 @@ pub async fn upsert_hook_session_with_actor_pin_pg(
     }
     let active_turn_nonce = params.turn_start_nonce.map(str::to_owned);
     let status = Some(params.status.to_owned());
-    let (_, id) = upsert_hook_session_pg(pool, params, None, Some(pin), None, None).await?;
+    let (_, id) = upsert_hook_session_pg(pool, params, None, Some(pin), None).await?;
     Ok(HookSessionActorPin::Existing {
         id,
         active_turn_nonce,
@@ -194,7 +194,7 @@ pub async fn upsert_hook_session_with_identity_pg(
     if identity.is_none() {
         return upsert_legacy_hook_session_pg(pool, params).await;
     }
-    upsert_hook_session_pg(pool, params, identity, None, None, None)
+    upsert_hook_session_pg(pool, params, identity, None, None)
         .await
         .map(|(outcome, _)| outcome)
 }
@@ -216,16 +216,9 @@ pub async fn upsert_hook_session_terminal_pg(
             "terminal hook requires an existing actor nonce and a terminal status",
         ));
     }
-    upsert_hook_session_pg(
-        pool,
-        params,
-        identity,
-        None,
-        Some(expected_turn_nonce),
-        None,
-    )
-    .await
-    .map(|(outcome, _)| outcome)
+    upsert_hook_session_pg(pool, params, identity, None, Some(expected_turn_nonce))
+        .await
+        .map(|(outcome, _)| outcome)
 }
 
 async fn upsert_hook_session_pg(
@@ -234,8 +227,34 @@ async fn upsert_hook_session_pg(
     identity: Option<CanonicalSessionIdentity<'_>>,
     actor_pin: Option<&HookSessionActorPin>,
     expected_terminal_nonce: Option<&str>,
-    registration: Option<&RegistrationWitness<'_>>,
 ) -> Result<(HookSessionUpsertOutcome, i64), HookSessionUpsertError> {
+    let (tx, outcome) = stage_hook_session_pg(
+        pool,
+        params,
+        identity,
+        actor_pin,
+        expected_terminal_nonce,
+        None,
+    )
+    .await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(outcome)
+}
+
+async fn stage_hook_session_pg(
+    pool: &PgPool,
+    params: HookSessionUpsert<'_>,
+    identity: Option<CanonicalSessionIdentity<'_>>,
+    actor_pin: Option<&HookSessionActorPin>,
+    expected_terminal_nonce: Option<&str>,
+    registration: Option<&RegistrationWitness<'_>>,
+) -> Result<
+    (
+        Transaction<'static, Postgres>,
+        (HookSessionUpsertOutcome, i64),
+    ),
+    HookSessionUpsertError,
+> {
     let mut tx = pool.begin().await.map_err(database_error)?;
 
     key_promotion::lock_locators(&mut tx, params.session_key, registration).await?;
@@ -313,8 +332,7 @@ async fn upsert_hook_session_pg(
         None => insert_target(&mut tx, &params, identity).await?,
     };
 
-    tx.commit().await.map_err(database_error)?;
-    Ok(outcome)
+    Ok((tx, outcome))
 }
 
 pub async fn resolve_session_key_pg(
@@ -341,7 +359,7 @@ pub async fn upsert_legacy_hook_session_pg(
     pool: &PgPool,
     params: HookSessionUpsert<'_>,
 ) -> Result<HookSessionUpsertOutcome, HookSessionUpsertError> {
-    upsert_hook_session_pg(pool, params, None, None, None, None)
+    upsert_hook_session_pg(pool, params, None, None, None)
         .await
         .map(|(outcome, _)| outcome)
 }

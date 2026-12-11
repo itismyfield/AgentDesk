@@ -1,3 +1,4 @@
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,

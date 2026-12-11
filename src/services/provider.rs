@@ -34,7 +34,7 @@ pub use session_probe::SessionProbe;
 pub use crate::domain::provider::LegacyDispatchKind;
 pub use crate::domain::provider::naming::tmux_env_suffix;
 pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
-pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
+pub use runtime::{AgentChannelBindingsRuntimeExt, ProviderRuntimeExt, ProviderRuntimeProbe};
 
 pub use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 
@@ -222,9 +222,6 @@ pub struct CancelToken {
     cancel_source_kind: Mutex<Option<CancelSource>>,
     /// Serializes cancellation attribution and completion publication.
     cancellation_publication: Mutex<()>,
-    /// SSH cancel flag — set to true to signal remote execution to close the channel
-    #[allow(dead_code)]
-    pub ssh_cancel: Mutex<Option<std::sync::Arc<AtomicBool>>>,
     /// Tmux binding for cleanup on cancel.
     pub tmux_binding: Mutex<Option<cancel_token_cleanup::authority::TmuxBinding>>,
     /// Normal turn-completion cleanup marker. The Discord bridge may flip
@@ -292,7 +289,6 @@ impl CancelToken {
             cancel_source: Mutex::new(None),
             cancel_source_kind: Mutex::new(None),
             cancellation_publication: Mutex::new(()),
-            ssh_cancel: Mutex::new(None),
             tmux_binding: Mutex::new(None),
             completion_cleanup: AtomicBool::new(false),
             claude_interrupt_claim: AtomicU8::new(0),

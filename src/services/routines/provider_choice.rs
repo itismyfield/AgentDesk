@@ -1,5 +1,6 @@
 //! Per-routine provider and model choice: request checks, the route a run starts on, and the
 //! API view of explicit versus inherited values.
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use sqlx::PgPool;

@@ -3,6 +3,7 @@
 #[path = "session_evidence.rs"]
 pub mod session_evidence;
 
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use sqlx::PgPool;
 
 use crate::db::agents::{load_agent_channel_bindings_pg, resolve_agent_channel_for_provider_pg};

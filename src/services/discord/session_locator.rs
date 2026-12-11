@@ -262,7 +262,7 @@ mod unix {
     use super::*;
     use crate::db::dispatched_session_canonical_identity::key_promotion::{
         RegistrationSnapshot, RegistrationWitness, discover_registration_pg,
-        register_hook_session_pg,
+        stage_hook_session_registration_pg,
     };
     use crate::services::platform::tmux::session_inventory::{self, Inventory, Observation};
     use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
@@ -478,7 +478,7 @@ mod unix {
                         snapshot: &snapshot,
                         new_key: &pending.key,
                         new_nonce: &pending.nonce,
-                        old_host_absent: &absent,
+                        old_host_absent: absent(),
                     };
                     let params = crate::db::dispatched_sessions::HookSessionUpsert {
                         session_key: &pending.key,
@@ -498,7 +498,7 @@ mod unix {
                         turn_start_nonce: Some(&pending.nonce),
                         dispatched_origin: pending.dispatched_origin,
                     };
-                    let result = register_hook_session_pg(
+                    let result = stage_hook_session_registration_pg(
                         &pool,
                         params,
                         identity(&pending.hash, &channel),
@@ -506,7 +506,9 @@ mod unix {
                     )
                     .await;
                     match result {
-                        Ok(outcome) => return Ok(outcome),
+                        Ok(staged) => {
+                            return staged.commit(absent()).await.map_err(|error| format!("register created session: {error:?}"));
+                        }
                         Err(error) if attempt == 0 && crate::db::dispatched_session_canonical_identity::key_promotion::snapshot_changed(&error) => {
                             let next = discover_registration_pg(&pool, &pending.provider, identity(&pending.hash, &channel)).await
                                 .map_err(|error| format!("registration rediscovery: {error:?}"))?.ok_or("registration row disappeared")?;

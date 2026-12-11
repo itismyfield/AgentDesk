@@ -56,6 +56,7 @@ mod stale_resume_retry_e2e;
 #[path = "stop_command_catch_up_e2e_tests.rs"]
 mod stop_command_catch_up_e2e;
 
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

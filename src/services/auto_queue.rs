@@ -4,6 +4,7 @@ mod phase_gate_status;
 pub mod route;
 pub mod runtime;
 pub mod transactions;
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row as SqlxRow};

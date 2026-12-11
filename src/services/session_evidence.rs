@@ -1,6 +1,7 @@
 //! Session binding selection from one stored snapshot and live provider defaults.
 
 use crate::db::session_evidence::{SessionEvidence, load_session_evidence_rows_pg};
+use crate::services::provider::AgentChannelBindingsRuntimeExt;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 
