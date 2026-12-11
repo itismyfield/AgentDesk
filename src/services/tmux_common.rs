@@ -2634,6 +2634,29 @@ mod sentinel_tests {
         let dir = PathBuf::from(session_host::agentdesk_temp_dir());
         assert_eq!(dir, second_root.path().join("runtime/sessions"));
         assert_eq!(mode(&dir), 0o700, "a new runtime root must be ensured");
+
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(second_root.path()).unwrap().uid() == 0 {
+            return;
+        }
+        let failing_root = tempfile::tempdir().expect("failing root");
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            failing_root.path(),
+        );
+        let dir = failing_root.path().join("runtime/sessions");
+        std::fs::create_dir(failing_root.path().join("runtime")).unwrap();
+        std::os::unix::fs::symlink("/", &dir).unwrap();
+        let _ = session_host::agentdesk_temp_dir();
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = session_host::agentdesk_temp_dir();
+        assert_eq!(
+            mode(&dir),
+            0o700,
+            "a sessions dir whose permission setup failed must not count as ensured"
+        );
     }
 
     #[test]
