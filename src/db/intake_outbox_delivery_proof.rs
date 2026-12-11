@@ -326,7 +326,7 @@ pub async fn settle_unknown_by_operator(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use chrono::Duration;
     use std::sync::Arc;
     use tokio::sync::Barrier;
