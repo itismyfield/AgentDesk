@@ -8,12 +8,14 @@ stateDiagram-v2
     lg2: Breaks ClearCountKnown (/clear busy under another channel's publish)
     lg3: Breaks NoNotSentRival / NoFalseInputNotSent (R3 NotSent sibling as rival)
     lg4: Breaks IndependentChannelEventuallySettles (c1 stuck forever)
+    lg5: Breaks DurableRevisionNeverRegresses / NoOldEpochMutation (late rename after unlink)
   }
   class lg0 breaks
   class lg1 breaks
   class lg2 breaks
   class lg3 breaks
   class lg4 breaks
+  class lg5 breaks
   state "History commit (per channel)" as hist {
     h0: Idle
     h1: Want (needs the shared lock)
@@ -67,6 +69,19 @@ stateDiagram-v2
     a2 --> a3: Take (no shared actor)
     note right of a1: NotSent and Abandoned siblings are not rivals
   }
+  state "Channel store (P3a)" as store {
+    s0: Open (one candidate in flight)
+    s1: Closing (worker still renaming)
+    s2: Closed
+    s3: Successor open at the file's revision, epoch + 1
+    [*] --> s0
+    s0 --> s1: Close
+    s1 --> s2: worker joined (After)
+    s1 --> s3: Reopen before the join (Before)
+    s2 --> s3: Reopen
+    s0 --> s2: Crash loses the unrenamed candidate
+  }
+  class s1 breaks
   class h3 breaks
   class f3 breaks
   class c2 breaks

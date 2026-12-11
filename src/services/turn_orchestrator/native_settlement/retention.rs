@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use super::phase::SourceId;
 use super::{AttemptId, AttemptPhase, State};
 
@@ -25,8 +27,9 @@ pub enum Provenance {
     Unknown,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Floor {
+    #[serde(with = "super::store::pairs")]
     sources: BTreeMap<SourceId, u64>,
     closed: BTreeSet<u64>,
     through: u64,

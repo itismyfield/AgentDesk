@@ -549,13 +549,16 @@ mod store {
 
     use super::*;
     use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
-    use crate::services::discord::runtime_store::durable_publish::flush_probe::{Gate, Plan, Watch};
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+        Gate, Plan, Watch,
+    };
     use crate::services::discord::runtime_store::rename_fault::Armed;
 
     fn owned_root() -> (tempfile::TempDir, OwnedRuntimeRoot, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("runtime")).unwrap();
-        let root = crate::services::dcserver_singleton::acquire_for_tests(dir.path()).unwrap();
+        let root =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path()).unwrap();
         let file = (dir.path().canonicalize().unwrap())
             .join(format!("runtime/native-settlement/codex/{CHANNEL}.json"));
         (dir, root, file)

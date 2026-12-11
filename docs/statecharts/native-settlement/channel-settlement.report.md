@@ -1,4 +1,4 @@
-# Native settlement: Before and After models (native-redesign P1, P2)
+# Native settlement: Before and After models (native-redesign P1, P2, P3a)
 
 Code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
 
@@ -31,6 +31,15 @@ independent of `c1` and also runs `/clear`.
 | `NoNotSentRival` | invariant | A confirmed NoKey sibling never refuses the writer-confirmed attempt's receipt (R3, i8487). |
 | `NoFalseInputNotSent` | invariant | No InputNotSent notice is raised for an original a sibling delivered (R3). |
 | `IndependentChannelEventuallySettles` | liveness | With `c1` stuck forever and fairness only for the other channels, every commit and cleanup of those channels finishes. |
+| `DurableRevisionNeverRegresses` | invariant (`StoreSpec`) | The channel file always holds the highest revision ever renamed onto it, across a crash and a successor store. |
+| `NoOldEpochMutation` | invariant (`StoreSpec`) | No candidate of an older owner epoch is renamed over a newer owner's file. |
+| `NoSuccessorOpenBeforePriorWorkerJoined` | invariant (`StoreSpec`) | An open store never has a predecessor's candidate still in flight. |
+
+`StoreSpec` (P3a) checks the channel store alone: `Issue` hands one candidate to the I/O worker,
+`Rename`/`FailRename` publish or lose it, `Close` drops the store, `Reopen` opens a successor at
+the file's revision with the next epoch, and `Crash` (once) closes every store and loses the
+unrenamed candidates. Before, `Close` unlinks the store without joining its worker
+(`registry_purge.rs` in-memory unlink); After, `Close` waits for the worker to join.
 
 ## Results (TLC 1.7.4, `scripts/ci/statecharts_tlc.py`)
 
@@ -48,6 +57,14 @@ independent of `c1` and also runs `/clear`.
 shared lock; After, it waits behind its own channel's single uncommitted candidate.
 After: 14,151 states, 3,720 distinct.
 
+| Rule | `ChannelSettlementStoreBefore` | `ChannelSettlementStoreAfter` |
+|---|---|---|
+| `DurableRevisionNeverRegresses` | RED | GREEN |
+| `NoOldEpochMutation` | RED | GREEN |
+| `NoSuccessorOpenBeforePriorWorkerJoined` | RED | GREEN |
+
+StoreAfter: 8,210 states, 2,677 distinct.
+
 ## Counterexamples
 
 - R1: `c1` takes the lock (`Lock`) and stalls in fsync (`StallIo`). `c2` arrives and waits in
@@ -57,6 +74,10 @@ After: 14,151 states, 3,720 distinct.
   write (`StallDb`). `c2` stays `Queued`.
 - R3: the receipt of the writer-confirmed attempt is refused because the NotSent sibling still
   counts as a rival (`collision::rival`). A notice says the input was not sent.
+
+- Late rename: the store of `c` issues candidate 1 and `Close` unlinks it while the worker still
+  holds the candidate. The successor reopens at revision 0 with epoch 2, renames its own
+  revisions 1 and 2, and then the old worker renames its revision 1 over them.
 
 ## Code mapping
 
@@ -68,6 +89,10 @@ After: `src/services/turn_orchestrator/native_settlement.rs` is not wired into t
 | `Rivals` without NotSent/Abandoned | `rival` keeps only `AttemptPhase::unresolved` siblings |
 | `Receipt` accepted | test `not_sent_sibling_never_contests_the_absorbed_attempts_receipt` |
 | one fixed result | tests `control_and_result_race_fixes_one_outcome`, `duplicate_receipt_has_one_owner_and_commits_once` |
+| `Issue` / `Rename` / `FailRename` | `ChannelStore::apply` hands the format 4 envelope to one `native-settlement-io` thread; `wait_commit` acks or drops the candidate |
+| `Close` waits for the join | `Drop for ChannelStore` joins the worker before its `Slot` leaves the open set |
+| `Reopen` | `ChannelStore::open` refuses `PredecessorLive`, loads the file, takes epoch + 1 |
+| `Crash` | tests `a_crash_before_rename_reopens_at_the_last_durable_revision`, `a_successor_opens_only_after_the_late_rename_of_its_predecessor_joined` |
 
 | Model (Before) | Code (at the Before SHA) |
 |---|---|
