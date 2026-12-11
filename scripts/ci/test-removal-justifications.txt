@@ -1875,6 +1875,9 @@ adk-engine services::campaign_execution::view::tests::failed_blocked_running_and
 adk-engine services::campaign_execution::view::tests::main_integration_does_not_imply_final_acceptance_or_campaign_success | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::view::tests::planned_or_claimed_work_is_not_displayed_as_actual_execution | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::view::tests::successors_distinguish_edges_from_dependency_and_resource_eligibility | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-engine services::decision_gate::tests::config_legacy_defaults_normalization_and_validation | removed | Renamed to config_legacy_defaults_and_validation after removing repository normalization. API defaults and validation assertions remain.
+adk-engine services::decision_gate::tests::partial_feature_settings_keep_per_feature_defaults_and_explicit_repo_overrides | removed | Independent feature defaults and explicit repository overrides were removed. The API partial YAML assertion remains in config_legacy_defaults_and_validation.
+adk-engine services::decision_gate::tests::policy_projects_switches_aliases_and_independent_deadlines | removed | Repository aliases and independent feature policies were removed. Runtime tests cover the API switches and deadline.
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning_contains_exact_snapshot_used_by_gate | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
