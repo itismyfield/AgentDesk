@@ -26,6 +26,8 @@ pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
 use adk_discord::services::discord::delete_ownership;
+#[cfg(unix)]
+mod delivery_journal;
 use adk_discord::services::discord::delivery_lease_cell;
 mod delivery_lease_key;
 use adk_discord::services::discord::destructive_cancel_gate;
@@ -90,11 +92,11 @@ use adk_discord::services::discord::session_banner;
 #[cfg(unix)]
 mod session_relay_sink;
 #[cfg(unix)]
-pub(crate) use session_relay_sink::journal::append_exact_metadata;
+pub(crate) use delivery_journal::append_exact_metadata;
 #[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
+pub(crate) use delivery_journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
 #[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::install_exact_append;
+pub(crate) use delivery_journal::install_exact_append;
 mod sidecar_interaction;
 // #1074: landing zone for the future recovery-engine module split (restart / runtime / manual_rebind; see `docs/recovery-paths.md`). Named `recovery_paths` to avoid shadowing the `recovery_engine as recovery` alias until the split lands.
 use adk_discord::services::discord::recovery_engine;
