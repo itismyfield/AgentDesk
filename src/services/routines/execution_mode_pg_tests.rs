@@ -10,7 +10,7 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::routines::execution_mode::{
-    ExecutionDefinition, RoutineExecutionMode, is_definition_constraint_violation,
+    ExecutionDefinition, RoutineExecutionMode, RunnerSpec, is_definition_constraint_violation,
 };
 use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
 use crate::services::routines::{RoutineScriptLoader, run_due_tick};
@@ -28,7 +28,7 @@ fn routine(script_ref: &str, strategy: &str, thread: Option<&str>) -> NewRoutine
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
-        script_ref: script_ref.into(),
+        script_ref: Some(script_ref.into()),
         name: script_ref.trim_end_matches(".js").into(),
         status: None,
         execution_strategy: strategy.into(),
@@ -43,7 +43,7 @@ fn routine(script_ref: &str, strategy: &str, thread: Option<&str>) -> NewRoutine
 fn thread_definition(script_ref: &str) -> ExecutionDefinition {
     ExecutionDefinition {
         mode: RoutineExecutionMode::Thread,
-        runner: json!({"kind": "quickjs", "script_ref": script_ref}),
+        runner: RunnerSpec::quickjs(&script_ref),
     }
 }
 
@@ -321,8 +321,8 @@ async fn definition_constraints_reject_writes_that_race_past_the_api_pg() {
     ];
     for (index, (runner, mode, accepted)) in cases.into_iter().enumerate() {
         let inserted = sqlx::query(
-            "INSERT INTO routines (id, script_ref, name, execution_strategy, execution_mode, runner)
-             VALUES ($1, 'm.js', 'm', 'fresh', $2, $3::jsonb)",
+            "INSERT INTO routines (id, script_ref, name, status, execution_strategy, execution_mode, runner)
+             VALUES ($1, 'm.js', 'm', 'paused', 'fresh', $2, $3::jsonb)",
         )
         .bind(format!("runner-{index}"))
         .bind(mode)
