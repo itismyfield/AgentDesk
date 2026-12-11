@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -210,7 +211,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
         self.assertNotEqual(failing.returncode, 0)
         self.assertIn("found 0", failing.stderr)
 
-    def module_wiring_errors(self, extra_ci_text: str) -> list[str]:
+    def module_wiring_errors(self, extra_ci_text: str, *extra_modules: str) -> list[str]:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "scripts").mkdir()
@@ -218,10 +219,11 @@ class WriterGateCiWiringTests(unittest.TestCase):
             (root / "scripts/ci-script-checks.sh").write_text(
                 self.fixture_text() + extra_ci_text, encoding="utf-8"
             )
-            (root / "tests/test_fixture_wiring.py").write_text(
-                "import unittest\n\n\nclass Fixture(unittest.TestCase):\n    pass\n",
-                encoding="utf-8",
-            )
+            for module in ("test_fixture_wiring", *extra_modules):
+                (root / "tests" / f"{module}.py").write_text(
+                    "import unittest\n\n\nclass Fixture(unittest.TestCase):\n    pass\n",
+                    encoding="utf-8",
+                )
             return guard.check_test_module_wiring(root)
 
     def test_unwired_test_module_fails(self) -> None:
@@ -237,6 +239,18 @@ class WriterGateCiWiringTests(unittest.TestCase):
         ):
             with self.subTest(extra=extra):
                 self.assertEqual(self.module_wiring_errors(extra), [])
+
+    def test_wired_test_module_is_skipped_without_reading(self) -> None:
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            errors = self.module_wiring_errors(
+                '"$PYTHON" -m unittest tests.test_fixture_wiring # tests/test_unwired_fixture.py\n',
+                "test_unwired_fixture",
+            )
+        self.assertEqual(errors, ["test module tests.test_unwired_fixture is not run by any CI entry point"])
+        self.assertEqual(
+            [call.args[0].name for call in read.call_args_list if call.args[0].suffix == ".py"],
+            ["test_unwired_fixture.py"],
+        )
 
 
 if __name__ == "__main__":
