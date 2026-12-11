@@ -74,3 +74,31 @@ The model has one assumption. A legacy watcher attached to a native episode supp
 | `TurnPresenceWatchdogRebindFixed.cfg` | Both invariants (`WatchdogNoNativeLegacyRebind`, `WatchdogNoOtherEpisodeChange`) and both properties (`WatchdogNextInputStarts`, `WatchdogLegacyControlReaches`) pass (1,121 generated / 493 distinct) |
 
 Test category ② covers the code: `watchdog_does_not_rebind_native_tui` drives a due retry on a pinned `ClaudeTui` row. It asserts zero `legacy_rebind_enter`, a retired absence entry, the row byte-identical, the mailbox active turn kept, and no re-entry on a later sweep. The same provider's explicit `LegacyTmuxWrapper` control reaches the rebind once.
+
+## Claude presence after operator lease release
+
+Base `0589d7d34c`. The model covers one captured open transcript and one change to the transcript, watch, or hook before publication. A same-turn terminal can arrive before or after release. A later prompt bypasses the released boundary on the next read.
+
+| Transition | Code coordinates |
+|---|---|
+| `ReleaseCapture` | `src/services/discord/turn_presence/activity/operator_boundary.rs:27` captures the key, generation, revision, file fingerprint and open offset. |
+| `ReleaseApply` | `src/services/discord/turn_finalizer/operator_release.rs:428` commits on removal of the exact token. `src/services/discord/health/recovery/zombie_reclaim.rs:36` also commits after a guarded release or confirmed empty mailbox. `operator_boundary.rs:59` checks the captured watch and fingerprint again. |
+| `ReleaseStopArrives` | `src/services/claude_tui/hook_server.rs:505` records hook evidence. `src/services/claude_tui/readiness/mod.rs:784` matches the final `Stop` to the current reply. `src/services/claude_tui/activity/mod.rs:263` admits the reply into the released turn's snapshot. |
+| `ReleaseChange` | `src/services/discord/turn_presence/activity.rs:706` advances the read revision on new bytes. `operator_boundary.rs:71` rejects changed source fingerprints. `src/services/claude_tui/readiness/mod.rs:115` checks the last published hook for the same file and execution. |
+| `ReleaseObserve` | `activity.rs:728` selects the released boundary. `operator_boundary.rs:81` reads Claude activity and `claude_activity.rs:110` shares the scoped terminal check. `activity.rs:738` observes a successor's fresh open transcript as Busy. |
+| `ReleasePublish` | `activity.rs:243` rechecks the watch key, generation, revision, hook snapshot and release fingerprint before publishing. `src/services/claude_tui/activity/mod.rs:202` rechecks the hook with current source authority. |
+
+| Entry into the released presence decision | Path |
+|---|---|
+| Explicit operator release | `src/server/routes/domains/runtime.rs:21` → `src/server/routes/turn_lease.rs:33` → `src/services/discord/turn_lease/registry.rs:30` → `operator_release.rs:237` |
+| Bound input hold resolution | `src/services/discord/queue_io/input_owner/hold_bound.rs:366` → `operator_release.rs:299` |
+| Stalled native custody | `src/services/discord/turn_finalizer/reconcile.rs:418` → `reconcile.rs:130` → `operator_release.rs:266` |
+| Stale session reconciliation by tmux name | `src/server/routes/dispatched_sessions.rs:230` → `src/services/discord/health/recovery/zombie_reclaim.rs:28` and `:47` |
+| Presence and effect reads | `activity.rs:157` and `:470` enter `read_now` at `:479`. The host-checked and ordinary branches at `:566` and `:568` share `judge_with_policy` and the decision at `:728`. The supervisor samples through `src/services/discord/turn_presence/supervisor.rs:903` and publishes through `supervisor.rs:487`. |
+
+| TLC 1.7.4 configuration | Result |
+|---|---|
+| `TurnPresenceOperatorReleaseBefore.cfg` | `ReleaseIdleNeedsSameStop` fails with a ready pane and no same-turn terminal. `ReleaseSameStopSettles` fails with a same-turn terminal and an unready pane. `ReleaseProtectsSuccessor` holds. |
+| `TurnPresenceOperatorReleaseFixed.cfg` | All three invariants hold. TLC explored 456 generated states and 338 distinct states with an empty queue. |
+
+The repository TLC checker matched both configurations' expected results in 3.8 seconds. Category ⑥ covers the model. Category ① regression `operator_release_retires_only_the_observed_open_transcript` observes a verified `Stop` through the hook receiver, then a successor, with screen readiness set to false.

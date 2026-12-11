@@ -22,7 +22,7 @@ fn records_bytes(records: &[String]) -> Vec<Vec<u8>> {
 #[tokio::test]
 async fn normal_and_busy_preparation_preserve_attachment_bytes_and_retention_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "shared_payload_files",
         "real attachment preparation",
     )

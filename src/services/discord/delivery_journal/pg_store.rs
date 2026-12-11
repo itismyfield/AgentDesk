@@ -268,7 +268,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod exact_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::exact_episode::STRICT_NAMESPACE;
 
     async fn append_batch(

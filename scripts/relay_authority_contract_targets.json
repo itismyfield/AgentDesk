@@ -238,8 +238,8 @@
         "--lib",
         "services::discord::session_relay_sink"
       ],
-      "minimum": 98,
-      "derivation": "Measured on t1-s1-shadow-journal commit c94ebc3715f7a898e61d8bdea6ed7cfef665e581 with cargo test --lib services::discord::session_relay_sink -- --list; 105 named tests were selected. #8705 L1①a moved the DeliveryJournal and its two unit tests to services::discord::delivery_journal, leaving 98 runnable here (the ignored dc1_isolated_scanner_child is not counted); lane t1-delivery-journal selects the two moved journal tests, so the two lanes together keep the former runnable floor of 100. The single-writer contract stays: delivery_journal/pg_store.rs exposes the raw append entry point only within the journal module, check_delivery_journal_raw_writer.py enforces its exact allowlist, and ci-script-checks.sh runs that gate."
+      "minimum": 96,
+      "derivation": "On fb951e68494a36bee5741ed14529900df3889d79, GCP ran cargo test --lib services::discord::session_relay_sink -- --list and listed 100 tests; landing CI run 48510768789 counted 98 runnable with nextest after #7651 removed tests for the legacy orphan reclaim path. #8705 L1①a then moved the DeliveryJournal and its two unit tests to services::discord::delivery_journal, leaving 96 runnable here; lane t1-delivery-journal selects the two moved journal tests, so the two lanes together keep the 98 runnable floor. The single-writer contract stays: delivery_journal/pg_store.rs exposes the raw append entry point only within the journal module, check_delivery_journal_raw_writer.py enforces its exact allowlist, and ci-script-checks.sh runs that gate."
     },
     {
       "name": "t1-delivery-journal",

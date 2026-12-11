@@ -38,10 +38,8 @@ impl TestPostgresDb {
         }
     }
 
-    /// Runs a child on an isolated copy after the template pool has closed.
     pub async fn with_clone_for_child<T>(&self, run: impl FnOnce(&str) -> T) -> T {
         let (base, _) = self.database_url.rsplit_once('/').unwrap();
-        // The template holds the lifecycle lock until the child and its clone are gone.
         let mut db = Self::uncreated(base, self.admin_url.clone(), None);
         postgres::clone_test_database(
             &db.admin_url,
@@ -58,10 +56,6 @@ impl TestPostgresDb {
     }
 
     pub async fn connect_and_migrate(&self) -> PgPool {
-        // Slot allocation holds a dedicated advisory-lock connection while it
-        // probes and updates through the pool. The global PG test default is a
-        // single connection to limit CI pressure, but these serialized tests
-        // need a small local pool to avoid self-deadlocking on that lock holder.
         let pool = crate::db::postgres::connect_test_pool_with_max_connections(
             &self.database_url,
             "db::auto_queue tests",
@@ -75,12 +69,6 @@ impl TestPostgresDb {
         pool
     }
 
-    // #2048 F3: allocate_slot_for_group_agent_pg acquires a dedicated advisory-lock
-    // connection *and* runs its inner allocation against the same pool. Tests that
-    // exercise that path (especially while a separate connection holds an
-    // auto_queue_slots row lock) need at least two concurrent connections, so the
-    // default lean test pool deadlocks. This helper keeps the lean default for
-    // other tests and only widens capacity for the dispatch-terminal-sync suite.
     pub async fn connect_and_migrate_with_max_connections(&self, max_connections: u32) -> PgPool {
         crate::db::postgres::connect_test_pool_with_max_connections_and_migrate(
             &self.database_url,
@@ -125,44 +113,30 @@ impl Drop for TestPostgresDb {
 }
 
 fn cleanup_test_postgres_db_from_drop(admin_url: String, database_name: String) {
-    let cleanup_database_name = database_name.clone();
-    let thread_name = format!("db::auto_queue tests cleanup {cleanup_database_name}");
-    let spawn_result = std::thread::Builder::new()
-        .name(thread_name)
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let thread_database_name = database_name.clone();
+    let spawned = std::thread::Builder::new()
+        .name(format!("db::auto_queue tests cleanup {database_name}"))
         .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_current_thread()
+            let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-            {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    eprintln!(
-                        "db::auto_queue tests cleanup runtime failed for {database_name}: {error}"
-                    );
-                    return;
-                }
-            };
-            if let Err(error) = runtime.block_on(crate::db::postgres::drop_test_database(
-                &admin_url,
-                &database_name,
-                "db::auto_queue tests",
-            )) {
-                eprintln!("db::auto_queue tests cleanup failed for {database_name}: {error}");
-            }
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| {
+                    runtime.block_on(crate::db::postgres::drop_test_database(
+                        &admin_url,
+                        &thread_database_name,
+                        "db::auto_queue tests",
+                    ))
+                });
+            let _ = done_tx.send(result);
         });
-
-    match spawn_result {
-        Ok(handle) => {
-            if handle.join().is_err() {
-                eprintln!(
-                    "db::auto_queue tests cleanup thread panicked for {cleanup_database_name}"
-                );
-            }
-        }
-        Err(error) => {
-            eprintln!(
-                "db::auto_queue tests cleanup thread spawn failed for {cleanup_database_name}: {error}"
-            );
-        }
+    let outcome = spawned.map_err(|error| error.to_string()).and_then(|_| {
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .map_err(|error| format!("cleanup did not report: {error}"))?
+    });
+    if let Err(error) = outcome {
+        eprintln!("db::auto_queue tests cleanup failed for {database_name}: {error}");
     }
 }
