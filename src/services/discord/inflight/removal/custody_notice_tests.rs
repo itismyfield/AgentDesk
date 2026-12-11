@@ -522,7 +522,7 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
 #[cfg(unix)]
 fn replay_pending(env: &Env, channel: u64) -> crate::services::tui_o::store::ChannelStore {
     let path = PathBuf::from(tui_direct(env, channel, false).output_path.unwrap());
-    seed_replay_store(env, channel, &path, &["first", "second"]).0
+    seed_replay_store(env, channel, &path, false).0
 }
 
 #[cfg(unix)]
@@ -530,7 +530,7 @@ fn seed_replay_store(
     env: &Env,
     channel: u64,
     path: &Path,
-    ids: &[&str],
+    managed: bool,
 ) -> (
     crate::services::tui_o::store::ChannelStore,
     crate::services::tui_o::shadow::SourceId,
@@ -544,17 +544,44 @@ fn seed_replay_store(
     };
     use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
 
+    let assistant = |id: &str| {
+        json!({
+            "type": "assistant", "apiBlockIndex": 0,
+            "message": {"id": id, "content": [{"type": "text", "text": id}]}
+        })
+    };
+    let mut entries: Vec<(serde_json::Value, bool, bool)> = Vec::new();
+    if managed {
+        entries.push((assistant("prior"), false, true));
+        entries.push((
+            json!({"type": "user", "uuid": format!("u-{channel}-a"), "message": {"role": "user", "content": "turn a"}}),
+            false,
+            false,
+        ));
+    }
+    entries.push((assistant("first"), true, false));
+    if managed {
+        entries.push((
+            json!({"type": "user", "uuid": format!("u-{channel}-mid"), "message": {"role": "user", "content": "while busy"}}),
+            false,
+            false,
+        ));
+    }
+    entries.push((assistant("second"), true, false));
+    if managed {
+        entries.push((
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 100}),
+            false,
+            false,
+        ));
+    }
     let mut bytes = Vec::new();
     let mut pieces = Vec::new();
     let mut records = Vec::new();
     let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
     let mut turn_offset = 0;
-    for &id in ids {
-        let line = serde_json::to_vec(&serde_json::json!({
-            "type": "assistant", "apiBlockIndex": 0,
-            "message": {"id": id, "content": [{"type": "text", "text": id}]}
-        }))
-        .unwrap();
+    for (entry, record_piece, is_prior) in entries {
+        let line = serde_json::to_vec(&entry).unwrap();
         let start = bytes.len() as u64;
         bytes.extend_from_slice(&line);
         bytes.push(b'\n');
@@ -563,9 +590,9 @@ fn seed_replay_store(
             end: bytes.len() as u64,
             line,
         };
-        if id == "prior" {
+        if is_prior {
             turn_offset = record.end;
-        } else {
+        } else if record_piece {
             let Some(Derived::Piece(piece)) = deriver.derive(&record).pop() else {
                 panic!("expected a TUI O body piece");
             };
@@ -667,8 +694,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
         state.hosted_execution_nonce = Some(exec.clone());
         if channel != no_slice {
             let path = runtime.join(format!("{channel}.jsonl"));
-            let (mut writer, source, offset) =
-                seed_replay_store(&env, channel, &path, &["prior", "first", "second"]);
+            let (mut writer, source, offset) = seed_replay_store(&env, channel, &path, true);
             assert!(offset > 0);
             let file = (source.dev, source.ino);
             if channel == posted {
@@ -704,7 +730,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
         .unwrap();
     let mut next_records = Vec::new();
     for entry in [
-        json!({"type": "user", "message": {"role": "user", "content": "next turn"}}),
+        json!({"type": "user", "uuid": "u-871-b", "message": {"role": "user", "content": "next turn"}}),
         json!({"type": "assistant", "apiBlockIndex": 0, "message": {"id": "turn-b", "content": [{"type": "text", "text": "turn-b"}]}}),
     ] {
         let line = serde_json::to_vec(&entry).unwrap();
