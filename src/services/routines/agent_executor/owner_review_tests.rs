@@ -743,7 +743,7 @@ async fn i8216_final_only_no_reply_settles_without_a_visible_result_pg() {
             agent_id: Some("primary".into()),
             fallback_agent_id: None,
             max_retries: Some(0),
-            script_ref: "final-only.js".into(),
+            script_ref: Some("final-only.js".into()),
             name: "final only".into(),
             status: None,
             execution_strategy: "persistent".into(),
