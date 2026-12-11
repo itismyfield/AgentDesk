@@ -116,6 +116,21 @@ class LowLevelAccessorBaselineTest(unittest.TestCase):
                 candidate = [{**rows[0], **changes}, *rows[1:]]
                 self.assertTrue(self.generator.baseline_growth(self.repo, candidate, base_ref=base))
 
+    def test_history_reads_every_base_baseline_in_one_git_object_query(self):
+        base, rows = self.git_baseline()
+        candidate = [{**rows[0], "count": rows[0]["count"] + 1}, *rows[1:]]
+        reads = []
+        real = subprocess.check_output
+        def record(args, *rest, **kwargs):
+            if "show" in args or "cat-file" in args:
+                reads.append(args)
+            return real(args, *rest, **kwargs)
+        with mock.patch.object(self.generator.subprocess, "check_output", side_effect=record):
+            errors = self.generator.baseline_growth(self.repo, candidate, base_ref=base)
+        key = (rows[0]["rule"], rows[0]["normalized_hash"])
+        self.assertEqual(errors, [f"approval baseline grew against PR base: {key}"])
+        self.assertEqual(len(reads), 1, reads)
+
     def test_initialize_generates_every_rule_and_loads_exact_sites(self):
         self.initialize()
         snapshots = self.baseline_bytes()

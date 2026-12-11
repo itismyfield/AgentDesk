@@ -50,6 +50,13 @@ impl AgyAcpConfig {
 /// Set once per boot: a config reload never moves running sessions between paths.
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
 
+const ACP_ARGS: [&str; 4] = [
+    "acp",
+    "--dangerously-skip-permissions",
+    "--app-data-dir",
+    "antigravity-acp",
+];
+
 pub fn install(config: &crate::config::Config) {
     ENABLED.store(config.agy_acp.enabled, Ordering::Relaxed);
 }
@@ -153,16 +160,10 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
         std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;
         env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
     }
-    let args = [
-        "acp",
-        "--dangerously-skip-permissions",
-        "--app-data-dir",
-        "antigravity-acp",
-    ];
     Ok(Launch {
         program: program.into(),
         resolution: Some(resolution),
-        args: args.map(str::to_owned).to_vec(),
+        args: ACP_ARGS.map(str::to_owned).to_vec(),
         cwd: request.working_directory.clone(),
         env,
         unset_env: crate::services::provider_auth_profile::overlay_unset_keys(

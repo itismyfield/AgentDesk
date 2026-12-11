@@ -442,6 +442,35 @@ class PrCapCheckTest(unittest.TestCase):
         self.commit()
         self.assertIn("4 files net +2001 code (+3002/-1001", self.check_cap().stdout)
 
+    def test_blob_reads_stay_constant_for_mixed_python_changes(self):
+        for index in range(4):
+            (self.repo / f"test_deleted_{index}.py").write_bytes(b"x = 1\r\ny = 2")
+            (self.repo / f"test_changed_{index}.py").write_bytes(b"def test_a():\r\n    pass\r\n")
+        self.commit()
+        base = self.git(self.repo, "rev-parse", "HEAD")
+        blob_reads = []
+        for start, end in ((0, 1), (1, 4)):
+            for index in range(start, end):
+                (self.repo / f"test_added_{index}.py").write_text("def test_a():\n    pass\n")
+                (self.repo / f"test_deleted_{index}.py").unlink()
+                (self.repo / f"test_changed_{index}.py").write_bytes(b"x = '\xff'\r\n# note")
+            self.commit()
+            self.event(base=base)
+            trace = self.root / f"git-{end}.jsonl"
+            result = subprocess.run(
+                [str(HELPER)], cwd=self.repo, env={**self.env, "GIT_TRACE2_EVENT": str(trace)},
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assert_pass(
+                result, f"prod {2 * end} files net {-end:+d} code (+{end}/-{2 * end} code lines; "
+                f"raw +{2 * end}/-{2 * end}); not counted {2 * end} entries +{3 * end}",
+            )
+            events = map(json.loads, trace.read_text().splitlines())
+            blob_reads.append(sum(event["event"] == "cmd_name" and event["name"] in {"show", "cat-file"}
+                                  for event in events))
+        self.assertEqual(blob_reads[0], blob_reads[1], blob_reads)
+        self.assertGreater(blob_reads[0], 0)
+
     def test_non_utf8_excluded_document_passes(self):
         (self.repo / "docs").mkdir()
         (self.repo / "docs/notes.md").write_bytes(b"\xff\xfe bad\n")
@@ -450,7 +479,7 @@ class PrCapCheckTest(unittest.TestCase):
 
     def test_canonical_snapshot(self):
         digest = hashlib.sha256(HELPER.with_name("pr_cap_prod.py").read_bytes()).hexdigest()
-        self.assertEqual(digest, "7d1843bcd61f937229ad91a5a04fff37b4bc59ffa21e6f54ffddd36d60819b28")
+        self.assertEqual(digest, "f2695bba43c6ec88c44e5b23fe7825266c2ff8873a10e575fcf1ba27a8bd1343")
 
 if __name__ == "__main__":
     unittest.main()
