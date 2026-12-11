@@ -438,6 +438,26 @@ class BaseResolution(GateFixture):
         self.assertEqual(self.codes(result), ["new-id"], result["errors"])
         self.assertEqual(result["errors"][0]["id"], self.edge(result, LOWER, SPARE)["id"])
 
+    def test_base_archive_is_restored_from_a_file_into_the_dependency_verdict(self):
+        repo, base = self.workspace_base()
+        repo.put("src/lib.rs", source("store::upper::hit(); crate::spare::hit();"))
+        repo.commit("add real reverse debt")
+        archives, run = [], subprocess.run
+
+        def recording_run(command, *args, **kwargs):
+            if "archive" in command:
+                archives.append(kwargs)
+            return run(command, *args, **kwargs)
+
+        gate.subprocess.run = recording_run
+        self.addCleanup(setattr, gate.subprocess, "run", run)
+        result = self.run_gate(repo, self.push_env(repo, base))
+        self.assertTrue(archives)
+        self.assertTrue(all(hasattr(kwargs.get("stdout"), "fileno") for kwargs in archives), archives)
+        self.assertEqual(self.codes(result), ["new-id"], result["errors"])
+        self.assertEqual([(row["source"], row["target"]) for row in result["draft"]["base"]["reverse_dependencies"]],
+                         [(LOWER, "src/store_lib.rs::crate::upper")])
+
     def test_ci_refuses_a_candidate_with_only_a_dirty_member_manifest(self):
         repo, base = self.workspace_base()
         repo.commit("empty follow-up")

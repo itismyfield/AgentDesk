@@ -1014,7 +1014,7 @@ pub(super) mod tests {
         std::fs::write(&claude, stub).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let _hosts = crate::config::session_hosts::force_for_test(
             Some("mac-mini"),

@@ -21,7 +21,7 @@ async fn fence_forward_notice_is_enqueued_and_delivered_pg() {
         "AGENTDESK_ROOT_DIR",
         root.path(),
     );
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_adopt_fence_notice",
         "adopt fence-forward notice outbox",
     )

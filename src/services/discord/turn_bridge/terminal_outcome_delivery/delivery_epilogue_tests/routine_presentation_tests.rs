@@ -27,7 +27,7 @@ async fn i8372_process_ack_failure_keeps_response_and_no_reply_stays_quiet_pg() 
     assert!(record_thread_child(&thread, false));
 
     let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i8372_ack",
         "routine process visible acknowledgement",
     )

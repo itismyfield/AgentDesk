@@ -47,9 +47,12 @@ def audit_test_files(base, has_test_module):
                     if path.endswith("_tests.rs") and is_rust_source(path)})
     if not files:
         return []
+    scopes = {spec for path in files for spec in (f"{path.parent}/", f"{path.parent}/tests/",
+                                                   str(path.parent.with_name(f"{path.parent.name}.rs")))}
     siblings = {}
-    for name in _git("ls-tree", "-r", "--name-only", "-z", base).split("\0"):
-        if is_rust_source(name):
+    for entry in _git("--literal-pathspecs", "ls-tree", "-z", base, "--", *sorted(scopes)).split("\0"):
+        meta, _, name = entry.partition("\t")
+        if meta.split(" ")[1:2] == ["blob"] and is_rust_source(name):
             path = PurePosixPath(name)
             siblings.setdefault(path.parent, []).append(path)
 
