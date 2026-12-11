@@ -1,0 +1,28 @@
+{
+  "sessions": {
+    "id": null, "provider": null, "status": null, "tokens": null, "channel_id": null,
+    "created_at": null, "last_heartbeat": null, "closed_at": null, "active_children": null
+  },
+  "channel_recovery_custody": {
+    "channel_id": null, "revision": null, "provider": null, "token_hash": "'[redacted]'",
+    "owner_node": null, "process_incarnation": "'[redacted]'", "attempt_id": "'[redacted]'",
+    "phase": null, "home_epoch": null, "activation_generation": null, "ever_scoped": null,
+    "format_version": null, "canonical_seal": "'{}'::jsonb", "updated_at": null
+  },
+  "intake_outbox": {
+    "id": null, "provider": null, "target_instance_id": null, "forwarded_by_instance_id": null,
+    "channel_id": null, "user_msg_id": null, "request_owner_id": null, "user_text": "'[redacted]'",
+    "turn_kind": null, "agent_id": null, "status": null, "admission_kind": null,
+    "parent_outbox_id": null, "attempt_no": null, "retry_count": null,
+    "created_at": null, "updated_at": null, "dispatched_at": null
+  },
+  "message_outbox": {
+    "id": null, "target": "CASE WHEN target ~ '^(channel|user):[0-9]+$' THEN target ELSE '[redacted]' END",
+    "content": "'[redacted]'", "status": null,
+    "created_at": null, "sent_at": null, "next_attempt_at": null, "retry_count": null
+  },
+  "resource_locks": {
+    "lock_key": "md5(lock_key)", "holder_instance_id": null, "holder_job_id": "'[redacted]'",
+    "expires_at": null, "heartbeat_at": null, "created_at": null, "updated_at": null
+  }
+}

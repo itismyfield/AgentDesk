@@ -14,6 +14,7 @@ from .manifest import child_environment, prepare, read_json, validate
 from .profile import Unevaluable, require_preconditions
 from .lease import LeaseBusy
 from .lifecycle import CleanupPending, supervise
+from .state_copy import copy_state
 
 
 class Parser(argparse.ArgumentParser):
@@ -43,6 +44,9 @@ def main(argv=None):
     credential.add_argument("--name", required=True)
     down = commands.add_parser("down", help="Stop and remove one isolated instance")
     down.add_argument("--instance", required=True)
+    state_copy = commands.add_parser("state-copy", help="Copy read-only source state to a live isolated instance")
+    state_copy.add_argument("--instance", required=True)
+    state_copy.add_argument("--source", required=True, help="Explicit non-secret source specification JSON")
     up = commands.add_parser("up")
     up.add_argument("--instance", required=True)
     up.add_argument("--head", required=True)
@@ -62,6 +66,9 @@ def main(argv=None):
                              discover_agy_login(Path.home(), instance_root(base, instance_id)) if args.agy_login else None)
         elif args.command == "down":
             result = remove(base, args.instance, os.environ)
+        elif args.command == "state-copy":
+            print(copy_state(base, args.instance, os.environ, args.source))
+            return 0
         elif args.command == "up":
             result = supervise(base, args.instance, os.environ, binary_sha256=args.binary_sha256,
                                head=args.head, wall_timeout=args.wall_timeout,

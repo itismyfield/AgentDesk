@@ -228,3 +228,32 @@ Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확�
 HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
 자원 종류(PG·Herdr와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
 경우에만 회수한다. 살아 있거나 소유 증거가 부족한 기록은 계속 HOLD다.
+
+## 운영 크기 상태 사본
+
+시험 인스턴스를 `up --resources`로 띄운 뒤 lease와 keeper가 살아 있는 동안 실행한다.
+
+```sh
+scripts/dev-instance.sh state-copy --instance <uuid> --source /absolute/source.json
+```
+
+`source.json`에는 `host`, `port`, `database`, `role`, `runtime`을 지정한다. `host`는 Unix socket
+디렉터리 또는 단일 호스트다. 원격 호스트에는 검증용 `sslrootcert` 절대경로가 필요하다. 인증이
+필요하면 전용 읽기 권한 role의 `passfile` 절대경로를 지정한다. `runtime`은 비밀을 제거한 별도
+내보내기 디렉터리의 절대경로다. `discord_pending_queue/`의 JSON 파일 트리와
+`injected_frames.json`을 준비한다. 파일과 경로 이름에서 자격 정보와 원문 비밀을 제거하고
+큐·passive 항목 수는 유지한다.
+
+명령은 운영 PG를 `default_transaction_read_only=on`과 하나의 `REPEATABLE READ READ ONLY`
+트랜잭션으로 읽는다. [복사 목록](../scripts/dev_instance/state_copy_tables.json)에 명시된 열만
+시험 PG의 `state_copy` 스키마에 적재하고 일부 열에는 가림 값을 넣는다. 측정에서는
+`state_copy.<테이블>`과 `<instance root>/state-copy/runtime/`을 사용한다. 읽기 전용 측정
+세션에서는 `SET LOCAL search_path = state_copy, public`으로 기존 쿼리를 실행할 수 있다. live Gateway는
+자기 `public` 테이블과 runtime 디렉터리를 사용한다. 성공하면 `STATE_COPY rows=<합계> tables=<수> source_at=<UTC>`를
+출력한다. 인스턴스마다 한 번 복사하며 `down`이 파일과 시험 PG를 함께 지운다. 복사 중 `down`은
+`DEFERRED_BUSY`를 반환한다.
+
+운영 크기 기준은 재현할 증상에 맞춰 고른다. 예를 들어 history 보유 비용은 `injected_frames.json`의
+passive 약 6,816항목을 기준으로 삼고, 전후에 같은 크기와 측정 조건을 사용한다. 관측값은
+`DEV_VERIFY <key> <head10> OBSERVED metric=<이름> before=<값> after=<값> state=prod-copy`
+형식으로 기록한다.

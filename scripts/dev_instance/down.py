@@ -1,5 +1,6 @@
 """Remove a canonical instance only after its existing owners confirm shutdown."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -151,6 +152,18 @@ def remove(base, instance_id, ambient):
     if Path(base) != canonical:
         raise InstanceError("cleanup base must be the canonical instance pool")
     root = instance_root(base, instance_id)
+    descriptor = _open_dir(root)
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise LeaseBusy(error.errno) from None
+        return _remove(base, instance_id, ambient, root, descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _remove(base, instance_id, ambient, root, descriptor):
     owner = _record(root, keeper.OWNER_FILE)
     run = _record(root, 'runtime/instance-run.json')
     if owner is not None and (root / keeper.SOCKET_FILE).exists():
@@ -166,7 +179,6 @@ def remove(base, instance_id, ambient):
         relative_sockets = {Path(path).relative_to(root).parts: token for path, token in sockets.items()}
     except (KeyError, TypeError, AttributeError):
         raise InstanceError("invalid cleanup ownership witness") from None
-    descriptor = _open_dir(root)
     parent = _open_dir(root.parent)
     lease = None
     try:
@@ -199,5 +211,4 @@ def remove(base, instance_id, ambient):
     finally:
         if lease is not None:
             lease.close()
-        os.close(descriptor)
         os.close(parent)
