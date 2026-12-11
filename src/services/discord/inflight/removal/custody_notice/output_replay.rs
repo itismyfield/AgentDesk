@@ -167,18 +167,21 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     use tokio::time::Instant;
 
     let (channel, path, file) = (slice.channel, slice.path.as_path(), slice.file);
-    let end = slice.end.unwrap_or_else(|| {
+    let probe_end = slice.end.unwrap_or_else(|| {
         std::fs::metadata(path)
             .ok()
             .map_or(slice.start, |meta| meta.len())
     });
-    let range = (slice.start, end);
     let deadline = Instant::now() + Duration::from_millis(500);
-    let Some((cursor, version)) =
-        delivery_evidence::source_for_turn(root, channel, path, file, range, None, deadline)
-    else {
-        // A bound source may still be waiting for capture. Its cursor can justify waiting
-        // but cannot supply a layout for interpreting already-posted pieces.
+    let Some((cursor, version)) = delivery_evidence::source_for_turn(
+        root,
+        channel,
+        path,
+        file,
+        (slice.start, probe_end),
+        None,
+        deadline,
+    ) else {
         return if replaying
             && delivery_evidence::source_cursor(root, channel, path, file)
                 .is_some_and(|cursor| !cursor.retired)
@@ -193,6 +196,14 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     } else {
         Verdict::Unsettled
     };
+    let end = match slice.end {
+        Some(end) => end,
+        None => match turn_end(slice, &cursor.source, version, deadline) {
+            Some(end) => end,
+            None => return pending,
+        },
+    };
+    let range = (slice.start, end);
     let captured_through = cursor.captured_through;
     let query = Query {
         provider: &slice.provider,
@@ -239,5 +250,84 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
         Verdict::Posted
     } else {
         pending
+    }
+}
+
+#[cfg(unix)]
+fn turn_end(
+    slice: &Slice,
+    source: &crate::services::tui_o::shadow::SourceId,
+    version: u32,
+    deadline: tokio::time::Instant,
+) -> Option<u64> {
+    use crate::services::tui_o::shadow::{
+        ShadowProvider, UnitKind, capture,
+        identity::{self, RecordFact, UnitContent},
+    };
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+
+    const MAX_TURN_BYTES: u64 = 2 * 1024 * 1024;
+    let shadow = match slice.provider {
+        ProviderKind::Claude => ShadowProvider::Claude,
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => return None,
+    };
+    let mut file = std::fs::File::open(&slice.path).ok()?;
+    let meta = file.metadata().ok()?;
+    if capture::file_match(source, capture::file_identity(&meta)) == capture::FileMatch::Other {
+        return None;
+    }
+    if meta.len() <= slice.start {
+        return Some(slice.start);
+    }
+    file.seek(SeekFrom::Start(slice.start)).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut offset = slice.start;
+    let mut saw_start = false;
+    let mut saw_input = false;
+    let mut saw_body = false;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        line.clear();
+        let read = reader
+            .by_ref()
+            .take(MAX_TURN_BYTES + 1)
+            .read_until(b'\n', &mut line)
+            .ok()? as u64;
+        if read == 0 {
+            return Some(offset);
+        }
+        if read > MAX_TURN_BYTES {
+            return None;
+        }
+        if line.last() != Some(&b'\n') {
+            return Some(offset + read);
+        }
+        let value: Value = serde_json::from_slice(&line).ok()?;
+        for fact in identity::classify_with_version(shadow, &value, version) {
+            match fact {
+                RecordFact::TurnStart(_) if saw_start || saw_input || saw_body => {
+                    return Some(offset);
+                }
+                RecordFact::Prompt(_, _) if saw_input || saw_body => {
+                    return Some(offset);
+                }
+                RecordFact::TurnStart(_) => saw_start = true,
+                RecordFact::Prompt(_, _) => saw_input = true,
+                RecordFact::Unit(
+                    _,
+                    UnitKind::Body,
+                    UnitContent::Payload(_) | UnitContent::Progress(_) | UnitContent::Thinking(_),
+                ) => saw_body = true,
+                _ => {}
+            }
+        }
+        offset += read;
+        if offset - slice.start > MAX_TURN_BYTES {
+            return None;
+        }
     }
 }

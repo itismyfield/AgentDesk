@@ -531,7 +531,11 @@ fn seed_replay_store(
     channel: u64,
     path: &Path,
     ids: &[&str],
-) -> (crate::services::tui_o::store::ChannelStore, (u64, u64), u64) {
+) -> (
+    crate::services::tui_o::store::ChannelStore,
+    crate::services::tui_o::shadow::SourceId,
+    u64,
+) {
     use crate::services::tui_o::shadow::{
         CaptureBatch, CapturedRecord, ShadowProvider, SourceId, capture,
     };
@@ -605,7 +609,7 @@ fn seed_replay_store(
     writer
         .append_spool(
             &CaptureBatch {
-                source,
+                source: source.clone(),
                 records,
                 captured_through: bytes.len() as u64,
             },
@@ -637,7 +641,7 @@ fn seed_replay_store(
                 .unwrap();
         }
     }
-    (writer, (dev, ino), turn_offset)
+    (writer, source, turn_offset)
 }
 
 #[cfg(unix)]
@@ -645,13 +649,16 @@ fn seed_replay_store(
 async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
     use crate::services::discord::inflight::herdr_turn_evidence::PersistedHerdrTurnStart;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
     use crate::services::tui_o::store::ledger::LedgerEntry;
+    use std::io::Write;
 
     let (env, db, pool) = harness("managed turn herdr turn start replay")
         .await
         .unwrap();
     let runtime = env.dir().parent().unwrap().to_path_buf();
     let (posted, partial, no_slice) = (871, 881, 891);
+    let mut posted_tail = None;
     for channel in [posted, partial, no_slice] {
         let exec = format!("exec-{channel}");
         native_attempt(&runtime, channel, &exec, NativeOutcome::Executed);
@@ -660,9 +667,10 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
         state.hosted_execution_nonce = Some(exec.clone());
         if channel != no_slice {
             let path = runtime.join(format!("{channel}.jsonl"));
-            let (mut writer, file, offset) =
+            let (mut writer, source, offset) =
                 seed_replay_store(&env, channel, &path, &["prior", "first", "second"]);
             assert!(offset > 0);
+            let file = (source.dev, source.ino);
             if channel == posted {
                 let posted = LedgerEntry::Posted {
                     serial: 1,
@@ -670,6 +678,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
                     confirmation: None,
                 };
                 writer.append_ledger(posted).unwrap();
+                posted_tail = Some((writer, source));
             }
             let start = HerdrTurnStart {
                 execution_nonce: exec,
@@ -687,6 +696,39 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
     }
 
     reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
+    let (mut writer, source) = posted_tail.unwrap();
+    let mut all_bytes = fs::read(&source.path).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&source.path)
+        .unwrap();
+    let mut next_records = Vec::new();
+    for entry in [
+        json!({"type": "user", "message": {"role": "user", "content": "next turn"}}),
+        json!({"type": "assistant", "apiBlockIndex": 0, "message": {"id": "turn-b", "content": [{"type": "text", "text": "turn-b"}]}}),
+    ] {
+        let line = serde_json::to_vec(&entry).unwrap();
+        let start = all_bytes.len() as u64;
+        file.write_all(&line).unwrap();
+        file.write_all(b"\n").unwrap();
+        all_bytes.extend_from_slice(&line);
+        all_bytes.push(b'\n');
+        next_records.push(CapturedRecord {
+            start,
+            end: all_bytes.len() as u64,
+            line,
+        });
+    }
+    writer
+        .append_spool(
+            &CaptureBatch {
+                source,
+                records: next_records,
+                captured_through: all_bytes.len() as u64,
+            },
+            &super::boot_custody::sha(&all_bytes),
+        )
+        .unwrap();
     age_tree(&custody(&env), chrono::Utc::now().timestamp() - 61);
     let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
     let notices = rows(&pool).await;
