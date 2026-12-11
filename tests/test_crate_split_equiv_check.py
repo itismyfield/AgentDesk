@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,11 +42,11 @@ class RepoCase(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "c")
         return self.git("rev-parse", "HEAD")
 
-    def check(self, base_files, head_files, *extra):
+    def check(self, base_files, head_files, *extra, env=None):
         base = self.commit({"Cargo.toml": MANIFEST, **base_files})
         head = self.commit(head_files)
         cmd = [sys.executable, SCRIPT, "--repo", self.repo, "--base", base, "--head", head, "--skip-cargo", *extra]
-        out = subprocess.run(cmd, capture_output=True, text=True).stdout
+        out = subprocess.run(cmd, capture_output=True, text=True, env=env).stdout
         return out.splitlines()[0], out
 
     def assert_c(self, base, head, why):
@@ -103,6 +104,28 @@ class EquivCheckTest(RepoCase):
         _, out = self.check(base, {"src/a.rs": "\n", "src/b.rs": moved})
         self.assertIn("| e logtarget | FAIL |", out)
         self.assertIn("ops/filter.env | 1 | agentdesk::a | risky | False", out)
+
+    def test_changed_rust_blobs_are_read_in_one_batch_per_side(self):
+        moved = f"pub fn foo() -> u32 {{\n{BODY}}}\n"
+        base = {"src/lib.rs": "fn bar() {}\n", "src/my mod.rs": moved}
+        head = {"src/lib.rs": "pub(crate) fn bar() {}\n", "src/my mod.rs": None, "src/new file.rs": moved}
+        bindir = os.path.join(self.repo, ".bin")
+        os.makedirs(bindir)
+        log = os.path.join(bindir, "calls")
+        with open(os.path.join(bindir, "git"), "w") as handle:
+            handle.write(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexec "{shutil.which("git")}" "$@"\n')
+        os.chmod(os.path.join(bindir, "git"), 0o755)
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as handle:
+            handle.write(".bin/\n")
+        verdict, out = self.check(base, head, env={**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"})
+        self.assertEqual(verdict, "EQUIV_FAIL a")
+        self.assertIn("| b class | move | units moved=1 inplace=1 vis=1 cfg=0", out)
+        self.assertIn("| c tests | PASS |", out)
+        with open(log) as handle:
+            calls = handle.read().splitlines()
+        per_blob = [c for c in calls if "cat-file -p" in c and c.endswith(".rs")]
+        self.assertEqual(per_blob, [])
+        self.assertEqual(sum("cat-file --batch -Z" in c for c in calls), 2)
 
 
 TWO_MODS = ("mod old {\n    pub fn value() -> u32 {\n        1\n    }\n}\nmod new {\n    pub fn value() -> u32 {\n"
