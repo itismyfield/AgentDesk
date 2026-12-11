@@ -338,7 +338,7 @@ fn pg_codex_native_configured_herdr_sweep_retires_aged_backlog() {
             "agentdesk",
         );
         runtime.block_on(async {
-            let db=crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db=crate::db::postgres::test_support::TestPostgresDb::create().await;
             let pool=db.connect_and_migrate().await;
             let shared=fixture.shared(Some(pool.clone()));
             let mut owner=crate::db::dispatched_sessions::hosted_execution::test_support::owner(&CHANNEL.to_string());

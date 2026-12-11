@@ -160,7 +160,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
     const ORIGIN: &str = "G-native-read";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut rig = IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await;
     if host.is_some() {

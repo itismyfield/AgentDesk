@@ -19,7 +19,7 @@ impl Drop for Release {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clear_waits_for_pane_projection_after_authorized_create_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let owner = owner(CHANNEL);

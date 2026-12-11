@@ -1,6 +1,6 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::provider_resume_fence as fence;
+use crate::db::postgres::test_support::TestPostgresDb;
 use std::sync::Arc;
 
 #[tokio::test]

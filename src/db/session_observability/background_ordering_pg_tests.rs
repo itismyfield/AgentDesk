@@ -1,6 +1,6 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_session_canonical_identity::upsert_hook_session_with_identity_pg;
 use crate::db::dispatched_sessions::HookSessionUpsert;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::db::session_observability::{
     BackgroundChildSpawn, close_background_child_pg, insert_background_child_pg,
 };

@@ -80,7 +80,7 @@ const REQUESTS: &str = "SELECT COUNT(*) FROM decision_requests";
 #[tokio::test]
 async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)

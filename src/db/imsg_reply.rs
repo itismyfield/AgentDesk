@@ -559,7 +559,7 @@ mod tests;
 #[cfg(test)]
 mod external_admission_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use serde_json::json;
 
     const SOURCE_MIGRATION: &str =

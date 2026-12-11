@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::db::server_campaigns::{
     CommandOutcome, ReceiptResponse,
     command_transaction::{self, Preparation, StoreRequest},

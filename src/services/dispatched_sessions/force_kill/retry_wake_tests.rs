@@ -1,6 +1,6 @@
 use super::fail_or_retry;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::RetryDispatchMeta;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::dispatches::wait_queue::cached_wakes;
 use sqlx::PgPool;
 use std::time::Duration;

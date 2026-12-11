@@ -385,7 +385,7 @@ mod host_guard_tests {
     #[tokio::test]
     async fn recovery_fence_stops_only_a_found_legacy_row_and_keeps_the_intent_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (shared, registry) = runtime(&pool).await;
         let claude = ProviderKind::Claude;

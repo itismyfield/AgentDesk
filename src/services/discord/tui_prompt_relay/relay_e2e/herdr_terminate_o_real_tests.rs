@@ -11,8 +11,8 @@ use super::{
     CHANNEL_ID, OHost, RESTART_OUTPUT, TAIL, append, assistant, begin_era, bind_source, cursor_of,
     o_state, posted_in_ledger, root,
 };
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::krx_session_host_tests::herdr_terminate_real_tests::{
     ROUTE_REQUESTS, Real, Scratch, Witnessing, alive, boot, cli_terminate, control, field, launch,
     print_panes, print_results, serve_api, stored, the_close,

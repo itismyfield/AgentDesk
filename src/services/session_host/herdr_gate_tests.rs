@@ -620,7 +620,7 @@ fn m1_input_pin_races_terminate_across_fresh_targets() {
 /// scripted OS.
 mod service {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     pub(super) use crate::services::discord::herdr_terminate::{
         OperatorTerminate, TerminationResult, probe_settlement_window,
         terminate_explicit_herdr_for_test, test_queue, test_turn,

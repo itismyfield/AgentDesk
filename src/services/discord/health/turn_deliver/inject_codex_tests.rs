@@ -264,7 +264,7 @@ impl Drop for CodexPane {
 #[tokio::test(flavor = "current_thread")]
 async fn codex_injection_reads_native_with_a_separate_relay_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
     let ch = 5_845_231;
@@ -300,7 +300,7 @@ async fn codex_injection_reads_native_with_a_separate_relay_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn codex_listed_channel_uses_production_enablement_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
     let ch = 5_845_251;
@@ -351,7 +351,7 @@ async fn codex_input_on_a_listed_herdr_channel_stays_refused() {
 }
 
 pub(super) struct QueuedCodex {
-    _db: crate::db::auto_queue::test_support::TestPostgresDb,
+    _db: crate::db::postgres::test_support::TestPostgresDb,
     pub(super) shared: std::sync::Arc<crate::services::discord::SharedData>,
     pub(super) pane: CodexPane,
     pub(super) head: crate::services::turn_orchestrator::Intervention,
@@ -364,7 +364,7 @@ impl QueuedCodex {
     pub(super) async fn new(channel: u64) -> Self {
         use crate::services::turn_orchestrator::{Intervention, InterventionMode};
         use poise::serenity_prelude::{MessageId, UserId};
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
         let native = format!("queued-codex-{channel}");
@@ -821,7 +821,7 @@ async fn queued_codex_preserves_each_gate_and_live_discord_catchup_scope_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn codex_missing_receipt_does_not_fail_or_lock_the_next_input_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
     let ch = 7_386_201;
@@ -853,7 +853,7 @@ async fn codex_missing_receipt_does_not_fail_or_lock_the_next_input_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn expanded_contract_counts_every_scan_through_the_real_owner_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool));
     let channel = 7_504_303;
@@ -934,7 +934,7 @@ async fn codex_obligated_input_keeps_reply_episode_and_optional_message_id_pg() 
     use history::append::{self, Decision};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

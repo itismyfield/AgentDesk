@@ -482,7 +482,7 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
     }
     let rt = runtime();
     let recovered = rt.block_on(Box::pin(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut shared = shared_on(&pool).await;
         Arc::get_mut(&mut shared)
@@ -677,7 +677,7 @@ fn c2_c3_c4_actual_restart_rechecks_only_persisted_proof_pg() {
     }
     let rt = runtime();
     let recovered_app = rt.block_on(Box::pin(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut shared = shared_on(&pool).await;
         Arc::get_mut(&mut shared)

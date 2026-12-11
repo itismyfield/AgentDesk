@@ -1616,7 +1616,7 @@ mod early_hourglass {
 
     #[tokio::test]
     async fn early_hourglass_boot_clears_settled_empty_queue() {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::postgres::test_support::TestPostgresDb;
         use crate::services::discord::make_shared_data_for_tests_with_storage;
         use crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests;
         use crate::services::discord::test_fixtures::discord_http::MockDiscord;

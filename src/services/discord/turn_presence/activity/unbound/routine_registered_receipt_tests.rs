@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 
 #[tokio::test(flavor = "current_thread")]
 async fn registered_receipt_raw_proof_keeps_exact_keys_empty_queries_and_invalid_rows_pg() {

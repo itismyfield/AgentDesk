@@ -616,7 +616,7 @@ async fn create_activate_dispatch_pg_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
 
     #[tokio::test]
     async fn cancelled_run_rejects_dispatch_attach_pg() {

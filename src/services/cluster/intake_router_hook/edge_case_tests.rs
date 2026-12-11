@@ -3,7 +3,7 @@ use super::pg_tests::{
     ctx_for_channel, seed_agent_with_preference, seed_worker_node_with_capabilities,
 };
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::cluster::execution_requirements::tests::ready_node;
 use serde_json::{Value, json};
 use std::sync::Arc;

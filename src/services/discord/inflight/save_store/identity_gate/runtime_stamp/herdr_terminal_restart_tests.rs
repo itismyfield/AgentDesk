@@ -82,7 +82,7 @@ fn run_phase(filter: &str, phase: &str, marker: &str, env: &[(&str, &std::ffi::O
 async fn restart_run(filter: &str, reference: bool) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     db.connect_and_migrate().await.close().await;
     let mut env = vec![
         ("ADK_ACT7_ROOT", root.path().as_os_str()),
@@ -558,7 +558,7 @@ async fn restart_cases(phase: &Phase) -> usize {
 async fn an_admitted_ack_outlives_a_stop_before_cleanup_pg() {
     if std::env::var("ADK_ACT7_PHASE").is_err() {
         let root = tempfile::tempdir().unwrap();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         pool.close().await;
         let env = [

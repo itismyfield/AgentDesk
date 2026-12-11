@@ -404,7 +404,7 @@ fn herdr_row_path_b_clear_waits_for_its_own_proven_end_pg() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let generation =
             crate::services::tmux_common::session_temp_path(WATCHER_SESSION, "generation");
@@ -502,7 +502,7 @@ mod continuation_marker {
         use crate::services::discord::inflight;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
             crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;

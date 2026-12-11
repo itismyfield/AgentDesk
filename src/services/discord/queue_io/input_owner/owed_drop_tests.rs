@@ -1,6 +1,6 @@
 //! A removed input's receipt is owed in the commit that removes it and stays owed until the
 //! database holds it, across every write boundary and a restart; each removing entry settles it.
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
 use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::discord::settle_v2_drops;

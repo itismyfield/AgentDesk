@@ -1290,7 +1290,7 @@ const KEPT: [&str; 7] = [
 
 #[tokio::test]
 async fn hosted_execution_bulk_cleanup_keeps_live_and_unknown_rows_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_retention(&pool, "disc-", "2000", "disconnected", false).await;
     insert_session(&pool, "idle-legacy", "idle", None).await;
@@ -1307,7 +1307,7 @@ async fn hosted_execution_bulk_cleanup_keeps_live_and_unknown_rows_pg() {
 async fn hosted_execution_thread_gc_keeps_live_unknown_and_changed_rows_pg() {
     // Keys name tmux sessions, so markers are read from an isolated runtime root.
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let prefix = "test-host:AgentDesk-claude-gc-";
     seed_retention(&pool, prefix, "3000", "idle", true).await;
@@ -1363,7 +1363,7 @@ async fn hosted_execution_thread_gc_keeps_live_unknown_and_changed_rows_pg() {
 
 #[tokio::test]
 async fn hosted_execution_explicit_delete_refuses_live_and_unknown_rows_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_retention(&pool, "del-", "4000", "idle", false).await;
     for name in KEPT {
@@ -1392,7 +1392,7 @@ async fn hosted_execution_explicit_delete_refuses_live_and_unknown_rows_pg() {
 #[tokio::test]
 async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let names = [
         "absent",
@@ -1493,7 +1493,7 @@ pub(crate) async fn raw_of(pool: &PgPool, key: &str) -> Option<Value> {
 async fn hosted_execution_cas_writes_only_the_observed_value_and_nonce_pg() {
     use HostedCasOutcome::{Stale, Written};
     use HostedTransitionError as E;
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = "1479671301387059400";
     let key = "claude/discord_0123456789abcdef/host-a:AgentDesk-claude-cas";
@@ -1653,7 +1653,7 @@ async fn set_raw_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, key: &str, r
 #[tokio::test]
 async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let name = |n: &str| format!("AgentDesk-claude-lock-{n}");
     let key = |n: &str| format!("test-host:{}", name(n));
@@ -1724,7 +1724,7 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
 #[tokio::test]
 async fn hosted_execution_explicit_delete_sees_a_marker_written_during_its_lock_wait_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let name = "AgentDesk-claude-lock-marker-only";
     let key = format!("test-host:{name}");
@@ -1752,7 +1752,7 @@ async fn hosted_execution_explicit_delete_sees_a_marker_written_during_its_lock_
 
 #[tokio::test]
 async fn hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (index, n) in [
         "a-legacy",
@@ -1827,7 +1827,7 @@ async fn hosted_execution_bulk_cleanup_rechecks_contended_rows_and_rolls_back_pg
 #[tokio::test]
 async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let name = |n: &str| format!("AgentDesk-claude-gch-{n}");
     let key = |n: &str| format!("test-host:{}", name(n));
@@ -2635,7 +2635,7 @@ async fn canonical_identity_hosted_handoff_preserves_both_rows_pg() {
 #[tokio::test]
 async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_markers_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (site_index, site) in ["bulk", "explicit", "gc"].into_iter().enumerate() {
         let mut keys = Vec::new();
@@ -2694,7 +2694,7 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
 #[tokio::test]
 async fn hosted_execution_cleanup_preserves_failed_and_unknown_marker_snapshots_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (index, marker) in ["unknown", "read-failed"].into_iter().enumerate() {
         let name = format!("AgentDesk-claude-snapshot-{marker}");
@@ -2732,7 +2732,7 @@ async fn hosted_execution_cleanup_preserves_failed_and_unknown_marker_snapshots_
 #[tokio::test]
 async fn hosted_execution_cleanup_rechecks_candidate_snapshots_before_apply_pg() {
     use crate::db::dispatched_sessions::apply_session_delete_pg;
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (index, change) in ["raw", "status", "key"].into_iter().enumerate() {
         let key = format!("snapshot-{change}");

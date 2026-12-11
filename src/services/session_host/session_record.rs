@@ -105,7 +105,7 @@ mod tests {
     // Every lookup outcome read from a real sessions table, through resolve and guard.
     #[tokio::test]
     async fn only_a_found_null_record_admits_the_legacy_clear_pg() {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let key = |name: &str| format!("claude/{TOKEN}/mac-mini:{name}");
         let foreign = wire(&pending(&owner("1479671301387059999"), "n9"));

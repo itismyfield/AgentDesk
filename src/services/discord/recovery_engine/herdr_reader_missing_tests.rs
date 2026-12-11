@@ -16,7 +16,7 @@ fn check(missing: bool, shell: bool) {
     record.owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     record.source_ref.runtime_root = record.owner.runtime_root.clone();
     let (db, pool, row) = runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4)")
             .bind(&record.owner.logical_key)

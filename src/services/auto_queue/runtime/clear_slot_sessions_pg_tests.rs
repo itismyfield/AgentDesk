@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use super::super::clear_slot_sessions_pg;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
 
     #[tokio::test]
     async fn clear_slot_sessions_pg_batches_unique_targets_and_preserves_ineligible_rows() {

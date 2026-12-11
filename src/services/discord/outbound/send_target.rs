@@ -213,7 +213,7 @@ mod send_target_parse_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn routine_thread_hint_follows_the_routine_provider_channel_pg() {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::raw_sql(
             "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx)

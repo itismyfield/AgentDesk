@@ -675,7 +675,7 @@ mod fence_tests {
     }
     #[cfg(unix)]
     pub(super) mod b1b_fresh_launch_tests;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
 
     /// Delegates host facts while retaining HostIo's fail-closed intake fence default.

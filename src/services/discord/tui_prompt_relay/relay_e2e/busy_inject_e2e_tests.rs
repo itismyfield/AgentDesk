@@ -10,7 +10,7 @@ use serenity::{ChannelId, MessageId};
 
 use super::discord_mock::{CHANNEL_ID, USER_ID, user_message};
 use super::{ProviderStub, RelayE2eHarness, wait_until};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::health::{InjectPane, claim_kinded, queue_texts, send_meanwhile};
 use crate::services::discord::inject_disposition::{self as disposition, InjectionOutcome};

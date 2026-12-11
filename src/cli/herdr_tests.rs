@@ -28,7 +28,7 @@ const OTHER: &str = "fedcba9876543210fedcba9876543210";
 /// A Bound execution of `NONCE` on the rig's pane, its row on PG and this node's endpoint.
 struct Node {
     rt: tokio::runtime::Runtime,
-    db: Option<crate::db::auto_queue::test_support::TestPostgresDb>,
+    db: Option<crate::db::postgres::test_support::TestPostgresDb>,
     pool: PgPool,
     rig: HerdrRig,
     context: PathBuf,
@@ -58,7 +58,7 @@ impl Node {
         ];
         let record = record(&rig, tag);
         let (db, pool) = rt.block_on(async {
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
@@ -448,7 +448,7 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
         .unwrap();
     runtime.block_on(async {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = crate::services::discord::make_shared_data_for_tests();
         let host = crate::services::platform::hostname_short();

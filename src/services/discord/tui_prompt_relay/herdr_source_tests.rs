@@ -86,7 +86,7 @@ impl HerdrExecutionReader for Pane {
 pub(crate) struct Herdr {
     pub(crate) ingress: Ingress,
     pub(crate) rt: tokio::runtime::Runtime,
-    db: Option<crate::db::auto_queue::test_support::TestPostgresDb>,
+    db: Option<crate::db::postgres::test_support::TestPostgresDb>,
     pub(crate) pool: PgPool,
     pub(crate) owner: HostedOwner,
     pub(crate) channel: u64,
@@ -115,7 +115,7 @@ impl Herdr {
         owner.provider = provider.as_str().to_owned();
         owner.logical_key = format!("AgentDesk-{provider}-p7s-{tag}", provider = owner.provider);
         let (db, pool) = rt.block_on(async {
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,

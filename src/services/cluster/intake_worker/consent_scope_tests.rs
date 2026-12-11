@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn before_effects_authority_is_exact_consumed_and_scoped_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (row, _root, _store, _consent, _intent) =
         crate::db::intake_outbox::consent_handoff::tests::setup(&pool, "891213").await;

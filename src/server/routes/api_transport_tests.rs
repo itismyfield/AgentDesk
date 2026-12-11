@@ -115,7 +115,7 @@ fn quota_contract_projects_local_cli_observations() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn quota_overview_preserves_reachable_nodes_when_a_peer_fails() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use axum::{Json, response::IntoResponse, routing::get};
@@ -546,7 +546,7 @@ fn claude_accounts_public_response_omits_raw_identity() {
 #[tokio::test]
 async fn search_requires_auth_and_redacts_results_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     sqlx::raw_sql(
         r#"
@@ -735,7 +735,7 @@ async fn search_requires_auth_and_redacts_results_pg() {
 #[tokio::test]
 async fn session_audit_logs_filters_and_counts_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     sqlx::raw_sql(
         r#"
@@ -811,7 +811,7 @@ async fn session_audit_logs_filters_and_counts_pg() {
 #[tokio::test]
 async fn tailnet_read_and_control_route_matrix_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let reads = [
         "/api/health/detail",
@@ -970,7 +970,7 @@ fn varies_encoding(headers: &HeaderMap) -> bool {
 #[tokio::test]
 async fn api_gzip_sse_and_conditional_response_matrix_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let app = app(root.path(), pool.clone(), None, "0.0.0.0");
     let mut create = request(

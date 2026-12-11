@@ -1,6 +1,6 @@
 use super::key_promotion::*;
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::platform::tmux::session_inventory::{self, Inventory};
 
 const CHANNEL: &str = "81190201";

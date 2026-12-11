@@ -119,7 +119,7 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
     use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
     const ORIGIN: &str = "G-codex-native";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let codex = ProviderKind::Codex;
     let start = Some(by == By::Routine);

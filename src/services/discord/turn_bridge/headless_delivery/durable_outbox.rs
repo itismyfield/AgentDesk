@@ -317,7 +317,7 @@ mod tests {
     #[tokio::test]
     async fn require_exact_without_an_identity_queues_nothing_pg() {
         use crate::services::message_outbox::{OutboxEnqueueOutcome, OutboxMessage};
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         for (require_exact, queued) in [(true, 0_i64), (false, 1)] {
             let message = OutboxMessage {

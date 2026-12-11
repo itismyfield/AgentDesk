@@ -47,7 +47,7 @@ async fn absent_namespace_socket_boot_recovery_admits_input_once_pg() {
         "the namespace socket is physically absent"
     );
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
@@ -190,7 +190,7 @@ async fn runtime_kind_skip_warns_and_notifies_once_pg() {
     let _path =
         crate::config::TestEnvVarGuard::prepend_path_after_shared_test_env_lock(fake.path());
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
@@ -330,7 +330,7 @@ async fn restart_recovers_existing_turn_when_host_appears_on_recheck_pg() {
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _legacy_output = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let channel = ChannelId::new(1_479_671_301_776_700_090);

@@ -208,7 +208,7 @@ impl HerdrLaunchHost for PolicyHost {
 #[tokio::test(flavor = "multi_thread")]
 async fn user_default_fresh_launch_commits_pending_and_grant_before_create_and_probe_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let host = Arc::new(PolicyHost::new(&pool, EndpointMode::UserDefault));
@@ -255,7 +255,7 @@ async fn user_default_fresh_launch_commits_pending_and_grant_before_create_and_p
 #[tokio::test(flavor = "multi_thread")]
 async fn user_default_pending_retry_reads_grant_and_current_witness_without_recreating_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for refusal in [
         "changed_witness",
@@ -370,7 +370,7 @@ async fn user_default_pending_retry_reads_grant_and_current_witness_without_recr
 #[tokio::test(flavor = "multi_thread")]
 async fn user_default_failed_or_unintroduced_grant_storage_never_mutates_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for unintroduced in [false, true] {
         sqlx::query("DELETE FROM sessions")
@@ -418,7 +418,7 @@ async fn user_default_failed_or_unintroduced_grant_storage_never_mutates_pg() {
 #[tokio::test(flavor = "multi_thread")]
 async fn user_default_failed_pending_commit_never_records_a_grant_or_mutates_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     sqlx::query("CREATE FUNCTION reject_policy_pending() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected pending write failure'; END $$").execute(&pool).await.unwrap();
@@ -448,7 +448,7 @@ async fn user_default_failed_pending_commit_never_records_a_grant_or_mutates_pg(
 #[tokio::test(flavor = "multi_thread")]
 async fn legacy_launch_fresh_and_pending_keep_e7_order_and_never_require_policy_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let temporary = tempfile::tempdir().unwrap();
@@ -534,7 +534,7 @@ async fn legacy_launch_fresh_and_pending_keep_e7_order_and_never_require_policy_
 #[tokio::test(flavor = "multi_thread")]
 async fn legacy_launch_keeps_restore_errors_without_proof_or_grant_reads_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for first in [true, false] {
         sqlx::query("DELETE FROM sessions")
@@ -578,7 +578,7 @@ async fn legacy_launch_keeps_restore_errors_without_proof_or_grant_reads_pg() {
 #[tokio::test(flavor = "multi_thread")]
 async fn user_default_occupied_rows_refuse_before_checker_grant_or_prepare_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = owner(CHANNEL);
     for (raw, state) in [
@@ -625,7 +625,7 @@ async fn user_default_occupied_rows_refuse_before_checker_grant_or_prepare_pg() 
 #[tokio::test(flavor = "multi_thread")]
 async fn user_default_file_grant_roundtrip_failure_is_unavailable_and_never_creates_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let temporary = tempfile::tempdir().unwrap();

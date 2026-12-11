@@ -453,7 +453,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
     use crate::services::discord::inflight;
     const ORIGIN: &str = "G-restart-carried";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let rig = IntakeRig::turn_start_stored(7_340_803, pool.clone(), ORIGIN).await;
     let (shared, channel) = (rig.shared.clone(), rig.channel);

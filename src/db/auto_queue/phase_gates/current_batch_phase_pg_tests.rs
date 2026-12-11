@@ -1,5 +1,5 @@
 use super::current_batch_phase_pg;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use sqlx::PgPool;
 
 async fn setup_phase_gate_fixture(pool: &PgPool) {

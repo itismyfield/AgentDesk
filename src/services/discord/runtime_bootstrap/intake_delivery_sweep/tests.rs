@@ -1,7 +1,7 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox_delivery_proof::settle_unknown_by_operator;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
+use crate::db::postgres::test_support::TestPostgresDb;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use tokio::time::{Duration as TokioDuration, timeout};

@@ -695,7 +695,7 @@ mod tests {
     #[tokio::test]
     async fn antigravity_cli_errors_preserve_cached_usage_pg() {
         use super::{cache_antigravity_usage, fetch_antigravity_usage};
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::postgres::test_support::TestPostgresDb;
         use std::process::Command;
 
         let db = TestPostgresDb::create().await;
@@ -751,7 +751,7 @@ mod tests {
     #[tokio::test]
     async fn antigravity_success_updates_cached_usage_pg() {
         use super::cache_antigravity_usage;
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::postgres::test_support::TestPostgresDb;
 
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

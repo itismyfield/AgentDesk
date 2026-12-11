@@ -10,7 +10,7 @@ use super::o_piece_delivery::{
     AdmitOutcome, AdmittedBy, DeliveryRow, LedgerError, NewDelivery, PieceKey, Receipt,
     ReceiptMethod, ReceiptOutcome, admit, admitted_keys, load, record_receipt,
 };
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 
 const CHANNEL: u64 = 6325;
