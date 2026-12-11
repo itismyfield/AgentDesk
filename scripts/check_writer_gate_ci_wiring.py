@@ -197,14 +197,12 @@ def check_test_module_wiring(repo_root: Path) -> list[str]:
     candidates += sorted((repo_root / "scripts").rglob("test_*.py"))
     errors: list[str] = []
     for path in candidates:
-        if not _defines_test_case(path):
-            continue
         relative = path.relative_to(repo_root).as_posix()
         module = relative.removesuffix(".py").replace("/", ".")
         if not any(
             re.search(rf"(?<![\w.]){re.escape(token)}(?!\w)", ci_text)
             for token in (module, relative)
-        ):
+        ) and _defines_test_case(path):
             errors.append(f"test module {module} is not run by any CI entry point")
     return errors
 
