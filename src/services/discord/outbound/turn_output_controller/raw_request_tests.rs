@@ -870,7 +870,7 @@ mod discord_retained_token_proof_tests {
             &tmux,
             dedupe::TuiRuntimeBinding {
                 runtime_kind: RuntimeHandoffKind::CodexTui,
-                output_path: output.clone(),
+                output_path: output.to_string_lossy().into_owned(),
                 relay_output_path: None,
                 input_fifo_path: None,
                 session_id: None,
