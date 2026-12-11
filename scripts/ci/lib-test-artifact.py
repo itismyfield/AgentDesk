@@ -136,9 +136,13 @@ def _package(directory, executable, metadata, root, inventory=None, members=None
         plain = _capture([str((target / "lib-tests").resolve()), "--list"], root)
         ignored = _capture([str((target / "lib-tests").resolve()),
                             "--list", "--ignored"], root)
-        if not _inventory(plain) or not _inventory(ignored) <= _inventory(plain):
+        plain_ids = _inventory(plain)
+        if not plain_ids:
             raise ValueError("empty or inconsistent compiled inventory")
-        if expected is not None and (_inventory(plain), _inventory(ignored)) != expected:
+        ignored_ids = _inventory(ignored)
+        if not ignored_ids <= plain_ids:
+            raise ValueError("empty or inconsistent compiled inventory")
+        if expected is not None and (plain_ids, ignored_ids) != expected:
             raise ValueError("binary inventory differs from the nextest plan")
         (target / "plain.list").write_text(plain)
         (target / "ignored.list").write_text(ignored)
