@@ -951,7 +951,10 @@ fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEve
             vec![
                 field_line("routine", &compact(&routine.name, 80)),
                 field_line("id", short_id(&routine.id)),
-                field_line("script", &script_ref_for_message(&routine.script_ref, 120)),
+                field_line(
+                    "script",
+                    &script_ref_for_message(routine.script_ref.as_deref().unwrap_or("-"), 120),
+                ),
                 field_line("status", &routine.status),
             ],
         )],
@@ -1099,7 +1102,7 @@ mod tests {
             agent_id: Some("monitoring".to_string()),
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "family-profile-probe.js".to_string(),
+            script_ref: Some("family-profile-probe.js".to_string()),
             name: "family-profile-probe-obujang".to_string(),
             status: "paused".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1174,7 +1177,7 @@ mod tests {
             agent_id: Some("maker".to_string()),
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "daily-summary.js".to_string(),
+            script_ref: Some("daily-summary.js".to_string()),
             name: "Daily Summary".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1193,7 +1196,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "complete".to_string(),
             status: "failed".to_string(),
             result_json: Some(json!({"error": "boom"})),
@@ -1220,7 +1223,7 @@ mod tests {
             agent_id: None,
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "secret.js".to_string(),
+            script_ref: Some("secret.js".to_string()),
             name: "Secret Routine".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1240,7 +1243,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "error".to_string(),
             status: "failed".to_string(),
             result_json: Some(json!({
@@ -1270,7 +1273,7 @@ mod tests {
             agent_id: Some("monitoring".to_string()),
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "monitoring/automation-candidate-recommender.js".to_string(),
+            script_ref: Some("monitoring/automation-candidate-recommender.js".to_string()),
             name: "automation-candidate-recommender".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1289,7 +1292,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "complete".to_string(),
             status: "succeeded".to_string(),
             result_json: Some(json!({
@@ -1312,7 +1315,7 @@ mod tests {
             agent_id: Some("codex".to_string()),
             fallback_agent_id: Some("claude".to_string()),
             max_retries: 1,
-            script_ref: "daily-summary.js".to_string(),
+            script_ref: Some("daily-summary.js".to_string()),
             name: "Daily Summary".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1331,7 +1334,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "agent".to_string(),
             status: "succeeded".to_string(),
             result_json: Some(json!({
@@ -1357,7 +1360,7 @@ mod tests {
             agent_id: Some("maker".to_string()),
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "daily-summary.js".to_string(),
+            script_ref: Some("daily-summary.js".to_string()),
             name: "Daily Summary".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1376,7 +1379,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "agent".to_string(),
             status: "succeeded".to_string(),
             result_json: Some(json!({
