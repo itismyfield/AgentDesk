@@ -59,7 +59,7 @@ pub(super) struct MailboxHealthSnapshot {
 pub(super) async fn queue_holds_input(shared: &SharedData, channel: ChannelId) -> Option<bool> {
     let path = pending_queue_file_path(&shared.provider, &shared.token_hash, channel)?;
     match tokio::fs::read_to_string(path).await {
-        Ok(content) => Some(compat::inspect(&content).ok()?.v2_holds_input()),
+        Ok(content) => Some(compat::inspect(&content).ok()?.holds_input()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
         Err(_) => None,
     }

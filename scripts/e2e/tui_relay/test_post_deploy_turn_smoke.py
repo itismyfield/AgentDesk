@@ -850,6 +850,7 @@ class CellResetTest(unittest.TestCase):
         }
         self.inflight = {"222": True, "333": True}
         self.queue_holds_input = {"222": False, "333": False}
+        self.absent_mailboxes = set()
         self.sessions = []
         self.cleared = set()
         self.calls = []
@@ -904,6 +905,7 @@ class CellResetTest(unittest.TestCase):
                          "inflight_state_present": fixture.inflight[channel], "queue_depth": 0,
                          "queue_holds_input": fixture.queue_holds_input[channel]}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
+                        if channel not in fixture.absent_mailboxes
                     ]})
                 elif self.path == "/api/sessions":
                     self.reply({"sessions": fixture.sessions})
@@ -989,6 +991,13 @@ class CellResetTest(unittest.TestCase):
                 self.assertEqual(self.preflight("claude-tui", "222"), expected_rc, self.output.getvalue())
         self.assertIn("queue_holds_input=true", self.output.getvalue())
         self.assertIn("queue_holds_input unavailable", self.output.getvalue())
+        self.absent_mailboxes.add("222")
+        self.assertEqual(self.preflight("claude-tui", "222"), 0, self.output.getvalue())
+        pending = self.root / "discord_pending_queue" / "claude" / "fixture" / "222.json"
+        pending.parent.mkdir(parents=True)
+        pending.write_text("[]", encoding="utf-8")
+        self.assertEqual(self.preflight("claude-tui", "222"), 1, self.output.getvalue())
+        self.assertIn("present without a mailbox queue_holds_input verdict", self.output.getvalue())
 
     def test_outside_allowlist_refused_without_any_http(self):
         self.identities["claude"]["channel_id"] = 999

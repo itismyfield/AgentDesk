@@ -164,6 +164,14 @@ fn health_detail_reports_persisted_queue_holds_input() {
             (Some(fixtures["base"].to_string()), Value::Bool(false)),
             (None, Value::Bool(false)),
             (Some("{".to_string()), Value::Null),
+            (
+                Some(
+                    serde_json::json!([{"author_id": 7, "message_id": 1, "queued_generation": 5,
+                        "source_message_ids": [1], "channel_id": 1, "text": "legacy"}])
+                    .to_string(),
+                ),
+                Value::Bool(true),
+            ),
         ];
         for (index, (content, _)) in cases.iter().enumerate() {
             let channel = channel(6_871_300_000, index as u64);

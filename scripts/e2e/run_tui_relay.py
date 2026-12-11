@@ -2072,7 +2072,7 @@ def local_control_then_prompt(
 
     def turn_witnesses(box: dict[str, Any]) -> list[str]:
         # queue_depth is left out: an idle intake may pass through the mailbox queue briefly.
-        return [r for r in _mailbox_busy_reasons(box) if "queue_depth" not in r]
+        return [r for r in _mailbox_busy_reasons(box) if "queue_depth" not in r and "queue_holds_input" not in r]
 
     def queue_depth(box: dict[str, Any]) -> tuple[int, int]:
         return (_as_nonnegative_int(box.get("queue_depth")),
@@ -2577,6 +2577,8 @@ def _mailbox_busy_reasons(mailbox: dict[str, Any]) -> list[str]:
         reasons.append("inflight_state_present=true")
     if _as_nonnegative_int(mailbox.get("queue_depth")) > 0:
         reasons.append(f"queue_depth={mailbox.get('queue_depth')}")
+    if mailbox.get("queue_holds_input") is True:
+        reasons.append("queue_holds_input=true")
     if mailbox.get("recovery_started") is True:
         reasons.append("recovery_started=true")
     if mailbox.get("active_dispatch_present") is True:
@@ -2725,13 +2727,15 @@ def _runtime_queue_violations(
 
     violations: list[str] = []
     for mailbox in mailboxes:
-        holds_input = mailbox.get("queue_holds_input")
-        if holds_input is True:
-            violations.append(f"{_mailbox_label(mailbox)} queue_holds_input=true")
-        elif holds_input is not False:
+        if type(mailbox.get("queue_holds_input")) is not bool:
             raise HarnessEvidenceError(
                 f"{_mailbox_label(mailbox)} /api/health/detail queue_holds_input unavailable"
             )
+    if not mailboxes:
+        violations += [
+            f"pending_queue:{path}: present without a mailbox queue_holds_input verdict"
+            for path in sorted((runtime_root / "discord_pending_queue" / provider).glob(f"*/{channel_id}.json"))
+        ]
 
     provider_dir = runtime_root / "discord_queued_placeholders" / provider
     try:

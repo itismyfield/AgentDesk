@@ -17,8 +17,19 @@ impl SnapshotRead {
         matches!(self, Self::ReadOnlyV2(v2) if !v2.source_bindings.is_empty())
     }
     /// Whether a V2 file holds input by [`SnapshotV2::holds_input`]; a legacy file never does here.
-    pub fn v2_holds_input(&self) -> bool {
+    pub(crate) fn v2_holds_input(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if v2.holds_input())
+    }
+    pub fn holds_input(&self) -> bool {
+        match self {
+            Self::Legacy(items, meta) => {
+                !items.is_empty()
+                    || meta
+                        .as_ref()
+                        .is_some_and(|meta| meta.head_injection.is_some())
+            }
+            Self::ReadOnlyV2(v2) => v2.holds_input(),
+        }
     }
 }
 
