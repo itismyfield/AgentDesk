@@ -43,7 +43,7 @@ async fn usage_footer_pg_requires_fixture_base() {
 #[test]
 fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
     isolated(async {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
 
         let db = TestPostgresDb::create().await;
         let gateway_pool = db.connect_and_migrate().await;

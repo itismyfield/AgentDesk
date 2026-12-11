@@ -7,7 +7,7 @@ async fn i8069_fresh_codex_launch_removes_inherited_runtime_before_create_pg() {
         "TMUX_TMPDIR",
         &root.path().canonicalize().unwrap(),
     );
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut launch = launch(Some(endpoint()));
     launch.owner.provider = "codex".into();

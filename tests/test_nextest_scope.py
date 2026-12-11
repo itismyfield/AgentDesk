@@ -4,9 +4,11 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/ci"))
 from nextest_scope import select_scope  # noqa: E402
+import rust_module_scope  # noqa: E402
 from rust_module_scope import GitQueryError, git  # noqa: E402
 
 CHANGED = ("agentdesk", "outer::changed::tests::unit")
@@ -91,5 +93,17 @@ class ScopeTests(unittest.TestCase):
     def test_macro_and_feature_boundaries(self):
         for source in ("macro_rules! generator { () => {} }", '#[cfg(feature = "optional")] fn change() {}',
                        "paste::paste! { fn foo() {} }", "mod nested { external::generate_tests!(); }"):
+            with self.subTest(source=source):
+                self.assert_fallback(self.decision({"src/caller.rs": source}), "macro-feature")
+
+    def test_plain_body_change_skips_extended_lexing(self):
+        lexer = rust_module_scope.rust_test_sources.rust_tokens
+        with mock.patch.object(rust_module_scope.rust_test_sources, "rust_tokens", wraps=lexer) as tokens:
+            decision = self.decision({"src/outer/changed.rs":
+                                      "pub fn works() -> u32 { 1 } mod tests { #[test] fn unit() {} }"})
+        self.assertEqual((decision.mode, decision.ids), ("scope", {CHANGED, CALLER, NEW, CORE}))
+        self.assertEqual([c for c in tokens.call_args_list if c.kwargs.get("extended")], [])
+        for source in ("crate::util::generate_tests!(); fn change() {}",
+                       '#[cfg_attr(feature = "optional", derive(Debug))] struct Change;'):
             with self.subTest(source=source):
                 self.assert_fallback(self.decision({"src/caller.rs": source}), "macro-feature")

@@ -1,5 +1,5 @@
 //! A deferred process run keeps its durable execution mode across executor config changes.
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::routines::store::{NewRoutine, RoutineStore};
