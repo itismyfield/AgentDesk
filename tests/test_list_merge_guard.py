@@ -17,20 +17,20 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts/ci/list_merge_guard.py"
-EXPECTED = "docs/statecharts/expected.tsv"
 REASONS = "scripts/ci/test-removal-justifications.txt"
 RELOCATIONS = "scripts/ci/rust_test_relocations.txt"
+SOURCE_GUARDS = "scripts/ci/source_text_guard_allowlist.txt"
 EXTRA_SEEDS = {
-    "scripts/ci/source_text_guard_allowlist.txt": "# Source guards\n# Crate and test\ncrate a::test | lexer | needed\n",
+    SOURCE_GUARDS: "# Source guards\n# Crate and test\ncrate a::test | lexer | needed\n",
     RELOCATIONS: "# Relocations\ncrate src/old.rs a::test crate src/new.rs b::test\n",
     "scripts/ci/test_wait_allowlist.txt": "# Waits\nsrc/a.rs\n",
 }
-FILES = (EXPECTED, REASONS, *EXTRA_SEEDS)
+FILES = (REASONS, *EXTRA_SEEDS)
 FIXTURE = ROOT / "tests/fixtures/list_merge/delete-modify"
 
 
 def fixture_state(side):
-    return {path: (FIXTURE / side / Path(path).name).read_text() for path in (EXPECTED, REASONS)}
+    return {REASONS: (FIXTURE / side / Path(REASONS).name).read_text()}
 
 
 SEED = {**fixture_state("base"), **EXTRA_SEEDS}
@@ -131,9 +131,10 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assert_rejected("listed twice")
 
     def test_missing_row(self):
-        self.repo.merge(theirs={EXPECTED: SEED[EXPECTED] + "zz/New.cfg\tNew\t-\t-\n"})
+        path = "docs/statecharts/expected/New.tsv"
+        self.repo.merge(theirs={path: "New.cfg\tNew\t-\n"})
         self.assertEqual(self.repo.merged.returncode, 0)
-        self.repo.write(EXPECTED, SEED[EXPECTED])
+        (self.repo.root / path).unlink()
         self.assert_rejected("missing keys")
 
     def test_duplicate_wait_allowlist_row(self):
@@ -142,12 +143,6 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertEqual(self.repo.merged.returncode, 0)
         self.repo.write(wait, SEED[wait] + "src/b.rs\nsrc/b.rs\n")
         self.assert_rejected("duplicate entry src/b.rs")
-
-    def test_duplicate_cfg(self):
-        self.repo.merge({EXPECTED: SEED[EXPECTED] + "zz/New.cfg\tNew\tFirst\t-\n"},
-                        {EXPECTED: SEED[EXPECTED] + "zz/New.cfg\tNew\tSecond\t-\n"})
-        self.assertEqual(self.repo.merged.returncode, 0)
-        self.assert_rejected("listed twice")
 
     def test_overlapping_scope(self):
         row = "agentdesk zz::test | removed | "
@@ -170,7 +165,7 @@ class UnionMergeGuardTest(unittest.TestCase):
 
     def test_unilateral_delete_and_modify_are_preserved(self):
         self.repo.merge({REASONS: SEED[REASONS].replace("agentdesk a::test | removed | original\n", "")},
-                        {EXPECTED: SEED[EXPECTED].replace("A\t-\t-", "A\tBroken\t-")})
+                        {SOURCE_GUARDS: SEED[SOURCE_GUARDS].replace("needed", "still needed")})
         result = self.repo.guard()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.repo.write(REASONS, SEED[REASONS])
@@ -197,13 +192,13 @@ class UnionMergeGuardTest(unittest.TestCase):
 
     def test_empty_and_malformed_result_fail(self):
         self.repo.merge()
-        for content, message in (("# header only\n", "missing keys"), ("not a row\n", "tab-separated")):
+        for content, message in (("# header only\n", "missing keys"), ("not a row\n", "need `<binary-id>")):
             with self.subTest(content=content):
-                self.repo.write(EXPECTED, content)
+                self.repo.write(REASONS, content)
                 self.assert_rejected(message)
 
     def test_unsorted_historical_inputs_normalize_without_changing_rows(self):
-        old = {path: "\n".join(SEED[path].splitlines()[::-1]) + "\n" for path in (EXPECTED, REASONS)}
+        old = {REASONS: "\n".join(SEED[REASONS].splitlines()[::-1]) + "\n"}
         self.repo.merge(old)
         self.assert_rejected("not sorted")
         result = self.repo.guard("--normalize")
@@ -213,12 +208,12 @@ class UnionMergeGuardTest(unittest.TestCase):
 
     def test_normalization_does_not_hide_duplicates_or_drop_comments(self):
         self.repo.merge()
-        before = SEED[EXPECTED] + "a/A.cfg\tA\t-\t-\n"
-        self.repo.write(EXPECTED, before)
+        before = SEED[SOURCE_GUARDS] + "crate a::test | lexer | duplicate\n"
+        self.repo.write(SOURCE_GUARDS, before)
         result = self.repo.guard("--normalize")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("listed twice", result.stderr)
-        self.assertEqual((self.repo.root / EXPECTED).read_text(), before)
+        self.assertEqual((self.repo.root / SOURCE_GUARDS).read_text(), before)
 
     def test_unknown_ref_and_wrong_merge_base_fail(self):
         self.repo.merge(theirs={REASONS: SEED[REASONS].replace("original", "changed")})
@@ -228,7 +223,7 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assert_rejected("merge-base")
 
     def test_squashed_branch_uses_actual_common_ancestor(self):
-        self.repo.merge(theirs={EXPECTED: SEED[EXPECTED] + "zz/New.cfg\tNew\t-\t-\n"})
+        self.repo.merge(theirs={SOURCE_GUARDS: SEED[SOURCE_GUARDS] + "crate new::test | lexer | needed\n"})
         self.repo.git("checkout", "-qB", "squashed", self.repo.base)
         self.repo.git("merge", "--squash", "theirs")
         self.repo.ours = self.repo.commit("squash landing")
@@ -238,7 +233,7 @@ class UnionMergeGuardTest(unittest.TestCase):
     def test_independent_additions_normalize_identically_in_both_directions(self):
         changes = []
         for letter in ("b", "c"):
-            changes.append({EXPECTED: SEED[EXPECTED] + f"{letter}/New.cfg\tNew\t-\t-\n",
+            changes.append({SOURCE_GUARDS: SEED[SOURCE_GUARDS] + f"crate {letter}::test | lexer | needed\n",
                             REASONS: SEED[REASONS] + f"agentdesk {letter}::test | removed | {letter}\n"})
         self.repo.merge(*changes)
         self.assertEqual(self.repo.merged.returncode, 0)
@@ -329,12 +324,12 @@ class RequiredListGuardWiringTest(unittest.TestCase):
         title = "Union list merge guard and required CI contract"
         body = production_body()
         from scripts.ci.script_check_inputs import skipped_checks
-        for paths in ('["README.md"]', '["docs/statecharts/expected.tsv"]', '[".gitattributes"]'):
+        for paths in ('["README.md"]', '["docs/statecharts/expected/Model.tsv"]', '[".gitattributes"]'):
             self.assertNotIn(title, skipped_checks({"GITHUB_EVENT_NAME": "pull_request",
                               "SCRIPT_CHECK_CHANGES_RESULT": "success", "SCRIPT_CHECK_CHANGED_FILES": paths}))
         with tempfile.TemporaryDirectory(prefix="list-wiring-") as directory:
             repo = MergeRepo(Path(directory))
-            repo.merge(theirs={EXPECTED: SEED[EXPECTED] + "zz/New.cfg\tNew\t-\t-\n"})
+            repo.merge(theirs={SOURCE_GUARDS: SEED[SOURCE_GUARDS] + "crate new::test | lexer | needed\n"})
             install_guard(repo)
             env = {**os.environ, "GFP_EVENT_NAME": "pull_request", "GFP_BASE_SHA": repo.ours,
                    "GFP_HEAD_SHA": repo.theirs, "GFP_CANDIDATE_SHA": repo.git("rev-parse", "HEAD").stdout.strip(),
@@ -342,7 +337,7 @@ class RequiredListGuardWiringTest(unittest.TestCase):
             good = subprocess.run(["bash", "-euo", "pipefail", "-c", body],
                                   cwd=repo.root, env=env, capture_output=True, text=True)
             self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
-            repo.write(EXPECTED, SEED[EXPECTED])
+            repo.write(SOURCE_GUARDS, SEED[SOURCE_GUARDS])
             bad = subprocess.run(["bash", "-euo", "pipefail", "-c", body],
                                  cwd=repo.root, env=env, capture_output=True, text=True)
             self.assertNotEqual(bad.returncode, 0)
@@ -362,8 +357,9 @@ class CandidateProvenanceTest(unittest.TestCase):
         install_guard(self.repo)
 
     def test_stale_event_base_preserves_main_only_rows(self):
-        main = SEED[EXPECTED].replace("z/Z.cfg", "m/Main.cfg\tMain\t-\t-\nz/Z.cfg")
-        self.repo.merge({EXPECTED: main}, {EXPECTED: SEED[EXPECTED] + "zz/Head.cfg\tHead\t-\t-\n"})
+        main = SEED[SOURCE_GUARDS] + "crate main::test | lexer | main\n"
+        head = SEED[REASONS] + "agentdesk zz::test | removed | head\n"
+        self.repo.merge({SOURCE_GUARDS: main}, {REASONS: head})
         self.assertEqual(self.repo.merged.returncode, 0)
         result = run_production(self.repo)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -422,7 +418,7 @@ class CandidateProvenanceTest(unittest.TestCase):
             with self.subTest(merged=merged):
                 result = subprocess.run([*argv, "--merged", merged], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.repo.write(EXPECTED, "# empty result\n")
+        self.repo.write(REASONS, "# empty result\n")
         result = subprocess.run([*argv, "--merged", str(self.repo.root)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         invalid = argv.copy()

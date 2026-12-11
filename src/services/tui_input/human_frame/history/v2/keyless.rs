@@ -74,7 +74,7 @@ fn reconcile<T>(
         }
     }
     for (at, _, entry) in changed {
-        state.passive[at] = keyless(entry).into();
+        *state.passive.item_mut(at) = keyless(entry).into();
     }
     removed.sort_unstable_by(|a, b| b.cmp(a));
     for at in removed {
