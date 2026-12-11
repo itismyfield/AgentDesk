@@ -2484,7 +2484,7 @@ def _assert_health_target_idle(
         raise assertions.AssertionError("assert_health target relay identity missing/invalid/mismatched")
     for payload, bool_fields, identity_fields, text_fields in (
         (mailbox, ("has_cancel_token", "inflight_state_present", "recovery_started",
-                   "active_dispatch_present"),
+                   "active_dispatch_present", "queue_holds_input"),
          ("active_user_message_id",), ("agent_turn_status", "relay_stall_state")),
         (relay, ("bridge_inflight_present", "mailbox_has_cancel_token", "pending_thread_proof",
                  "stale_thread_proof", "desynced"),
