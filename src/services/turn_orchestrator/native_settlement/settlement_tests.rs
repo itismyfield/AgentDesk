@@ -445,3 +445,100 @@ fn operator_release_without_a_live_turn_settles_only_its_attempt() {
     ));
     plan(&mut settlement, "z", 3, 3).unwrap();
 }
+
+fn settle_to_retired(settlement: &mut ChannelSettlement, key: &str, ordinal: u64, row: u64) {
+    keyed_with_receipt(settlement, key, ordinal, row);
+    for command in [executed(row), Command::AckCleanup, Command::Retire] {
+        run(settlement, key, command).unwrap();
+    }
+}
+
+#[test]
+fn delivered_input_never_settles_twice_after_its_last_attempt_is_compressed() {
+    let mut settlement = ChannelSettlement::new(
+        CHANNEL,
+        EPOCH,
+        Budget {
+            passive: 0,
+            debt: 4,
+        },
+    );
+    plan(&mut settlement, "a", 42, 1).unwrap();
+    settle_to_retired(&mut settlement, "a", 1, 20);
+    durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+    assert!(settlement.attempt(&id("a")).is_none());
+
+    assert_eq!(plan(&mut settlement, "b", 42, 2), Err(Refusal::BelowFloor));
+}
+
+#[test]
+fn delivered_input_refuses_a_second_attempts_first_key() {
+    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+    plan(&mut settlement, "a", 42, 1).unwrap();
+    keyed_with_receipt(&mut settlement, "a", 1, 20);
+    run(&mut settlement, "a", executed(20)).unwrap();
+
+    plan(&mut settlement, "b", 42, 2).unwrap();
+    run(&mut settlement, "b", Command::BindSource(handle(2))).unwrap();
+    assert_eq!(
+        run(&mut settlement, "b", Command::MarkKeyed),
+        Err(Refusal::InputDelivered("a".into()))
+    );
+}
+
+#[test]
+fn a_closed_source_outside_the_prefix_refuses_late_binding() {
+    let mut settlement = ChannelSettlement::new(
+        CHANNEL,
+        EPOCH,
+        Budget {
+            passive: 0,
+            debt: 8,
+        },
+    );
+    for ordinal in 1..=3 {
+        plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
+        settle_to_retired(&mut settlement, &format!("s{ordinal}"), ordinal, 20);
+    }
+    let close = |ordinal| SettlementEvent::CloseSource { ordinal };
+    durable(&mut settlement, close(1)).unwrap();
+    durable(&mut settlement, close(3)).unwrap();
+
+    plan(&mut settlement, "d", 9, 9).unwrap();
+    assert_eq!(
+        run(&mut settlement, "d", Command::BindSource(handle(3))),
+        Err(Refusal::BelowFloor)
+    );
+    durable(&mut settlement, close(2)).unwrap();
+    assert_eq!(
+        settlement.provenance(&source(3), ReceiptKind::User, 20),
+        Provenance::BelowFloor
+    );
+}
+
+#[test]
+fn a_supersession_from_another_generation_is_refused() {
+    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+    plan(&mut settlement, "a", 1, 1).unwrap();
+    plan(&mut settlement, "b", 2, 2).unwrap();
+    keyed_with_receipt(&mut settlement, "a", 1, 20);
+    keyed_with_receipt(&mut settlement, "b", 2, 30);
+    let stale = Supersession {
+        by: id("b"),
+        receipt: Receipt {
+            generation: 2,
+            ..receipt(2, 30)
+        },
+    };
+
+    assert_eq!(
+        run(
+            &mut settlement,
+            "a",
+            Command::RecordBarrier(Barrier {
+                superseded_by: Some(stale),
+            })
+        ),
+        Err(Refusal::UnprovenSupersession)
+    );
+}
