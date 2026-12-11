@@ -1,5 +1,5 @@
 ---
-title: "Native settlement before the redesign: one history lock, one finalizer actor"
+title: "Native settlement: Before (one history lock, one finalizer actor) and After (one owner per channel)"
 ---
 stateDiagram-v2
   state "Legend" as legend {
@@ -55,6 +55,17 @@ stateDiagram-v2
     [*] --> o0
     o0 --> o1: Receipt
     o1 --> o2: Notice
+  }
+  state "After: ChannelSettlement per channel" as after {
+    a0: Want
+    a1: Writing (own channel only, one uncommitted candidate)
+    a2: Durable
+    a3: Effect (own channel DB write)
+    [*] --> a0
+    a0 --> a1: Lock (only this channel's candidate blocks)
+    a1 --> a2: CommitAck
+    a2 --> a3: Take (no shared actor)
+    note right of a1: NotSent and Abandoned siblings are not rivals
   }
   class h3 breaks
   class f3 breaks
