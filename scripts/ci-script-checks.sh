@@ -185,6 +185,7 @@ load_script_check_inputs() {
   fi
 }
 script_check_selected=""
+source scripts/ci/script_check_timing.sh
 banner() {
   # Sharded and list runs accept only checks opened by run_check.
   if [ -n "$SCRIPT_CHECK_SHARD$SCRIPT_CHECK_LIST$script_check_self_tests_only" ] && [ -z "$script_check_selected" ]; then
@@ -212,6 +213,7 @@ run_check() {
     echo "ERROR: check '$2' names unknown shard '$1' (known: ${SCRIPT_CHECK_SHARDS[*]})" >&2
     exit 1
   fi
+  script_check_timing_end 0
   script_check_active=""
   if [ -n "$SCRIPT_CHECK_SHARD" ] && [ "$SCRIPT_CHECK_SHARD" != "$1" ]; then
     return 1
@@ -242,6 +244,7 @@ run_check() {
   script_check_selected=1
   script_check_active=1
   banner "$2"
+  script_check_timing_start "$1" "$2"
 }
 
 # DEBUG trap for sharded and list runs: an unregistered top-level command fails every run
@@ -266,6 +269,7 @@ script_check_guard() {
 
 report_script_check_failure() {
   local status="$1"
+  [ "$BASH_SUBSHELL" -ne 0 ] || script_check_timing_end "$status"
   # The parent reports failed pipelines/subshells once. Expected negatives in
   # conditionals and || lists keep Bash's normal ERR/errexit suppression.
   if [ "$status" -eq 0 ] || [ "$BASH_SUBSHELL" -ne 0 ]; then

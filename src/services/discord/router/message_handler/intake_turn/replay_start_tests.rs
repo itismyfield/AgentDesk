@@ -4,7 +4,7 @@ use super::super::provider_dispatch::{
     INPUT_EFFECT_PROBE, INPUT_PROMPT_PROBE, InputEffectProbe, SubmittedPrompt,
 };
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::replay_policy::activation::test_activation as policy_activation;
 use std::time::Duration;

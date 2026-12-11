@@ -838,7 +838,7 @@
     },
     "E-68": {
       "path": "tests/e2e/tui_relay/scenarios/E-68-claude-tui-discord-during-terminal-turn.yaml",
-      "sha256": "f69cd09f14d9104c284834a42d5890664e7e7e934481cd219cd3dc0c08eeed24",
+      "sha256": "6aa7376ab1ce6905293f9bc5f193cc216bf4c4cce93f78b7e26462d3c81dbca9",
       "coverage_class": "live",
       "cells": [
         "claude-tui"

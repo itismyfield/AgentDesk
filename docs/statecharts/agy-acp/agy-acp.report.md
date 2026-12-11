@@ -163,6 +163,44 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 
 `launch_herdr_session_as` in `src/services/herdr_launch.rs` checks the canonical owner, identity kind and endpoint before launch and holds a Pending pane owned by a different execution nonce. `admit_recorded` in `src/services/session_host/create.rs` checks the planned server and command before calling the host. The pane starts AgentDesk's relay entry in `src/lib.rs`, and `RelayLaunch::attach` in `src/services/agy_acp/relay/launch.rs` uses the relay's execution header.
 
+## Boot keeps the recorded execution (S3a)
+
+[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) also checks `NoOwnRowLost`, `NoOtherRowKept`, `NoFailedReceiptOnOwn` and `NoBootRerun` (376 distinct states).
+
+Boot discovery runs for Antigravity only, before any boot retirement. It reads each Bound record that this node and runtime root own, then the relay journal header named by the record's `initial_source`. A row is kept only when its channel and execution nonce name a record whose header has the same log ID, nonce, destination and owner node.
+
+A row is held, neither marked nor removed, in two cases:
+- the journal cannot be read for a transient reason;
+- discovery failed or has not run, in which case every Antigravity row with a hosted nonce is held.
+
+These keep the existing verdict: a journal that belongs to another execution, a row of another execution on the same channel, and a row with no recorded nonce (the older `--print` rows).
+
+The kept check runs before the owed-origin failed receipt at both removal boundaries. The general restore's `settle_boot` is never handed a kept row, so it neither settles it nor runs it again. Reattach and replay come in a later slice.
+
+| Mutant | Change | Breaks |
+|---|---|---|
+| [`AgyAcpBootReapFirst.cfg`](AgyAcpBootReapFirst.cfg) | the reaper runs before discovery | `NoOwnRowLost` |
+| [`AgyAcpReceiptBeforeKeep.cfg`](AgyAcpReceiptBeforeKeep.cfg) | the owed-origin failed receipt is written before the kept check | `NoFailedReceiptOnOwn` |
+| [`AgyAcpRestoreKept.cfg`](AgyAcpRestoreKept.cfg) | the general restore is handed the kept row | `NoBootRerun` |
+
+| Transition | Code |
+|---|---|
+| `Find` | `src/services/discord/inflight/removal/boot_reaper.rs:90` → `boot_reaper/recorded_recovery.rs:102` `discover_before_reap`; failure published as held `:124`; header `:212` → `src/services/agy_acp/relay/journal.rs:309` `Prefix::header`; host read `recorded_recovery.rs:240` `InteractiveSessionHost::recover`; kept `:221`, held `:227` |
+| `Reap` (loader verdict) | `src/services/discord/inflight/removal.rs:637` → `recorded_recovery.rs:77` `mark_owed`: kept check before `keep_owed_row_marked` |
+| `Reap` (boot reaper) | `boot_reaper.rs:279`/`:283` under the row lock, before unlink `:313` |
+| `Reap` (generation invalidation) | `removal.rs:351` `recorded_recovery::keeps` under the row lock, before the failed receipt `:352` and unlink `:363` |
+| `Restore` | `src/services/discord/receipt_settle.rs:362` → `recorded_recovery.rs:89` `without_recorded` |
+| `Boot` | `src/services/discord/runtime_bootstrap/native_input.rs:51,75` → `reap_inflight_rows_at_boot_blocking` |
+| `Crash` | Process exit (no code) |
+
+Every boot entry point that removes or restores a row:
+
+| Entry point | Caller | S3a |
+|---|---|---|
+| Boot reaper | `runtime_bootstrap/native_input.rs:51` (native boot), `:75` (other boots) | discovery first, then the kept verdict under the lock |
+| Generation invalidation | `runtime_bootstrap/queued_recovery.rs:214` → `inflight/removal.rs:257` | the kept verdict under the lock, before the failed receipt |
+| General restore | `runtime_bootstrap/queued_recovery.rs:227` → `recovery_engine/restore_inflight.rs:94` → `receipt_settle.rs:362` | kept rows filtered out |
+
 ## Model selection (S3)
 
 Written against the S3 lane code on `a9e0f00ed8`. `ModelSpec` checks a turn's explicit model write (`session/set_config_option`) before its first prompt, with two inputs on one channel. Each child numbers its requests from 1, so a write's id alone repeats across children. A reply carries the id and the incarnation of the child that wrote it. agy answers each write once, with one of three replies, and the actor reads each reply line once:
@@ -308,3 +346,27 @@ past the base's 2 s fixture deadline, and checks one prompt, one answer and the 
 live child. The existing `a_person_stop_asks_agy_to_cancel_and_teardown_or_silence_ends_the_child`
 covers an ignored cancel, a normal cancel acknowledgement and force teardown.
 `a_reply_from_an_earlier_child_never_closes_the_current_turn` exercises the response fence.
+
+## S2 native prompt outcome
+
+[`AgyAcpNativePrompt.cfg`](AgyAcpNativePrompt.cfg) checks two serial inputs. They share a resident child after a reply. A cancel timeout retires the child, and the next input starts a fresh child whose first request can reuse the old request ID. The model records the transcript boundary at send. The final step can prove failure only when it follows the boundary, the launch and read are verified, the reply owns the pending prompt, and cancellation has not been requested.
+
+| Model transition | Code coordinates and entry points |
+|---|---|
+| `NativeInit`, `Arrive` | Human ACP admission enters `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:196`. `src/services/agy_acp/mod.rs:85` submits the turn through `src/services/agy_acp/turn.rs:27` and `src/services/agy_acp/actor.rs:174`. The destination actor initializes at `src/services/agy_acp/actor.rs:75`. |
+| `NativeSpawn` | A turn without a resident session starts the child at `src/services/agy_acp/actor.rs:207`. `src/services/agy_acp/child.rs:67` captures the transcript profile after the final child environment is applied. Profile resolution is at `src/services/agy_acp/child.rs:113`. |
+| `CreateSession` | Initialize and `session/new` replies reach `src/services/agy_acp/actor.rs:328` and `src/services/agy_acp/actor.rs:352`. |
+| `NativeSend` | No model write takes `src/services/agy_acp/actor.rs:434`. An applied model reply takes `src/services/agy_acp/actor.rs:384`. Both capture a baseline at `src/services/agy_acp/actor.rs:462` via `src/services/agy_acp/turn_outcome.rs:429`, then register the pending request before writing at `src/services/agy_acp/actor.rs:256`. |
+| `NativeErrorStep` | The child appends the SQLite step. The read boundary is the `idx > baseline` query at `src/services/agy_acp/turn_outcome.rs:397`. |
+| `NativeResponse`, discarded reply | The stdout reader at `src/services/agy_acp/child.rs:92` tags each line with its incarnation. `src/services/agy_acp/actor.rs:183` fences the child and `src/services/agy_acp/actor.rs:282` removes the matching request once. Replies from another child or for a missing request leave the turn open. |
+| `NativeResponse`, matched reply | `src/services/agy_acp/actor.rs:394` handles the matching prompt reply. `src/services/agy_acp/actor.rs:514` checks the step through `src/services/agy_acp/turn_outcome.rs:467` and classifies it at `src/services/agy_acp/turn_outcome.rs:334`. A missing proof or unreadable log leaves the typed stop reason in force. |
+| `UserStop`, `SendCancel` | Stop intent reaches the token read at `src/services/agy_acp/turn.rs:43` and the actor notification at `src/services/agy_acp/actor.rs:473`. `src/services/agy_acp/turn.rs:153` gives that token priority at terminal output, including when the provider reply arrives before the actor sees the cancel. |
+| `CancelDeadline` | `src/services/agy_acp/actor.rs:132` detects expiry and `src/services/agy_acp/actor.rs:151` ends the child and settles the turn. |
+| `Settle` | `src/services/agy_acp/actor.rs:506` takes the open turn once. `src/services/agy_acp/turn.rs:167` routes native errors to the single failure record and `StreamMessage::Error` at `src/services/agy_acp/turn.rs:141`. The existing success path emits `Done` at `src/services/agy_acp/turn.rs:191`. |
+
+| TLC run on `AgyAcpNativePrompt.cfg` | Result |
+|---|---|
+| Before, reply uses the former typed `end_turn` mapping | rc 12, `NativeResponseSettles` violated at depth 7. A verified current error produced `answer`. |
+| After, reply uses the current step when verified | rc 0, 2,439 distinct states and depth 18. Safety and both settling properties passed. |
+
+The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①, ⑤) checks the failure record and one stream error for the first prompt, followed by a normal `Done` and success record on the same child with the earlier error still in its transcript.

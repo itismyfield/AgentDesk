@@ -4,7 +4,6 @@ src/cli/dcserver/startup_audit_tests.rs
 src/config.rs
 src/config/runtime_root_tests.rs
 src/config/test_env/teardown_probe.rs
-src/db/auto_queue/test_support.rs
 src/db/postgres/pool_return_pg_tests.rs
 src/engine/loader.rs
 src/engine/ops/http_ops.rs
@@ -125,7 +124,6 @@ src/services/session_host/herdr/policy/consent/workflow_tests.rs
 src/services/session_host/herdr/transport_tests.rs
 src/services/session_host/herdr/unplaced_rig_tests.rs
 src/services/session_host/herdr_gate_tests.rs
-src/services/session_host/herdr_host_tests.rs
 src/services/session_host/herdr_socket_rig_tests.rs
 src/services/tui_input/bounded_tmux_tests.rs
 src/services/tui_input/writer_lease_tests.rs

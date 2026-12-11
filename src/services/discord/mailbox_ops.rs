@@ -417,9 +417,10 @@ pub async fn mailbox_merge_restored_queue_items(
     items: Vec<Intervention>,
 ) -> HydratePendingQueueResult {
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    mailbox_finish::restitution(shared, channel_id, |h| {
-        let (items, p) = (items.clone(), persistence.clone());
-        async move { h.merge_restored_queue_items_or_refused(items, p).await }
+    mailbox_finish::restitution(shared, channel_id, |handle| async move {
+        handle
+            .merge_restored_queue_items_or_refused(items, persistence)
+            .await
     })
     .await
 }
@@ -432,12 +433,10 @@ pub async fn mailbox_merge_restored_dispatch_marker(
     restored_override: Option<ChannelId>,
 ) -> HydratePendingQueueResult {
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    mailbox_finish::restitution(shared, channel_id, |h| {
-        let (marker, p) = (marker.clone(), persistence.clone());
-        async move {
-            h.merge_restored_dispatch_marker_or_refused(marker, restored_override, p)
-                .await
-        }
+    mailbox_finish::restitution(shared, channel_id, |handle| async move {
+        handle
+            .merge_restored_dispatch_marker_or_refused(marker, restored_override, persistence)
+            .await
     })
     .await
 }
@@ -452,9 +451,10 @@ pub async fn mailbox_hydrate_pending_queue_from_disk(
     crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
 > {
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    mailbox_finish::try_restitution(shared, channel_id, |h| {
-        let p = persistence.clone();
-        async move { h.hydrate_pending_queue_from_disk_or_refused(p).await }
+    mailbox_finish::try_restitution(shared, channel_id, |handle| async move {
+        handle
+            .hydrate_pending_queue_from_disk_or_refused(persistence)
+            .await
     })
     .await
 }

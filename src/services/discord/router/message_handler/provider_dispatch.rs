@@ -78,7 +78,6 @@ pub(super) struct StreamingTurn<'a> {
     pub compact_percent: Option<u64>,
     pub compact_lower_bound_tokens: u64,
     pub compact_token_limit: Option<u64>,
-    pub cache_ttl_minutes: Option<u32>,
     pub dispatch_type: Option<&'a str>,
     pub force_fresh: bool,
     /// Pre-payload fence of a managed Claude TUI turn; only the Claude legacy driver reads it.
@@ -469,7 +468,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                             turn.effort,
                             turn.compact_percent,
                             turn.compact_lower_bound_tokens,
-                            turn.cache_ttl_minutes,
                             turn.dispatch_type,
                         )
                     },
@@ -960,7 +958,6 @@ pub(super) mod tests {
             compact_percent: None,
             compact_lower_bound_tokens: 0,
             compact_token_limit: None,
-            cache_ttl_minutes: None,
             dispatch_type: None,
             force_fresh: false,
             submission: None,
@@ -1017,7 +1014,7 @@ pub(super) mod tests {
         std::fs::write(&claude, stub).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let _hosts = crate::config::session_hosts::force_for_test(
             Some("mac-mini"),
@@ -1058,7 +1055,6 @@ pub(super) mod tests {
                 compact_percent: None,
                 compact_lower_bound_tokens: 0,
                 compact_token_limit: None,
-                cache_ttl_minutes: None,
                 dispatch_type: None,
                 force_fresh: false,
                 submission: None,
