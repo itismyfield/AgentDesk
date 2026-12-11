@@ -7,6 +7,17 @@ use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 
 pub const WAIT_LIMIT_FOR_TEST: Duration = WAIT_LIMIT;
 
+/// The receipt boundary settlement derives from `events`, with the binding events it visited.
+pub fn notice_boundary_for_test(
+    events: &[super::super::binding::BindingEvent],
+    origin: &NoticeOrigin,
+) -> (Option<u64>, usize) {
+    use super::notice_settlement::{HISTORY_VISITS, boundary};
+    HISTORY_VISITS.with(|v| v.set(0));
+    let seq = boundary(events, origin);
+    (seq, HISTORY_VISITS.with(|v| v.get()))
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     /// An actor over `writer` with nothing owed, no transition receiver and no verified log.
     pub fn new_for_test(
@@ -118,11 +129,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     pub async fn deliver_owed_for_test(&mut self, progress: &super::super::progress::Publisher) {
-        self.deliver_owed(progress).await;
+        self.deliver_owed(progress, false).await;
     }
 
     pub fn progress_for_test(&mut self) -> super::super::progress::ChannelProgress {
         self.progress()
+    }
+
+    /// The debt term of the idle poll's skip decision.
+    pub fn debt_waits_for_test(&mut self) -> bool {
+        self.debt_waits()
     }
 
     pub fn undelivered_for_test(&mut self, asked: u64) -> Option<Undelivered> {

@@ -463,14 +463,6 @@ impl CancelToken {
         }
     }
 
-    pub(crate) fn set_cancel_source_if_absent(&self, source: impl Into<String>) {
-        let _publication = self
-            .cancellation_publication
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.set_cancel_source_if_absent_locked(source);
-    }
-
     fn set_cancel_source_locked(&self, source: impl Into<String>) {
         let label = source.into();
         let classified = CancelSource::classify(&label);
@@ -859,19 +851,10 @@ pub enum ReadyForInputIdleState {
 pub struct ReadyForInputIdleTracker {
     first_ready_at: Option<std::time::Instant>,
     consecutive_ready_probes: u32,
-    recovery_primed: bool,
 }
 
 impl ReadyForInputIdleTracker {
-    pub(crate) fn primed_for_recovery() -> Self {
-        Self {
-            recovery_primed: true,
-            ..Self::default()
-        }
-    }
-
     pub fn record_output(&mut self) {
-        self.recovery_primed = false;
         self.reset();
     }
 
@@ -882,8 +865,7 @@ impl ReadyForInputIdleTracker {
         post_work_observed: bool,
         now: std::time::Instant,
     ) -> ReadyForInputIdleState {
-        let output_ready = output_ever_grew || self.recovery_primed;
-        if !output_ready || !ready_for_input {
+        if !output_ever_grew || !ready_for_input {
             self.reset();
             return ReadyForInputIdleState::None;
         }
@@ -903,7 +885,7 @@ impl ReadyForInputIdleTracker {
             return ReadyForInputIdleState::None;
         }
 
-        if self.recovery_primed || post_work_observed {
+        if post_work_observed {
             ReadyForInputIdleState::PostWorkIdleTimeout
         } else {
             ReadyForInputIdleState::FreshIdle
@@ -914,21 +896,6 @@ impl ReadyForInputIdleTracker {
         self.first_ready_at = None;
         self.consecutive_ready_probes = 0;
     }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn followup_result_from_read_output_result(
-    read_result: ReadOutputResult,
-    session_died_error: impl Into<String>,
-) -> FollowupResult {
-    let session_died_error = session_died_error.into();
-    fold_read_output_result(
-        read_result,
-        |_| FollowupResult::Delivered,
-        |_| FollowupResult::RecreateSession {
-            error: session_died_error,
-        },
-    )
 }
 
 /// Read Codex model context_window from the local CLI cache file.

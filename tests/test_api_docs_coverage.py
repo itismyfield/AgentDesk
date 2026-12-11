@@ -176,14 +176,14 @@ class ApiDocsCoverageTest(unittest.TestCase):
             catalog = Path(tmp) / "api-endpoints.json"
             catalog.write_text(
                 json.dumps([
-                    {"method": "GET", "path": "/api/kakao/calendar/events/{eventId}"},
+                    {"method": "GET", "path": "/api/items/{id}"},
                     {"method": "POST", "path": "/api/other", "description": "/api/example-only"},
                 ]),
                 encoding="utf-8",
             )
             self.assertEqual(
                 CHECKER.load_docs_endpoints(catalog),
-                [pair("GET", "/api/kakao/calendar/events/{eventId}"), pair("POST", "/api/other")],
+                [pair("GET", "/api/items/{id}"), pair("POST", "/api/other")],
             )
 
     def test_generated_route_inventory_includes_browser_entry_routes(self) -> None:

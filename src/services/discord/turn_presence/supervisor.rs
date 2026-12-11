@@ -109,9 +109,15 @@ pub fn register(provider: &ProviderKind, channels: &[u64]) {
 pub fn registered(provider: &ProviderKind) -> Vec<u64> {
     let registered = lock(&REGISTERED);
     let set = registered.get(provider.as_str());
-    let turns = crate::services::tui_o::turn_mode::transcript_turns;
-    set.map(|set| set.iter().copied().filter(|&c| turns(c)).collect())
+    set.map(|set| set.iter().copied().filter(|&c| supervised(c)).collect())
         .unwrap_or_default()
+}
+
+/// Watched and health-reported only on turn mode and while config leaves its binding running.
+fn supervised(channel: u64) -> bool {
+    let stopped = crate::config::retired_providers::channel_binding_stopped;
+    crate::services::tui_o::turn_mode::transcript_turns(channel)
+        && !crate::config_live_reload::current().is_some_and(|config| stopped(&config, channel))
 }
 
 /// A pending hourglass is safe only while this provider supervises the confirmed channel.
@@ -396,8 +402,19 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
+    /// A worker ends once its channel leaves the supervised set, taking typing and heartbeats along.
+    fn still_supervised(&self) -> bool {
+        let supervised = self.effects.channels();
+        self.channels
+            .keys()
+            .all(|channel| supervised.contains(channel))
+    }
+
     async fn observe(&self) {
         loop {
+            if !self.still_supervised() {
+                return;
+            }
             let now = Instant::now();
             self.tick(now).await;
             tokio::time::sleep_until(now + TICK).await;
@@ -406,6 +423,9 @@ impl<E: Effects> Supervisor<E> {
 
     async fn refresh_typing(&self) {
         loop {
+            if !self.still_supervised() {
+                return;
+            }
             for presence in self.channels.values() {
                 if let Some(notice) = &lock(presence).notice {
                     notice.heartbeat(Instant::now());
@@ -458,13 +478,25 @@ impl<E: Effects> Supervisor<E> {
             {
                 let previous = lock(&self.quiet_unbound).get(&channel).cloned();
                 if let Some((read_at, stamp)) = previous
-                    && now.saturating_duration_since(read_at) < UNBOUND_REFRESH
                     && matches!(self.effects.mailbox(channel).await, (false, None, _))
-                    && tokio::task::spawn_blocking(move || stamp.local_poll_unchanged())
-                        .await
-                        .unwrap_or(false)
                 {
-                    continue;
+                    let local_stamp = stamp.clone();
+                    let local_same =
+                        tokio::task::spawn_blocking(move || local_stamp.local_poll_unchanged())
+                            .await
+                            .unwrap_or(false);
+                    if local_same {
+                        if now.saturating_duration_since(read_at) < UNBOUND_REFRESH {
+                            continue;
+                        }
+                        if let Some(checked_at) = stamp
+                            .remote_db_unchanged(now, read_at, UNBOUND_REFRESH)
+                            .await
+                        {
+                            lock(&self.quiet_unbound).insert(channel, (checked_at, stamp));
+                            continue;
+                        }
+                    }
                 }
                 lock(&self.quiet_unbound).remove(&channel);
             }
@@ -501,9 +533,14 @@ impl<E: Effects> Supervisor<E> {
             for action in actions {
                 self.act(channel, &presence, action).await;
             }
+            // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
             if matches!(waiting, (false, None, _))
-                && reading.observed.activity == Activity::Idle
+                && (reading.observed.activity == Activity::Idle
+                    || matches!(
+                        reading.observed.reason,
+                        "watcher_unbound" | "session_identity_unresolved"
+                    ))
                 && let Some(stamp) = reading.unbound
             {
                 lock(&self.quiet_unbound).insert(channel, (now, Arc::new(stamp)));
@@ -788,13 +825,11 @@ fn clock() -> String {
 }
 
 fn unknown_notice(reason: &str) -> String {
-    crate::services::discord::session_notice::subtext(
-        "⚠️",
-        &format!(
-            "{} 터미널 턴 상태를 확인하지 못해 진행 표시를 멈췄습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다.",
-            clock()
-        ),
-    )
+    let text = match reason {
+        "open_without_progress" => "답변이 끝났는지 확인하지 못해 진행 표시를 멈췄어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요.".to_owned(),
+        _ => format!("터미널 턴 상태를 확인하지 못해 진행 표시를 멈췄습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다."),
+    };
+    crate::services::discord::session_notice::subtext("⚠️", &format!("{} {text}", clock()))
 }
 
 fn held_notice(reason: &str) -> String {

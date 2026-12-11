@@ -30,6 +30,13 @@ two N/A hosts yield NO_TUI_BINDING. Any N/A host prevents DELETE_READY. A site
 also needs positive opportunities and no body events; unresolved source
 provenance remains DELETE_NOT_READY.
 
+`FOOTER-REFRESH` covers registered-footer refresh and supersede, including
+replacement by a new completion. The registry omits body-bearing edits for
+confirmed Claude and Codex TUI targets. Remaining producers are body-bearing
+targets with non-TUI or unknown binding, or with another provider. Bodyless
+status updates still run without a body observation. Initial completion and
+status removal have their own observation sites.
+
 The policy copies the native report into the successful Complete action's
 `result`, including FAIL, INCONCLUSIVE, and NO_TRAFFIC. These verdicts do not
 pause the routine or discard its next schedule. The Discord logger sends one

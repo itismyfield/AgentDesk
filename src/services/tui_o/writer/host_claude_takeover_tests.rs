@@ -1109,14 +1109,12 @@ async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
     assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
 }
 
-/// A bound Legacy session whose direct-input answer Legacy has not delivered holds the prelaunch
-/// init; once delivered and ended, O starts past it and neither writer drops or repeats it.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
     const CH: u64 = 8_657_004;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, old, settled) = prelaunched(
+    let (f, _hosts, old, _) = prelaunched(
         CH,
         |root, _| {
             let old = root.join("legacy.jsonl");
@@ -1127,9 +1125,10 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
             );
             Some(source_id_for(SESSION, &old).unwrap())
         },
-        |_, _, settled| {
+        |io, _, settled| {
             settled.ended.store(false, Ordering::SeqCst);
             settled.delivered.store(0, Ordering::SeqCst);
+            *io.custody.lock().unwrap() = Ok(Custody::Active);
         },
     )
     .await;
@@ -1138,12 +1137,16 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
     assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
     let old = old.unwrap();
     let eof = std::fs::metadata(&old.path).unwrap().len();
-    settled.delivered.store(eof, Ordering::SeqCst);
-    settled.ended.store(true, Ordering::SeqCst);
+    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
     polls(3).await;
-    assert_prelaunch_init(&f, 1, &[(old, eof)]);
+    assert_prelaunch_init(&f, 1, &[(old.clone(), eof)]);
     assert!(f.body_posts().is_empty(), "{:?}", f.io.alarms.halted());
+    let _ = hooked(CH, SESSION, &old.path, "resume");
+    polls(3).await;
+    append(&old.path, &closed_reply(SESSION, "new", "new answer"));
+    polls(3).await;
+    assert_eq!(f.body_posts(), ["new answer"], "{:?}", f.io.alarms.halted());
 }
 
 /// A gateway epoch that changed while the prelaunch fence was read voids its blocker: nothing is

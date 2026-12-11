@@ -42,14 +42,13 @@ pub(super) async fn sweep(
         let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
             return 0;
         };
-        let Ok(Ok(settled)) = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             settled_first_inputs(&root.join("injected_frames.json"), "claude")
         })
         .await
-        else {
-            return 0;
-        };
-        settled
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
     } else {
         Default::default()
     };
@@ -231,14 +230,27 @@ async fn clear_locked(
     if let Some(reason) = mailbox_hold(shared, target).await {
         return Err((reason, None));
     }
-    if !terminal && let Some(reason) = native_hold_reason(shared, target, *native_generation).await
-    {
-        return Err(reason);
-    }
     if let Some(reason) = disk_hold(shared, target, record.token_hash.as_deref())
         .or_else(|| retention_hold(&shared.provider, target))
     {
         return Err((reason, None));
+    }
+    if !terminal
+        && let Some((reason, detail)) = native_hold_reason(shared, target, *native_generation).await
+    {
+        let Ok(overdue) = cutoff.duration_since(modified) else {
+            return Err((reason, detail));
+        };
+        if overdue.is_zero() || runtime_retention::regular_file_modified(path) != Some(modified) {
+            return Err((reason, detail));
+        }
+        let age = runtime_retention::RETENTION + overdue;
+        if let Err(error) = runtime_retention::archive(path, age, reason) {
+            tracing::warn!(path = %path.display(), age_seconds = age.as_secs(), reason, %error, "intake archive failed");
+            return Err((reason, detail));
+        }
+        reconciler.targets.remove(&target);
+        return Ok(());
     }
     if runtime_retention::regular_file_modified(path) != Some(modified) {
         return Err(("intake_modified_during_recheck", None));

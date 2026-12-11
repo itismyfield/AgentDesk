@@ -271,3 +271,51 @@ async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     migrated.close().await;
     db.drop().await;
 }
+
+/// A probe waiting for its first pass made every 1 s poll read PostgreSQL; the turn now stays
+/// quiet until that pass is due, reads the moment it is, and a wake still reads at once.
+#[tokio::test]
+async fn waiting_probe_borrows_no_pg_until_its_pass_is_due_pg() {
+    let db = TestPostgresDb::create().await;
+    let migrated = db.connect_and_migrate().await;
+    let pool = census::census_pool(&db.database_url, 4).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = Writer::new(&dir);
+    let (io, opened) = (Arc::new(Io::new()), Arc::new(AtomicUsize::new(0)));
+    let path = dir.path().join("waiting-provenance.jsonl");
+    let other = tempfile::tempdir().unwrap();
+    admit_on(
+        &pool,
+        &mut sidecar(&other),
+        &[(5, "waiting")],
+        "waiting payload",
+    )
+    .await;
+    let census = census::acquire_census();
+    let mut turn = turn_with(pool.clone(), &io, &path, &opened);
+    assert!(
+        borrowed(&mut turn, &mut writer, &census).await > 0,
+        "the first turn reads PG and schedules the first pass"
+    );
+    let mut reading = Vec::new();
+    for second in 1..=10 {
+        advance(Duration::from_secs(1)).await;
+        if borrowed(&mut turn, &mut writer, &census).await > 0 {
+            reading.push(second);
+        }
+    }
+    assert_eq!(
+        reading,
+        [10],
+        "polls that borrowed before and at the first pass"
+    );
+    RepostHook::<Writer>::wake(&mut turn);
+    assert!(
+        borrowed(&mut turn, &mut writer, &census).await > 0,
+        "a wake reads PG"
+    );
+    assert_eq!(io.posts.load(Ordering::SeqCst), 0);
+    pool.close().await;
+    migrated.close().await;
+    db.drop().await;
+}

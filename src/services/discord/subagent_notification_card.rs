@@ -4,7 +4,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::super::tui_task_card::{
-    strip_terminal_controls, truncate_chars_ascii as truncate_chars,
+    self, strip_terminal_controls, truncate_chars_ascii as truncate_chars,
 };
 use super::starts_with_xmlish_tag;
 
@@ -101,7 +101,17 @@ fn fingerprint(parts: &[&str]) -> String {
 }
 
 pub(in crate::services::discord) fn is_start_anchored_subagent_notification(prompt: &str) -> bool {
-    let normalized = normalized_start_anchored_injection(prompt);
+    is_subagent_notification_with(
+        prompt,
+        crate::services::tui_input::human_frame::opens_inject,
+    )
+}
+
+pub(in crate::services::discord) fn is_subagent_notification_with(
+    prompt: &str,
+    opens_inject: impl FnMut(&str) -> bool,
+) -> bool {
+    let normalized = normalized_start_anchored_injection(prompt, opens_inject);
     starts_with_xmlish_tag(&normalized, "subagent_notification")
 }
 
@@ -167,7 +177,10 @@ fn extract_payload(prompt: &str) -> Result<String, ()> {
     const OPEN: &str = "<subagent_notification";
     const CLOSE: &str = "</subagent_notification>";
 
-    let normalized = normalized_start_anchored_injection(prompt);
+    let normalized = normalized_start_anchored_injection(
+        prompt,
+        crate::services::tui_input::human_frame::opens_inject,
+    );
     if !normalized.starts_with(OPEN) {
         return Err(());
     }
@@ -184,7 +197,10 @@ fn extract_payload(prompt: &str) -> Result<String, ()> {
     Ok(after_open[..close_start].trim().to_string())
 }
 
-fn normalized_start_anchored_injection(prompt: &str) -> String {
+fn normalized_start_anchored_injection(
+    prompt: &str,
+    mut opens_inject: impl FnMut(&str) -> bool,
+) -> String {
     let normalized = strip_terminal_controls(prompt);
     let mut current = normalized.trim_start().to_string();
 
@@ -208,7 +224,7 @@ fn normalized_start_anchored_injection(prompt: &str) -> String {
             continue;
         }
 
-        if let Some(tail) = strip_leading_user_author_prefix(&current) {
+        if let Some(tail) = strip_leading_user_author_prefix(&current, &mut opens_inject) {
             current = tail.trim_start().to_string();
             continue;
         }
@@ -253,15 +269,15 @@ fn provider_reuse_tail<'a>(rest: &'a str, prologue: &str) -> Option<&'a str> {
 }
 
 /// A running turn's input keeps its header, so its body is never rendered as a card.
-fn strip_leading_user_author_prefix(text: &str) -> Option<String> {
-    if crate::services::tui_input::human_frame::opens_inject(text) {
-        return None;
-    }
+fn strip_leading_user_author_prefix(
+    text: &str,
+    opens_inject: impl FnOnce(&str) -> bool,
+) -> Option<String> {
     let rest = text.strip_prefix("[User: ")?;
     let close = rest.find(']')?;
     let tail = rest[close + 1..].trim_start();
     let tail = super::strip_leading_tui_response_chrome(tail);
-    starts_with_xmlish_tag(&tail, "subagent_notification").then_some(tail)
+    (starts_with_xmlish_tag(&tail, "subagent_notification") && !opens_inject(text)).then_some(tail)
 }
 
 fn format_report(
@@ -290,19 +306,12 @@ fn preview(report: &str) -> String {
         if line.is_empty() {
             continue;
         }
-        collected.push(sanitize_report_line(line));
+        collected.push(tui_task_card::sanitize_oneline(line));
         if collected.len() >= PREVIEW_LINES {
             break;
         }
     }
     truncate_chars(&collected.join("\n"), PREVIEW_CHARS)
-}
-
-fn sanitize_report_line(value: &str) -> String {
-    value
-        .replace('\r', " ")
-        .replace('\n', " ")
-        .replace("```", "` ` `")
 }
 
 fn tmux_suffix(tmux_session_name: Option<&str>) -> String {
@@ -416,6 +425,32 @@ mod tests {
         assert_eq!(header.nonce, "abcdef12");
         assert!(!is_start_anchored_subagent_notification(&frame));
         assert!(sanitize_start_anchored_subagent_notification(&frame).is_none());
+    }
+
+    #[test]
+    fn preview_uses_shared_line_sanitizer() {
+        for (status, title) in [
+            ("completed", "✅ Subagent completed"),
+            ("failed", "❌ Subagent failed"),
+        ] {
+            let prompt = format!(
+                r#"<subagent_notification>{{"status":{{"{status}":" \u001b[32m build\r\n \t\r\n ```text\r\n phase\rone \r\n ```\u001b[0m "}}}}</subagent_notification>"#
+            );
+            assert_eq!(
+                format_subagent_notification_card(None, &prompt),
+                format!("{title}\n\nbuild\n` ` `text\nphase one\n` ` `")
+            );
+        }
+
+        let source = include_str!("subagent_notification_card.rs");
+        let (production, _) = source.split_once("\n#[cfg(test)]").unwrap();
+        assert!(
+            !production.contains("sanitize_report_line("),
+            "preview still has a private line sanitizer"
+        );
+        let (_, preview) = production.split_once("\nfn preview(").unwrap();
+        let (preview, _) = preview.split_once("\n}").unwrap();
+        assert!(preview.contains("tui_task_card::sanitize_oneline("));
     }
 
     #[test]

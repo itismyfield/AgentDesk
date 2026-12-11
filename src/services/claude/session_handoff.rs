@@ -3,13 +3,13 @@
 
 pub mod pinned_tmux;
 
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::services::claude_tui::host_input::InputRun;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::tui_o::shadow::SourceId;
+use crate::services::tui_o::shadow::capture::file_identity;
 
 /// How long an `/exit` sent to an empty composer may take to end its provider.
 pub(crate) const EXIT_WAIT: Duration = Duration::from_secs(20);
@@ -139,12 +139,15 @@ pub fn transcript_file(
         home,
     )?;
     match std::fs::metadata(&path) {
-        Ok(meta) => Ok(Some(SourceId {
-            session_id: session_id.to_owned(),
-            path,
-            dev: meta.dev(),
-            ino: meta.ino(),
-        })),
+        Ok(meta) => {
+            let (dev, ino) = file_identity(&meta);
+            Ok(Some(SourceId {
+                session_id: session_id.to_owned(),
+                path,
+                dev,
+                ino,
+            }))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("resume transcript {}: {error}", path.display())),
     }
@@ -153,14 +156,18 @@ pub fn transcript_file(
 /// Whether the channel's O writer would continue a stored cursor on `source`'s file, as its own
 /// bind names it, rather than read it anew; a store that cannot be read answers nothing.
 pub fn o_reads(channel: u64, source: &SourceId) -> Result<bool, String> {
+    resume_offset(channel, source).map(|offset| offset.is_some())
+}
+
+pub(super) fn resume_offset(channel: u64, source: &SourceId) -> Result<Option<u64>, String> {
     let root = crate::config::runtime_root().ok_or("no runtime root")?;
     let Some(store) = crate::services::tui_o::store::OStore::existing(&root) else {
-        return Ok(false);
+        return Ok(None);
     };
     let path = source.path.display();
     let cursors =
         (store.peek_cursors(channel)).map_err(|error| format!("O cursors of {path}: {error:?}"))?;
-    crate::services::tui_o::writer::claude_cursor_continues(&cursors, source)
+    crate::services::tui_o::writer::claude_resume_offset(&cursors, source)
         .map_err(|error| format!("O cursor of {path}: {error}"))
 }
 

@@ -8,7 +8,7 @@ use std::{
 };
 
 mod effort;
-use effort::LaunchEffort;
+pub(crate) use effort::LaunchEffort;
 pub use effort::{expect_owner_first_submit, owner_first_submit};
 
 use crate::services::claude_command::ClaudeBinary;
@@ -487,10 +487,6 @@ fn write_launch_script(
     owner_first_submit: bool,
     code_mode: bool,
 ) -> Result<(), String> {
-    // This is the final pre-exec launch artifact. Registering here marks the
-    // pane as AgentDesk-launched before it can receive its first prompt, and
-    // keeps direct script-generation tests on the same path.
-    crate::services::claude_compact_context::register_launch_provenance(&config.tmux_session_name);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!("create TUI launch script dir {}: {error}", parent.display())
@@ -549,26 +545,13 @@ fn write_launch_script(
     } else {
         env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
     }
-    // The effort variable outranks `--effort`, so an inherited one would hide the channel's level.
-    if effort.explicit() {
-        env_exports.push_str("unset CLAUDE_CODE_EFFORT_LEVEL\n");
-    }
+    effort.append_shell_env(&mut env_exports);
     if owner_first_submit && resumed {
         env_exports.push_str("export CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0\n");
     }
-    // #5172 R1: snapshot the YAML provider setting for each new launch. Its
-    // absolute value is independent of the launch model and later model changes.
-    // #5935: an unset provider setting exports nothing — the inherited window is
-    // still scrubbed, but Claude Code's own default and in-session `/autocompact`
-    // remain in control instead of a hardcoded absolute value.
-    let runtime = crate::config::runtime_config().runtime;
-    let compact_window =
-        crate::services::claude_compact_context::tui_launch_auto_compact_window_from_setting(
-            runtime.context_compact_window_claude,
-        );
     crate::services::claude_compact_context::append_auto_compact_window_shell_env(
         &mut env_exports,
-        compact_window,
+        crate::services::claude_compact_context::configured_launch_auto_compact_window(),
     );
     let mut escaped_claude_bin = String::new();
     config
@@ -589,7 +572,9 @@ fn write_launch_script(
         args = args,
     );
     std::fs::write(path, script)
-        .map_err(|error| format!("write TUI launch script {}: {error}", path.display()))
+        .map_err(|error| format!("write TUI launch script {}: {error}", path.display()))?;
+    crate::services::claude_compact_context::register_launch_provenance(&config.tmux_session_name);
+    Ok(())
 }
 
 #[cfg(test)]

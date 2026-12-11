@@ -7,8 +7,6 @@ const ANCHOR: &str = "⠋ 계속 처리 중";
 
 #[test]
 fn restarted_watcher_reuses_persisted_panel_without_post() {
-    use crate::services::discord::inflight::{StatusPanelBindGuard, bind_status_panel};
-
     if !isolated("restarted_watcher_reuses_persisted_panel_without_post") {
         return;
     }
@@ -29,20 +27,10 @@ fn restarted_watcher_reuses_persisted_panel_without_post() {
         msg(PLACEHOLDER_MSG),
         None,
     ));
-    assert_eq!(
-        bind_status_panel(
-            &provider,
-            channel.get(),
-            PANEL_MSG,
-            &StatusPanelBindGuard {
-                bump_status_panel_generation: true,
-                ..Default::default()
-            },
-        )
-        .bound_status_panel_generation(),
-        Some(1)
-    );
-    let row = load_inflight_state(&provider, channel.get()).unwrap();
+    let mut row = load_inflight_state(&provider, channel.get()).unwrap();
+    row.status_message_id = Some(PANEL_MSG);
+    row.status_panel_generation = 1;
+    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     let fx = Fixture {
         provider,
         channel,

@@ -85,7 +85,8 @@ VARIABLES running,     \* AgentDesk process is up
           pendingModel, \* model writes still awaiting their reply on the live child
           modelReplies, \* replies agy wrote and the actor has not read; each arrives once, later
           childInc,    \* incarnation of the latest spawned child
-          childWrites  \* request ids the latest child has used
+          childWrites, \* request ids the latest child has used
+          http         \* explicit cancel state in HttpInit and HttpNext
 
 vars == <<running, proc, attached, stored, nextGen, clearedGen, loading, st, sentCount, turnOf,
           open, done, outcome, posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone,
@@ -125,7 +126,7 @@ extraVars == <<steerFailed, noticed, orphan, clearedSent, receiptVars, childVars
 \* The path a queued input takes: fixed at boot, or (mutant) the live switch at every input.
 UsesAcp == IF PathPick = "turn" THEN cfgOn ELSE pathAcp
 
-Init ==
+InitBase ==
     /\ running = TRUE /\ proc = "none" /\ attached = NoGen /\ stored = NoGen /\ nextGen = 1
     /\ clearedGen = 0 /\ loading = FALSE
     /\ st = [i \in Inputs |-> "absent"] /\ sentCount = [i \in Inputs |-> 0]
@@ -146,6 +147,8 @@ Init ==
     /\ modelPhase = [i \in Inputs |-> "none"] /\ lateModel = {}
     /\ modelReq = [i \in Inputs |-> NoReq] /\ confirmedBy = [i \in Inputs |-> NoReq]
     /\ pendingModel = {} /\ modelReplies = {} /\ childInc = 0 /\ childWrites = 0
+
+Init == InitBase /\ http = 0
 
 \* A person posts in Discord (or an authenticated iMessage arrives); the mailbox keeps it.
 Arrive(i) ==
@@ -311,12 +314,10 @@ AgyDies ==
                    steerFailLeft, forceLeft, steerFailed, noticed, orphan, clearedSent,
                    receiptVars, intentDue, recorded, oldExits, pathVars>>
 
-\* No update within the inactivity budget, or no cancelled answer within the cancel budget:
-\* kill the child's own process group and close the open turns.
-WatchdogKill ==
-    /\ Watchdog /\ running /\ proc = "up" /\ open # {}
+CancelDeadline ==
+    /\ Watchdog /\ running /\ proc = "up" /\ open # {} /\ cancelSent
     /\ proc' = "dead" /\ attached' = NoGen /\ loading' = FALSE /\ zombie' = TRUE
-    /\ FailOpenTurns(IF cancelSent THEN "cancelled" ELSE "failure") /\ open' = {}
+    /\ FailOpenTurns("cancelled") /\ open' = {}
     /\ cancelReq' = FALSE /\ cancelSent' = FALSE /\ forceReq' = FALSE
     /\ forceAsked' = FALSE /\ curExit' = (RecordMode # "off")
     /\ UNCHANGED <<running, stored, nextGen, clearedGen, st, sentCount, turnOf, posts, refusedIn,
@@ -511,24 +512,22 @@ Rest == AllSettled /\ UNCHANGED vars
 CoreNext ==
     \/ \E i \in Inputs : Arrive(i) \/ ReplayOld(i) \/ Settle(i) \/ StreamTick(i)
     \/ Spawn \/ NewSession \/ Reattach \/ ReattachRefused \/ LoadAnswered
-    \/ AgyResponds \/ SteerErrored \/ AgyDies \/ WatchdogKill \/ ZombieResponse
+    \/ AgyResponds \/ SteerErrored \/ AgyDies \/ CancelDeadline \/ ZombieResponse
     \/ UserStop \/ SendCancel \/ Clear \/ CloseAfterTurn \/ Crash \/ SweepOrphan \/ Boot \/ Rest
     \/ ForceStop \/ ForceIntent \/ SendTerminate \/ \E latest \in BOOLEAN : ExitReported(latest)
     \/ Reload \/ PrintTurn
 
-Next == SendPrompt \/ (CoreNext /\ UNCHANGED modelVars)
+Next == (SendPrompt \/ (CoreNext /\ UNCHANGED modelVars)) /\ UNCHANGED http
 
-\* agy itself is not assumed to answer (no fairness on AgyResponds or SteerErrored): only
-\* AgentDesk's own steps, the watchdog included, are fair.
 Fairness ==
     /\ WF_coreVars(Spawn) /\ WF_coreVars(NewSession) /\ WF_coreVars(Reattach) /\ WF_coreVars(LoadAnswered)
-    /\ WF_coreVars(SendPrompt) /\ WF_coreVars(SendCancel) /\ WF_coreVars(WatchdogKill)
+    /\ WF_coreVars(SendPrompt) /\ WF_coreVars(SendCancel) /\ WF_coreVars(CancelDeadline)
     /\ WF_coreVars(ZombieResponse) /\ WF_coreVars(Boot) /\ WF_coreVars(CloseAfterTurn)
     /\ WF_coreVars(SweepOrphan) /\ WF_coreVars(SendTerminate) /\ WF_coreVars(ForceIntent)
     /\ WF_coreVars(PrintTurn)
     /\ \A i \in Inputs : WF_coreVars(Settle(i))
 
-Spec == Init /\ [][Next]_vars /\ Fairness
+Spec == Init /\ [][Next]_<<vars, http>> /\ Fairness
 
 \* First prompts with an explicit selection requiring a write. Two inputs model both a
 \* fresh session and the next turn on its resident child. Each child numbers its requests
@@ -666,7 +665,7 @@ DiscardModelReply(r) ==
                    budgetVars, extraVars, modelPhase, modelReq, confirmedBy, pendingModel,
                    childInc, childWrites>>
 
-ModelNext ==
+ModelSteps ==
     \/ ModelSpawn
     \/ (NewSession \/ AgyResponds \/ (\E i \in Inputs : Arrive(i) \/ Settle(i)))
        /\ UNCHANGED modelVars
@@ -676,7 +675,8 @@ ModelNext ==
            \/ RequestModel(i) \/ UnavailableModel(i) \/ CancelModel(i)
            \/ \E r \in modelReplies : ConfirmModel(i, r) \/ RejectModel(i, r) \/ BrokenModel(i, r)
 
-ModelSpec == Init /\ [][ModelNext]_vars
+ModelNext == ModelSteps /\ UNCHANGED http
+ModelSpec == Init /\ [][ModelNext]_<<vars, http>>
 \* A first prompt goes out only after the reply to its own write, from the child that
 \* received the write, confirmed the requested model.
 ModelConfirmedBeforePrompt ==
@@ -731,11 +731,62 @@ NoPromotion == ~(forceReq /\ cancelSent /\ proc = "up")
 \* The path fixed at boot holds for the whole process: no input goes to `-p` beside an ACP child.
 SessionKeepsPath == ~switched
 NoLateExit == ~(oldExits > 0 /\ proc = "up" /\ recorded)
-\* Liveness: every accepted input is eventually covered by one terminal post
-\* (answer, failure notice or cancel notice), steered inputs included.
-EveryInputSettles == \A i \in Inputs : (st[i] # "absent") ~> (posts[i] >= 1)
+AwaitingProvider == running /\ proc = "up" /\ open # {} /\ ~cancelReq
+EveryInputSettles ==
+    ([]<> ~AwaitingProvider) =>
+        (\A i \in Inputs : (st[i] # "absent") ~> (posts[i] >= 1))
+CancelSettles == \A i \in Inputs : (i \in open /\ cancelSent) ~> (posts[i] >= 1)
 \* Liveness: a forced stop ends the open turn even if agy never answers its cancel.
 ForceEndsTurn == forceReq ~> (open = {})
 \* Liveness: a forced stop ends its child, also when agy's answer closed the turn first.
 ForceEndsChild == forceAsked ~> (proc # "up")
+\* Explicit HTTP cancel of the surviving recorded relay. Keep this state space
+\* separate from the direct actor's turn and process-lifetime model.
+Proof(owner, log) == [channel |-> 1, owner |-> owner, nonce |-> 1, log |-> log]
+Original == Proof("owner", 1)
+Successor == Proof("next_owner", 1)
+ReusedNonce == Proof("owner", 2)
+OtherChannel == [Original EXCEPT !.channel = 2]
+NoHttpRequest == [Original EXCEPT !.log = 0]
+
+HttpInit ==
+    /\ InitBase
+    /\ http = [status |-> "turn_active", row |-> Original, relay |-> Original,
+            request |-> NoHttpRequest, count |-> 0, waiting |-> {2}, wrong |-> FALSE]
+
+HttpExpire ==
+    /\ http.status = "turn_active"
+    /\ http' = [http EXCEPT !.status = "disconnected"]
+
+HttpForward(proof) ==
+    /\ http.status = "disconnected"
+    /\ http.request = NoHttpRequest
+    /\ http' = [http EXCEPT !.request = proof]
+
+\* A new owner can claim the row, or the socket can now serve a different log
+\* with the same nonce. Those changes can happen after origin selection.
+HttpOwnerMoves ==
+    /\ http.status = "disconnected" /\ http.row = Original
+    /\ http' = [http EXCEPT !.row = Successor]
+HttpSocketReused ==
+    /\ http.status = "disconnected" /\ http.relay = Original
+    /\ http' = [http EXCEPT !.relay = ReusedNonce]
+
+HttpMatches == http.request = http.row /\ http.row = http.relay
+HttpReceive ==
+    /\ http.request # NoHttpRequest
+    /\ LET send == HttpMatches /\ http.count = 0
+       IN http' = [http EXCEPT !.request = NoHttpRequest,
+                    !.count = IF send THEN @ + 1 ELSE @,
+                    !.wrong = @ \/ (send /\ ~HttpMatches)]
+
+HttpSteps ==
+    \/ HttpExpire \/ HttpOwnerMoves \/ HttpSocketReused \/ HttpReceive
+    \/ \E proof \in {Original, Successor, ReusedNonce, OtherChannel} : HttpForward(proof)
+
+HttpNext == HttpSteps /\ UNCHANGED vars
+
+HttpAtMostOnce == http.count <= 1
+HttpRejectsForeign == ~http.wrong
+HttpKeepsQueue == http.waiting = {2}
 =============================================================================

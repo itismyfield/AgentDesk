@@ -36,6 +36,8 @@ impl TurnTokenUsage {
 pub struct StoredTurnTokenCounts {
     pub input_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
+    pub cache_create_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
 }
 
 /// Load counts for the selected transcript turns. A default zero has no measurement evidence.
@@ -47,8 +49,9 @@ pub async fn load_turn_token_counts_pg(
         return Ok(HashMap::new());
     }
 
-    let rows = sqlx::query_as::<_, (String, i64, i64)>(
-        "SELECT turn_id, input_tokens, output_tokens FROM turns WHERE turn_id = ANY($1)",
+    let rows = sqlx::query_as::<_, (String, i64, i64, i64, i64)>(
+        "SELECT turn_id, input_tokens, output_tokens, cache_create_tokens, cache_read_tokens
+         FROM turns WHERE turn_id = ANY($1)",
     )
     .bind(turn_ids)
     .fetch_all(pool)
@@ -56,13 +59,17 @@ pub async fn load_turn_token_counts_pg(
 
     Ok(rows
         .into_iter()
-        .map(|(turn_id, input_tokens, output_tokens)| {
-            let counts = StoredTurnTokenCounts {
-                input_tokens: (input_tokens > 0).then_some(input_tokens),
-                output_tokens: (output_tokens > 0).then_some(output_tokens),
-            };
-            (turn_id, counts)
-        })
+        .map(
+            |(turn_id, input_tokens, output_tokens, cache_create_tokens, cache_read_tokens)| {
+                let counts = StoredTurnTokenCounts {
+                    input_tokens: (input_tokens > 0).then_some(input_tokens),
+                    output_tokens: (output_tokens > 0).then_some(output_tokens),
+                    cache_create_tokens: (cache_create_tokens > 0).then_some(cache_create_tokens),
+                    cache_read_tokens: (cache_read_tokens > 0).then_some(cache_read_tokens),
+                };
+                (turn_id, counts)
+            },
+        )
         .collect())
 }
 

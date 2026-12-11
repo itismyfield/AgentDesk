@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -13,7 +13,6 @@ use std::sync::{Arc, OnceLock};
 use crate::server::routes::AppState;
 use crate::services::git::GitCommand;
 
-pub(crate) mod auto_queue_add;
 #[cfg(test)]
 mod create_from_issue_pg_tests;
 
@@ -88,21 +87,6 @@ fn maybe_infer_repo_from_git() -> Option<String> {
     crate::services::platform::shell::parse_github_repo_from_remote(&String::from_utf8_lossy(
         &output.stdout,
     ))
-}
-
-fn split_repo(repo: &str) -> Result<(String, String), String> {
-    let trimmed = repo.trim();
-    let Some((owner, name)) = trimmed.split_once('/') else {
-        return Err(format!(
-            "repo must be in owner/repo format, got '{trimmed}'"
-        ));
-    };
-    if owner.is_empty() || name.is_empty() {
-        return Err(format!(
-            "repo must be in owner/repo format, got '{trimmed}'"
-        ));
-    }
-    Ok((owner.to_string(), name.to_string()))
 }
 
 async fn load_repo_candidates_pg(pool: &sqlx::PgPool) -> Vec<String> {
@@ -227,13 +211,6 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     }
     crate::pipeline::refresh_override_health_report(pg_pool.as_ref()).await;
     crate::services::termination_audit::init_audit_db(pg_pool.clone());
-    // One-shot CLI invocations don't benefit from filesystem-watch policy
-    // hot-reload: the process is gone before any reload could matter. Keep
-    // it disabled so we don't spawn a background watcher thread that holds
-    // a QuickJS Context clone — the lifecycle of which previously triggered
-    // a QuickJS assert during review-decision CLI shutdown (#2200 sub-fix 2).
-    // The engine drop path is now leak-safe regardless, but keeping this off
-    // for the CLI removes an entire class of teardown-ordering hazards.
     config.policies.hot_reload = false;
     let engine = crate::engine::PolicyEngine::new_with_pg(
         &config,
@@ -273,13 +250,7 @@ where
     Fut: Future<Output = Result<Value, String>>,
 {
     let state = build_app_state(with_health_registry).await?;
-    let config = Arc::clone(&state.config);
-    let value = crate::services::discord::outbound::notification_policy::pinned(
-        &config,
-        chrono::Utc::now(),
-        operation(state),
-    )
-    .await?;
+    let value = operation(state).await?;
     print_json(&value);
     Ok(())
 }
@@ -288,20 +259,15 @@ pub(crate) async fn cmd_send(
     target: &str,
     source: Option<&str>,
     bot: Option<&str>,
-    notice_class: Option<crate::services::discord::outbound::notification_policy::NoticeClass>,
     content: &str,
 ) -> Result<(), String> {
     run_command(true, false, |state| async move {
-        use crate::services::discord::health as discord;
+        use crate::services::discord::outbound::send_gate::send_message_with_backends;
         let registry = state
             .health_registry
             .as_deref()
             .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let options = discord::ManualOutboundOptions {
-            notice_class,
-            ..Default::default()
-        };
-        let (status, response) = discord::send_message_with_backends_and_delivery_options(
+        let (status, response) = send_message_with_backends(
             registry,
             state.pg_pool_ref(),
             target,
@@ -309,8 +275,6 @@ pub(crate) async fn cmd_send(
             source.unwrap_or("system"),
             bot.unwrap_or(crate::domain::bot_role::UtilityBotRole::Announce.alias()),
             None,
-            None,
-            options,
         )
         .await;
         let response = response.to_string();
@@ -372,146 +336,6 @@ pub(crate) async fn cmd_send_to_agent(
     .await
 }
 
-pub(crate) async fn cmd_review_verdict(
-    dispatch_id: &str,
-    verdict: &str,
-    notes: Option<&str>,
-    feedback: Option<&str>,
-    provider: Option<&str>,
-    commit: Option<&str>,
-) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let body = crate::services::review_decision::SubmitVerdictBody {
-            dispatch_id: dispatch_id.to_string(),
-            overall: verdict.to_string(),
-            items: None,
-            notes: notes.map(str::to_string),
-            feedback: feedback.map(str::to_string),
-            commit: commit.map(str::to_string),
-            provider: provider.map(str::to_string),
-        };
-        let (status, body) = match crate::server::routes::review_verdict::submit_verdict(
-            State(state),
-            HeaderMap::new(),
-            Json(body),
-        )
-        .await
-        {
-            Ok((status, body)) => (status, body),
-            Err(error) => (error.status(), Json(error.to_json_value())),
-        };
-        route_json(status, body)
-    })
-    .await
-}
-
-fn review_decision_mode(
-    decision: &str,
-    dispatch_id: Option<&str>,
-) -> Result<ReviewDecisionMode, String> {
-    let decision = decision.trim().to_ascii_lowercase();
-    match decision.as_str() {
-        "accept" | "dispute" => Ok(ReviewDecisionMode::Agent {
-            decision,
-            dispatch_id: dispatch_id.map(str::to_string),
-        }),
-        "dismiss" if dispatch_id.is_some() => Ok(ReviewDecisionMode::Agent {
-            decision,
-            dispatch_id: dispatch_id.map(str::to_string),
-        }),
-        "approve" => Ok(ReviewDecisionMode::Pm {
-            requested: decision,
-            applied: "dismiss".to_string(),
-        }),
-        "escalate" => Ok(ReviewDecisionMode::Pm {
-            requested: decision,
-            applied: "requeue".to_string(),
-        }),
-        "rework" | "resume" | "dismiss" | "requeue" => Ok(ReviewDecisionMode::Pm {
-            requested: decision.clone(),
-            applied: decision,
-        }),
-        other => Err(format!(
-            "unsupported decision '{other}' — use approve|rework|escalate for PM decisions, or accept|dispute|dismiss with --dispatch for review-decision dispatch replies"
-        )),
-    }
-}
-
-enum ReviewDecisionMode {
-    Agent {
-        decision: String,
-        dispatch_id: Option<String>,
-    },
-    Pm {
-        requested: String,
-        applied: String,
-    },
-}
-
-pub(crate) async fn cmd_review_decision(
-    card_id: &str,
-    decision: &str,
-    comment: Option<&str>,
-    dispatch_id: Option<&str>,
-) -> Result<(), String> {
-    let mode = review_decision_mode(decision, dispatch_id)?;
-    run_command(false, true, move |state| async move {
-        match mode {
-            ReviewDecisionMode::Agent {
-                decision,
-                dispatch_id,
-            } => {
-                let body = crate::services::review_decision::ReviewDecisionBody {
-                    card_id: card_id.to_string(),
-                    decision,
-                    comment: comment.map(str::to_string),
-                    commit_sha: None,
-                    dispatch_id,
-                    out_of_scope: None,
-                };
-                let (status, body) =
-                    match crate::server::routes::review_verdict::submit_review_decision(
-                        State(state),
-                        Json(body),
-                    )
-                    .await
-                    {
-                        Ok((status, body)) => (status, body),
-                        Err(error) => (error.status(), Json(error.to_json_value())),
-                    };
-                route_json(status, body)
-            }
-            ReviewDecisionMode::Pm { requested, applied } => {
-                let body = crate::server::routes::kanban::PmDecisionBody {
-                    card_id: card_id.to_string(),
-                    decision: applied.clone(),
-                    comment: comment.map(str::to_string),
-                };
-                let (status, Json(mut value)) = match crate::server::routes::kanban::pm_decision(
-                    State(state),
-                    Json(body),
-                )
-                .await
-                {
-                    Ok(response) => response,
-                    Err(error) => error.into_json_response(),
-                };
-                if status.is_success() && requested != applied {
-                    value["requested_decision"] = json!(requested);
-                    value["applied_decision"] = json!(applied);
-                }
-                if status.is_success() {
-                    Ok(value)
-                } else {
-                    Err(extract_error_message(&value)
-                        .unwrap_or_else(|| format!("review decision failed ({})", status.as_u16())))
-                }
-            }
-        }
-    })
-    .await
-}
-
 pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), String> {
     let value = if let Some(category) = category.map(str::trim).filter(|value| !value.is_empty()) {
         let (status, body) =
@@ -527,31 +351,6 @@ pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), S
     };
     print_json(&value);
     Ok(())
-}
-
-pub(crate) async fn cmd_auto_queue_activate(
-    run_id: Option<&str>,
-    agent_id: Option<&str>,
-    repo: Option<&str>,
-    active_only: bool,
-) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let body = crate::server::routes::auto_queue::ActivateBody {
-            run_id: run_id.map(str::to_string),
-            repo: repo.map(str::to_string),
-            agent_id: agent_id.map(str::to_string),
-            thread_group: None,
-            unified_thread: None,
-            active_only: active_only.then_some(true),
-        };
-        let (status, body) =
-            match crate::server::routes::auto_queue::activate(State(state), Json(body)).await {
-                Ok(response) => response,
-                Err(error) => error.into_json_response(),
-            };
-        route_json(status, body)
-    })
-    .await
 }
 
 pub(crate) async fn cmd_force_kill(session_key: &str, retry: bool) -> Result<(), String> {
@@ -623,70 +422,6 @@ pub(crate) async fn cmd_intake_outbox_force_fail(id: i64, reason: &str) -> Resul
         .map_err(|e| format!("force_fail_and_retry_as_new(id={id}): {e}"))?;
     println!("force-failed intake_outbox row id={id}; new attempt inserted as id={new_id}");
     Ok(())
-}
-
-pub(crate) async fn cmd_github_sync(repo: Option<&str>) -> Result<(), String> {
-    let state = build_app_state(false).await?;
-    let repos = if let Some(repo) = repo.map(str::trim).filter(|repo| !repo.is_empty()) {
-        vec![repo.to_string()]
-    } else {
-        let pool = state
-            .pg_pool_ref()
-            .ok_or_else(|| "postgres pool unavailable for github sync".to_string())?;
-        crate::github::list_repos_pg(pool)
-            .await
-            .map_err(|e| format!("list registered repos: {e}"))?
-            .into_iter()
-            .filter(|repo| repo.sync_enabled)
-            .map(|repo| repo.id)
-            .collect::<Vec<_>>()
-    };
-
-    if repos.is_empty() {
-        return Err("no registered GitHub repos to sync".to_string());
-    }
-
-    let mut results = Vec::new();
-    let mut any_failed = false;
-    for repo_id in &repos {
-        let (owner, repo_name) = split_repo(repo_id)?;
-        let (status, Json(value)) = match crate::server::routes::github::sync_repo(
-            State(state.clone()),
-            Path((owner, repo_name)),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) => error.into_json_response(),
-        };
-        if status.is_success() {
-            results.push(value);
-        } else {
-            any_failed = true;
-            results.push(json!({
-                "repo": repo_id,
-                "ok": false,
-                "status": status.as_u16(),
-                "error": extract_error_message(&value)
-                    .unwrap_or_else(|| format!("sync failed ({})", status.as_u16())),
-                "response": value,
-            }));
-        }
-    }
-
-    let value = json!({
-        "ok": !any_failed,
-        "repo_count": repos.len(),
-        "results": results,
-    });
-
-    print_json(&value);
-
-    if any_failed {
-        Err("one or more GitHub repos failed to sync".to_string())
-    } else {
-        Ok(())
-    }
 }
 
 async fn announce_http_for_cli(
@@ -1296,256 +1031,6 @@ pub(crate) async fn cmd_card_status(card_ref: &str, repo: Option<&str>) -> Resul
             "worktree": worktree,
             "pr_tracking": pr_tracking,
             "github_issue": github_issue,
-        }))
-    })
-    .await
-}
-
-async fn resolve_auto_queue_run_pg(
-    pool: &sqlx::PgPool,
-    run_id: Option<&str>,
-    repo: Option<&str>,
-    agent_id: Option<&str>,
-) -> Result<String, String> {
-    if let Some(run_id) = run_id.map(str::trim).filter(|value| !value.is_empty()) {
-        let exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM auto_queue_runs WHERE id = $1)",
-        )
-        .bind(run_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|e| format!("query postgres auto-queue run '{run_id}': {e}"))?;
-        if exists {
-            return Ok(run_id.to_string());
-        }
-        return Err(format!("auto-queue run '{run_id}' not found"));
-    }
-
-    let repo = repo.map(str::trim).filter(|value| !value.is_empty());
-    let agent_id = agent_id.map(str::trim).filter(|value| !value.is_empty());
-    sqlx::query_scalar::<_, String>(
-        "SELECT id
-         FROM auto_queue_runs
-         WHERE status IN ('active', 'pending', 'generated', 'paused')
-           AND ($1::TEXT IS NULL OR repo = $1 OR repo IS NULL OR repo = '')
-           AND ($2::TEXT IS NULL OR agent_id = $2 OR agent_id IS NULL OR agent_id = '')
-         ORDER BY created_at DESC
-         LIMIT 1",
-    )
-    .bind(repo)
-    .bind(agent_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("query postgres live auto-queue run: {e}"))?
-    .ok_or_else(|| "no matching live auto-queue run found".to_string())
-}
-
-pub(crate) async fn cmd_auto_queue_add(
-    card_ref: &str,
-    run_id: Option<&str>,
-    priority: Option<i64>,
-    phase: Option<i64>,
-    thread_group: Option<i64>,
-    agent_id: Option<&str>,
-) -> Result<(), String> {
-    if let Some(thread_group) = thread_group {
-        if thread_group < 0 {
-            return Err("--thread-group must be >= 0".to_string());
-        }
-    }
-
-    run_command(false, true, |state| async move {
-        let pool = state
-            .pg_pool_ref()
-            .ok_or_else(|| "postgres pool unavailable for auto-queue add".to_string())?;
-        let card_id = resolve_card_id_pg(pool, card_ref, None).await?;
-
-        let (repo_id, card_agent_id, card_status, issue_number): (
-            Option<String>,
-            Option<String>,
-            String,
-            Option<i64>,
-        ) = {
-            let row = sqlx::query(
-                "SELECT repo_id, assigned_agent_id, status, github_issue_number
-                 FROM kanban_cards
-                 WHERE id = $1",
-            )
-            .bind(&card_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| format!("load postgres card '{card_id}': {e}"))?
-            .ok_or_else(|| format!("card '{card_id}' not found"))?;
-            (
-                row.try_get("repo_id").ok().flatten(),
-                row.try_get("assigned_agent_id").ok().flatten(),
-                row.try_get("status")
-                    .map_err(|e| format!("decode postgres card status: {e}"))?,
-                row.try_get("github_issue_number").ok().flatten(),
-            )
-        };
-
-        let effective_agent = agent_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .or(card_agent_id)
-            .unwrap_or_default();
-        let existing_run_id = match resolve_auto_queue_run_pg(
-            pool,
-            run_id,
-            repo_id.as_deref(),
-            (!effective_agent.is_empty()).then_some(effective_agent.as_str()),
-        )
-        .await
-        {
-            Ok(existing_run_id) => Some(existing_run_id),
-            Err(err) if run_id.is_some() => return Err(err),
-            Err(_) => None,
-        };
-
-        if let Some(existing_run_id) = existing_run_id {
-            let run_status =
-                sqlx::query_scalar::<_, String>("SELECT status FROM auto_queue_runs WHERE id = $1")
-                    .bind(&existing_run_id)
-                    .fetch_optional(pool)
-                    .await
-                    .map_err(|e| format!("load postgres auto-queue run status: {e}"))?;
-            if run_id.is_some() || matches!(run_status.as_deref(), Some("active")) {
-                let issue_number = issue_number
-                    .ok_or_else(|| format!("card '{card_id}' has no linked GitHub issue number"))?;
-                let (status, Json(mut value)) =
-                    match crate::server::routes::auto_queue::add_run_entry(
-                        State(state.clone()),
-                        Path(existing_run_id.clone()),
-                        Json(crate::server::routes::auto_queue::AddRunEntryBody {
-                            issue_number,
-                            batch_phase: Some(phase.unwrap_or(0)),
-                            thread_group,
-                        }),
-                    )
-                    .await
-                    {
-                        Ok(response) => response,
-                        Err(error) => error.into_json_response(),
-                    };
-                if !status.is_success() {
-                    return Err(extract_error_message(&value).unwrap_or_else(|| {
-                        format!("auto-queue add failed ({})", status.as_u16())
-                    }));
-                }
-                if let Some(priority_rank) = priority {
-                    if let Some(entry_id) = value
-                        .get("entry")
-                        .and_then(|entry| entry.get("id"))
-                        .and_then(Value::as_str)
-                    {
-                        let (update_status, Json(update_value)) =
-                            match crate::server::routes::auto_queue::update_entry(
-                                State(state),
-                                Path(entry_id.to_string()),
-                                Json(crate::server::routes::auto_queue::UpdateEntryBody {
-                                    thread_group: None,
-                                    priority_rank: Some(priority_rank),
-                                    batch_phase: None,
-                                    status: None,
-                                }),
-                            )
-                            .await
-                            {
-                                Ok(response) => response,
-                                Err(error) => error.into_json_response(),
-                            };
-                        if update_status.is_success() {
-                            value = update_value;
-                        } else {
-                            return Err(extract_error_message(&update_value).unwrap_or_else(
-                                || {
-                                    format!(
-                                        "auto-queue priority update failed ({})",
-                                        update_status.as_u16()
-                                    )
-                                },
-                            ));
-                        }
-                    }
-                }
-                return Ok(value);
-            }
-        }
-
-        auto_queue_add::add_card_to_new_run_pg(
-            pool,
-            &auto_queue_add::NewRunEntry {
-                repo_id: repo_id.as_deref(),
-                agent_id: &effective_agent,
-                card_id: &card_id,
-                card_status: &card_status,
-                priority,
-                thread_group,
-                phase,
-            },
-        )
-        .await
-    })
-    .await
-}
-
-pub(crate) async fn cmd_auto_queue_config(
-    run_id: Option<&str>,
-    repo: Option<&str>,
-    agent_id: Option<&str>,
-    max_concurrent_threads: i64,
-) -> Result<(), String> {
-    if max_concurrent_threads < 1 {
-        return Err("--max-concurrent must be >= 1".to_string());
-    }
-
-    run_command(false, true, |state| async move {
-        let pool = state
-            .pg_pool_ref()
-            .ok_or_else(|| "postgres pool unavailable for auto-queue config".to_string())?;
-        let pool = pool.clone();
-        let run_id = resolve_auto_queue_run_pg(&pool, run_id, repo, agent_id).await?;
-        let (status, Json(value)) = match crate::server::routes::auto_queue::update_run(
-            State(state.clone()),
-            Path(run_id.clone()),
-            Json(crate::server::routes::auto_queue::UpdateRunBody {
-                status: None,
-                unified_thread: None,
-                max_concurrent_threads: Some(max_concurrent_threads),
-            }),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) => error.into_json_response(),
-        };
-        if !status.is_success() {
-            return Err(extract_error_message(&value)
-                .unwrap_or_else(|| format!("auto-queue config failed ({})", status.as_u16())));
-        }
-
-        let row = sqlx::query(
-            "SELECT id, repo, agent_id, status, max_concurrent_threads, thread_group_count
-             FROM auto_queue_runs WHERE id = $1",
-        )
-        .bind(&run_id)
-        .fetch_one(&pool)
-        .await
-        .map_err(|e| format!("reload postgres auto-queue run: {e}"))?;
-        let run = json!({
-            "id": row.try_get::<String, _>("id").unwrap_or_default(),
-            "repo": row.try_get::<Option<String>, _>("repo").ok().flatten(),
-            "agent_id": row.try_get::<Option<String>, _>("agent_id").ok().flatten(),
-            "status": row.try_get::<String, _>("status").unwrap_or_default(),
-            "max_concurrent_threads": row.try_get::<i64, _>("max_concurrent_threads").unwrap_or(1),
-            "thread_group_count": row.try_get::<i64, _>("thread_group_count").unwrap_or(1),
-        });
-
-        Ok(json!({
-            "ok": true,
-            "run": run,
         }))
     })
     .await

@@ -36,7 +36,6 @@ impl SnapshotV2 {
         self.unkeyed_attempts.reverse();
     }
 
-    /// Starts the evidence retention window in the same commit that removes the original.
     pub(super) fn mark_unkeyed_departures(&mut self, previous: &Self) {
         if self.unkeyed_attempts.is_empty() {
             return;
@@ -50,6 +49,7 @@ impl SnapshotV2 {
                 entry.at_ms = now;
             }
         }
+        self.forget_unkeyed_attempts(now);
     }
 
     pub(super) fn forget_unkeyed_attempts(&mut self, now: u64) {

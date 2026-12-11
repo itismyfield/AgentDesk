@@ -104,7 +104,7 @@ fn comment_shape_parses_choice_noul_score_and_255_keys() {
 fn policy_projects_switches_aliases_and_independent_deadlines() {
     let mut config = DecisionGateConfig::default();
     assert_eq!(
-        resolve(&config, &scope(Feature::IssueDuplicate, Some(" ADK "))),
+        resolve(&config, &scope(Feature::Api, Some(" ADK "))),
         Ok(Duration::from_millis(5000))
     );
     assert_eq!(
@@ -117,7 +117,7 @@ fn policy_projects_switches_aliases_and_independent_deadlines() {
     );
     for repository in ["CH", "itismyfield/COOKINGHEART", "unknown/repo"] {
         assert_eq!(
-            resolve(&config, &scope(Feature::IssueDuplicate, Some(repository))),
+            resolve(&config, &scope(Feature::Api, Some(repository))),
             Err(OffReason::RepositoryDisabled)
         );
     }
@@ -133,7 +133,7 @@ fn policy_projects_switches_aliases_and_independent_deadlines() {
     );
     config.enabled = false;
     assert_eq!(
-        resolve(&config, &scope(Feature::IssueDuplicate, Some("ADK"))),
+        resolve(&config, &scope(Feature::Api, Some("ADK"))),
         Err(OffReason::GlobalDisabled)
     );
 }
@@ -221,9 +221,9 @@ fn production_entry_ignores_seeded_environment_and_agent_op() {
 
 #[test]
 fn partial_feature_settings_keep_per_feature_defaults_and_explicit_repo_overrides() {
-    let config: DecisionGateConfig = serde_yaml::from_str("features:\n  issue_duplicate: {enabled: false}\n  routine_precheck: {deadline_ms: 1234}\nrepositories:\n  unknown/repo: {enabled: true}\n").unwrap();
-    assert!(!config.features.issue_duplicate.enabled);
-    assert_eq!(config.features.issue_duplicate.deadline_ms, 5000);
+    let config: DecisionGateConfig = serde_yaml::from_str("features:\n  api: {enabled: false}\n  routine_precheck: {deadline_ms: 1234}\nrepositories:\n  unknown/repo: {enabled: true}\n").unwrap();
+    assert!(!config.features.api.enabled);
+    assert_eq!(config.features.api.deadline_ms, 5000);
     assert_eq!(config.features.host_assignment.deadline_ms, 2000);
     assert_eq!(config.features.routine_precheck.deadline_ms, 1234);
     assert!(config.features.routine_precheck.enabled);

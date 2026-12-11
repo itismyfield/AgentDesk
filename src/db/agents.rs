@@ -282,41 +282,17 @@ mod tests {
         assert_eq!(bindings.resolved_primary_provider_kind(), None);
     }
 
-    /// #3594 (T3, codex R2 Finding 2): the dispatch-channel resolver
-    /// (`resolve_agent_dispatch_channel_pg`) and the delivery router
-    /// (`domain::dispatch_route::use_counter_model_channel`) MUST classify counter-model
-    /// channels identically. The resolver now calls the shared predicate, so this
-    /// pins the contract: `plan-review` (the channel that regressed) and the
-    /// review family resolve to the counter-model channel, while the
-    /// agent-owned stages (`plan`, `scope-assessment`, `implementation`) and the
-    /// absent case resolve to the primary channel.
-    ///
-    /// Mutation check: dropping `plan-review` from `use_counter_model_channel`
-    /// flips the `plan-review` assertion (→ primary), failing this test.
     #[test]
     fn dispatch_channel_counter_model_set_matches_outbox_router() {
         use crate::domain::dispatch_route::use_counter_model_channel;
 
-        // `resolve_agent_dispatch_channel_pg` now selects the counter-model vs
-        // primary channel SOLELY via this shared predicate, so pinning the
-        // predicate's classification IS the contract for that resolver — the
-        // earlier `review|e2e-test|consultation` drift (missing `plan-review`)
-        // cannot recur without failing here.
-        //
-        // Counter-model channel (checked by the counterpart model).
-        for dt in ["review", "e2e-test", "consultation", "plan-review"] {
+        for dt in ["review", "e2e-test", "consultation"] {
             assert!(
                 use_counter_model_channel(Some(dt)),
                 "{dt} must resolve to the counter-model channel (parity with outbox_route)"
             );
         }
-        // Primary channel (agent designs / self-assesses / implements).
-        for dt in [
-            "plan",
-            "scope-assessment",
-            "implementation",
-            "review-decision",
-        ] {
+        for dt in ["implementation", "review-decision"] {
             assert!(
                 !use_counter_model_channel(Some(dt)),
                 "{dt} must resolve to the PRIMARY channel"

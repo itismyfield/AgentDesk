@@ -27,7 +27,7 @@ MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 JUDGE_JOB = "required_contexts"
 SHARD_JOBS = {"scripts": "cargo", "scripts_guards": "guards",
               "scripts_census": "census", "scripts_contracts": "contracts",
-              "scripts_contracts2": "contracts2"}
+              "scripts_contracts2": "contracts2", "scripts_contracts3": "contracts3"}
 CENSUS_CHECKS = {
     "Dependency crate test-only cfg ratchet",
     "Destructive call-site per-file ratchet (#5071 T3-A4)",
@@ -221,6 +221,58 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                         self.assertIn("unassigned fixture", result.stderr)
                         self.assertNotIn("unassigned fixture", result.stdout.splitlines())
 
+    def test_executed_checks_each_report_one_timing_row(self) -> None:
+        source = SCRIPT.read_text(encoding="utf-8")
+        prelude = source[:source.index("\nif run_check ")]
+        checks = "".join(
+            f'\nif run_check {shard} "{title}"; then\n{body}\nfi\n'
+            for shard, title, body in [("guards", "timing ok", "true"),
+                                       ("census", "timing other shard", "true"),
+                                       ("guards", "timing fail", "false")]
+        )
+        env = clean_env()
+        # The fixture fails on purpose; keep it out of the enclosing CI step summary.
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        with tempfile.TemporaryDirectory(prefix="script-check-timing-") as tmp:
+            script = Path(tmp) / "ci-script-checks.sh"
+            script.write_text(prelude + checks, encoding="utf-8")
+            result = subprocess.run(
+                ["bash", str(script), "--shard", "guards"], cwd=REPO_ROOT, env=env,
+                capture_output=True, text=True, timeout=120,
+            )
+            # A passing-only runner in a root with every helper except timing.
+            (Path(tmp) / "scripts/ci").mkdir(parents=True)
+            inputs = "scripts/ci/script_check_inputs.py"
+            (Path(tmp) / inputs).write_bytes((REPO_ROOT / inputs).read_bytes())
+            script.write_text(prelude + checks.split("\nif run_check census")[0], encoding="utf-8")
+            missing = subprocess.run(
+                ["bash", str(script), "--shard", "guards"], cwd=tmp, env=env,
+                capture_output=True, text=True, timeout=120,
+            )
+        # Without the timing helper the runner must fail, never pass untimed.
+        self.assertNotEqual(missing.returncode, 0, missing.stdout)
+        self.assertIn("script_check_timing.sh", missing.stderr)
+        self.assertNotIn("=== timing ok ===", missing.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("::error title=timing fail::FAIL: timing fail", result.stdout)
+        rows = [line.split("\t") for line in result.stdout.splitlines()
+                if line.startswith("SCRIPT_CHECK_TIME\t")]
+        self.assertEqual([(r[1], r[2], r[4]) for r in rows],
+                         [("guards", "ok", "timing ok"), ("guards", "fail rc=1", "timing fail")])
+        for row in rows:
+            self.assertRegex(row[3], r"^\d+\.\d{3}$")
+
+    def test_timing_summary_reads_gh_run_log_prefixes(self) -> None:
+        log = ("Script checks runner (guards)\tRun checks\t2026-12-10T22:28:40Z "
+               "SCRIPT_CHECK_TIME\tguards\tok\t1.500\ta\n"
+               "SCRIPT_CHECK_TIME\tguards\tfail rc=1\t2.250\tb\n")
+        result = subprocess.run(
+            ["bash", "scripts/ci/script_check_timing.sh", "summarize"], cwd=REPO_ROOT,
+            input=log, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("shard\tguards\t3.750\t2 checks", result.stdout.splitlines())
+
 
 GIANT_DEADLINE_CHECK = "Giant deadline warning reporter contract"
 GIANT_DEADLINE_ACS = [f"c1_{number:02d}" for number in range(1, 14)]
@@ -260,7 +312,7 @@ SHELL_SUITES_CHECK = "Shell test suites (tests/*.sh)"
 
 
 def contracts_blocks(script: Path) -> dict[str, str]:
-    """Every contracts block body, keyed by title; nested `fi` lines stay in the body."""
+    """Every contracts-family block body, keyed by title; nested `fi` lines stay in the body."""
     blocks, title, body = {}, None, []
     for line in script.read_text(encoding="utf-8").splitlines() + ["if run_check end"]:
         if line.startswith("if run_check "):
@@ -269,7 +321,7 @@ def contracts_blocks(script: Path) -> dict[str, str]:
                     if body.pop().strip() == "fi":
                         break
                 blocks[title] = "\n".join(body)
-            match = re.fullmatch(r'if run_check contracts "(.+)"; then', line)
+            match = re.fullmatch(r'if run_check contracts\d* "(.+)"; then', line)
             title, body = (match.group(1) if match else None), []
         elif title is not None:
             body.append(line)
@@ -277,7 +329,7 @@ def contracts_blocks(script: Path) -> dict[str, str]:
 
 
 class RetiredRelayWatchdogRunsOnce(unittest.TestCase):
-    """#8464: the contracts shard must execute the retired watchdog suite exactly once."""
+    """#8464: the contracts shards must execute the retired watchdog suite exactly once."""
 
     def test_contracts_blocks_execute_retired_watchdog_suite_once(self) -> None:
         blocks = contracts_blocks(SCRIPT)

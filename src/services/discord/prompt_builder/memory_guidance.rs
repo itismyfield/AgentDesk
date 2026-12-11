@@ -33,11 +33,8 @@ pub(super) fn proactive_memory_guidance(
     )
 }
 
-/// Filesystem-injectable seam for [`proactive_memory_guidance`] so the
-/// workspace-aware gate on the repo-relative `docs/memory-scope.md` reference
-/// (#4314) can be tested deterministically. The `exists` closure decides
-/// whether the current workspace is an AgentDesk checkout; everything else
-/// (scope hints, the always-on `tool_feedback` contract) is unchanged.
+// Seam for deterministic testing of the AgentDesk docs gate while keeping
+// scope hints and the conditional tool_feedback contract unchanged.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn proactive_memory_guidance_with(
     memory_settings: Option<&ResolvedMemorySettings>,
@@ -127,7 +124,7 @@ pub(super) fn proactive_memory_guidance_with(
                 "`remember` MCP tool",
                 format!(
                     "\n- scope hints: {scope_hint}{memory_policy_line}\n\
-                     - feedback contract: in the same turn you use `recall`/`context` results, call `mcp__memento__tool_feedback` once (required: `tool_name`, `relevant`, `sufficient`; when the response carries `_meta.searchEventId`, also pass it as `search_event_id` — recommended).{deferred_tool_instruction}"
+                     - feedback contract: only when `recall`/`context` results guide a decision or are clearly wrong, call `mcp__memento__tool_feedback` once (required: `tool_name`, `relevant`, `sufficient`; optional: `search_event_id`, `fragment_judgments`).{deferred_tool_instruction}"
                 ),
             )
         }

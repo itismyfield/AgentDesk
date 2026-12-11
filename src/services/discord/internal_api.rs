@@ -30,7 +30,16 @@ fn client() -> &'static reqwest::Client {
     })
 }
 
+#[cfg(any(test, feature = "test-support"))]
+tokio::task_local! {
+    static SCOPED_API_CONTEXT: DirectApiContext;
+}
+
 fn load_context() -> Result<DirectApiContext, String> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(ctx) = SCOPED_API_CONTEXT.try_with(Clone::clone) {
+        return Ok(ctx);
+    }
     let guard = context_slot()
         .read()
         .map_err(|err| format!("direct runtime API context lock failed: {err}"))?;
@@ -44,6 +53,18 @@ pub fn init(api_port: u16, pg_pool: Option<sqlx::PgPool>) {
     if let Ok(mut guard) = context_slot().write() {
         *guard = Some(DirectApiContext { api_port, pg_pool });
     }
+}
+
+/// Runs `fut` against a task-local API port without mutating process-global state.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn with_scoped_for_tests<F: std::future::Future>(
+    api_port: u16,
+    pg_pool: Option<sqlx::PgPool>,
+    fut: F,
+) -> F::Output {
+    SCOPED_API_CONTEXT
+        .scope(DirectApiContext { api_port, pg_pool }, fut)
+        .await
 }
 
 fn api_url(ctx: &DirectApiContext, path: &str) -> String {

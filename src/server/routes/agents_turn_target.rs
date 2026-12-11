@@ -7,6 +7,8 @@ use crate::services::provider::ProviderKind;
 
 mod thread;
 
+pub(super) use super::respond::fail as target_error;
+
 use crate::services::discord::health::{HealthRegistry, ThreadTurnRuntime};
 
 pub(super) struct AgentTurnTarget {
@@ -34,30 +36,19 @@ pub(super) async fn resolve_agent_turn_target(
 ) -> Result<AgentTurnTarget, (StatusCode, Json<serde_json::Value>)> {
     match crate::services::agents::query::agent_exists_pg(pool, id).await {
         Ok(true) => {}
-        Ok(false) => {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({"ok": false, "error": "agent not found"})),
-            ));
-        }
+        Ok(false) => return Err(target_error(StatusCode::NOT_FOUND, "agent not found")),
         Err(error) => {
-            return Err((
+            return Err(target_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"ok": false, "error": format!("query: {error}")})),
+                format!("query: {error}"),
             ));
         }
     }
 
-    let Some(bindings) = crate::db::agents::load_agent_channel_bindings_pg(pool, id)
-        .await
-        .map_err(|error| error.to_string())
-        .ok()
-        .flatten()
-    else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"ok": false, "error": "agent channel binding not found"})),
-        ));
+    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, id).await;
+    let Some(bindings) = bindings.ok().flatten() else {
+        let error = "agent channel binding not found";
+        return Err(target_error(StatusCode::NOT_FOUND, error));
     };
 
     resolve_bound_target(registry, &bindings, id, provider_override, channel_override).await
@@ -76,14 +67,6 @@ async fn resolve_bound_target(
         return thread::resolve(registry, bindings, id, provider_override, raw).await;
     }
     resolve_direct_bound_target(bindings, id, provider_override, channel_override)
-}
-
-pub(super) fn target_error(
-    status: StatusCode,
-    error: impl AsRef<str>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let body = json!({"ok": false, "error": error.as_ref()});
-    (status, Json(body))
 }
 
 fn resolve_direct_bound_target(

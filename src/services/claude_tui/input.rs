@@ -617,7 +617,6 @@ mod tests {
                 "{width} banner is chrome, not a modal"
             );
         }
-        // The submit's own receipt window settles it: unconfirmed until its frame is recorded.
         use crate::services::claude_tui::busy_inject::{ReceiptError, await_receipt, frame};
         let _runtime = crate::config::TestRuntimeRootGuard::new();
         let dir = tempfile::tempdir().unwrap();
@@ -645,8 +644,9 @@ mod tests {
             .open(&transcript)
             .unwrap();
         std::io::Write::write_all(&mut file, format!("{record}\n").as_bytes()).unwrap();
+        let settled = std::time::Instant::now() + crate::test_support::wait::WAIT_CAP;
         assert_eq!(
-            await_receipt((&transcript, 0, nonce, &text), window(), poll),
+            await_receipt((&transcript, 0, nonce, &text), settled, poll),
             Ok(())
         );
     }

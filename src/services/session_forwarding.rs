@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 
+pub mod acp_cancel;
 mod cancel_lookup;
 pub mod probe;
 mod trusted_target;
@@ -644,7 +645,7 @@ fn apply_node_headers(
     Ok(request)
 }
 
-async fn forward_json_response(
+pub async fn forward_json_response(
     request: RequestBuilder,
     operation: &str,
     target: &TrustedForwardTarget,

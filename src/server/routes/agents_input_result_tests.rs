@@ -610,10 +610,11 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
          INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, status)
          VALUES ('usage-dispatch', 'usage-card', 'usage-agent', 'completed');
          INSERT INTO turns (turn_id, channel_id, started_at, finished_at,
-                            terminal_outcome, terminal_confirmed_at, input_tokens, output_tokens)
-         VALUES ('measured', '42', NOW(), NOW(), 'completed', NOW(), 1234, 56),
-                ('partial', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, 12),
-                ('unmeasured', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, DEFAULT);
+                            terminal_outcome, terminal_confirmed_at, input_tokens, output_tokens,
+                            cache_create_tokens, cache_read_tokens)
+         VALUES ('measured', '42', NOW(), NOW(), 'completed', NOW(), 1234, 56, 234, 345),
+                ('partial', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, 12, DEFAULT, 456),
+                ('unmeasured', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, DEFAULT, DEFAULT, DEFAULT);
          INSERT INTO session_transcripts (id, turn_id, agent_id, dispatch_id,
                                           user_message, assistant_message, events_json)
          SELECT id, turn_id, 'usage-agent', 'usage-dispatch', 'question', 'answer',
@@ -637,24 +638,29 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
         let transcripts = body["transcripts"].as_array().unwrap();
         let expected = [
-            ("measured", Some(json!(1234)), Some(json!(56))),
-            ("partial", None, Some(json!(12))),
-            ("unmeasured", None, None),
-            ("legacy", None, None),
+            ("measured", [Some(1234), Some(56), Some(234), Some(345)]),
+            ("partial", [None, Some(12), None, Some(456)]),
+            ("unmeasured", [None; 4]),
+            ("legacy", [None; 4]),
         ];
         assert_eq!(transcripts.len(), expected.len(), "{uri}: {body}");
-        for (row, (turn_id, input_tokens, output_tokens)) in transcripts.iter().zip(expected) {
+        for (row, (turn_id, counts)) in transcripts.iter().zip(expected) {
             assert_eq!(row["turn_id"], turn_id, "{uri}");
-            assert_eq!(
-                row.get("input_tokens"),
-                input_tokens.as_ref(),
-                "{uri}: {row}"
-            );
-            assert_eq!(
-                row.get("output_tokens"),
-                output_tokens.as_ref(),
-                "{uri}: {row}"
-            );
+            for (field, count) in [
+                "input_tokens",
+                "output_tokens",
+                "cache_create_tokens",
+                "cache_read_tokens",
+            ]
+            .into_iter()
+            .zip(counts)
+            {
+                assert_eq!(
+                    row.get(field),
+                    count.map(|value| json!(value)).as_ref(),
+                    "{uri}: {row}"
+                );
+            }
             assert_eq!(row["user_message"], "question", "{uri}: {row}");
             assert_eq!(row["assistant_message"], "answer", "{uri}: {row}");
             assert_eq!(
