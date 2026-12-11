@@ -446,7 +446,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_retry_context_restore_after_take_round_trips_raw_context_pg() {
-        let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_recovery_text",
             "recovery text session retry context round trip",
         )
@@ -488,7 +488,7 @@ mod tests {
     async fn turn_end_wip_warning_stash_take_and_put_back_round_trips_pg() {
         use crate::services::provider::ProviderKind;
 
-        let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_wip_warning",
             "recovery text turn-end WIP warning round trip",
         )

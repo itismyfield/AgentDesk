@@ -7,7 +7,7 @@ const DEFINITION_COLUMNS: &str = definition_columns_for_test();
 
 #[tokio::test]
 async fn postgres_image_attachment_partial_triplets_are_rejected() {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_smsg_image_partial",
         "scheduled image partial triplets",
     )
@@ -53,11 +53,8 @@ async fn postgres_image_attachment_partial_triplets_are_rejected() {
 
 async fn image_test_pool(
     prefix: &str,
-) -> (
-    crate::dispatch::test_support::DispatchPostgresTestDb,
-    PgPool,
-) {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+) -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         prefix,
         "scheduled image storage",
     )
