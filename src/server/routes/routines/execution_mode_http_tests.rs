@@ -1162,7 +1162,7 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
         json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
     );
 
-    resume_routine(
+    let Json(_) = resume_routine(
         State(state.clone()),
         Path(attached.id.clone()),
         Json(serde_json::from_value(json!({"next_due_at": "2030-01-01T00:00:00Z"})).unwrap()),
