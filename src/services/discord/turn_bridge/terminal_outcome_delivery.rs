@@ -590,6 +590,16 @@ pub async fn run_terminal_outcome_delivery(
                     !(answerless || provider_failure || terminal_empty_response_notice.is_some())
                         && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get());
                 let mut pinned_handled = unowned_tui_answer && (long || admitted.is_some());
+                tracing::warn!(
+                    admitted = admitted.is_some(),
+                    long,
+                    unowned_tui_answer,
+                    msg = current_msg_id.get(),
+                    len = delivery_response.len(),
+                    direct = can_deliver_directly,
+                    pinned = inflight_state.requires_pinned_terminal_recovery(),
+                    "W10E_DIAG terminal decision"
+                );
                 preserve_inflight_for_cleanup_retry |= pinned_handled;
                 #[cfg(unix)]
                 if !pinned_handled {
