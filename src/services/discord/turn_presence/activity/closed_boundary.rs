@@ -14,6 +14,9 @@ pub struct ClosedBoundary {
     pub through: u64,
     pub grew_at: Instant,
     pub aborted: bool,
+    /// The opening record and the end of the closing record.
+    pub range: Option<((u64, u64), u64)>,
+    pub file: (u64, u64),
 }
 
 /// Why a judgment carries no native end, for the close's observation log.
@@ -61,5 +64,7 @@ pub(super) fn closed_boundary(
         through: guard.through,
         grew_at: guard.grew_at,
         aborted,
+        range: facts.last_closed_range(),
+        file: (facts.binding().source.dev, facts.binding().source.ino),
     })
 }

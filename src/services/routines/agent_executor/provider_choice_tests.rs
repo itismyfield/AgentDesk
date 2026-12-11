@@ -66,7 +66,7 @@ async fn attach(
         discord_thread_id: None,
         timeout_secs: Some(1),
     };
-    let routine = store.attach_routine_with_choice(routine, None, 3, &choice);
+    let routine = store.attach_routine_with_choice(routine, None, 3, &choice, None);
     routine.await.unwrap().id
 }
 
@@ -266,7 +266,7 @@ async fn a_late_old_run_thread_stays_with_its_claim_after_provider_patch_pg() {
         .unwrap();
     assert!(
         store
-            .update_run_discord_thread_id(&claimed.run_id, "7279")
+            .update_run_discord_thread_id(&claimed.run_id, "7279", "pc")
             .await
             .unwrap()
     );

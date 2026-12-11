@@ -59,23 +59,15 @@ pub fn load_pending_queues_checked(
                 }
                 items
             }
-            // Only retained inputs no owner owes leave this file input-free; any other V2 file
-            // keeps its quarantine report as before.
-            SnapshotRead::ReadOnlyV2(ref v2)
-                if (!v2.retained_inputs.is_empty()
-                    || !v2.refused_inputs.is_empty()
-                    || !v2.refused_fronts.is_empty()
-                    || v2.unfinished_handoff.is_some())
-                    && !snapshot.v2_holds_input() =>
-            {
-                recovery.v2_idle.push(channel);
-                continue;
-            }
             SnapshotRead::ReadOnlyV2(snapshot) => {
-                recovery.quarantined.push((
-                    channel,
-                    QuarantineReason::ReadOnlyV2(snapshot.retained_inputs.len()),
-                ));
+                if snapshot.holds_input() {
+                    recovery.quarantined.push((
+                        channel,
+                        QuarantineReason::ReadOnlyV2(snapshot.retained_inputs.len()),
+                    ));
+                } else {
+                    recovery.v2_idle.push(channel);
+                }
                 continue;
             }
         };
@@ -181,9 +173,7 @@ pub fn queue_holds_source(
         SnapshotRead::Legacy(items, _) => items.iter().any(|item| {
             item.message_id == message.get() || item.source_message_ids.contains(&message.get())
         }),
-        SnapshotRead::ReadOnlyV2(v2) => {
-            v2.holds_input() || v2.unfinished_handoff.is_some() || !v2.source_bindings.is_empty()
-        }
+        SnapshotRead::ReadOnlyV2(v2) => v2.holds_source(message.get()),
     })
 }
 

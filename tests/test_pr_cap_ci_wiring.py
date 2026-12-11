@@ -13,7 +13,7 @@ def validate(document):
     steps = job["steps"]
     caps = [s for s in steps if s.get("name") == STEP["name"]]
     # Drafts and cancellation skip this job; producer failure still runs the cap.
-    active = job.get("if") == "${{ !github.event.pull_request.draft && !cancelled() }}"
+    active = job.get("if") == "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}"
     return caps == [STEP] and active and "continue-on-error" not in job and steps.index(STEP) == next(i for i, s in enumerate(steps) if s.get("name") == "Run script checks") + 1
 
 

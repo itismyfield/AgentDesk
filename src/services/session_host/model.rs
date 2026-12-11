@@ -88,6 +88,8 @@ pub enum HostKey {
     CtrlS,
     Left,
     Right,
+    Up,
+    Down,
     Backspace,
 }
 

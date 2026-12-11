@@ -54,25 +54,42 @@ impl E2eCells {
         self.alarms.is_empty() && self.gateway_only_channels.is_empty()
     }
 
-    fn contains(&self, channel: NonZeroU64) -> bool {
+    pub(super) fn contains(&self, channel: ChannelId) -> bool {
         if self.marked_channels.is_empty() {
             return false;
         }
         // Both Discord parent checks populate this cache after confirming the thread kind.
-        let id = known_thread_parent(ChannelId::new(channel.get())).unwrap_or(channel.get());
+        let id = known_thread_parent(channel).unwrap_or(channel.get());
         self.marked_channels.contains(&id)
     }
 
     pub(super) fn record_gateway_only(&mut self, id: u64) -> bool {
-        if NonZeroU64::new(id).is_some_and(|channel| self.contains(channel)) {
+        if id != 0 && self.contains(ChannelId::new(id)) {
             self.gateway_only_channels.insert(id);
             return true;
         }
         false
     }
 
+    #[cfg(unix)]
+    pub(super) fn record_relay_alarm(&mut self, channel: ChannelId, verdict: &str) {
+        self.alarms.push(CellAlarm {
+            kind: format!("relay_verdict_{verdict}"),
+            channel_id: channel.get(),
+        });
+    }
+
     pub(super) fn collect_alarms(&mut self, status: &mut HealthStatus, reasons: &mut Vec<String>) {
-        for reason in alarm::health_reasons() {
+        self.collect_alarms_from(alarm::health_reasons(), status, reasons);
+    }
+
+    fn collect_alarms_from(
+        &mut self,
+        alarms: Vec<String>,
+        status: &mut HealthStatus,
+        reasons: &mut Vec<String>,
+    ) {
+        for reason in alarms {
             if let Some(alarm) = self.cell_alarm(&reason) {
                 self.alarms.push(alarm);
             } else {
@@ -84,10 +101,40 @@ impl E2eCells {
 
     fn cell_alarm(&self, reason: &str) -> Option<CellAlarm> {
         let (kind, channel) = reason.strip_prefix("tui_o:")?.split_once(':')?;
-        let channel = channel.parse().ok()?;
+        let channel = ChannelId::new(channel.parse::<NonZeroU64>().ok()?.get());
         self.contains(channel).then(|| CellAlarm {
             kind: kind.to_owned(),
             channel_id: channel.get(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, sync::Arc, time::Instant};
+
+    use super::*;
+    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+
+    #[test]
+    fn provider_conflict_in_e2e_cell_preserves_node_health() {
+        const CHANNEL: u64 = 8_654_003;
+        let health = Arc::new(AlarmHealth::default());
+        let router = AlarmRouter::new(None, None, Arc::clone(&health));
+        router.provider_conflict_for_test(CHANNEL, Path::new("runtime"));
+
+        let mut cells = E2eCells {
+            marked_channels: BTreeSet::from([CHANNEL]),
+            ..E2eCells::default()
+        };
+        let mut status = HealthStatus::Healthy;
+        let mut reasons = Vec::new();
+        cells.collect_alarms_from(health.current_at(Instant::now()), &mut status, &mut reasons);
+
+        assert_eq!(status, HealthStatus::Healthy, "node reasons: {reasons:?}");
+        assert!(reasons.is_empty());
+        assert_eq!(cells.alarms.len(), 1);
+        assert_eq!(cells.alarms[0].kind, "provider_conflict");
+        assert_eq!(cells.alarms[0].channel_id, CHANNEL);
     }
 }

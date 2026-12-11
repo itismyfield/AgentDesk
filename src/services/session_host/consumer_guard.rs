@@ -185,7 +185,7 @@ mod tests {
     fn transcript_completion_is_never_blocked_by_host_evidence() {
         for host in [
             known(HostKind::Tmux, "t"),
-            known(HostKind::Process, "p"),
+            known(HostKind::from_persisted("process").unwrap(), "p"),
             known(HostKind::Herdr, "w1-1"),
             unknown(),
             conflict(),

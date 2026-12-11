@@ -279,8 +279,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .ok_or("the channel's POSTs in flight are not counted")?;
         let protected = self.verified.as_ref().map(super::super::owed::protected);
         let retry = usize::from(self.writer.has_local_retry());
+        // Claude's ledger-backed notices survive reader retirement just as they survive spool GC.
+        let queued = if self.sources.transition_provider() == ShadowProvider::Claude
+            && self.notice_raw_independent()
+        {
+            0
+        } else {
+            self.owed.len() + self.notice_debt_open()
+        };
         Ok(Obligations {
-            owed: self.owed.len() + retry + self.notice_debt_open(),
+            owed: queued + retry,
             prepared: usize::from(self.writer.store().ledger().unresolved().is_some()),
             unsealed: usize::from(self.deriver.has_unsealed()),
             posting,

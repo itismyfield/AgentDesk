@@ -1,9 +1,12 @@
-use adk_runtime::services::tui_o::shadow::UnitKey;
+use adk_runtime::services::tui_o::shadow::{PieceDigest, UnitKey};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgPool, types::Json};
 
-use super::projection::{HiddenProjection, Projection, record_projection};
+use super::{
+    DetectedReply,
+    projection::{HiddenProjection, Projection, record_projection},
+};
 
 pub struct CardKey<'a> {
     pub unit: &'a UnitKey,
@@ -31,40 +34,39 @@ pub struct CardRow {
     pub created_at: DateTime<Utc>,
 }
 
-pub struct CapturedBlock<'a> {
-    pub snapshot: &'a Value,
-    pub original_json: &'a str,
-    pub original_fence: &'a str,
-}
-
 /// Commits the hide decision and its original blocks together.
 pub async fn capture_unit(
     pool: &PgPool,
     unit: &UnitKey,
-    hide: HiddenProjection,
-    blocks: &[CapturedBlock<'_>],
+    reply: &DetectedReply<'_>,
+    split_version: u32,
+    piece_digests: Vec<PieceDigest>,
 ) -> Result<bool, sqlx::Error> {
-    if blocks.is_empty() || blocks.len() != hide.removed_ranges.len() {
-        return Err(sqlx::Error::Protocol(
-            "capture blocks must match removed ranges".into(),
-        ));
-    }
+    let removed_ranges = reply
+        .blocks()
+        .iter()
+        .map(|block| block.fence_range.clone())
+        .collect();
+    let hide = HiddenProjection::new(reply.body, removed_ranges, split_version, piece_digests)
+        .ok_or_else(|| {
+            sqlx::Error::Protocol("capture requires a valid hidden projection".into())
+        })?;
     let mut tx = pool.begin().await?;
     if !record_projection(&mut *tx, unit, &Projection::HideV1(hide)).await? {
         tx.rollback().await?;
         return Ok(false);
     }
-    for (index, block) in blocks.iter().enumerate() {
+    for block in reply.blocks() {
         sqlx::query(
             "INSERT INTO discord_a2ui_cards
                  (unit_key, block_index, snapshot, original_json, original_fence)
              VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(Json(unit))
-        .bind(index as i64)
-        .bind(block.snapshot)
+        .bind(block.block_index as i64)
+        .bind(block.surface.snapshot())
         .bind(block.original_json)
-        .bind(block.original_fence)
+        .bind(&reply.body[block.fence_range.clone()])
         .execute(&mut *tx)
         .await?;
     }

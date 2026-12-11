@@ -334,7 +334,7 @@ fn watcher_backstop_produced_terminal_end(
 
 /// #3277 verify-3 — the verdict over the transcript completion signal. The
 /// strict mode (`allow_pane_probe == false`: fast-path probe and pulled
-/// re-check) treats `Unknown` (non-JSONL Gemini / OpenCode / Qwen / legacy
+/// re-check) treats `Unknown` (non-JSONL legacy
 /// wrapper: no provable terminator) as NON-terminal: the synchronous
 /// pane-capture fallback can misread a dialog or a long silent stretch as
 /// idle, and probing it every 15s would amplify the old once-per-1800s

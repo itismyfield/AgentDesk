@@ -35,7 +35,6 @@ export interface WizardDraft {
   agentId: string;
   name: string;
   nameKo: string;
-  departmentId: string;
   provider: CliProvider;
   channelId: string;
   promptTemplatePath: string;
@@ -60,8 +59,6 @@ export interface ProviderSuffixDetection {
 export const PROVIDER_SUFFIX_MAP: Record<string, CliProvider> = {
   "-cc": "claude",
   "-cdx": "codex",
-  "-qw": "qwen",
-  "-oc": "opencode",
   "-ag": "antigravity",
 };
 
@@ -71,7 +68,6 @@ export const PROVIDER_SUFFIX_MAP: Record<string, CliProvider> = {
  * Rules (case-insensitive):
  *   channel `adk-cc`      → claude
  *   channel `agentdesk-cdx` → codex
- *   channel `my-bot-qw`   → qwen
  *   agent_id `research-cc` → claude (fallback)
  *
  * Returns `{ provider: null, suffix: null, source: null }` when nothing matches.
@@ -196,7 +192,6 @@ export interface DuplicateRequestBody {
   provider: CliProvider;
   name: string;
   name_ko: string;
-  department_id: string | null;
   skills: string[];
   dry_run: boolean;
 }
@@ -222,7 +217,6 @@ export function buildDuplicateBody(
     provider: draft.provider,
     name: draft.name.trim(),
     name_ko: draft.nameKo.trim() || draft.name.trim(),
-    department_id: draft.departmentId || null,
     skills: parseSkills(draft.skillsText),
     dry_run: dryRun,
   };

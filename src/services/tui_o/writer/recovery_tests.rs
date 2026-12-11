@@ -209,7 +209,12 @@ impl AlarmSink for HealthSink {
     fn raise(&self, channel: u64, alarm: WriterAlarm) {
         self.router.raise(channel, alarm);
     }
-    fn reconcile_retained_readers(&self, channel: u64, reading: usize, retained: &[String]) {
+    fn reconcile_retained_readers(
+        &self,
+        channel: u64,
+        reading: usize,
+        retained: &[RetainedReader],
+    ) {
         self.router
             .reconcile_retained_readers(channel, reading, retained);
     }

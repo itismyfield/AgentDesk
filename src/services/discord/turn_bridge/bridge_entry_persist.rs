@@ -766,7 +766,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("entry-rowless".to_string()),
-            343_742_347_365_974_026,
+            100_000_000_000_047_603,
             77_701,
             0,
             "prompt".to_string(),
@@ -1193,8 +1193,6 @@ mod tests {
             causes.push(cause);
         }
     }
-
-    mod turn_mode_entry_tests;
 
     #[test]
     fn post_authority_owner_snapshot_observes_same_identity_watcher_adoption() {

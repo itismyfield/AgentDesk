@@ -3,6 +3,8 @@
 #[path = "subagent_notification_card.rs"]
 pub mod subagent_notification_card;
 
+pub(in crate::services) use crate::services::tui_prompt_dedupe::starts_with_xmlish_tag;
+
 const TUI_IDLE_RESPONSE_CHROME_PREFIXES: &[&str] = &[
     "No response requested.",
     "Continue from where you left off.",
@@ -12,10 +14,12 @@ const HIDDEN_HEADERS: &[&str] = &[
     "[Authoritative Instructions]",
     "[Tool Policy]",
     "[Shared Agent Rules]",
+    "[AgentDesk Runtime Guide]",
     "[Channel Role Binding]",
     "[ADK API Usage]",
     "[Agent Performance", // Existing sessions can still echo the retired prompt block.
     "[Peer Agent Directory]",
+    "[Secretary Delegation]",
     "[Proactive Memory Guidance]",
     "[Memory Recall Ownership]",
     "[Queued Turn Rules]",
@@ -227,6 +231,17 @@ fn trim_blank_edges(lines: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_tags_require_a_start_boundary() {
+        let tag = "task-notification";
+        assert!(starts_with_xmlish_tag("<task-notification>", tag));
+        assert!(starts_with_xmlish_tag("<task-notification id='1'>", tag));
+        assert!(starts_with_xmlish_tag("<task-notification\u{2003}>", tag));
+        assert!(!starts_with_xmlish_tag("<task-notification-extra>", tag));
+        assert!(!starts_with_xmlish_tag("<task-notification", tag));
+        assert!(!starts_with_xmlish_tag("See <task-notification>", tag));
+    }
 
     #[test]
     fn strips_legacy_agent_performance_echo_from_existing_sessions() {

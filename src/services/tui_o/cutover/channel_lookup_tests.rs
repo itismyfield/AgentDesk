@@ -99,3 +99,58 @@ async fn missing_placement_provider_keeps_reservation_and_never_uses_another_bot
     assert!(boot.unresolved_child(72).is_some());
     assert_eq!(calls(&[other]), [0]);
 }
+
+#[tokio::test]
+async fn checked_thread_relation_is_independent_of_writer_selection() {
+    use crate::services::session_host::surface_policy::{Relation, relation};
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use poise::serenity_prelude::ChannelType;
+
+    let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(80, "node")]);
+    let _boot = test_override::force_channels(&[(81, ClaudeTui)]);
+    let boot = boot_snapshot().unwrap();
+    let _lookups = test_override::force_channel_lookups();
+    install("claude", Err("Missing Access".into()));
+
+    for (channel, parent, has_writer) in [(82, 80, false), (83, 81, true)] {
+        assert_eq!(
+            record_thread_child(&discord(channel, parent), false),
+            has_writer
+        );
+        assert_eq!(relation(channel), Relation::Child { parent });
+        assert_eq!(boot.hosts_output(channel), has_writer);
+        assert_eq!(claude_thread::launch_policy(channel).is_some(), has_writer);
+        let mut missing_parent = discord(channel, parent);
+        missing_parent.parent_id = None;
+        assert!(!record_thread_child(&missing_parent, false));
+        assert_eq!(relation(channel), Relation::Child { parent });
+        assert_eq!(boot.hosts_output(channel), has_writer);
+    }
+    assert!(matches!(
+        parent_policy(82),
+        PolicyHost::Herdr {
+            via_parent: Some(80),
+            ..
+        }
+    ));
+    assert_eq!(parent_policy(83), PolicyHost::Tmux);
+
+    boot.reserve_boot_children(&[(86, 81)]);
+    let mut text = discord(85, 81);
+    text.kind = ChannelType::Text;
+    assert!(!record_thread_child(&text, false));
+    assert!(record_thread_child_by_id(85, 81).await.is_err());
+    assert!(record_thread_child_by_id(81, 81).await.is_err());
+    for channel in [81, 85, 86] {
+        assert_eq!(relation(channel), Relation::NotChild);
+        assert_eq!(parent_policy(channel), PolicyHost::Tmux);
+    }
+
+    assert!(record_thread_child_by_id(84, 81).await.is_err());
+    assert!(!record_thread_child(&discord(82, 81), false));
+    for channel in [82, 84] {
+        assert_eq!(relation(channel), Relation::Unresolved);
+        assert!(matches!(parent_policy(channel), PolicyHost::Unknown(_)));
+        assert!(!boot.hosts_output(channel));
+    }
+}

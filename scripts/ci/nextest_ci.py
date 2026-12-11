@@ -458,6 +458,7 @@ def cmd_plan(args):
     if args.pr_scope:
         if args.only or args.identity_from:
             raise PlanError("PR scope requires the unfiltered head universe")
+        args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
         buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights)
     else:
         buckets, loads = lpt(weights, args.workers)

@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use sqlx::Row;
 
+use crate::config::ClusterDispatchRoutingConfig;
 use crate::engine::PolicyEngine;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 
@@ -33,6 +34,50 @@ pub mod wait_queue;
 // server → services. Re-exported below for the existing call sites.
 pub mod dtos;
 pub use dtos::UpdateDispatchBody;
+
+fn cluster_default_required_capabilities(routing: &ClusterDispatchRoutingConfig) -> Option<Value> {
+    if routing.default_preferred_labels.is_empty() {
+        None
+    } else {
+        Some(json!({
+            "preferred": { "labels": routing.default_preferred_labels }
+        }))
+    }
+}
+
+fn effective_required_capabilities(
+    dispatch_required: Option<&Value>,
+    cluster_default: Option<&Value>,
+) -> (Option<Value>, &'static str) {
+    match dispatch_required {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) if map.is_empty() => {}
+        Some(required) => return (Some(required.clone()), "dispatch"),
+    }
+    match cluster_default {
+        Some(required) => (Some(required.clone()), "cluster_default"),
+        None => (None, "none"),
+    }
+}
+
+/// Bumps the in-batch active count of the first worker node matching `instance_id`,
+/// so claim and wait-queue batches apply the same per-node capacity accounting.
+fn increment_active_dispatch_count(worker_nodes: &mut [Value], instance_id: &str) {
+    let Some(node) = worker_nodes
+        .iter_mut()
+        .find(|node| node.get("instance_id").and_then(Value::as_str) == Some(instance_id))
+    else {
+        return;
+    };
+    let active = node
+        .get("active_dispatch_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    if let Some(object) = node.as_object_mut() {
+        object.insert("active_dispatch_count".to_string(), json!(active));
+    }
+}
 
 #[derive(Clone)]
 pub struct DispatchService {

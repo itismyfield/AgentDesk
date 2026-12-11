@@ -138,9 +138,8 @@ positively identified. Pure offline audits use the distinct
 type so audit results can never be mistaken for adoption-grade matches.
 
 AgentDesk-managed sessions foreground the `agentdesk` tmux-wrapper subcommand
-(`tmux-wrapper`, `codex-tmux-wrapper`, `qwen-tmux-wrapper`, …), so the pane
-current command for such sessions is `agentdesk`, not `claude` / `codex` /
-`qwen`. `is_agentdesk_managed_wrapper_command` detects that case and the
+(`tmux-wrapper`, `codex-tmux-wrapper`), so the pane
+current command for such sessions is `agentdesk`. `is_agentdesk_managed_wrapper_command` detects that case and the
 matcher trusts the session-name-encoded provider for these. The supervisor
 layer should still verify the provider child process out of band before
 relying on the matched binding for cancellation / kill decisions.

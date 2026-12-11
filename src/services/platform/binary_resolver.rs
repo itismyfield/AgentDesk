@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use crate::runtime_layout::expand_user_path;
 use crate::services::claude_command::ClaudeSeal;
 
-mod grok;
 pub(crate) mod resolution;
 mod runtime_path;
 use resolution::finalize_resolution;
@@ -1042,7 +1041,6 @@ fn provider_fallback_dirs(provider: &str) -> Vec<PathBuf> {
     for dir in provider_app_bundle_dirs(provider) {
         push_unique_path(dir, &mut dirs, &mut seen);
     }
-    grok::append_provider_specific_fallback_dirs(provider, &mut dirs, &mut seen);
     for dir in standard_fallback_dirs() {
         push_unique_path(dir, &mut dirs, &mut seen);
     }

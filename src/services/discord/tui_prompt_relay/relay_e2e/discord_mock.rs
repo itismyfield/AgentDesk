@@ -69,6 +69,7 @@ pub(in crate::services::discord) struct DiscordMockState {
     /// seeds it, which is the "nothing to catch up" answer.
     pub(super) history: Arc<Mutex<Vec<Value>>>,
     pub(super) history_queries: Arc<Mutex<Vec<HistoryQuery>>>,
+    reject_next_history: Arc<AtomicBool>,
     /// When set, the next history `GET` waits for `release_held_history`
     /// after signalling `history_held`, then pages over the history as it is then.
     pub(super) hold_next_history: Arc<AtomicBool>,
@@ -77,9 +78,10 @@ pub(in crate::services::discord) struct DiscordMockState {
     /// Every message the mock minted, in id order, as `(reply_to, latest content)`.
     pub(super) messages: Arc<Mutex<MintedMessages>>,
     pub(super) channel_posts: Arc<Mutex<Vec<(u64, String)>>>,
-    message_edits: Arc<Mutex<Vec<(u64, String)>>>,
     /// Every message id a `DELETE` named, in order.
     deleted: Arc<Mutex<Vec<u64>>>,
+    delete_refusals: Arc<AtomicUsize>,
+    forbid_deletes: Arc<AtomicBool>,
     /// Messages a single-message `GET` answers until deleted; any other id stays unhandled.
     seeded: Arc<Mutex<std::collections::HashMap<u64, String>>>,
     extra_channels: Arc<Mutex<std::collections::HashSet<u64>>>,
@@ -114,13 +116,15 @@ impl DiscordMockState {
             transport_probes: Arc::new(AtomicUsize::new(0)),
             history: Arc::new(Mutex::new(Vec::new())),
             history_queries: Arc::new(Mutex::new(Vec::new())),
+            reject_next_history: Arc::new(AtomicBool::new(false)),
             hold_next_history: Arc::new(AtomicBool::new(false)),
             history_held: Arc::new(Notify::new()),
             release_held_history: Arc::new(Notify::new()),
             messages: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             channel_posts: Arc::new(Mutex::new(Vec::new())),
-            message_edits: Arc::new(Mutex::new(Vec::new())),
             deleted: Arc::new(Mutex::new(Vec::new())),
+            delete_refusals: Arc::default(),
+            forbid_deletes: Arc::default(),
             seeded: Arc::new(Mutex::new(std::collections::HashMap::new())),
             extra_channels: Arc::new(Mutex::new(std::collections::HashSet::new())),
             threads: Arc::new(Mutex::new(std::collections::HashMap::new())),
@@ -144,6 +148,21 @@ impl DiscordMockState {
             .collect()
     }
 
+    pub(in crate::services::discord) fn fail_next_history_read(&self) {
+        self.reject_next_history.store(true, Ordering::SeqCst);
+    }
+
+    pub(in crate::services::discord) fn history_reads(&self) -> usize {
+        self.history_queries
+            .lock()
+            .expect("mock history queries")
+            .len()
+    }
+
+    pub(in crate::services::discord) fn seed_history_message(&self, message: Value) {
+        self.history.lock().expect("mock history").push(message);
+    }
+
     pub(in crate::services::discord) fn refuse_message_writes(&self, refuse: bool) {
         self.write_refusals.lock().expect("write refusals").0 = refuse;
     }
@@ -154,19 +173,6 @@ impl DiscordMockState {
             .unwrap()
             .iter()
             .filter(|(id, content)| *id == channel && content == text)
-            .count()
-    }
-
-    pub(in crate::services::discord) fn edit_count(
-        &self,
-        message: Option<u64>,
-        text: &str,
-    ) -> usize {
-        self.message_edits
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(id, content)| message.is_none_or(|message| *id == message) && content == text)
             .count()
     }
 
@@ -213,6 +219,24 @@ impl DiscordMockState {
     /// Every message id a `DELETE` named, in order.
     pub(in crate::services::discord) fn deleted(&self) -> Vec<u64> {
         self.deleted.lock().expect("deleted").clone()
+    }
+
+    pub(in crate::services::discord) fn forbid_deletes(&self) {
+        self.forbid_deletes.store(true, Ordering::SeqCst);
+    }
+
+    pub(in crate::services::discord) fn delete_refusals(&self) -> usize {
+        self.delete_refusals.load(Ordering::SeqCst)
+    }
+
+    pub(in crate::services::discord) fn visible_delivery_count(&self, text: &str) -> usize {
+        let deleted = self.deleted();
+        self.messages
+            .lock()
+            .expect("messages")
+            .iter()
+            .filter(|(id, (_, content))| content == text && !deleted.contains(id))
+            .count()
     }
 
     pub(in crate::services::discord) fn allow_channel(&self, channel_id: u64) {
@@ -540,13 +564,23 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
 
     // `catch_up` reads this before it can reach its dedup branch; an unseeded
     // channel answers "nothing to catch up" rather than an error.
-    if method == Method::GET && path == format!("/api/v10/channels/{CHANNEL_ID}/messages") {
+    if method == Method::GET
+        && let Some(channel_id) = message_channel
+        && (channel_id == CHANNEL_ID || channel_allowed)
+    {
         if let Ok(Query(query)) = Query::<HistoryQuery>::try_from_uri(request.uri()) {
             state
                 .history_queries
                 .lock()
                 .expect("history queries")
                 .push(query.clone());
+            if state.reject_next_history.swap(false, Ordering::SeqCst) {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"message":"fixture history temporarily unavailable","code":0})),
+                )
+                    .into_response();
+            }
             if state.hold_next_history.swap(false, Ordering::SeqCst) {
                 state.history_held.notify_one();
                 state.release_held_history.notified().await;
@@ -593,11 +627,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         }
         let edited = content.to_string();
         state
-            .message_edits
-            .lock()
-            .unwrap()
-            .push((id, edited.clone()));
-        state
             .messages
             .lock()
             .expect("mock messages")
@@ -625,6 +654,14 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         .next()
         .and_then(|id| id.parse::<u64>().ok());
     if method == Method::DELETE && channel_allowed && path.contains("/messages/") {
+        if state.forbid_deletes.load(Ordering::SeqCst) {
+            state.delete_refusals.fetch_add(1, Ordering::SeqCst);
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"message":"Missing Access","code":50001})),
+            )
+                .into_response();
+        }
         state.deleted.lock().expect("deleted").extend(message_id);
         return StatusCode::NO_CONTENT.into_response();
     }

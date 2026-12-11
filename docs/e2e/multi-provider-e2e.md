@@ -141,14 +141,15 @@ CronCreate live creation, Codex modern-schema production-parser/live stream,
 and Codex live tool-command coverage.
 
 `E-68` is a `claude-tui` thread scenario for #8323: a prompt typed into the
-thread's tmux pane opens a turn AgentDesk did not start, a Discord message
-arrives while its 75 s Bash call runs, and the message must be answered exactly
-once after that turn rests. It carries `known_failing: {issue, marker}`. Only an
-assertion timeout on that `wait_for_discord_text` marker reports `known_gap`
-(`KNOWN_GAP: #8323`); any other failure stays `fail` and a pass reports
-`unexpected_pass`, the cue to drop the field once the issue is fixed. Neither
-`known_gap` nor `unexpected_pass` counts toward `totals.fail`, so the run's exit
-code stays 0 for the known RED.
+thread's tmux pane opens a turn AgentDesk did not start, and a Discord message
+arrives while its 75 s Bash call runs. The Discord input need not wait for the
+session to rest, so the provider bodies for `DIRECT` and the run's `MARK` must
+each be posted exactly once in either order. Its `run_marker_counts` assertion
+runs `tui_relay.source_compare` over the exercised thread binding and this
+run's `INPUT`/`MARK` markers: `native_user_count` for `INPUT` and
+`relay_body_count` for `MARK` must each be 1. A missing or duplicated marker,
+or evidence that cannot be read, fails the run; the scenario no longer carries
+`known_failing`.
 
 `E-35` preserves the headless `E-1` and adds one normal Discord short-response
 turn. It passes only when the newly observed outbound Discord response ID has
@@ -477,7 +478,9 @@ one of E-18's Herdr text-stop subcases, the report row still carries those rows
 and the contact fact.
 
 Post-deploy relay continuity uses a narrower operational wrapper around the
-same driver:
+same driver. Export `AGENTDESK_E2E_RELAY_POLICY` from the private deployment
+configuration before the live invocation.
+[Relay continuity runbook](../runbooks/post-deploy-relay-continuity-smoke.md#live-smoke)
 
 ```bash
 python3 scripts/e2e/post_deploy_relay_continuity.py --self-check
@@ -697,6 +700,42 @@ The orchestrator drives worker channels from outside the workers. Workers must
 not run `run_tui_relay.py` against their own channel; doing so makes their
 mailbox busy and can recursively start nested E2E runs.
 
+### Releasing a verification cell
+
+Use the same unique `RUN_ID` for the cell occupation and its thread names.
+For each thread the leg opens, save the `thread-create` JSON receipt in the
+leg's output directory. Use a distinct suffix for each thread.
+
+```bash
+agentdesk discord thread-create --parent-channel-id "$CELL_CHANNEL" \
+    --name "$RUN_ID--probe" --json > "$LEG_OUT/probe-thread.json.tmp" &&
+    mv "$LEG_OUT/probe-thread.json.tmp" "$LEG_OUT/probe-thread.json"
+```
+
+For a routine, attach a fresh definition named `$RUN_ID--<suffix>` without a
+`discord_thread_id` and save the `POST /api/routines` response. After
+the routine stops scheduling and its runs finish, save the authenticated
+`GET /api/routines/<id>/runs` response with a limit covering all the leg's runs.
+Pass both files as `--routine-receipt ATTACH_RESPONSE RUNS_RESPONSE`. The
+runner reads the thread IDs pinned in `run_spec`, including failed runs with a
+saved thread. Routine thread titles do not need to contain the leg ID.
+
+At the end of the leg, record `CELL_RELEASE` through the runner. Pass one
+`--receipt` per directly created thread and one `--routine-receipt` per
+attached routine. Use `--no-threads` only for a leg with neither source.
+
+```bash
+python3 scripts/e2e/run_tui_relay.py cell-release \
+    --cell "$CELL" --run-id "$RUN_ID" --parent-channel-id "$CELL_CHANNEL" \
+    --receipt "$LEG_OUT/probe-thread.json" --event-writer "$COORD_TOOLS/ev.sh"
+```
+
+The runner validates all receipts against the leg and verifies each thread's
+parent through Discord. A repeated `thread-create` can return `created: false`
+for the same leg's name and thread. If Discord fails to confirm any archive,
+keep the receipts and retry the same command. The release event is written
+after all archives are confirmed, including threads already archived on a retry.
+
 ## Provisioning (cold start)
 
 Initial setup uses the announce-bot-backed CLI added in PR 2. The order
@@ -758,6 +797,13 @@ Substitute the cell's worker agent id (`adk-<cell>-e2e`, except
 orchestrator entry follows the same shape with id `adk-e2e-orchestrator`.
 
 ## Health check after restart
+
+After deploying the health separation, the release coordinator must set
+`e2e_cell: true` on each dedicated cell channel's provider binding in the
+release `agentdesk.yaml`, using the actual Discord channel ID. This field
+applies through live configuration reload without a restart. Verify the
+public `e2e_cells` summary and `/api/health/detail` during a cell run before
+closing the deployment check.
 
 During the first E2E run after a restart, record the Discord thread IDs created
 by that run. While the run is active, check `/api/health` on the restarted node

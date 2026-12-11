@@ -946,12 +946,10 @@ mod tests {
         is_error: bool,
     ) -> SessionTranscriptEvent {
         SessionTranscriptEvent {
-            kind,
-            tool_name: None,
-            summary: None,
             content: content.to_string(),
             status: is_error.then(|| "error".to_string()),
             is_error,
+            ..SessionTranscriptEvent::new(kind)
         }
     }
 

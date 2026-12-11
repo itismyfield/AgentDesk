@@ -2,20 +2,14 @@ use std::collections::HashMap;
 
 use super::{ChannelId, ChannelMailboxRegistry, ChannelMailboxSnapshot};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MailboxObservationFailure {
-    Missing,
-    Unreachable,
-}
-
-impl MailboxObservationFailure {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Missing => "missing",
-            Self::Unreachable => "unreachable",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MailboxObservationFailure {
+        Missing => "missing",
+        Unreachable => "unreachable",
     }
-}
+    pub const fn as_str(self) -> &'static str
+);
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 thread_local! {

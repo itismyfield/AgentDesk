@@ -4,7 +4,9 @@ use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
+mod previous_provider_session;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
+pub(crate) use adk_discord::services::discord::announce_audit;
 use adk_discord::services::discord::answer_flush_barrier;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::herdr_terminate;
@@ -62,6 +64,7 @@ pub(crate) use adk_runtime::services::discord::org_schema;
 #[cfg(test)]
 pub(crate) mod org_writer;
 pub(crate) use adk_discord::services::discord::outbound;
+mod picker_components;
 use adk_discord::services::discord::placeholder_cleanup;
 use adk_discord::services::discord::placeholder_controller;
 use adk_discord::services::discord::placeholder_live_events;
@@ -89,16 +92,10 @@ mod session_relay_sink;
 #[cfg(unix)]
 pub(crate) use session_relay_sink::journal::append_exact_metadata;
 #[cfg(all(test, unix))]
+pub(crate) use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
+#[cfg(all(test, unix))]
 pub(crate) use session_relay_sink::journal::install_exact_append;
-#[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::{
-    exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt,
-    exact_namespace_pg_old_reader_and_legacy_binding_bytes_unchanged,
-};
 mod sidecar_interaction;
-// #2011 Phase 5.3: standalone JSONL → Discord relay loop on cluster-standby nodes (leader uses tmux_watcher's relay path).
-#[cfg(all(test, unix))]
-use adk_discord::services::discord::standby_relay;
 // #1074: landing zone for the future recovery-engine module split (restart / runtime / manual_rebind; see `docs/recovery-paths.md`). Named `recovery_paths` to avoid shadowing the `recovery_engine as recovery` alias until the split lands.
 use adk_discord::services::discord::recovery_engine;
 #[cfg(test)]
@@ -139,11 +136,11 @@ mod startup_reclaim;
 use adk_discord::services::discord::status_panel_orphan_store;
 #[cfg(test)]
 use adk_discord::services::discord::status_panel_singleton_store;
-// #4891 Task #26 Slice 1: dormant pure proofs; no production caller or authority.
 pub(crate) use adk_runtime::services::discord::session_notice;
 pub(crate) mod session_notice_delivery;
-mod status_panel_transition_v2;
 use adk_discord::services::discord::task_notification_delivery;
+#[cfg(unix)]
+mod subagent_card;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;
@@ -225,11 +222,13 @@ use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
 pub(crate) use adk_runtime::services::discord::replay_policy;
 #[cfg(all(test, unix))]
-pub(crate) use tmux::commit_codex_watcher_restore_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use tmux::commit_codex_watcher_restore_to_empty_registry_for_tests;
-#[cfg(all(test, unix))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
+#[cfg(unix)]
+#[path = "queue_io/input_owner/hold_bound.rs"]
+mod hold_bound;
+#[cfg(all(test, unix))]
+#[path = "queue_io/input_owner/admission_tests.rs"]
+mod input_owner_admission_tests;
 pub(crate) mod turn_lease;
 use adk_discord::services::discord::turn_view_reconciler;
 #[cfg(test)]
@@ -420,8 +419,6 @@ pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_ac
 pub(super) use bot_runtime::single_message_panel_enabled;
 #[cfg(test)]
 pub(super) use bot_runtime::status_update_interval;
-#[cfg(test)]
-pub(in crate::services::discord) use synthetic_headless_message_id::INTERNAL_MESSAGE_ID_START;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 /// Discord message length limit
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
@@ -490,8 +487,6 @@ use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
 use mailbox_ops::mailbox_try_start_turn;
 use mailbox_ops::mailbox_try_start_turn_kinded;
-#[cfg(test)]
-use mailbox_ops::maybe_schedule_catch_up_retry_after_queue_drain;
 pub(crate) use mailbox_ops::record_turn_stop_tombstone;
 
 use adk_discord::services::discord::mailbox_stop;
@@ -518,12 +513,5 @@ use queue_dispatch::kickoff::kickoff_idle_queue_channel;
 use queue_dispatch::kickoff::kickoff_idle_queues;
 
 use discord_io::{check_auth, check_owner, rate_limit_wait, try_handle_pending_dm_reply};
-
-#[cfg(test)]
-pub(crate) use recovery_engine::{codex_rebind_spawn_for_tests, codex_restart_output_for_tests};
-#[cfg(all(test, unix))]
-pub(crate) use tmux::tmux_output_stream::{
-    codex_native_read_for_tests, codex_source_witness_present_for_tests,
-};
 
 pub(super) use adk_discord::services::discord::routine_presentation;

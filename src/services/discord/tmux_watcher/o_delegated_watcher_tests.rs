@@ -330,6 +330,7 @@ mod self_started_publish_tests {
         let source = source_id_for("native-session", std::path::Path::new(&h.path)).unwrap();
         let mut capture = SourceCapture::open(source.clone(), start).unwrap();
         let initialized = Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel: h.channel.get(),
             sources: vec![InitSource {
@@ -354,7 +355,7 @@ mod self_started_publish_tests {
         let mut channel = store.open_channel(&era, h.channel.get()).unwrap().unwrap();
         let mut deriver = UnitDeriver::new(h.channel.get(), ShadowProvider::Claude);
         let mut work = Vec::new();
-        while capture.captured_through() < h.len() {
+        while capture.captured_through() < h.transcript_len() {
             let CaptureOutcome::Batch(batch) = capture.poll(1024 * 1024) else {
                 panic!("native transcript must be captured");
             };
@@ -427,7 +428,7 @@ mod self_started_publish_tests {
             stop()
         );
         let mut h = Harness::new(182, &seed).await;
-        let start = h.len();
+        let start = h.transcript_len();
         h.commit(0, start);
         let mut row = h.row_at(start);
         row.user_msg_id = 91;

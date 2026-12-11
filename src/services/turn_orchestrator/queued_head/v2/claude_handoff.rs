@@ -244,6 +244,7 @@ impl Owner {
         front: &Front,
         number: u64,
         pin: Option<serde_json::Value>,
+        now_ms: impl FnOnce() -> u64,
     ) -> Result<bool, String> {
         if self.handoff().is_none()
             || self.snapshot.head_injection.is_some()
@@ -260,7 +261,7 @@ impl Owner {
         }
         let mut next = self.snapshot.clone();
         let journal = next.unfinished_handoff.as_mut().expect("checked journal");
-        let deadline = origin::now_ms().saturating_add(1_000u64 << failures.min(5));
+        let deadline = now_ms().saturating_add(1_000u64 << failures.min(5));
         journal.charge(me, failures, deadline);
         self.commit(next)?;
         self.revoke_front();

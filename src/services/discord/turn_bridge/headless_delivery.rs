@@ -538,8 +538,7 @@ async fn enqueue_headless_turn_row(
         content: runtime.content,
         bot: headless_delivery_bot_alias(runtime.delivery_bot, runtime.provider),
         source: "headless_turn",
-        // Explicit reason_code keeps dedupe consistent across PG/SQLite.
-        reason_code: Some("headless.delivery"),
+        reason_code: Some(runtime.delivery_reason),
         session_key: runtime.session_key,
     };
     let delivery_cancel_token = runtime
@@ -662,7 +661,7 @@ mod headless_delivery_tests {
         for provider in [
             ProviderKind::Claude,
             ProviderKind::Codex,
-            ProviderKind::Qwen,
+            ProviderKind::Antigravity,
         ] {
             let bot = headless_delivery_bot_alias(None, &provider);
             assert_eq!(

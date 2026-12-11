@@ -19,24 +19,30 @@ const BACKGROUND_AGENT_PENDING_SNIFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(in crate::services::discord) async fn sniff_background_agent_pending_for_completion(
     tmux_session_name: Option<&str>,
+    pane_readable: bool,
 ) -> bool {
     let Some(tmux_session_name) = tmux_session_name
         .map(str::trim)
         .filter(|name| !name.is_empty())
     else {
-        // No live tmux-session context exists for this completion producer.
         return false;
     };
     let tmux_session_name = tmux_session_name.to_string();
     let claude = !matches!(crate::services::provider::parse_provider_and_channel_from_tmux_name(&tmux_session_name), Some((provider,_)) if provider != ProviderKind::Claude);
+    if !claude && !pane_readable {
+        return false;
+    }
     tokio::time::timeout(
         BACKGROUND_AGENT_PENDING_SNIFF_TIMEOUT,
         tokio::task::spawn_blocking(move || {
-            if matches!(crate::services::provider::parse_provider_and_channel_from_tmux_name(&tmux_session_name), Some((provider,_)) if provider != ProviderKind::Claude) {
-                return crate::services::tmux_common::sniff_background_agent_pending(&tmux_session_name);
+            if !claude {
+                return crate::services::tmux_common::sniff_background_agent_pending(
+                    &tmux_session_name,
+                );
             }
-            let snapshot=crate::services::claude_tui::activity::observe(&tmux_session_name);
-            !snapshot.current() || snapshot.background!=crate::services::claude_tui::activity::Background::Clear
+            let snapshot = crate::services::claude_tui::activity::observe(&tmux_session_name);
+            !snapshot.current()
+                || snapshot.background != crate::services::claude_tui::activity::Background::Clear
         }),
     )
     .await
@@ -60,22 +66,15 @@ pub struct WatcherLineOutcome {
     pub assistant_text_seen: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatcherTerminalKind {
-    HardResult,
-    SoftStopHookSummary,
-    SoftUserBoundary,
-}
-
-impl WatcherTerminalKind {
-    pub(in crate::services::discord) fn as_str(self) -> &'static str {
-        match self {
-            Self::HardResult => "hard_result",
-            Self::SoftStopHookSummary => "soft_stop_hook_summary",
-            Self::SoftUserBoundary => "soft_user_boundary",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WatcherTerminalKind {
+        HardResult => "hard_result",
+        SoftStopHookSummary => "soft_stop_hook_summary",
+        SoftUserBoundary => "soft_user_boundary",
     }
-}
+    pub(in crate::services::discord) fn as_str(self) -> &'static str
+);
 
 pub(super) fn record_watcher_invariant(
     condition: bool,

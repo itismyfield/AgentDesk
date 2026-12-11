@@ -128,6 +128,7 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
                     force_fresh: false,
                     system_prompt: None,
                     model: None,
+                    effort: None,
                     hook_endpoint: None,
                     cancel: None,
                 };

@@ -1,5 +1,8 @@
 use super::*;
 use crate::services::discord::runtime_store;
+use std::collections::HashSet;
+
+const ADMISSION_RECEIPT_CAP: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -25,6 +28,7 @@ impl Owner {
         if self.pending.is_some() {
             return Err("commit unknown: recovery required".into());
         }
+        let removed_receipts = next.cap_admission_receipts();
         let candidate = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
         let actual = read(&self.path)?;
         if self.last_success_sequence == 0 {
@@ -44,6 +48,14 @@ impl Owner {
         let result = if self.fault == Fault::Before {
             Err("before publish".into())
         } else {
+            if !removed_receipts.is_empty() {
+                tracing::warn!(
+                    queue = %self.path.display(),
+                    count = removed_receipts.len(),
+                    receipts = ?removed_receipts,
+                    "removing queued input v2 admission receipts over the cap"
+                );
+            }
             runtime_store::durable_publish::critical_publish_status(
                 &self.path,
                 &candidate,
@@ -76,6 +88,8 @@ impl Owner {
         }
         self.bytes = Some(candidate);
         self.snapshot = next;
+        #[cfg(unix)]
+        self.drive_changes.send_replace(());
         self.last_success_sequence = self.last_success_sequence.saturating_add(1);
         self.warm |= std::mem::take(&mut self.warming);
         Ok(())
@@ -114,6 +128,8 @@ impl Owner {
             let (bytes, snapshot) = self.pending.take().ok_or("candidate disappeared")?;
             self.bytes = Some(bytes);
             self.snapshot = snapshot;
+            #[cfg(unix)]
+            self.drive_changes.send_replace(());
             self.last_success_sequence = self.last_success_sequence.saturating_add(1);
             self.warm |= std::mem::take(&mut self.warming);
             self.project_slots();
@@ -159,6 +175,77 @@ impl Owner {
         } else {
             record!(tracing::Level::INFO);
         }
+    }
+}
+
+impl SnapshotV2 {
+    fn cap_admission_receipts(&mut self) -> Vec<String> {
+        let mut overflow = self
+            .admission_receipts
+            .len()
+            .saturating_sub(ADMISSION_RECEIPT_CAP);
+        if overflow == 0 && self.unbound_admission_members.is_empty() {
+            return Vec::new();
+        }
+        let retained = self
+            .retained_inputs
+            .iter()
+            .filter(|entry| entry.owed_to_owner());
+        let owned = self
+            .items
+            .iter()
+            .chain(retained.clone().flat_map(|entry| entry.input.members()));
+        let digests: HashSet<_> = owned.map(source_admission::original_digest).collect();
+        self.unbound_admission_members
+            .retain(|_, member| digests.contains(member));
+        let attempts: HashSet<_> = self
+            .head_injection
+            .iter()
+            .chain(retained.map(|entry| &entry.input))
+            .filter_map(|input| input.attempt.as_ref().map(|attempt| &attempt.nonce))
+            .collect();
+        let bound: HashSet<_> = self
+            .admission_binds
+            .iter()
+            .filter_map(|bind| match &bind.at {
+                BindAt::Queued { index, .. } if *index < self.items.len() => Some(&bind.receipt),
+                BindAt::Attempt { attempt, .. } if attempts.contains(&attempt.nonce) => {
+                    Some(&bind.receipt)
+                }
+                _ => None,
+            })
+            .collect();
+        let named: HashSet<_> = self
+            .admission_binds
+            .iter()
+            .map(|bind| &bind.receipt)
+            .collect();
+        let mut removed = Vec::new();
+        self.admission_receipts.retain(|receipt| {
+            if overflow == 0
+                || bound.contains(receipt)
+                || self.unbound_admission_members.contains_key(receipt)
+            {
+                return true;
+            }
+            let ticket = receipt
+                .strip_prefix("tk:")
+                .and_then(|value| value.split_once(':'));
+            // A partitioned ticket can name a larger original than the member still in custody.
+            let protects_custody = ticket.is_some_and(|(_, digest)| {
+                digests.contains(digest)
+                    || (!digests.is_empty()
+                        && !named.contains(receipt)
+                        && !self.routine_withdrawals.contains_key(receipt))
+            });
+            if protects_custody {
+                return true;
+            }
+            overflow -= 1;
+            removed.push(receipt.clone());
+            false
+        });
+        removed
     }
 }
 

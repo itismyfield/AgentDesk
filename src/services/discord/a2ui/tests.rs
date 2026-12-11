@@ -116,19 +116,39 @@ fn create_surface_envelope() -> Value {
 }
 
 #[test]
-fn a2ui_fence_recognizes_only_one_top_level_create() {
+fn a2ui_fence_recognizes_top_level_creates_in_order() {
     let envelope = create_surface_envelope();
     let json = serde_json::to_string_pretty(&envelope).unwrap();
     let fence = format!("```a2ui\n{json}\n```");
     let mut body = format!("결과\n{fence}\n끝");
-    let detected = super::detect_surface(&body).unwrap();
+    let reply = super::detect_surfaces(&body).unwrap();
+    let [detected] = reply.blocks() else {
+        panic!("expected one A2UI block");
+    };
+    assert_eq!(detected.block_index, 0);
     assert_eq!(detected.surface.id(), "summary");
+    let mut expected_snapshot = envelope.clone();
+    expected_snapshot["createSurface"]["dataModel"] = json!({});
+    assert_eq!(detected.surface.snapshot(), expected_snapshot);
     assert_eq!(detected.original_json, format!("{json}\n"));
     assert_eq!(&body[detected.fence_range.clone()], fence);
-    let range = detected.fence_range;
+    let range = detected.fence_range.clone();
     body.replace_range(range, "");
     assert_eq!(body, "결과\n\n끝");
-    assert!(super::detect_surface(&fence.replace('\n', "\r\n")).is_some());
+    assert!(super::detect_surfaces(&fence.replace('\n', "\r\n")).is_some());
+
+    let ids = ["summary", "details", "next"];
+    let fences = ids.map(|id| fence.replace("summary", id));
+    for count in [2, 3] {
+        let body = fences[..count].join("\n본문\n");
+        let reply = super::detect_surfaces(&body).unwrap();
+        assert_eq!(reply.blocks().len(), count);
+        for (index, block) in reply.blocks().iter().enumerate() {
+            assert_eq!(block.block_index, index);
+            assert_eq!(block.surface.id(), ids[index]);
+            assert_eq!(&body[block.fence_range.clone()], fences[index]);
+        }
+    }
 
     let prefix_lines = |prefix: &str| {
         fence
@@ -161,16 +181,40 @@ fn a2ui_fence_recognizes_only_one_top_level_create() {
         ("array", format!("```a2ui\n[{json}]\n```")),
         ("second document", format!("```a2ui\n{json}\n{json}\n```")),
         ("second create key", duplicate_key),
-        ("second fence", format!("{fence}\n{fence}")),
+        (
+            "middle block fails Surface validation",
+            [
+                fences[0].clone(),
+                fences[1].replace(CATALOG, "unsupported"),
+                fences[2].clone(),
+            ]
+            .join("\n"),
+        ),
     ] {
-        assert!(super::detect_surface(&body).is_none(), "{label}");
+        assert!(super::detect_surfaces(&body).is_none(), "{label}");
+    }
+}
+
+#[test]
+fn a2ui_fence_only_reply_has_one_notice() {
+    let fence = format!("```a2ui\n{}\n```", create_surface_envelope());
+    for (body, notice) in [
+        (
+            format!("\n{fence}\n\t\n{fence}\n"),
+            Some("-# 아래에 응답이 이어집니다."),
+        ),
+        (format!("본문\n{fence}"), None),
+        (format!("{fence}\n본문\n{fence}"), None),
+        (format!("{fence}\n본문"), None),
+    ] {
+        assert_eq!(super::detect_surfaces(&body).unwrap().notice(), notice);
     }
 }
 
 #[tokio::test]
 async fn a2ui_pg_capture_waits_for_body_and_keeps_one_winner() {
     use super::projection::{HiddenProjection, Projection, load_projection, record_keep};
-    use super::store::{CapturedBlock, CardKey, CardStatus, capture_unit, compare_and_swap, load};
+    use super::store::{CardKey, CardStatus, capture_unit, compare_and_swap, load};
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::services::tui_o::shadow::{
         ShadowProvider, UnitKey, UnitKind, unit_plan::digest_pieces,
@@ -190,25 +234,23 @@ async fn a2ui_pg_capture_waits_for_body_and_keeps_one_winner() {
         unit: &unit,
         block_index: 0,
     };
-    let raw = create_surface_envelope().to_string();
-    let fence = format!("```a2ui\n{raw}\n```");
+    let raw = format!("{}\n", create_surface_envelope());
+    let fence = format!("```a2ui\n{raw}```");
+    let second_raw = raw.replace("summary", "details");
+    let second_fence = format!("```a2ui\n{second_raw}```");
+    let body = format!("body\n{fence}\n{second_fence}");
+    let reply = super::detect_surfaces(&body).unwrap();
     let snapshot = Surface::new(&create_surface_envelope()).unwrap().snapshot();
-    let blocks = [CapturedBlock {
-        snapshot: &snapshot,
-        original_json: &raw,
-        original_fence: &fence,
-    }];
-    let hide = || {
-        let pieces = digest_pieces(vec![("body".into(), 4)]).unwrap();
-        HiddenProjection::new(
-            &format!("body\n{fence}"),
-            std::iter::once(5..5 + fence.len()).collect(),
-            1,
-            pieces,
-        )
-        .unwrap()
-    };
-    let capture = || capture_unit(&pool, &unit, hide(), &blocks);
+    let pieces = || digest_pieces(vec![("body".into(), 4)]).unwrap();
+    let second_start = 6 + fence.len();
+    let hide = HiddenProjection::new(
+        &body,
+        vec![5..5 + fence.len(), second_start..body.len()],
+        1,
+        pieces(),
+    )
+    .unwrap();
+    let capture = || capture_unit(&pool, &unit, &reply, 1, pieces());
     let (first, second) = await_within(async { tokio::try_join!(capture(), capture()) }, WAIT_CAP)
         .await
         .unwrap();
@@ -216,7 +258,7 @@ async fn a2ui_pg_capture_waits_for_body_and_keeps_one_winner() {
     assert!(!record_keep(&pool, &unit).await.unwrap());
     assert_eq!(
         load_projection(&pool, &unit).await.unwrap(),
-        Some(Projection::HideV1(hide()))
+        Some(Projection::HideV1(hide))
     );
 
     let captured = load(&pool, &key).await.unwrap().unwrap();
@@ -236,6 +278,33 @@ async fn a2ui_pg_capture_waits_for_body_and_keeps_one_winner() {
     assert_eq!(
         (captured.original_json, captured.original_fence),
         (raw, fence)
+    );
+    assert_eq!(captured.snapshot, snapshot);
+    let second = load(
+        &pool,
+        &CardKey {
+            unit: &unit,
+            block_index: 1,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut second_snapshot = snapshot.clone();
+    second_snapshot["createSurface"]["surfaceId"] = json!("details");
+    assert_eq!(
+        (
+            second.status,
+            second.snapshot,
+            second.original_json,
+            second.original_fence
+        ),
+        (
+            CardStatus::AwaitBody,
+            second_snapshot,
+            second_raw,
+            second_fence
+        )
     );
     assert_eq!(
         compare_and_swap(&pool, &key, 0, &snapshot).await.unwrap(),

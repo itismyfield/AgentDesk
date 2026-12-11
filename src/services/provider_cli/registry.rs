@@ -42,7 +42,7 @@ pub struct ProviderChannels {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderCliRegistry {
     pub schema_version: u32,
-    /// Key is provider id: "codex", "claude", "qwen".
+    /// Key is provider id: "codex", "claude".
     #[serde(default)]
     pub providers: HashMap<String, ProviderChannels>,
     pub updated_at: DateTime<Utc>,
@@ -214,14 +214,6 @@ pub const PROVIDER_UPDATE_STRATEGIES: &[ProviderCliUpdateStrategy] = &[
         expected_binary_name: "claude",
         mutates_in_place: true,
         allow_candidate_path_change: false,
-    },
-    ProviderCliUpdateStrategy {
-        provider: "qwen",
-        install_source: "pip-user",
-        command_argv: &["pip", "install", "--user", "--upgrade", "qwen-cli"],
-        expected_binary_name: "qwen",
-        mutates_in_place: true,
-        allow_candidate_path_change: true,
     },
 ];
 

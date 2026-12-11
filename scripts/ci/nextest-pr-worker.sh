@@ -12,8 +12,11 @@ code=0
 python3 scripts/ci/nextest_ci.py run-worker --plan "$nextest_dir/plan/plan.json" \
   --config "$nextest_dir/plan/worker-$worker.toml" --record "$result_dir" \
   --extract-to "$RUNNER_TEMP/nextest-extract" || code=$?
+end="$(date +%s)"
+printf 'Nextest worker %s on %s (%s) took %ss\n' \
+  "$worker" "${RUNNER_NAME:-local}" "${RUNNER_ENVIRONMENT:-local}" "$((end - start))"
 if [ "$phase" = scope ]; then
-  printf '%s %s\n' "$start" "$(date +%s)" > "$result_dir/scope-time"
+  printf '%s %s\n' "$start" "$end" > "$result_dir/scope-time"
   audit_code=0
   python3 scripts/ci/nextest_ci.py audit-scope-worker --plan "$nextest_dir/plan/plan.json" \
     --worker "$worker" --record "$result_dir" || audit_code=$?

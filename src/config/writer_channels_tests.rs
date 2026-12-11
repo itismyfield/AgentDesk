@@ -2,6 +2,34 @@ use super::{Config, load_from_path};
 
 const BINDINGS: &str = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}";
 
+#[test]
+fn agent_channel_binding_preserves_yaml_contract() {
+    use crate::config::AgentChannel;
+
+    let scalar_yaml = "' review '";
+    let scalar: AgentChannel = serde_yaml::from_str(scalar_yaml).unwrap();
+    assert_eq!(
+        serde_yaml::to_value(&scalar).unwrap(),
+        serde_yaml::from_str::<serde_yaml::Value>(scalar_yaml).unwrap()
+    );
+    assert_eq!(scalar.target().as_deref(), Some("review"));
+    assert_eq!(scalar.channel_id(), None);
+    assert_eq!(scalar.aliases(), ["review"]);
+    assert_eq!(scalar.runtime_mode_raw(), None);
+
+    let detailed_yaml = "id: ' 42 '\nname: review\naliases: [' review ', ' triage ', ' ']\n\
+                         runtime: ' tui '";
+    let detailed: AgentChannel = serde_yaml::from_str(detailed_yaml).unwrap();
+    assert_eq!(
+        serde_yaml::to_value(&detailed).unwrap(),
+        serde_yaml::from_str::<serde_yaml::Value>(detailed_yaml).unwrap()
+    );
+    assert_eq!(detailed.target().as_deref(), Some("42"));
+    assert_eq!(detailed.channel_id().as_deref(), Some("42"));
+    assert_eq!(detailed.aliases(), ["review", "triage"]);
+    assert_eq!(detailed.runtime_mode_raw().as_deref(), Some("tui"));
+}
+
 fn load_fixture(
     root: &std::path::Path,
     writer: &str,

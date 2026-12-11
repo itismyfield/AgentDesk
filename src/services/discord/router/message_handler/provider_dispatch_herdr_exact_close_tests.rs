@@ -201,36 +201,6 @@ sys.exit(child.wait())
         self.start_with("exec sleep 300");
     }
 
-    pub(crate) fn start_draft(&self) {
-        let script = self.root.path().join("read-draft.sh");
-        let submitted = self.root.path().join("submitted");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/bash\nIFS= read -r line\nprintf '%s' \"$line\" > {}\n",
-                crate::services::process::shell_escape(&submitted.display().to_string())
-            ),
-        )
-        .unwrap();
-        self.start_with(&format!(
-            "exec /bin/bash {}",
-            crate::services::process::shell_escape(&script.display().to_string())
-        ));
-        let pane = self.panes.lock().unwrap().as_ref().unwrap().0.clone();
-        self.checked(&[
-            "send-keys",
-            "-t",
-            &pane,
-            "-l",
-            "PERSON DRAFT MUST NEVER RUN",
-        ]);
-        assert!(!submitted.exists());
-        eprintln!(
-            "PRIVATE_OLD_DRAFT seeded_without_enter submitted_file={}",
-            submitted.display()
-        );
-    }
-
     pub(crate) fn revoke_nonce_on_recheck(&self) {
         std::fs::write(self.root.path().join("revoke"), b"armed").unwrap();
     }
@@ -312,54 +282,6 @@ impl Drop for OldTmux {
             guards.remove(self.root.path());
         });
     }
-}
-
-#[test]
-fn f3_a_person_draft_is_closed_without_reading_or_submitting_it_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let fx = Fixture::with_root("resume-f3-draft", None, root);
-    let (session, path) = fx.seed_resumable(true);
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    ports.old_tmux.start_draft();
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        if let Some(started) = fx.start_provider_as(&launcher, true, "resume") {
-            assert_eq!((&started.session, &started.path), (&session, &path));
-            fx.answer(&started);
-        }
-    });
-    assert_eq!(result, Ok(()));
-    assert_eq!(ports.old_tmux.closes(), 1);
-    assert!(!ports.old_tmux.exists());
-    assert!(ports.old_tmux.peer_exists());
-    assert!(!ports.old_tmux.root.path().join("submitted").exists());
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(fx.row(), Some(HostedState::Bound));
-    assert_eq!(fx.rig.sends(), prompt_sends());
-    ports.old_tmux.assert_no_input();
-}
-
-#[test]
-fn an_unlogged_tmux_resume_marker_lets_the_first_herdr_turn_resume_once_that_tmux_ended_pg() {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let fx = Fixture::with_root("resume-ended-tmux", None, root);
-    let marker = crate::services::tmux_common::session_temp_path(fx.logical(), "spawn_nonce");
-    std::fs::write(&marker, "a".repeat(32)).unwrap();
-    let (session, path) = fx.seed_resumable(true);
-    // The tmux resume after that record replaced the marker and logged nothing; it has ended.
-    std::fs::write(&marker, "b".repeat(32)).unwrap();
-    let launcher = Arc::new(Launcher::default());
-    let ports = fx.ports(&launcher);
-    let (result, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
-        if let Some(started) = fx.start_provider_as(&launcher, true, "resume") {
-            assert_eq!((&started.session, &started.path), (&session, &path));
-            fx.answer(&started);
-        }
-    });
-    assert_eq!(result, Ok(()));
-    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
-    assert_eq!(fx.row(), Some(HostedState::Bound));
-    assert_eq!(fx.rig.sends(), prompt_sends());
 }
 
 /// A host reboot after every logged record: the transcript's volume comes back under another

@@ -6,12 +6,15 @@ import re
 from .files import AGY_CREDENTIAL_NAMES, InstanceError, LIVE_CREDENTIAL_NAMES
 
 TEST_ANTIGRAVITY_APP_ID = "1573471163663785994"
+AGY_ACP_PROFILE = "agy-acp"
 # Bot roles, channel count, admitted credentials, pinned app IDs and whether `up` may skip admission.
+_AGY_PROFILE = {"providers": ("antigravity",), "channels": 1, "credentials": AGY_CREDENTIAL_NAMES,
+                "pinned": {"antigravity": TEST_ANTIGRAVITY_APP_ID}, "gated": False, "verified_run": True}
 PROFILES = {
     "tui-live": {"providers": ("claude", "codex"), "channels": 2, "credentials": LIVE_CREDENTIAL_NAMES,
                  "pinned": {}, "gated": True, "verified_run": False},
-    "agy-headless": {"providers": ("antigravity",), "channels": 1, "credentials": AGY_CREDENTIAL_NAMES,
-                     "pinned": {"antigravity": TEST_ANTIGRAVITY_APP_ID}, "gated": False, "verified_run": True},
+    "agy-headless": _AGY_PROFILE,
+    AGY_ACP_PROFILE: _AGY_PROFILE,
 }
 
 ENV_FLAGS = {
@@ -54,7 +57,7 @@ def profile_spec(profile):
 
 
 def spec_for_bots(bots):
-    """Select the profile whose declared bot roles are exactly these keys."""
+    """Select the identity contract for these roles, shared by both agy profiles."""
     for spec in PROFILES.values():
         if isinstance(bots, dict) and set(bots) == {*spec["providers"], "driver"}:
             return spec
@@ -64,7 +67,9 @@ def spec_for_bots(bots):
 def validate_profile(profile):
     if isinstance(profile, dict) and set(profile) == {"schema_version", "name", "bots", "channels"}:
         raise Unevaluable("missing feature declarations")
-    exact_keys(profile, {"schema_version", "name", "bots", "channels", "features"})
+    # agy-acp may name the one human user allowed to deliver its HTTP inputs (the E-66 driver's author).
+    human = isinstance(profile, dict) and profile.get("name") == AGY_ACP_PROFILE and "human_user" in profile
+    exact_keys(profile, {"schema_version", "name", "bots", "channels", "features", *(("human_user",) if human else ())})
     spec = profile_spec(profile)
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1:
         raise InstanceError("unsupported profile")
@@ -76,6 +81,8 @@ def validate_profile(profile):
     if not isinstance(channels, list) or len(channels) != spec["channels"]:
         raise InstanceError("profile test channel count differs")
     channels = [snowflake(value) for value in channels]
+    if human:
+        bot_ids.append(snowflake(profile["human_user"]))
     if len(set(bot_ids + channels)) != len(bot_ids) + len(channels):
         raise InstanceError("test IDs must be distinct")
     features = profile["features"]
@@ -103,6 +110,8 @@ def validate_profile(profile):
     for key in ("tui_writer", "tui_turn", "capacity_aware"):
         if type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
+    if profile["name"] == AGY_ACP_PROFILE and not features["tui_writer"]:
+        raise InstanceError("agy-acp requires its test channel in the writer list")
     if features["preferred_node"] != "local":
         raise InstanceError("only the instance local node may be preferred")
     return applied

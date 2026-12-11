@@ -11,7 +11,9 @@ pub(super) fn extract_turn_analytics_from_output(
     crate::services::session_backend::extract_turn_analytics_from_output(output_path, start_offset)
 }
 
-pub(super) fn recovered_turn_duration_ms(started_at: Option<&str>) -> Option<i64> {
+pub(in crate::services::discord) fn recovered_turn_duration_ms(
+    started_at: Option<&str>,
+) -> Option<i64> {
     let started_at = started_at?.trim();
     if started_at.is_empty() {
         return None;

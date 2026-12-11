@@ -312,10 +312,9 @@ impl RoutineSessionController {
                     model: None,
                 },
             )?;
-        let parent =
-            crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&route.channel)
-                .or_else(|| route.channel.parse::<u64>().ok())
-                .ok_or_else(|| anyhow!("claimed provider channel is invalid"))?;
+        let parent = crate::config::resolve_channel_alias(&route.channel)
+            .or_else(|| route.channel.parse::<u64>().ok())
+            .ok_or_else(|| anyhow!("claimed provider channel is invalid"))?;
         let recorded_parent = read("parent_channel_id").and_then(parse_discord_channel_id);
         let key = read("session_key");
         let actual_thread = read("discord_thread_id")

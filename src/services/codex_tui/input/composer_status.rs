@@ -194,15 +194,19 @@ pub(super) fn pane_has_dim_composer(pane: &str) -> bool {
                 && pane.lines().nth(at).is_some_and(compact_body_is_fully_dim)))
 }
 
-pub(super) fn recent_has_compact_composer(recent: &[&str]) -> bool {
-    recent
-        .get(1)
-        .is_some_and(|line| super::line_is_codex_compact_prompt_marker(line))
-        && recent.first().is_some_and(|line| {
-            super::line_is_codex_compact_status_line(line)
-                || line_is_codex_fast_context_status(line)
-                || (short_composer_footer(line) && !super::line_is_legacy_codex_prompt(recent[1]))
-        })
+pub(super) fn compact_composer_prompt(recent: &[&str]) -> Option<usize> {
+    let status = usize::from(
+        recent
+            .first()
+            .is_some_and(|line| line.trim_start().starts_with("← for agents")),
+    );
+    let prompt = recent.get(status + 1)?;
+    let footer = recent[status];
+    (super::line_is_codex_compact_prompt_marker(prompt)
+        && (super::line_is_codex_compact_status_line(footer)
+            || line_is_codex_fast_context_status(footer)
+            || (short_composer_footer(footer) && !super::line_is_legacy_codex_prompt(prompt))))
+    .then_some(status + 1)
 }
 
 pub(super) fn pane_has_interactive_modal(pane: &str) -> bool {

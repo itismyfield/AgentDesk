@@ -246,12 +246,12 @@ impl Fixture {
         config.agents[0].channels = Default::default();
         config.agents[0].channels.insert(
             provider.as_str(),
-            crate::config::AgentChannel::Detailed(crate::config::AgentChannelConfig {
+            crate::config::AgentChannel::Detailed(Box::new(crate::config::AgentChannelConfig {
                 id: Some(id.to_string()),
                 name: Some(primary_name.clone()),
                 runtime: Some("tui".into()),
                 ..Default::default()
-            }),
+            })),
         );
         let mut foreign_agent = config.agents[0].clone();
         foreign_agent.id = "a2-foreign".into();
@@ -259,12 +259,12 @@ impl Fixture {
         foreign_agent.channels = Default::default();
         foreign_agent.channels.insert(
             "codex",
-            crate::config::AgentChannel::Detailed(crate::config::AgentChannelConfig {
+            crate::config::AgentChannel::Detailed(Box::new(crate::config::AgentChannelConfig {
                 id: Some(foreign_channel.to_string()),
                 name: Some(foreign_basis),
                 runtime: Some("tui".into()),
                 ..Default::default()
-            }),
+            })),
         );
         config.agents.push(foreign_agent);
         crate::config_live_reload::install(config.clone());

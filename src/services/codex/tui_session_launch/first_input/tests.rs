@@ -166,6 +166,16 @@ fn test_instance_codex_native_and_herdr_scripts_execute_with_declared_environmen
             let _state = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
             let instance = crate::config::test_instance::current().unwrap().unwrap();
             let binary = scope::fake_provider(&instance.root, "codex");
+            let env_capture = instance.root.join("codex.env");
+            let script = std::fs::read_to_string(&binary).unwrap();
+            std::fs::write(
+                &binary,
+                format!(
+                    "{script}env > {}\n",
+                    shell_escape(env_capture.to_str().unwrap())
+                ),
+            )
+            .unwrap();
             let _binary =
                 Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary);
             let _hooks = Guard::set_value_after_shared_test_env_lock(
@@ -231,10 +241,25 @@ fn test_instance_codex_native_and_herdr_scripts_execute_with_declared_environmen
                 .args(["-c", &herdr.command])
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
-                .env("HERDR_WORKSPACE_ID", "synthetic-foreign")
+                .envs([
+                    ("HERDR_ENV", "1"),
+                    ("HERDR_PANE_ID", "w1:p1"),
+                    ("HERDR_SOCKET_PATH", "/pane/herdr.sock"),
+                    ("HERDR_BIN_PATH", "/pane/herdr"),
+                    ("HERDR_CONFIG_PATH", "/pane/config"),
+                    ("HERDR_TAB_ID", "t1"),
+                    ("HERDR_WORKSPACE_ID", "w1"),
+                ])
                 .output()
                 .unwrap();
             scope::assert_child_environment(output, &instance.root, "native-capture");
+            let env = std::fs::read_to_string(env_capture).unwrap();
+            let mut herdr_env: Vec<_> = env
+                .lines()
+                .filter(|line| line.starts_with("HERDR_"))
+                .collect();
+            herdr_env.sort_unstable();
+            assert_eq!(herdr_env, ["HERDR_ENV=1", "HERDR_PANE_ID=w1:p1"]);
             let argv = std::fs::read_to_string(instance.root.join("codex.argv")).unwrap();
             assert!(argv.lines().any(|argument| argument == "--no-daemon"));
             assert!(!argv.lines().any(|argument| argument == prompt));

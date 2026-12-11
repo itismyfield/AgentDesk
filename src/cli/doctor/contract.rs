@@ -1,78 +1,47 @@
 use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Severity {
-    Info,
-    Warning,
-    Error,
-    Critical,
-}
-
-impl Severity {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Warning => "warning",
-            Self::Error => "error",
-            Self::Critical => "critical",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum Severity {
+        Info => "info",
+        Warning => "warning",
+        Error => "error",
+        Critical => "critical",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SecurityExposure {
-    None,
-    LocalPath,
-    OperationalMetadata,
-    CredentialMetadata,
-    PublicSurface,
-}
-
-impl SecurityExposure {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::LocalPath => "local_path",
-            Self::OperationalMetadata => "operational_metadata",
-            Self::CredentialMetadata => "credential_metadata",
-            Self::PublicSurface => "public_surface",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum SecurityExposure {
+        None => "none",
+        LocalPath => "local_path",
+        OperationalMetadata => "operational_metadata",
+        CredentialMetadata => "credential_metadata",
+        PublicSurface => "public_surface",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum RunContext {
-    ManualCli,
-    StartupOnce,
-    RestartFollowup,
-}
-
-impl RunContext {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::ManualCli => "manual_cli",
-            Self::StartupOnce => "startup_once",
-            Self::RestartFollowup => "restart_followup",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum RunContext {
+        ManualCli => "manual_cli",
+        StartupOnce => "startup_once",
+        RestartFollowup => "restart_followup",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DoctorProfile {
-    Quick,
-    Deep,
-    Security,
-}
-
-impl DoctorProfile {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Quick => "quick",
-            Self::Deep => "deep",
-            Self::Security => "security",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum DoctorProfile {
+        Quick => "quick",
+        Deep => "deep",
+        Security => "security",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);

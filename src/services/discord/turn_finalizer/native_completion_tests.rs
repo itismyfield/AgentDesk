@@ -273,9 +273,151 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
 }
 
 #[tokio::test]
-async fn native_completion_settles_the_input_hourglass_pg() {
+async fn native_claude_tool_offsets_persist_pg() {
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+    use sha2::{Digest, Sha256};
+
+    let fixture = CompletionFixture::new().await;
+    let shared = fixture.shared(1);
+    let started_at = "2026-12-05T03:00:00.100Z";
+    let prompt = |id, body, timestamp: Option<&str>| {
+        json!({"type":"user","uuid":id,"sessionId":"native","timestamp":timestamp,
+            "message":{"role":"user","content":body}})
+    };
+    let assistant = |id, block, timestamp: Option<&str>| {
+        json!({"type":"assistant","uuid":id,"sessionId":"native","apiBlockIndex":0,
+            "timestamp":timestamp,"message":{"id":id,"role":"assistant","content":[block]}})
+    };
+    let tool = |id, span_id: Option<&str>, timestamp| {
+        assistant(
+            id,
+            json!({"type":"tool_use","id":span_id,"name":"Bash","input":{"command":"pwd"}}),
+            timestamp,
+        )
+    };
+    let close = json!({"type":"system","subtype":"turn_duration","sessionId":"native"});
+    let cases = [
+        (855601, "herdr", None, Some(started_at)),
+        (855602, "tmux", Some(855600), Some(started_at)),
+        (855603, "herdr", None, None),
+    ];
+    for (channel, host, parent, opener_time) in cases {
+        let f = Fixture::at_target(
+            fixture.root.join(format!("{channel}.json")),
+            channel,
+            true,
+            json!({"host":host,"owner":"fixture-pane","root":"/tmp","execution_nonce":"incarnation-1"}),
+        );
+        let mut row = b2b_row(&f);
+        if let Some(parent) = parent {
+            let thread = ChannelId::new(channel);
+            remember_thread_parent_for_tests(thread, ChannelId::new(parent));
+            row.channel_name = Some(
+                crate::services::discord::session_runtime::synthetic_thread_channel_name(
+                    "fixture", thread,
+                ),
+            );
+            inflight::save_inflight_state(&row).unwrap();
+        }
+        let source = f.ticket.source.as_ref().unwrap();
+        let records = [
+            prompt("before", "earlier prompt", Some("2026-12-05T02:59:00Z")),
+            tool("earlier", Some("toolu_earlier"), Some(started_at)),
+            close.clone(),
+            prompt("own", "한국어 원본 입력", opener_time),
+            tool("first", Some("toolu_first"), Some(started_at)),
+            tool(
+                "second",
+                Some("toolu_second"),
+                Some("2026-12-05T03:00:01.456Z"),
+            ),
+            tool("untimed", Some("toolu_untimed"), None),
+            tool(
+                "reversed",
+                Some("toolu_reversed"),
+                Some("2026-12-05T03:00:00.099999Z"),
+            ),
+            tool("unidentified", None, Some("2026-12-05T03:00:02.100Z")),
+            assistant("answer", json!({"type":"text","text":"own answer"}), None),
+            close.clone(),
+            prompt("after", "later prompt", None),
+            tool("later", Some("toolu_later"), None),
+            close.clone(),
+        ];
+        let transcript: String = records.iter().map(|record| format!("{record}\n")).collect();
+        std::fs::write(&source.transcript, &transcript).unwrap();
+
+        let binding = SourceBinding {
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            source: SourceId {
+                session_id: source.session_id.clone(),
+                path: source.transcript.clone(),
+                dev: source.file[0],
+                ino: source.file[1],
+            },
+        };
+        let hash = hex::encode(Sha256::digest(transcript.as_bytes()));
+        let (_, projection) = Projection::reopen(binding, transcript.len() as u64, &hash).unwrap();
+        let registrations = f.history.native_evidence_registrations_for_test().unwrap();
+        let analysis = projection.unwrap().analyze(&registrations).unwrap();
+        let [evidence] = analysis.evidence.as_slice() else {
+            panic!("expected one verified run for {host} in {channel}: {analysis:?}");
+        };
+        let key = TurnKey::new(
+            ChannelId::new(channel),
+            row.user_msg_id,
+            row.born_generation,
+        )
+        .with_episode_nonce(row.turn_nonce.as_deref());
+        let settlement = durable(&f, evidence);
+        record(&shared, &settlement, evidence, key, Some(&row), None).await;
+
+        let events: serde_json::Value =
+            sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
+                .bind(turn(&row))
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+        let tools = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "tool_use");
+        let actual: Vec<_> = tools
+            .map(|event| {
+                (
+                    event.get("span_id").cloned(),
+                    event.get("offset_ms").cloned(),
+                )
+            })
+            .collect();
+        let expected = [
+            (Some("toolu_first"), Some(0)),
+            (Some("toolu_second"), Some(1356)),
+            (Some("toolu_untimed"), None),
+            (Some("toolu_reversed"), None),
+            (None, Some(2000)),
+        ]
+        .map(|(id, offset)| {
+            (
+                id.map(|id| json!(id)),
+                opener_time.and(offset).map(|ms| json!(ms)),
+            )
+        });
+        assert_eq!(actual, expected, "{host} in {channel}: {events}");
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::discord::turn_view_reconciler::TurnViewTarget;
+    use crate::services::discord::turn_view_reconciler::{
+        TurnViewTarget, note_intake_turn_cleared, note_intake_turn_completed,
+        sweep_orphan_tui_anchor_reactions,
+    };
     use crate::services::tui_o::cutover::test_override::force_channels;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::MessageId;
@@ -316,13 +458,55 @@ async fn native_completion_settles_the_input_hourglass_pg() {
     await_within(fixture.restore(&shared), WAIT_CAP).await;
 
     let cleared = on_disk(row.channel_id).is_none() && cleanup_complete(&f);
+    let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
+    for _ in 0..3 {
+        await_within(
+            sweep_orphan_tui_anchor_reactions(&shared, &ProviderKind::Claude),
+            WAIT_CAP,
+        )
+        .await;
+        // A late watcher commit can carry the captured turn after the native row is gone.
+        assert!(
+            await_within(
+                note_intake_turn_completed(
+                    &shared,
+                    &http,
+                    target.channel_id,
+                    target.message_id,
+                    row.born_generation,
+                    "tmux_watcher_terminal_commit",
+                ),
+                WAIT_CAP,
+            )
+            .await
+        );
+    }
+    assert!(
+        await_within(
+            note_intake_turn_cleared(
+                &shared,
+                &http,
+                target.channel_id,
+                target.message_id,
+                row.born_generation,
+                "clear",
+            ),
+            WAIT_CAP,
+        )
+        .await
+    );
+
     let mut visible = BTreeSet::from(['⏳', '📬']);
+    let mut checkmark_ops = Vec::new();
     for op in shared
         .turn_view_reconciler
         .ops()
         .into_iter()
         .filter(|op| op.target == target)
     {
+        if op.emoji == '✅' {
+            checkmark_ops.push(op.add);
+        }
         if op.add {
             visible.insert(op.emoji);
         } else {
@@ -333,6 +517,11 @@ async fn native_completion_settles_the_input_hourglass_pg() {
     assert!(
         cleared,
         "the restored turn completed and released its inflight row"
+    );
+    assert_eq!(
+        checkmark_ops,
+        [true],
+        "the completed input's checkmark flickered"
     );
     assert_eq!(
         visible,
@@ -424,8 +613,16 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
 
 #[tokio::test]
 async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
+    use crate::logging::pg_census::test_access::{acquire_census, census_pool};
+
     let fixture = CompletionFixture::new().await;
-    let shared = fixture.shared(2);
+    let measured = census_pool(&fixture.db.database_url, 4).await;
+    let mut shared = b2b_shared(Some(measured.clone()));
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    let (dispatch, acquires) = acquire_census();
     let pool = &fixture.pool;
     for (index, (case, primary, channel_offset, records)) in [
         ("primary", "primary", 0, true),
@@ -484,6 +681,7 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             &proof(&f, Some("restored answer"), Disposition::Executed),
         );
         if case == "alias" {
+            let _capture = tracing::dispatcher::set_default(&dispatch);
             during_registry_lock(
                 &fixture.root.join("injected_frames.json"),
                 fixture.restore(&shared),
@@ -503,7 +701,95 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
             assert_eq!(stored, None, "{case}");
         }
     }
+    measured.close().await;
     fixture.close().await;
+    let paths = [
+        "native_completion.scope",
+        "native_completion.transcript",
+        "native_completion.selector",
+        "native_completion.receipt",
+    ];
+    assert_eq!(
+        paths.map(|path| acquires(path) > 0),
+        [true; 4],
+        "native completion census attribution {paths:?}, unscoped={}",
+        acquires("unscoped")
+    );
+}
+
+#[test]
+fn native_completion_logs_delayed_actor_ack_with_stage_timings() {
+    use crate::logging::tests::capture_logs_with_default_filter;
+    use crate::services::discord::turn_finalizer::{
+        actor_state::FinalizeMsg, test_support::manual_inbox,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let logs = capture_logs_with_default_filter(|| {
+        runtime.block_on(async {
+            let root = TestRuntimeRootGuard::new();
+            let f = Fixture::at(
+                root.path().join("runtime/injected_frames.json"),
+                81480536,
+                true,
+            );
+            let shared = b2b_shared(None);
+            let (key, actor) = b2b_active(&f, &shared).await;
+            b2b_row(&f);
+            let prepared = NativePrepared::capture(
+                &f.history,
+                NS,
+                f.ticket.clone(),
+                key,
+                Some(actor),
+                &shared,
+            )
+            .await
+            .unwrap();
+            prepared.any_key(&f.history).unwrap();
+            let batch = b2b_batch(&f);
+            let target = &f.ticket.source.as_ref().unwrap().target;
+            let work = prepared
+                .admit(&batch, &batch, 0, target, &f.history, &shared)
+                .await
+                .unwrap();
+            let (finalizer, mut inbox) = manual_inbox();
+            let actor = shared.turn_finalizer.tx.clone();
+            tokio::time::pause();
+            let (result, ()) = tokio::join!(
+                await_within(
+                    finalizer.submit_native(work, f.history.clone(), shared),
+                    WAIT_CAP
+                ),
+                async {
+                    let Some(msg @ FinalizeMsg::Native { .. }) =
+                        await_within(inbox.recv(), WAIT_CAP).await
+                    else {
+                        panic!("expected native cleanup request");
+                    };
+                    tokio::time::advance(Duration::from_secs(5)).await;
+                    assert!(actor.send(msg).is_ok());
+                },
+            );
+            assert!(result.unwrap());
+            assert!(cleanup_complete(&f) && on_disk(key.channel_id.get()).is_none());
+        });
+    });
+    let event = logs
+        .lines()
+        .find(|line| line.contains("[native] turn completion delayed"))
+        .unwrap_or_else(|| panic!("missing delayed native completion event: {logs}"));
+    for (field, expected) in [("prepare_ms", 0), ("records_ms", 0), ("cleanup_ms", 5_000)] {
+        let field = format!("{field}={expected}");
+        assert!(
+            event.split_whitespace().any(|part| part == field),
+            "{event}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -565,12 +851,25 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
     runtime.block_on(async {
         let fixture = CompletionFixture::new().await;
         let (pool, shared) = (&fixture.pool, fixture.shared(1));
-        let cases = ["fresh", "boot", "cleared", "clear-boundary", "rotated", "foreign"];
+        let cases = ["after-clear", "fresh", "boot", "cleared", "clear-boundary", "rotated", "foreign"];
         for (index, case) in cases.into_iter().enumerate() {
-            let f = Fixture::at(
+            let channel_id = 82610500 + index as u64;
+            let after_clear = case == "after-clear";
+            let message_id = if after_clear {
+                crate::db::session_transcripts::record_channel_clear_boundary(
+                    Some(pool), &channel_id.to_string(),
+                ).await.unwrap();
+                let millis = chrono::Utc::now().timestamp_millis() + 1 - 1_420_070_400_000;
+                (millis as u64) << 22
+            } else {
+                channel_id + 1
+            };
+            let f = Fixture::at_message(
                 fixture.root.join(format!("{case}.json")),
-                82610500 + index as u64,
+                channel_id,
+                message_id,
                 true,
+                json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
             );
             let mut row = b2b_row(&f);
             let (channel, key) = (ChannelId::new(row.channel_id), format!("fixture-host:{case}"));
@@ -603,13 +902,63 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                     left_session_ids: Vec::new(),
                 });
             }
-            let evidence = proof(&f, Some("own answer"), Disposition::Executed);
-            let settlement = durable(&f, &evidence);
-            let turn = TurnKey::new(channel, row.user_msg_id, row.born_generation)
-                .with_episode_nonce(row.turn_nonce.as_deref());
-            record(&shared, &settlement, &evidence, turn, Some(&row), None).await;
+            if after_clear {
+                use crate::services::discord::turn_finalizer::terminal_handler::native_supply::{
+                    native_completion::hook_tests::HOLD_SETTLEMENT_LOCK, port,
+                };
+                use crate::services::tui_o::{shadow::SourceRange, writer::input_notices::NoticeOrigin};
+                use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+                let (key, actor) = b2b_active(&f, &shared).await;
+                supply_register(&f, &shared, key, Some(actor)).await;
+                let mut batch = b2b_batch(&f);
+                batch.generation = key.generation;
+                batch.binding_seq = 1;
+                let origin = NoticeOrigin {
+                    record: SourceRange { source: batch.binding.source.clone(), start: 0, end: batch.through },
+                    logical_session: "fixture-pane".into(),
+                    binding_seq: batch.binding_seq,
+                    execution_nonce: "incarnation-1".into(),
+                };
+                let capture = SupplyCapture::new(&f, &fixture.root.join("after-clear-store"), true);
+                let port = port(channel_id, shared.clone(), capture.bindings);
+                let lock_path = fixture.root.join("after-clear.lock");
+                let open_lock = || {
+                    std::fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap()
+                };
+                let lock = open_lock();
+                let first = HOLD_SETTLEMENT_LOCK
+                    .scope(lock.try_clone().unwrap(), await_within(
+                        port.inner.offer(batch.clone(), batch, 0, origin), WAIT_CAP,
+                    ))
+                    .await;
+                lock.unlock().unwrap();
+                assert_eq!(first, Err("native control history busy".into()));
+                let revision = f.history.native_classification_revision().unwrap();
+                HOLD_SETTLEMENT_LOCK
+                    .scope(lock.try_clone().unwrap(), await_within(port.inner.retry(), WAIT_CAP))
+                    .await;
+                assert!(matches!(open_lock().try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+                lock.unlock().unwrap();
+                assert_eq!(f.history.native_classification_revision().unwrap(), revision);
+                assert!(!cleanup_complete(&f));
+                assert!(on_disk(channel_id).is_some());
+                poll_within(async || {
+                    port.inner.retry().await;
+                    cleanup_complete(&f).then_some(()).ok_or_else(|| "AFTER_CLEAR cleanup pending".into())
+                }, Duration::from_secs(3), "retry AFTER_CLEAR at the same revision").await.unwrap();
+                let saved = f.history.native_settlement(NS, &f.ticket).unwrap();
+                assert!(saved.cleanup_complete);
+                assert_eq!(saved.outcome.unwrap().disposition, Disposition::Executed);
+            } else {
+                let evidence = proof(&f, Some("own answer"), Disposition::Executed);
+                let settlement = durable(&f, &evidence);
+                let turn = TurnKey::new(channel, row.user_msg_id, row.born_generation)
+                    .with_episode_nonce(row.turn_nonce.as_deref());
+                record(&shared, &settlement, &evidence, turn, Some(&row), None).await;
+            }
             let expected = match case {
-                "fresh" | "boot" => Some(run),
+                "after-clear" | "fresh" | "boot" => Some(run),
                 "rotated" => Some("moved-on".to_string()),
                 _ => None,
             };

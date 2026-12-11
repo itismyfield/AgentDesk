@@ -190,7 +190,7 @@ pub use {
         BUILTIN_SKILLS, escape_for_code_fence, extract_skill_description, filter_codex_tool_logs,
         format_for_discord_with_provider, format_for_discord_with_status_panel, format_tool_input,
         is_command_tool_name, normalize_empty_lines, shorten_path, strip_codex_tool_log_lines,
-        truncate_str,
+        truncate_chars, truncate_str,
     },
     crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name},
 };
@@ -276,6 +276,11 @@ pub(in crate::services::discord) use self::replace_long_message::{
     replace_long_message_raw_deferred_returning_receipt,
     replace_long_message_raw_with_outcome_returning_receipt,
 };
+
+#[path = "formatting/restart_marker.rs"]
+mod restart_marker;
+
+pub(in crate::services::discord) use self::restart_marker::replace_with_restart_marker;
 
 #[cfg(test)]
 mod relay_state_contract_refs {

@@ -6,6 +6,8 @@ mod attachment;
 
 use std::future::Future;
 use std::sync::Arc;
+#[cfg(any(test, feature = "test-support"))]
+use std::time::Duration;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GetMessages, MessageId};
@@ -34,6 +36,8 @@ pub struct GatewayPort {
     reply_to: Option<u64>,
     #[cfg(any(test, feature = "test-support"))]
     repost_base: Option<String>,
+    #[cfg(any(test, feature = "test-support"))]
+    settlement_look_delays: (Duration, Duration),
 }
 
 impl GatewayPort {
@@ -46,6 +50,8 @@ impl GatewayPort {
             reply_to: None,
             #[cfg(any(test, feature = "test-support"))]
             repost_base: None,
+            #[cfg(any(test, feature = "test-support"))]
+            settlement_look_delays: (confirm::FIRST_LOOK, confirm::LAST_LOOK),
         }
     }
 
@@ -60,6 +66,12 @@ impl GatewayPort {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_repost_base(mut self, base: String) -> Self {
         self.repost_base = Some(base);
+        self
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_settlement_look_delays(mut self, first: Duration, last: Duration) -> Self {
+        self.settlement_look_delays = (first, last);
         self
     }
 
@@ -130,6 +142,11 @@ fn owner_guarded(
 }
 
 impl DiscordPort for GatewayPort {
+    #[cfg(any(test, feature = "test-support"))]
+    fn settlement_look_delays(&self) -> (Duration, Duration) {
+        self.settlement_look_delays
+    }
+
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
         self.owner.as_ref().map(|scope| &scope.pool)
     }
@@ -147,7 +164,7 @@ impl DiscordPort for GatewayPort {
         let agy = self.agy_correlation.clone();
         let (bot_id, reply_to) = (self.bot_id, self.reply_to);
         async move {
-            let message = super::notification_policy::scoped_message(channel)
+            let message = serenity::CreateMessage::new()
                 .content(content)
                 .allowed_mentions(
                     crate::services::message_outbox::mentions::relay_allowed_mentions(),
@@ -207,33 +224,13 @@ impl DiscordPort for GatewayPort {
         owner_guarded(self.owner.clone(), channel, content, origin, request)
     }
 
-    fn post_unit(
+    fn post_origin_reply(
         &self,
         channel: u64,
         content: String,
         origin: Option<
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
-        kind: crate::services::tui_o::shadow::UnitKind,
-        thinking: bool,
-    ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        use super::notification_policy as policy;
-        let class = match thinking {
-            true => policy::NoticeClass::Progress,
-            false => policy::unit_class(kind),
-        };
-        policy::scoped(class, self.post_origin(channel, content, origin))
-    }
-
-    fn post_unit_reply(
-        &self,
-        channel: u64,
-        content: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
-        kind: crate::services::tui_o::shadow::UnitKind,
-        thinking: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         // A copy carries the reply, so `post` stays the sole request and Created response.
@@ -241,10 +238,7 @@ impl DiscordPort for GatewayPort {
             reply_to,
             ..self.clone()
         };
-        async move {
-            port.post_unit(channel, content, origin, kind, thinking)
-                .await
-        }
+        async move { port.post_origin(channel, content, origin).await }
     }
 
     fn mark_joined(&self, channel: u64, message: u64) -> impl Future<Output = ()> + Send + 'static {
@@ -252,7 +246,11 @@ impl DiscordPort for GatewayPort {
         async move {
             let (channel_id, message_id) = (ChannelId::new(channel), MessageId::new(message));
             let added = super::super::reaction_lifecycle::try_add_reaction_raw_detailed(
-                &http, channel_id, message_id, '➕',
+                &http,
+                channel_id,
+                message_id,
+                '➕',
+                "tui_o_joined",
             );
             if let Err(error) = added.await {
                 tracing::warn!(channel, message, %error, "[tui_o] joined mark not added");
@@ -267,11 +265,9 @@ impl DiscordPort for GatewayPort {
         origin: Option<
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
-        kind: crate::services::tui_o::shadow::UnitKind,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        use super::notification_policy as policy;
         let port = self.clone();
         let payload = caption.clone();
         let request = async move {
@@ -287,10 +283,7 @@ impl DiscordPort for GatewayPort {
             };
             attachment::post(&transport, channel, payload, bytes, filename).await
         };
-        policy::scoped(
-            policy::unit_class(kind),
-            owner_guarded(self.owner.clone(), channel, caption, origin, request),
-        )
+        owner_guarded(self.owner.clone(), channel, caption, origin, request)
     }
 
     fn history_after(
@@ -393,7 +386,6 @@ mod tests {
         use crate::services::discord::krx_tui_o_test_host::repost_io::{
             CHANNEL, Mock, reply, route_429,
         };
-        use crate::services::tui_o::shadow::UnitKind;
         use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 
         let mock = Mock::start(vec![route_429("0.01"), reply("200 OK", &[], "{}")]).await;
@@ -414,7 +406,6 @@ mod tests {
                 CHANNEL,
                 "caption".into(),
                 None,
-                UnitKind::ToolImage,
                 image.to_vec(),
                 "sample.png".into(),
             ),
@@ -466,47 +457,6 @@ mod tests {
             leases.try_acquire(7, 5).is_none(),
             "O got in while Legacy held it"
         );
-    }
-
-    #[tokio::test]
-    async fn secretary_channel_tool_cards_post_silently_while_replies_push() {
-        use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
-        use crate::services::tui_o::shadow::UnitKind;
-        let _live = crate::config_live_reload::test_live_guard(
-            crate::config::test_env_lock::acquire_shared_test_env_lock(),
-        );
-        let mut config = crate::config::Config::default();
-        config.discord.secretary_channels = vec!["72280900".into()];
-        crate::config_live_reload::install(config);
-        let created = serde_json::json!({
-            "id": "9001", "channel_id": "72280900", "content": "x", "timestamp": "2026-11-21T00:00:00+00:00",
-            "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null, "bot": true},
-            "edited_timestamp": null, "tts": false, "mention_everyone": false, "mentions": [],
-            "mention_roles": [], "attachments": [], "embeds": [], "pinned": false, "type": 0
-        })
-        .to_string();
-        let mock = Mock::start((0..3).map(|_| reply("200 OK", &[], &created)).collect()).await;
-        let http = serenity::HttpBuilder::new("fixture-token").proxy(mock.base.clone());
-        let port = GatewayPort::new(Arc::new(http.ratelimiter_disabled(true).build()), 42);
-        // A thinking unit is a Body, yet every one of its pieces is progress.
-        for (kind, thinking) in [
-            (UnitKind::Tool, false),
-            (UnitKind::Body, true),
-            (UnitKind::Body, false),
-        ] {
-            let outcome = port
-                .post_unit(72280900, format!("{kind:?}"), None, kind, thinking)
-                .await;
-            assert!(matches!(outcome, PostOutcome::Created(_)), "{kind:?}");
-        }
-        let flags: Vec<_> = mock
-            .requests()
-            .iter()
-            .map(|(_, body)| {
-                serde_json::from_slice::<serde_json::Value>(body).unwrap()["flags"].as_u64()
-            })
-            .collect();
-        assert_eq!(flags, [Some(4096), Some(4096), None]);
     }
 
     /// Posts to Discord. Run only on an approved test channel, with `ADK_O_ROUND_TRIP_TOKEN`

@@ -1,4 +1,4 @@
-//! Profile table and the dedicated agy login home for the `agy-headless` test cell.
+//! Profile table and the dedicated agy login home for the Antigravity test cells.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ const TUI_LIVE: Profile = Profile {
     provider_credentials: &[],
 };
 
-const AGY_HEADLESS: Profile = Profile {
+static AGY: Profile = Profile {
     providers: &["antigravity"],
     #[cfg(unix)]
     credentials: &[
@@ -46,12 +46,11 @@ const AGY_HEADLESS: Profile = Profile {
     provider_credentials: &[GEMINI_API_KEY],
 };
 
-/// Declarations without the agy profile name keep the original two-provider contract.
+/// Both Antigravity test profiles share the provider and credential contract.
 pub(super) fn profile(manifest: &Value) -> &'static Profile {
-    if manifest["profile"]["name"] == "agy-headless" {
-        &AGY_HEADLESS
-    } else {
-        &TUI_LIVE
+    match manifest["profile"]["name"].as_str() {
+        Some("agy-headless" | "agy-acp") => &AGY,
+        _ => &TUI_LIVE,
     }
 }
 
@@ -63,11 +62,15 @@ pub(super) struct AgyLogin {
 }
 
 impl AgyLogin {
-    /// The agy profile requires `<instances parent>/agy-login`; every other profile forbids it.
+    /// Both Antigravity profiles require `<instances parent>/agy-login`.
     pub(super) fn load(root: &Path, manifest: &Value) -> Result<Option<Self>, String> {
-        let agy = std::ptr::eq(profile(manifest), &AGY_HEADLESS);
+        let agy = std::ptr::eq(profile(manifest), &AGY);
         let Some(value) = manifest.get("agy_login") else {
-            return if agy { Err(rejected()) } else { Ok(None) };
+            return if agy {
+                Err(rejected("agy_login.missing"))
+            } else {
+                Ok(None)
+            };
         };
         let keys = ["mode", "login_home", "cli"];
         if !agy
@@ -77,9 +80,14 @@ impl AgyLogin {
                 .is_none_or(|v| v.len() != keys.len() || keys.iter().any(|k| !v.contains_key(*k)))
             || value["mode"] != "dedicated_home"
         {
-            return Err(rejected());
+            return Err(rejected("agy_login.schema"));
         }
-        let path = |key| value[key].as_str().map(PathBuf::from).ok_or_else(rejected);
+        let path = |key| {
+            value[key]
+                .as_str()
+                .map(PathBuf::from)
+                .ok_or_else(|| rejected("agy_login.path"))
+        };
         let (home, cli) = (path("login_home")?, path("cli")?);
         if root
             .parent()
@@ -87,11 +95,12 @@ impl AgyLogin {
             .map(|dev| dev.join("agy-login"))
             != Some(home.clone())
         {
-            return Err(rejected());
+            return Err(rejected("agy_login.layout"));
         }
         checked_path(&home)?;
         checked_path(&cli)?;
-        let metadata = std::fs::symlink_metadata(&cli).map_err(|_| rejected())?;
+        let metadata =
+            std::fs::symlink_metadata(&cli).map_err(|_| rejected("agy_login.cli_metadata"))?;
         #[cfg(unix)]
         let executable = {
             use std::os::unix::fs::PermissionsExt;
@@ -100,7 +109,7 @@ impl AgyLogin {
         #[cfg(not(unix))]
         let executable = true;
         if !metadata.is_file() || !executable {
-            return Err(rejected());
+            return Err(rejected("agy_login.cli"));
         }
         let api_key = root.join("credential").join(GEMINI_API_KEY);
         Ok(Some(Self { home, cli, api_key }))
@@ -127,14 +136,16 @@ impl AgyLogin {
             // agy itself creates this file empty on its first run.
             Ok(metadata) if metadata.is_file() && metadata.len() == 0 => return Ok(()),
             Ok(metadata) if metadata.is_file() && metadata.len() <= 1024 * 1024 => {}
-            _ => return Err(rejected()),
+            _ => return Err(rejected("agy_login.mcp_metadata")),
         }
-        let value: Value = serde_json::from_slice(&std::fs::read(&path).map_err(|_| rejected())?)
-            .map_err(|_| rejected())?;
+        let value: Value = serde_json::from_slice(
+            &std::fs::read(&path).map_err(|_| rejected("agy_login.mcp_read"))?,
+        )
+        .map_err(|_| rejected("agy_login.mcp_parse"))?;
         match value.as_object().map(|object| object.get("mcpServers")) {
             Some(None) => Ok(()),
             Some(Some(servers)) if servers.as_object().is_some_and(|map| map.is_empty()) => Ok(()),
-            _ => Err(rejected()),
+            _ => Err(rejected("agy_login.mcp_servers")),
         }
     }
 
@@ -165,25 +176,27 @@ fn read_private_credential(path: &Path) -> Result<Option<String>, String> {
         .open(path)
     {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        file => file.map_err(|_| rejected())?,
+        file => file.map_err(|_| rejected("agy_credential.open"))?,
     };
-    let metadata = file.metadata().map_err(|_| rejected())?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| rejected("agy_credential.metadata"))?;
     if !metadata.is_file()
         || metadata.mode() & 0o7777 != 0o600
         || metadata.uid() != unsafe { libc::geteuid() }
         || metadata.nlink() != 1
     {
-        return Err(rejected());
+        return Err(rejected("agy_credential.file"));
     }
     let mut value = String::new();
     file.take(4097)
         .read_to_string(&mut value)
-        .map_err(|_| rejected())?;
+        .map_err(|_| rejected("agy_credential.read"))?;
     if value.is_empty()
         || value.len() > 4096
         || value.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(rejected());
+        return Err(rejected("agy_credential.value"));
     }
     Ok(Some(value))
 }

@@ -198,7 +198,7 @@ pub(in crate::services::discord) fn native_boot_records_held(
                 {
                     return Err("native custody copy is not a file".into());
                 }
-                let bytes = fs::read(copy).map_err(|e| e.to_string())?;
+                let bytes = fs::read(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
                 if entry["sha256"].as_str() != Some(sha(&bytes).as_str()) {
                     return Err("native custody digest mismatch".into());
                 }
@@ -207,7 +207,7 @@ pub(in crate::services::discord) fn native_boot_records_held(
                     Ok(record) => record,
                     Err(error) => {
                         let channel = held_channel(&value, provider, &episode.file_name())?;
-                        held.insert(channel, error);
+                        held.insert(channel, format!("{}: {error}", copy.display()));
                         continue;
                     }
                 };

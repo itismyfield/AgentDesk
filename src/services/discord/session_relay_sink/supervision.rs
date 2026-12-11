@@ -47,6 +47,14 @@ pub(super) async fn run_idle_jsonl_relay_loop(
     shutdown: Arc<AtomicBool>,
     sink: Arc<SessionBoundDiscordRelaySink>,
 ) {
+    run_idle_jsonl_relay_loop_with_clock(shutdown, sink, || chrono::Utc::now().timestamp()).await;
+}
+
+pub(super) async fn run_idle_jsonl_relay_loop_with_clock(
+    shutdown: Arc<AtomicBool>,
+    sink: Arc<SessionBoundDiscordRelaySink>,
+    now_unix: impl Fn() -> i64,
+) {
     let registry = crate::services::cluster::session_registry::global_session_registry();
     let producers =
         crate::services::cluster::relay_producer_registry::global_relay_producer_registry();
@@ -181,7 +189,10 @@ pub(super) async fn run_idle_jsonl_relay_loop(
                 {
                     inflight.set_relay_owner_kind(super::inflight::RelayOwnerKind::None);
                 }
-                if !super::inflight::ownerless_external_input_inflight_is_stale(&inflight) {
+                if !inflight::rebind_reap::ownerless_external_input_inflight_is_stale_at(
+                    &inflight,
+                    now_unix(),
+                ) {
                     let decision = idle_jsonl_apply_active_inflight_gate(
                         &mut last_inflight_seen_at,
                         &matched,

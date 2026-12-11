@@ -40,7 +40,7 @@ export async function fetchDashboardBootstrap(): Promise<BootstrapData> {
 }
 
 export function fetchBootstrapSessions(): Promise<DispatchedSession[] | null> {
-  return safe(api.getDispatchedSessions(true), null as DispatchedSession[] | null);
+  return safe(api.getDispatchedSessions("live"), null as DispatchedSession[] | null);
 }
 
 export function fetchBootstrapStats(): Promise<DashboardStats | null> {

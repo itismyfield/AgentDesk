@@ -1,9 +1,35 @@
 //! Platform startup resource limits.
+
+#[cfg(unix)]
+pub(super) fn initialize_agy_ownership(
+    singleton: &crate::services::dcserver_singleton::Singleton,
+) -> Option<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot> {
+    let owner = singleton.recovery_root();
+    crate::services::stream_json_cli::child_ownership::initialize(
+        crate::config::runtime_root().as_deref(),
+        owner.as_ref(),
+    );
+    owner
+}
+
+use crate::services::skills_manifest_audit::{audit_skill_manifest_agents, manifest_audit_request};
+
+/// Keeps macOS allocator diagnostics, which dyld already applied to this process, out of every
+/// child it spawns. Runs first in startup, while dcserver is still single-threaded.
+#[cfg(unix)]
+fn drop_child_env() {
+    for key in ["MallocStackLogging", "MallocStackLoggingNoCompact"] {
+        // SAFETY: no other thread exists yet; tests hold the shared env lock.
+        unsafe { std::env::remove_var(key) };
+    }
+}
+
 /// Raise the process file-descriptor soft limit toward `desired`, clamped to
 /// the inherited hard limit. Best-effort: logs and continues on failure so the
 /// server never refuses to start over an rlimit tweak.
 #[cfg(unix)]
 pub(super) fn raise_fd_soft_limit(desired: u64) {
+    drop_child_env();
     // SAFETY: getrlimit/setrlimit with a valid resource id and a local rlimit
     // struct; no aliasing or lifetime concerns.
     unsafe {
@@ -67,22 +93,17 @@ pub(crate) fn spawn_skill_manifest_audit(config: &crate::config::Config, pool: &
     spawn_skill_manifest_audit_once(
         &STARTED,
         async move {
-            let request = crate::server::routes::skills_manifest_audit::manifest_audit_request(
-                &config, &pool,
-            )
-            .await;
-            tokio::task::spawn_blocking(move || {
-                crate::server::routes::skills_manifest_audit::audit_skill_manifest_agents(request)
-            })
-            .await
-            .map_or_else(
-                |error| {
-                    Some(format!(
-                        "skill manifest audit inspection_unavailable: {error}"
-                    ))
-                },
-                |report| report.warning(),
-            )
+            let request = manifest_audit_request(&config, &pool).await;
+            tokio::task::spawn_blocking(move || audit_skill_manifest_agents(request))
+                .await
+                .map_or_else(
+                    |error| {
+                        Some(format!(
+                            "skill manifest audit inspection_unavailable: {error}"
+                        ))
+                    },
+                    |report| report.warning(),
+                )
         },
         |message| tracing::warn!("{message}"),
     );

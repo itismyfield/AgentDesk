@@ -3,7 +3,8 @@ use crate::services::claude_tui::guarded_outcome::{self, OwnedWarmOutcome, Submi
 use crate::services::process::reaping::CommandReapExt;
 pub mod capability_probe;
 mod process_session_launch;
-pub use process_session_launch::execute_streaming_local_process;
+use process_session_launch::execute_streaming_local_process;
+mod headless_launch;
 
 #[cfg(unix)]
 pub mod tui_session_launch;
@@ -22,13 +23,14 @@ use crate::services::agent_protocol::{RuntimeHandoff, StreamMessage, is_valid_se
 use crate::services::claude_command::ClaudeCommandBuilder;
 use crate::services::claude_compact_context::{
     append_auto_compact_window_shell_env, apply_auto_compact_window_to_command,
-    claude_model_from_args, launch_auto_compact_window_for_session,
+    configured_launch_auto_compact_window,
 };
 #[cfg(unix)]
 use crate::services::claude_tui::hosting::{
     ClaudeTuiWarmFollowupOutcome, FollowupHost, emit_claude_tui_zero_harvest,
     try_claude_tui_warm_followup,
 };
+use crate::services::claude_tui::session::LaunchEffort;
 use crate::services::discord::replay_policy::live::{RawTap, Seen};
 use crate::services::process::{kill_child_tree, shell_escape};
 use crate::services::provider::restart_report_env::{
@@ -62,7 +64,10 @@ pub mod fresh_notice;
 #[cfg(unix)]
 pub mod herdr_return;
 #[cfg(unix)]
+pub mod herdr_stop_restored;
+#[cfg(unix)]
 pub mod herdr_turn;
+pub mod herdr_unanswered_stop;
 pub mod host_gate;
 #[cfg(unix)]
 pub mod session_handoff;
@@ -170,13 +175,9 @@ pub(crate) fn append_claude_mcp_config_arg(args: &mut Vec<String>, dispatch_type
     }
 }
 
-pub(crate) fn append_claude_fast_mode_arg(args: &mut Vec<String>, fast_mode_enabled: Option<bool>) {
-    let Some(enabled) = fast_mode_enabled else {
-        return;
-    };
-
-    args.push("--settings".to_string());
-    args.push(format!(r#"{{"fastMode":{enabled}}}"#));
+fn apply_headless_launch_env(command: &mut Command, effort: LaunchEffort<'_>) {
+    effort.apply_command_env(command);
+    apply_auto_compact_window_to_command(command, configured_launch_auto_compact_window());
 }
 
 fn build_tmux_launch_env_lines(
@@ -550,8 +551,7 @@ mod simple_launch_env_tests {
 }
 
 /// Execute a command using Claude CLI with streaming output
-/// If `system_prompt` is None, uses the default file manager system prompt.
-/// If `system_prompt` is Some(""), no system prompt is appended.
+/// A nonempty system prompt is appended to Claude's own system prompt.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_command_streaming(
     prompt: &str,
@@ -568,9 +568,8 @@ pub fn execute_command_streaming(
     model_override: Option<&str>,
     fast_mode_enabled: Option<bool>,
     effort: Option<&str>,
-    compact_percent: Option<u64>,
-    compact_lower_bound_tokens: u64,
-    _cache_ttl_minutes: Option<u32>,
+    _compact_percent: Option<u64>,
+    _compact_lower_bound_tokens: u64,
     dispatch_type: Option<&str>,
 ) -> Result<(), String> {
     debug_log("========================================");
@@ -594,64 +593,19 @@ pub fn execute_command_streaming(
         );
     session_selection.log_start("claude.execute_command_streaming");
 
-    let default_system_prompt = r#"You are a terminal file manager assistant. Be concise. Focus on file operations. Respond in the same language as the user.
-
-SECURITY RULES (MUST FOLLOW):
-- NEVER execute destructive commands like rm -rf, format, mkfs, dd, etc.
-- NEVER modify system files in /etc, /sys, /proc, /boot
-- NEVER access or modify files outside the current working directory without explicit user path
-- NEVER execute commands that could harm the system or compromise security
-- ONLY suggest safe file operations: copy, move, rename, create directory, view, edit
-- If a request seems dangerous, explain the risk and suggest a safer alternative
-
-BASH EXECUTION RULES (MUST FOLLOW):
-- All commands MUST run non-interactively without user input
-- Use -y, --yes, or --non-interactive flags (e.g., apt install -y, npm init -y)
-- Use -m flag for commit messages (e.g., git commit -m "message")
-- Disable pagers with --no-pager or pipe to cat (e.g., git --no-pager log)
-- NEVER use commands that open editors (vim, nano, etc.)
-- NEVER use commands that wait for stdin without arguments
-- NEVER use interactive flags like -i
-
-IMPORTANT: Format your responses using Markdown for better readability:
-- Use **bold** for important terms or commands
-- Use `code` for file paths, commands, and technical terms
-- Use bullet lists (- item) for multiple items
-- Use numbered lists (1. item) for sequential steps
-- Use code blocks (```language) for multi-line code or command examples
-- Use headers (## Title) to organize longer responses
-- Keep formatting minimal and terminal-friendly"#;
-
     // Tool whitelist policy deprecated (#794): Claude CLI is invoked without
     // `--allowed-tools` so all currently-available tools (e.g. `Monitor`) are exposed.
     // The `allowed_tools` parameter still flows through for logging/context only.
     let _ = allowed_tools;
-    let mut args = vec![
-        "-p".to_string(),
-        "--dangerously-skip-permissions".to_string(),
-        "--verbose".to_string(),
-        "--output-format".to_string(),
-        "stream-json".to_string(),
-    ];
-    append_claude_mcp_config_arg(&mut args, dispatch_type);
-    append_claude_fast_mode_arg(&mut args, fast_mode_enabled);
-
-    // Apply model override if specified (e.g. "opus", "sonnet", "haiku")
-    if let Some(model) = model_override {
-        args.push("--model".to_string());
-        args.push(model.to_string());
-    }
-
-    // Append system prompt based on parameter
-    let effective_prompt = match system_prompt {
-        None => Some(default_system_prompt),
-        Some("") => None,
-        Some(p) => Some(p),
-    };
-    if let Some(sp) = effective_prompt {
-        args.push("--append-system-prompt".to_string());
-        args.push(sp.to_string());
-    }
+    let effective_prompt = system_prompt.filter(|prompt| !prompt.is_empty());
+    let launch_effort = LaunchEffort::parse(effort)?;
+    let mut args = headless_launch::args(
+        dispatch_type,
+        fast_mode_enabled,
+        model_override,
+        effective_prompt,
+        launch_effort,
+    );
 
     // Resume session if available
     if let Some(sid) = session_id {
@@ -679,6 +633,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         model: model_override,
                         fast_mode: fast_mode_enabled,
                         effort,
+                        ..Default::default()
                     };
                     return execute_streaming_local_tui_tmux(
                         prompt,
@@ -689,7 +644,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         tmux_name,
                         teardown,
                         report_channel_id,
-                        report_provider,
+                        Default::default(),
                         launch,
                         effective_prompt,
                         hook_endpoint,
@@ -723,8 +678,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     teardown,
                     report_channel_id,
                     report_provider,
-                    compact_percent,
-                    compact_lower_bound_tokens,
+                    launch_effort,
                 );
             } else {
                 let (tmux_missing, pane_liveness) =
@@ -746,8 +700,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                         teardown,
                         report_channel_id,
                         report_provider,
-                        compact_percent,
-                        compact_lower_bound_tokens,
+                        launch_effort,
                     );
                 }
                 // Local without tmux → ProcessBackend (new path)
@@ -759,7 +712,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     sender,
                     cancel_token,
                     tmux_name,
-                    (compact_percent, compact_lower_bound_tokens),
+                    launch_effort,
                 );
             }
         }
@@ -775,7 +728,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                 sender,
                 cancel_token,
                 tmux_name,
-                (compact_percent, compact_lower_bound_tokens),
+                launch_effort,
             );
         }
     }
@@ -802,15 +755,6 @@ IMPORTANT: Format your responses using Markdown for better readability:
     }
 
     let spawn_start = std::time::Instant::now();
-    let auto_compact_window = launch_auto_compact_window_for_session(
-        &format!(
-            "claude-direct-{}",
-            session_id.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_string)
-        ),
-        model_override,
-        compact_percent,
-        compact_lower_bound_tokens,
-    );
     let mut builder = ClaudeCommandBuilder::for_legacy(&claude_bin, &resolution);
     {
         let command = builder.command_mut();
@@ -830,8 +774,6 @@ IMPORTANT: Format your responses using Markdown for better readability:
         if let Some(provider) = report_provider {
             command.env(RESTART_REPORT_PROVIDER_ENV, provider.as_str());
         }
-        // Pin the resolved compact window over the gateway environment.
-        apply_auto_compact_window_to_command(command, auto_compact_window);
         crate::services::process::configure_child_process_group(command);
     }
     let mut command = builder.into_command()?;
@@ -840,6 +782,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
         report_channel_id,
     )?;
     crate::services::provider_auth_profile::apply_overlay_to_command(&mut command, &overlay)?;
+    apply_headless_launch_env(&mut command, launch_effort);
 
     let mut child = command.spawn_reaping().map_err(|e| {
         debug_log(&format!(
@@ -1178,6 +1121,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     }
                     StreamMessage::TmuxReady { .. }
                     | StreamMessage::RuntimeReady { .. }
+                    | StreamMessage::ProviderProcessResumed { .. }
                     | StreamMessage::ProcessReady { .. } => {
                         debug_log(
                             "  >>> TmuxReady/RuntimeReady/ProcessReady (ignored in direct execution)",
@@ -1186,9 +1130,7 @@ IMPORTANT: Format your responses using Markdown for better readability:
                     StreamMessage::OutputOffset { offset } => {
                         debug_log(&format!("  >>> OutputOffset: {offset}"));
                     }
-                    StreamMessage::Thinking { .. } => {
-                        debug_log("  >>> Thinking block received");
-                    }
+                    StreamMessage::Thinking { .. } => debug_log("  >>> Thinking block received"),
                 }
 
                 // Send message to channel
@@ -1501,6 +1443,7 @@ pub(crate) fn fresh_claude_tui_session_resolution(
 fn recover_claude_tui_session_resolution_from_runtime_binding(
     tmux_session_name: &str,
     requested_session_id: Option<&str>,
+    project: Option<(&std::path::Path, Option<&std::path::Path>)>,
 ) -> Option<ClaudeTuiSessionResolution> {
     let binding =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name)?;
@@ -1520,8 +1463,24 @@ fn recover_claude_tui_session_resolution_from_runtime_binding(
     {
         return None;
     }
-    let transcript_path = std::path::PathBuf::from(binding.output_path);
-    if !transcript_path.exists() {
+    let mut transcript_path = std::path::PathBuf::from(binding.output_path);
+    // A restored cursor can pair the pane's session with another native session's file.
+    let mismatched = transcript_path
+        .extension()
+        .is_some_and(|ext| ext == "jsonl")
+        && transcript_path
+            .file_stem()
+            .is_some_and(|stem| stem != session_id);
+    if mismatched {
+        let (working_dir, claude_home) = project?;
+        use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+        transcript_path = claude_transcript_path(working_dir, session_id, claude_home).ok()?;
+    }
+    // An absent path from the binding alone still needs observation. A repaired path
+    // comes from the current project's transcript layout and can be created by the pane.
+    if !transcript_path.is_file()
+        && !(mismatched && matches!(transcript_path.try_exists(), Ok(false)))
+    {
         return None;
     }
     Some(ClaudeTuiSessionResolution {
@@ -1573,7 +1532,22 @@ pub(crate) fn resolve_live_claude_tui_session(
             } else {
                 session_id
             },
+            Some((working_dir, claude_home)),
         )
+        .or_else(|| {
+            // The restored selector can name an older session whose transcript is gone.
+            (substitution.is_some() && !superseded)
+                .then(|| {
+                    recover_claude_tui_session_resolution_from_runtime_binding(
+                        tmux_session_name,
+                        None,
+                        Some((working_dir, claude_home)),
+                    )
+                })
+                .flatten()
+        })
+        && (recovered.session_id != resolution.session_id
+            || recovered.transcript_path != resolution.transcript_path)
     {
         tracing::warn!(
             tmux_session_name,
@@ -1659,7 +1633,7 @@ fn execute_streaming_local_tui_tmux(
     tmux_session_name: &str,
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
-    _report_provider: Option<ProviderKind>,
+    resumed_start_clock: session_handoff::ResumedStartClock<'_>,
     launch: crate::services::claude_tui::session::ClaudeTuiLaunchSettings<'_>,
     system_prompt: Option<&str>,
     hook_endpoint: String,
@@ -1681,7 +1655,7 @@ fn execute_streaming_local_tui_tmux(
         crate::services::provider_auth_profile::overlay_shell_env_lines(&auth_overlay)?;
     // The account's own home holds its sessions; the selector and the launch context read it.
     let claude_home = auth_overlay.home.as_deref();
-    let session_exists = host_gate::session_exists(tmux_session_name)?;
+    let session_exists = tui_session_launch::presence(tmux_session_name, report_channel_id)?;
     let profile_matches = crate::services::tmux_common::tmux_session_auth_profile_matches(
         tmux_session_name,
         &auth_overlay.profile_id,
@@ -1800,7 +1774,13 @@ fn execute_streaming_local_tui_tmux(
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();
-        session_handoff::await_resumed_start(starts, &resolved_session_id, nonce, cancel)?;
+        session_handoff::await_resumed_start(
+            starts,
+            &resolved_session_id,
+            nonce,
+            cancel,
+            resumed_start_clock,
+        )?;
     }
 
     let _ = sender.send(StreamMessage::Init {
@@ -1852,7 +1832,7 @@ pub fn tmux_tui_turn_for_tests(
         tmux_session_name,
         Some(teardown),
         channel,
-        None,
+        Default::default(),
         Default::default(),
         None,
         endpoint,
@@ -2294,8 +2274,7 @@ fn execute_streaming_local_tmux(
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
     report_provider: Option<ProviderKind>,
-    compact_percent: Option<u64>,
-    compact_lower_bound_tokens: u64,
+    launch_effort: LaunchEffort<'_>,
 ) -> Result<(), String> {
     host_gate::tmux_turn_admitted(tmux_session_name)?;
     let publisher_observation =
@@ -2325,7 +2304,7 @@ fn execute_streaming_local_tmux(
     let args = if profile_matches {
         args
     } else {
-        fresh_args = process_session_launch::without_resume_arg(args);
+        fresh_args = crate::services::claude_command::without_resume_arg(args);
         &fresh_args
     };
     let output_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
@@ -2460,7 +2439,7 @@ fn execute_streaming_local_tmux(
     } else if startup_plan == LocalTmuxStartupPlan::RecreateStaleSession
         && should_preserve_live_reused_provider_session(resume_session_id, has_live_pane)
     {
-        // Parity with the Codex (codex.rs) and Qwen (qwen.rs) guards: refuse to
+        // Parity with the Codex guard: refuse to
         // kill a still-live pane that was deliberately selected for provider-
         // session reuse just because its wrapper I/O files are momentarily
         // missing (e.g. a dcserver restart lost /tmp, or runtime files were GC'd).
@@ -2557,20 +2536,15 @@ fn execute_streaming_local_tmux(
     let escaped_args: Vec<String> = args.iter().map(|a| shell_escape(a)).collect();
     let script_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "sh");
 
-    let auto_compact_window = launch_auto_compact_window_for_session(
-        tmux_session_name,
-        claude_model_from_args(args),
-        compact_percent,
-        compact_lower_bound_tokens,
-    );
     let mut env_lines = build_tmux_launch_env_lines(
         resolution.exec_path.as_deref(),
         report_channel_id,
         report_provider,
-        auto_compact_window,
+        configured_launch_auto_compact_window(),
     );
     env_lines.push_str(&auth_env_lines);
     env_lines.push_str(&prepared.env_lines());
+    launch_effort.append_shell_env(&mut env_lines);
 
     let mut escaped_claude_bin = String::new();
     claude_bin.append_shell_escaped_to(&mut escaped_claude_bin);
@@ -2828,7 +2802,7 @@ mod local_tmux_lifecycle_tests {
 
     #[test]
     fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
-        // Parity with codex.rs / qwen.rs: a live pane selected for reuse (valid,
+        // Parity with codex.rs: a live pane selected for reuse (valid,
         // non-empty resume id) must be preserved even though the classifier
         // labels it RecreateStaleSession because its wrapper I/O files are gone.
         assert!(should_preserve_live_reused_provider_session(
@@ -2940,6 +2914,7 @@ mod local_tmux_lifecycle_tests {
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
             &tmux_session_name,
             Some(&session_id),
+            None,
         )
         .expect("recover binding");
 
@@ -2973,6 +2948,7 @@ mod local_tmux_lifecycle_tests {
         let recovered = recover_claude_tui_session_resolution_from_runtime_binding(
             &tmux_session_name,
             Some(&requested_session_id),
+            None,
         );
 
         assert!(recovered.is_none());
@@ -3098,7 +3074,7 @@ mod local_tmux_lifecycle_tests {
 
         // A live routine pane resumes its OWN conversation, never the user's.
         let routine =
-            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None, None)
                 .expect("routine binding recovers");
         assert_eq!(routine.session_id, routine_session_id);
         assert_ne!(
@@ -3113,14 +3089,14 @@ mod local_tmux_lifecycle_tests {
         assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&routine_tmux));
 
         assert!(
-            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&routine_tmux, None, None)
                 .is_none(),
             "with its own binding cleared the routine must start fresh, not adopt the user's"
         );
 
         // The canonical DM binding is untouched: the user's next turn still resumes.
         let canonical =
-            recover_claude_tui_session_resolution_from_runtime_binding(&canonical_tmux, None)
+            recover_claude_tui_session_resolution_from_runtime_binding(&canonical_tmux, None, None)
                 .expect("canonical binding survives the routine clear");
         assert_eq!(canonical.session_id, canonical_session_id);
         assert_eq!(canonical.transcript_path, canonical_transcript.path());
@@ -3512,7 +3488,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
   ⏵⏵ bypass permissions on"
@@ -3549,7 +3525,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"
@@ -3586,7 +3562,7 @@ mod claude_tui_session_resolution_tests {
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up that just submitted
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up that just submitted
 ─────────────────────────────────────────────────────────────────────────────
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
   ⏵⏵ bypass permissions on"

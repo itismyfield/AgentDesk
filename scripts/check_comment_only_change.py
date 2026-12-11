@@ -163,6 +163,14 @@ def check(base_ref: str, head_ref: str, allow_non_rust: bool) -> int:
     if head_ref != WORKING_TREE:
         diff_args.append(head_ref)
     entries = parse_name_status(git(*diff_args))
+    if head_ref == WORKING_TREE:
+        # git diff omits untracked files. Treat them as additions, keeping
+        # Git's ignore rules and NUL-delimited paths intact.
+        entries.extend(
+            ("A", path, path)
+            for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+            if path
+        )
 
     rust = [entry for entry in entries if entry[2].endswith(".rs")]
     other = [entry for entry in entries if not entry[2].endswith(".rs")]

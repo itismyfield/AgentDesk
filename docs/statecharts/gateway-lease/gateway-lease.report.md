@@ -59,6 +59,23 @@ states (1,351 generated) without an error. Removing the holder check at startup 
 Not modeled: the handback breaker (`gateway_handback_breaker.rs`). It suppresses the keepalive yield after dense empty handbacks; on 11-23 no handback happened, so the breaker was not involved.
 The preferred node's restart-pending standby (`gateway_lease.rs:304-311`) is not modeled either. That standby retries without advertising a waiter.
 
+## SIGTERM during a preferred lease wait (#8386)
+
+In `GatewayBootShutdownMultiStuckLease.cfg`, another provider handles SIGTERM
+while Claude waits for a gateway held elsewhere. The holder need not yield, so
+`BarrierEnds` fails in the original configuration. With
+`GatewayBootShutdownMultiStuckLeaseAfter.cfg`, the preferred waiter sees the
+process mark and gives up its slot. TLC passes both `BarrierEnds` and
+`MarkedLeaseStops`. `GatewayBootShutdownMultiLeaseFail.cfg` reproduces the
+separate failed-acquisition gap. `GatewayBootShutdownMultiLeaseFailAfter.cfg`
+checks that the last provider exits in either release order. A failed
+acquisition reads the mark after taking the last slot.
+
+The Rust subprocess test keeps the PostgreSQL holder in the parent. The child
+observes the held attempt, receives one OS SIGTERM, verifies that Claude's
+local waiter is withdrawn and that it consumed one slot, then exits when the
+last provider handles the same mark.
+
 ## Foreign O intake (#8487)
 
 The model follows one original received on N while it holds the gateway. Discord
@@ -107,7 +124,7 @@ paths below.
 | Gateway boot, standby, handback and shutdown | `src/services/discord/runtime_bootstrap.rs:366` selects the boot lease path. `src/services/discord/runtime_bootstrap.rs:467` starts standby retry. `src/services/discord/runtime_bootstrap/gateway_lease.rs:730` requests release via the keepalive. `src/services/discord/runtime_bootstrap/gateway_lease.rs:752` owns the keepalive loop and `src/services/discord/runtime_bootstrap/shutdown.rs:5` owns signal shutdown. |
 | PG execution observation at boot and refresh | `src/services/discord/runtime_bootstrap.rs:274` prepares the observation. `src/services/discord/runtime_bootstrap/owner_cleanup.rs:98` refreshes it. `src/services/discord/runtime_bootstrap/owner_execution.rs:115` installs it at boot, `src/services/discord/runtime_bootstrap/owner_execution.rs:197` suspends on a remote observation and `src/services/discord/runtime_bootstrap/owner_execution.rs:202` and `src/services/discord/runtime_bootstrap/owner_execution.rs:238` resume or install the local view. |
 | Gateway live text and busy-inject | `src/services/discord/router/intake_gate/gate.rs:38` stops the remote input at the gateway. The early check also protects the busy branch at `src/services/discord/router/intake_gate.rs:993`. |
-| Gateway attachments and direct text dispatch | `src/services/discord/router/intake_gate.rs:639` handles attachment admission. `src/services/discord/router/intake_dispatch.rs:594` and `src/services/discord/router/intake_dispatch.rs:626` admit before moving the O checkpoint. `src/services/discord/router/intake_dispatch.rs:647` handles nonlocal attachments. `src/services/discord/router/intake_dispatch.rs:692` preserves the checkpoint on a writer block and `src/services/discord/router/intake_dispatch/notice.rs:33` returns silently for a remote O writer. |
+| Gateway attachments and direct text dispatch | `src/services/discord/router/intake_gate.rs:639` handles attachment admission. `src/services/discord/router/intake_dispatch.rs:594` and `src/services/discord/router/intake_dispatch.rs:626` admit before moving the O checkpoint. `src/services/discord/router/intake_dispatch.rs:647` handles nonlocal attachments. `src/services/discord/router/intake_dispatch.rs:304` preserves the checkpoint on a writer block and `src/services/discord/router/intake_dispatch/notice.rs:33` returns silently for a remote O writer. |
 | Boot history catch-up | `src/services/discord/runtime_bootstrap/recovery_flush.rs:43` runs the boot sweep through `src/services/discord/catch_up/tenure_gate.rs:14`. Provisional tenure schedules a retry at `src/services/discord/catch_up/tenure_gate.rs:30`. |
 | Periodic catch-up | `src/services/discord/runtime_bootstrap/framework_setup.rs:117` starts the periodic job, which calls catch-up at `src/services/discord/runtime_bootstrap/spawns.rs:578`. |
 | Queue-drain catch-up | `src/services/discord/runtime_bootstrap/shared_data.rs:5` wires the retry entry at `src/services/discord/catch_up.rs:416`. |
@@ -132,3 +149,67 @@ retains its ordinary receipt path at
 `src/services/discord/turn_finalizer/terminal_handler.rs:565`. The warning
 tests and the superseded remote-refusal test have removal entries in
 `scripts/ci/test-removal-justifications.txt`.
+
+## Agy print ownership (#8621, S1)
+
+[`AgyPrintOwnership.cfg`](AgyPrintOwnership.cfg) checks that prior-generation
+groups are gone before accepting agy print work, live local groups retain an
+ownership record, and stop requests exclude the other node, other roots and
+unmarked groups.
+
+| Model action | Runtime path |
+| --- | --- |
+| `Boot`, `Accept`, `Hold` | `dcserver::startup::initialize_agy_ownership` runs after singleton acquisition and before intake. `child_ownership::unix::recover` holds agy print admission if it cannot confirm a selected group's exit. |
+| `Record`, `Spawn` | `Guardian::start` durably publishes the owner and FIFO identity before `child_ownership::unix::spawn` admits the provider to the group. The standard, routine and recorded agy dialects share the runner. |
+| `Request`, `GroupExits` | `stop_group` verifies the FIFO identity and writes the run nonce. The guardian sends the signal to its own process group. |
+| `Confirm`, `Retire` | `group_is_live` checks for surviving members before `retire` removes the record. The ACP child path shares the bounded wait helper and retains its PID identity probe. |
+
+`agy_print_restart_reclaims_the_previous_group_before_running_a_turn`
+launches a real provider fixture and its tool, kills its runtime, and boots
+under the same root. It also keeps an unmarked orphan and a live second runtime
+as controls, then cancels a recorded turn and checks its terminal spool entry.
+
+Boot logs include PPID-1 agy print counts before and after recovery and counts
+for unmarked, retired and held cases. The PPID-1 count on deployed nodes remains
+an operational check.
+
+## Keepalive transport loss during an active gateway
+
+```mermaid
+stateDiagram-v2
+    [*] --> Owned
+    Owned --> Unknown: Keepalive socket fails and admission closes
+    Unknown --> Unknown: DB unavailable or holder unverified
+    Unknown --> Unknown: Previous backend PID and start time still hold the lock
+    Unknown --> Unknown: Conflicting holder released before inspection
+    Unknown --> Owned: PostgreSQL grants a fresh session to this gateway runtime
+    Unknown --> Lost: PostgreSQL shows a different holder
+    Lost --> RestartRequested: Self-fence requests a process restart
+```
+
+`run_bot_spawn_gateway_lease_keepalive` in `src/services/discord/runtime_bootstrap/gateway_lease.rs` owns these transitions. In `Unknown`, the writer admission gate is closed and the hosted writer remains in process. A fresh grant reopens the gate and restarts the provisional history tenure for a non-preferred gateway. Only an observed different holder in this recovery path calls `self_fence_gateway`. The voluntary handback also self-fences after releasing the lease. A same-process socket can see EOF before PostgreSQL observes the upstream close, so one failed `pg_try_advisory_lock` cannot identify the holder as a peer.
+
+The December 8 incidents at 16:39 and 19:50 KST coincided with `deploy-release.sh` restarting the loopback PostgreSQL SSH tunnel at `127.0.0.1:15432`, about two minutes before stopping the old `dcserver`. The LaunchAgent restart closed all four provider sockets. The release build preceded this step. `AdvisoryLockLease` opens a dedicated `PgConnection` from the pool's connection options, so pooled idle eviction, maximum lifetime, and checkout probes do not apply to those sessions. The tunnel phase now keeps a loaded LaunchAgent when the installed executable wrapper and plist match and the canonical SQL probe succeeds. [Incident timeline](https://github.com/itismyfield/AgentDesk/issues/8829#issuecomment-7517014285)
+
+### Lease state after a client-side socket EOF
+
+`GatewayTenureQueue.tla` models a keepalive failure as a client-side EOF. `NLose` moves the gateway to `Unknown` (`nLost`, which closes `NActive`) while `lease` stays `"N"`: the previous backend still holds the lock. `NBackendEnd` frees the lock once PostgreSQL ends that backend, and only then can `NReacquire` or `PAcquire` take it. Earlier, `NLose` set `lease = "free"` at once, so the preferred node could acquire before PostgreSQL saw the close.
+
+TLC 1.7.4 checked the 18 `GatewayTenureQueue` configurations on WSL (`java -workers 2`) before and after this change. Every configuration has the same verdict and the same first violated rule:
+
+| Result | Configurations (distinct states after the change) |
+| --- | --- |
+| No error | `Design` 4,416; `DesignNoExec` 2,540; `DesignRefused` 6,088; `RepairFailover` 5,876; `Slice1Handback` 1,676 |
+| `NoHandledRequeue` (expected) | `Main`, `MainHandback`, `MainNoExec`, `NoGate`, `DesignSlowBoot`, `DesignPReturns`, `Slice1Failover`, `Slice1FailoverFrontGuard` |
+| Other expected violations | `DesignKnownGaps` `NoReverseDuplicate`; `DesignKnownGapsFrontGuard` `NoLiveLeftDuplicate`; `R1Refused` `NewInputServed`; `R3Handback`, `R3HandbackNoExec` `NoLeaselessRetryBlock` |
+
+After the reacquire attempt is refused, the holder lookup opens its own connection from the pool's options (`gateway_lease_diagnostics::read_holder`). Because of that, a saturated `PgPool` cannot hide a peer holder, and the keepalive still self-fences.
+
+### Post-deploy observation
+
+Watch the next three deploys that ship a release build together with the PostgreSQL tunnel phase. For each deploy, list every custody notice the watch posted (`intake_notice_posted`, or a `Posted` journal entry). Each notice must meet one of these conditions:
+
+- If its input was delivered or cancelled, the notice is gone from Discord. Proof is a successful deletion (`intake_notice_cleared`, or a `Cleared` journal entry) plus a Discord history read showing the message is absent.
+- If its input is still held, the notice is still visible.
+
+`DeleteUnavailable` (for example, a 403) does not count as a pass. It means the notice may still be visible, so the Discord history read decides that case. Any delivered or cancelled input whose notice is still visible fails the deploy. So does any `intake_notice_cleared` logged before the owner settled or cleared that input. One failure means the boot-custody change is not done.

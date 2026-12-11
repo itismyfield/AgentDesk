@@ -276,18 +276,15 @@ async fn admitted_custody_holds_until_real_resume_then_preserves_fifo_pg() {
     assert_eq!(
         delivered
             .iter()
-            .filter(|call| call.starts_with("POST ")
-                && call.contains("/messages")
-                && call.contains(BODY))
+            .filter(|call| call.starts_with("POST ") && call.contains("/messages"))
             .count(),
-        1,
-        "the real custody adapter must publish its admitted body once: {delivered:?}"
+        0,
+        "the captured answer is retired, so no body or empty-response notice is posted: {delivered:?}"
     );
     assert!(
         !custody_path(&fixture, &key).exists(),
-        "only the real successful adapter may settle custody"
+        "the replay must settle custody"
     );
-    // The bounded recovery reader is outside this oracle; the POST proves its source-only body.
     let after_resume = old_io.stats();
     assert_eq!(after_resume.advance_commits, 0);
     assert!(!readiness(&fixture).await);

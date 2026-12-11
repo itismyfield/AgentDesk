@@ -11,7 +11,6 @@ use super::policy::{
     OrgAgentInput, OrgChannelInput, RecoveryConfigWire, build_recovery_catalog,
     load_org_recovery_catalog_from_yaml, validate_distinct_fallback_agent,
 };
-use super::restore::{RestoreSessionMode, format_restore_packet, session_mode_for_provider};
 use super::{ObserveInput, RecoveryRuntime};
 
 pub(super) const CHANNEL: &str = "1486723324259340408";
@@ -36,7 +35,7 @@ fn agent(
     OrgAgentInput {
         id: id.to_string(),
         provider: Some(provider.to_string()),
-        model: Some("grok-4.6".to_string()),
+        model: Some("recovery-test-model".to_string()),
         workspace: workspace.map(ToOwned::to_owned),
         auth_profile: "default".into(),
         recovery,
@@ -59,7 +58,7 @@ pub(super) fn enabled_runtime() -> RecoveryRuntime {
         &[
             agent(
                 "claude",
-                "grok",
+                "antigravity",
                 Some("/primary-workspace"),
                 Some(enabled_recovery("monitoring")),
             ),
@@ -130,7 +129,7 @@ fn replacing_or_clearing_catalog_preserves_the_active_lease_until_restore_ack() 
         .note_fallback_progress(CHANNEL, CheckpointEventKind::Complete, compact("done"))
         .unwrap();
     runtime
-        .try_restore_owner(CHANNEL, &ProviderKind::Grok, true, false)
+        .try_restore_owner(CHANNEL, &ProviderKind::Antigravity, true, false)
         .unwrap();
     assert!(!runtime.allows_cli_turn(CHANNEL, "claude"));
     assert!(runtime.fallback_prompt_prefix(CHANNEL).is_none());
@@ -153,11 +152,11 @@ fn recovery_catalog_rejects_same_provider_with_the_same_account() {
         &[
             agent(
                 "claude",
-                "grok",
+                "antigravity",
                 Some("/primary-workspace"),
                 Some(enabled_recovery("backup")),
             ),
-            agent("backup", "grok", Some("/fallback-workspace"), None),
+            agent("backup", "antigravity", Some("/fallback-workspace"), None),
         ],
         &[channel("claude", Some(enabled_recovery("backup")))],
     )
@@ -228,7 +227,7 @@ fn rejected_checkpoint_does_not_advance_the_wal_frontier() {
 fn test_001_recovery_off_timeout_writes_zero_wal_and_does_not_spawn_fallback() {
     let catalog = build_recovery_catalog(
         &[
-            agent("claude", "grok", Some("/primary-workspace"), None),
+            agent("claude", "antigravity", Some("/primary-workspace"), None),
             agent("monitoring", "codex", None, None),
         ],
         &[channel("claude", None)],
@@ -438,7 +437,7 @@ fn test_004_lock_gives_fallback_allow_owner_skip_fallback_http_no_mailbox_handof
         .expect("fallback spawn");
     acknowledge(&mut runtime);
     assert_eq!(
-        runtime.channel_recovery_intake(&ProviderKind::Grok, CHANNEL),
+        runtime.channel_recovery_intake(&ProviderKind::Antigravity, CHANNEL),
         Some(RecoveryIntake::Skip)
     );
     assert_eq!(
@@ -554,7 +553,7 @@ fn test_007_fallback_prompt_last_n_seq_order_restore_uses_latest_owner_retakes()
     assert!(!runtime.allows_cli_turn(CHANNEL, "claude"));
     acknowledge(&mut runtime);
     assert_eq!(
-        runtime.channel_recovery_intake(&ProviderKind::Grok, CHANNEL),
+        runtime.channel_recovery_intake(&ProviderKind::Antigravity, CHANNEL),
         None
     );
     assert_eq!(
@@ -570,7 +569,7 @@ fn test_008_fallback_equals_primary_or_missing_agent_fails_org_load() {
     let same = build_recovery_catalog(
         &[agent(
             "claude",
-            "grok",
+            "antigravity",
             None,
             Some(enabled_recovery("claude")),
         )],
@@ -581,7 +580,7 @@ fn test_008_fallback_equals_primary_or_missing_agent_fails_org_load() {
     let missing = build_recovery_catalog(
         &[agent(
             "claude",
-            "grok",
+            "antigravity",
             None,
             Some(enabled_recovery("monitoring")),
         )],
@@ -592,7 +591,7 @@ fn test_008_fallback_equals_primary_or_missing_agent_fails_org_load() {
     let yaml = r#"
 agents:
   claude:
-    provider: grok
+    provider: antigravity
     recovery:
       enabled: true
       fallback_agent_id: claude
@@ -620,7 +619,7 @@ fn test_010_owner_healthy_without_fallback_inflight_restores_from_wal() {
     acknowledge(&mut runtime);
     assert!(
         runtime
-            .try_restore_owner(CHANNEL, &ProviderKind::Grok, true, true)
+            .try_restore_owner(CHANNEL, &ProviderKind::Antigravity, true, true)
             .is_none(),
         "must not steal the channel while fallback inflight is live"
     );
@@ -636,25 +635,25 @@ fn test_010_owner_healthy_without_fallback_inflight_restores_from_wal() {
     );
     assert!(
         runtime
-            .try_restore_owner(CHANNEL, &ProviderKind::Grok, false, false)
+            .try_restore_owner(CHANNEL, &ProviderKind::Antigravity, false, false)
             .is_none()
     );
     assert!(
         runtime
-            .try_restore_owner(CHANNEL, &ProviderKind::Grok, true, false)
+            .try_restore_owner(CHANNEL, &ProviderKind::Antigravity, true, false)
             .is_none()
     );
     runtime
         .note_fallback_progress(CHANNEL, CheckpointEventKind::Complete, compact("done"))
         .unwrap();
     let plan = runtime
-        .try_restore_owner(CHANNEL, &ProviderKind::Grok, true, false)
+        .try_restore_owner(CHANNEL, &ProviderKind::Antigravity, true, false)
         .expect("owner healthy restore");
     assert!(plan.packet.contains("to=claude"));
     assert!(plan.packet.contains("Goal:"));
     acknowledge(&mut runtime);
     assert_eq!(
-        runtime.channel_recovery_intake(&ProviderKind::Grok, CHANNEL),
+        runtime.channel_recovery_intake(&ProviderKind::Antigravity, CHANNEL),
         None
     );
     assert_eq!(
@@ -675,7 +674,7 @@ fn test_010_owner_healthy_without_fallback_inflight_restores_from_wal() {
         .expect("rate-limit spawn");
     assert!(
         rate_limited
-            .try_restore_owner(CHANNEL, &ProviderKind::Grok, true, false)
+            .try_restore_owner(CHANNEL, &ProviderKind::Antigravity, true, false)
             .is_none(),
         "rate-limit fallback must keep exclusive intake until fallback completes"
     );
@@ -696,7 +695,7 @@ fn test_010_owner_healthy_without_fallback_inflight_restores_from_wal() {
         .unwrap();
     assert!(
         rate_limited
-            .try_restore_owner(CHANNEL, &ProviderKind::Grok, true, false)
+            .try_restore_owner(CHANNEL, &ProviderKind::Antigravity, true, false)
             .is_some()
     );
 }
@@ -704,7 +703,7 @@ fn test_010_owner_healthy_without_fallback_inflight_restores_from_wal() {
 #[test]
 fn test_009_dual_processing_fails() {
     let mut runtime = enabled_runtime();
-    let owner = ProviderKind::Grok;
+    let owner = ProviderKind::Antigravity;
     let fallback = ProviderKind::Codex;
     assert!(!dual_processing(
         true,
@@ -738,22 +737,4 @@ fn test_009_dual_processing_fails() {
         false,
         Some(RecoveryIntake::Allow)
     ));
-}
-
-#[test]
-fn opencode_restore_is_always_fresh_packet() {
-    assert_eq!(
-        session_mode_for_provider(&ProviderKind::from_str_or_unsupported("opencode")),
-        RestoreSessionMode::Fresh
-    );
-    let packet = format_restore_packet(
-        "arc_test",
-        "monitoring",
-        "claude",
-        &CheckpointPayload::compact("claude", "g", "p", "d", vec!["f.rs".into()], "n", "u"),
-        false,
-        "failed summary",
-    );
-    assert!(packet.contains("Fallback outcome: failed — failed summary"));
-    assert!(packet.contains("Files: f.rs"));
 }

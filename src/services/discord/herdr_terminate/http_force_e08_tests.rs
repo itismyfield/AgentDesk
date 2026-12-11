@@ -126,7 +126,6 @@ impl Node {
             "SELECT status, retry_count::BIGINT FROM task_dispatches WHERE id <> ALL($1) ORDER BY created_at",
         )
         .bind(vec![DISPATCH, SUCCESSOR]);
-        let run = sqlx::query_scalar("SELECT status FROM auto_queue_runs WHERE id = $1").bind(RUN);
         let queued = match self.shared.mailbox_peek(channel()) {
             Some(_) => test_queue::queued_texts(&self.shared, channel()).await,
             None => Vec::new(),
@@ -135,12 +134,20 @@ impl Node {
             session: session.fetch_one(&self.pool).await.unwrap(),
             dispatches: dispatches.fetch_all(&self.pool).await.unwrap(),
             retries: retries.fetch_all(&self.pool).await.unwrap(),
-            run: run.fetch_one(&self.pool).await.unwrap(),
+            run: self.run_status().await,
             queued,
             row: herdr::row(&self.pool, &self.key).await,
             held: herdr::held(),
             writes: rig.writes(),
         }
+    }
+
+    async fn run_status(&self) -> String {
+        sqlx::query_scalar("SELECT status FROM auto_queue_runs WHERE id = $1")
+            .bind(RUN)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
 
     /// The production router as the node `holder` serves it.
@@ -161,11 +168,7 @@ impl Node {
 /// The run's status, read after waiting long enough for a spawned activation to have run.
 async fn run_after_activation(node: &Node) -> String {
     tokio::time::sleep(Duration::from_millis(3_500)).await;
-    sqlx::query_scalar("SELECT status FROM auto_queue_runs WHERE id = $1")
-        .bind(RUN)
-        .fetch_one(&node.pool)
-        .await
-        .unwrap()
+    node.run_status().await
 }
 
 // Positive control, retry off then on: on a writer-marked active row the force-kill retires, then
@@ -230,7 +233,10 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         assert_eq!(after.queued, [test_queue::ORIGINAL], "the queue is kept");
         assert_eq!((after.row, after.held), (retired(), false));
         assert_eq!(cancelled_events(), before + 1, "one cancel observation");
-        assert_eq!(run_after_activation(&node).await, "completed", "the agent's auto-queue woke");
+        wait_for("the agent's auto-queue to complete", async || {
+            node.run_status().await == "completed"
+        }).await;
+        assert_eq!(node.run_status().await, "completed", "the agent's auto-queue woke");
 
         // With retry on, one retry dispatch is made through the origin's single writer, no wake.
         let node = Node::again_e08(node, &rig).await;

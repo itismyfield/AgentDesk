@@ -1,13 +1,16 @@
 //! Expired owner runs keep their database claim until the exact owner acknowledges settlement.
 use super::*;
+use crate::services::routines::action::checkpoint;
 
 #[derive(sqlx::FromRow)]
-pub(super) struct ClosingRun {
-    pub(super) routine_id: String,
-    pub(super) schedule: Option<String>,
-    pub(super) next_due_at: Option<DateTime<Utc>>,
-    pub(super) started_at: DateTime<Utc>,
-    pub(super) result_json: Option<Value>,
+struct ClosingRun {
+    routine_id: String,
+    schedule: Option<String>,
+    next_due_at: Option<DateTime<Utc>>,
+    started_at: DateTime<Utc>,
+    result_json: Option<Value>,
+    checkpoint: Option<Value>,
+    from_hook: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -35,12 +38,17 @@ impl RoutineStore {
         close: CloseRun<'_>,
         owner: Option<(&str, &Value)>,
     ) -> Result<bool> {
-        let checkpoint_size_error = match close.checkpoint.as_ref() {
+        let agent_completion = close
+            .result_json
+            .as_ref()
+            .filter(|_| close.action == Some("agent") && close.run_status == "succeeded");
+        let (mut checkpoint, mut quiet_until) =
+            checkpoint::settled_checkpoint(close.checkpoint, agent_completion);
+        let checkpoint_size_error = match checkpoint.as_ref() {
             Some(checkpoint) => checkpoint_size_error(checkpoint, self.max_checkpoint_bytes)?,
             None => None,
         };
         let mut result_json = close.result_json;
-        let mut checkpoint = close.checkpoint;
         if let Some(message) = checkpoint_size_error.as_deref() {
             result_json = Some(json!({
                 "status": "failed",
@@ -49,6 +57,7 @@ impl RoutineStore {
                 "max_checkpoint_bytes": self.max_checkpoint_bytes,
             }));
             checkpoint = None;
+            quiet_until = None;
         }
         let run_status = if checkpoint_size_error.is_some() {
             "failed"
@@ -62,7 +71,9 @@ impl RoutineStore {
 
         let target: Option<ClosingRun> = sqlx::query_as(
             r#"
-            SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at, rr.result_json
+            SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at, rr.result_json,
+                   r.checkpoint,
+                   COALESCE(rr.run_spec->>'source' = 'hook', FALSE) AS from_hook
             FROM routine_runs rr
             JOIN routines r ON r.id = rr.routine_id
             WHERE rr.id = $1
@@ -85,13 +96,17 @@ impl RoutineStore {
             next_due_at: current_next_due_at,
             started_at,
             result_json: current_result_json,
+            checkpoint: previous_checkpoint,
+            from_hook,
         }) = target
         else {
             tx.commit().await?;
             return Ok(false);
         };
         result_json = preserve_fresh_context_evidence(result_json, current_result_json.as_ref());
-        let scheduled_next_due_at = if close.next_due_at.should_update() {
+        let scheduled_next_due_at = if from_hook {
+            None
+        } else if close.next_due_at.should_update() {
             close.next_due_at.value()
         } else if let Some(schedule) = schedule.as_deref() {
             match current_next_due_at {
@@ -114,7 +129,9 @@ impl RoutineStore {
             None
         };
         let should_update_next_due_at =
-            close.next_due_at.should_update() || scheduled_next_due_at.is_some();
+            !from_hook && (close.next_due_at.should_update() || scheduled_next_due_at.is_some());
+        let checkpoint =
+            checkpoint::preserve_quiet_until(checkpoint, quiet_until, previous_checkpoint);
 
         let routine_updated = sqlx::query(
             r#"
@@ -235,7 +252,8 @@ impl RoutineStore {
                 FOR UPDATE OF rr, r
              ), closed AS (
                 UPDATE routine_runs rr
-                SET status = 'interrupted', error = $5, finished_at = NOW(),
+                SET status = CASE WHEN $4::text = 'failed_to_start' THEN 'failed' ELSE 'interrupted' END,
+                    error = $5, finished_at = NOW(),
                     updated_at = NOW(), lease_expires_at = NULL,
                     result_json = (rr.result_json - 'owner_recovering')
                         || jsonb_build_object('status', $4::text, 'error', $5::text)

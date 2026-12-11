@@ -27,21 +27,15 @@ use crate::services::memory::MementoRememberRequest;
 
 // ── Backend detection ────────────────────────────────────────────
 
-/// Resolved backend selection for a single `/api/memory/*` request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemoryBackend {
-    Memento,
-    Local,
-}
-
-impl MemoryBackend {
-    fn as_str(self) -> &'static str {
-        match self {
-            MemoryBackend::Memento => "memento",
-            MemoryBackend::Local => "local",
-        }
+enum_labels!(
+    /// Resolved backend selection for a single `/api/memory/*` request.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum MemoryBackend {
+        Memento => "memento",
+        Local => "local",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 /// Decide which backend to use for a `/api/memory/*` request.
 ///

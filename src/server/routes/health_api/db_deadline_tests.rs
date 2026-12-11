@@ -324,6 +324,10 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
     let db = Db::start(Duration::ZERO, 8).await;
     db.warm(4).await;
     let mut config = crate::config::Config::default();
+    #[cfg(unix)]
+    {
+        config.runtime.relay_verdict_source = crate::config::RelayVerdictSource::Composite;
+    }
     config.agents = serde_json::from_value(json!([
         {"id": "cell", "name": "Cell", "channels": {
             "claude": {"id": CELL.to_string(), "e2e_cell": true}
@@ -345,7 +349,9 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
         .restart
         .reconcile_done
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    registry.register_worker("claude".to_owned(), shared).await;
+    registry
+        .register_worker("claude".to_owned(), shared.clone())
+        .await;
     let api = axum::Router::new().nest("/api", app(&db.pool, Some(registry), config));
     let addr = serve(api).await;
     let alarms = AlarmRouter::for_process(None, None);
@@ -438,6 +444,42 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
             "{detail}"
         );
     }
+    #[cfg(unix)]
+    {
+        use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
+
+        shared.mailboxes.handle(ChannelId::new(CELL_THREAD));
+        let operational = ChannelId::new(OPERATIONAL);
+        shared.mailboxes.handle(operational);
+        let vote = format!("relay_verdict_unknown_claude_{operational}");
+        for busy in [false, true] {
+            if busy {
+                nameless_turn(&shared, operational).await;
+            }
+            let (_, public, _) = http_get(addr, "/api/health").await;
+            let (_, detail, _) = http_get(addr, "/api/health/detail").await;
+            assert_eq!(public["ok"], !busy, "{public}");
+            assert_eq!(
+                detail["status"],
+                if busy { "degraded" } else { "healthy" },
+                "{detail}"
+            );
+            for body in [&public, &detail] {
+                assert_eq!(reasons(body).contains(&vote), busy, "{body}");
+                assert_eq!(
+                    body["idle_unobserved_relays"],
+                    if busy { json!([]) } else { json!([&vote]) },
+                    "{body}"
+                );
+            }
+            assert_eq!(public["e2e_cells"]["alarm_count"], 1, "{public}");
+            assert_eq!(detail["e2e_cells"]["alarms"][0]["channel_id"], CELL_THREAD);
+            assert_eq!(
+                detail["e2e_cells"]["alarms"][0]["kind"],
+                "relay_verdict_unknown"
+            );
+        }
+    }
     db.finish().await;
 }
 
@@ -470,22 +512,18 @@ async fn registry_body_after(
     let started = Instant::now();
     let registry = state.health_registry.clone().expect("registry arm");
     let snapshot = async {
+        use super::response::RegistrySnapshot;
+        use crate::services::discord::health::{
+            build_health_snapshot, build_public_health_snapshot,
+        };
+
         tokio::time::sleep(delay).await;
         match injected {
-            Some(json) => (
-                crate::services::discord::health::HealthStatus::Healthy,
-                json,
-            ),
+            Some(json) => RegistrySnapshot::Injected(json),
             None if detailed => {
-                let snapshot =
-                    crate::services::discord::health::build_health_snapshot(&registry).await;
-                (snapshot.status(), serde_json::to_value(snapshot).unwrap())
+                RegistrySnapshot::Live(Box::new(build_health_snapshot(&registry).await))
             }
-            None => {
-                let snapshot =
-                    crate::services::discord::health::build_public_health_snapshot(&registry).await;
-                (snapshot.status(), serde_json::to_value(snapshot).unwrap())
-            }
+            None => RegistrySnapshot::Live(Box::new(build_public_health_snapshot(&registry).await)),
         }
     };
     let deadline = super::db_collection::deadline();
@@ -549,6 +587,8 @@ async fn health_handler_parallel_db_preserves_complete_results() {
             assert!(body.get("active_session_audit").is_none(), "{body}");
             assert_eq!(mailbox_rows(&body).len(), channels.len(), "{body}");
             for row in mailbox_rows(&body) {
+                assert!(row.get("tmux_present").is_none(), "{row}");
+                assert!(row.get("process_present").is_none(), "{row}");
                 assert!(row["session_lookup_error"].is_null(), "{row}");
                 assert_eq!(row["session_record_present"], false, "{row}");
             }

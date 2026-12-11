@@ -93,16 +93,41 @@ fn probe_refuses_a_context_of_another_nonce() {
 }
 
 #[test]
-fn probe_refuses_a_provider_that_sees_herdr_pane_variables() {
+fn pane_checks_allow_identity_and_reject_other_herdr_variables() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let mut environ = env_naming(&context(NONCE));
-    environ.push("HERDR_PANE_ID=w1:p1".into());
-    let os = FakeOs::launched(environ);
-    let result = run(&Pane::new(vec![listed(&[PROVIDER])]), &os, PROVIDER_WINDOW);
+    let own = context(NONCE);
+    let mut environ = env_naming(&own);
+    environ.extend(["HERDR_ENV=1".into(), "HERDR_PANE_ID=w1:p1".into()]);
+    let os = FakeOs::launched(environ.clone());
+    let pane = Pane::new(vec![listed(&[PROVIDER])]);
     assert_eq!(
-        result,
-        Err(EvidenceGap::HerdrEnvPresent("HERDR_PANE_ID".into()))
+        run(&pane, &os, Duration::ZERO).map(|e| e.provider_process.pid),
+        Ok(PROVIDER)
     );
+    assert!(matches!(
+        occupant(listed(&[PROVIDER]), &os, &witness(1)),
+        PaneOccupant::Provider { context, .. } if context == own
+    ));
+
+    for key in [
+        "HERDR_SOCKET_PATH",
+        "HERDR_BIN_PATH",
+        "HERDR_CONFIG_PATH",
+        "HERDR_TAB_ID",
+        "HERDR_WORKSPACE_ID",
+        "HERDR_PANE_ID_EXTRA",
+    ] {
+        let entry = format!("{key}=present");
+        let os = FakeOs::launched([environ.clone(), vec![entry.clone()]].concat());
+        assert_eq!(
+            run(&pane, &os, Duration::ZERO),
+            Err(EvidenceGap::HerdrEnvPresent(key.into()))
+        );
+        assert_eq!(
+            occupant(listed(&[PROVIDER]), &os, &witness(1)),
+            PaneOccupant::Unreadable(format!("{:?}", EvidenceGap::HerdrEnvPresent(entry)))
+        );
+    }
 }
 
 // A pid reused between the readings has a new start; the pair is no longer the one checked.

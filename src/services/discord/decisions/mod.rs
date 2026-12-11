@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::decisions::requests::{self, NewRequest, OptionRow, Stored};
+use crate::db::decisions::requests::{self, NewRequest, OptionRow, Publication, Stored};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
@@ -101,13 +101,13 @@ pub(crate) enum AskError {
 }
 
 /// Stores an ask for the target the caller resolved, under the hash of its capability. The same
-/// key, payload and capability answers the request already stored: `(id, created)`.
+/// key, payload and capability answers the request already stored with its publication state.
 pub(crate) async fn store(
     pool: &PgPool,
     ask: &Ask,
     (logical_channel_id, target_channel_id): (u64, u64),
     capability_sha256: &str,
-) -> Result<(Uuid, bool), AskError> {
+) -> Result<(Uuid, bool, Publication), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());
     let key = (ask.idempotency_key.as_deref().map(str::trim))
@@ -135,8 +135,8 @@ pub(crate) async fn store(
         options: &options,
     };
     match requests::create_once(pool, &new).await {
-        Ok(Stored::Created(id)) => Ok((id, true)),
-        Ok(Stored::Same(id)) => Ok((id, false)),
+        Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
+        Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }

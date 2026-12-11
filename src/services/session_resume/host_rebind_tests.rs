@@ -1,6 +1,7 @@
 //! Resume rebind tests that drive ROOT health and DL shared data through the KE resume path.
 use std::sync::Arc;
 
+use crate::db::dispatched_sessions::hosted_execution as hosted;
 use crate::services::discord::health::{
     HealthRegistry, rebind_channel_provider_session, resume_ports,
 };
@@ -519,16 +520,14 @@ async fn production_resume_lock_blocks_effective_intake_snapshot_until_rebind_fi
 }
 
 /// The row's resume columns and its hosted-record lookup, for before/after comparison.
-async fn durable_row(pool: &PgPool, key: &str) -> (Option<String>, Option<String>, String) {
-    use crate::db::dispatched_sessions::hosted_execution as hosted;
+async fn durable_row(
+    pool: &PgPool,
+    key: &str,
+) -> (Option<String>, Option<String>, hosted::HostedLookup) {
     let context = crate::db::dispatched_sessions::load_session_rebind_context_pg(pool, key);
     let row = context.await.expect("load").expect("session row");
     let lookup = hosted::load_hosted_execution_pg(pool, hosted::HostedLookupKey::SessionKey(key));
-    (
-        row.cwd,
-        row.claude_session_id,
-        format!("{:?}", lookup.await),
-    )
+    (row.cwd, row.claude_session_id, lookup.await)
 }
 
 // A resume of a session the host guard keeps changes nothing: no durable rebind,

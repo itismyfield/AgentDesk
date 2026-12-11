@@ -55,28 +55,59 @@ pub(super) enum Verdict {
 
 pub(super) async fn observe(notice: &Notice) -> Verdict {
     #[cfg(unix)]
-    if let Some(slice) = &notice.replay
-        && let Some(root) = notice.dir.ancestors().nth(3)
     {
         use crate::services::tui_o::writer::{host, progress};
         let readiness = host::process_readiness();
-        let position = progress::read(slice.channel);
+        let channel = notice.channel;
+        let position = progress::read(channel);
+        let publishing = readiness
+            .undelivered(channel)
+            .map(|view| view.published.has_changed().is_ok());
+        // A quiet poll can report zero debt before this turn's next output arrives. The live
+        // episode must finish before missing layout or a rejected piece can trigger a notice.
+        if (position.is_some() || publishing == Some(true)) && turn_is_live(notice).await {
+            return Verdict::Pending;
+        }
+        let (Some(slice), Some(root)) = (&notice.replay, notice.dir.ancestors().nth(3)) else {
+            return Verdict::Unsettled;
+        };
         let starting = match position {
             Some(position) => position.debt != 0 || position.unsealed,
             // Before tracking and after an actor abort can both leave a claim without a
             // publication. Give that state only the existing startup window.
-            None => readiness.undelivered(slice.channel).map_or_else(
-                || recently_preserved(notice),
-                |view| view.published.has_changed().is_ok(),
-            ),
+            None => publishing.unwrap_or_else(|| recently_preserved(notice)),
         };
         let (root, slice) = (root.to_path_buf(), slice.clone());
-        return tokio::task::spawn_blocking(move || read(&root, &slice, starting))
+        tokio::task::spawn_blocking(move || read(&root, &slice, starting))
             .await
-            .unwrap_or(Verdict::Unsettled);
+            .unwrap_or(Verdict::Unsettled)
     }
-    let _ = notice;
-    Verdict::Unsettled
+    #[cfg(not(unix))]
+    {
+        let _ = notice;
+        Verdict::Unsettled
+    }
+}
+
+#[cfg(unix)]
+async fn turn_is_live(notice: &Notice) -> bool {
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::ChannelId;
+
+    let Some(nonce) = notice
+        .delivery
+        .as_ref()
+        .and_then(|turn| turn.nonce.as_deref())
+    else {
+        return false;
+    };
+    let Some(mailbox) = ChannelMailboxRegistry::global_handle(ChannelId::new(notice.channel))
+    else {
+        return false;
+    };
+    mailbox.try_snapshot().await.is_ok_and(|snapshot| {
+        snapshot.cancel_token.is_some() && snapshot.active_turn_nonce.as_deref() == Some(nonce)
+    })
 }
 
 #[cfg(unix)]

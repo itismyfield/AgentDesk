@@ -299,7 +299,7 @@ fn implicit_default_off_boots_and_holds_tui_bindings() {
         peek(42, RuntimeHandoffKind::CodexTui),
         Err(IdentityError::UnselectedTui)
     );
-    assert_eq!(peek(43, RuntimeHandoffKind::ProcessBackend), Ok(false));
+    assert_eq!(peek(43, RuntimeHandoffKind::LegacyTmuxWrapper), Ok(false));
     let reasons = crate::services::tui_o::alarm::health_reasons();
     let halted: Vec<_> = reasons
         .iter()

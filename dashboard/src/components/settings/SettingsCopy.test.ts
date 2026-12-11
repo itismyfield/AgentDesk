@@ -16,7 +16,6 @@ describe("settings copy", () => {
 
   it("names providers and connector problems in plain words", () => {
     expect(providerDisplayName("claude")).toBe("Claude");
-    expect(providerDisplayName("opencode")).toBe("OpenCode");
     expect(providerDisplayName("custom")).toBe("custom");
     expect(connectorReason("missing_skill_files", ko)).toBe("폴더에 스킬 파일(SKILL.md)이 없어요.");
     expect(connectorReason("something_new", ko)).toBe("something_new");

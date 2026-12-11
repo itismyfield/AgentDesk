@@ -184,6 +184,21 @@ where
     F: FnOnce(herdr::P11TerminationRig) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.worker_threads(4);
+    child_with_runtime(channel, provider, owner, runtime, scenario);
+}
+
+fn child_with_runtime<F, Fut>(
+    channel: u64,
+    provider: ProviderKind,
+    owner: Owner,
+    mut runtime: tokio::runtime::Builder,
+    scenario: F,
+) where
+    F: FnOnce(herdr::P11TerminationRig) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     let rig = herdr::P11TerminationRig::boot_with(channel, owner == Owner::Alive);
     let fixture = rig.thread_installer();
     let codex = provider == ProviderKind::Codex;
@@ -212,8 +227,7 @@ where
     });
     install();
     let each = install.clone();
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+    runtime
         .enable_all()
         .on_thread_start(move || each())
         .build()
@@ -564,7 +578,7 @@ impl Run {
     }
 
     fn interrupted(&self) -> String {
-        interrupted_recovery_message(&self.row, &self.row.full_response)
+        interrupted_recovery_message(&self.row, "")
     }
 
     /// The next input waiting in the queue, and each time the idle kickoff takes it with whether
@@ -648,13 +662,25 @@ impl Run {
 async fn assert_ended(run: &Run, text: &str, taken: &Mutex<Vec<bool>>) {
     let delivered = wait(Duration::from_secs(30), || run.durable().is_none()).await;
     assert!(delivered, "the row ends: {:?}", run.texts());
-    let texts = run.texts();
+    let shown = wait(Duration::from_secs(10), || {
+        run.mock.delivered_texts().iter().any(|t| t.contains(text))
+    })
+    .await;
+    let texts = run.mock.delivered_texts();
+    assert!(shown, "the notice arrives: {texts:?}");
     assert_eq!(
         texts.iter().filter(|t| t.contains(text)).count(),
         1,
         "one notice of {text:?}: {texts:?}"
     );
+    let texts = run.texts();
     assert!(!texts.iter().any(|t| t.contains(STALE)), "{texts:?}");
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains(ANSWER) || t.contains(PARTIAL)),
+        "{texts:?}"
+    );
     assert!(!herdr::held(), "the execution's input hold is released");
     let once = wait(Duration::from_secs(20), || {
         !taken.lock().unwrap().is_empty()
@@ -765,10 +791,7 @@ async fn r1(rig: herdr::P11TerminationRig, phase: String) {
     let (taken, _reset) = run.sentinel().await;
     let started = Instant::now();
     run.boot().await;
-    let body = "Reading the files.\n\nThe restarted turn's own answer.";
-    assert_ended(&run, body, &taken).await;
-    let shown: usize = run.texts().iter().map(|t| t.matches(PARTIAL).count()).sum();
-    assert_eq!(shown, 1, "the saved partial once: {:?}", run.texts());
+    assert_ended(&run, &run.interrupted(), &taken).await;
     assert_eq!(
         run.hosted().await,
         Some((herdr::HostedState::Bound, herdr::EXECUTION.to_string())),
@@ -805,7 +828,21 @@ fn r2_restarted_codex_turn_ends_with_the_recovery_notice_pg() {
             .await;
             append(&run.source, &terminal(&ProviderKind::Codex, &run.row));
             let rollout = std::fs::read(&run.source).unwrap();
-            run.relay.set(|pane| pane.screen = Some(CODEX_READY.into()));
+            let history = "earlier transcript\n".repeat(63);
+            let status = "  GPT-6.2-Sol xhigh · weekly 73% left · Stan…\n  ← for agents     ⚠ 2 warnings · f2 to view";
+            let screen = format!("{history}\n› \x1b[2mAsk Codex to do anything\x1b[0m\n{status}");
+            use crate::services::codex_tui::input::{self as codex, ComposerContent};
+            assert_eq!(
+                codex::active_composer_content_in_pane(CODEX_READY),
+                ComposerContent::Empty
+            );
+            assert_eq!(
+                codex::active_composer_content_in_pane(&codex::strip_ansi_escape_sequences(
+                    &screen
+                )),
+                ComposerContent::Draft
+            );
+            run.relay.set(|pane| pane.screen = Some(screen));
             let (taken, _reset) = run.sentinel().await;
             run.boot().await;
             let notice = "이전 요청의 완료 여부는 확인하지 못했습니다";
@@ -831,15 +868,21 @@ const R3: u64 = 1_479_671_399_000_103;
 /// idle ends it.
 #[test]
 fn r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg() {
+    use crate::services::discord::tui_prompt_relay::CLAUDE_RECOVERY_PERIOD_FOR_TEST;
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
     let path = concat!(
         module_path!(),
         "::r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg"
     );
-    in_child(
-        path,
+    if !herdr::in_child(path, R3) {
+        return;
+    }
+    child_with_runtime(
         R3,
         ProviderKind::Claude,
         Owner::Legacy,
+        tokio::runtime::Builder::new_current_thread(),
         |rig| async move {
             let run = Run::start(
                 &rig,
@@ -852,13 +895,24 @@ fn r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg() {
             .await;
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
             let (taken, _reset) = run.sentinel().await;
+            let (finished, mut passes) = tokio::sync::mpsc::unbounded_channel();
+            let observed = row_end_hook_tests::on_pass_finished(R3, finished);
             run.boot().await;
-            // Two source ticks at least.
-            tokio::time::sleep(Duration::from_secs(11)).await;
+            await_within(passes.recv(), WAIT_CAP)
+                .await
+                .expect("first busy pass");
+            // Keep PG and socket I/O on real time between the virtual recovery ticks.
+            tokio::time::pause();
+            tokio::time::advance(CLAUDE_RECOVERY_PERIOD_FOR_TEST).await;
+            tokio::time::resume();
+            await_within(passes.recv(), WAIT_CAP)
+                .await
+                .expect("second busy pass");
+            drop(observed);
             assert_kept(&run, &run.row, "busy").await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));
-            assert_ended(&run, ANSWER, &taken).await;
+            assert_ended(&run, &run.interrupted(), &taken).await;
             run.close().await;
         },
     );
@@ -904,7 +958,7 @@ fn r4_an_ended_execution_retires_and_ends_its_row_pg() {
 const R5: u64 = 1_479_671_399_000_115;
 
 /// A Herdr restart left another shell alone in the pane and both recorded processes are gone: E
-/// retires the execution, then the source read after the end shows the turn's own answer once.
+/// retires the execution and ends the old row with one interruption notice.
 #[test]
 fn restarted_root_replaced_e_retires_pg() {
     let path = concat!(module_path!(), "::restarted_root_replaced_e_retires_pg");
@@ -929,14 +983,7 @@ fn restarted_root_replaced_e_retires_pg() {
             run.relay.set(|pane| pane.screen = Some(READY.into()));
             let (taken, _reset) = run.sentinel().await;
             run.boot().await;
-            assert_ended(&run, ANSWER, &taken).await;
-            let texts = run.texts();
-            let shown: usize = texts.iter().map(|t| t.matches(ANSWER).count()).sum();
-            assert_eq!(shown, 1, "the answer once: {texts:?}");
-            assert!(
-                !texts.iter().any(|t| t.contains(&run.interrupted())),
-                "{texts:?}"
-            );
+            assert_ended(&run, &run.interrupted(), &taken).await;
             let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
             assert_eq!(run.hosted().await, Some(retired));
             run.close().await;

@@ -2,9 +2,11 @@ mod evidence_ack {
     use crate::services::discord::inflight::{
         InflightTurnIdentity, load_inflight_state, save_inflight_state,
     };
-    use crate::services::discord::outbound::o_delivery_evidence::tests::{Fixture, bounded};
+    use crate::services::discord::outbound::o_delivery_evidence::tests::{
+        Fixture, TERMINAL_READBACK_CHECKED, bounded,
+    };
     use crate::services::discord::tmux::WatcherTerminalKind;
-    use crate::services::discord::tmux::tmux_watcher::fixture_test_support::plan;
+    use crate::services::discord::tmux::tmux_watcher::fixture_test_support::plan_with_evidence_budget;
     use crate::services::discord::tmux::tmux_watcher::loop_poll_prologue::WatcherSourceAuthority;
     use crate::services::discord::tmux::tmux_watcher::session_bound_ack::{
         SessionBoundRelayAckOutcome, wait_for_session_bound_relay_delivery_ack,
@@ -13,9 +15,56 @@ mod evidence_ack {
     use crate::services::discord::tmux::tmux_watcher::utf8_chunk_decoder::Utf8ChunkDecoder;
     use crate::services::discord::tmux::{HostSnapshot, WatchHost};
     use crate::services::provider::ProviderKind;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::ChannelId;
+    use std::future::{Future, poll_fn};
+    use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Poll;
+    use std::time::Duration;
+    use tokio::time::{Instant, advance, pause, resume};
+
+    async fn finish_at_ack_deadline(decision: impl Future<Output = ()>, decision_cap: Duration) {
+        let (checked, mut readback) = tokio::sync::mpsc::unbounded_channel();
+        let decision = TERMINAL_READBACK_CHECKED.scope(checked, decision);
+        tokio::pin!(decision);
+        let began = Instant::now();
+        let deadline = tokio::select! {
+            biased;
+            checked = await_within(readback.recv(), WAIT_CAP) => checked.expect("readback clock"),
+            () = &mut decision => panic!("terminal decision ended before reading evidence"),
+        };
+        poll_fn(|cx| {
+            assert!(
+                decision.as_mut().poll(cx).is_pending(),
+                "terminal decision skipped the ACK wait"
+            );
+            Poll::Ready(())
+        })
+        .await;
+
+        // Prevent auto-advance during the ACK clock jump and bound the remaining wait.
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let wall_limit = tokio::task::spawn_blocking(move || {
+            let _ = released.recv_timeout(WAIT_CAP);
+        });
+        pause();
+        let expires = deadline + Duration::from_millis(2);
+        advance(expires.saturating_duration_since(Instant::now())).await;
+        // Count actual settlement and DLQ write time against the decision cap.
+        resume();
+        tokio::select! {
+            () = &mut decision => {}
+            _ = wall_limit => panic!("terminal decision did not finish at the shared deadline"),
+        }
+        drop(release);
+        let elapsed = began.elapsed();
+        assert!(
+            (decision_cap - Duration::from_millis(100)..decision_cap).contains(&elapsed),
+            "the complete terminal decision stays within {decision_cap:?}: {elapsed:?}"
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn i7441b_claude_soft_frameaccepted_ack_and_o_lookup_share_deadline_pg() {
@@ -50,7 +99,7 @@ mod evidence_ack {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        for &proof in cases {
+        for (index, &proof) in cases.iter().enumerate() {
             let mut f = if injected {
                 assert!(load_inflight_state(&ProviderKind::Claude, 744260 + proof).is_none());
                 Fixture::injected_with_prefix(
@@ -105,17 +154,20 @@ mod evidence_ack {
             );
             let registry = Arc::new(RelayProducerRegistry::new());
             registry.register(session.clone(), handle.producer());
-            let file = std::fs::File::open(&f.source.path).unwrap();
-            let raw = std::fs::read(&f.source.path).unwrap();
-            let base = f.row.turn_start_offset.unwrap_or(0) as usize;
-            let mut start = base + raw[base..].iter().position(|b| *b == b'\n').unwrap() + 1;
-            let data = raw[start..].to_vec();
-            let source_authority = WatcherSourceAuthority {
-                source_file: SourceFileIdentity::from_open_file(&file),
-                generation_mtime_ns: 1,
-                reset_incarnation: shared.relay_frontier_token(channel).reset_incarnation,
-                source_stamp: None,
-            };
+            let mut file = std::fs::File::open(&f.source.path).unwrap();
+            let base = f.row.turn_start_offset.unwrap_or(0);
+            file.seek(SeekFrom::Start(base)).unwrap();
+            let mut tail = Vec::new();
+            file.read_to_end(&mut tail).unwrap();
+            let input_len = tail.iter().position(|b| *b == b'\n').unwrap() + 1;
+            let mut start = base + input_len as u64;
+            let data = tail[input_len..].to_vec();
+            let source_authority = WatcherSourceAuthority::for_test(
+                SourceFileIdentity::from_open_file(&file),
+                1,
+                shared.relay_frontier_token(channel).reset_incarnation,
+                None,
+            );
             let ctx = TurnStreamCollectorContext {
                 http: http.clone(),
                 shared: shared.clone(),
@@ -139,9 +191,9 @@ mod evidence_ack {
             };
             let retained = Some(Arc::new(file));
             let mut continuation = None;
-            let mut offset = raw.len() as u64;
+            let mut offset = base + tail.len() as u64;
             let mut all_data = String::new();
-            let mut buffer_start = start as u64;
+            let mut buffer_start = start;
             let mut decoder = Utf8ChunkDecoder::default();
             let mut pending = None;
             let mut restored = None;
@@ -183,7 +235,7 @@ mod evidence_ack {
                     &ctx,
                     TurnStreamCollectorIo {
                         data,
-                        data_start_offset: start as u64,
+                        data_start_offset: start,
                         epoch_snapshot: 0,
                         source_authority,
                     },
@@ -243,7 +295,6 @@ mod evidence_ack {
             } else if proof == 2 {
                 f.port.messages.lock().unwrap()[0].content = "mismatch".into();
             } else if proof == 3 {
-                use std::io::Write;
                 let extra = b"{\"type\":\"assistant\",\"uuid\":\"a-next\",\"apiBlockIndex\":0,\"message\":{\"id\":\"body-next\",\"content\":[{\"type\":\"text\",\"text\":\"next turn\"}]}}\n";
                 std::fs::OpenOptions::new()
                     .append(true)
@@ -254,17 +305,23 @@ mod evidence_ack {
                 f.row.last_offset += extra.len() as u64;
             } else if proof == 4 {
                 let other = f.source.path.with_extension("replacement");
-                let replacement = String::from_utf8(raw.clone())
+                let replacement = String::from_utf8(tail)
                     .unwrap()
                     .replace("native-session", "different-session");
                 start = base
-                    + replacement.as_bytes()[base..]
+                    + replacement
+                        .as_bytes()
                         .iter()
                         .position(|b| *b == b'\n')
-                        .unwrap()
+                        .unwrap() as u64
                     + 1;
-                f.row.last_offset = replacement.len() as u64;
-                std::fs::write(&other, replacement).unwrap();
+                f.row.last_offset = base + replacement.len() as u64;
+                let mut original = retained.as_deref().unwrap();
+                original.rewind().unwrap();
+                let mut replacement_file = std::fs::File::create(&other).unwrap();
+                io::copy(&mut original.take(base), &mut replacement_file).unwrap();
+                replacement_file.write_all(replacement.as_bytes()).unwrap();
+                drop(replacement_file);
                 std::fs::rename(other, &f.source.path).unwrap();
                 f.source = crate::services::tui_o::shadow::binding_reader::source_id_for(
                     "different-session",
@@ -280,22 +337,29 @@ mod evidence_ack {
                 .tmux_relay_coord(channel)
                 .confirmed_end_offset
                 .load(Ordering::Acquire);
-            let began = tokio::time::Instant::now();
-            plan(
+            // Run the first case of each table with the production deadline.
+            let decision_cap = Duration::from_secs(if index == 0 { 10 } else { 3 });
+            let budget = (index != 0).then(|| decision_cap - Duration::from_millis(100));
+            let began = Instant::now();
+            // Keep the terminal plan's large future off the test worker's stack.
+            let decision = Box::pin(plan_with_evidence_budget(
                 &f,
                 &shared,
                 &http,
                 None,
                 cached,
                 &mut ack,
-                mirrored,
-                (start as u64, start as u64),
-            )
-            .await;
-            assert!(
-                began.elapsed() < std::time::Duration::from_secs(10),
-                "the complete terminal decision stays within 10s"
-            );
+                (mirrored, (start, start), budget),
+            ));
+            if injected {
+                decision.await;
+                assert!(
+                    began.elapsed() < decision_cap,
+                    "the complete terminal decision stays within {decision_cap:?}"
+                );
+            } else {
+                finish_at_ack_deadline(decision, decision_cap).await;
+            }
             assert_eq!(
                 wait_for_session_bound_relay_delivery_ack(
                     Some(&ack_probe),

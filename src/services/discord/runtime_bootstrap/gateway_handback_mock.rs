@@ -2,6 +2,91 @@ use super::*;
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::response::IntoResponse;
 use axum::{Json, Router, routing::get};
+use std::future::{Future, poll_fn};
+use std::task::Poll;
+
+use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
+
+pub(super) async fn advance_lease_keepalive() {
+    // The lease interval is 15s.
+    advance_clock(Duration::from_secs(15)).await;
+}
+
+async fn advance_clock(by: Duration) {
+    struct ResumeClock;
+    impl Drop for ResumeClock {
+        fn drop(&mut self) {
+            tokio::time::resume();
+        }
+    }
+
+    // Resume before observing real PostgreSQL or gateway I/O.
+    tokio::time::pause();
+    let _resume = ResumeClock;
+    tokio::time::advance(by).await;
+}
+
+pub(super) async fn backup_after_handback_grace(fixture: &Fixture) -> Running {
+    let shared =
+        super::super::super::make_shared_data_for_tests_with_storage(Some(fixture.pool.clone()));
+    let diagnostics = &shared.restart.gateway_lease_diagnostics;
+    let mut breaker = fixture.breaker();
+    let grace = Duration::from_secs(fixture.config.cluster.gateway_yield_grace_secs);
+    let acquires = || {
+        diagnostics
+            .projection()
+            .results
+            .get(&LeaseResult::Acquired)
+            .copied()
+            .unwrap_or(0)
+    };
+    let started = tokio::time::Instant::now();
+    let acquired = {
+        let mut acquire = std::pin::pin!(fixture.acquire(&shared, &mut breaker));
+        let waiting = await_within(
+            poll_fn(|cx| {
+                assert!(
+                    acquire.as_mut().poll(cx).is_pending(),
+                    "backup must first yield"
+                );
+                let status = diagnostics.projection();
+                // The first holder snapshot completes in the same poll that parks at the grace timer.
+                if status.results.contains_key(&LeaseResult::Waiting)
+                    && status.snapshot_at.is_some()
+                {
+                    Poll::Ready(tokio::time::Instant::now())
+                } else {
+                    Poll::Pending
+                }
+            }),
+            WAIT_CAP,
+        )
+        .await;
+
+        // The grace deadline falls between these two observations plus the configured duration.
+        let before = started + grace - Duration::from_millis(100);
+        advance_clock(before.saturating_duration_since(tokio::time::Instant::now())).await;
+        assert!(
+            poll_fn(|cx| Poll::Ready(acquire.as_mut().poll(cx).is_pending())).await,
+            "backup must still be waiting before grace expires"
+        );
+        assert_eq!(acquires(), 0, "no reacquisition before grace expires");
+        assert!(
+            fixture.holder().await.is_none(),
+            "no PostgreSQL lease before grace expires"
+        );
+
+        let after = waiting + grace + Duration::from_millis(100);
+        advance_clock(after.saturating_duration_since(tokio::time::Instant::now())).await;
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) = await_within(acquire, grace / 2).await
+        else {
+            panic!("backup acquires the lease after grace expires")
+        };
+        acquired
+    };
+    assert_eq!(acquires(), 1, "one reacquisition after grace expires");
+    Running::start(shared, acquired, Some(breaker)).await
+}
 
 #[derive(Clone, Default)]
 pub(super) struct Events {
@@ -107,9 +192,8 @@ async fn postgres_now(fixture: &Fixture) -> chrono::DateTime<chrono::Utc> {
 }
 
 async fn wait_for_keepalive(fixture: &Fixture, pid: i32, after: chrono::DateTime<chrono::Utc>) {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            assert_eq!(fixture.holder().await, Some(pid), "gateway holder changed");
+    crate::test_support::wait::poll_within(
+        async || {
             let stamp: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
                 "SELECT query_start FROM pg_stat_activity
                  WHERE pid=$1 AND state='idle' AND query='SELECT 1' AND query_start > $2",
@@ -119,14 +203,16 @@ async fn wait_for_keepalive(fixture: &Fixture, pid: i32, after: chrono::DateTime
             .fetch_optional(&fixture.pool)
             .await
             .unwrap();
-            if stamp.is_some() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
+            stamp
+                .map(|_| ())
+                .ok_or_else(|| format!("holder {pid} has not kept its lease alive since {after}"))
+        },
+        Duration::from_secs(20),
+        "gateway lease keepalive",
+    )
     .await
-    .expect("same holder completes a new keepalive");
+    .unwrap();
+    assert_eq!(fixture.holder().await, Some(pid), "gateway holder changed");
 }
 
 pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running) -> i32 {
@@ -139,19 +225,12 @@ pub(super) async fn observe_deferred_restart(fixture: &Fixture, backup: &Running
     pid
 }
 
-// The current-thread tests can jump the lease clock. Keep the PG observations on real time.
-async fn advance_keepalive_clock() {
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(15)).await;
-    tokio::time::resume();
-}
-
 pub(super) async fn observe_keepalives(fixture: &Fixture, count: usize) -> (i32, Instant) {
     let started = Instant::now();
     let pid = fixture.holder().await.expect("backup holds the lease");
     for _ in 0..count {
         let after = postgres_now(fixture).await;
-        advance_keepalive_clock().await;
+        advance_lease_keepalive().await;
         wait_for_keepalive(fixture, pid, after).await;
     }
     (pid, started)
@@ -179,7 +258,7 @@ pub(super) async fn advance_to_handback(fixture: &Fixture, (pid, started): (i32,
         Some(pid),
         "backup holds until handback"
     );
-    advance_keepalive_clock().await;
+    advance_lease_keepalive().await;
     fixture.unlock_observation().await;
     eprintln!("live waiter observation: {:?}", started.elapsed());
 }
@@ -202,4 +281,49 @@ pub(super) async fn wait_for_handback_health(
     )
     .await
     .unwrap();
+}
+
+impl Fixture {
+    pub(super) async fn backup_with_breaker(&self, mut breaker: GatewayHandbackBreaker) -> Running {
+        let shared =
+            super::super::super::make_shared_data_for_tests_with_storage(Some(self.pool.clone()));
+        let GatewayLeaseOutcome::Proceed(Some(acquired)) =
+            self.acquire(&shared, &mut breaker).await
+        else {
+            panic!("backup acquires lease")
+        };
+        Running::start(shared, acquired, Some(breaker)).await
+    }
+
+    pub(super) fn handback_breaker_path(&self) -> std::path::PathBuf {
+        self._root
+            .path()
+            .join("gateway_handback_breaker/claude-7465737467617465.json")
+    }
+
+    pub(super) fn hold_handbacks_until(&self, until: u64) -> Vec<u8> {
+        let path = self.handback_breaker_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let state = json!({"pending": null, "empty": [], "activations": [], "suppress_until": until, "manual": false});
+        let bytes = serde_json::to_vec(&state).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        bytes
+    }
+
+    pub(super) fn breaker_with_clock(
+        &self,
+        now: u64,
+    ) -> (GatewayHandbackBreaker, Arc<std::sync::atomic::AtomicU64>) {
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(now));
+        let breaker_clock = clock.clone();
+        let config = self.config.cluster.gateway_handback_breaker.clone();
+        let breaker = GatewayHandbackBreaker::with_sources(
+            "claude",
+            TOKEN,
+            Some(self._root.path().to_path_buf()),
+            move || breaker_clock.load(Ordering::SeqCst),
+            move || config.clone(),
+        );
+        (breaker, clock)
+    }
 }

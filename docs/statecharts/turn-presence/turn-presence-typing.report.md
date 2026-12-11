@@ -1,0 +1,38 @@
+# Discord typing ownership for confirmed TUI turns
+
+The before model uses `origin/main` at `cabce9b6ec1737917b9135995d826bc0d07354f2`. The [typing chart](turn-presence-typing.chart.mmd) follows the same turn through native fallback, adoption by the provider's presence supervisor, and closure. One refresh step represents a successful send opportunity rather than HTTP latency. The model keeps the mailbox token held for bridge-owned turns. Direct input represents a turn without a native typing task.
+
+## TLC 1.7.4 results
+
+| Configuration | Result | Observation |
+|---|---|---|
+| [Before](TurnPresenceTypingBefore.cfg) | FAIL as expected | Start a confirmed TUI with its mailbox token. Publish Idle without completion. The native refresh remains eligible and breaks `NoTypingAfterIdle`. |
+| [Fixed](TurnPresenceTypingFixed.cfg) | PASS | Confirmed channel turns have one sender and receive a refresh at each Busy opportunity, including while the token is held. Idle allows zero sends. A delayed action can send only in the generation that sampled it. Independent turns retain native refresh and silent turns send nothing. |
+
+The fixed configuration explores admission with and without prior confirmation. Adoption changes eligibility immediately. At its next opportunity the native task exits before sending. A request already submitted to Discord can still complete. The generation check prevents an obsolete completion from rearming typing.
+
+## Model transitions and code
+
+Paths beginning with `discord/` are relative to `src/services/`.
+
+| Transition | Code location |
+|---|---|
+| `Init` picks native, supervisor, or silent | `discord/turn_presence/typing_indicator/ownership.rs:13` for launch and `:34` for restore. `discord/turn_presence/typing_indicator.rs:51` decides whether to create a native task. |
+| `Adopt` confirms the provider's channel | `discord/runtime_bootstrap.rs:320` on boot and `discord/runtime_bootstrap/o_writer_host.rs:453` during runtime. `discord/turn_presence/supervisor.rs:106` and `:115` require transcript confirmation, provider registration, and a running supervisor. `discord/turn_presence/typing_indicator.rs:136` checks again before sending. |
+| `PublishBusy` and `PublishIdle` update the generation | `discord/turn_presence/activity.rs:459` reads the observation. `discord/turn_presence/activity/closed_boundary.rs:37` takes closure evidence from the transcript facts. `discord/turn_presence/supervisor.rs:449` publishes a current reading. `discord/turn_presence/supervisor.rs:634` advances the generation, aborts an active send, and clears the deadline. Busy starts a new send. |
+| `Refresh`, `SampleDue`, and `SendSample` decide whether to send | `discord/turn_presence/typing_indicator.rs:136` is the native decision. `discord/turn_presence/supervisor.rs:482` samples a due Busy generation, `:497` checks it before sending, and `:711` rejects an obsolete result. The two supervisor steps represent a delayed decision or action. |
+| `CompleteNative` consumes completion | `discord/turn_presence/typing_indicator.rs:117` stops for the turn's finalization or producer completion, a closed subscription, or the lifetime limit. The TUI supervisor stops refreshing when it observes Idle. |
+
+## Entry and consumer paths
+
+| Path | Entry and convergence |
+|---|---|
+| Discord message, including queued replay | `discord/router/message_handler.rs:335` and `discord/router/message_handler/intake_turn/worker_entry.rs:76` reach `discord/router/message_handler/intake_turn.rs:2061`. The helper takes the launch host and current row before transferring the host to the producer. |
+| HTTP agent input and human delivery | `src/server/routes/agents_turn_target.rs:252` reaches `discord/health/headless_turn.rs:16`. `discord/health/turn_deliver.rs:510` reaches the prepared or owner-reserved entry at `:447` or `:453`. These converge at `discord/router/message_handler/headless_turn.rs:1146` when they launch a bridge. |
+| Routine, schedule, or standalone headless | `src/services/routines/agent_executor/launch.rs:253` and `:269` route DM and owner-channel launches through `discord/health/headless_turn.rs:351`. The same typing entry considers separate session keys, labels, and per-run or snapshot isolation. A process or independent run uses native typing when visible. |
+| Direct TUI input | `discord/turn_presence/activity.rs:459` reads the existing TUI observation. A reattached source can publish Busy through `discord/tui_prompt_relay/rehydration.rs:455` into `discord/turn_presence/supervisor.rs:144`. Both use the same presence state and sending guard. |
+| Boot recovery | `discord/runtime_bootstrap.rs:320` registers and starts presence before `discord/runtime_bootstrap/queued_recovery.rs:216` calls restore. `discord/recovery_engine/restore_inflight.rs:2338` uses restored execution kind and existing scheduled or routine isolation evidence. The held Herdr and terminal recovery branches keep their existing paths at `:205`. |
+| Cancel and Terminate | `src/server/routes/queue_api.rs:209` reaches `src/services/queue.rs:354`. The Herdr terminate and live-stop branches are at `:481` and `:487`; fallback force and preserving stop reach `:502` and `:511`. Separate session termination endpoints start at `src/server/routes/dispatched_sessions.rs:117` and `:145`. Matching completion ends native typing and transcript closure drives the supervisor boundary. |
+| Discord stop and agent stop | `discord/commands/control.rs:673` and `:745` route slash and text stop to the existing stop commands. `src/server/routes/agents_stop.rs:4` shares the stop path. `discord/commands/stop.rs:101`, `:116`, and `:137` consume their existing stop evidence. A request that leaves the turn open keeps its Busy display. |
+| Clear | `discord/commands/control.rs:834` and `:527` route slash and text clear through `:547`. The Herdr reset uses `discord/commands/control/herdr_recovery.rs:21`. Clearing queued inputs alone uses `src/server/routes/queued_inputs_api.rs:108`. Presence follows the observed channel boundary. |
+| Watcher and idle cleanup | `discord/tmux_watcher/loop_poll_prologue.rs:423` and `discord/tmux_watcher/streaming_status_tick.rs:276` gate legacy pane reads on transcript mode. `discord/tmux_watcher/liveness.rs:442` also fences reacquisition. `src/services/tmux_turn_liveness.rs:63` rejects Claude idle teardown before pane capture. Existing tests cover watcher reacquisition on Herdr and Claude evidence and teardown. |

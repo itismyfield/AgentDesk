@@ -158,17 +158,6 @@ impl AgentChannelBindings {
         self.resolved_primary_provider_kind_with_provider(self.primary_provider_kind())
     }
 
-    /// The provider a claimed run launches with; a retired provider is refused with its reason.
-    pub(crate) fn require_primary_provider(&self, agent_id: &str) -> anyhow::Result<ProviderKind> {
-        self.resolved_primary_provider_kind()
-            .ok_or_else(|| match self.retired_provider() {
-                Some(retired) => anyhow::anyhow!(
-                    "agent {agent_id} provider '{retired}' is retired; its binding does not run"
-                ),
-                None => anyhow::anyhow!("agent {agent_id} primary provider is not configured"),
-            })
-    }
-
     pub fn primary_channel(&self) -> Option<String> {
         self.primary_channel_with_provider(self.primary_provider_kind())
     }
@@ -207,6 +196,19 @@ impl AgentChannelBindings {
 mod tests {
     use super::*;
 
+    impl AgentChannelBindings {
+        /// The provider a claimed run launches with; a retired provider is refused with its reason.
+        fn require_primary_provider(&self, agent_id: &str) -> anyhow::Result<ProviderKind> {
+            self.resolved_primary_provider_kind()
+                .ok_or_else(|| match self.retired_provider() {
+                    Some(retired) => anyhow::anyhow!(
+                        "agent {agent_id} provider '{retired}' is retired; its binding does not run"
+                    ),
+                    None => anyhow::anyhow!("agent {agent_id} primary provider is not configured"),
+                })
+        }
+    }
+
     fn binding(provider: &str, primary_channel: &str) -> AgentChannelBindings {
         AgentChannelBindings {
             provider: Some(provider.to_string()),
@@ -217,7 +219,7 @@ mod tests {
 
     #[test]
     fn retired_gemini_binding_is_refused_with_reason_instead_of_default_provider() {
-        for id in ["gemini", "opencode"] {
+        for id in ["gemini", "grok", "opencode", "qwen"] {
             let bindings = binding(id, "1470000000000000001");
 
             assert_eq!(bindings.resolved_primary_provider_kind(), None);
@@ -227,20 +229,6 @@ mod tests {
                 format!("agent old-agent provider '{id}' is retired; its binding does not run")
             );
         }
-    }
-
-    #[test]
-    fn resolved_primary_provider_preserves_qwen_primary_binding() {
-        let bindings = binding("qwen", "1470000000000000002");
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Qwen)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000002")
-        );
     }
 
     #[test]
@@ -295,59 +283,16 @@ mod tests {
     }
 
     #[test]
-    fn resolved_primary_provider_does_not_treat_claude_fallback_as_qwen() {
-        let bindings = AgentChannelBindings {
-            provider: Some("qwen".to_string()),
-            discord_channel_id: Some("1470000000000000004".to_string()),
-            discord_channel_cc: Some("1470000000000000004".to_string()),
-            ..AgentChannelBindings::default()
-        };
-
-        assert_eq!(
-            bindings.resolved_primary_provider_kind(),
-            Some(ProviderKind::Claude)
-        );
-        assert_eq!(
-            bindings.primary_channel().as_deref(),
-            Some("1470000000000000004")
-        );
-    }
-
-    /// #3594 (T3, codex R2 Finding 2): the dispatch-channel resolver
-    /// (`resolve_agent_dispatch_channel_pg`) and the delivery router
-    /// (`domain::dispatch_route::use_counter_model_channel`) MUST classify counter-model
-    /// channels identically. The resolver now calls the shared predicate, so this
-    /// pins the contract: `plan-review` (the channel that regressed) and the
-    /// review family resolve to the counter-model channel, while the
-    /// agent-owned stages (`plan`, `scope-assessment`, `implementation`) and the
-    /// absent case resolve to the primary channel.
-    ///
-    /// Mutation check: dropping `plan-review` from `use_counter_model_channel`
-    /// flips the `plan-review` assertion (→ primary), failing this test.
-    #[test]
     fn dispatch_channel_counter_model_set_matches_outbox_router() {
         use crate::domain::dispatch_route::use_counter_model_channel;
 
-        // `resolve_agent_dispatch_channel_pg` now selects the counter-model vs
-        // primary channel SOLELY via this shared predicate, so pinning the
-        // predicate's classification IS the contract for that resolver — the
-        // earlier `review|e2e-test|consultation` drift (missing `plan-review`)
-        // cannot recur without failing here.
-        //
-        // Counter-model channel (checked by the counterpart model).
-        for dt in ["review", "e2e-test", "consultation", "plan-review"] {
+        for dt in ["review", "e2e-test", "consultation"] {
             assert!(
                 use_counter_model_channel(Some(dt)),
                 "{dt} must resolve to the counter-model channel (parity with outbox_route)"
             );
         }
-        // Primary channel (agent designs / self-assesses / implements).
-        for dt in [
-            "plan",
-            "scope-assessment",
-            "implementation",
-            "review-decision",
-        ] {
+        for dt in ["implementation", "review-decision"] {
             assert!(
                 !use_counter_model_channel(Some(dt)),
                 "{dt} must resolve to the PRIMARY channel"

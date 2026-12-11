@@ -270,7 +270,7 @@ fn reader_pins_the_ledger_and_lease_operands_5464_c1() {
 
 pub(super) const LOST_BODY: &str =
     "the assistant answer the sink declined and the watcher could not send";
-const LOST_CHANNEL: u64 = 1_479_671_298_497_183_835;
+const LOST_CHANNEL: u64 = 4_000_000_000_008_477_300;
 pub(super) const SENT_PREFIX: usize = 4_096;
 /// The incident shape: a soft terminal, `TurnStartOutsideFrame` (the denial the
 /// stale 1h45m-old inflight row produced 33 times), and an unsent tail nobody
@@ -297,7 +297,7 @@ fn orphan_facts() -> OrphanTerminalFrameFacts<'static> {
         startup_snapshot_authority: false,
         tmux_session_name: SESSION,
         placeholder_msg_id: Some(serenity::MessageId::new(5_941_000)),
-        request_owner_user_id: Some(343_742_347_365_974_026),
+        request_owner_user_id: Some(900_000_000_008_476_100),
     }
 }
 
@@ -343,7 +343,7 @@ fn the_dead_letter_row_preserves_the_unsent_tail_and_the_delivery_channel_5941()
         "the tail, not the whole response"
     );
     assert_eq!(row.channel_id, LOST_CHANNEL.to_string());
-    assert_eq!(row.author_id.as_deref(), Some("343742347365974026"));
+    assert_eq!(row.author_id.as_deref(), Some("900000000008476100"));
     assert_eq!(row.message_id.as_deref(), Some("5941000"));
     assert_eq!(row.reason, "reason-under-test");
 
@@ -400,6 +400,7 @@ pub(super) async fn admitted_losses_under_root(
     let full_response = format!("{}{LOST_BODY}", "x".repeat(SENT_PREFIX));
     let tool_state = WatcherToolState::new();
     let context = TerminalRelayPlanContext {
+        source_epoch: None,
         evidence_source: None,
         http: &http,
         shared: &shared,

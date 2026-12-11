@@ -270,7 +270,6 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/discord/turn_bridge/terminal_controller_cutover.rs:1306`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/turn_bridge/terminal_controller_cutover.rs:1941`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/turn_bridge/terminal_controller_cutover.rs:2169`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs:506`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/discord/turn_bridge/terminal_outcome_delivery/prompt_too_long_guidance.rs:65`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 |`src/services/legacy_body_census/mod.rs:154`|관측 leaf/경로: 위 표 참조|
 |`src/services/message_outbox/body_census.rs:8`|관측 leaf/경로: 위 표 참조|
@@ -294,11 +293,11 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/db/o_channel_activation_fence_tests.rs:53`|dto.git-grep.txt|`message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/db/status_check_migration_tests.rs:148`|i7353-d1314-calls.txt|`base_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/db/status_check_migration_tests.rs:150`|dto.git-grep.txt|`base_row`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1782`|i7353-d1314-inserts.txt|`old_owner_completion_after_stale_reclaim_is_noop_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1853`|i7353-d1314-calls.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1855`|dto.git-grep.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1941`|extra-calls.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/mod.rs:1943`|dto.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs`|i7353-d1314-inserts.txt|`old_owner_completion_after_stale_reclaim_is_noop_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs:1563`|i7353-d1314-calls.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs:1565`|dto.git-grep.txt|`stall_alert_dm_row_drains_with_provider_bot_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs`|extra-calls.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/server/mod.rs`|dto.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/outbox_worker.rs:133`|i7353-d1314-calls.txt|`output_origin_stampless_current_owner_outbox_pg`|src/server/outbox_worker.rs:132|
 |`src/server/outbox_worker.rs:135`|dto.git-grep.txt|`output_origin_stampless_current_owner_outbox_pg`|src/server/outbox_worker.rs:132|
 |`src/server/outbox_worker/attachment_pg_tests.rs:28`|dto.git-grep.txt|`message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
@@ -389,9 +388,7 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/discord/turn_bridge/headless_delivery/observation_tests.rs:273`|i7353-d1314-calls.txt|`old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg`|src/services/discord/turn_bridge/headless_delivery/observation_tests.rs:257|
 |`src/services/discord/turn_bridge/headless_delivery/observation_tests.rs:283`|i7353-d1314-calls.txt|`old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg`|src/services/discord/turn_bridge/headless_delivery/observation_tests.rs:257|
 |`src/services/discord/turn_bridge/headless_delivery/observation_tests.rs:295`|i7353-d1314-calls.txt|`old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg`|src/services/discord/turn_bridge/headless_delivery/observation_tests.rs:257|
-|`src/services/discord/turn_bridge/headless_delivery/production_seam_tests.rs:210`|dto.git-grep.txt|`durable_exact_path_observes_cancellation_before_database_work`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/turn_bridge/headless_delivery/production_seam_tests.rs:256`|dto.git-grep.txt|`durable_enqueue_with`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/turn_bridge/headless_delivery/production_seam_tests.rs:351`|dto.git-grep.txt|`durable_exact_conflict_keeps_first_producer_turn_nonce_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention.rs:609`|i7353-d1314-calls.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention.rs:611`|dto.git-grep.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention.rs:622`|i7353-d1314-calls.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|

@@ -194,7 +194,7 @@ impl AgyShadowHost {
     }
 }
 
-pub fn spool_destinations(root: &Path) -> io::Result<Vec<u64>> {
+pub fn spool_destinations(root: &Path, eligible: impl Fn(u64) -> bool) -> io::Result<Vec<u64>> {
     let store = checked_dir(checked_dir(root.to_owned())?.join(STORE_DIR_NAME));
     let store = match store {
         Ok(store) => store,
@@ -202,7 +202,10 @@ pub fn spool_destinations(root: &Path) -> io::Result<Vec<u64>> {
         Err(error) => return Err(error),
     };
     let mut destinations = Vec::new();
-    for channel in numeric_children(&store)? {
+    for channel in numeric_children(&store)?
+        .into_iter()
+        .filter(|&id| eligible(id))
+    {
         match version_dir(root, channel) {
             Ok(_) => destinations.push(channel),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

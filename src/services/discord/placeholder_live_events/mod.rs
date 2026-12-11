@@ -104,16 +104,13 @@ pub mod footer_activity_test_support {
 #[cfg(test)]
 pub(in crate::services::discord) mod footer_activity_tests;
 
-pub(in crate::services::discord) use background_task_events::{
-    notification_is_error, notification_is_terminal,
-};
+pub use background_task_events::{notification_is_error, notification_is_terminal};
 use common::CHANNEL_EVENT_CAPACITY;
 pub(in crate::services::discord) use completion_footer::TerminalSlotId;
 use completion_footer::{CompletionFooterRender, render_completion_footer};
 use context_panel::ContextPanelSnapshot;
 use recent_events::render_compact_events;
 use session_panel::SessionPanelSnapshot;
-#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use session_panel::is_session_panel_banner;
 #[cfg(test)]
 use status_panel::{CompletedKind, DerivedStatus};
@@ -146,7 +143,8 @@ pub(in crate::services::discord) use status_events::{
 };
 
 pub(in crate::services::discord) use recent_events::events_from_json;
-pub(in crate::services::discord) use status_events::status_events_from_json;
+pub use status_events::status_events_from_json;
+pub use subagent_summary::render_subagent_done_summary;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskCompletionDisplayPolicy {

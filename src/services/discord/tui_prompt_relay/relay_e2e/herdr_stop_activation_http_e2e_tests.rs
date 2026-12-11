@@ -235,15 +235,13 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
             .filter(|(method, _)| method.starts_with("pane.send"))
             .collect()
     };
-    let prompts_of = |text: &str| {
-        let pasted = |(method, params): &(String, Value)| {
-            method == "pane.send_text"
-                && params["text"]
-                    .as_str()
-                    .is_some_and(|sent| sent.contains(text))
-        };
-        sends().iter().filter(|send| pasted(send)).count()
+    let pasted = |text: &str, (method, params): &(String, Value)| {
+        method == "pane.send_text"
+            && params["text"]
+                .as_str()
+                .is_some_and(|sent| sent.contains(text))
     };
+    let prompts_of = |text: &str| sends().iter().filter(|send| pasted(text, send)).count();
     let escapes = || {
         let escape = |(method, params): &(String, Value)| {
             method == "pane.send_keys" && params["keys"] == json!(["esc"])
@@ -259,10 +257,20 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
     assert!(prompted, "no Herdr prompt: {:?}", rig.writes());
 
     // The sentinel arrives while the first turn runs and waits in the queue.
+    let sentinel_id = first + 1;
     harness
-        .deliver_user_message(first + 1, SENTINEL)
+        .deliver_user_message(sentinel_id, SENTINEL)
         .await
         .unwrap();
+    let queued_durably = || {
+        harness.durable_queue().iter().any(|input| {
+            input.message_id.get() == sentinel_id
+                || input
+                    .source_message_ids
+                    .iter()
+                    .any(|id| id.get() == sentinel_id)
+        })
+    };
     let queued: Vec<_> = harness
         .mailbox()
         .await
@@ -294,11 +302,11 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
     );
     let active = active.bind(&session_key).bind(&root);
     active.execute(&pool).await.unwrap();
-    let socket = rig
+    let location = rig
         .record(&shared.token_hash, &session_key)
         .location
         .unwrap();
-    let busy = BusyPane::at(std::path::Path::new(&socket.socket_addr));
+    let busy = BusyPane::at(std::path::Path::new(&location.socket_addr));
     // The router answers the holder's stop: a stop on the turn, never its end.
     let (status, answer) = http_cancel(&harness).await;
     assert_eq!(status, axum::http::StatusCode::OK, "{answer}");
@@ -322,6 +330,7 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
     assert!(current.is_some_and(|current| std::sync::Arc::ptr_eq(&current, &live)));
     assert_eq!(prompts_of(SENTINEL), 0, "{:?}", sends());
     assert_eq!(escapes(), 1, "{:?}", sends());
+    assert!(queued_durably(), "the sentinel's original is still queued");
     drop(busy);
 
     // The provider's own abort ends it; the bridge's finalizer frees the channel and the queue
@@ -330,7 +339,16 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
         "content": [{"type": "text", "text": "[Request interrupted by user]"}]}});
     append(&[stamped(interrupt), stamped(done)]);
     let next = wait_until(Duration::from_secs(30), || {
-        let done = prompts_of(SENTINEL) >= 1;
+        let pane_sends: Vec<_> = sends()
+            .into_iter()
+            .filter(|(_, params)| params["pane_id"] == location.pane_id.as_str())
+            .collect();
+        let entered = pane_sends.windows(2).any(|pair| {
+            pasted(SENTINEL, &pair[0])
+                && pair[1].0 == "pane.send_keys"
+                && pair[1].1["keys"] == json!(["enter"])
+        });
+        let done = entered && !queued_durably();
         Box::pin(async move { done })
     })
     .await;
@@ -341,8 +359,7 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
             .is_none_or(|row| row.turn_nonce.as_deref() != live.turn_nonce()),
         "the cancelled turn's row is cleared: {after:?}"
     );
-    assert!(next, "the sentinel was not prompted: {:?}", sends());
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(next, "the sentinel did not enter and settle: {:?}", sends());
     assert_eq!(prompts_of(SENTINEL), 1, "{:?}", sends());
     assert_eq!(prompts_of(FIRST), 1, "{:?}", sends());
     assert_eq!(escapes(), 1, "{:?}", sends());

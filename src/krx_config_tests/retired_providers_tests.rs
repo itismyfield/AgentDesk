@@ -42,7 +42,7 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
             "::retired_provider_config_boots_with_one_warning_and_no_retired_bot"
         )
         .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::"));
-        for provider in ["gemini", "opencode", "qwen", "claude"] {
+        for provider in ["gemini", "grok", "opencode", "qwen", "claude"] {
             let root = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", test, "--nocapture"])
@@ -68,7 +68,7 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
         crate::bootstrap::prepare_and_install_boot_snapshots(&boot_config(&provider), None).await;
     assert!(result.is_ok(), "{result:?}");
     let refs = crate::config::retired_providers::retired_provider_refs(&boot_config(&provider));
-    let retired = !matches!(provider.as_str(), "qwen" | "claude");
+    let retired = provider != "claude";
     assert_eq!(*warnings.lock().unwrap(), usize::from(retired));
     assert_eq!(
         refs.contains(&format!("cluster.capabilities.providers.{provider}")),
@@ -79,12 +79,50 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
         .map(|bot| bot.provider)
         .collect();
     let expected = match provider.as_str() {
-        "qwen" => vec![crate::services::provider::ProviderKind::Qwen],
         "claude" => vec![crate::services::provider::ProviderKind::Claude],
         _ => Vec::new(),
     };
     assert_eq!(
         launched, expected,
         "a retired bot must not launch as another provider"
+    );
+}
+
+/// A binding filed under a retired slot key still runs as the provider it names; only a retired
+/// provider stops it.
+#[test]
+fn retirement_follows_the_binding_provider_not_its_slot_key() {
+    let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{
+            "id": "slot-agent",
+            "name": "slot",
+            "provider": "claude",
+            "channels": {
+                "qwen": {"id": "1470000000000000002", "provider": "claude"},
+                "claude": {"id": "1470000000000000003", "provider": "qwen"},
+            },
+        }],
+    }))
+    .unwrap();
+    assert_eq!(
+        crate::config::retired_providers::retired_provider_refs(&config),
+        ["agents.slot-agent.channels.claude"]
+    );
+    let runs = |key: &str, channel: serde_json::Value| {
+        let channel = serde_json::from_value(channel).unwrap();
+        crate::config::retired_providers::binding_runs(key, &channel)
+    };
+    assert!(runs(
+        "qwen",
+        serde_json::json!({"id": "1", "provider": "claude"})
+    ));
+    assert!(!runs(
+        "claude",
+        serde_json::json!({"id": "1", "provider": "qwen"})
+    ));
+    assert!(
+        !runs("zz-future", serde_json::json!({"id": "1"})),
+        "a slot naming no known provider does not run as the agent default"
     );
 }

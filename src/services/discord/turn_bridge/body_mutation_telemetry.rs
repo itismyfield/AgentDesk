@@ -54,8 +54,6 @@ use sha2::{Digest, Sha256};
 /// target match is a path prefix, so a target without one of those first segments is
 /// REJECTED and the record never reaches `dcserver.stdout.log`. The second
 /// segment keeps it greppable/filterable once admitted.
-/// `production_filter_admits_the_body_mutation_target` pins both halves of that
-/// statement against the shipped directive constant.
 const BODY_MUTATION_TARGET: &str = "agentdesk::body_mutation";
 
 /// Upper bound on the body bytes fed to a digest for one mutation record.
@@ -75,11 +73,6 @@ const BODY_MUTATION_TARGET: &str = "agentdesk::body_mutation";
 /// this instrumentation was written to identify; above the bound the record
 /// still carries `site`, `before_len`, `after_len`, `prefix_len` and the
 /// self-duplication verdict, which is enough to order the writers.
-///
-/// The bound is NOT raised or lowered without moving
-/// `digest_limit_is_pinned_at_its_exact_boundary`, which asserts the last
-/// digesting length and the first suppressed length are adjacent at exactly
-/// this value — a silent re-tune in either direction fails there.
 const BODY_MUTATION_DIGEST_LIMIT: usize = 1024 * 1024;
 
 /// Written into `delta_sha8` / `body_sha8` when the body exceeded
@@ -125,10 +118,6 @@ const SELF_DUPLICATION_MIN_LEN: usize = 16;
 /// join (`append_tool_boundary_separator` trims a trailing `\n` run before
 /// re-adding its own break, so an off-by-one newline between copies is
 /// reachable without either composer emitting it deliberately).
-///
-/// `self_duplication_separators_match_the_composed_boundary` drives the REAL
-/// `append_streamed_text_chunk` with each terminal char rather than hand-rolling
-/// the separator, so this list cannot drift away from what production composes.
 const SELF_DUPLICATION_SEPARATORS: [&str; 3] = ["", "\n", "\n\n"];
 
 /// Correlation keys for one mutation record.
@@ -411,9 +400,7 @@ fn common_prefix_len(before: &[u8], after: &[u8]) -> usize {
 /// (`"ㅋ"` × 20 = 60 bytes) clears the floor, splits into equal halves and would
 /// otherwise raise an ERROR on a perfectly healthy turn; its half has period 3,
 /// so it is rejected here. A real duplicated turn body is natural-language prose
-/// whose minimal period is its own length, so it is NOT rejected — which is the
-/// asymmetry `minimal_period_rejects_repeat_runs_but_admits_a_genuine_double`
-/// pins from both sides.
+/// whose minimal period is its own length, so it survives the short-period rejection.
 ///
 /// Knuth–Morris–Pratt failure function: `len - failure[len - 1]` is the smallest
 /// `p` with `bytes[i] == bytes[i - p]` for all `i >= p`, and that `p` tiles the
@@ -483,9 +470,7 @@ fn is_blank(bytes: &[u8]) -> bool {
 /// is chosen: this is OBSERVATION ONLY (no delivery gate anywhere in
 /// `record_invariant_check`), so a false positive costs one ERROR line plus one
 /// `guard_fires` tick, while a false negative costs the investigation the
-/// module exists for. `known_false_positive_shapes_are_pinned_not_filtered`
-/// holds the four shapes so the cost stays a documented number instead of a
-/// surprise in the readout.
+/// module exists for.
 pub(in crate::services::discord::turn_bridge) fn body_is_exact_self_duplicate(body: &str) -> bool {
     let bytes = body.as_bytes();
     if bytes.len() < SELF_DUPLICATION_MIN_LEN {

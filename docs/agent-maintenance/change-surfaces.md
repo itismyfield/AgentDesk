@@ -1,6 +1,6 @@
 # Change Surfaces
 
-<!-- doc-path-refs: removed src/services/discord/router/message_handler/voice_announcement_scope.rs src/services/discord/router/message_handler/voice_announcement_route.rs src/services/discord/runtime_bootstrap/voice.rs src/voice/turn_link.rs src/services/gemini.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/voice_announcement_scope.rs src/services/discord/router/message_handler/voice_announcement_route.rs src/services/discord/runtime_bootstrap/voice.rs -->
 
 > Source: [`docs/agent-maintenance/index.md`](index.md). For every "where do I
 > add this?" question, consult this page first. The giant-file list is the
@@ -179,24 +179,26 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   <!-- required-gate-wiring -->
   | job | needs | job-level `if` |
   |---|---|---|
-  | `base_compare` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
+  | `base_compare` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `changes` | none | `${{ !github.event.pull_request.draft }}` |
-  | `check_fast_cross_os` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
-  | `check_fast_cross_os_targets` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
-  | `dashboard` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}` |
-  | `lint` | `changes` | `${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
-  | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
-  | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_evidence`, `lint`, `scripts`, `scripts_guards`, `scripts_census`, `scripts_contracts`, `scripts_contracts2`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets` | `${{ always() }}` |
-  | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
-  | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
-  | `rust_tests` | `changes`, `rust_build`, `rust_scope` | `${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}` |
-  | `scripts` | `changes` | `${{ !github.event.pull_request.draft && !cancelled() }}` |
-  | `scripts_census` | `changes` | `${{ !github.event.pull_request.draft && !cancelled() }}` |
-  | `scripts_contracts` | `changes` | `${{ !github.event.pull_request.draft && !cancelled() }}` |
-  | `scripts_contracts2` | `changes` | `${{ !github.event.pull_request.draft && !cancelled() }}` |
-  | `scripts_guards` | `changes` | `${{ !github.event.pull_request.draft && !cancelled() }}` |
-  | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && !cancelled() }}` |
+  | `check_fast_cross_os` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
+  | `check_fast_cross_os_targets` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}` |
+  | `dashboard` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}` |
+  | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
+  | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
+  | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_guards`, `scripts_census`, `scripts_contracts`, `scripts_contracts2`, `scripts_contracts3`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets` | `${{ always() }}` |
+  | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
+  | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
+  | `rust_tests` | `changes`, `rust_build`, `rust_scope` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}` |
+  | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
+  | `scripts_census` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
+  | `scripts_contracts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
+  | `scripts_contracts2` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
+  | `scripts_contracts3` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
+  | `scripts_guards` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
+  | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}` |
+  | `test_non_lib` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}` |
   <!-- /required-gate-wiring -->
 
 - aggregate execution: the calculator records shell/working-directory
@@ -1968,8 +1970,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     (`repo_card`/`repo_dispatch`/`worktree_stale`/`adapters`/`pending`/
     `accept`/`dispute`/`dismiss_finalize` plus review-state/tuning helpers).
     Conservatively still bugfix-only until the PG-backed characterization
-    harness (slice 3) lands; re-inflation is ratcheted in
-    `scripts/audit_maintainability_giant_baseline.toml`.
+    harness (slice 3) lands; `giant_file_ratchet` warns when the route crosses
+    the giant threshold or grows as a giant against the Git comparison base.
   - `src/server/routes/{agents,agents_crud,agents_setup,v1,resume}.rs` (all
     1000+ production lines). (`dispatches/thread_reuse.rs` dropped below the
     giant threshold in #3037 after its Postgres/Discord-API thread-map helpers
@@ -2150,8 +2152,8 @@ need not match ordinary LoC churn.
 - `src/services/dispatches/outbox_route.rs` (giant review surface) — dispatch outbox route
   support extracted from the route layer; split before adding non-bugfix
   behavior.
-- `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction), `src/services/gemini.rs` (giant review surface),
-  `src/services/qwen.rs` (giant review surface), `src/services/codex.rs` (giant review surface),
+- `src/services/claude.rs` (giant review surface; +9 net from #4553 replacing dead native cache-TTL launch wiring with guarded gateway-proxy launch decisions and covering the simple-command spawn; -21 from #4113 backend_routing/availability extraction),
+  `src/services/codex.rs` (giant review surface),
   `src/services/provider.rs` (giant review surface; +4 from #4566 publishing the session-generation registry binding as a monotonic max() guard with the token-local tmux-session name kept for SIGINT/pid tracking) —
   provider adapters. (#3034 removed dead non-cancel `execute_command_simple*`
   twins from the claude/codex/gemini adapters and a superseded
@@ -2247,7 +2249,7 @@ need not match ordinary LoC churn.
 - `src/services/settings.rs` (giant review surface) — settings domain service extracted from
   the route layer in #1519. Keep follow-up changes bugfix-only unless the file
   is split further.
-- `src/services/routines/{store.rs (2844), migrated.rs (1286),
+- `src/services/routines/{store.rs (1377), migrated.rs (1286),
   discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
   migrated launchd validation, Discord notification plumbing, and agent
   execution are the canonical scheduled JS routine surfaces. Split focused
@@ -2369,10 +2371,9 @@ typed terminal resolutions moved to `stream_relay/terminal_resolution.rs`),
 `src/services/routines/loader.rs`, `src/services/platform/shell.rs`,
 `src/services/platform/tmux.rs`, `src/services/mcp_config.rs`,
 `src/services/process.rs`, `src/services/discord/tmux_lifecycle.rs`,
-`src/services/qwen_tmux_wrapper.rs`,
 `src/services/discord/session_runtime.rs`,
 `src/services/tui_turn_state.rs`,
-`src/voice/turn_link.rs`, `src/services/discord/commands/config.rs`,
+`src/services/discord/commands/config.rs`,
 `src/services/discord/tui_task_card.rs` (#4055: 1167 -> 818 after durable
 delivery/store authority moved to `task_notification_delivery/`).
 (#3038 S2: 1054 -> 954 after the session-override bookkeeping helpers
@@ -2392,17 +2393,16 @@ longer registry-tracked (the giant_file_registry.toml entry was removed).
 500 production lines) after the worktree, restore-cwd, and channel-routing
 clusters moved into child modules. It is no longer registry-tracked.
 
-- `src/services/discord/standby_relay.rs` (giant review surface, giant-file;
-  1012 production LoC) — the gateway-less worker standby relay. #4765 crossed
+- `src/services/discord/standby_relay.rs` (removed) was the gateway-less worker
+  standby relay and reached 1012 production LoC. #4765 crossed
   the threshold while fixing the mac-mini dash channel relay miss: durable
   `turn_start_offset` baseline shared by both spawn paths (initial +
   RuntimeReady re-spawn), a TUI fallback that relays the terminal assistant
   event when the JSONL has no `result` line, drain-grace waiting with a
   result-first expiry rescan, and the `resolve_expiry_delivery` orchestration.
   Completion draining, terminal-response selection, and identity-guarded
-  delivery share one durable cursor contract; keep the cohesive verified relay
-  boundary (registry-tracked in `giant_file_registry.toml` with a `keep`
-  decision) until a scoped split is planned.
+  delivery shared one durable cursor contract. The giant file registry entry
+  was retired when the relay was removed.
 
 Same rule: `bugfix` only without a split issue.
 
@@ -2447,10 +2447,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/doctor/orchestrator.rs`
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
-- `src/config.rs`
+- `src/config/test_instance/environment.rs`
 - `src/db/auto_queue/entries.rs`
 - `src/db/dispatched_sessions.rs`
-- `src/db/dispatched_sessions/canonical_identity.rs`
 - `src/db/dispatches/mod.rs`
 - `src/db/postgres.rs`
 - `src/dispatch/dispatch_context.rs`
@@ -2464,9 +2463,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/pipeline.rs`
 - `src/receipt.rs`
 - `src/server/mod.rs`
-- `src/server/routes/agents.rs`
 - `src/server/routes/agents_crud.rs`
-- `src/server/routes/agents_setup.rs`
 - `src/server/routes/health_api.rs`
 - `src/server/routes/kanban.rs`
 - `src/server/routes/resume.rs`
@@ -2474,41 +2471,42 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/auto_queue/activate_command.rs`
 - `src/services/auto_queue/cleanup_tasks.rs`
 - `src/services/claude.rs`
+- `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
+- `src/services/discord/commands/control.rs`
 - `src/services/discord/health.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
-- `src/services/discord/router/intake_dispatch.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
-- `src/services/discord/standby_relay.rs`
+- `src/services/discord/runtime_bootstrap/gateway_lease.rs`
+- `src/services/discord/task_notification_delivery/store/response_fence.rs`
 - `src/services/discord/tmux_watcher.rs`
-- `src/services/discord/tmux_watcher/streaming_status_tick.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
+- `src/services/discord/turn_bridge/tmux_runtime.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_presence/activity/unbound/live.rs`
+- `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
 - `src/services/engine_runtime/mod.rs`
+- `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/platform/tmux.rs`
-- `src/services/qwen.rs`
 - `src/services/routines/agent_executor.rs`
 - `src/services/routines/discord_log.rs`
-- `src/services/routines/store.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
 - `src/services/tui_input/human_frame/history/v2/native.rs`
+- `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

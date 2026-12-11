@@ -1,6 +1,7 @@
 use super::*;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// The verified binding fixture is local to the runtime thread.
+#[tokio::test]
 async fn n1a_collector_status_tick_cannot_recreate_confirmed_row() {
     let test = "n1a_collector_status_tick_cannot_recreate_confirmed_row";
     if !isolated_in("n1a_turn_mode_tests", test, &[]) {
@@ -9,12 +10,12 @@ async fn n1a_collector_status_tick_cannot_recreate_confirmed_row() {
     let seed = format!("{}{}{}", user("earlier"), said("delivered"), stop());
     let mut h = Harness::new(6325, &seed).await;
     let confirmed = crate::services::tui_o::turn_mode::TestConfirmation::new(h.channel.get());
-    let frontier = seed.len() as u64;
+    let frontier = h.bind_claude_transcript();
     h.commit(0, frontier);
     h.take_tmux_calls();
     let tick = crate::services::tui_o::turn_mode::test_tick::signal(h.channel.get());
     h.spawn(frontier);
-    h.append(format!("{}{}", user("direct"), said("still streaming")).as_bytes());
+    h.append_claude_progress("direct", "still streaming");
     tokio::time::timeout(Duration::from_secs(30), tick)
         .await
         .unwrap()
@@ -36,10 +37,13 @@ async fn n1a_collector_status_tick_cannot_recreate_confirmed_row() {
     drop(confirmed);
 
     let mut legacy = Harness::new(6326, &seed).await;
+    let frontier = legacy.bind_claude_transcript();
     legacy.commit(0, frontier);
+    legacy.pane("idle");
+    legacy.take_tmux_calls();
     let tick = crate::services::tui_o::turn_mode::test_tick::signal(legacy.channel.get());
     legacy.spawn(frontier);
-    legacy.append(format!("{}{}", user("direct"), said("still streaming")).as_bytes());
+    legacy.append_claude_progress("direct", "still streaming");
     tokio::time::timeout(Duration::from_secs(30), tick)
         .await
         .unwrap()
@@ -47,6 +51,13 @@ async fn n1a_collector_status_tick_cannot_recreate_confirmed_row() {
     assert!(
         legacy.row().is_some(),
         "unconfirmed collector retains its row producer"
+    );
+    assert!(
+        !legacy
+            .take_tmux_calls()
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "streaming recovery uses the transcript with an idle pane"
     );
     legacy.cancel();
     let task = legacy.watcher.take().unwrap().task;

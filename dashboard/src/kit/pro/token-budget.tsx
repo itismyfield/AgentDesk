@@ -768,7 +768,7 @@ export function TokenBudgetDemo({ variant, state }: { variant?: string; state?: 
           { id: "sonnet", name: "Claude Sonnet 4.6 · 구현" },
           { id: "codex", name: "Codex Worker · 패치" },
           { id: "gemini", name: "Gemini Pro · 검색" },
-          { id: "qwen", name: "Qwen Coder · 보조" },
+          { id: "antigravity", name: "Antigravity · 보조" },
           { id: "flash", name: "Flash Lite · 분류" },
         ]
       : [

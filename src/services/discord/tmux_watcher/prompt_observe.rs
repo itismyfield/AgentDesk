@@ -2,19 +2,6 @@
 
 use super::*;
 
-pub(super) fn observe_qwen_user_prompts_in_buffer(
-    buffer: &str,
-    provider: &crate::services::provider::ProviderKind,
-    tmux_session_name: &str,
-) {
-    if !matches!(provider, crate::services::provider::ProviderKind::Qwen) {
-        return;
-    }
-    for line in buffer.lines() {
-        let _ = crate::services::qwen::observe_qwen_user_prompt_line(line, Some(tmux_session_name));
-    }
-}
-
 pub(super) fn watcher_batch_contains_relayable_response(data: &[u8]) -> bool {
     let text = String::from_utf8_lossy(data);
     text.contains("\"type\":\"assistant\"")

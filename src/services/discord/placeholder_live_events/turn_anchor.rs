@@ -141,8 +141,8 @@ impl super::PlaceholderLiveEvents {
 mod tests {
     use super::*;
 
-    // A real Discord snowflake (well below the 8e18 synthetic floor).
-    const REAL_USER_MSG_ID: u64 = 1_520_312_799_245_504_542;
+    // A sample Discord user message ID below the 8e18 synthetic floor.
+    const USER_REQUEST_MESSAGE_ID: u64 = 900_000_000_000_084_766;
     const GUILD: &str = "900000000000000101";
     const CHANNEL: u64 = 900_000_000_000_000_201;
 
@@ -151,8 +151,12 @@ mod tests {
         let events = super::super::PlaceholderLiveEvents::default();
         let channel = ChannelId::new(CHANNEL);
         let other = ChannelId::new(CHANNEL + 1);
-        events.set_turn_request_anchor(channel, Some(REAL_USER_MSG_ID), Some(GUILD.into()));
-        events.set_turn_request_anchor(other, Some(REAL_USER_MSG_ID), Some("other-guild".into()));
+        events.set_turn_request_anchor(channel, Some(USER_REQUEST_MESSAGE_ID), Some(GUILD.into()));
+        events.set_turn_request_anchor(
+            other,
+            Some(USER_REQUEST_MESSAGE_ID),
+            Some("other-guild".into()),
+        );
         let snapshot = |id| {
             events
                 .status_by_channel
@@ -162,12 +166,13 @@ mod tests {
                 .unwrap()
                 .clone()
         };
-        assert!(
+        assert_eq!(
             events
                 .request_anchor_line(channel, &snapshot(channel))
-                .unwrap()
-                .contains("https://discord.com/channels/900000000000000101/900000000000000201/"),
-            "first request link must use the synthetic guild and channel"
+                .as_deref(),
+            Some(
+                "턴 트리거: https://discord.com/channels/900000000000000101/900000000000000201/900000000000084766"
+            )
         );
         assert!(
             events
@@ -175,7 +180,7 @@ mod tests {
                 .unwrap()
                 .contains("other-guild")
         );
-        events.set_turn_request_anchor(channel, Some(REAL_USER_MSG_ID + 1), None);
+        events.set_turn_request_anchor(channel, Some(USER_REQUEST_MESSAGE_ID + 1), None);
         assert!(
             events
                 .request_anchor_line(channel, &snapshot(channel))

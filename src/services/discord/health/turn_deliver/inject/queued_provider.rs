@@ -83,6 +83,7 @@ impl QueuedProvider {
                 turn_id,
                 input,
                 false,
+                &busy_inject::TIMING,
             ),
             Self::Codex => InjectAttempt::NotSent("provider_unsupported"),
         }

@@ -804,7 +804,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | C09 | `src/engine/ops/exec_ops.rs:530–550` | KE kill을 제어 사건으로 연결 |
 | C10 | `src/services/session_resume.rs:291–321,500–529` | 같은 UUID 포함 새 선택 event |
 | C11 | `src/services/discord/recovery_engine/manual_rebind/mod.rs:334` 및 `src/db/dispatched_sessions/rebind_override.rs:14–21,54–70` | live adoption·선택 event·짧은 transition 참여 |
-| C12 | `src/services/discord/adk_session_selector.rs:20–28` 및 `src/db/dispatched_sessions.rs:2027–2085` | selector clear/reset |
+| C12 | `src/services/discord/adk_session_selector.rs:20–28` 및 `src/db/dispatched_sessions.rs` | selector clear/reset |
 | C13 | `src/services/discord/tui_prompt_relay/session_rotation_settle/selector.rs:89–143` | exact 자기 게시, DB-first, false 재조회 |
 | C14 | `src/db/dispatched_sessions/rotation_selector.rs:5–24` | revision·event 조건부 게시 |
 | C15 | `src/services/discord/commands/restart.rs:214–264,302–334` | reset과 restart seed를 분리해 연결 |

@@ -10,7 +10,7 @@ mod tests;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub use fence::{DetectedSurface, detect_surface};
+pub use fence::{DetectedReply, DetectedSurface, detect_surfaces};
 pub use render::{Control, DiscordMessage, RenderedSurface};
 
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";

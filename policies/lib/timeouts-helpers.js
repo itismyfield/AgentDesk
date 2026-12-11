@@ -1,10 +1,5 @@
 /* giant-file-exemption: reason=shared-helpers-bundle ticket=#1078 */
 /** @module policies/lib/timeouts-helpers */
-function sendDeadlockAlert(message) {
-  return notifyDeadlockManager(message, "timeouts");
-}
-
-// Shared constant used by sections [A] and [J]
 var MAX_DISPATCH_RETRIES = 10;
 
 // Helper: read timeout config as SQL interval string; config.get resolves YAML, default and floor.
@@ -218,7 +213,7 @@ function backfillMissingSessionAgentIds(agents, reserveMs) {
   var rows = agentdesk.db.query(
     "SELECT session_key, agent_id, provider, active_dispatch_id, thread_channel_id " +
     "FROM sessions " +
-    "WHERE provider IN ('claude', 'codex', 'qwen') " +
+    "WHERE provider IN ('claude', 'codex') " +
     "AND (agent_id IS NULL OR TRIM(agent_id) = '')",
     [], reserveMs
   );
@@ -287,7 +282,6 @@ function _flushPMDecisions() {
 }
 
 module.exports = {
-  sendDeadlockAlert: sendDeadlockAlert,
   MAX_DISPATCH_RETRIES: MAX_DISPATCH_RETRIES,
   getTimeoutInterval: getTimeoutInterval,
   latestCardActivityExpr: latestCardActivityExpr,

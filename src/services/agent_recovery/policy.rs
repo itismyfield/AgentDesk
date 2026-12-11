@@ -9,24 +9,18 @@ pub const DEFAULT_STALL_SECS: u32 = 180;
 pub const MIN_STALL_SECS: u32 = 60;
 pub const MAX_STALL_SECS: u32 = 900;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TriggerKind {
-    IdleTimeout,
-    MailboxStall,
-    RateLimit,
-    ProcessDeath,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum TriggerKind {
+        IdleTimeout => "idle_timeout",
+        MailboxStall => "mailbox_stall",
+        RateLimit => "rate_limit",
+        ProcessDeath => "process_death",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl TriggerKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::IdleTimeout => "idle_timeout",
-            Self::MailboxStall => "mailbox_stall",
-            Self::RateLimit => "rate_limit",
-            Self::ProcessDeath => "process_death",
-        }
-    }
-
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim() {
             "idle_timeout" => Some(Self::IdleTimeout),

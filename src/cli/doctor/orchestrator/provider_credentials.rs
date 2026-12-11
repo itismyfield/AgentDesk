@@ -62,18 +62,6 @@ pub(super) fn check_credential_permissions(cfg: &config::Config) -> Check {
             ));
         }
     }
-    if let Some(home) = qwen_home_dir() {
-        candidates.push((
-            "qwen_oauth_cache",
-            home.join(".qwen").join("oauth_creds.json"),
-            true,
-        ));
-    }
-    if let Some(project) = qwen_project_dir() {
-        candidates.push(("qwen_project_env", project.join(".qwen").join(".env"), true));
-        candidates.push(("project_env", project.join(".env"), true));
-    }
-
     let findings = candidates
         .iter()
         .map(|(label, path, sensitive)| permission_finding(label, path, *sensitive))

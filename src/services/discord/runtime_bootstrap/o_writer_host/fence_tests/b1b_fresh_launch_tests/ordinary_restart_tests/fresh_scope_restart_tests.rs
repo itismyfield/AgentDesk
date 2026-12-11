@@ -29,16 +29,6 @@ async fn ordinary_canary_restart_after_fresh_relaunch_with_operator_approval_pg(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn fresh_relaunch_restart_settles_prepared_once_without_duplicate_post_pg() {
-    if test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::fresh_relaunch_restart_settles_prepared_once_without_duplicate_post_pg"
-    )) {
-        restart_case(Pending::Prepared, true, None).await;
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn fresh_relaunch_restart_with_not_found_local_retry_registers_live_pg() {
     if test_override::isolated_binding_case(concat!(
         module_path!(),

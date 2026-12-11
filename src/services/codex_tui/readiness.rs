@@ -42,34 +42,23 @@ pub enum Busy {
     PromptSubmitted(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Why {
-    ProbeError,
-    /// The source is being replaced under a verified hold.
-    SourceChanging,
-    NoSource,
-    NoRollout,
-    /// The rollout was archived to `.zst`.
-    SourceArchived,
-    /// A torn line, an unnamed end or an unidentified start.
-    Unreadable,
-    /// This execution has started no turn; its first input belongs to the launch path.
-    NoTurn,
-}
-
-impl Why {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::ProbeError => "probe_error",
-            Self::SourceChanging => "source_changing",
-            Self::NoSource => "no_source",
-            Self::NoRollout => "no_rollout",
-            Self::SourceArchived => "source_archived",
-            Self::Unreadable => "unreadable",
-            Self::NoTurn => "no_turn",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Why {
+        ProbeError => "probe_error",
+        /// The source is being replaced under a verified hold.
+        SourceChanging => "source_changing",
+        NoSource => "no_source",
+        NoRollout => "no_rollout",
+        /// The rollout was archived to `.zst`.
+        SourceArchived => "source_archived",
+        /// A torn line, an unnamed end or an unidentified start.
+        Unreadable => "unreadable",
+        /// This execution has started no turn; its first input belongs to the launch path.
+        NoTurn => "no_turn",
     }
-}
+    pub(crate) fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tier {
@@ -203,7 +192,7 @@ fn record(key: Key, kind: &HookEventKind, turn: &str, at: DateTime<Utc>) {
 }
 
 /// What one judgment reads of a pane besides its rollout.
-pub(crate) struct Pane<'a> {
+pub struct Pane<'a> {
     pub liveness: PaneLiveness,
     /// The pane's execution nonce and the time its launch context was created.
     pub nonce: Option<String>,
@@ -315,7 +304,7 @@ fn quiet(path: &Path, seen: DateTime<Utc>, now: DateTime<Utc>) -> bool {
 }
 
 /// The judgment itself; every read of the world arrives through `pane`.
-pub(crate) fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
+pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
     match pane.liveness {
         PaneLiveness::Live => {}
         PaneLiveness::DeadOrAbsent => return Verdict::Gone,

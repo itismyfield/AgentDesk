@@ -19,7 +19,8 @@ Init ==
              watched |-> 2, granted |-> 2, sentOn |-> 2]
 
 HasInput == ~External /\ drive.original \in {"items", "head"}
-DeliveryAllowed == HasInput /\ drive.hostReady /\ ~drive.ownerGate
+HostAllows == HasInput /\ drive.hostReady /\ ~drive.ownerGate
+DeliveryAllowed == HostAllows /\ ~drive.retryArmed
 
 \* Readiness, the release of an exact claim, or settlement of an existing head can
 \* make progress possible without publishing a wake. Settlement itself is authoritative.
@@ -48,16 +49,20 @@ ProbeWake ==
                  !.phase = "ready", !.remaining = 0, !.step = 1]
 
 ProofWake ==
-    /\ drive.retryArmed /\ DeliveryAllowed
+    /\ drive.retryArmed /\ HostAllows
     /\ drive' = [drive EXCEPT !.retryArmed = FALSE, !.wake = TRUE,
                  !.phase = "ready", !.remaining = 0, !.step = 1]
+
+\* The mailbox consumes a retry due independently of the host verdict and backoff.
+ExactDue ==
+    /\ HasInput /\ drive.held /\ drive.retryArmed /\ ~drive.wake
+    /\ drive' = [drive EXCEPT !.retryArmed = FALSE, !.wake = TRUE,
+                 !.phase = "ready", !.remaining = 0]
 
 \* Monitor and timer only request a pass. One pass can hand off the original.
 Look ==
     /\ HasInput /\ drive.wake
-    /\ drive' = IF Backoff /\ DeliveryAllowed /\ drive.retryArmed
-                 THEN [drive EXCEPT !.retryArmed = FALSE]
-              ELSE IF DeliveryAllowed /\ ~drive.retryArmed
+    /\ drive' = IF DeliveryAllowed
                  THEN [drive EXCEPT !.original = "delivered", !.sends = @ + 1,
                        !.wake = FALSE, !.held = FALSE, !.probe = FALSE,
                        !.phase = "stopped", !.step = 1, !.remaining = 0]
@@ -75,7 +80,7 @@ Due ==
                  !.step = IF @ < Len(schedule) THEN @ + 1 ELSE @]
 
 Cancel ==
-    /\ HasInput /\ ~DeliveryAllowed /\ drive.held
+    /\ HasInput /\ ~HostAllows /\ drive.held
     /\ drive' = [drive EXCEPT !.original = "removed", !.wake = FALSE,
                  !.held = FALSE, !.probe = FALSE, !.retryArmed = FALSE, !.phase = "stopped",
                  !.remaining = 0, !.step = 1]
@@ -121,12 +126,13 @@ SubmitExternalFront ==
                  !.sends = @ + 1, !.sentOn = drive.granted, !.wake = FALSE]
 
 Next == HostReady \/ ReleaseOwnerGate \/ Wake \/ Arm \/ ProbeWake \/ ProofWake
-        \/ Look \/ Second \/ Due \/ Cancel
+        \/ Look \/ Second \/ Due \/ ExactDue \/ Cancel
         \/ ConfirmExternalTurn \/ PreparationDue \/ ObserveIdle \/ IdleWatchWake
         \/ TerminalWake \/ GrantAfterIdle \/ MoveSource \/ SubmitExternalFront
 
 \* Time and a runnable drive advance. Wake or a successful probe is never owed.
 Spec == Init /\ [][Next]_drive /\ WF_drive(Look) /\ WF_drive(Second) /\ WF_drive(Due)
+        /\ SF_drive(ExactDue)
         /\ WF_drive(IdleWatchWake) /\ WF_drive(GrantAfterIdle) /\ WF_drive(SubmitExternalFront)
 
 QueueEventuallyDelivered == DeliveryAllowed ~> (drive.original = "delivered")

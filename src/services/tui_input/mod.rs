@@ -5,6 +5,7 @@ pub(crate) mod ansi;
 pub mod bounded_tmux;
 pub mod human_frame;
 pub mod input_key;
+pub(crate) mod literal_chunks;
 pub(crate) mod submission;
 pub mod submission_tmux;
 

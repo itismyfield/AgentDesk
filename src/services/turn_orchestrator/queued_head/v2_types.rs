@@ -17,6 +17,7 @@ pub struct ClaudeHandoffJournal {
 }
 
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
+use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod cold_source;
@@ -54,6 +55,9 @@ pub struct SnapshotV2 {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admission_receipts: Vec<String>,
+    /// The owned member of an anonymous or partitioned admission without an exact bind.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) unbound_admission_members: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) admission_sequence: u64,
     /// Which admission ticket each queued, attempted or settled input came in under.
@@ -81,6 +85,8 @@ pub(crate) const ROUTINE_DELIVERY_DEADLINE_FIELD: &str = "routine_delivery_deadl
 pub(crate) struct RoutineWithdrawal {
     pub(crate) context_digest: String,
     pub(crate) unconfirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rejection: Option<String>,
 }
 
 /// A removed input's terminal receipt not yet in the database; acked once it is.
@@ -134,7 +140,7 @@ pub struct InputAttempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) routine_delivery: Option<RoutineDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolved_target: Option<crate::services::tui_input::target_epoch::PaneEpoch>,
+    pub resolved_target: Option<PaneEpoch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) preparation_hold: Option<serde_json::Value>,
     /// The attempt a legacy snapshot recorded, kept verbatim because it names no provider or target.
@@ -246,6 +252,9 @@ pub(crate) struct RefusedInput {
     /// The refused unit and its one attempt, as its notice and the history name it.
     pub(crate) input: AttemptRef,
     pub(crate) members: Vec<RefusedMember>,
+    /// Execution context digests for scheduled tickets whose binds were removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduled_receipts: Option<std::collections::BTreeMap<String, String>>,
     pub(crate) reason: String,
     pub(crate) notice: NoticeIntent,
     pub(crate) refused_at_ms: u64,
@@ -316,9 +325,18 @@ pub struct ReadinessHold {
     /// The original's identity check owns this wait across queue adoption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_held_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_pane: Option<ColdPaneHold>,
     /// The first held unit in queue order, including the front. Legacy holds cover the front only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) members: Option<Vec<RefusedMember>>,
+}
+
+/// A proven-unsent first prompt can retry only on its original execution and known pane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColdPaneHold {
+    pub attempt: AttemptIdentity,
+    pub epoch: Option<PaneEpoch>,
 }
 
 impl ReadinessHold {
@@ -364,6 +382,8 @@ pub(crate) struct FrontRef {
 pub(crate) struct RefusedFront {
     pub(crate) input: FrontRef,
     pub(crate) members: Vec<RefusedMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scheduled_receipts: Option<std::collections::BTreeMap<String, String>>,
     pub(crate) reason: String,
     pub(crate) notice: NoticeIntent,
     pub(crate) refused_at_ms: u64,

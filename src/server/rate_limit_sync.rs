@@ -14,11 +14,17 @@ use crate::services::dispatch_gate;
 use crate::services::platform::apply_binary_resolution;
 
 pub(crate) mod backoff;
+mod codex_usage;
+mod openai_usage;
+
+pub(super) use codex_usage::fetch_codex_oauth_usage;
+use openai_usage::fetch_openai_rate_limits;
+
+use super::rate_limit_fetch;
+use super::rate_limit_headers::{parse_header_i64, parse_header_reset};
 use super::{
     CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT, claude_rate_limit_refresh_lock,
-    fetch_codex_oauth_usage, fetch_openai_rate_limits, parse_claude_oauth_usage_buckets,
-    parse_header_i64, parse_header_reset, refresh_dispatch_gate_snapshots,
-    upsert_rate_limit_cache_entry,
+    refresh_dispatch_gate_snapshots, upsert_rate_limit_cache_entry,
 };
 
 type Buckets = Vec<serde_json::Value>;
@@ -154,11 +160,14 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
     let mut warned_of_failure = false;
     loop {
         interval.tick().await;
-        let result = async {
+        let Some(result) = antigravity_usage_tick(|| async {
             let command = tokio::task::spawn_blocking(antigravity_usage_command).await??;
             fetch_antigravity_usage(command, ANTIGRAVITY_USAGE_TIMEOUT).await
-        }
-        .await;
+        })
+        .await
+        else {
+            continue;
+        };
         match cache_antigravity_usage(pg_pool, result).await {
             Ok(()) => warned_of_failure = false,
             Err(error) if !warned_of_failure => {
@@ -168,6 +177,37 @@ async fn sync_antigravity_rate_limits_loop(pg_pool: &PgPool) {
             Err(_) => {}
         }
     }
+}
+
+/// One collection pass; hosts without an Antigravity agent never spawn `agy` (it writes into HOME).
+async fn antigravity_usage_tick<F: std::future::Future<Output = anyhow::Result<Buckets>>>(
+    fetch: impl FnOnce() -> F,
+) -> Option<anyhow::Result<Buckets>> {
+    if !antigravity_usage_enabled() {
+        return None;
+    }
+    Some(fetch().await)
+}
+
+/// Both agent sources count: agentdesk.yaml `agents` and org.yaml agents/channel bindings.
+fn antigravity_usage_enabled() -> bool {
+    crate::config::runtime_config_optional().is_some_and(|c| config_uses_antigravity(&c))
+        || crate::services::discord::org_schema::org_binds_provider(&ProviderKind::Antigravity)
+}
+
+/// True when an agent's default provider or a channel binding resolves to Antigravity.
+fn config_uses_antigravity(config: &crate::config::Config) -> bool {
+    let is_agy = |raw: &str| ProviderKind::from_str(raw) == Some(ProviderKind::Antigravity);
+    config.agents.iter().any(|agent| {
+        is_agy(&agent.provider)
+            || agent
+                .channels
+                .iter()
+                .any(|(key, channel)| match channel.provider() {
+                    Some(provider) => is_agy(&provider),
+                    None => is_agy(key) && channel.target().is_some(),
+                })
+    })
 }
 
 fn antigravity_usage_command() -> anyhow::Result<std::process::Command> {
@@ -427,37 +467,7 @@ pub(super) async fn fetch_claude_oauth_usage(token: &str) -> Result<Buckets, any
     }
 
     let data: serde_json::Value = resp.json().await?;
-    Ok(parse_claude_oauth_usage_buckets(&data))
-}
-
-/// Fetch Grok CLI billing usage for a named provider profile.
-pub(super) async fn fetch_grok_billing_usage(
-    token: &str,
-) -> Result<Vec<serde_json::Value>, anyhow::Error> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()?;
-    let resp = client
-        .get("https://cli-chat-proxy.grok.com/v1/billing")
-        .header("authorization", format!("Bearer {token}"))
-        .header("xai-grok-cli", "1")
-        .header("accept", "application/json")
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        return Err(anyhow::anyhow!(
-            "Grok billing API returned {}",
-            resp.status()
-        ));
-    }
-    let data: serde_json::Value = resp.json().await?;
-    if let Some(buckets) = data.get("buckets").and_then(|value| value.as_array()) {
-        return Ok(buckets.clone());
-    }
-    Ok(vec![serde_json::json!({
-        "label": "grok",
-        "raw": data,
-    })])
+    Ok(rate_limit_fetch::parse_claude_oauth_usage_buckets(&data))
 }
 
 #[cfg(test)]
@@ -465,7 +475,7 @@ mod tests {
     use super::backoff::{ClaudeSyncBackoff, ClaudeSyncOutcome, ClaudeUsageRateLimited};
     use super::{
         anthropic_rate_limit_response, classify_claude_sync_result, claude_tick_should_attempt,
-        claude_usage_rate_limited_error, parse_antigravity_usage,
+        claude_usage_rate_limited_error, config_uses_antigravity, parse_antigravity_usage,
     };
     use crate::services::dispatch_gate as gate;
     use reqwest::{StatusCode, header::HeaderMap};
@@ -473,6 +483,186 @@ mod tests {
 
     fn secs(value: u64) -> Duration {
         Duration::from_secs(value)
+    }
+
+    #[test]
+    fn antigravity_usage_runs_only_when_an_agent_uses_antigravity() {
+        let uses = |agents: &str| {
+            let yaml = format!("server: {{port: 41}}\nagents: {agents}");
+            config_uses_antigravity(&serde_yaml::from_str(&yaml).unwrap())
+        };
+        assert!(!uses("[]"));
+        assert!(!uses(
+            "[{id: a, name: A, provider: claude, channels: {claude: '1'}}, {id: b, name: B, provider: codex}]"
+        ));
+        assert!(uses("[{id: a, name: A, provider: antigravity}]"));
+        assert!(uses("[{id: a, name: A, provider: agy}]"));
+        assert!(uses(
+            "[{id: a, name: A, provider: claude, channels: {cc: {id: '1', provider: Antigravity}}}]"
+        ));
+        assert!(uses(
+            "[{id: a, name: A, provider: claude, channels: {antigravity: '2'}}]"
+        ));
+    }
+
+    fn claude_only_host() -> crate::config::snapshot_reader_support::Fixture {
+        let fixture = crate::config::snapshot_reader_support::Fixture::new();
+        fixture.write("agents: [{id: a, name: A, provider: claude, channels: {claude: '1'}}]");
+        fixture
+    }
+
+    fn agy_usage_spawns() -> usize {
+        let spawns = std::sync::atomic::AtomicUsize::new(0);
+        let tick = super::antigravity_usage_tick(|| async {
+            spawns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(tick);
+        spawns.into_inner()
+    }
+
+    #[test]
+    fn org_yaml_antigravity_agent_enables_agy_usage() {
+        crate::config::snapshot_reader_support::isolated(|| {
+            let host = claude_only_host();
+            let org = host.root().join("config/org.yaml");
+            let agent = "agents: {ag: {display_name: AG, provider: antigravity}}";
+            std::fs::write(
+                &org,
+                format!("version: 1\n{agent}\nchannels: {{by_id: {{'2': {{agent: ag}}}}}}\n"),
+            )
+            .unwrap();
+            assert_eq!(agy_usage_spawns(), 1);
+            let binding = "channels: {by_name: {mappings: {lab: {agent: ag, provider: agy}}}}";
+            std::fs::write(
+                &org,
+                format!("version: 1\nagents: {{ag: {{display_name: AG}}}}\n{binding}\n"),
+            )
+            .unwrap();
+            assert_eq!(agy_usage_spawns(), 1);
+        });
+    }
+
+    #[test]
+    fn claude_codex_only_host_never_spawns_agy() {
+        crate::config::snapshot_reader_support::isolated(|| {
+            let host = claude_only_host();
+            let org = host.root().join("config/org.yaml");
+            std::fs::write(
+                &org,
+                "version: 1\nagents: {cx: {display_name: CX, provider: codex}}\n",
+            )
+            .unwrap();
+            assert_eq!(agy_usage_spawns(), 0);
+        });
+    }
+
+    #[tokio::test]
+    async fn openai_rate_limits_keep_header_bucket_contract() {
+        use super::openai_usage::fetch_openai_rate_limits_from;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use axum::{Router, response::IntoResponse, routing::get};
+        use serde_json::json;
+
+        let listener = await_within(tokio::net::TcpListener::bind("127.0.0.1:0"), WAIT_CAP)
+            .await
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                match headers[reqwest::header::AUTHORIZATION].to_str().unwrap() {
+                    "Bearer with-limits" => [
+                        ("x-ratelimit-limit-tokens", "1000"),
+                        ("x-ratelimit-limit-requests", "60"),
+                        ("x-ratelimit-remaining-requests", "42"),
+                        ("x-ratelimit-reset-requests", "2000-01-01T00:00:00Z"),
+                    ]
+                    .into_response(),
+                    "Bearer without-limits" => {
+                        [("x-ratelimit-remaining-requests", "42")].into_response()
+                    }
+                    _ => panic!("unexpected bearer authorization"),
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (api_key, expected) in [
+            (
+                "with-limits",
+                vec![
+                    json!({"name":"requests", "limit":60, "used":18, "remaining":42, "reset":946_684_800}),
+                    json!({"name":"tokens", "limit":1000, "used":0, "remaining":1000, "reset":0}),
+                ],
+            ),
+            ("without-limits", vec![]),
+        ] {
+            let buckets = await_within(fetch_openai_rate_limits_from(&origin, api_key), WAIT_CAP)
+                .await
+                .unwrap();
+            assert_eq!(buckets, expected, "{api_key}");
+        }
+
+        server.abort();
+        assert!(
+            await_within(server, WAIT_CAP)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+    }
+
+    #[test]
+    fn codex_oauth_usage_keeps_window_bucket_contract() {
+        use super::codex_usage::parse_codex_oauth_usage_buckets;
+        use serde_json::json;
+
+        let cases = [
+            (
+                "inclusive 5h and 1d boundaries",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 18000, "used_percent": 12.49, "reset_at": 1000},
+                    "secondary_window": {"limit_window_seconds": 86400, "used_percent": 12.5, "reset_at": 2000}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":12,"remaining":88,"reset":1000}),
+                    json!({"name":"1d","limit":100,"used":13,"remaining":87,"reset":2000}),
+                ],
+            ),
+            (
+                "one second past each boundary in response order",
+                json!({"rate_limit": {
+                    "primary_window": {"limit_window_seconds": 86401, "used_percent": 99.5, "reset_at": 3000},
+                    "secondary_window": {"limit_window_seconds": 18001, "used_percent": 0.49, "reset_at": 4000}
+                }}),
+                vec![
+                    json!({"name":"7d","limit":100,"used":100,"remaining":0,"reset":3000}),
+                    json!({"name":"1d","limit":100,"used":0,"remaining":100,"reset":4000}),
+                ],
+            ),
+            (
+                "missing and nonnumeric window fields",
+                json!({"rate_limit": {
+                    "primary_window": {},
+                    "secondary_window": {"limit_window_seconds": "86401", "used_percent": "25", "reset_at": null}
+                }}),
+                vec![
+                    json!({"name":"5h","limit":100,"used":null,"remaining":null,"reset":null}),
+                    json!({"name":"7d","limit":100,"used":null,"remaining":null,"reset":null}),
+                ],
+            ),
+            ("missing rate_limit", json!({}), vec![]),
+        ];
+
+        for (case, response, expected) in cases {
+            assert_eq!(
+                parse_codex_oauth_usage_buckets(&response),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     #[test]

@@ -16,30 +16,40 @@ INNER_BASELINE = ROOT / "scripts/dead_code_inner_allow_occurrences.json"
 TOKEN = re.compile(r"(?<![\w:])(?:dead_code|unused|warnings)\b")
 
 
-def count(text, inner_only=False):
+def counts(text):
     cleaned, ambiguous = neutralize_source(text)
     attributes, broken = rust_attributes(cleaned)
-    total = 0
+    total = inner = 0
     for attribute in attributes:
         bodies, bad = suppression_bodies(attribute)
         broken |= bad
-        if not inner_only or attribute.startswith("#!"):
-            total += sum(bool(TOKEN.search(body)) for body in bodies)
+        n = sum(bool(TOKEN.search(body)) for body in bodies)
+        total += n
+        inner += n if attribute.startswith("#!") else 0
     if ambiguous or broken:
         raise ValueError("ambiguous Rust attributes")
-    return total
+    return total, inner
 
 
-def collect(root=ROOT, inner_only=False):
-    result = {}
+def count(text, inner_only=False):
+    return counts(text)[inner_only]
+
+
+def collect_both(root=ROOT):
+    totals, inners = {}, {}
     paths = sorted((root / "src").rglob("*.rs"))
     if not paths:
         raise ValueError("missing Rust source")
     for path in paths:
-        n = count(path.read_text(encoding="utf-8"), inner_only)
-        if n:
-            result[path.relative_to(root).as_posix()] = n
-    return result
+        name = path.relative_to(root).as_posix()
+        for result, n in zip((totals, inners), counts(path.read_text(encoding="utf-8"))):
+            if n:
+                result[name] = n
+    return totals, inners
+
+
+def collect(root=ROOT, inner_only=False):
+    return collect_both(root)[inner_only]
 
 
 def validate_baseline(baseline):
@@ -125,7 +135,7 @@ def main(argv=None, root=ROOT):
     try:
         baseline = json.loads((root / BASELINE.relative_to(ROOT)).read_text())
         inner_baseline = json.loads((root / INNER_BASELINE.relative_to(ROOT)).read_text())
-        actual, inner = collect(root), collect(root, inner_only=True)
+        actual, inner = collect_both(root)
         failures = problems(actual, baseline)
         failures += [f"inner {failure}" for failure in problems(inner, inner_baseline)]
         if args.base_ref is not None:

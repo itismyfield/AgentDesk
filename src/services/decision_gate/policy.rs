@@ -6,23 +6,14 @@ pub(super) fn resolve(config: &DecisionGateConfig, scope: &Scope) -> Result<Dura
     if !config.enabled {
         return Err(OffReason::GlobalDisabled);
     }
-    let (enabled, deadline_ms) = match scope.feature {
-        Feature::IssueDuplicate => (
-            config.features.issue_duplicate.enabled,
-            config.features.issue_duplicate.deadline_ms,
-        ),
+    let policy = match scope.feature {
+        Feature::Api => &config.features.api,
         #[cfg(any(test, feature = "test-support"))]
-        Feature::HostAssignment => (
-            config.features.host_assignment.enabled,
-            config.features.host_assignment.deadline_ms,
-        ),
+        Feature::HostAssignment => &config.features.host_assignment,
         #[cfg(any(test, feature = "test-support"))]
-        Feature::RoutinePrecheck => (
-            config.features.routine_precheck.enabled,
-            config.features.routine_precheck.deadline_ms,
-        ),
+        Feature::RoutinePrecheck => &config.features.routine_precheck,
     };
-    if !enabled {
+    if !policy.enabled {
         return Err(OffReason::FeatureDisabled);
     }
     if let Some(repo) = &scope.repository {
@@ -33,5 +24,5 @@ pub(super) fn resolve(config: &DecisionGateConfig, scope: &Scope) -> Result<Dura
             return Err(OffReason::RepositoryDisabled);
         }
     }
-    Ok(Duration::from_millis(deadline_ms))
+    Ok(Duration::from_millis(policy.deadline_ms))
 }

@@ -57,13 +57,65 @@ pub fn submit_created(
     tmux_session_name: &str,
     prompt: &str,
 ) -> Result<Submitted, SubmissionError> {
-    submit(
+    submit_on_created_pane(
         transcript_path_string,
         fresh_turn_start_offset,
         None,
         tmux_session_name,
         prompt,
     )
+}
+
+fn submit_on_created_pane(
+    transcript: &str,
+    offset: u64,
+    cancel: Option<&CancelToken>,
+    session: &str,
+    prompt: &str,
+) -> Result<Submitted, SubmissionError> {
+    crate::services::claude_tui::owner_input::with_first_prompt(session, || {
+        submit(transcript, offset, cancel, session, prompt)
+    })
+    .inspect_err(|_| stopped_before_key(cancel))
+}
+
+pub fn submit_recovered_prompt(
+    (session, sid, transcript): (&str, &str, &str),
+    prompt: &str,
+    cancel: &CancelToken,
+) -> Result<Submitted, SubmissionError> {
+    crate::services::claude_tui::guarded_outcome::set_fresh_receipt_source(transcript, sid);
+    let offset = claude_tui_fresh_turn_start_offset(std::path::Path::new(transcript));
+    submit_on_created_pane(transcript, offset, Some(cancel), session, prompt)
+}
+
+pub fn observe_recovered_prompt(
+    (session, sid, transcript): (&str, &str, &str),
+    sender: Sender<StreamMessage>,
+    cancel: std::sync::Arc<CancelToken>,
+    submitted: Submitted,
+) -> Result<(), String> {
+    let (result, harvest, offset) = observe(
+        transcript,
+        sender.clone(),
+        Some(cancel),
+        session,
+        sid,
+        submitted,
+    )
+    .map_err(SubmissionError::into_legacy)?;
+    if matches!(result, ReadOutputResult::SessionDied { .. }) {
+        return Err("claude tui session died before turn completion".into());
+    }
+    emit_claude_tui_watcher_handoff_read_from(
+        &sender,
+        transcript,
+        session,
+        std::path::Path::new(transcript),
+        offset,
+        harvest.source_file,
+    );
+    Ok(())
 }
 
 /// The created execution's first prompt through the owner waiting for it: the owner reserves its
@@ -97,7 +149,7 @@ pub(super) fn submit_owned(
     let sid = resolved_session_id.to_owned();
     let submit = Box::new(move |frame: String| {
         crate::services::claude_tui::guarded_outcome::set_fresh_receipt_source(&transcript, &sid);
-        let submitted = submit(
+        let submitted = submit_on_created_pane(
             &transcript,
             fresh_turn_start_offset,
             cancel_token.as_deref(),

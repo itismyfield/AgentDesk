@@ -1,6 +1,7 @@
 //! #3038 S1 tmux watcher status-panel and finalize decisions.
 
 use super::*;
+use crate::services::claude_tui::activity::{self, Foreground};
 
 /// #3016 S3 fresh-idle finalize decision, extracted for unit-testing. `Done`
 /// finalizes even empty; `PausedLive` defers; non-JSONL `Unknown` uses the
@@ -92,50 +93,6 @@ pub(super) fn enqueue_watcher_status_panel_orphan(
     );
 }
 
-/// #3077 (codex P1): decision for the TUI-direct status-panel publish site
-/// once the atomic [`bind_status_panel`] has returned — the bind, not the
-/// pre-send snapshot, is authoritative for whether the just-sent panel landed
-/// on the inflight row. `Bound`/`AlreadyBound` → adopt it, don't delete.
-/// `SkippedPanelAlreadySet(owned)` → the row owns a different panel: delete
-/// the duplicate and adopt the row's current `owned` id (not the pre-bind
-/// snapshot, which can be stale under a concurrent writer). `GuardMismatch` /
-/// `Missing` / `IoError` → the bind never happened: delete the duplicate and
-/// adopt nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct TuiStatusPanelBindDecision {
-    /// Delete (or enqueue-delete) the just-sent panel message.
-    pub(super) delete_sent_panel: bool,
-    /// Adopt the just-sent panel id; else adopt `owned_panel_id` (same turn only).
-    pub(super) adopt_sent_panel: bool,
-    /// Row's current owned panel id under `SkippedPanelAlreadySet`; `None` otherwise.
-    pub(super) owned_panel_id: Option<u64>,
-}
-
-pub(super) fn resolve_tui_status_panel_bind_decision(
-    outcome: crate::services::discord::inflight::StatusPanelBindOutcome,
-) -> TuiStatusPanelBindDecision {
-    use crate::services::discord::inflight::StatusPanelBindOutcome as Outcome;
-    match outcome {
-        Outcome::Bound { .. } | Outcome::AlreadyBound => TuiStatusPanelBindDecision {
-            delete_sent_panel: false,
-            adopt_sent_panel: true,
-            owned_panel_id: None,
-        },
-        Outcome::SkippedPanelAlreadySet(owned) => TuiStatusPanelBindDecision {
-            delete_sent_panel: true,
-            adopt_sent_panel: false,
-            owned_panel_id: Some(owned),
-        },
-        Outcome::GuardMismatch | Outcome::Missing | Outcome::IoError => {
-            TuiStatusPanelBindDecision {
-                delete_sent_panel: true,
-                adopt_sent_panel: false,
-                owned_panel_id: None,
-            }
-        }
-    }
-}
-
 pub(super) fn watcher_persisted_status_panel_msg_id(
     inflight: Option<&InflightTurnState>,
     tmux_session_name: &str,
@@ -208,46 +165,69 @@ pub(super) fn watcher_inflight_is_non_managed_tui_mirror_for_session(
         })
 }
 
-/// #3003: has the in-flight TUI-direct turn been abandoned, so a
-/// watcher-created v2 panel can never reach terminal completion? True when the
-/// inflight row is gone, replaced by a different turn on the same channel, or
-/// a recent turn-stop tombstone covers this turn's byte range. Checked before
-/// every early-return guard so none can bypass the reclaim.
+pub(super) struct OrphanTurnEvidence {
+    pub range: std::ops::Range<u64>,
+    pub source: WatcherSourceAuthority,
+    pub terminal_without_response: bool,
+}
+
+/// Shared orphan decision for a watcher-owned external-input panel and placeholder.
 pub(super) fn watcher_external_input_turn_abandoned(
     provider: &ProviderKind,
     channel_id: ChannelId,
     tmux_session_name: &str,
     output_path: &str,
-    data_start_offset: u64,
     expected_identity: Option<&crate::services::discord::inflight::InflightTurnIdentity>,
     host: &HostSnapshot,
+    evidence: OrphanTurnEvidence,
 ) -> bool {
+    let OrphanTurnEvidence {
+        range,
+        source,
+        terminal_without_response,
+    } = evidence;
     #[cfg(any(test, feature = "test-support"))]
     pause_before_abandon_check();
+    let recent_stop =
+        || recent_turn_stop_for_watcher_range(channel_id, tmux_session_name, range.start);
     match crate::services::discord::inflight::load_inflight_state(provider, channel_id.get()) {
-        // #3107: absence alone isn't abandonment — a live turn can momentarily
-        // lose its inflight row while the pane keeps producing. Probe the pane
-        // lazily (only here) to tell a live turn from a real orphan.
+        None if *provider == ProviderKind::Claude => {
+            let evidence = source.claude_read.map_or(Foreground::Unknown, |read| {
+                let snapshot = activity::observe(tmux_session_name);
+                let evidence = snapshot.watcher_turn_evidence(
+                    channel_id.get(),
+                    output_path.as_ref(),
+                    source.source_file,
+                    &range,
+                );
+                if evidence != Foreground::Unknown
+                    && snapshot.try_current_for_watcher(|authority| {
+                        read.matches_authority(authority, channel_id)
+                    })
+                {
+                    evidence
+                } else {
+                    Foreground::Unknown
+                }
+            });
+            match evidence {
+                Foreground::Submitted | Foreground::Generating | Foreground::Tool => false,
+                Foreground::Idle => true,
+                Foreground::Unknown => recent_stop().is_some_and(|stop| {
+                    stop.stop_generation_mtime_ns == Some(source.generation_mtime_ns)
+                }),
+            }
+        }
         None => match watcher_pane_live_turn_in_progress(tmux_session_name, output_path, host) {
             Some(live) => watcher_inflight_absence_is_abandonment(live),
-            // An unknown pane is abandoned only by the turn's own stop tombstone.
-            None => {
-                recent_turn_stop_for_watcher_range(channel_id, tmux_session_name, data_start_offset)
-                    .is_some()
-            }
+            None => recent_stop().is_some(),
         },
         Some(state) => {
             let replaced = expected_identity.is_some_and(|expected| {
                 *expected
                     != crate::services::discord::inflight::InflightTurnIdentity::from_state(&state)
             });
-            replaced
-                || recent_turn_stop_for_watcher_range(
-                    channel_id,
-                    tmux_session_name,
-                    data_start_offset,
-                )
-                .is_some()
+            terminal_without_response || replaced || recent_stop().is_some()
         }
     }
 }

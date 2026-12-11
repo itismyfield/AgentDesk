@@ -68,6 +68,8 @@ mod routine_process;
 mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
 pub(crate) use routine_process::cancel_routine_process_turn;
+mod channel_clear;
+pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
 mod runtime_resolve;
 pub(crate) mod waiting_inputs;
@@ -83,12 +85,9 @@ pub(crate) mod test_support;
 mod tick_mailboxes;
 pub(in crate::services::discord) use tail_evidence::TailObservation;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
-mod tmux_preflight;
 mod transcript_binding_stall;
 #[cfg(test)]
 pub(in crate::services::discord) use recovery::run_stall_watchdog_pass;
-pub(crate) use tmux_preflight::attach_tmux_probe_preflight;
-pub(crate) use tmux_preflight::spawn as spawn_tmux_probe_preflight;
 pub(in crate::services::discord) use transcript_binding_stall::o_owns;
 #[cfg(test)]
 pub(in crate::services::discord) use transcript_binding_stall::o_witness_backdate_for_tests;
@@ -127,8 +126,7 @@ use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_u
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
 pub(crate) use crate::services::discord::outbound::send_gate::{
-    ManualOutboundOptions, send_message_with_backends,
-    send_message_with_backends_and_delivery_options,
+    ManualOutboundOptions, send_message_with_backends_and_delivery_options,
 };
 #[allow(unused_imports)]
 pub use headless_turn::HeadlessAgentTurnReservation;
@@ -146,9 +144,7 @@ pub(in crate::services::discord) use turn_deliver::CodexLedger;
 pub(crate) use turn_deliver::decision_target;
 #[cfg(test)]
 #[cfg(unix)]
-pub(crate) use turn_deliver::inject::{
-    first_input::v2_cold_bootstrap, queued_owner::v2_effect, queued_reconcile::v2_settle_exact,
-};
+pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;
 #[cfg(all(test, unix))]
 pub(crate) use turn_deliver::inject_tests::{
     InjectPane, claim_kinded, end_turn, inject_hook, queue_texts, register_inject_runtime,

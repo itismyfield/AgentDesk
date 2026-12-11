@@ -9,15 +9,6 @@ export interface DashboardStats {
     break: number;
     offline: number;
   };
-  departments: Array<{
-    id: string;
-    name: string;
-    name_ko: string;
-    icon: string;
-    color: string;
-    total_agents: number;
-    working_agents: number;
-  }>;
   dispatched_count: number;
   github_closed_today?: number;
   kanban: {

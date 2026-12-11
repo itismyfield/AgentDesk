@@ -78,7 +78,7 @@ pub enum PressureReasonCode {
     StaleTelemetry,
     /// Cache row is malformed / unparseable; allow (fail-open).
     MalformedTelemetry,
-    /// Provider has no rate-limit telemetry source (OpenCode/Qwen); allow.
+    /// Provider has no rate-limit telemetry source; allow.
     UnsupportedProvider,
     /// Provider utilization is structurally unknown (e.g. Gemini); allow.
     UnknownUtilization,
@@ -158,7 +158,7 @@ pub struct ProviderPressureSnapshot {
     pub pressure_buckets: Vec<PressureBucketSnapshot>,
     /// Unix-seconds timestamp the underlying cache row was fetched.
     pub fetched_at: i64,
-    /// Provider has no telemetry source (OpenCode/Qwen) — always allow.
+    /// Provider has no telemetry source — always allow.
     pub unsupported: bool,
     /// Row existed but no parseable utilization could be derived (e.g. Gemini
     /// quota-only buckets) — degrade to UnknownAllow.

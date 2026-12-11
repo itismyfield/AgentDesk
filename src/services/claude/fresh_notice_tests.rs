@@ -16,7 +16,7 @@ fn launch(name: &str, cwd: &std::path::Path, session: &str) -> String {
         name,
         Some(&clearance),
         Some(CHANNEL),
-        None,
+        Default::default(),
         Default::default(),
         None,
         endpoint,

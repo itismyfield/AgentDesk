@@ -13,15 +13,15 @@ pub mod analytics;
 mod api_transport_tests;
 pub mod auth;
 pub mod auto_queue;
-pub mod automation_candidates;
 pub mod campaigns;
+mod channel_clear_api;
 pub mod claude_accounts_api;
 pub mod cluster;
 pub mod cron_api;
+mod decision_api;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
-pub mod departments;
 pub mod discord;
 pub mod dispatched_sessions;
 pub mod dispatches;
@@ -40,9 +40,9 @@ pub mod hooks;
 mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
-pub(crate) mod kakao_calendar;
 pub mod kanban;
 pub mod kanban_repos;
+mod local_quotas;
 mod maintenance;
 pub mod memory_api;
 pub mod message_outbox;
@@ -59,6 +59,7 @@ mod queue_api;
 mod queued_inputs_api;
 pub mod receipt;
 mod release_notes;
+mod respond;
 pub mod resume;
 pub mod review_verdict;
 pub mod reviews;
@@ -73,8 +74,8 @@ mod session_evidence;
 pub mod settings;
 mod skill_usage_analytics;
 pub mod skills_api;
-pub(crate) mod skills_manifest_audit;
 pub mod stats;
+mod telemetry_latency;
 pub mod termination_events;
 mod transcript_rotation;
 mod turn_lease;
@@ -105,6 +106,7 @@ use std::sync::Arc;
 use crate::engine::PolicyEngine;
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::health::HealthRegistry;
+use crate::utils::loopback_url::is_loopback_host;
 
 /// Shared application state passed to all route handlers.
 ///
@@ -137,41 +139,6 @@ pub const EXPLICIT_AUTH_MUTATION_ROUTES: &[ExplicitAuthMutationRoute] = &[
 /// configured. These routes are still useful in the boot audit because they
 /// explain why an endpoint may reject all callers on auth-less installs.
 pub const FAIL_CLOSED_OPERATOR_MUTATION_ROUTES: &[&str] = &[];
-
-/// Returns true when `host` resolves to a loopback interface (so the bound
-/// control-plane is only reachable from the same machine). Accepts:
-/// - the literal `localhost`, case-insensitively and tolerating the
-///   trailing-dot FQDN form (`localhost.`, `LOCALHOST` — DNS-equivalent);
-/// - bracketed/unbracketed IPv4 / IPv6 literals whose `is_loopback()` holds
-///   (`127.0.0.0/8`, `::1`);
-/// - IPv4-mapped IPv6 loopback (`::ffff:127.0.0.0/104`, i.e. the mapped
-///   `127.0.0.0/8`), which `Ipv6Addr::is_loopback()` alone does NOT cover.
-///
-/// Anything else — `0.0.0.0`, `::` (all-interfaces), a LAN address, or an
-/// unparseable string — is treated as non-loopback (fail-safe: unknown hosts
-/// are assumed LAN-exposed, so the guard fires). (#3870)
-pub fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim();
-    // Hostname path: tolerate case and the DNS trailing-dot (`localhost.`).
-    let hostname = host.strip_suffix('.').unwrap_or(host);
-    if hostname.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    // IP-literal path: strip optional brackets around an IPv6 literal.
-    let stripped = host
-        .strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(host);
-    match stripped.parse::<std::net::IpAddr>() {
-        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
-        // `Ipv6Addr::is_loopback()` is only `::1`; also accept an IPv4-mapped
-        // loopback (`::ffff:127.0.0.0/8`) by checking the embedded IPv4.
-        Ok(std::net::IpAddr::V6(v6)) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
-        Err(_) => false,
-    }
-}
 
 /// Startup bind-security decision (#3870). The control-plane auth middleware is
 /// fail-open when `server.auth_token` is unset (`auth.rs` — no token means
@@ -594,14 +561,14 @@ pub(super) fn api_router_with_dashboard_access(
 fn compose_api_router(state: AppState) -> ApiRouter {
     let runtime = Router::new()
         .merge(domains::access::router(state.clone()))
-        .merge(domains::runtime::router(state.clone()));
+        .merge(domains::runtime::router(state.clone()))
+        .merge(domains::analytics::router(state.clone()));
     if !state.config.cluster.runtime_profile.modules().admin_api {
         return runtime;
     }
     runtime
         .merge(domains::onboarding::router(state.clone()))
         .merge(domains::agents::router(state.clone()))
-        .merge(domains::analytics::router(state.clone()))
         .merge(domains::kanban::router(state.clone()))
         .merge(domains::reviews::router(state.clone()))
         .merge(domains::ops::router(state.clone()))

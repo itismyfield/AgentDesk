@@ -19,6 +19,8 @@ use crate::services::tui_prompt_dedupe::{admit_herdr_execution, withhold_herdr_e
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 use std::io::Write;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Case {
@@ -231,11 +233,109 @@ async fn restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_wat
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+/// Leaves the tmux markers an ended local run of `name` leaves behind.
+fn ended_markers(name: &str) {
+    for (marker, value) in [
+        ("host_kind", "tmux"),
+        (
+            crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
+            "claude_tui",
+        ),
+        ("spawn_nonce", "old"),
+    ] {
+        let path = marker_path(name, marker);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, value).unwrap();
+    }
+}
+
+/// One supervisor tick: the reading and its publication.
+async fn tick(rig: &Rig) -> crate::services::discord::turn_presence::activity::Observed {
+    let reading = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel).await;
+    reading.publish_if_current(|| ()).await;
+    reading.observed
+}
+
+/// The disconnected Legacy row a restart leaves for `name` on the rig's channel.
+async fn seed_legacy(rig: &Rig, name: &str) -> String {
+    let (provider, id) = (ProviderKind::Claude, rig.channel.get());
+    let key = adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
+    let channel = id.to_string();
+    upsert_hook_session_with_identity_pg(
+        rig.shared.pg_pool.as_ref().unwrap(),
+        HookSessionUpsert {
+            session_key: &key,
+            instance_id: Some("test-node"),
+            agent_id: None,
+            provider: provider.as_str(),
+            status: "disconnected",
+            session_info: None,
+            model: None,
+            tokens: None,
+            cwd: None,
+            active_dispatch_id: None,
+            thread_channel_id: None,
+            channel_id: Some(&channel),
+            claude_session_id: None,
+            raw_provider_session_id: None,
+            turn_start_nonce: None,
+            dispatched_origin: false,
+        },
+        Some(CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &rig.shared.token_hash,
+            channel_id: &channel,
+        }),
+    )
+    .await
+    .unwrap();
+    key
+}
+
+/// A Discord REST mock that answers `thread` as a public thread under `parent`; counts its reads.
+async fn thread_rest(
+    thread: u64,
+    parent: u64,
+) -> (
+    Arc<AtomicUsize>,
+    crate::services::discord::shared_state::test_rest::Guard,
+) {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counted = reads.clone();
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let counted = counted.clone();
+        async move {
+            if uri.path().ends_with(&format!("/channels/{thread}")) {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+            axum::Json(serde_json::json!({
+                "id": thread.to_string(), "type": 11, "guild_id": "1",
+                "parent_id": parent.to_string(), "name": "restarted-thread"
+            }))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = poise::serenity_prelude::HttpBuilder::new("test-token")
+        .proxy(format!("http://{}", listener.local_addr().unwrap()))
+        .ratelimiter_disabled(true)
+        .build();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let guard = crate::services::discord::shared_state::test_rest::install(Arc::new(http));
+    (reads, guard)
+}
+
+// A Herdr Legacy row, a local nameless history and a thread registered only through a parent no
+// cache knows yet all drain at boot without a notice.
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_channel_with_only_ended_session_evidence_drains_without_notice_pg() {
     let provider = ProviderKind::Claude;
     let mut results = Vec::new();
-    for (id, legacy) in [(71_340_300, true), (71_340_301, false)] {
+    let rows = [
+        (71_340_300, true, false),
+        (71_340_301, false, false),
+        (71_340_302, false, true),
+    ];
+    for (id, legacy, thread) in rows {
         let rig = Rig::new_on(
             crate::services::discord::make_shared_data_for_tests_with_storage,
             id,
@@ -246,58 +346,18 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
         let name = rig.name();
         rig.shared.core.lock().await.sessions.remove(&rig.channel);
         rig.history(&name);
-        if legacy {
-            let key =
-                adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
-            let channel = id.to_string();
-            upsert_hook_session_with_identity_pg(
-                rig.shared.pg_pool.as_ref().unwrap(),
-                HookSessionUpsert {
-                    session_key: &key,
-                    instance_id: Some("test-node"),
-                    agent_id: None,
-                    provider: provider.as_str(),
-                    status: "disconnected",
-                    session_info: None,
-                    model: None,
-                    tokens: None,
-                    cwd: None,
-                    active_dispatch_id: None,
-                    thread_channel_id: None,
-                    channel_id: Some(&channel),
-                    claude_session_id: None,
-                    raw_provider_session_id: None,
-                    turn_start_nonce: None,
-                    dispatched_origin: false,
-                },
-                Some(CanonicalSessionIdentity {
-                    kind: SessionIdentityKind::DiscordChannel,
-                    discord_token_hash: &rig.shared.token_hash,
-                    channel_id: &channel,
-                }),
-            )
-            .await
-            .unwrap();
+        let parent = if thread { id + 1_000 } else { id };
+        let rest = if legacy {
+            seed_legacy(&rig, &name).await;
+            None
         } else {
-            unname(&rig, id);
-            for (marker, value) in [
-                ("host_kind", "tmux"),
-                (
-                    crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
-                    "claude_tui",
-                ),
-                ("spawn_nonce", "old"),
-            ] {
-                let path = marker_path(&name, marker);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, value).unwrap();
-            }
-        }
+            unname(&rig, parent);
+            ended_markers(&name);
+            Some(thread_rest(id, parent).await)
+        };
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        let boot = reading_now(&rig.shared, &provider, rig.channel)
-            .await
-            .observed;
-        let (reason, taken) = settle_and_take(&rig, legacy).await;
+        let boot = tick(&rig).await;
+        let (reason, taken) = settle_and_take(&rig, (legacy, thread)).await;
         let notice = NoticeProbe::new(id);
         let now = tokio::time::Instant::now();
         let grace = std::time::Duration::from_secs(61);
@@ -310,22 +370,74 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
         notice
             .tick(reading_now(&rig.shared, &provider, rig.channel).await, now)
             .await;
+        let fetched = rest.is_some_and(|(reads, _)| reads.load(Ordering::SeqCst) > 0);
         results.push((
-            legacy,
-            boot.activity,
-            boot.reason,
-            reason,
-            taken,
-            notice.notice_count(),
+            (legacy, thread, fetched),
+            (boot.activity, boot.reason),
+            (reason, taken, notice.notice_count()),
         ));
     }
+    let drained = (Activity::Idle, "no_session");
+    let settled = ("no_session", true, 0);
     assert_eq!(
         results,
         [
-            (true, Activity::Idle, "no_session", "no_session", true, 0),
-            (false, Activity::Idle, "no_session", "no_session", true, 0),
+            ((true, false, false), drained, settled),
+            ((false, false, false), drained, settled),
+            ((false, true, true), drained, settled),
         ]
     );
+}
+
+// A change only PG holds after an Idle was published, a Legacy row turning active, reaches the
+// next tick; the old Idle is not published again.
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_legacy_row_turning_active_in_pg_alone_is_read_next_tick_pg() {
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    let rig = Rig::new_on(make, 71_340_420, true, false).await;
+    let name = rig.name();
+    rig.shared.core.lock().await.sessions.remove(&rig.channel);
+    rig.history(&name);
+    let key = seed_legacy(&rig, &name).await;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
+    let boot = tick(&rig).await;
+    assert_eq!((boot.activity, boot.reason), (Activity::Idle, "no_session"));
+    sqlx::query("UPDATE sessions SET status = 'turn_active' WHERE session_key = $1")
+        .bind(&key)
+        .execute(rig.shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let next = tick(&rig).await;
+    assert_ne!(
+        next.activity,
+        Activity::Idle,
+        "PG-only change reused old Idle"
+    );
+}
+
+/// A thread with only a nameless history, registered only through its parent, stays on Hold
+/// when the parent read fails, and that read was attempted.
+#[tokio::test(flavor = "current_thread")]
+async fn restarted_thread_whose_parent_read_fails_keeps_hold_pg() {
+    let id = 71_340_410;
+    let make = crate::services::discord::make_shared_data_for_tests_with_storage;
+    let rig = Rig::new_on(make, id, false, false).await;
+    let name = rig.name();
+    rig.shared.core.lock().await.sessions.remove(&rig.channel);
+    rig.history(&name);
+    unname(&rig, id + 1_000);
+    ended_markers(&name);
+    // A message body where a channel is due: the parent read fails.
+    let (log, _rest) =
+        crate::services::discord::shared_state::test_rest::recording_mock(1, id).await;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let boot = reading_now(&rig.shared, &ProviderKind::Claude, rig.channel)
+        .await
+        .observed;
+    let log = log.lock().unwrap();
+    let reads = log.iter().filter(|r| *r == &("GET".into(), id)).count();
+    assert_ne!(boot.activity, Activity::Idle, "{}", boot.reason);
+    assert!(reads > 0, "the thread parent was never read");
 }
 
 #[path = "herdr_chain_tests.rs"]

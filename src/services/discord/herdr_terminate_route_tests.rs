@@ -39,6 +39,7 @@ enum Stored {
     Bound,
     NeverAttached,
     WithoutEvidence,
+    Legacy,
 }
 
 impl Node {
@@ -64,6 +65,7 @@ impl Node {
             }
             Stored::NeverAttached => rig.bind_never_attached(&pool, &hash, &key).await,
             Stored::WithoutEvidence => rig.bind_without_evidence(&pool, &hash, &key).await,
+            Stored::Legacy => rig.bind_legacy(&pool, &hash, &key).await,
         };
         Self {
             db,

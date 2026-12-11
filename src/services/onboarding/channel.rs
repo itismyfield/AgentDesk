@@ -1,9 +1,8 @@
 //! Discord token / guild / channel discovery handlers for the onboarding flow.
 //!
 //! Extracted from the historical monolithic `onboarding.rs`. These handlers
-//! depend on two helpers from the parent module (`pg_kv_value` and
-//! `load_onboarding_config`) which are exposed as `pub(super)` so this
-//! submodule can use them without changing their external visibility.
+//! read the saved command bot token through `load_onboarding_config`, which the
+//! parent module exposes as `pub(super)`.
 
 use axum::{Json, http::StatusCode};
 use serde::Deserialize;
@@ -12,7 +11,7 @@ use serde_json::json;
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 
-use super::{ChannelMapping, CompleteBody, load_onboarding_config, pg_kv_value};
+use super::{ChannelMapping, CompleteBody, load_onboarding_config};
 
 pub(super) fn apply_runtime_config_defaults<R>(
     state: &AppState<R>,
@@ -41,7 +40,11 @@ pub(super) fn apply_config_defaults(
             .trim()
             .to_string();
     }
-    if body.provider.is_none() {
+    if body
+        .provider
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
         body.provider = config
             .onboarding
             .effective_default_provider()
@@ -166,26 +169,9 @@ pub struct ChannelsBody {
     pub token: Option<String>,
 }
 
-async fn load_channels<R>(
-    state: &AppState<R>,
-    token: Option<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     // Use provided token or saved token
-    let token = match token {
-        Some(token) => Some(token),
-        None if state.pg_pool_ref().is_some() => {
-            match pg_kv_value(
-                state.pg_pool_ref().expect("checked pg_pool_ref"),
-                "onboarding_bot_token",
-            )
-            .await
-            {
-                Ok(token) => token,
-                Err(error) => return Err(AppError::internal(error)),
-            }
-        }
-        None => saved_onboarding_bot_token_without_pg(state),
-    };
+    let token = token.or_else(saved_onboarding_bot_token);
 
     let Some(token) = token else {
         return Err(AppError::bad_request("No token provided"));
@@ -254,8 +240,8 @@ async fn load_channels<R>(
     Ok((StatusCode::OK, Json(json!({"guilds": result_guilds}))))
 }
 
-fn saved_onboarding_bot_token_without_pg<R>(_state: &AppState<R>) -> Option<String> {
-    crate::config::runtime_root()
+pub(super) fn saved_onboarding_bot_token() -> Option<String> {
+    let configured = crate::config::runtime_root()
         .as_ref()
         .and_then(|root| load_onboarding_config(root).ok())
         .and_then(|config| {
@@ -264,25 +250,20 @@ fn saved_onboarding_bot_token_without_pg<R>(_state: &AppState<R>) -> Option<Stri
                 .bots
                 .get("command")
                 .and_then(|bot| bot.token.clone())
-        })
+        });
+    crate::credential::resolve_bot_token("command", configured.as_deref())
 }
 
 /// GET /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token.
-pub async fn channels<R>(
-    state: &AppState<R>,
-    query: ChannelsQuery,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    load_channels(state, query.token).await
+pub async fn channels(query: ChannelsQuery) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    load_channels(query.token).await
 }
 
 /// POST /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token from request body.
-pub async fn channels_post<R>(
-    state: &AppState<R>,
-    body: ChannelsBody,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    load_channels(state, body.token).await
+pub async fn channels_post(body: ChannelsBody) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    load_channels(body.token).await
 }
 
 #[cfg(test)]
@@ -300,7 +281,38 @@ mod tests {
     }
 
     fn config() -> crate::config::Config {
-        serde_yaml::from_str("server: {}\ndiscord: {guild_id: '111'}\nonboarding:\n  guild_id: '222'\n  default_provider: qwen\n  default_categories: {dev: '333'}\n").unwrap()
+        serde_yaml::from_str("server: {}\ndiscord: {guild_id: '111'}\nonboarding:\n  guild_id: '222'\n  default_provider: codex\n  default_categories: {dev: '333'}\n").unwrap()
+    }
+
+    #[tokio::test]
+    async fn onboarding_complete_rejects_retired_config_default_before_persistence() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let policies = tempfile::tempdir().unwrap();
+        let mut config = config();
+        config.onboarding.default_provider = Some("qwen".into());
+        config.policies.dir = policies.path().into();
+        config.policies.hot_reload = false;
+        let state = AppState::<()> {
+            pg_pool: None,
+            engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap(),
+            config: std::sync::Arc::new(config),
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        let body = request();
+        assert_eq!(body.provider, None);
+        let (status, Json(response)) = super::super::complete(&state, body).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(response["provider"], "qwen");
+        assert_eq!(
+            response["error"],
+            "provider \"qwen\" is retired; select a supported provider"
+        );
+        assert_eq!(response["partial_apply"], false);
+        assert!(!crate::runtime_layout::config_dir(root.path()).exists());
     }
 
     #[test]
@@ -328,14 +340,14 @@ mod tests {
             assert_eq!(body.guild_id, explicit.unwrap_or("222"));
             let policy = onboarding::OnboardingRerunPolicy::ReuseExisting;
             let ctx = onboarding::CompleteErrorContext {
-                provider: "qwen",
+                provider: "codex",
                 rerun_policy: policy,
                 explicit_rerun_policy: false,
             };
             let mut checkpoint = onboarding::build_onboarding_completion_state(
                 "test",
                 &body.guild_id,
-                "qwen",
+                "codex",
                 policy,
                 onboarding::OnboardingCompletionStage::ChannelsResolved,
                 false,
@@ -347,7 +359,7 @@ mod tests {
                 &ctx,
                 root,
                 &body,
-                "qwen",
+                "codex",
                 &[],
                 &mut checkpoint,
             );
@@ -368,20 +380,20 @@ mod tests {
         let config = config();
         let body = apply_config_defaults(&config, &request());
         assert_eq!(body.guild_id, "222");
-        assert_eq!(body.provider.as_deref(), Some("qwen"));
+        assert_eq!(body.provider.as_deref(), Some("codex"));
         assert_eq!(body.channels[0].category.as_deref(), Some("333"));
-        let first = super::super::requested_channel_fingerprint(&body, "qwen").unwrap();
+        let first = super::super::requested_channel_fingerprint(&body, "codex").unwrap();
         let mut whitespace = body.clone();
         whitespace.channels[0].role_id.push(' ');
         assert_eq!(
             first,
-            super::super::requested_channel_fingerprint(&whitespace, "qwen").unwrap()
+            super::super::requested_channel_fingerprint(&whitespace, "codex").unwrap()
         );
         let mut other = body.clone();
         other.channels[0].category = Some("444".into());
         assert_ne!(
             first,
-            super::super::requested_channel_fingerprint(&other, "qwen").unwrap()
+            super::super::requested_channel_fingerprint(&other, "codex").unwrap()
         );
         other.guild_id = "555".into();
         other.provider = Some("claude".into());

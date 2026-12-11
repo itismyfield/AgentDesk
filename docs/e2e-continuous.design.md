@@ -185,12 +185,12 @@ runtime witness가 있어야 한다. witness가 없으면 `UNEVALUABLE(precondit
 봇을 사람으로 위장하거나 `/turn/deliver` 성공을 Discord reaction 검증으로 치환하지 않는다.
 
 확정한 수용 방식은 **원증상 human 입력 1회 RED/GREEN + 무인 controlled-ingress 회귀 + bot 대조군**이다.
-R-marker/R-inject의 실제 human Gateway 수용은 Notify observer 준비 뒤 코디네이터가 agent-desktop으로
-Discord 앱을 조작해 run nonce가 있는 B를 보내 수행한다. 사용자에게 입력을 요청하지 않으며 정기 수동 작업은 0이다.
+R-marker/R-inject의 실제 human Gateway 수용은 Notify observer 준비 뒤 코디네이터가 `cua-driver call`로
+macOS Discord 앱을 조작해 run nonce가 있는 B를 보내 수행한다. 사용자에게 입력을 요청하지 않으며 정기 수동 작업은 0이다.
 무인 회차는 human 시나리오의 A를 시작하지 않고 해당 칸을 `NOT_RUN_HUMAN`, coverage 0으로 남긴다.
 수정 레인의 실제 intake/owner fixture RED도 원인 증거로 연결하되 live human E2E로 승격하지 않는다.
 
-E1b 앞의 E1-ingress는 기존 `intake_gate/live_entry_tests.rs:337`–:346의
+E1b 앞의 E1-ingress는 기존 `intake_gate/live_entry_tests.rs`의
 `FullEvent::Message → router::handle_event` 진입점을 시험 전용 adapter로 재사용한다.
 #8124 receipt의 instance/boot·실제 parent·run nonce를 검증하고, 동일 nonce의 원래 bot 이벤트와 중복 실행을 막는다.
 controlled input에서 실제 host submit·REST reaction·Notify 관측까지 연결하되 ingress provenance는
@@ -358,7 +358,7 @@ campaign monitor는 실행·Discord token 소유자가 아니라 결과 소비�
 
 결과는 #8124의 `outputs/e2e/<run-id>/` 아래 원시 report/observer/host/usage를 남긴다.
 기존 `report.<cell>.json` schema2는 유지하고, 별도의 **continuous schema1 summary**를 tmp→atomic rename으로 발행한다.
-summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·running/due·last completed run·outbox pending을 둔다.
+summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·running/due·last completed run을 둔다.
 아래는 **미구현 형식 예시**다.
 
 ```json
@@ -389,8 +389,7 @@ summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·r
   "attempts": [],
   "usage": {"claude": {"native_turns": null, "input_tokens": null, "output_tokens": null, "cache_read_tokens": null, "cache_write_tokens": null}},
   "elapsed_s": 0.0,
-  "usage_complete": false,
-  "notification_pending": 0
+  "usage_complete": false
 }
 ```
 
@@ -414,17 +413,15 @@ summary mirror를 읽는 순수 소비자를 추가한다. 전체 briefing 명�
 
 ```text
 E2E_CHECK suite=P head=<sha> result=PARTIAL live=4/6 assertions=12/16 age_s=120 stale=0 reason=NOT_RUN_HUMAN
-E2E_MONITOR enabled=0 heartbeat_age_s=30 last_run=<id> pending_alerts=0 next_due=none
+E2E_MONITOR enabled=0 heartbeat_age_s=30 last_run=<id> next_due=none
 ```
 
 활성 주기가 정해진 뒤 freshness 한도는 `interval + 최대 실행시간 + tick 여유`로 계산한다.
 heartbeat는 tick 두 번 누락 시 경고; future timestamp·옛 head·schema 오류는 UNKNOWN이다.
 첫 실행 전은 NO_DATA, 의도적으로 off는 DISABLED다. coordinator가 보는 배포 SHA와 summary SHA가
 다르면 STALE_HEAD이며 최근 완료 시각만으로 green이 되지 않는다.
-실패/기한 초과/runner 사망은 supervisor가 부분 summary를 완성하고 #8124의 notification outbox에 넣는다.
-Notify로 등록 operator에게 제한 재시도하는 전송은 구현 수용에서 한 번 증명한다. 전송 실패는 pending을
-보존해 감시자가 표시한다. GitHub 이슈/PR/DAG 자동 수정·실패마다 이슈 생성은 하지 않는다.
-동일 head·qualifier·실패 사유의 알림은 최초1회와 상태 변경 때만 보내고, 알려진 human/gap 칸을 tick마다 재알림하지 않는다.
+실패/기한 초과/runner 사망은 supervisor가 부분 summary를 완성한다. 결과 알림 대기열·전송은 없다(소비자가 없어 제거).
+GitHub 이슈/PR/DAG 자동 수정·실패마다 이슈 생성은 하지 않는다.
 끄기는 enabled=false 한 곳으로 새 턴 예약을 멈추고 진행 중 run은 소유 수명 계약에 따라 끝낸다.
 launchd unload나 test job pause가 운영 dcserver 중단·배포 중단을 뜻하지 않는다.
 
@@ -556,7 +553,7 @@ SDK vendoring이나 외부 소비자 코드를 숨기지 않는다. giant driver
 | L0 | run lease와 #8124 FD 수명 작은 모델, 0–1 / +0–100 | #8124 조각0와 통합 검토. TTL 탈취/동시 writer/부모 crash/FD 누락 뮤턴트 RED. **상태(11-17): 모델 완료, prod 0.** 25 cfg(정상 4 GREEN·뮤턴트 21 RED), 부모 crash 회수 `NoOrphanOwner`·`crash_no_reclaim`과 보유 lease 종료 liveness `HeldEventuallyEnds` 추가([보고서](statecharts/e2e-run-lease/lease.report.md)). S1·S2는 #8124 I3a/I3b 착지 뒤 |
 | E1a | serenity sequence seam spike·Notify observer/example·NDJSON, 3–6 / +400–800 | #8124 I1/I2/I3a의 경계, I3b의 실제 앱 identity. seam 미입증은 다음 조각 진행해도 strict-history claim off. gap/역순/overflow/actor 혼동·actor 없는 bulk 제거 유실 RED |
 | E1-ingress | test-only FullEvent→router adapter·receipt/boot/parent/nonce 검증·원래 bot 이벤트 중복 방지·provenance, 2–4 / +180–350(미실측) | E1b 앞, #8124 I2/I3a 경계 및 I3b 실제 host·E1a 관측 재사용. 경계/옛 boot/nonce 재사용·이중 실행·controlled_ingress를 human Gateway로 합산하는 뮤턴트 RED |
-| E1b | busy trace·reaction/주입 adapter·R-marker/R-inject·human 수용, 4–8 / +600–1100 | I3b + E1a + E1-ingress. 수리 전 #8113/#8114 RED, 수리 후 GREEN 및 원인 뮤턴트. #8114 native-busy 선행/분기 witness 필수·managed 대조군 분리. human Gateway 1회는 코디네이터 agent-desktop; 정기 수동 0 |
+| E1b | busy trace·reaction/주입 adapter·R-marker/R-inject·human 수용, 4–8 / +600–1100 | I3b + E1a + E1-ingress. 수리 전 #8113/#8114 RED, 수리 후 GREEN 및 원인 뮤턴트. #8114 native-busy 선행/분기 witness 필수·managed 대조군 분리. human Gateway 1회는 코디네이터가 `cua-driver call`로 Discord 앱을 조작해 수행. 정기 수동 0 |
 | E1c | fresh/thread host/output adapter·R-fresh/R-host, 3–7 / +450–900 | I3b, #8115 fix 재사용, #8118/#8119 parent descriptor 계약. 수리 전/후 및 host/output 개별 상속 제거 뮤턴트 |
 | S1 | 단일 runner·channel flock·budget·manifest/cursor·배포 inbox, 4–8 / +600–1050 | L0 + #8124 I3a/I3b, capability별 E1. 동시 acquire·crash·old owner·due 경계·off·예산 reservation RED. **상태(11-18): 구현.** `scripts/e2e/continuous/`(`tick`·`hold`·`submit`), 기본 off·주기/예산 null. E1 없는 칸은 `BLOCKED_CAPABILITY`로 기록하고 실행하지 않는다. 모델에 `OffNoRun`·`RunHasReservation`·`WithinBudget`·`CursorCountsFinishedRuns` 추가([보고서](statecharts/e2e-run-lease/lease.report.md)). mutation-pending 기록·summary/status는 S2 |
 | S2 | summary/status/outbox·공유 순수 소비자, 3–6 / +350–700 | S1. 0건/skip/옛 head/schema/누락 단언/timeout/usage unknown/알림 실패 RED. scheduled 실제1회 + 실패 알림1회 증거 |
@@ -581,7 +578,7 @@ SDK vendoring이나 외부 소비자 코드를 숨기지 않는다. giant driver
 
 | 구현/활성화 항목 | 확정 결정과 준비물 |
 | --- | --- |
-| **원증상 human 경로의 무인화 범위** | **확정:** E1b 앞 E1-ingress를 추가해 무인 회귀는 controlled_ingress로 실행. human Gateway와 동등 표시 금지. human 입력 1회 RED/GREEN은 코디네이터가 agent-desktop으로 Discord 앱을 조작해 수용하며 사용자 입력 요청·정기 수동 작업은 0 |
+| **원증상 human 경로의 무인화 범위** | **확정:** E1b 앞 E1-ingress를 추가해 무인 회귀는 controlled_ingress로 실행. human Gateway와 동등 표시 금지. human 입력 1회 RED/GREEN은 코디네이터가 `cua-driver call`로 Discord 앱을 조작해 수용하며 사용자 입력 요청·정기 수동 작업은 0 |
 | 주기·일일 예산 | **확정:** S0/단발 실측 전 off. 이후 배포 이벤트·6/12시간 회전·일일 전체 중 선택. 기존 24턴/60분은 승인값이 아님 |
 | strict reaction seam | **권고:** E1a에서 기존 serenity로 검증, 불가능하면 비용/크기를 제시하고 별도 결정. raw seq 없는 callback을 완전 이력으로 승인하지 않음 |
 | host·자료·알림 준비 | #8124 지정 시험 호스트/receipt·앱 ID·operator recipient, S0로 스모크 보존본과 추정 7 FAIL 원문은 확보. scenario 중 host 지표/native turn/usage는 여전히 없음. 운영 token·설정값을 레인으로 전달하는 방식은 사용하지 않음 |

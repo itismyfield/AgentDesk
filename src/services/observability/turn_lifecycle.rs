@@ -12,21 +12,15 @@ pub struct TurnEventMeta {
     pub notify_user: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnEventSeverity {
-    Info,
-    Warn,
-}
-
-impl TurnEventSeverity {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Warn => "warn",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TurnEventSeverity {
+        Info => "info",
+        Warn => "warn",
     }
-}
+    pub const fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -78,16 +78,20 @@ async fn tool_results_are_excluded_durably_for_strings_arrays_success_and_replay
     assert!(harness.port.posts().is_empty());
 }
 
-#[tokio::test]
-async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_across_replay() {
+fn interrupted_tool_result_rows() -> [CapturedRecord; 2] {
     let user = |text: &str| {
         record(serde_json::json!({"type":"user", "message":{"content":[
         {"type":"tool_result", "tool_use_id":"t", "is_error":true, "content":text}]}}))
     };
-    let rows = [
+    [
         user("[Tool call interrupted: the session ended before this call's result was recorded]"),
         user("Exit code 137"),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_across_replay() {
+    let rows = interrupted_tool_result_rows();
     let harness = Harness::new();
     harness.gate.acquired();
     // A restart re-reads the same lines into a fresh deriver.
@@ -105,6 +109,102 @@ async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_ac
         );
     }
     assert_eq!(harness.alarms.taken(), []);
+}
+
+#[test]
+fn nightly_replay_counts_blocked_claude_transcripts() {
+    use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
+    use crate::services::tui_o::writer::nightly_replay::{
+        NightlyReplaySummary, replay_snapshot, scan_claude_transcripts,
+    };
+    use std::fs::{self, File};
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [
+        "healthy",
+        "broken",
+        "missing",
+        "old",
+        "active",
+        "directory",
+        "dangling",
+        "later",
+    ]
+    .map(|name| dir.path().join(format!("{name}.jsonl")));
+    let [
+        healthy,
+        broken,
+        missing,
+        old,
+        active,
+        directory,
+        dangling,
+        later,
+    ] = &paths;
+    let as_of = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let week = Duration::from_secs(7 * 24 * 60 * 60);
+    let assistant = |text: &str| {
+        record(
+            serde_json::json!({"type":"assistant", "uuid":"row", "apiBlockIndex":0,
+            "message":{"id":"msg", "content":[{"type":"text", "text":text}]}}),
+        )
+    };
+    let write = |path: &Path, rows: &[CapturedRecord], extra: &[u8], modified| {
+        let mut file = File::create(path).unwrap();
+        for row in rows {
+            file.write_all(&row.line).unwrap();
+            file.write_all(b"\n").unwrap();
+        }
+        file.write_all(extra).unwrap();
+        file.set_modified(modified).unwrap();
+    };
+    let [placeholder, actual] = interrupted_tool_result_rows();
+    write(
+        healthy,
+        &[placeholder, actual, assistant("first transcript")],
+        b"{unfinished",
+        as_of,
+    );
+    write(broken, &[], b"{broken\n{also broken\n", as_of);
+    let second = Duration::from_secs(1);
+    write(old, &[], b"{broken\n", as_of - week - second);
+    write(active, &[], b"{broken\n", as_of + second);
+    fs::create_dir(directory).unwrap();
+    symlink(missing, dangling).unwrap();
+    write(later, &[assistant("later transcript")], b"", as_of - week);
+
+    let summary = scan_claude_transcripts(&paths, as_of);
+    assert_eq!(
+        summary,
+        NightlyReplaySummary {
+            scanned: 4,
+            blocked: 2,
+            read_failed: 1,
+        }
+    );
+    assert_eq!(
+        summary.to_string(),
+        "claude_transcript_replay scanned=4 blocked=2/4 read_failed=1"
+    );
+
+    // An empty snapshot goes straight to final validation. The open FD still holds the old file.
+    let path = dir.path().join("replaced.jsonl");
+    fs::write(&path, b"").unwrap();
+    let source = source_id_for("", &path).unwrap();
+    let file = File::open(&path).unwrap();
+    let capture = SourceCapture::from_snapshot(source.clone(), file, 0).unwrap();
+    fs::rename(&path, dir.path().join("retained.jsonl")).unwrap();
+    fs::write(&path, b"").unwrap();
+    let replacement = File::open(&path).unwrap();
+    assert!(SourceCapture::from_snapshot(source, replacement, 0).is_err());
+    assert_eq!(
+        replay_snapshot(capture, 0).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
 }
 
 #[tokio::test(start_paused = true)]

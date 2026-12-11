@@ -78,7 +78,6 @@ const ADA: Agent = {
   name: "Ada",
   name_ko: "아다",
   alias: "ada",
-  department_id: null,
   cli_provider: "claude",
   avatar_emoji: "🤖",
   personality: null,
@@ -176,7 +175,6 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
         tokens: 0,
         connected_at: NOW - 60_000,
         last_seen_at: NOW - 30_000,
-        department_id: null,
         linked_agent_id: null,
       },
       {
@@ -190,7 +188,6 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
         tokens: 0,
         connected_at: NOW - 2 * 3_600_000,
         last_seen_at: NOW - 45 * 60_000,
-        department_id: null,
         linked_agent_id: null,
       },
       {
@@ -204,7 +201,6 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
         tokens: 0,
         connected_at: NOW - 300_000,
         last_seen_at: NOW - 120_000,
-        department_id: null,
         linked_agent_id: null,
       },
       {
@@ -218,7 +214,6 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
         tokens: 0,
         connected_at: NOW - 10 * DAY,
         last_seen_at: NOW - 9 * DAY,
-        department_id: null,
         linked_agent_id: null,
       },
     ] as DispatchedSession[];
@@ -245,7 +240,6 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       root.render(
         <UnlinkedSessions
           sessions={sessions}
-          departments={[]}
           locale="ko"
           tr={ko}
           isKo
@@ -505,7 +499,6 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
               name_ko: "아다",
               name_ja: "",
               name_zh: "",
-              department_id: "",
               cli_provider: "claude",
               avatar_emoji: "🤖",
               personality: "",

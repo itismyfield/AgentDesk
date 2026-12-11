@@ -93,7 +93,7 @@ fn session_metadata_never_uncovers_an_idle_or_submitted_turn() {
                 ],
                 &META,
             ],
-            TuiTurnState::Unknown,
+            TuiTurnState::Idle,
             true,
         ),
         (
@@ -217,6 +217,34 @@ fn a_finished_reply_stays_idle_past_its_recap_but_not_past_a_scheduled_task() {
     }
 }
 
+#[test]
+fn a_closed_reply_survives_route_and_data_flow_metadata() {
+    use TuiTurnState::{Idle, Unknown};
+    let hook = r#"{"type":"attachment","attachment":{"type":"hook_success","hookEvent":"Stop"}}"#;
+    let owner = r#"{"type":"session-owner","sessionId":"s1"}"#;
+    let route = r#"{"type":"api-request-route","sessionId":"s1"}"#;
+    let flow = r#"{"type":"data-flow-records","sessionId":"s1"}"#;
+    let incomplete = r#"{"type":"data-flow-incomplete","sessionId":"s1"}"#;
+    let recap = r#"{"type":"system","subtype":"away_summary"}"#;
+    for (extra, expected) in [
+        (&[][..], Idle),
+        (&[incomplete][..], Idle),
+        (&[r#"{"type":"unlisted-test-metadata"}"#][..], Unknown),
+        (&[r#"{"type":"api-request"}"#][..], Unknown),
+    ] {
+        let tail = [META[4], route, flow, recap];
+        let rows = [
+            &[END_TURN, hook, STOP_HOOK, TURN_DURATION],
+            &META[..4],
+            &[owner],
+            extra,
+            &tail,
+        ]
+        .concat();
+        assert_eq!(read_both(&rows), (expected, expected), "{extra:?}");
+    }
+}
+
 // A busy writer reads a prompt or tool result past the markers as running; no other record is.
 #[test]
 fn a_busy_writer_reads_only_an_owed_reply_past_session_metadata() {
@@ -326,7 +354,7 @@ fn a_decided_or_unreachable_tail_stays_unknown() {
 // Claude writes its markers again after a large record; only a busy writer reads past them.
 #[test]
 fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
-    use TuiTurnState::{Streaming, Unknown, UserSubmitted};
+    use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
     let large = TOOL_RESULT.replace("done", &"x".repeat(40_000));
     let rest = filler("api-request-shape", 30_000);
     let meta = filler("file-history-snapshot", 240_000);
@@ -334,13 +362,18 @@ fn a_busy_writer_reads_past_the_markers_to_the_turn_behind_a_large_record() {
         ("tool result", &[TOOL_USE, &large, &rest], UserSubmitted),
         ("prompt", &[TURN_DURATION, PROMPT, &meta], UserSubmitted),
         ("running tool", &[PROMPT, TOOL_USE, &meta], Streaming),
-        ("finished", &[END_TURN, TURN_DURATION, &meta], Unknown),
+        ("finished", &[END_TURN, TURN_DURATION, &meta], Idle),
         ("local command", &[RESULT, LOCAL_COMMAND, &meta], Unknown),
     ];
     for (name, records, running) in cases {
         let file = transcript(&[records, &META]);
         assert_eq!(observe_running(file.path()), running, "{name}");
-        assert_eq!(observe(file.path()), Unknown, "{name}");
+        let expected = if name == "finished" {
+            TuiTurnState::Idle
+        } else {
+            Unknown
+        };
+        assert_eq!(observe(file.path()), expected, "{name}");
     }
 }
 

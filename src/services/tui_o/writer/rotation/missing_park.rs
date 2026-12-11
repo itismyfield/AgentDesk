@@ -9,12 +9,14 @@ impl<B: BindingEvents> Sources<B> {
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
         cursor: &Cursor,
-        records: &mut u64,
+        replay: &mut ResumeReplay,
         bindings: Option<&[BindingEvent]>,
     ) -> Result<bool, WriterAlarm> {
         let mut captured_any = false;
-        store
-            .for_each_frame(&cursor.source, |frame, identity_version| {
+        let records = &mut replay.records;
+        replay.costs.spool_calls += 1;
+        add_elapsed(&mut replay.costs.spool, || {
+            store.for_each_frame(&cursor.source, |frame, identity_version| {
                 if let SpoolFrame::Record(record) = frame {
                     *records += 1;
                     captured_any = true;
@@ -27,7 +29,8 @@ impl<B: BindingEvents> Sources<B> {
                     );
                 }
             })
-            .map_err(halted("spool replay"))?;
+        })
+        .map_err(halted("spool replay"))?;
         Ok(captured_any)
     }
 

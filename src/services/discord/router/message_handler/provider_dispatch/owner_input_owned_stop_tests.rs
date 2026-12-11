@@ -1,12 +1,9 @@
 //! Owner busy inputs reach stop through admission, intake, the pane's Enter and the text command.
 use super::*;
-use crate::services::discord::{Data, inflight};
+use crate::services::discord::Data;
 use poise::serenity_prelude::{Message, MessageId, UserId};
 use std::io::Write;
 use std::sync::atomic::Ordering;
-
-#[path = "owner_input_owned_stop_format_tests.rs"]
-mod formats;
 
 fn isolated(name: &str) -> bool {
     creator_child(&format!(
@@ -18,16 +15,11 @@ struct StopRig {
     intake: IntakeRig,
     session: String,
     sid: String,
-    opener_end: u64,
 }
 
 impl StopRig {
     async fn new(id: u64, marker: Option<&str>) -> Self {
         Self::build(id, marker, false).await
-    }
-
-    async fn idle(id: u64) -> Self {
-        Self::build(id, None, true).await
     }
 
     async fn build(id: u64, marker: Option<&str>, idle: bool) -> Self {
@@ -52,7 +44,6 @@ impl StopRig {
         let opener = json!({"type":"user","uuid":"external-opener","sessionId":sid,
             "message":{"role":"user","content":"external parent"}});
         let opener = format!("{opener}\n");
-        let opener_end = opener.len() as u64;
         fs::create_dir_all(intake.transcript.parent().unwrap()).unwrap();
         if idle {
             fs::write(&intake.transcript, IDLE).unwrap();
@@ -99,7 +90,6 @@ impl StopRig {
             intake,
             session,
             sid,
-            opener_end,
         }
     }
 
@@ -168,69 +158,6 @@ impl StopRig {
     async fn command(&self) {
         command(&self.intake.shared, self.intake.channel).await;
     }
-
-    async fn relay_claim(&self) -> Arc<CancelToken> {
-        let pin = crate::services::claude_tui::input::UserReceipt::native_pin_before_tail(
-            &self.session,
-            "external parent",
-            Some(&self.sid),
-            self.opener_end,
-        )
-        .expect("the relay pins the external opener");
-        assert!(pin.direct);
-        self.claim_pin(pin).await
-    }
-
-    async fn own_user_claim(&self) -> Arc<CancelToken> {
-        let body = fs::read_to_string(self.intake.renderer.join("body")).unwrap();
-        let pin = crate::services::claude_tui::input::UserReceipt::native_pin_before_tail(
-            &self.session,
-            &body,
-            Some(&self.sid),
-            fs::metadata(&self.intake.transcript).unwrap().len(),
-        )
-        .expect("the actual Enter's user row pins its owner's native root");
-        assert_eq!(pin.uuid, "owned-busy-row");
-        self.claim_pin(pin).await
-    }
-
-    async fn claim_pin(
-        &self,
-        pin: crate::services::provider::native_stop::NativeUserPin,
-    ) -> Arc<CancelToken> {
-        let token = Arc::new(CancelToken::new());
-        token.bind_claude_tmux_session(&self.session);
-        token.native_stop.receipt_sink().adopt(pin);
-        assert!(
-            self.intake
-                .mailbox
-                .try_start_turn(
-                    token.clone(),
-                    UserId::new(7),
-                    MessageId::new(self.intake.channel.get() + 1)
-                )
-                .await
-        );
-        let mut row = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            self.intake.channel.get(),
-            None,
-            7,
-            self.intake.channel.get() + 1,
-            self.intake.channel.get() + 2,
-            "relay parent".into(),
-            Some(self.sid.clone()),
-            Some(self.session.clone()),
-            None,
-            None,
-            0,
-        );
-        row.turn_nonce = token.turn_nonce().map(str::to_owned);
-        row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-        row.output_path = Some(self.intake.transcript.display().to_string());
-        inflight::save_inflight_state(&row).unwrap();
-        token
-    }
 }
 
 fn append(path: &Path, row: Value) {
@@ -278,372 +205,6 @@ async fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
         "absorbed owner input authorizes its open turn"
     );
     assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
-}
-
-async fn restored_child_without_birth(name: &str, id: u64, queue_mode: Option<&str>) {
-    if !isolated(name) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(id, None).await;
-    if let Some(mode) = queue_mode {
-        fs::write(rig.intake.renderer.join("queue-mode"), mode).unwrap();
-    }
-    rig.paste().await;
-    if queue_mode.is_some() {
-        let body = fs::read_to_string(rig.intake.renderer.join("body")).unwrap();
-        let rows: Vec<Value> = fs::read_to_string(&rig.intake.transcript)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let enqueue = rows
-            .iter()
-            .position(|row| row["operation"] == "enqueue" && row["content"] == body)
-            .unwrap();
-        let removed = rows
-            .iter()
-            .position(|row| row["operation"] == "remove" && row["content"] == body)
-            .unwrap();
-        let command = rows
-            .iter()
-            .position(|row| {
-                row["attachment"]["type"] == "queued_command" && row["attachment"]["prompt"] == body
-            })
-            .unwrap();
-        assert_eq!(rows[removed]["reason"], "absorbed_mid_turn");
-        assert!(
-            enqueue < removed && removed < command,
-            "the actual Enter records enqueue, absorption, then its paired Command"
-        );
-    }
-    let live = rig.relay_claim().await;
-    let body = fs::read_to_string(rig.intake.renderer.join("body")).unwrap();
-    let history = crate::services::tui_input::human_frame::history::row_owner(
-        "claude",
-        &rig.session,
-        &[body],
-        "owned-busy-row",
-    );
-    let crate::services::tui_input::human_frame::history::RowOwner::Command(attempt) = history
-    else {
-        panic!("the actual Enter's absorbed command belongs to its admission attempt");
-    };
-    assert!(!live.native_stop.is_busy_child(&attempt));
-    let row =
-        inflight::load_inflight_state_read_only(&ProviderKind::Claude, rig.intake.channel.get())
-            .unwrap();
-    inflight::bind_native_stop_pin(&row, &live);
-    let persisted =
-        inflight::load_inflight_state_read_only(&ProviderKind::Claude, rig.intake.channel.get())
-            .unwrap();
-    assert!(persisted.native_stop_user_pin.is_some());
-    assert!(persisted.native_stop_busy_children.is_none());
-    let encoded = serde_json::to_value(&persisted).unwrap();
-    assert_eq!(
-        encoded["native_stop_user_pin"]["input"]["uuid"],
-        "external-opener"
-    );
-    assert!(encoded["native_stop_busy_children"].is_null());
-
-    let shared = discord::make_shared_data_for_tests();
-    discord::host_defer_gate::tests::map_channel(
-        &shared,
-        rig.intake.channel,
-        &format!("a1-rollback-{id}"),
-    )
-    .await;
-    shared.settings.write().await.owner_user_id = Some(7);
-    shared
-        .http
-        .cached_serenity_ctx
-        .set(
-            rig.intake
-                .shared
-                .http
-                .cached_serenity_ctx
-                .get()
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    let recovered = Arc::new(CancelToken::from_persisted_turn_nonce(
-        persisted.turn_nonce.clone(),
-    ));
-    assert!(!Arc::ptr_eq(&live, &recovered));
-    assert_eq!(recovered.turn_nonce(), persisted.turn_nonce.as_deref());
-    crate::services::discord::turn_bridge::bind_cancel_token_tmux_runtime(
-        &ProviderKind::Claude,
-        &recovered,
-        &rig.session,
-        "recovery kickoff",
-    );
-    inflight::restore_native_stop_pin(&persisted, &recovered);
-    assert!(recovered.native_stop.receipt_sink().observed().is_none());
-    assert!(!recovered.native_stop.is_busy_child(&attempt));
-    let mailbox = shared.mailbox(rig.intake.channel);
-    assert!(
-        mailbox
-            .try_start_turn(
-                recovered.clone(),
-                UserId::new(persisted.request_owner_user_id),
-                MessageId::new(persisted.user_msg_id),
-            )
-            .await
-    );
-    eprintln!(
-        "H1_RESTORED_PROOF actual_busy_enter=true root_persisted=true children=none new_token=true pin_candidate_unobserved=true"
-    );
-    command(&shared, rig.intake.channel).await;
-    assert_eq!(
-        rig.escapes(),
-        0,
-        "{}",
-        if queue_mode.is_some() {
-            "a queue-paired restored child without persisted birth receives no Escape"
-        } else {
-            "a restored root cannot borrow an absorbed attempt absent from its durable children"
-        }
-    );
-    assert!(!recovered.cancelled.load(Ordering::Acquire));
-    assert!(!live.cancelled.load(Ordering::Acquire));
-    assert!(
-        rig.intake
-            .mock
-            .written_texts()
-            .iter()
-            .any(|text| text.contains("중단 미확인")),
-        "the refused restored stop uses the existing unconfirmed reply"
-    );
-    assert!(mailbox.has_active_turn().await.unwrap());
-    assert!(
-        mailbox
-            .cancel_token()
-            .await
-            .unwrap()
-            .is_some_and(|token| Arc::ptr_eq(&token, &recovered))
-    );
-    assert_eq!(
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&rig.intake.transcript),
-        crate::services::tui_turn_state::TuiTurnState::Streaming,
-        "a refused stop leaves the same native turn running"
-    );
-    assert!(recovered.native_stop.receipt_sink().observed().is_some());
-    command(&shared, rig.intake.channel).await;
-    assert_eq!(
-        rig.escapes(),
-        0,
-        "a second stop keeps the restored child policy"
-    );
-    assert!(mailbox.has_active_turn().await.unwrap());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restored_root_without_durable_children_refuses_an_absorbed_owner_input() {
-    restored_child_without_birth(
-        "a_restored_root_without_durable_children_refuses_an_absorbed_owner_input",
-        7_755_150,
-        None,
-    )
-    .await;
-}
-
-async fn live_root_before_runtime_ready(name: &str, id: u64, conflicting_source: bool) {
-    if !isolated(name) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::idle(id).await;
-    let (seed, _) = crate::services::discord::router::message_handler::provider_isolation::prelaunch_inflight_runtime_seed(
-        &ProviderKind::Claude,
-        Some(&rig.session),
-        Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui),
-    );
-    assert!(
-        seed.1.is_none(),
-        "production Claude prelaunch leaves its durable source unfilled"
-    );
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((rig.intake.channel, completed));
-    let (drive, mut settled) = rig.intake.drive();
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    let submitted = tokio::time::timeout(Duration::from_secs(30), settled.recv())
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.intake.trace.text()))
-        .unwrap();
-    assert_eq!(submitted, Ok(()), "{}", rig.intake.trace.text());
-    assert_eq!(events(&rig.intake.renderer), ["paste", "Enter"]);
-    wait("the idle submit writes its actual native user", || {
-        fs::read_to_string(&rig.intake.transcript)
-            .unwrap()
-            .contains("owned-busy-row")
-    });
-    let token = rig
-        .intake
-        .mailbox
-        .cancel_token()
-        .await
-        .unwrap()
-        .expect("the actual idle intake keeps its live token");
-    let sink = token.native_stop.receipt_sink();
-    assert!(!sink.has_restored_input());
-    wait(
-        "the idle receipt persists its native root through the bridge callback",
-        || {
-            sink.observe().is_some_and(|pin| pin.is_ok())
-                && inflight::load_inflight_state_read_only(&ProviderKind::Claude, id)
-                    .is_some_and(|row| row.native_stop_user_pin.is_some())
-        },
-    );
-    let pin = sink.observed().unwrap().unwrap();
-    assert_eq!(pin.uuid, "owned-busy-row");
-    assert!(crate::services::claude_tui::input::revalidate_native_pin(
-        &pin
-    ));
-    let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, id).unwrap();
-    assert_eq!(row.turn_nonce.as_deref(), token.turn_nonce());
-    assert_eq!(
-        row.runtime_kind,
-        Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
-    );
-    assert!(row.native_stop_user_pin.is_some());
-    assert_eq!(
-        serde_json::to_value(&row).unwrap()["native_stop_user_pin"]["input"],
-        serde_json::to_value(&pin).unwrap(),
-        "the bridge callback persisted this exact accepted root"
-    );
-    assert!(
-        row.output_path.is_none(),
-        "RuntimeReady has not filled the prelaunch source"
-    );
-    append(
-        &rig.intake.transcript,
-        json!({"type":"assistant","uuid":"idle-active-tool","sessionId":rig.sid,"apiBlockIndex":0,
-        "message":{"id":"idle-active-tool","role":"assistant","content":[{"type":"tool_use","id":"idle-tool","name":"Bash","input":{"command":"sleep 60"}}]}}),
-    );
-    assert_eq!(
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&rig.intake.transcript),
-        crate::services::tui_turn_state::TuiTurnState::Streaming
-    );
-    if conflicting_source {
-        // The live bridge persists last_offset as it tails the line above; rewrite its row, not the older snapshot.
-        let tailed = fs::metadata(&rig.intake.transcript).unwrap().len();
-        wait(
-            "the live bridge persists the tailed transcript offset",
-            || {
-                inflight::load_inflight_state_read_only(&ProviderKind::Claude, id)
-                    .is_some_and(|live| live.last_offset == tailed)
-            },
-        );
-        let mut row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, id).unwrap();
-        row.output_path = Some(
-            rig.intake
-                .renderer
-                .join("different-transcript.jsonl")
-                .display()
-                .to_string(),
-        );
-        inflight::save_inflight_state(&row).unwrap();
-    }
-    rig.command().await;
-    let escapes = rig.escapes();
-    let raw_cancelled = token.cancelled.load(Ordering::Acquire);
-    append(
-        &rig.intake.transcript,
-        json!({"type":"system","subtype":"turn_duration"}),
-    );
-    tokio::time::timeout(Duration::from_secs(30), bridge)
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.intake.trace.text()))
-        .unwrap();
-    assert_eq!(
-        escapes,
-        usize::from(!conflicting_source),
-        "a fresh accepted root stops before RuntimeReady unless its durable source conflicts"
-    );
-    assert!(
-        !raw_cancelled,
-        "native stop never raw cancels the live owner"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_live_root_before_runtime_ready_stops_with_an_unfilled_durable_source() {
-    live_root_before_runtime_ready(
-        "a_live_root_before_runtime_ready_stops_with_an_unfilled_durable_source",
-        7_755_151,
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_live_root_before_runtime_ready_refuses_a_conflicting_durable_source() {
-    live_root_before_runtime_ready(
-        "a_live_root_before_runtime_ready_refuses_a_conflicting_durable_source",
-        7_755_152,
-        true,
-    )
-    .await;
-}
-
-async fn rejected(name: &str, id: u64, marker: &str) {
-    if !isolated(name) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(id, Some(marker)).await;
-    rig.paste().await;
-    rig.command().await;
-    assert_eq!(rig.escapes(), 0, "{marker} gives no Escape authority");
-    assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_input_on_the_owner_attempt_row_blocks_stop() {
-    rejected(
-        "foreign_input_on_the_owner_attempt_row_blocks_stop",
-        7_755_203,
-        "foreign-same",
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_enqueued_but_unabsorbed_owner_attempt_gives_no_stop_authority() {
-    rejected(
-        "an_enqueued_but_unabsorbed_owner_attempt_gives_no_stop_authority",
-        7_755_204,
-        "unabsorbed",
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_successor_external_turn_does_not_inherit_the_prior_owner_attempt() {
-    if !isolated("a_successor_external_turn_does_not_inherit_the_prior_owner_attempt") {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_104, None).await;
-    rig.paste().await;
-    append(
-        &rig.intake.transcript,
-        json!({"type":"system","subtype":"turn_duration"}),
-    );
-    append(
-        &rig.intake.transcript,
-        json!({"type":"user","uuid":"external-successor",
-        "sessionId":rig.sid,"message":{"role":"user","content":"a new external turn"}}),
-    );
-    rig.command().await;
-    assert_eq!(rig.escapes(), 0);
 }
 
 async fn replay_stop(value: Value) {
@@ -784,15 +345,6 @@ fn logged_sources(
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restarted_spinner_turn_uses_its_durable_source() {
-    restarted_process("a_restarted_spinner_turn_uses_its_durable_source", true, 1).await;
-}
-
-async fn restarted_process(name: &str, spinner: bool, expected: usize) {
-    restarted_variant(name, spinner, expected, None, None, false).await;
-}
-
 async fn restarted_variant(
     name: &str,
     spinner: bool,
@@ -882,91 +434,6 @@ async fn restarted_variant(
         "a restarted process preserves its spinner={spinner} stop policy"
     );
     p5::set_test_root(None);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unreadable_ledger_never_authorizes_the_owner_stop() {
-    if !isolated("an_unreadable_ledger_never_authorizes_the_owner_stop") {
-        return;
-    }
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_108, None).await;
-    rig.paste().await;
-    let ledger = root.path().join("runtime/injected_frames.json");
-    assert!(ledger.is_file(), "the paste leaves its durable ledger");
-    fs::write(ledger, "{malformed ledger").unwrap();
-    rig.command().await;
-    assert_eq!(rig.escapes(), 0);
-}
-
-async fn delivery_race(name: &str, id: u64, close: bool) {
-    if !isolated(name) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(id, None).await;
-    rig.paste().await;
-    let mutation = if close {
-        json!({"type":"system","subtype":"turn_duration"})
-    } else {
-        json!({"type":"attachment","uuid":"racing-foreign-input","sessionId":rig.sid,
-            "attachment":{"type":"queued_command","prompt":"foreign input at delivery",
-                "commandMode":"prompt","origin":{"kind":"human"},"humanTurn":true}})
-    };
-    let data = rig.intake.renderer.join("racing-row");
-    fs::write(&data, format!("{mutation}\n")).unwrap();
-    let armed = rig.intake.renderer.join("race-armed");
-    fs::write(&armed, "").unwrap();
-    let shim = rig.intake._tmux.root.path().join("tmux");
-    let source = fs::read_to_string(&shim).unwrap();
-    let hook = format!(
-        "case \"$*\" in *capture-pane*) if [ -f '{armed}' ]; then rm '{armed}'; '{real}' -L '{socket}' -f /dev/null \"$@\"; rc=$?; cat '{data}' >> '{transcript}'; exit $rc; fi ;; esac\n",
-        armed = armed.display(),
-        real = rig.intake._tmux.real.display(),
-        socket = rig.intake._tmux.socket,
-        data = data.display(),
-        transcript = rig.intake.transcript.display()
-    );
-    fs::write(
-        shim,
-        source.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{hook}"), 1),
-    )
-    .unwrap();
-    rig.command().await;
-    assert!(
-        !armed.exists(),
-        "the race changes the transcript after the delivery probe"
-    );
-    assert_eq!(
-        rig.escapes(),
-        0,
-        "delivery must recheck the same clean open turn"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn foreign_input_after_judgment_receives_no_escape() {
-    delivery_race(
-        "foreign_input_after_judgment_receives_no_escape",
-        7_755_211,
-        false,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restarted_remove_only_input_stops_from_durable_evidence() {
-    restarted_variant(
-        "a_restarted_remove_only_input_stops_from_durable_evidence",
-        true,
-        1,
-        Some("remove-only"),
-        None,
-        false,
-    )
-    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

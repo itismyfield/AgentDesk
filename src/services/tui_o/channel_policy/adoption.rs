@@ -144,6 +144,7 @@ pub struct LateBoundary {
 pub struct Candidate {
     init_scope: Option<Arc<crate::services::session_host::surface_policy::InitScope>>,
     state: Arc<Mutex<Adoption>>,
+    late_adoption_reason: Arc<Mutex<Option<&'static str>>>,
     sends: Arc<LegacySends>,
     /// Immutable boot origin, shared by every clone, distinct from ordinary Deferred retries.
     late_origin: bool,
@@ -202,6 +203,7 @@ impl Candidate {
         Self {
             init_scope: None,
             state: Arc::new(Mutex::new(state)),
+            late_adoption_reason: Arc::default(),
             sends: Arc::default(),
             late_origin: false,
             late_boundary: Arc::default(),
@@ -351,6 +353,28 @@ impl Candidate {
     /// Read without deciding anything, for callers that carry no body.
     pub fn peek(&self) -> Adoption {
         *self.lock()
+    }
+
+    pub(crate) fn observe_late_adoption_reason(&self, reason: &'static str) {
+        let state = self.lock();
+        if *state == Adoption::Deferred {
+            *self
+                .late_adoption_reason
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(reason);
+        }
+    }
+
+    /// The latest safe observation for this candidate while it remains unadopted.
+    pub fn late_adoption_reason(&self) -> Option<&'static str> {
+        let state = self.lock();
+        if state.owned() {
+            return None;
+        }
+        *self
+            .late_adoption_reason
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether O owns the channel for a placement, which carries no body; a pending adoption is
@@ -618,7 +642,7 @@ pub(crate) fn stored_with_committed(
 }
 
 /// The adoption each selected channel starts with, from the local store as it is on disk.
-/// A readable `init` commits; unreadable, orphaned or era-only state holds; absent is pending.
+/// A readable `init` commits; unreadable, orphaned or era-only pane state holds.
 pub fn stored(runtime_root: Option<&Path>, channels: &BTreeSet<u64>) -> BTreeMap<u64, Adoption> {
     let all = |state| channels.iter().map(|&channel| (channel, state)).collect();
     let Some(root) = runtime_root else {
@@ -634,7 +658,7 @@ pub fn stored(runtime_root: Option<&Path>, channels: &BTreeSet<u64>) -> BTreeMap
             Err(_) => Adoption::Held,
             Ok(None) => match &era {
                 Ok(Some(era)) if era.initial_channels.contains(&channel) => Adoption::Held,
-                Ok(_) if !store.has_channel_dir(channel) => Adoption::Pending,
+                Ok(_) if !store.has_pane_artifacts(channel) => Adoption::Pending,
                 _ => Adoption::Held,
             },
         };

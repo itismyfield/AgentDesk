@@ -208,10 +208,9 @@ impl<B: BindingEvents> Sources<B> {
         };
         let mut scratch = UnitDeriver::new(self.channel, self.provider);
         let (mut anchor, mut novel, mut invalid) = (false, None, false);
-        let ledger = writer.store().ledger().clone();
         writer
             .store()
-            .for_each_frame(&link.source, |frame, identity_version| {
+            .for_each_frame_with_ledger(&link.source, |frame, identity_version, ledger| {
                 if novel.is_some() || invalid {
                     return;
                 }
@@ -243,7 +242,7 @@ impl<B: BindingEvents> Sources<B> {
                         }
                         anchor |= units
                             .values()
-                            .any(|work| work.iter().all(|d| super::super::owed::acked(&ledger, d)));
+                            .any(|work| work.iter().all(|d| super::super::owed::acked(ledger, d)));
                     }
                     Class::New => {
                         let value = serde_json::from_slice(&record.line).unwrap_or_default();

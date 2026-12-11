@@ -1,5 +1,6 @@
 //! Test-only Discord REST recorder for the O-owned body cuts: records every request and its
-//! `content`, answers POST/PATCH with a message, DELETE with 204 and, if asked, GET with 404.
+//! `content`, answers POST/PATCH with a message, DELETE with 204 and, if asked, GET or PATCH
+//! with 404 Unknown Message.
 
 use std::sync::{Arc, Mutex};
 
@@ -61,20 +62,45 @@ pub async fn start_watching(
     check: BodyCheck,
     gone_messages: bool,
 ) -> DiscordRecorder {
-    serve(channel_id, gone_messages, Some(check)).await
+    serve(channel_id, gone_messages, None, Some(check)).await
 }
+
+/// Answers every PATCH with 404 Unknown Message, as Discord does for a deleted message.
+pub(in crate::services::discord) async fn start_rejecting_edits(
+    channel_id: u64,
+) -> DiscordRecorder {
+    serve(channel_id, false, Some(UNKNOWN_MESSAGE), None).await
+}
+
+/// Answers every PATCH with 403/50005, as Discord does for another author's message.
+pub(in crate::services::discord) async fn start_rejecting_foreign_edits(
+    channel_id: u64,
+) -> DiscordRecorder {
+    serve(channel_id, false, Some(FOREIGN_AUTHOR), None).await
+}
+
+type Rejection = (StatusCode, &'static str);
+const UNKNOWN_MESSAGE: Rejection = (
+    StatusCode::NOT_FOUND,
+    r#"{"message":"Unknown Message","code":10008}"#,
+);
+const FOREIGN_AUTHOR: Rejection = (
+    StatusCode::FORBIDDEN,
+    r#"{"message":"Cannot edit a message authored by another user","code":50005}"#,
+);
 
 /// `gone_messages` answers every GET with 404, so a probed anchor reads as deleted.
 pub(in crate::services::discord) async fn start_with(
     channel_id: u64,
     gone_messages: bool,
 ) -> DiscordRecorder {
-    serve(channel_id, gone_messages, None).await
+    serve(channel_id, gone_messages, None, None).await
 }
 
 async fn serve(
     channel_id: u64,
     gone_messages: bool,
+    edit_rejection: Option<Rejection>,
     watched: Option<BodyCheck>,
 ) -> DiscordRecorder {
     let calls: Arc<Mutex<Vec<Call>>> = Arc::default();
@@ -100,8 +126,10 @@ async fn serve(
                 return (StatusCode::NO_CONTENT, String::new()).into_response();
             }
             if gone_messages && method == Method::GET {
-                let body = r#"{"message":"Unknown Message","code":10008}"#;
-                return (StatusCode::NOT_FOUND, body).into_response();
+                return (UNKNOWN_MESSAGE.0, UNKNOWN_MESSAGE.1).into_response();
+            }
+            if let (Some((status, body)), &Method::PATCH) = (edit_rejection, &method) {
+                return (status, body).into_response();
             }
             let path_id = uri.path().rsplit('/').next().and_then(|id| id.parse().ok());
             let id = match method {

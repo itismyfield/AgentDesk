@@ -1,14 +1,15 @@
 use axum::{
-    Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use poise::serenity_prelude::ChannelId;
+use poise::serenity_prelude::{Channel, ChannelId};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use super::AppState;
+use super::respond::{Reply, ok};
 use crate::db::agents::load_all_agent_channel_bindings_pg;
 use crate::error::{AppError, AppResult, ErrorCode};
 
@@ -17,23 +18,17 @@ use crate::error::{AppError, AppResult, ErrorCode};
 /// GET /api/discord/bindings
 ///
 /// Reads agent channel bindings from Postgres.
-pub async fn list_bindings(
-    State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        return list_bindings_pg(pool).await;
+pub async fn list_bindings(State(state): State<AppState>) -> AppResult<Reply> {
+    match state.pg_pool_ref() {
+        Some(pool) => list_bindings_pg(pool).await,
+        None => Ok(ok(json!({"bindings": []}))),
     }
-
-    Ok((StatusCode::OK, Json(json!({"bindings": []}))))
 }
 
-async fn list_bindings_pg(pool: &sqlx::PgPool) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let map = match load_all_agent_channel_bindings_pg(pool).await {
-        Ok(m) => m,
-        Err(error) => {
-            return Err(AppError::internal(format!("pg query failed: {error}")));
-        }
-    };
+async fn list_bindings_pg(pool: &sqlx::PgPool) -> AppResult<Reply> {
+    let map = load_all_agent_channel_bindings_pg(pool)
+        .await
+        .map_err(|error| AppError::internal(format!("pg query failed: {error}")))?;
 
     let bindings: Vec<serde_json::Value> = map
         .into_iter()
@@ -58,7 +53,7 @@ async fn list_bindings_pg(pool: &sqlx::PgPool) -> AppResult<(StatusCode, Json<se
         })
         .collect();
 
-    Ok((StatusCode::OK, Json(json!({"bindings": bindings}))))
+    Ok(ok(json!({"bindings": bindings})))
 }
 
 // ── Discord proxy APIs ──────────────────────────────────────────
@@ -78,18 +73,12 @@ fn parse_channel_id(raw: &str) -> AppResult<ChannelId> {
         .map_err(|_| AppError::bad_request("invalid channel id"))
 }
 
-/// Issue #2047 Finding 5 — confused-deputy fix. The proxy uses the announce
-/// bot token which is a member of *many* channels. Without an authorisation
-/// check the dashboard would happily read any channel the bot can see. Limit
-/// the proxy to channels that are registered in the agentdesk role-map.
-///
-/// We accept any binding the resolver returns (`agentdesk_config`,
-/// or `org_schema`) — the goal is "is this channel known to
-/// the operator?" not "which agent owns it?". Threads inherit the parent's
-/// binding via the resolver's parent walk where applicable.
-async fn ensure_channel_is_role_mapped(
+/// Limit the announce bot proxy to operator-authorized channels.
+/// Threads inherit role bindings, and message reads can also allow exact IDs.
+async fn ensure_channel_read_allowed(
     read: &DiscordRead<'_>,
     channel_id: ChannelId,
+    message_read_channel_ids: &[NonZeroU64],
 ) -> AppResult<()> {
     // First pass: try without a channel name (fast path for `byChannelId`
     // entries). `byChannelName` fallback requires the channel name so we
@@ -99,53 +88,55 @@ async fn ensure_channel_is_role_mapped(
         return Ok(());
     }
 
-    let token = match (read.token)() {
-        Some(token) => token,
-        None => {
-            // Without a bot token we can't fetch the channel name; behave as
-            // a hard deny rather than open the proxy by accident.
-            return Err(AppError::new(
-                StatusCode::FORBIDDEN,
-                ErrorCode::Discord,
-                "channel not in role-map",
-            ));
-        }
-    };
+    // Without a bot token the channel name cannot be read: deny rather than open the proxy.
+    let token = (read.token)().ok_or_else(not_role_mapped)?;
 
     let client = reqwest::Client::new();
     let channel_info = fetch_discord_channel_info(&client, read.api_base, &token, channel_id).await;
     let channel_name = channel_info.as_ref().and_then(discord_channel_name);
 
     if (read.mapped)(channel_id, channel_name.as_deref()) {
+        record_mapped_channel(channel_id, channel_info);
         return Ok(());
     }
 
     if let Some(parent_id) = channel_info.as_ref().and_then(thread_parent_id) {
-        // The JSON parent only picks the checked read that records an O thread target.
-        let recorded = crate::services::tui_o::cutover::record_thread_child_by_id(
-            channel_id.get(),
-            parent_id.get(),
-        );
-        if let Err(detail) = recorded.await {
-            tracing::warn!(
-                channel = channel_id.get(),
-                detail,
-                "[tui_o] API thread parent not recorded"
-            );
-        }
         let parent_info =
             fetch_discord_channel_info(&client, read.api_base, &token, parent_id).await;
         let parent_name = parent_info.as_ref().and_then(discord_channel_name);
         if (read.mapped)(parent_id, parent_name.as_deref()) {
+            record_mapped_channel(channel_id, channel_info);
             return Ok(());
         }
     };
 
-    Err(AppError::new(
-        StatusCode::FORBIDDEN,
-        ErrorCode::Discord,
-        "channel not in role-map",
-    ))
+    if message_read_channel_ids
+        .iter()
+        .any(|id| id.get() == channel_id.get())
+    {
+        return Ok(());
+    }
+
+    Err(not_role_mapped())
+}
+
+fn discord_error(status: StatusCode, message: impl Into<String>) -> AppError {
+    AppError::new(status, ErrorCode::Discord, message)
+}
+
+fn not_role_mapped() -> AppError {
+    discord_error(StatusCode::FORBIDDEN, "channel not in role-map")
+}
+
+fn record_mapped_channel(channel_id: ChannelId, info: Option<Value>) {
+    if let Some(info) = info
+        && let Ok(channel) = serde_json::from_value::<Channel>(info)
+    {
+        let _ = crate::services::tui_o::cutover::record_discord_channel_read(
+            channel_id.get(),
+            Ok(&channel),
+        );
+    }
 }
 
 async fn fetch_discord_channel_info(
@@ -194,12 +185,32 @@ fn thread_parent_id(payload: &Value) -> Option<ChannelId> {
 ///
 /// Proxy to Discord REST API — read recent messages from a channel or thread.
 pub async fn channel_messages(
+    State(state): State<AppState>,
     Path(channel_id_raw): Path<String>,
     Query(params): Query<MessagesQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<Reply> {
     let channel_id = parse_channel_id(&channel_id_raw)?;
-    let messages = read_channel_messages(&DiscordRead::LIVE, channel_id, &params).await?;
-    Ok((StatusCode::OK, Json(json!({"messages": messages}))))
+    let config = crate::config::snapshot().unwrap_or(state.config);
+    read_channel_messages(
+        &DiscordRead::LIVE,
+        channel_id,
+        &params,
+        &config.discord.message_read_channel_ids,
+    )
+    .await
+}
+
+pub(crate) async fn read_channel_messages_direct(
+    channel_id: &str,
+    params: &MessagesQuery,
+) -> AppResult<Reply> {
+    read_channel_messages(
+        &DiscordRead::LIVE,
+        parse_channel_id(channel_id)?,
+        params,
+        &[],
+    )
+    .await
 }
 
 /// Discord endpoint, read deadline and role-map lookups; tests point them at a stub upstream.
@@ -220,6 +231,10 @@ impl DiscordRead<'static> {
     };
 }
 
+fn token_missing() -> AppError {
+    AppError::internal("announce bot token not found").with_code(ErrorCode::Discord)
+}
+
 fn live_announce_token() -> Option<String> {
     crate::credential::read_bot_token(crate::domain::bot_role::UtilityBotRole::Announce.alias())
 }
@@ -233,15 +248,12 @@ async fn read_channel_messages(
     read: &DiscordRead<'_>,
     channel_id: ChannelId,
     params: &MessagesQuery,
-) -> AppResult<Value> {
+    message_read_channel_ids: &[NonZeroU64],
+) -> AppResult<Reply> {
     let work = async {
-        ensure_channel_is_role_mapped(read, channel_id).await?;
+        ensure_channel_read_allowed(read, channel_id, message_read_channel_ids).await?;
 
-        let Some(token) = (read.token)() else {
-            return Err(
-                AppError::internal("announce bot token not found").with_code(ErrorCode::Discord)
-            );
-        };
+        let token = (read.token)().ok_or_else(token_missing)?;
 
         let limit = params.limit.unwrap_or(10).min(100);
 
@@ -271,9 +283,10 @@ async fn read_channel_messages(
 
         fetch_channel_messages(channel_id.get(), &url, &token, &query_params).await
     };
-    tokio::time::timeout(read.deadline, work)
+    let messages = tokio::time::timeout(read.deadline, work)
         .await
-        .unwrap_or_else(|_| Err(channel_messages_timed_out(channel_id.get())))
+        .unwrap_or_else(|_| Err(channel_messages_timed_out(channel_id.get())))?;
+    Ok(ok(json!({"messages": messages})))
 }
 
 async fn fetch_channel_messages(
@@ -296,9 +309,8 @@ async fn fetch_channel_messages(
                 error = %error,
                 "[#2723] channel_messages discord request failed"
             );
-            return Err(AppError::new(
+            return Err(discord_error(
                 StatusCode::BAD_GATEWAY,
-                ErrorCode::Discord,
                 "discord request failed",
             ));
         }
@@ -308,11 +320,7 @@ async fn fetch_channel_messages(
 
 fn channel_messages_timed_out(channel_id: u64) -> AppError {
     tracing::warn!(channel_id, "channel_messages discord request timed out");
-    AppError::new(
-        StatusCode::GATEWAY_TIMEOUT,
-        ErrorCode::Discord,
-        "discord request timed out",
-    )
+    discord_error(StatusCode::GATEWAY_TIMEOUT, "discord request timed out")
 }
 
 /// Decode the upstream response and interpret it (#5702, #5787).
@@ -389,12 +397,9 @@ fn interpret_channel_messages_response(
                 .and_then(|body| body.get("retry_after"))
                 .and_then(json_retry_after_seconds)
         });
-        let mut error = AppError::new(
-            status,
-            ErrorCode::Discord,
-            format!("discord upstream returned {}", upstream_status.as_u16()),
-        )
-        .with_context("upstream_status", upstream_status.as_u16());
+        let code = upstream_status.as_u16();
+        let mut error = discord_error(status, format!("discord upstream returned {code}"))
+            .with_context("upstream_status", code);
         if let Some(retry_hint) = retry_hint {
             error = error.with_context("retry_after", retry_hint);
         }
@@ -402,17 +407,15 @@ fn interpret_channel_messages_response(
     }
 
     let Some(body) = body else {
-        return Err(AppError::new(
+        return Err(discord_error(
             StatusCode::BAD_GATEWAY,
-            ErrorCode::Discord,
             "discord response decode failed",
         ));
     };
 
     if !body.is_array() {
-        return Err(AppError::new(
+        return Err(discord_error(
             StatusCode::BAD_GATEWAY,
-            ErrorCode::Discord,
             "discord returned a non-array message list",
         )
         .with_context("upstream_status", upstream_status.as_u16()));
@@ -467,22 +470,11 @@ fn snowflake_or_none(value: &String) -> Option<String> {
 /// GET /api/discord/channels/:id
 ///
 /// Proxy to Discord REST API — get channel/thread info.
-pub async fn channel_info(
-    Path(channel_id_raw): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+pub async fn channel_info(Path(channel_id_raw): Path<String>) -> AppResult<Reply> {
     let channel_id = parse_channel_id(&channel_id_raw)?;
-    ensure_channel_is_role_mapped(&DiscordRead::LIVE, channel_id).await?;
+    ensure_channel_read_allowed(&DiscordRead::LIVE, channel_id, &[]).await?;
 
-    let token = match crate::credential::read_bot_token(
-        crate::domain::bot_role::UtilityBotRole::Announce.alias(),
-    ) {
-        Some(t) => t,
-        None => {
-            return Err(
-                AppError::internal("announce bot token not found").with_code(ErrorCode::Discord)
-            );
-        }
-    };
+    let token = live_announce_token().ok_or_else(token_missing)?;
 
     let url = format!("https://discord.com/api/v10/channels/{}", channel_id.get());
     match reqwest::Client::new()
@@ -492,16 +484,14 @@ pub async fn channel_info(
         .await
     {
         Ok(resp) => match resp.json::<serde_json::Value>().await {
-            Ok(data) => Ok((StatusCode::OK, Json(data))),
-            Err(_) => Err(AppError::new(
+            Ok(data) => Ok(ok(data)),
+            Err(_) => Err(discord_error(
                 StatusCode::BAD_GATEWAY,
-                ErrorCode::Discord,
                 "discord response decode failed",
             )),
         },
-        Err(_) => Err(AppError::new(
+        Err(_) => Err(discord_error(
             StatusCode::BAD_GATEWAY,
-            ErrorCode::Discord,
             "discord request failed",
         )),
     }
@@ -510,6 +500,7 @@ pub async fn channel_info(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Json;
 
     #[test]
     fn snowflake_or_none_rejects_injection_attempts() {
@@ -591,12 +582,66 @@ mod tests {
             before: None,
             after: None,
         };
-        let outcome = read_channel_messages(&read, ChannelId::new(channel), &query);
+        let outcome = read_channel_messages(&read, ChannelId::new(channel), &query, &[]);
         let outcome = tokio::time::timeout(Duration::from_secs(5), outcome).await;
         outcome
             .expect("the read deadline must end the request")
             .err()
             .map(|e| (e.status(), e.code()))
+    }
+
+    #[tokio::test]
+    async fn channel_messages_allows_only_configured_unbound_channels() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        const WITH_ATTACHMENT: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n[{\"id\":\"1\",\"attachments\":[{\"id\":\"2\",\"filename\":\"gallery.png\"}]}]";
+        let base = await_within(
+            serve_routes(&[
+                ("/channels/123", 0, PLAIN),
+                ("/channels/456", 0, PLAIN),
+                ("/channels/123/messages", 0, WITH_ATTACHMENT),
+                ("/channels/456/messages", 0, WITH_ATTACHMENT),
+            ]),
+            WAIT_CAP,
+        )
+        .await;
+        let read = DiscordRead {
+            api_base: &base,
+            deadline: Duration::from_secs(5),
+            token: || Some("token".to_string()),
+            mapped: |_, _| false,
+        };
+        let config: crate::config::DiscordConfig =
+            serde_yaml::from_str("message_read_channel_ids: [123]").unwrap();
+        let query = MessagesQuery {
+            limit: None,
+            before: None,
+            after: None,
+        };
+        let request = |id| {
+            await_within(
+                read_channel_messages(
+                    &read,
+                    ChannelId::new(id),
+                    &query,
+                    &config.message_read_channel_ids,
+                ),
+                WAIT_CAP,
+            )
+        };
+
+        let error = request(456).await.unwrap_err();
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+        assert_eq!(error.message(), "channel not in role-map");
+
+        let (status, Json(body)) = request(123)
+            .await
+            .expect("the configured unbound channel should return 200");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({"messages": [{"id": "1", "attachments": [{"id": "2", "filename": "gallery.png"}]}]})
+        );
     }
 
     #[tokio::test]

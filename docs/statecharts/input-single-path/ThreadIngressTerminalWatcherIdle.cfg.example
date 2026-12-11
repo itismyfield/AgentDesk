@@ -1,0 +1,10 @@
+\* EXPECTED_SAFETY=- EXPECTED_LIVENESS=-
+SPECIFICATION Spec
+CONSTANTS
+    Contract = "watcherIdle"
+    BodyOwner = "O"
+    Mutation = "none"
+    CanRestart = FALSE
+INVARIANTS TypeOK ExactlyOneReply KeepsUndelivered SuccessorProtected LateSkipNeedsDelivery NoResidueAfterEnd LiveCustody
+PROPERTIES DeliveredFrontProgress NextProgress EventuallyDrained
+CHECK_DEADLOCK FALSE

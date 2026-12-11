@@ -31,7 +31,7 @@ pub struct NewRequest<'a> {
 pub enum Stored {
     Created(Uuid),
     /// The same key, payload and capability asked before: that request.
-    Same(Uuid),
+    Same(Uuid, Publication),
     /// The key is held by another payload or another capability.
     Conflict,
 }
@@ -65,9 +65,12 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     .await?;
     if inserted.rows_affected() == 0 {
         tx.rollback().await?;
-        let held: Option<(Uuid, String, String)> = sqlx::query_as(
-            "SELECT request_id, payload_sha256, capability_sha256 FROM decision_requests
-             WHERE requester_agent_id = $1 AND logical_channel_id = $2 AND idempotency_key = $3",
+        let held: Option<HeldRequest> = sqlx::query_as(
+            "SELECT r.request_id, r.payload_sha256, r.capability_sha256,
+                    COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
+                    p.forum_message_id, p.error AS publication_error
+             FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
+             WHERE r.requester_agent_id = $1 AND r.logical_channel_id = $2 AND r.idempotency_key = $3",
         )
         .bind(new.agent_id)
         .bind(&logical)
@@ -75,10 +78,11 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
         .fetch_optional(pool)
         .await?;
         return Ok(match held {
-            Some((id, payload, capability))
-                if payload == new.payload_sha256 && capability == new.capability_sha256 =>
+            Some(row)
+                if row.payload_sha256 == new.payload_sha256
+                    && row.capability_sha256 == new.capability_sha256 =>
             {
-                Stored::Same(id)
+                Stored::Same(row.request_id, row.publication)
             }
             _ => Stored::Conflict,
         });
@@ -102,8 +106,104 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     Ok(Stored::Created(request_id))
 }
 
+#[derive(sqlx::FromRow)]
+struct HeldRequest {
+    request_id: Uuid,
+    payload_sha256: String,
+    capability_sha256: String,
+    #[sqlx(flatten)]
+    publication: Publication,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum PublicationState {
+    #[default]
+    Pending,
+    Posting,
+    Disabled,
+    PostFailed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
+pub struct Publication {
+    pub publication: PublicationState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forum_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forum_thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forum_message_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication_error: Option<String>,
+}
+
+/// Only the caller that inserted the journal may send the first starter POST. The destination
+/// and author stay pinned for reconciliation even if the category mapping or bot changes.
+pub async fn begin_publication(
+    pool: &PgPool,
+    request_id: Uuid,
+    forum_id: u64,
+    provider_bot_id: u64,
+    provider_application_id: u64,
+) -> Result<bool, sqlx::Error> {
+    let inserted = sqlx::query(
+        "INSERT INTO decision_publications (request_id, forum_id, provider_bot_id, provider_application_id)
+         VALUES ($1, $2, $3, $4) ON CONFLICT (request_id) DO NOTHING",
+    )
+    .bind(request_id)
+    .bind(forum_id.to_string())
+    .bind(provider_bot_id.to_string())
+    .bind(provider_application_id.to_string())
+    .execute(pool)
+    .await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+pub enum PublicationOutcome<'a> {
+    Disabled {
+        thread_id: u64,
+        message_id: u64,
+    },
+    /// Discord definitively rejected the POST. An unknown result leaves the journal posting.
+    Rejected(&'a str),
+}
+
+/// Records a confirmed outcome without overwriting a previously recorded receipt.
+pub async fn settle_publication(
+    pool: &PgPool,
+    request_id: Uuid,
+    outcome: PublicationOutcome<'_>,
+) -> Result<bool, sqlx::Error> {
+    let (state, thread, message, error) = match outcome {
+        PublicationOutcome::Disabled {
+            thread_id,
+            message_id,
+        } => (
+            "disabled",
+            Some(thread_id.to_string()),
+            Some(message_id.to_string()),
+            None,
+        ),
+        PublicationOutcome::Rejected(error) => ("post_failed", None, None, Some(error)),
+    };
+    let updated = sqlx::query(
+        "UPDATE decision_publications SET state = $2, forum_thread_id = $3,
+             forum_message_id = $4, error = $5 WHERE request_id = $1 AND state = 'posting'",
+    )
+    .bind(request_id)
+    .bind(state)
+    .bind(thread)
+    .bind(message)
+    .bind(error)
+    .execute(pool)
+    .await?;
+    Ok(updated.rows_affected() == 1)
+}
+
 /// A stored request as its requester may read it: no capability and no hash of one.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
 pub struct RequestRow {
     pub request_id: Uuid,
     pub agent_id: String,
@@ -114,6 +214,10 @@ pub struct RequestRow {
     pub title: String,
     pub context: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub publication: Publication,
+    #[sqlx(skip)]
     pub options: Vec<OptionRow>,
 }
 
@@ -124,27 +228,19 @@ pub async fn load_owned(
     request_id: Uuid,
     capability_sha256: &str,
 ) -> Result<Option<RequestRow>, sqlx::Error> {
-    type Head = (
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        chrono::DateTime<chrono::Utc>,
-    );
-    let head: Option<Head> = sqlx::query_as(
-        "SELECT requester_agent_id, logical_channel_id, target_channel_id, request_ref, title,
-                context, created_at
-         FROM decision_requests WHERE request_id = $1 AND capability_sha256 = $2",
+    let request: Option<RequestRow> = sqlx::query_as(
+        "SELECT r.request_id, r.requester_agent_id AS agent_id, r.logical_channel_id,
+                r.target_channel_id, r.request_ref, r.title, r.context, r.created_at,
+                COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
+                p.forum_message_id, p.error AS publication_error
+         FROM decision_requests r LEFT JOIN decision_publications p USING (request_id)
+         WHERE r.request_id = $1 AND r.capability_sha256 = $2",
     )
     .bind(request_id)
     .bind(capability_sha256)
     .fetch_optional(pool)
     .await?;
-    let Some((agent_id, logical_channel_id, target_channel_id, request_ref, title, context, at)) =
-        head
-    else {
+    let Some(mut request) = request else {
         return Ok(None);
     };
     let options: Vec<(String, Option<String>, String, Option<i16>)> = sqlx::query_as(
@@ -160,15 +256,6 @@ pub async fn load_owned(
         detail,
         recommendation_percent,
     };
-    Ok(Some(RequestRow {
-        request_id,
-        agent_id,
-        logical_channel_id,
-        target_channel_id,
-        request_ref,
-        title,
-        context,
-        created_at: at,
-        options: options.into_iter().map(option).collect(),
-    }))
+    request.options = options.into_iter().map(option).collect();
+    Ok(Some(request))
 }

@@ -200,7 +200,6 @@ mod tests {
             system_prompt: system_prompt.map(str::to_owned),
             tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
             model: None,
-            reasoning_effort: None,
             working_directory: workspace.to_owned(),
             session: session_id.map(ProviderSessionToken::new_opaque),
             timeout: Duration::from_secs(1),

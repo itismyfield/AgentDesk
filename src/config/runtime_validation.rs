@@ -66,10 +66,10 @@ pub mod test_support {
             let mut agent: AgentDef = serde_yaml::from_str("id: fixture\nname: Fixture\n").unwrap();
             agent.channels.insert(
                 provider,
-                AgentChannel::Detailed(AgentChannelConfig {
+                AgentChannel::Detailed(Box::new(AgentChannelConfig {
                     runtime: runtime.map(str::to_owned),
                     ..Default::default()
-                }),
+                })),
             );
             config.agents.push(agent);
         } else {
@@ -156,11 +156,11 @@ pub(crate) mod tests {
                     if channel {
                         config.agents[0].channels.insert(
                             "claude",
-                            AgentChannel::Detailed(AgentChannelConfig {
+                            AgentChannel::Detailed(Box::new(AgentChannelConfig {
                                 id: Some("42".to_owned()),
                                 runtime: runtime.map(str::to_owned),
                                 ..Default::default()
-                            }),
+                            })),
                         );
                     }
                     write_config(&path, &config);

@@ -32,6 +32,8 @@ pub(crate) fn cluster_capabilities_with_worker_api(config: &ClusterConfig) -> Va
         metadata.insert("base_url".to_string(), Value::String(api_base_url));
         metadata.insert("session_forwarding".to_string(), Value::Bool(true));
         metadata.insert("cancel_forwarding_v1".to_string(), Value::Bool(true));
+        #[cfg(unix)]
+        metadata.insert("recorded_acp_cancel_v1".to_string(), Value::Bool(true));
         metadata.insert("session_output_v1".to_string(), Value::Bool(true));
         metadata.insert("node_probe_v1".to_string(), Value::Bool(true));
         capabilities.insert("agentdesk_api".to_string(), Value::Object(metadata));
@@ -40,7 +42,10 @@ pub(crate) fn cluster_capabilities_with_worker_api(config: &ClusterConfig) -> Va
 }
 
 pub(crate) fn node_capabilities(config: &crate::config::Config) -> Value {
-    cluster_capabilities_with_worker_api(&config.cluster)
+    let mut capabilities = cluster_capabilities_with_worker_api(&config.cluster);
+    capabilities["cluster_heartbeat_interval_secs"] =
+        config.cluster.heartbeat_interval_secs.max(1).into();
+    capabilities
 }
 
 pub(crate) fn worker_api_base_url_from_capabilities(capabilities: &Value) -> Option<String> {

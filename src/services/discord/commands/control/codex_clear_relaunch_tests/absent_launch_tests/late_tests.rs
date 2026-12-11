@@ -514,21 +514,38 @@ pub(in crate::services::discord) async fn wait_context_after(
     fixture: &CanaryFixture,
     previous: &str,
 ) -> BindingContext {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Ok(path) = fs::read_to_string(fixture.root.path().join("fresh-context")) {
-                let context: BindingContext =
-                    serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-                if context.execution_nonce != previous
-                    && dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX)
-                        == SpawnNonceMarker::Known(context.execution_nonce.clone())
-                {
-                    return context;
-                }
+    use crate::test_support::wait::{WAIT_CAP, poll_within};
+
+    let receipt = fixture.root.path().join("fresh-context");
+    poll_within(
+        async || {
+            let marker = dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX);
+            let path = fs::read_to_string(&receipt)
+                .map_err(|error| format!("CLI receipt: {error}; spawn marker: {marker:?}"))?;
+            let bytes = fs::read(&path).map_err(|error| {
+                format!("CLI context {path}: {error}; spawn marker: {marker:?}")
+            })?;
+            let context: BindingContext = serde_json::from_slice(&bytes)
+                .map_err(|error| format!("invalid CLI context {path}: {error}"))?;
+            if context.execution_nonce == previous
+                || marker != SpawnNonceMarker::Known(context.execution_nonce.clone())
+            {
+                return Err(format!(
+                    "previous nonce: {previous}; CLI nonce: {}; spawn marker: {marker:?}",
+                    context.execution_nonce,
+                ));
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+            Ok(context)
+        },
+        WAIT_CAP,
+        "fresh CLI and production spawn publication",
+    )
     .await
-    .expect("the actual CLI did not publish a different launch nonce")
+    .unwrap_or_else(|error| {
+        let stderr = fs::read_to_string(fixture.root.path().join("codex-fixture.stderr"));
+        panic!(
+            "{error}\nCLI stderr: {stderr:?}\ntmux: {:?}",
+            fixture.fake.take_calls()
+        );
+    })
 }

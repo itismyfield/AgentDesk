@@ -12,9 +12,6 @@
 //!   `ProcessBackend`, `insert_process_session`/`process_session_*`).
 //! - JSONL stream parsing — also in `session_backend`
 //!   (`parse_stream_message`, `process_stream_line`, …).
-//! - shared low-level utilities used by every provider wrapper (line stream
-//!   reader, allowed-tool compat) — those live in
-//!   [`crate::services::provider_runtime`].
 //!
 //! See `docs/config-domains.md` for the domain boundaries this dispatch
 //! consumes (runtime-config), and `docs/source-of-truth.md` for canonical
@@ -30,7 +27,7 @@ use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::stream_json_cli::{
     ConfiguredToolPolicy, ProviderTurnRequest, execute_streaming,
 };
-use crate::services::{claude, codex, qwen};
+use crate::services::{claude, codex};
 
 pub async fn execute_simple_with_timeout(
     provider: ProviderKind,
@@ -93,9 +90,6 @@ fn execute_simple_blocking_inner(
         ProviderExecutionAdapter::Codex => {
             codex::execute_command_simple_cancellable(&prompt, cancel_token)
         }
-        ProviderExecutionAdapter::Qwen => {
-            qwen::execute_command_simple_cancellable(&prompt, cancel_token.as_deref())
-        }
         ProviderExecutionAdapter::StreamJsonCli(dialect) => {
             let (sender, receiver) = std::sync::mpsc::channel::<StreamMessage>();
             let request = ProviderTurnRequest {
@@ -104,7 +98,6 @@ fn execute_simple_blocking_inner(
                 system_prompt: None,
                 tool_policy: ConfiguredToolPolicy::for_new_stream_json_provider(),
                 model: None,
-                reasoning_effort: None,
                 working_directory: std::env::current_dir().unwrap_or_else(|_| ".".into()),
                 session: None,
                 timeout: Duration::from_secs(300),

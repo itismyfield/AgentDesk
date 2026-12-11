@@ -77,10 +77,28 @@ pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>
 }
 
 pub(in crate::services::discord::router) async fn prepare_portable_attachments(
-    pool: &sqlx::PgPool,
+    pool: Option<&sqlx::PgPool>,
     identity: attachment_transfer::AttachmentMessageIdentity,
     attachments: &[AttachmentDescriptor],
-) -> Result<PendingUploads, String> {
+) -> Result<PendingUploads, store::ReadError> {
+    let validated = download_bundle(identity, attachments)
+        .await
+        .map_err(store::ReadError::Rejected)?;
+    let upload = match pool {
+        Some(pool) => Upload::Bundle(store::put_checked(pool, &validated).await?),
+        None => Upload::Staged(
+            attachment_transfer::staged::save(validated)
+                .await
+                .map_err(store::ReadError::Rejected)?,
+        ),
+    };
+    Ok(vec![upload])
+}
+
+async fn download_bundle(
+    identity: attachment_transfer::AttachmentMessageIdentity,
+    attachments: &[AttachmentDescriptor],
+) -> Result<attachment_transfer::ValidatedAttachmentBundle, String> {
     static DOWNLOADS: std::sync::LazyLock<tokio::sync::Semaphore> =
         std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_BUNDLE_DOWNLOADS));
     let _permit = DOWNLOADS
@@ -96,9 +114,8 @@ pub(in crate::services::discord::router) async fn prepare_portable_attachments(
         source_attachment_count: attachments.len() as u32,
         entries,
     };
-    let validated = attachment_transfer::validate_attachment_bundle_v1(bundle, &identity)
-        .map_err(|e| format!("attachment validation failed: {e:?}"))?;
-    Ok(vec![Upload::Bundle(store::put(pool, &validated).await?)])
+    attachment_transfer::validate_attachment_bundle_v1(bundle, &identity)
+        .map_err(|e| format!("attachment validation failed: {e:?}"))
 }
 
 async fn download_all(

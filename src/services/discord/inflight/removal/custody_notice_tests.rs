@@ -121,6 +121,156 @@ async fn completed_turn_with_only_native_input_custody_enqueues_nothing_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
+async fn restart_notifies_an_original_once_across_custody_paths_pg() {
+    use crate::services::discord::queue_io::input_owner::notice::drain;
+    use crate::services::discord::queue_io::input_owner::{effect, recovery};
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
+    use poise::serenity_prelude::ChannelId;
+
+    let (env, db, pool) = harness("restart custody notice for the same original")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let runtime = env.dir().with_file_name("");
+    let token = "boot-notice-test";
+    let namespace = format!("claude/{token}");
+    let queue = |channel| {
+        runtime
+            .join("discord_pending_queue")
+            .join(&namespace)
+            .join(format!("{channel}.json"))
+    };
+    let item = |channel, original, text: &str| -> PendingQueueItem {
+        serde_json::from_value(json!({
+            "author_id":7, "channel_id":channel, "message_id":original,
+            "queued_generation":1, "text":text
+        }))
+        .unwrap()
+    };
+    const ORIGINAL_BASE: u64 = 1_490_000_000_000_008_000;
+    for (channel, queued_notice) in [(851_u64, Some(true)), (861, None), (871, Some(false))] {
+        let original = ORIGINAL_BASE + channel;
+        // The same original has two independently retained attempts.
+        for incarnation in [1, 2] {
+            let fixture = Fixture::at_namespace(
+                runtime.join(format!("history-{original}-{incarnation}.json")),
+                channel,
+                original,
+                true,
+                json!({"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":incarnation.to_string()}),
+                &namespace,
+            );
+            fixture
+                .history
+                .native_not_sent_blocking(&namespace, &fixture.ticket)
+                .unwrap();
+            let record = fixture
+                .history
+                .native_boot_record(&namespace, &fixture.ticket)
+                .unwrap();
+            persist_native_boot_record(&runtime, &record).unwrap();
+
+            if let Some(already_announced) = queued_notice
+                && incarnation == 1
+            {
+                let registry = ChannelMailboxRegistry::default();
+                let handle = registry.handle(ChannelId::new(channel));
+                handle
+                    .v2_adopt(queue(channel), namespace.clone())
+                    .await
+                    .unwrap();
+                handle
+                    .v2_admit_ticket(
+                        item(channel, original, "retained original"),
+                        "retained-original".into(),
+                    )
+                    .await
+                    .unwrap();
+                let attempt =
+                    serde_json::from_value(fixture.ticket.key["attempt"].clone()).unwrap();
+                handle
+                    .v2_request(move |slot| {
+                        let owner = slot.as_mut().ok_or("no input owner")?;
+                        let key = owner.reserve_unit(attempt, |item| {
+                            Some((String::new(), item.text.clone()))
+                        })?;
+                        drop(owner.arm(&key, 1)?);
+                        owner.tick(40_000)
+                    })
+                    .await
+                    .unwrap();
+                if already_announced {
+                    assert_eq!(drain(&pool, &handle, "claude", channel).await.unwrap(), 1);
+                    assert_eq!(
+                        sqlx::query("UPDATE message_outbox SET status='sent', sent_at=NOW() WHERE source='retained_input_notice'")
+                            .execute(&pool).await.unwrap().rows_affected(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+
+    let custody = custody(&env);
+    assert_eq!(episode_dirs(&env).len(), 3);
+    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+    enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
+
+    // The V1 bootstrap leaves this read-only file to the V2 owner, including its owed notice.
+    use crate::services::turn_orchestrator::{load_pending_queues, v2_channels};
+    assert!(load_pending_queues(&CLAUDE, token).0.is_empty());
+    let channel = ChannelId::new(871);
+    assert!(v2_channels(&CLAUDE, token).contains(&channel));
+    let restarted = ChannelMailboxRegistry::default();
+    let handle = restarted.handle(channel);
+    let recover = || {
+        recovery::recover(
+            &handle,
+            (queue(channel.get()), namespace.clone()),
+            Registry::at(runtime.join("restarted-history.json")),
+            Some(&pool),
+            ("claude", channel.get(), 50_000),
+        )
+    };
+    assert_eq!(recover().await, Ok(1));
+    assert_eq!(recover().await, Ok(0));
+    let new_id = ORIGINAL_BASE + channel.get() + 1;
+    handle
+        .v2_admit_ticket(
+            item(channel.get(), new_id, "new human input"),
+            "new-original".into(),
+        )
+        .await
+        .unwrap();
+    handle.v2_request(|slot| {
+        let owner = slot.as_mut().ok_or("no input owner")?;
+        let attempt = serde_json::from_value(json!({"nonce":"fresh","provider":"claude",
+            "target":{"host":"herdr","owner":"fixture-pane","root":"/test","execution_nonce":"fresh"},
+            "source":{"kind":"pre_source"}})).map_err(|error| error.to_string())?;
+        owner.reserve_unit(attempt, |item| Some((String::new(), item.text.clone()))).map(drop)
+    }).await.unwrap();
+    let leaf: effect::Leaf = Box::new(|frame| {
+        assert_eq!(frame, "new human input");
+        Ok(effect::Completion::Submitted)
+    });
+    assert_eq!(
+        effect::run(&handle, Arc::new(|| 50_001), leaf).await,
+        Ok(effect::Completion::Submitted)
+    );
+
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    let pending: Vec<_> = notices.iter().filter(|row| row.6 == "pending").collect();
+    assert_eq!(
+        pending.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+        ["channel:861"],
+        "only the previously unannounced original can still post: {notices:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
 async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
     let (env, db, pool) = harness("native copies without execution")
         .await
@@ -194,6 +344,55 @@ async fn native_not_sent_with_executed_copy_enqueues_nothing_pg() {
     assert!(notices.is_empty());
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_input_notice_follows_the_channel_bound_session_pg() {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::discord::receipt_settle;
+    use crate::services::tui_prompt_dedupe::binding_events as p5;
+
+    let (env, db, pool) = harness("not-sent input of an old or the bound session")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let runtime = env.dir().with_file_name("");
+    p5::set_test_root(Some(&runtime));
+    let bind = |channel, session, path: &std::path::Path| {
+        let proposal = p5::Proposal {
+            channel_id: channel,
+            provider: "claude",
+            tmux_session: "bound",
+            session_id: Some(session),
+            path: path.to_str().unwrap(),
+            replaced: None,
+            cause: p5::CauseSource::Hook(p5::BindingCause::Startup),
+            hook: None,
+        };
+        assert_eq!(
+            p5::record_source(&proposal).unwrap(),
+            p5::Committed::Appended
+        );
+    };
+    // Old session: the channel was rebound to another transcript before the restart.
+    let (old, bound) = (791, 795);
+    native_attempt(&runtime, old, "stale", NativeOutcome::NotSent);
+    let fresh = runtime.join("fresh-session.jsonl");
+    fs::write(&fresh, "fresh\n").unwrap();
+    bind(old, "fresh", &fresh);
+    // Bound session: a real loss stays announced after an unrelated later turn completed.
+    native_attempt(&runtime, bound, "lost", NativeOutcome::NotSent);
+    bind(bound, "native", &runtime.join("history-lost.jsonl"));
+    let mut later = row(bound, None);
+    later.user_msg_id = bound + 2;
+    let completed = TerminalOutcome::Completed;
+    assert!(receipt_settle::record(Some(&pool), &later, completed, chrono::Utc::now()).await);
+    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    p5::set_test_root(None);
+    finish(db, pool).await;
+    let targets: Vec<_> = notices.iter().map(|row| row.0.as_str()).collect();
+    assert_eq!((enqueued, targets), (1, vec!["channel:795"]));
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     use crate::db::turns::TerminalOutcome;
@@ -239,17 +438,35 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     }
     let now = chrono::Utc::now();
     assert!(record(Some(&pool), &boot, TerminalOutcome::Completed, now).await);
-    for (state, status, nonce) in [
-        (&sent, "sent", sent.turn_nonce.as_deref()),
-        (&boot, "sent", sent.turn_nonce.as_deref()),
-        (&pending, "pending", pending.turn_nonce.as_deref()),
+    use crate::services::discord::outbound::notification_policy::{
+        HEADLESS_DELIVERY_REASON, SCHEDULED_ROUTINE_DELIVERY_REASON,
+    };
+    for (state, status, nonce, reason) in [
+        (
+            &sent,
+            "sent",
+            sent.turn_nonce.as_deref(),
+            SCHEDULED_ROUTINE_DELIVERY_REASON,
+        ),
+        (
+            &boot,
+            "sent",
+            sent.turn_nonce.as_deref(),
+            HEADLESS_DELIVERY_REASON,
+        ),
+        (
+            &pending,
+            "pending",
+            pending.turn_nonce.as_deref(),
+            HEADLESS_DELIVERY_REASON,
+        ),
     ] {
         let message = OutboxMessage {
             target: &format!("channel:{}", state.channel_id),
             content: "fixture body",
             bot: "claude",
             source: "headless_turn",
-            reason_code: Some("headless.delivery"),
+            reason_code: Some(reason),
             session_key: None,
         };
         let OutboxEnqueueOutcome::Enqueued { id } = enqueue_outbox_pg_with_exact_origin(
@@ -354,6 +571,7 @@ fn replay_pending(env: &Env, channel: u64) -> crate::services::tui_o::store::Cha
     let at = chrono::Utc::now();
     store
         .init_fixture_channel(&Initialized {
+            initial_binding_seq: None,
             channel,
             sources: vec![InitSource {
                 source_id: source.clone(),
@@ -437,6 +655,72 @@ async fn boot_output_notice_waits_for_tui_o_replay_pg() {
     finish(db, pool).await;
 
     assert_eq!(while_pending, 0, "replay can still settle both turns");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, format!("channel:{missed}"));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
+    use crate::services::provider::CancelToken;
+    use crate::services::tui_o::store::ledger::LedgerEntry;
+    use crate::services::tui_o::writer::progress::{ChannelProgress, Publisher};
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+
+    let (env, db, pool) = harness("boot output beside a live turn").await.unwrap();
+    let (posted, missed) = (851, 861);
+    let mut delivered = replay_pending(&env, posted);
+    let mut rejected = replay_pending(&env, missed);
+    rejected
+        .append_ledger(LedgerEntry::Rejected {
+            serial: 1,
+            status: 403,
+        })
+        .unwrap();
+    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
+    let registry = ChannelMailboxRegistry::default();
+    let mut writers = Vec::new();
+    for channel in [posted, missed] {
+        let row = load_inflight_state_read_only(&CLAUDE, channel).unwrap();
+        let token = Arc::new(CancelToken::from_persisted_turn_nonce(row.turn_nonce));
+        assert!(
+            registry
+                .handle(ChannelId::new(channel))
+                .try_start_turn(
+                    token,
+                    UserId::new(row.request_owner_user_id),
+                    MessageId::new(row.user_msg_id),
+                )
+                .await
+        );
+        let writer = Publisher::new(channel);
+        writer.publish(ChannelProgress::default());
+        writers.push(writer);
+    }
+
+    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let while_live = rows(&pool).await;
+    delivered
+        .append_ledger(LedgerEntry::Posted {
+            serial: 1,
+            msg_id: 102,
+            confirmation: None,
+        })
+        .unwrap();
+    for channel in [posted, missed] {
+        registry
+            .handle(ChannelId::new(channel))
+            .finish_turn(QueuePersistenceContext::new(&CLAUDE, "test", None))
+            .await;
+    }
+    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert!(
+        while_live.is_empty(),
+        "custody warned while replay could still advance"
+    );
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].0, format!("channel:{missed}"));
 }
@@ -696,9 +980,42 @@ fn age_tree(path: &Path, timestamp: i64) {
     filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0)).unwrap();
 }
 
-// Delivered custody expires after seven days; unknown and undelivered episodes keep their bytes.
+#[tokio::test]
+async fn archive_expiry_moves_old_tui_direct_custody_without_delivery_proof() {
+    let env = Env::new();
+    let root = custody(&env);
+    old_notice(&root, 7_264_010, "old-direct", false);
+    old_notice(&root, 7_264_011, "recent-direct", false);
+    let old = root.join("old-direct");
+    age_tree(&old, chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
+    let before = snapshot(&old);
+    assert_eq!(notices(&root, &CLAUDE).len(), 2);
+
+    for _ in 0..2 {
+        assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
+        assert!(
+            !old.exists(),
+            "old TUI-direct custody must leave the active tree"
+        );
+        assert!(root.join("recent-direct/episode.json").is_file());
+        assert_eq!(notices(&root, &CLAUDE).len(), 1);
+        let archive = root.with_file_name("archive").join("claude");
+        let archived: Vec<_> = fs::read_dir(archive)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(archived.len(), 1);
+        let copy = archived[0].path().join("old-direct");
+        let expected: Vec<_> = before
+            .iter()
+            .map(|(path, bytes)| (copy.join(path.strip_prefix(&old).unwrap()), bytes.clone()))
+            .collect();
+        assert_eq!(snapshot(&copy), expected);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
-async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg() {
+async fn custody_retention_archives_all_old_delivery_states_pg() {
     let (env, db, pool) = harness("custody retention states")
         .await
         .expect("mandatory PostgreSQL fixture");
@@ -732,15 +1049,14 @@ async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg()
     fs::create_dir_all(&malformed).unwrap();
     fs::write(malformed.join("episode.json"), "{bad").unwrap();
     age_tree(&root, old.timestamp());
-    let removed_bytes: u64 = snapshot(&root.join("old-sent"))
+    let mut expected: Vec<_> = cases
         .iter()
-        .map(|(_, bytes)| bytes.len() as u64)
-        .sum();
-    let kept: Vec<_> = cases
-        .iter()
-        .skip(1)
-        .map(|(name, ..)| (root.join(name), snapshot(&root.join(name))))
+        .map(|(name, ..)| *name)
+        .chain(["no-outbox-proof"])
+        .flat_map(|name| snapshot(&root.join(name)))
+        .map(|(path, bytes)| (path.strip_prefix(&root).unwrap().to_owned(), bytes))
         .collect();
+    expected.sort();
     let unknown = snapshot(&malformed);
     let logs = Logs::default();
     let writer = logs.clone();
@@ -751,51 +1067,41 @@ async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg()
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
     let guard = tracing::subscriber::set_default(subscriber);
-    enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await;
+    assert_eq!(
+        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
+        0
+    );
     drop(guard);
-    assert!(
-        !root.join("old-sent").exists(),
-        "old terminal custody must be removed"
-    );
-    assert!(
-        root.join("no-outbox-proof/episode.json").is_file(),
-        "unproven custody must remain"
-    );
-    for (dir, before) in kept {
-        assert!(
-            dir.exists(),
-            "undelivered or recent custody must remain: {}",
-            dir.display()
-        );
-        assert_eq!(
-            snapshot(&dir),
-            before,
-            "undelivered or recent custody must remain: {}",
-            dir.display()
-        );
-    }
-    assert_eq!(
-        snapshot(&malformed),
-        unknown,
-        "unparseable custody must remain"
-    );
+    assert_eq!(episode_dirs(&env), vec![malformed.clone()]);
+    assert_eq!(snapshot(&malformed), unknown);
+    let archive = root.with_file_name("archive").join("claude");
+    let mut archived: Vec<_> = snapshot(&archive)
+        .into_iter()
+        .map(|(path, bytes)| {
+            let relative: PathBuf = path
+                .strip_prefix(&archive)
+                .unwrap()
+                .components()
+                .skip(1)
+                .collect();
+            (relative, bytes)
+        })
+        .collect();
+    archived.sort();
+    assert_eq!(archived, expected);
     let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        text.lines()
-            .any(|line| line.contains("custody retention removed")
-                && line.contains("removed=1")
-                && line.contains(&format!("bytes={removed_bytes}"))),
-        "removal totals must be logged together: {text}"
-    );
-    let statuses: Vec<String> = rows(&pool).await.into_iter().map(|row| row.6).collect();
-    assert_eq!(
-        statuses
-            .iter()
-            .filter(|status| *status == "pending")
-            .count(),
-        4,
-        "failed, cancelled and unknown notices still recover"
-    );
+    let audits: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("expired runtime record archived"))
+        .collect();
+    assert_eq!(audits.len(), cases.len() + 1, "{text}");
+    assert!(audits.iter().all(|line| {
+        line.contains("reason=\"custody_expired\"")
+            && line.contains("age_seconds=")
+            && line.contains("path=")
+            && line.contains("archive=")
+    }));
+    assert_eq!(rows(&pool).await.len(), cases.len());
     finish(db, pool).await;
 }
 
@@ -803,7 +1109,7 @@ async fn custody_retention_requires_old_delivery_and_keeps_unknown_episodes_pg()
 #[cfg(unix)]
 #[test]
 fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
-    use super::custody_notice::{notices, retention::remove_expired};
+    use super::custody_notice::{notices, retention::archive_expired};
     use crate::services::discord::inflight::stale_read_test_support::CLAUDE;
     use serde_json::json;
     use std::os::unix::fs::symlink;
@@ -826,21 +1132,13 @@ fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
     let cutoff = UNIX_EPOCH + Duration::from_secs(seconds);
     let now: SystemTime = cutoff + Duration::from_secs(7 * 24 * 60 * 60);
     age_tree(&dir, seconds as i64);
-    assert_eq!(
-        remove_expired(&dir, cutoff + Duration::from_nanos(1), now).unwrap(),
-        None,
-        "recent delivery must stay"
-    );
+    assert!(!archive_expired(&dir, now, || true).unwrap());
     filetime::set_file_mtime(
         dir.join("copy"),
         filetime::FileTime::from_unix_time(seconds as i64, 1),
     )
     .unwrap();
-    assert_eq!(
-        remove_expired(&dir, cutoff, now).unwrap(),
-        None,
-        "recent custody copy must stay"
-    );
+    assert!(!archive_expired(&dir, now + Duration::from_nanos(1), || true).unwrap());
     age_tree(&dir, seconds as i64);
     symlink(&outside, dir.join("linked-revision")).unwrap();
     filetime::set_symlink_file_times(
@@ -850,15 +1148,9 @@ fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
     )
     .unwrap();
     filetime::set_file_mtime(&dir, filetime::FileTime::from_unix_time(seconds as i64, 0)).unwrap();
-    let bytes = 4 + fs::symlink_metadata(dir.join("linked-revision"))
-        .unwrap()
-        .len();
-    assert_eq!(
-        remove_expired(&dir, cutoff, now).unwrap(),
-        Some(bytes),
-        "exactly seven days expires without traversing links"
-    );
-    assert!(!dir.exists(), "retirement removes the entire episode");
+    assert!(!archive_expired(&dir, now, || true).unwrap());
+    assert!(archive_expired(&dir, now + Duration::from_nanos(1), || true).unwrap());
+    assert!(!dir.exists());
     assert_eq!(
         fs::read(outside.join("sentinel")).unwrap(),
         b"external bytes"
@@ -869,7 +1161,7 @@ fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
         "linked episode roots are never scanned"
     );
     assert!(
-        remove_expired(&dir, cutoff, now).is_err(),
+        archive_expired(&dir, now, || true).is_err(),
         "linked episode roots are never retired"
     );
     assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());

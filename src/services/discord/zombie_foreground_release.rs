@@ -59,32 +59,25 @@ pub struct ZombieForegroundEvidence {
     pub tui_structurally_idle: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ZombieForegroundVerdict {
-    /// All three independent terminal evidences agree: release the anchor.
-    Release,
-    /// Nothing to release — the mailbox is already idle.
-    HoldNoActiveTurn,
-    /// The anchored turn was never cancelled; releasing it would abandon
-    /// live work that nobody asked to stop.
-    HoldTurnNotCancelled,
-    /// A turn-bridge loop still owns this turn.
-    HoldInflightPresent,
-    /// The provider pane is streaming, or could not be probed.
-    HoldTuiNotIdle,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum ZombieForegroundVerdict {
+        /// All three independent terminal evidences agree: release the anchor.
+        Release => "release",
+        /// Nothing to release — the mailbox is already idle.
+        HoldNoActiveTurn => "hold_no_active_turn",
+        /// The anchored turn was never cancelled; releasing it would abandon
+        /// live work that nobody asked to stop.
+        HoldTurnNotCancelled => "hold_turn_not_cancelled",
+        /// A turn-bridge loop still owns this turn.
+        HoldInflightPresent => "hold_inflight_present",
+        /// The provider pane is streaming, or could not be probed.
+        HoldTuiNotIdle => "hold_tui_not_idle",
+    }
+    pub const fn as_str(self) -> &'static str
+);
 
 impl ZombieForegroundVerdict {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Release => "release",
-            Self::HoldNoActiveTurn => "hold_no_active_turn",
-            Self::HoldTurnNotCancelled => "hold_turn_not_cancelled",
-            Self::HoldInflightPresent => "hold_inflight_present",
-            Self::HoldTuiNotIdle => "hold_tui_not_idle",
-        }
-    }
-
     pub const fn is_release(self) -> bool {
         matches!(self, Self::Release)
     }

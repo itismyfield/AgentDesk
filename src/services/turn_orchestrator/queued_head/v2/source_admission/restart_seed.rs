@@ -7,7 +7,8 @@ pub const SOURCE: &str = "agentdesk_restart_seed";
 /// Where a restart's greeting stands, read from its ticket's receipt and binds alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedStatus {
-    /// The owner never committed this ticket.
+    /// The owner has no receipt or other evidence for this ticket, which can also happen after an
+    /// older committed greeting loses its cache entry and bind.
     Absent,
     Queued,
     Attempt,
@@ -76,7 +77,7 @@ impl Owner {
             .map_or("", |(_, digest)| digest);
         let joined = format!("{}{whole}", ticket.prefix());
         alias.receipt = joined;
-        if next.admission_receipts.contains(&alias.receipt) {
+        if next.knows_receipt(&alias.receipt) {
             return Ok(Some(Admitted::Duplicate));
         }
         let receipt = alias.receipt.clone();
@@ -113,8 +114,7 @@ impl Owner {
     pub(crate) fn seed_status(&self, ticket: &Ticket) -> SeedStatus {
         let prefix = ticket.prefix();
         let snapshot = &self.snapshot;
-        let Some(receipt) = (snapshot.admission_receipts.iter()).find(|r| r.starts_with(&prefix))
-        else {
+        let Some(receipt) = snapshot.ticket_receipt(&prefix) else {
             return SeedStatus::Absent;
         };
         let binds = || {

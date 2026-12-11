@@ -2,18 +2,9 @@ use axum::{Json, http::StatusCode};
 use serde_json::{Value, json};
 use std::fmt::Display;
 
+pub use super::api_limits::clamp_api_limit;
+
 pub(crate) type ApiJsonResponse = (StatusCode, Json<Value>);
-
-// audit-allow: limit_clamp_helper_definition — this module owns the shared
-// `clamp_api_limit` / `clamp_limit` helpers, so the inline `clamp(1, ...)`
-// call below is the single canonical site for the API-limit shape (#1698).
-pub(crate) fn clamp_limit(limit: Option<usize>, default: usize, max: usize) -> usize {
-    limit.unwrap_or(default).clamp(1, max)
-}
-
-pub fn clamp_api_limit(limit: Option<usize>) -> usize {
-    clamp_limit(limit, 50, 2_000)
-}
 
 pub(crate) fn error_response(status: StatusCode, error: impl Display) -> ApiJsonResponse {
     (status, Json(json!({ "error": error.to_string() })))
@@ -44,5 +35,32 @@ mod tests {
 
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body, json!({ "error": "database unavailable" }));
+    }
+
+    #[test]
+    fn health_status_code_has_one_mapping() {
+        use crate::utils::http_status::parse_health_status_code;
+        for (line, code) in [
+            ("200 OK", StatusCode::OK),
+            ("400 Bad Request", StatusCode::BAD_REQUEST),
+            ("403 Forbidden", StatusCode::FORBIDDEN),
+            ("404 Not Found", StatusCode::NOT_FOUND),
+            ("422 Unprocessable Entity", StatusCode::UNPROCESSABLE_ENTITY),
+            (
+                "500 Internal Server Error",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            ("502 Bad Gateway", StatusCode::BAD_GATEWAY),
+            ("503 Service Unavailable", StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            assert_eq!(parse_health_status_code(line), code, "{line}");
+        }
+        for line in ["404 Missing", "200", "503 Unavailable", ""] {
+            assert_eq!(
+                parse_health_status_code(line),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{line}"
+            );
+        }
     }
 }

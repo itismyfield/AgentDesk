@@ -2,7 +2,7 @@
 
 Live recovery supports a second agent on the same provider when its effective
 authentication profile differs from the owner's. The provider must support
-isolated extra-account homes: Claude, Codex, Qwen or Grok. AGY/Gemini
+isolated extra-account homes: Claude or Codex. Antigravity
 OAuth account isolation is not implied by a named environment overlay.
 
 Create and log in both accounts using the existing provider-auth-profile flow,

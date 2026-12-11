@@ -30,9 +30,13 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
         .node_overrides
         .insert(serenity::ChannelId::new(733601), "desk-B-local".into());
     assert_eq!(
-        channel_node_override(&other_mac, serenity::ChannelId::new(733601))
-            .await
-            .unwrap(),
+        channel_node_override(
+            other_mac.pg_pool.as_ref().unwrap(),
+            &other_mac.provider,
+            serenity::ChannelId::new(733601)
+        )
+        .await
+        .unwrap(),
         Some("desk-A".into())
     );
     let reset = update_channel_node_override(&pool, &id, 1, Uuid::new_v4(), None)
@@ -60,9 +64,13 @@ async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {
         .node_overrides
         .insert(serenity::ChannelId::new(733601), "stale-local".into());
     assert_eq!(
-        channel_node_override(&old_local, serenity::ChannelId::new(733601))
-            .await
-            .unwrap(),
+        channel_node_override(
+            old_local.pg_pool.as_ref().unwrap(),
+            &old_local.provider,
+            serenity::ChannelId::new(733601)
+        )
+        .await
+        .unwrap(),
         None
     );
     let stored = homes::read(&restarted, &id).await.unwrap().unwrap();
@@ -109,9 +117,13 @@ async fn node_pg_borrowed_owner_transaction_rolls_back_and_read_failure_is_not_l
         .insert(serenity::ChannelId::new(733602), "stale-local".into());
     pool.close().await;
     assert!(
-        channel_node_override(&shared, serenity::ChannelId::new(733602))
-            .await
-            .is_err()
+        channel_node_override(
+            shared.pg_pool.as_ref().unwrap(),
+            &shared.provider,
+            serenity::ChannelId::new(733602)
+        )
+        .await
+        .is_err()
     );
     db.drop().await;
 }

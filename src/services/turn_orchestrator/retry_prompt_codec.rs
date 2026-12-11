@@ -5,7 +5,6 @@ const PREFIX: &str = "\u{1e}agentdesk.retry-prompt.v1\n";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preludes {
     pub recovery: Option<String>,
-    pub feedback: Option<String>,
     pub wip: Option<String>,
 }
 
@@ -17,6 +16,8 @@ pub struct RetryPromptContext {
     pub selected: Preludes,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    routed_live: bool,
 }
 
 impl RetryPromptContext {
@@ -27,16 +28,22 @@ impl RetryPromptContext {
             raw,
             selected: Preludes::default(),
             expected_prompt: None,
+            routed_live: false,
         }
     }
 
     pub fn for_routing(reply: Option<String>, queued: bool) -> Option<String> {
-        let context = if queued {
+        let mut context = if queued {
             Self::restore(reply)
         } else {
             Self::raw(reply)
         };
+        context.routed_live = !queued;
         context.requeue()
+    }
+
+    pub fn is_routed_live(value: Option<&str>) -> bool {
+        Self::decode(value).is_some_and(|context| context.routed_live)
     }
 
     pub fn restore(value: Option<String>) -> Self {

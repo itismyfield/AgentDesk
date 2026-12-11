@@ -2,6 +2,12 @@
 //! the loader's site strings so existing analysis queries still match.
 
 use super::*;
+use std::time::{Duration, SystemTime};
+
+pub(in crate::services::discord) mod recorded_recovery;
+use recorded_recovery::RecordedVerdict;
+
+const ORPHAN_SIDECAR_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Counts from one reaper pass; `already_ran` marks a caller that waited on
 /// another bot's pass for the same provider.
@@ -16,6 +22,7 @@ pub struct BootReapReport {
     pub(super) reaped_stale: usize,
     pub(super) reaped_provider_mismatch: usize,
     pub(super) reaped_malformed: usize,
+    pub(super) reaped_orphan_sidecars: usize,
     pub(super) max_reaped_age_secs: Option<u64>,
 }
 
@@ -72,10 +79,17 @@ pub(super) enum BootPreparation {
     Failed,
 }
 
-async fn prepare_before_reap(provider: &ProviderKind) -> BootPreparation {
+async fn prepare_before_reap(
+    provider: &ProviderKind,
+    pg_pool: Option<&sqlx::PgPool>,
+) -> BootPreparation {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(latch) = super::super::store::boot_observation::preparing() {
         let _ = latch.await;
+    }
+    if let Err(error) = recorded_recovery::discover_before_reap(pg_pool, provider).await {
+        tracing::warn!(provider = provider.as_str(), %error, "recorded ACP discovery failed; rows preserved");
+        return BootPreparation::Failed;
     }
     let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
         return BootPreparation::Unconfigured;
@@ -104,8 +118,8 @@ pub(super) async fn reap_inflight_rows_at_boot_with_guard(
     provider: &ProviderKind,
     pg_pool: Option<sqlx::PgPool>,
 ) -> BootReapReport {
-    let prepare = prepare_before_reap(provider);
-    reap_inflight_rows_after_preparation(guard, provider, pg_pool, prepare).await
+    let prepare = prepare_before_reap(provider, pg_pool.as_ref());
+    reap_inflight_rows_after_preparation(guard, provider, pg_pool.clone(), prepare).await
 }
 
 /// Every caller settles boot preparation before it may reserve the provider's pass;
@@ -151,6 +165,43 @@ fn same_snapshot(unlocked: &InflightTurnState, locked: &InflightTurnState) -> bo
         && locked.updated_at == unlocked.updated_at
 }
 
+fn reap_orphan_sidecar(path: &Path, cutoff: SystemTime) -> bool {
+    let row = path.with_extension("");
+    if row.extension().and_then(|ext| ext.to_str()) != Some("json") {
+        return false;
+    }
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || !metadata.modified().is_ok_and(|mtime| mtime < cutoff) {
+        return false;
+    }
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(handle) = options.open(path).and_then(same_file::Handle::from_file) else {
+        return false;
+    };
+    let file = handle.as_file();
+    if file.try_lock().is_err() {
+        return false;
+    }
+
+    // Recheck under the lock. Inflight lock acquirers must also revalidate
+    // their handle after locking in case they opened it before the unlink.
+    file.metadata()
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|mtime| mtime < cutoff)
+        && same_file::Handle::from_path(path).is_ok_and(|current| current == handle)
+        && matches!(fs::symlink_metadata(row), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        && fs::remove_file(path).is_ok()
+}
+
 pub(super) fn reap_inflight_rows_at_boot_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -159,11 +210,20 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
     let Ok(entries) = fs::read_dir(inflight_provider_dir(root, provider)) else {
         return report;
     };
-    let allocation = crate::services::discord::runtime_store::process_generation_binding();
+    let cutoff = SystemTime::now() - ORPHAN_SIDECAR_RETENTION;
+    let mut rows = Vec::new();
+    // Check sidecars before retiring any paired JSON rows during this pass.
     for path in entries.flatten().map(|entry| entry.path()) {
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("json") => rows.push(path),
+            Some("lock") => {
+                report.reaped_orphan_sidecars += usize::from(reap_orphan_sidecar(&path, cutoff));
+            }
+            _ => {}
         }
+    }
+    let allocation = crate::services::discord::runtime_store::process_generation_binding();
+    for path in rows {
         let age_secs = inflight_age_secs_for_path(&path);
         let (label, unchanged, locked, _lock, stale) =
             match classify_inflight_row(&path, provider, allocation) {
@@ -214,6 +274,18 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
             report.changed += 1;
             continue;
         }
+        let recorded = stale.as_ref().and(locked.as_ref());
+        match recorded.map(|row| recorded_recovery::verdict(root, provider, row)) {
+            Some(RecordedVerdict::Preserve) => {
+                report.kept += 1;
+                continue;
+            }
+            Some(RecordedVerdict::Hold) => {
+                report.incomplete += 1;
+                continue;
+            }
+            Some(RecordedVerdict::Existing) | None => {}
+        }
         if let (Some(reason), Some(locked)) = (&stale, &locked) {
             emit_loader_generation_gate_allowed(provider, locked, allocation, &path);
             let ts = chrono::Local::now().format("%H:%M:%S");
@@ -259,6 +331,7 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
         reaped_stale = report.reaped_stale,
         reaped_provider_mismatch = report.reaped_provider_mismatch,
         reaped_malformed = report.reaped_malformed,
+        reaped_orphan_sidecars = report.reaped_orphan_sidecars,
         max_reaped_age_secs = ?report.max_reaped_age_secs,
         "inflight boot reaper"
     );

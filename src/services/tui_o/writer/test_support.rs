@@ -123,19 +123,17 @@ impl DiscordPort for FakePort {
         self.usage_footer_pool.get()
     }
 
-    fn post_unit_reply(
+    fn post_origin_reply(
         &self,
         channel: u64,
         content: String,
         origin: Option<
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
-        kind: UnitKind,
-        thinking: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         self.reply_to.lock().unwrap().push(reply_to);
-        self.post_unit(channel, content, origin, kind, thinking)
+        self.post_origin(channel, content, origin)
     }
 
     fn mark_joined(
@@ -156,7 +154,6 @@ impl DiscordPort for FakePort {
         channel: u64,
         caption: String,
         _: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-        _: UnitKind,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
@@ -375,14 +372,15 @@ impl Harness {
         channel_id: u64,
         sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>,
     ) -> Self {
-        let runtime = tempfile::tempdir().unwrap();
-        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
-            .unwrap()
-            .unwrap();
-        let sources = sources(runtime.path());
+        Self::before_adoption(channel_id).initialize(sources)
+    }
+
+    pub fn initialize(self, sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>) -> Self {
+        let sources = sources(self._runtime.path());
         let init = |channel| {
             let (initial_anchor, build_digest, at) = (100, "b".to_string(), Utc::now());
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: sources.clone(),
@@ -391,8 +389,16 @@ impl Harness {
                 at,
             })
         };
-        store
-            .begin_fixture_era(&[channel_id], Utc::now(), init)
+        self.store
+            .begin_fixture_era(&[self.channel_id], Utc::now(), init)
+            .unwrap();
+        self
+    }
+
+    pub fn before_adoption(channel_id: u64) -> Self {
+        let runtime = tempfile::tempdir().unwrap();
+        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
+            .unwrap()
             .unwrap();
         let port = Arc::new(FakePort::default());
         let ledger = runtime
@@ -439,6 +445,21 @@ impl Harness {
             self.alarms.clone(),
         )
     }
+}
+
+/// Derives assistant output through the scoped writer path. Assistant rows have no input notice origin.
+pub fn derive_scoped_output(
+    deriver: &mut UnitDeriver,
+    source: &SourceId,
+    record: &CapturedRecord,
+) -> Vec<Derived> {
+    deriver.derive_scoped(
+        record,
+        source,
+        crate::services::tui_o::shadow::IDENTITY_VERSION,
+        Err("input notice candidate absent".into()),
+        || None,
+    )
 }
 
 pub fn unit(native_key: &str) -> UnitKey {

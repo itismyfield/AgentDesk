@@ -8,6 +8,27 @@ fn successes(fake: &Fake, channel: u64) -> Vec<Duration> {
         .collect()
 }
 
+/// The same mailbox token can outlive the transcript's closed boundary.
+#[tokio::test(start_paused = true)]
+async fn busy_with_a_mailbox_token_refreshes_until_idle() {
+    let channel = 6_200_003;
+    let _confirmed = TestConfirmation::new(channel);
+    let fake = Fake::new(&[channel], BUSY);
+    fake.token.store(true, Ordering::SeqCst);
+    let run = supervise(&fake);
+    let interval = TYPING_EVERY.as_secs();
+    wait(interval * 2 + 1).await;
+    assert_eq!(fake.typed_secs(channel), [0, interval, interval * 2]);
+
+    fake.set(channel, IDLE);
+    wait(TICK.as_secs()).await;
+    assert_eq!(status(channel).unwrap()["activity"], "idle");
+    wait(interval * 5).await;
+    assert!(fake.token.load(Ordering::SeqCst));
+    assert_eq!(fake.typed_secs(channel), [0, interval, interval * 2]);
+    run.abort();
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_slow_channel_does_not_delay_another_channels_idle_or_generation() {
     for (slow, fast) in [(6_200_017, None), (6_200_018, Some(6_200_019))] {
@@ -117,37 +138,37 @@ async fn three_second_http_delay_keeps_same_busy_generation_success_gaps_within_
 }
 
 #[tokio::test(start_paused = true)]
-async fn idle_fences_a_due_mailbox_wait_and_old_generation_cannot_restart_typing() {
+async fn old_generation_cannot_restart_typing_after_idle_or_a_new_busy_turn() {
     let channel = 6_200_021;
     let _confirmed = TestConfirmation::new(channel);
     let fake = Fake::new(&[channel], BUSY);
     let mut supervisor = Supervisor::new(fake.clone());
     let presence = supervisor.presence(channel);
-    let supervisor = Arc::new(supervisor);
     supervisor.tick(Instant::now()).await;
     wait(TYPING_EVERY.as_secs()).await;
-    lock(&fake.mailbox_delay).insert(channel, Duration::from_secs(5));
-    let due = tokio::spawn({
-        let supervisor = supervisor.clone();
-        async move { supervisor.send_due(Instant::now()).await }
-    });
-    tokio::task::yield_now().await;
-    assert!(!lock(&fake.mailbox_delay).contains_key(&channel));
+    let old_generation = lock(&presence).generation;
     fake.set(channel, IDLE);
     supervisor.tick(Instant::now()).await;
+    supervisor
+        .act(channel, &presence, Action::Typing(old_generation))
+        .await;
+    tokio::task::yield_now().await;
     assert_eq!(status(channel).unwrap()["activity"], "idle");
     assert_eq!(successes(&fake, channel), [Duration::ZERO]);
     fake.set(channel, BUSY);
     supervisor.tick(Instant::now()).await;
     wait(5).await;
-    due.await.unwrap();
+    supervisor
+        .act(channel, &presence, Action::Typing(old_generation))
+        .await;
+    tokio::task::yield_now().await;
     assert_eq!(successes(&fake, channel), [Duration::ZERO, TYPING_EVERY]);
     assert_eq!(
         lock(&presence).next_typing_at,
         Some(fake.start + TYPING_EVERY * 2)
     );
     wait(TYPING_EVERY.as_secs() - 5).await;
-    supervisor.send_due(Instant::now()).await;
+    supervisor.send_due(Instant::now());
     wait(1).await;
     assert_eq!(
         successes(&fake, channel),

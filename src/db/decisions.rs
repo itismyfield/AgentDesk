@@ -106,20 +106,23 @@ pub async fn load_event(
     }))
 }
 
-/// The workflow states. `Closing` is the fence a failure writes before its original is removed;
-/// it and the three ends after it never become runnable again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AttemptState {
-    NotStarted,
-    Resolving,
-    NormalWait,
-    Normalizing,
-    MayHaveSent,
-    Closing,
-    Delivered,
-    Failed,
-    UnknownClosed,
-}
+enum_labels!(
+    /// The workflow states. `Closing` is the fence a failure writes before its original is removed;
+    /// it and the three ends after it never become runnable again.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum AttemptState {
+        NotStarted => "not_started",
+        Resolving => "resolving",
+        NormalWait => "normal_wait",
+        Normalizing => "normalizing",
+        MayHaveSent => "may_have_sent",
+        Closing => "closing",
+        Delivered => "delivered",
+        Failed => "failed",
+        UnknownClosed => "unknown_closed",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl AttemptState {
     const ALL: [Self; 9] = [
@@ -133,20 +136,6 @@ impl AttemptState {
         Self::Failed,
         Self::UnknownClosed,
     ];
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NotStarted => "not_started",
-            Self::Resolving => "resolving",
-            Self::NormalWait => "normal_wait",
-            Self::Normalizing => "normalizing",
-            Self::MayHaveSent => "may_have_sent",
-            Self::Closing => "closing",
-            Self::Delivered => "delivered",
-            Self::Failed => "failed",
-            Self::UnknownClosed => "unknown_closed",
-        }
-    }
 
     pub fn parse(state: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|known| known.as_str() == state)

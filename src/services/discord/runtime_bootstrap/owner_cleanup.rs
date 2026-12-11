@@ -17,6 +17,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
     crate::services::resident_loops::spawn_resident(
         format!("{}:owner_cleanup", provider.as_str()),
         async move {
+            let mut cadence = ControlCadence::default();
             loop {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 // Claude and Codex TUI relays each sweep their own marker directory.
@@ -35,12 +36,12 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                     ));
                 }
                 publish_routing_owner(&shared, &provider).await;
-                if let Err(error) = cleanup::advance_pending(&pool, provider.as_str())
-                    .instrument(pg_census::path("owner_cleanup.advance_pending"))
-                    .await
-                {
-                    tracing::warn!(%error,"stored owner transition remains pending");
-                }
+                let busy = !running.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
+                let control = cadence
+                    .advance_control(&pool, provider.as_str(), busy, || {
+                        crate::db::postgres::pressure_snapshot(&pool).should_yield()
+                    })
+                    .await;
                 let config = crate::config_live_reload::current();
                 let tui_o = config
                     .as_ref()
@@ -48,6 +49,9 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 refresh_writers(&shared, &provider, tui_o).await;
                 let configured = crate::services::tui_o::cutover::boot_snapshot()
                     .and_then(|s| s.configured_id().map(str::to_owned));
+                let Some(keep_active) = control else {
+                    continue;
+                };
                 let Ok(local) =
                     super::o_writer_host::local_id(configured.as_deref(), Duration::from_secs(10))
                         .await
@@ -67,6 +71,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                         continue;
                     }
                 };
+                cadence.finish_control(keep_active || !rows.is_empty());
                 for row in rows {
                     if !running
                         .lock()
@@ -98,6 +103,88 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
             }
         },
     );
+}
+
+const IDLE_PASSES: u32 = 3;
+const MAX_PRESSURE_SKIPS: u32 = 3;
+
+#[derive(Default)]
+struct ControlCadence {
+    idle: u32,
+    pressure_skips: u32,
+}
+
+impl ControlCadence {
+    fn control_due(&mut self, busy: bool, pressured: impl FnOnce() -> bool) -> bool {
+        if busy {
+            self.idle = 0;
+            self.pressure_skips = 0;
+            return true;
+        }
+        // Count pressure on every tick so idle backoff cannot delay the forced pass.
+        if pressured() {
+            if self.pressure_skips < MAX_PRESSURE_SKIPS {
+                self.pressure_skips = self.pressure_skips.saturating_add(1);
+                return false;
+            }
+            self.pressure_skips = 0;
+            return true;
+        }
+        self.pressure_skips = 0;
+        if self.idle >= IDLE_PASSES && self.idle < IDLE_PASSES + 2 {
+            self.idle = self.idle.saturating_add(1);
+            return false;
+        }
+        true
+    }
+
+    /// A completed pass with held or due work restores the normal cadence.
+    fn finish_control(&mut self, keep_active: bool) {
+        self.idle = if keep_active {
+            0
+        } else {
+            self.idle.saturating_add(1).min(IDLE_PASSES)
+        };
+    }
+
+    /// Returns whether the pass should stay active, or skips the control reads for this tick.
+    async fn advance_control(
+        &mut self,
+        pool: &sqlx::PgPool,
+        provider: &str,
+        busy: bool,
+        pressured: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        if !self.control_due(busy, pressured) {
+            return None;
+        }
+        let result = async {
+            // Remember held work before advancement can remove it from the queue.
+            let held: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND routing_state='held')",
+            )
+            .bind(provider)
+            .fetch_one(pool)
+            .await?;
+            if held {
+                cleanup::advance_pending(pool, provider).await?;
+            }
+            Ok::<_, sqlx::Error>(held)
+        }
+        .instrument(pg_census::path("owner_cleanup.advance_pending"))
+        .await;
+        let held = match result {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(%error, "stored owner transition remains pending");
+                true
+            }
+        };
+        if held {
+            self.idle = 0;
+        }
+        Some(busy || held)
+    }
 }
 
 pub(super) async fn refresh_writers(
@@ -143,6 +230,82 @@ mod tests {
     use super::*;
     use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
     use crate::services::tui_o::{channel_policy::BootChannels, cutover};
+
+    /// idle control reads (`advance_pending` + `due`) drop to every third tick; due work
+    /// or an in-flight cleanup restores the 2 s cadence, and pool pressure yields the tick.
+    #[test]
+    fn i8468_idle_owner_control_reads_back_off_and_resume_on_work() {
+        let mut cadence = ControlCadence::default();
+        let mut empty_tick = || {
+            let run = cadence.control_due(false, || false);
+            if run {
+                cadence.finish_control(false);
+            }
+            run
+        };
+        let ran: Vec<bool> = (0..12).map(|_| empty_tick()).collect();
+        assert_eq!(ran.iter().filter(|run| **run).count(), 6, "{ran:?}");
+        assert!(
+            cadence.control_due(true, || false),
+            "in-flight cleanup polls at once"
+        );
+        assert_eq!(cadence.idle, 0);
+        assert!(
+            !cadence.control_due(false, || true),
+            "pool pressure yields the tick"
+        );
+    }
+    #[tokio::test]
+    async fn owner_cleanup_pool_pressure_regression_pg() {
+        let fixture = Fixture::with_native(73369322, None).await;
+        let claimed = cleanup::claim(&fixture.pool, &fixture.row().await)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            cleanup::respond(&fixture.pool, &claimed, cleanup::Response::Ended)
+                .await
+                .unwrap()
+        );
+        let delivery = claimed.routing_cleanup.pending;
+        let routing_state = || {
+            sqlx::query_scalar::<_, String>("SELECT routing_state FROM intake_outbox WHERE id=$1")
+                .bind(delivery)
+                .fetch_one(&fixture.pool)
+        };
+        assert_eq!(routing_state().await.unwrap(), "held");
+
+        let mut cadence = ControlCadence {
+            idle: 3,
+            ..Default::default()
+        };
+        for _ in 0..MAX_PRESSURE_SKIPS {
+            assert_eq!(
+                cadence
+                    .advance_control(&fixture.pool, "claude", false, || true)
+                    .await,
+                None,
+                "pool pressure reserves foreground headroom on the first three ticks"
+            );
+        }
+        assert_eq!(
+            cadence
+                .advance_control(&fixture.pool, "claude", false, || true)
+                .await,
+            Some(true),
+            "persistent pressure must allow a control pass within four ticks"
+        );
+        assert_eq!(routing_state().await.unwrap(), "admitted");
+        assert_eq!(
+            cadence.idle, 0,
+            "processing held work restores the active cadence"
+        );
+        assert!(
+            cadence.control_due(true, || true),
+            "an in-flight cleanup must be able to poll under pressure"
+        );
+    }
+
     #[tokio::test]
     async fn owner_cleanup_actual_periodic_pass_waits_busy_and_resumes_without_input_pg() {
         if !cutover::test_override::isolated_binding_case(concat!(

@@ -69,7 +69,7 @@ pub fn save_inflight_state_if_identity_unchanged_in_root<T: GuardedStampTarget>(
 /// Runtime-handoff stamps legitimately re-point the row at the output the live
 /// runtime actually writes: a warm follow-up reuses a resolved legacy `/tmp`
 /// session path that differs from the intake seed
-/// (`resolve_session_temp_path`; claude.rs/codex.rs/qwen.rs follow-up arms), so
+/// (`resolve_session_temp_path`; claude.rs/codex.rs follow-up arms), so
 /// the strict `output_path` equality of the `_if_identity_unchanged` variant
 /// would refuse a legitimate same-turn stamp. Use THIS variant for handoffs
 /// whose session identity was already established before the mutation; it still
@@ -1011,7 +1011,7 @@ mod tests {
             ProviderKind::Codex,
             channel_id,
             Some("adk-test".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_100,
             77_010,
             18,
             "user prompt".to_string(),

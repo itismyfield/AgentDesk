@@ -61,6 +61,22 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
         .scope(true, deliver(&app, "owner-deliver-agent", &body))
         .await;
     assert_eq!(replay, first);
+    let audited: Vec<(String, String, String, Value)> = sqlx::query_as(
+        "SELECT entity_type, entity_id, actor, detail FROM audit_logs WHERE action = 'inject'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        audited,
+        [(
+            "channel".into(),
+            channel.to_string(),
+            "api:unauthenticated".into(),
+            json!({"channel_id": channel.to_string(), "outcome": "queued", "auth_strength": "none"}),
+        )],
+        "replaying a stored delivery must leave its audit row unchanged",
+    );
     let state = mailbox
         .v2_request(|owner| owner.as_ref().unwrap().json())
         .await
@@ -87,6 +103,98 @@ async fn owner_channel_external_hold_deliver_is_admitted_pg() {
             .unwrap()
             .contains("origin: owner-deliver-origin")
     );
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn origin_retry_audits_the_already_delivered_input_once_pg() {
+    assert_origin_retry_audits_once(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn origin_retry_recovers_an_audit_when_staging_failed_pg() {
+    assert_origin_retry_audits_once(true).await;
+}
+
+async fn assert_origin_retry_audits_once(staging_failed: bool) {
+    use std::sync::atomic::Ordering;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 7_896_403;
+    let agent = "audit-retry-agent";
+    let origin = "audit-retry-origin";
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        agent,
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
+    let registry = Arc::new(HealthRegistry::new());
+    register_bot_auth_for_tests(&registry, "claude", channel, Some(100), vec![200], false).await;
+    seed_external_turn_row_for_tests(&ProviderKind::Claude, channel);
+    let app = router(Some(pool.clone()), Some(registry));
+    let body = json!({
+        "text": "deliver once", "author_discord_user_id": "200",
+        "source": "imessage", "origin_id": origin,
+    })
+    .to_string();
+    let probe = super::DeliveryProbe::default();
+    let send = || {
+        super::DELIVERY_PROBE_FOR_TEST.scope(
+            probe.clone(),
+            super::ADMISSION_ENABLED_FOR_TEST.scope(false, deliver(&app, agent, &body)),
+        )
+    };
+    let (reject, restore) = if staging_failed {
+        (
+            "CREATE FUNCTION reject_audit_staging() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'staging unavailable' USING ERRCODE = '40001'; END; $$;
+             CREATE TRIGGER reject_audit_staging BEFORE UPDATE ON imsg_reply_obligations
+             FOR EACH ROW WHEN (OLD.admission_result IS NULL AND NEW.admission_result ? 'pending_audit')
+             EXECUTE FUNCTION reject_audit_staging();",
+            "DROP TRIGGER reject_audit_staging ON imsg_reply_obligations",
+        )
+    } else {
+        (
+            "ALTER TABLE audit_logs ADD CONSTRAINT reject_inject_audit CHECK (action <> 'inject')",
+            "ALTER TABLE audit_logs DROP CONSTRAINT reject_inject_audit",
+        )
+    };
+    sqlx::raw_sql(reject).execute(&pool).await.unwrap();
+    let (status, response) = send().await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{response}");
+    assert_eq!(response["error"], "admission_settlement_failed");
+    let count_audits = || {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_logs WHERE action = 'inject'")
+            .fetch_one(&pool)
+    };
+    assert_eq!(count_audits().await.unwrap(), 0);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+    let pending = crate::db::imsg_reply::read_obligation(&pool, origin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.admission, "admitting");
+    assert_eq!(pending.admission_result.is_none(), staging_failed);
+    sqlx::query(restore).execute(&pool).await.unwrap();
+
+    let retry = if staging_failed {
+        send().await
+    } else {
+        let (retry, concurrent_retry) = tokio::join!(send(), send());
+        assert_eq!(concurrent_retry, retry);
+        retry
+    };
+    assert_eq!(retry.0, StatusCode::OK, "{}", retry.1);
+    assert_eq!(retry.1["delivery"], "queued");
+    assert_eq!(send().await, retry);
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(count_audits().await.unwrap(), 1);
     drop(app);
     pool.close().await;
     db.drop().await;
@@ -227,74 +335,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn the_route_injects_into_a_busy_tui_direct_turn_only_when_switched_on_pg() {
-    use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let agents = [
-        ("inject-on", 6_245_121_u64, "external"),
-        ("inject-off", 6_245_122, "off"),
-        ("inject-menu", 6_245_123, "external"),
-        ("inject-unconfirmed", 6_245_124, "external"),
-    ];
-    let channels = agents.map(|(_, channel, _)| channel);
-    for (agent, channel, _) in agents {
-        let seed = crate::db::agents::insert_agent_channels_for_tests;
-        seed(&pool, agent, Some(&channel.to_string()), None).await;
-    }
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = register_inject_runtime(&registry, &channels, Some(pool.clone())).await;
-    let [on, off, menu, unconfirmed] = agents.map(|(_, ch, mode)| InjectPane::new(ch, mode));
-    // The A-plan reads the pane once before its paste, so this veto now comes from a menu.
-    menu.menu();
-    unconfirmed.set("fail_paste", "");
-    let app = router(Some(pool), Some(registry));
-
-    let input = json!({"text": "status?", "author_discord_user_id": "200", "source": "imessage"});
-    let mut observed = Vec::new();
-    for ((agent, channel, _), pane) in agents.iter().zip([&on, &off, &menu, &unconfirmed]) {
-        let (status, body) = deliver(&app, agent, &input.to_string()).await;
-        let field = |name: &str| match body.get(name) {
-            None => "-".to_string(),
-            Some(value) => value.as_str().unwrap_or("null").to_string(),
-        };
-        let queued = queue_texts(&shared, *channel).await.len();
-        // A queued reply names a fresh reservation id on this channel.
-        let prefix = format!("discord:{channel}:");
-        let turn = field("turn_id");
-        let turn = if turn.starts_with(&prefix) {
-            format!("{prefix}*")
-        } else {
-            turn
-        };
-        observed.push(format!(
-            "{agent}: {} {} turn={turn} reason={} veto={} detail={} keys={:?} tmux={} queued={queued}",
-            status.as_u16(),
-            field("delivery"),
-            field("reason"),
-            field("inject_veto"),
-            field("detail"),
-            pane.keys(),
-            pane.tmux_calls() > 0,
-        ));
-    }
-    assert_eq!(
-        observed,
-        [
-            "inject-on: 200 injected turn=null reason=null veto=- detail=- keys=[\"paste-buffer\", \"send-keys\"] tmux=true queued=0",
-            "inject-off: 200 queued turn=discord:6245122:* reason=external_turn_active veto=- detail=- keys=[] tmux=false queued=1",
-            "inject-menu: 200 queued turn=discord:6245123:* reason=handed_back veto=modal detail=- keys=[] tmux=true queued=1",
-            "inject-unconfirmed: 200 unconfirmed turn=null reason=inject_unconfirmed veto=- detail=paste_failed keys=[] tmux=true queued=0",
-        ]
-    );
-    assert!(on.transcript_recorded_the_paste());
-    let alerts = crate::services::observability::events::recent(10_000);
-    let alerted = |channel: u64| {
-        alerts.iter().any(|event| {
-            event.event_type == "busy_inject_unconfirmed" && event.channel_id == Some(channel)
-        })
-    };
-    assert_eq!(channels.map(alerted), [false, false, false, true]);
+    super::tests::assert_busy_tui_delivery_audit().await;
 }
 
 /// The HTTP entry carries the resolved channel into the same stash transaction as Discord: only
@@ -480,7 +521,7 @@ async fn target_and_author_gates_run_at_the_route_boundary_pg() {
     register_bot_auth_for_tests(&registry, "claude", cc, Some(100), vec![200], false).await;
     // A second bot that opens itself to everyone must not widen who may inject.
     register_bot_auth_for_tests(&registry, "codex", cdx, None, vec![200], true).await;
-    let app = router(Some(pool), Some(registry));
+    let app = router(Some(pool.clone()), Some(registry));
     let with = |extra: Value| {
         let mut payload = json!({"text": "status?", "author_discord_user_id": "200"});
         payload
@@ -512,6 +553,15 @@ async fn target_and_author_gates_run_at_the_route_boundary_pg() {
             "{agent} {payload}"
         );
     }
+    let audited: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'inject'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(audited, 0, "rejected requests must leave no delivery audit");
+    drop(app);
+    pool.close().await;
+    pg_db.drop().await;
 }
 
 #[cfg(unix)]

@@ -16,8 +16,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-from list_merge import LISTS, GuardError, comments, key_order, merge_text, parse, render
+from list_merge import LISTS, GuardError, comments, key_order, merge_rows, merge_text, parse, render
 from merge_candidate import pr_comparison_base
+from rust_test_relocations import RELOCATIONS, RELOCATION_DIR, parse_relocation_records, read_relocation_files
 
 
 class InputError(Exception):
@@ -57,6 +58,12 @@ def check_result(wanted: dict, actual: dict, source: str) -> None:
     changed = [key for key in wanted if wanted[key] != actual[key]]
     if changed:
         raise GuardError(f"{source}: merged rows differ for {sorted(changed, key=key_order)!r}")
+
+
+def relocation_files_at(repo: Path, ref: str) -> dict[str, str]:
+    paths = git(repo, "ls-tree", "-rz", "--name-only", ref, "--", f"{RELOCATION_DIR}/").split("\0")
+    return {path.removeprefix(f"{RELOCATION_DIR}/"): git(repo, "show", f"{ref}:{path}")
+            for path in paths if path}
 
 
 def main(argv=None) -> int:
@@ -111,6 +118,13 @@ def main(argv=None) -> int:
             if result != canonical and not args.normalize:
                 raise GuardError(f"{path}: not sorted (comments belong in the header); run with --normalize")
             updates[path] = canonical
+        records = relocation_files_at(repo, result_ref) if result_ref else read_relocation_files(result_root)
+        wanted = merge_rows(*(relocation_files_at(repo, ref) for ref in refs), RELOCATION_DIR)
+        check_result(wanted, records, RELOCATION_DIR)
+        try:
+            parse_relocation_records(updates[RELOCATIONS], records)
+        except ValueError as error:
+            raise GuardError(str(error)) from error
         if args.normalize:
             for path, text in updates.items():
                 (result_root / path).write_text(text, encoding="utf-8", newline="\n")

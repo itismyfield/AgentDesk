@@ -41,6 +41,7 @@ impl Writer {
             .unwrap();
         store
             .init_fixture_channel(&Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel: CHANNEL,
                 sources: Vec::new(),

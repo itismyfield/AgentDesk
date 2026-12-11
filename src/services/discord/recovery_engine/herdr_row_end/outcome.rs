@@ -34,7 +34,7 @@ impl From<TurnRead> for Outcome {
 pub(super) enum Settle {
     /// O owns the turn's output and had nothing to lose: no write, and the clear rechecks O.
     Silent,
-    /// Through the recovery notice, which shows only its marker on an O-owned channel.
+    /// Through W30 recovery, with a body-free notice for a confirmed TUI row.
     Notice(String),
     /// Through transport alone: no marker, body claim or delivery context.
     Neutral(String),
@@ -77,7 +77,13 @@ pub(super) fn settle(
         (false, Outcome::Terminal(_)) => {
             Settle::Notice(interrupted_recovery_message(row, &row.full_response))
         }
-        (false, _) => Settle::Notice(neutral_with_partial(&row.full_response)),
+        (false, Outcome::Mixed { .. } | Outcome::Unknown) => {
+            if restart_notice::confirmed_provider(provider, row).is_some() {
+                Settle::Notice(NEUTRAL_NOTICE.to_owned())
+            } else {
+                Settle::Neutral(NEUTRAL_NOTICE.to_owned())
+            }
+        }
     }
 }
 
@@ -90,15 +96,4 @@ fn restart_intent(provider: &ProviderKind, row: &inflight::InflightTurnState) ->
     };
     let nonce = row.turn_nonce.as_deref();
     Intent::exact(row.channel_id, shadow, nonce, row.born_generation)
-}
-
-/// The neutral notice after the row's saved partial, which it never calls complete.
-fn neutral_with_partial(partial: &str) -> String {
-    match partial.trim() {
-        "" => NEUTRAL_NOTICE.to_string(),
-        partial => format!(
-            "{}\n\n{NEUTRAL_NOTICE}",
-            super::super::formatting::format_for_discord(partial)
-        ),
-    }
 }

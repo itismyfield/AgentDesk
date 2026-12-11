@@ -10,10 +10,9 @@ use tower::ServiceExt;
 
 #[path = "provider_dispatch_herdr_internal_start_tests.rs"]
 mod internal_start;
-#[path = "provider_dispatch_herdr_native_work_tests.rs"]
-mod native_work;
 #[path = "provider_dispatch_herdr_http_start_tests/thread_ingress_tests.rs"]
 mod thread_ingress;
+pub(in crate::services::discord::router::message_handler) use thread_ingress::run_persistent_thread_routine;
 
 pub(super) async fn app(fx: &Fixture, intake: &Intake) -> Router {
     let exists: bool =
@@ -110,7 +109,7 @@ async fn call_target(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
-fn finish_answer(path: &Path, session: &str, n: usize) {
+pub(super) fn finish_answer(path: &Path, session: &str, n: usize) {
     answer_with_body(path, session, &format!("HTTP session answered {n}"));
 }
 
@@ -131,7 +130,7 @@ fn answer_input(fx: &Fixture, intake: &Intake, started: &Started) -> Arc<Mutex<V
     answer_on_enter(fx, intake, started, false)
 }
 
-fn answer_on_enter(
+pub(super) fn answer_on_enter(
     fx: &Fixture,
     intake: &Intake,
     started: &Started,
@@ -459,7 +458,7 @@ fn external_herdr_http_refusals_do_not_claim_the_guid_pg() {
     drop(registry_guard);
 }
 
-fn native_busy(started: &Started) {
+pub(super) fn native_busy(started: &Started) {
     append(
         &started.path,
         &[
@@ -569,10 +568,10 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
             let before = fx.rig.sends().len();
             let registry_guard = fx.rig.registry_on_this_thread();
             let admission_guard = open_admission();
-            let intake = Intake::new(&fx, &started);
+            let intake = Intake::with_parked_writer(&fx, &started);
             let heads = answer_input(&fx, &intake, &started);
             let fallback = FallbackCount::new();
-            intake.runtime.block_on(async {
+            let message = intake.runtime.block_on(async {
                 let app = app(&fx, &intake).await;
                 let barrier = if late {
                     Some(super::super::super::OwnerTurn::pause_late(CHANNEL))
@@ -601,28 +600,7 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
                     release.send(()).unwrap();
                 }
                 tokio::time::timeout(LIMIT, async {
-                    while fx.rig.sends().len() != before + 2 {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
-                if late {
-                    idle_turn_unwound(
-                        &intake,
-                        response.1["turn_id"]
-                            .as_str()
-                            .unwrap()
-                            .rsplit(':')
-                            .next()
-                            .unwrap()
-                            .parse()
-                            .unwrap(),
-                    )
-                    .await;
-                }
-                tokio::time::timeout(LIMIT, async {
-                    while heads.lock().unwrap().len() != 2 {
+                    while fx.rig.sends().len() != before + 2 || heads.lock().unwrap().len() != 2 {
                         tokio::task::yield_now().await;
                     }
                 })
@@ -638,7 +616,24 @@ fn external_herdr_http_person_joins_busy_at_early_and_late_boundaries_pg() {
                 );
                 assert_eq!(heads[0]["original"]["channel_id"], CHANNEL);
                 fallback.assert_none();
+                late.then(|| {
+                    response.1["turn_id"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit(':')
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap()
+                })
             });
+            if let Some(message) = message {
+                intake
+                    .writer_runtime
+                    .as_ref()
+                    .unwrap()
+                    .block_on(idle_turn_unwound(&intake, message));
+            }
             drop(intake);
             drop(admission_guard);
             drop(registry_guard);
@@ -829,7 +824,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
         ExpectedPin::Verified,
         Arc::default(),
         (terminal.is_none(), None),
-        None,
+        (None, None),
     );
     let (path, session) = (started.path.clone(), started.session.clone());
     let pasted = Mutex::new(String::new());
@@ -899,7 +894,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
                 })
             })
         });
-        let notice = super::super::live_end::LiveEnd::notice();
+        let notice = discord::turn_bridge::stale_inflight_message("");
         let mut next_message = None;
         if terminal.is_none() {
             let next = call_source(&app, "start", "after-execution-gone-machine", "api").await;
@@ -908,7 +903,10 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
             assert_eq!(fx.rig.sends().len(), before + 2, "the machine waits for its own turn");
             intake.mock.refuse_message_writes(true);
         }
-        super::super::live_end::kill(&fx);
+        let context = super::super::context_of("0123456789abcdef0123456789abcdef");
+        fx.rig.show_panes(&[PANE]);
+        fx.rig.foreground(&[crate::services::session_host::herdr_socket_rig_tests::SHELL]);
+        fx.rig.provider_seen(&context, false);
         discord::recovery_engine::herdr_row_end::row_end_pass(&intake.shared, &ProviderKind::Claude).await;
         if terminal.is_none() {
             tokio::time::timeout(LIMIT, async {

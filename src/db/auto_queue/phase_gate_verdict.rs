@@ -67,6 +67,13 @@ pub fn pass_verdict_of(phase_gate: &Value) -> String {
         .to_string()
 }
 
+pub fn expected_pass_verdict(context: Option<&Value>) -> String {
+    context
+        .and_then(|context| context.get("phase_gate"))
+        .map(pass_verdict_of)
+        .unwrap_or_else(|| DEFAULT_PASS_VERDICT.to_string())
+}
+
 fn infer_pass_verdict_in_gate(phase_gate: &Value, result: &Value) -> Option<String> {
     let declared = crate::phase_gate::dispatch_result_checks(phase_gate)?;
     let checks = result.get("checks")?.as_object()?;
@@ -108,10 +115,7 @@ pub fn resolve_verdict(context: Option<&Value>, result: &Value) -> VerdictResolu
 /// Return the complete policy decision so callers only coordinate its effects.
 pub fn evaluate(context: Option<&Value>, result: &Value) -> Value {
     let resolution = resolve_verdict(context, result);
-    let expected = context
-        .and_then(|context| context.get("phase_gate"))
-        .map(pass_verdict_of)
-        .unwrap_or_else(|| DEFAULT_PASS_VERDICT.to_string());
+    let expected = expected_pass_verdict(context);
     serde_json::json!({
         "verdict": resolution.verdict(),
         "inferred": matches!(resolution, VerdictResolution::Inferred(_)),

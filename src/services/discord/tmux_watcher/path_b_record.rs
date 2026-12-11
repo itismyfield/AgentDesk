@@ -105,7 +105,7 @@ impl<'a> PathBRecord<'a> {
         let state = self.state;
         let dispatch_id = self.dispatch_id(thread_fallback).await;
         self.settle_scheduled(&target).await;
-        if target.channel_effects.suppressed() || self.held(&target) {
+        if target.channel_effects.suppressed() || self.native_owned(target.native_held) {
             return dispatch_id;
         }
         let turn_id = format!("discord:{}:{}", target.channel_id.get(), state.user_msg_id);
@@ -137,10 +137,10 @@ impl<'a> PathBRecord<'a> {
         dispatch_id
     }
 
-    fn held(&self, target: &PathBTranscript<'_>) -> bool {
+    pub(super) fn native_owned(&self, held: (bool, bool)) -> bool {
         match self.source {
-            PathBSource::Late => target.native_held.1,
-            PathBSource::Pinned => target.native_held.0,
+            PathBSource::Late => held.1,
+            PathBSource::Pinned => held.0,
         }
     }
 
@@ -151,7 +151,7 @@ impl<'a> PathBRecord<'a> {
         }
         let held = match target.settle_pin {
             Some(_) => target.native_held.0 || target.herdr_held,
-            None => self.held(target),
+            None => self.native_owned(target.native_held),
         };
         settle_committed_range(
             target.pool,

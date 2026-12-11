@@ -98,6 +98,7 @@ impl PgWireProxy {
             .ssl_mode(sqlx::postgres::PgSslMode::Disable)
     }
 
+    #[cfg(test)]
     pub(crate) async fn wait_held(&self, deadline: tokio::time::Instant) {
         tokio::time::timeout_at(deadline, async {
             while self.shared.held.load(Ordering::SeqCst) == 0 {

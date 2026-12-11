@@ -3,6 +3,25 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::sync::mpsc;
 
+pub(in super::super) fn tail_with_clock<L: Into<PaneLiveness>>(
+    location: (&Path, u64, Option<String>),
+    sender: &Sender<StreamMessage>,
+    cancel_token: Option<Arc<CancelToken>>,
+    is_alive: impl FnMut() -> L,
+    options: RolloutTailOptions,
+    clock: &impl TailClock,
+) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
+    tail_source_with_clock(
+        RolloutSource::Follow,
+        location,
+        sender,
+        cancel_token,
+        is_alive,
+        options,
+        clock,
+    )
+}
+
 fn record(payload: Value) -> Value {
     json!({"type": "event_msg", "payload": payload})
 }

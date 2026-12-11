@@ -25,3 +25,19 @@ The additional `HeldFrontFollower.tla` models two distinct originals. A is hande
 Final TLC run: seven configurations match their expectations in 20.0 seconds. The two-input before/fixed cases take 2.9/2.1 seconds respectively. Raw log: `/home/adk/adk/lane-runs/i8113/logs/impl4/statechart.log`. Modeling finished within 30 minutes. The earlier single-input model remains scoped to one candidate's result and is not used as proof of follower visibility.
 
 Reserved-attempt membership and late HTTP reaction operations are checked by the Rust adapter case; these models do not include a reserved phase or a network interleaving.
+
+## Idle acceptance ⏳ (#8398)
+
+`IdleAcceptPending.tla` covers the first live human input of an idle owner and a concurrent follower. The V2 mailbox determines which ticket opened the head in the same turn that admits it. The first input gets ⏳ before its wake. A real start takes a fresh attempt on the existing reaction.
+
+A handoff that returns without starting rolls ⏳ back to 📬 while the input is still queued. When custody has ended, handoff, queue exit and recovery clear the reaction. Ingress also rereads custody after the add to cover cancellation during the Discord request. A transient settlement failure keeps the attempt for another try.
+
+The fixed configuration checks prompt visibility, one marker, takeover without a second add, and eventual settlement. The other configurations document which rule fails without early acceptance, the actor verdict, takeover, or each settlement link. The model abstracts Discord delivery and the retry budget.
+
+### Post-deploy verification
+
+Before rollout, collect ten idle human inputs per canary path on the prior build. Repeat in the first 30 minutes after rollout on Herdr and tmux, including an ordinary Discord channel, a Discord thread, and a channel forwarded to a remote execution worker. Record the host and route for each case. Match the message's first successful `intake_stage stage=hourglass` event across gateway and worker logs and use its `since_created_ms` as the latency. Each path passes when every eligible input shows ⏳ before start, the median latency improves over the baseline, the p95 stays at or below baseline, and each input has exactly one successful hourglass add through start takeover. A concurrent follower and a forwarded queue drain must have no early add.
+
+In the same canary window, run `/cancel-queued`, ordinary `/clear`, and Herdr replaced-root `/clear` while an accepted input is waiting to start. Exercise a handoff that returns without starting and restart a canary worker after an exit commits with an hourglass still present. Check the messages in Discord at command completion or worker readiness and again ten seconds later. The exit and restart cases pass with zero residual ⏳ and the held handoff passes with one 📬 and zero ⏳. A separate active-turn message must keep its existing ⏳ across that restart until normal turn settlement.
+
+At the one-hour mark, check all canary messages again and review logs for `early acceptance reaction still needs settlement`. Release verification requires zero duplicate adds, zero stale hourglasses, and zero unresolved settlement warnings for the canary messages.

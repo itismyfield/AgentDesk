@@ -11,15 +11,20 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use self::input_notices::NoticeOrigin;
+use self::{exclusions::Exclusions, input_notices::NoticeOrigin};
 use super::rotation::BoundaryEvidence;
 use super::{StoreError, damage};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::{SourceId, UnitKey};
 
+mod byte_estimates;
+pub(in crate::services::tui_o) use byte_estimates::LedgerBytes;
+pub(in crate::services::tui_o) mod exclusion_reason;
+mod exclusions;
 pub mod input_notices;
 mod piece;
 pub use piece::PieceRecord;
+mod replay;
 mod reply_to;
 // Test seams for the ledger notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
@@ -215,6 +220,8 @@ pub enum PieceDisposition {
 thread_local! {
     /// `piece` lookups on this thread, for the retry-selection cost test.
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `UnitKey` copies made to look up a latest piece, for the hot-path lookup test.
+    static LATEST_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Replayed ledger. `anchor` moves only on Posted; the first invariant break pauses the channel.
@@ -233,7 +240,9 @@ pub struct LedgerState {
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
     latest: HashMap<(UnitKey, u32), u64>,
-    excluded: BTreeMap<UnitKey, String>,
+    /// `latest` by key fingerprint, so a hot-path lookup copies no `UnitKey`.
+    latest_probe: HashMap<u64, u64>,
+    excluded: Exclusions,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
     resolved: HashMap<SourceId, (u64, Option<Box<BoundaryEvidence>>)>,
     violation: Option<String>,
@@ -306,63 +315,24 @@ impl LedgerState {
         unit_key: &UnitKey,
         piece_index: u32,
     ) -> Option<(u64, &PieceRecord)> {
+        let serial = *self
+            .latest_probe
+            .get(&latest_fingerprint(unit_key, piece_index))?;
+        if let Some(piece) = self.pieces.get(&serial)
+            && piece.piece_index == piece_index
+            && piece.unit_key == *unit_key
+        {
+            return Some((serial, piece));
+        }
+        // A fingerprint collision: the exact map still answers.
+        #[cfg(any(test, feature = "test-support"))]
+        LATEST_KEY_CLONES.with(|clones| clones.set(clones.get() + 1));
         let serial = *self.latest.get(&(unit_key.clone(), piece_index))?;
         self.pieces.get(&serial).map(|piece| (serial, piece))
     }
 
     pub fn excluded(&self, unit_key: &UnitKey) -> Option<&str> {
-        self.excluded.get(unit_key).map(String::as_str)
-    }
-
-    /// Native tools whose recorded disposition must survive a runtime switch change.
-    pub fn card_tool_keys(&self) -> std::collections::BTreeSet<UnitKey> {
-        self.excluded
-            .iter()
-            .filter(|(key, reason)| {
-                key.kind == super::super::shadow::UnitKind::Tool
-                    && !key.native_key.contains('#')
-                    && reason.as_str() == "tool_call_card"
-            })
-            .map(|(key, _)| key.clone())
-            .collect()
-    }
-
-    /// Historical panel tools and native tool pieces are boundaries, never card backfill.
-    pub fn non_card_tool_keys(&self) -> std::collections::BTreeSet<UnitKey> {
-        let excluded = self
-            .excluded
-            .iter()
-            .filter(|(_, reason)| reason.as_str() != "tool_call_card")
-            .map(|(key, _)| key);
-        excluded
-            .chain(self.latest.keys().map(|(key, _)| key))
-            .filter(|key| {
-                key.kind == super::super::shadow::UnitKind::Tool && !key.native_key.contains('#')
-            })
-            .cloned()
-            .collect()
-    }
-
-    pub fn summary_turn_marks(&self) -> std::collections::BTreeSet<String> {
-        self.excluded
-            .iter()
-            .filter(|(_, reason)| reason.as_str() == "turn_summary_open")
-            .map(|(key, _)| key.native_key.clone())
-            .collect()
-    }
-
-    pub fn disposed_unit_hashes(&self) -> std::collections::BTreeSet<u64> {
-        self.excluded
-            .keys()
-            .chain(self.latest.keys().map(|(key, _)| key))
-            .filter(|key| {
-                matches!(
-                    key.kind,
-                    super::super::shadow::UnitKind::Body | super::super::shadow::UnitKind::Tool
-                )
-            })
-            .map(crate::services::tui_o::writer::turn_summary::unit_hash)
-            .collect()
+        self.excluded.get(unit_key)
     }
 
     pub fn approval(&self, rejected_serial: u64) -> Option<&ResumeApproval> {
@@ -474,6 +444,15 @@ impl LedgerState {
     }
 
     pub(super) fn apply(&mut self, at: DateTime<Utc>, entry: LedgerEntry) {
+        self.apply_with_posted_payload(at, entry, false);
+    }
+
+    fn apply_with_posted_payload(
+        &mut self,
+        at: DateTime<Utc>,
+        entry: LedgerEntry,
+        posted_payload_nonblank: bool,
+    ) {
         match entry {
             LedgerEntry::InputNotice { entry } => {
                 input_notices::settlement::apply(self, at, *entry);
@@ -588,12 +567,14 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
+                self.latest_probe
+                    .insert(latest_fingerprint(&unit_key, piece_index), serial);
                 self.latest.insert((unit_key.clone(), piece_index), serial);
                 let piece = PieceRecord {
                     unit_key,
                     piece_index,
                     payload,
-                    posted_payload_nonblank: false,
+                    posted_payload_nonblank,
                     anchor_id,
                     epoch,
                     prepared_at: at,
@@ -630,7 +611,10 @@ impl LedgerState {
                 self.resolve(serial, PieceOutcome::Unresolved(reason), at)
             }
             LedgerEntry::Excluded { unit_key, reason } => {
-                self.excluded.insert(unit_key, reason);
+                self.excluded.record(
+                    unit_key,
+                    exclusion_reason::ExclusionReason::from_owned(reason),
+                );
             }
             LedgerEntry::SpoolGc {
                 source,
@@ -675,6 +659,14 @@ impl LedgerState {
     }
 }
 
+/// Fixed-key hash of one piece's identity; the newest Prepared under it wins its slot.
+fn latest_fingerprint(unit_key: &UnitKey, piece_index: u32) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (unit_key, piece_index).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Creates the empty ledger before `init`; an existing one must still be empty then.
 pub(super) fn create_empty(path: &Path) -> Result<(), StoreError> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -703,8 +695,13 @@ pub(super) fn append_to(
 }
 
 fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
-    let entry = entry.clone();
-    let mut line = serde_json::to_vec(&LedgerLine { at, entry })?;
+    // Same JSON as `LedgerLine`, serialized by reference instead of cloning the entry.
+    #[derive(Serialize)]
+    struct LineRef<'a> {
+        at: DateTime<Utc>,
+        entry: &'a LedgerEntry,
+    }
+    let mut line = serde_json::to_vec(&LineRef { at, entry })?;
     line.push(b'\n');
     Ok(line)
 }
@@ -794,7 +791,7 @@ pub(super) fn recover_withdrawing(
     initial_anchor: u64,
     unsent: Option<&Unsent>,
 ) -> Result<(LedgerState, bool), StoreError> {
-    replay(path, initial_anchor, unsent, || {})
+    replay::run(path, initial_anchor, unsent, || {})
 }
 
 /// The last complete line is the one `unsent` names and nothing it follows is still open.
@@ -809,61 +806,7 @@ fn recover_with_tail(
     initial_anchor: u64,
     before_truncate: impl FnMut(),
 ) -> Result<LedgerState, StoreError> {
-    replay(path, initial_anchor, None, before_truncate).map(|(state, _)| state)
-}
-
-fn replay(
-    path: &Path,
-    initial_anchor: u64,
-    unsent: Option<&Unsent>,
-    mut before_truncate: impl FnMut(),
-) -> Result<(LedgerState, bool), StoreError> {
-    let mut state = LedgerState::starting_at(initial_anchor);
-    let file = OpenOptions::new().read(true).write(true).open(path)?;
-    // Refuse recovery while an operator is writing; replay, the withdraw check and every cut share
-    // this handle.
-    let file = super::durable::LockedFile::try_lock(file)?;
-    let mut reader = BufReader::new(&*file);
-    let (mut offset, mut line) = (0u64, Vec::new());
-    // The last complete line waits here until the next read shows whether it ends the file.
-    let mut held: Option<(u64, LedgerLine)> = None;
-    loop {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 {
-            let Some((start, last)) = held else {
-                return Ok((state, false));
-            };
-            if withdrawable(&state, &last.entry, unsent) {
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::strike(path, super::durable::fault::Step::Cut)?;
-                reader.get_ref().set_len(start)?;
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::strike(path, super::durable::fault::Step::CutSync)?;
-                reader.get_ref().sync_all()?;
-                #[cfg(any(test, feature = "test-support"))]
-                super::durable::fault::note_withdrawn(path);
-                return Ok((state, true));
-            }
-            state.apply(last.at, last.entry);
-            return Ok((state, false));
-        }
-        if line.last() != Some(&b'\n') {
-            if let Some((_, last)) = held {
-                state.apply(last.at, last.entry);
-            }
-            before_truncate();
-            reader.get_ref().set_len(offset)?;
-            reader.get_ref().sync_all()?;
-            return Ok((state, false));
-        }
-        let parsed: LedgerLine = serde_json::from_slice(&line)
-            .map_err(|error| damage(format!("ledger byte {offset}: {error}")))?;
-        if let Some((_, last)) = held.replace((offset, parsed)) {
-            state.apply(last.at, last.entry);
-        }
-        offset += read as u64;
-    }
+    replay::run(path, initial_anchor, None, before_truncate).map(|(state, _)| state)
 }
 
 #[cfg(test)]
@@ -1058,6 +1001,86 @@ mod tests {
             ]);
             assert!(state.violation().is_some(), "no violation for {behind}");
         }
+    }
+
+    /// The writer rescans every piece's exclusion and latest attempt each tick; over a
+    /// large ledger those lookups must copy no key and answer as the replayed history does.
+    #[test]
+    fn i8385_large_ledger_lookups_copy_no_key_and_match_replay() {
+        use LedgerEntry::{Excluded, NotFound, NotSent, Posted, Rejected};
+        let unit = |n: u64| UnitKey {
+            channel_id: 1 + n % 3,
+            provider: ShadowProvider::Codex,
+            native_key: format!("unit-{n}"),
+            kind: [UnitKind::Body, UnitKind::Tool][n as usize % 2],
+        };
+        let (mut entries, mut anchor) = (Vec::new(), 10);
+        let mut latest = HashMap::new();
+        let mut excluded = HashMap::new();
+        for serial in 0..6_000u64 {
+            let mut entry = prepared(serial, anchor);
+            if let LedgerEntry::Prepared { unit_key, .. } = &mut entry {
+                *unit_key = unit(serial % 4_000);
+            }
+            entries.push(entry);
+            latest.insert(unit(serial % 4_000), serial);
+            entries.push(match serial % 4 {
+                0 => {
+                    anchor += 1;
+                    Posted {
+                        serial,
+                        msg_id: anchor,
+                        confirmation: None,
+                    }
+                }
+                1 => Rejected {
+                    serial,
+                    status: 403,
+                },
+                2 => NotFound { serial },
+                _ => NotSent { serial },
+            });
+            if serial % 5 == 0 {
+                let reason = [exclusion_reason::TOOL_CALL_CARD, "turn_summary_open"]
+                    [serial as usize % 2]
+                    .to_owned();
+                excluded.insert(unit(serial % 4_000), reason.clone());
+                entries.push(Excluded {
+                    unit_key: unit(serial % 4_000),
+                    reason,
+                });
+            }
+        }
+        let at = Utc::now();
+        let mut state = LedgerState::starting_at(10);
+        entries
+            .iter()
+            .for_each(|entry| state.apply(at, entry.clone()));
+        assert_eq!(state.violation(), None);
+
+        LATEST_KEY_CLONES.with(|clones| clones.set(0));
+        for n in 0..4_100 {
+            let key = unit(n);
+            let serial = state.latest_piece(&key, 0).map(|(serial, piece)| {
+                assert_eq!(piece.unit_key, key);
+                serial
+            });
+            assert_eq!(serial, latest.get(&key).copied(), "{key:?}");
+            assert_eq!(state.latest_piece(&key, 1), None);
+            assert_eq!(state.excluded(&key), excluded.get(&key).map(String::as_str));
+        }
+        assert_eq!(state.blocked(), Some((4_001, 403)));
+        assert_eq!(LATEST_KEY_CLONES.with(std::cell::Cell::get), 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger");
+        let bytes: Vec<u8> = entries.iter().flat_map(|e| line(at, e).unwrap()).collect();
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            recover(&path, 10).unwrap(),
+            state,
+            "restart replay is unchanged"
+        );
     }
 
     /// A ledger file holding `entries`, and its length then.

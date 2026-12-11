@@ -1,11 +1,10 @@
 use super::settings::{
-    load_review_tuning_guidance, load_role_prompt, load_shared_prompt_for_profile,
-    render_peer_agent_guidance,
+    load_review_tuning_guidance_with_status, load_role_prompt_with_status,
+    load_shared_prompt_with_bindings, render_peer_agent_guidance, render_secretary_delegation,
 };
 use super::*;
 use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifest};
 use crate::domain::memory::ResolvedMemorySettings;
-use crate::utils::discord::discord_token_hash;
 
 pub mod audit;
 mod channel_recent_context;
@@ -13,6 +12,7 @@ mod dispatch_contract;
 mod layer_rendering;
 mod manifest;
 mod memory_guidance;
+mod runtime_guide;
 mod session_anchors;
 pub mod system_prompt_audit;
 
@@ -101,26 +101,21 @@ impl DispatchProfile {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SharedPromptProfile {
-    Full,
-    ReviewLite,
-    Headless,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum SharedPromptProfile {
+        Full => "full",
+        ReviewLite => "review-lite",
+        Headless => "headless",
+    }
+    const fn as_str(self) -> &'static str
+);
 
 impl SharedPromptProfile {
     const fn for_dispatch(profile: DispatchProfile) -> Self {
         match profile {
             DispatchProfile::ReviewLite => Self::ReviewLite,
             DispatchProfile::Full | DispatchProfile::Lite => Self::Full,
-        }
-    }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::ReviewLite => "review-lite",
-            Self::Headless => "headless",
         }
     }
 }
@@ -229,6 +224,10 @@ pub fn build_system_prompt_with_manifest(
         shared: shared_prompt_profile,
         inspection,
     } = profiles;
+    let view_model = runtime_guide::PromptViewModel::new(
+        channel_id,
+        role_binding.map(|binding| binding.role_id.as_str()),
+    );
     let mut prompt_manifest_layers = Vec::new();
     // Issue #2659: track per-build appendages so identical large content
     // (SAK / longterm_catalog / future skill listings) is never pushed
@@ -242,13 +241,8 @@ pub fn build_system_prompt_with_manifest(
          {}\n\
          {}\n\
          Current working directory: {}\n\n\
-         When your work produces a file the user would want (generated code, reports, images, archives, etc.),\n\
-         send it by running this bash command:\n\n\
-         agentdesk discord-sendfile <filepath> --channel {} --key {}\n\n\
-         This delivers the file directly to the user's Discord channel.\n\
-         Do NOT tell the user to use /down — use the command above instead.\n\n\
          When referencing files in your text, include the specific path (e.g. \"mod.rs:2700\"). \
-         The user sees tool cards, not tool output; put needed results in your text.\n\n\
+         The user sees tool cards and automatically attached tool result images. Summarize other tool results in your text.\n\n\
          Discord formatting rules:\n\
          - Use inline `code` for short references. Reserve code blocks for actual code snippets.\n\
          - Keep messages concise and scannable on mobile. Prefer short paragraphs and bullet points.\n\
@@ -264,8 +258,6 @@ pub fn build_system_prompt_with_manifest(
         discord_context,
         render_channel_participants(discord_context, channel_participants),
         current_path,
-        channel_id.get(),
-        discord_token_hash(token),
     );
     if let Some(prefix) =
         crate::services::agent_recovery::fallback_prompt_prefix(&channel_id.get().to_string())
@@ -291,6 +283,13 @@ pub fn build_system_prompt_with_manifest(
         PromptContentVisibility::UserDerived,
         &system_prompt_owned,
     ));
+    runtime_guide::append(
+        &mut system_prompt_owned,
+        &mut prompt_manifest_layers,
+        shared_prompt_profile,
+        &view_model,
+        token,
+    );
     let tool_output_guidance = tool_output_efficiency_guidance();
     system_prompt_owned.push_str("\n\n");
     system_prompt_owned.push_str(tool_output_guidance);
@@ -347,18 +346,22 @@ pub fn build_system_prompt_with_manifest(
             // Injecting into review-decision would bias the labeler's accept/dispute/dismiss judgment,
             // contaminating the FP/TP dataset that the guidance itself is derived from.
             if dispatch_type != Some("review-decision") {
-                if let Some(guidance) = load_review_tuning_guidance() {
-                    let section =
-                        format!("[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\n{guidance}");
+                if let Some(guidance) = load_review_tuning_guidance_with_status() {
+                    let section = format!(
+                        "[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\n{}",
+                        guidance.text
+                    );
                     system_prompt_owned.push_str("\n\n");
                     system_prompt_owned.push_str(&section);
-                    prompt_manifest_layers.push(prompt_manifest_layer(
+                    let mut layer = prompt_manifest_layer(
                         "review_tuning",
                         "settings.load_review_tuning_guidance",
                         None,
                         PromptContentVisibility::AdkProvided,
                         &section,
-                    ));
+                    );
+                    layer.is_truncated = guidance.truncated;
+                    prompt_manifest_layers.push(layer);
                 }
             }
         } else if profile == DispatchProfile::Lite {
@@ -379,8 +382,12 @@ pub fn build_system_prompt_with_manifest(
 
         if profile != DispatchProfile::Lite {
             let shared_profile = shared_prompt_profile.as_str();
-            if let Some(shared_prompt) = load_shared_prompt_for_profile(shared_profile) {
-                let shared_rules = format!("\n\n[Shared Agent Rules]\n{shared_prompt}");
+            if let Some(shared_prompt) =
+                load_shared_prompt_with_bindings(shared_profile, |section| {
+                    view_model.render(&section)
+                })
+            {
+                let shared_rules = format!("\n\n[Shared Agent Rules]\n{}", shared_prompt.text);
                 if dedupe_tracker.record("shared_agent_rules", &shared_rules) {
                     tracing::info!(
                         "  [role-map] Injected {} shared agent rules ({} chars) for channel {}",
@@ -389,13 +396,15 @@ pub fn build_system_prompt_with_manifest(
                         channel_id.get()
                     );
                     system_prompt_owned.push_str(&shared_rules);
-                    prompt_manifest_layers.push(prompt_manifest_layer(
+                    let mut layer = prompt_manifest_layer(
                         "shared_agent_rules",
                         "settings.load_shared_prompt_for_profile",
                         Some(format!("profile={shared_profile}")),
                         PromptContentVisibility::AdkProvided,
                         &shared_rules,
-                    ));
+                    );
+                    layer.is_truncated = shared_prompt.truncated;
+                    prompt_manifest_layers.push(layer);
                 }
             } else {
                 // #4314: the shared-rules index now depends on the agent's cwd —
@@ -423,14 +432,14 @@ pub fn build_system_prompt_with_manifest(
             match if inspection {
                 binding.inspection_prompt()
             } else {
-                load_role_prompt(binding)
+                load_role_prompt_with_status(binding)
             } {
-                Some(role_prompt) => {
-                    prompt_manifest_layers.push(role_prompt_manifest_layer(
-                        binding,
-                        true,
-                        Some(role_prompt.clone()),
-                    ));
+                Some(loaded) => {
+                    let role_prompt = view_model.render(&loaded.text);
+                    let mut layer =
+                        role_prompt_manifest_layer(binding, true, Some(role_prompt.clone()));
+                    layer.is_truncated = loaded.truncated;
+                    prompt_manifest_layers.push(layer);
                     let role_binding_contract = "[Channel Role Binding]\n\
                          The following role definition is authoritative for this Discord channel.\n\
                          You MUST answer as this role, stay within its scope, and follow its response contract.\n\
@@ -492,7 +501,7 @@ pub fn build_system_prompt_with_manifest(
             }
         }
 
-        // ReviewLite/Lite: skip shared operational context, long-term memory, and peer agents.
+        // ReviewLite/Lite skip long-term memory.
         if profile == DispatchProfile::Full {
             if let Some(catalog) = longterm_catalog
                 && dedupe_tracker.record("longterm_catalog", catalog)
@@ -518,30 +527,12 @@ pub fn build_system_prompt_with_manifest(
                     catalog,
                 ));
             }
-
-            if binding.peer_agents_enabled {
-                if let Some(peer_guidance) = if inspection {
-                    binding.inspection_peer_guidance()
-                } else {
-                    render_peer_agent_guidance(&binding.role_id)
-                } {
-                    system_prompt_owned.push_str("\n\n");
-                    system_prompt_owned.push_str(&peer_guidance);
-                    prompt_manifest_layers.push(prompt_manifest_layer(
-                        "peer_agent_directory",
-                        "settings.render_peer_agent_guidance",
-                        Some(format!("agent_id={}", binding.role_id)),
-                        PromptContentVisibility::AdkProvided,
-                        &peer_guidance,
-                    ));
-                }
-            }
         }
     } else if profile == DispatchProfile::Full {
         if let Some(sak) = shared_knowledge
             && dedupe_tracker.record("shared_knowledge", sak)
         {
-            // No role binding — Full still injects SAK (no LTM/peer agents to worry about)
+            // Full still injects SAK for an unbound channel.
             system_prompt_owned.push_str("\n\n");
             system_prompt_owned.push_str(sak);
             prompt_manifest_layers.push(prompt_manifest_layer(
@@ -550,6 +541,43 @@ pub fn build_system_prompt_with_manifest(
                 Some("unbound_channel".to_string()),
                 PromptContentVisibility::AdkProvided,
                 sak,
+            ));
+        }
+    }
+
+    if profile == DispatchProfile::Full {
+        let role_id = role_binding.map(|binding| binding.role_id.as_str());
+        let guidance = if let Some(section) = render_secretary_delegation(channel_id, role_id) {
+            Some((
+                "secretary_delegation",
+                "settings.render_secretary_delegation",
+                section,
+            ))
+        } else if let Some(binding) = role_binding.filter(|binding| binding.peer_agents_enabled) {
+            let section = if inspection {
+                binding.inspection_peer_guidance()
+            } else {
+                render_peer_agent_guidance(&binding.role_id)
+            };
+            section.map(|section| {
+                (
+                    "peer_agent_directory",
+                    "settings.render_peer_agent_guidance",
+                    section,
+                )
+            })
+        } else {
+            None
+        };
+        if let Some((layer_name, source, section)) = guidance {
+            system_prompt_owned.push_str("\n\n");
+            system_prompt_owned.push_str(&section);
+            prompt_manifest_layers.push(prompt_manifest_layer(
+                layer_name,
+                source,
+                role_id.map(|id| format!("agent_id={id}")),
+                PromptContentVisibility::AdkProvided,
+                &section,
             ));
         }
     }

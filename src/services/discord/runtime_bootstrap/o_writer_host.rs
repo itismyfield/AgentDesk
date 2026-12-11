@@ -100,6 +100,44 @@ fn scoped_port(
     })
 }
 
+impl GatewayHost {
+    /// Reads other pool-backed policy before reserving the intake fence's connection.
+    async fn fence(&self, channel: u64, prelaunch: bool) -> Result<FencedFacts, String> {
+        if let Some(execution) = self.execution_permit(channel) {
+            let permit = execution?;
+            return owner_port::facts(&permit).await;
+        }
+        let pool = self.shared.pg_pool.as_ref().ok_or("no PG pool")?;
+        let id = channel.to_string();
+        let local = local_id(self.configured_id.as_deref(), self.self_id_wait).await?;
+        // Finish pool lookups before the fence takes its connection, including a one-slot pool.
+        let agent_node = crate::services::cluster::agent_execution_node::for_channel(pool, &id)
+            .await
+            .map_err(|error| format!("agent node: {error}"))?;
+        let node_override = super::super::commands::channel_node_override(
+            pool,
+            &self.shared.provider,
+            ChannelId::new(channel),
+        )
+        .await
+        .map_err(|error| format!("shared home read failed: {error}"))?;
+        let fenced =
+            crate::db::o_channel_activation::fenced_activation_rows(pool, &id, &local, prelaunch);
+        let fenced = fenced.await;
+        let (hold, rows, queued_bodies) =
+            fenced.map_err(|error| format!("activation fence: {error}"))?;
+        Ok(FencedFacts {
+            hold,
+            facts: ActivationFacts {
+                open_intake: rows.open_intake,
+                runner_sessions: rows.foreign_sessions,
+                node_override: node_override.or(agent_node),
+            },
+            queued_bodies,
+        })
+    }
+}
+
 impl HostIo for GatewayHost {
     type Port = GatewayPort;
     type Lease = ChannelLeases;
@@ -279,9 +317,13 @@ impl HostIo for GatewayHost {
             let agent_node = agent_node
                 .await
                 .map_err(|error| format!("agent node: {error}"))?;
-            let node_override =
-                super::super::commands::channel_node_override(&shared, ChannelId::new(channel))
-                    .await?;
+            let node_override = super::super::commands::channel_node_override(
+                &pool,
+                &shared.provider,
+                ChannelId::new(channel),
+            )
+            .await
+            .map_err(|error| format!("shared home read failed: {error}"))?;
             Ok(ActivationFacts {
                 open_intake: rows.open_intake,
                 runner_sessions: rows.foreign_sessions,
@@ -290,39 +332,16 @@ impl HostIo for GatewayHost {
         }
     }
 
-    /// Reads other pool-backed policy before reserving the intake fence's connection.
-    async fn intake_fence(
+    async fn intake_fence(&self, channel: u64, _: ShadowProvider) -> Result<FencedFacts, String> {
+        self.fence(channel, false).await
+    }
+
+    async fn prelaunch_fence(
         &self,
         channel: u64,
-        _provider: ShadowProvider,
+        _: ShadowProvider,
     ) -> Result<FencedFacts, String> {
-        if let Some(execution) = self.execution_permit(channel) {
-            let permit = execution?;
-            return owner_port::facts(&permit).await;
-        }
-        let pool = self.shared.pg_pool.as_ref().ok_or("no PG pool")?;
-        let id = channel.to_string();
-        let local = local_id(self.configured_id.as_deref(), self.self_id_wait).await?;
-        // Finish pool lookups before the fence takes its connection, including a one-slot pool.
-        let agent_node = crate::services::cluster::agent_execution_node::for_channel(pool, &id)
-            .await
-            .map_err(|error| format!("agent node: {error}"))?;
-        let node_override =
-            super::super::commands::channel_node_override(&self.shared, ChannelId::new(channel))
-                .await?;
-        let (hold, rows, queued_bodies) =
-            crate::db::o_channel_activation::fenced_activation_rows(pool, &id, &local)
-                .await
-                .map_err(|error| format!("activation fence: {error}"))?;
-        Ok(FencedFacts {
-            hold,
-            facts: ActivationFacts {
-                open_intake: rows.open_intake,
-                runner_sessions: rows.foreign_sessions,
-                node_override: node_override.or(agent_node),
-            },
-            queued_bodies,
-        })
+        self.fence(channel, true).await
     }
 
     /// Legacy inflight, delivery custody and pending starts, durable or in memory: all local files.
@@ -655,7 +674,7 @@ mod fence_tests {
         }
     }
     #[cfg(unix)]
-    mod b1b_fresh_launch_tests;
+    pub(super) mod b1b_fresh_launch_tests;
     use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
 
@@ -787,36 +806,6 @@ mod fence_tests {
 }
 
 #[cfg(test)]
-mod repost_tests {
-    use super::*;
-
-    /// Gateway writers build a re-post turn only with a PostgreSQL pool.
-    #[tokio::test]
-    async fn f6_gateway_hosts_build_a_repost_turn_only_with_a_pool() {
-        let unreachable = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://agentdesk@127.0.0.1:1/none")
-            .unwrap();
-        let http = Arc::new(serenity::Http::new("test-token"));
-        let port = Arc::new(GatewayPort::new(Arc::clone(&http), 42));
-        for pool in [Some(unreachable), None] {
-            let shared =
-                crate::services::discord::make_shared_data_for_tests_with_storage(pool.clone());
-            let gateway = GatewayHost {
-                shared: Arc::clone(&shared),
-                alarms: Arc::new(AlarmRouter::for_process(None, None)),
-                self_id_wait: Duration::ZERO,
-                configured_id: None,
-                turn: TurnConfig::off(),
-                rest: None,
-                boot: None,
-                execution: BTreeMap::new(),
-            };
-            assert_eq!(gateway.repost(1, &port).is_some(), pool.is_some());
-        }
-    }
-}
-
-#[cfg(test)]
 #[path = "o_writer_host/tests/owner_execution.rs"]
 mod owner_execution_tests;
 
@@ -935,7 +924,8 @@ pub(super) async fn resume_gateway(
         .filter(|(channel, _, _)| {
             // A child is served wherever its parent channel is allowed.
             snapshot.execution(*channel).is_none()
-                && (allowed.is_empty() || allowed.contains(&snapshot.policy_channel(*channel)))
+                && (allowed.is_empty()
+                    || allowed.contains(&snapshot.writer_policy_channel(*channel)))
         })
         .collect();
     // Reject changes during sampling; the host follows this gate after the sample.

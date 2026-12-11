@@ -9,7 +9,132 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::AgentChannel;
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum AgentChannel {
+    Legacy(String),
+    Detailed(Box<AgentChannelConfig>),
+}
+
+impl From<String> for AgentChannel {
+    fn from(value: String) -> Self {
+        Self::Legacy(value)
+    }
+}
+
+impl From<&str> for AgentChannel {
+    fn from(value: &str) -> Self {
+        Self::Legacy(value.to_string())
+    }
+}
+
+impl AgentChannel {
+    pub fn target(&self) -> Option<String> {
+        match self {
+            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone())),
+            Self::Detailed(config) => config.target(),
+        }
+    }
+
+    pub fn channel_id(&self) -> Option<String> {
+        match self {
+            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone()))
+                .filter(|value| value.parse::<u64>().is_ok()),
+            Self::Detailed(config) => config.channel_id(),
+        }
+    }
+
+    pub fn channel_name(&self) -> Option<String> {
+        match self {
+            Self::Legacy(raw) => {
+                let value = normalized_channel_value(Some(raw.clone()))?;
+                (value.parse::<u64>().is_err()).then_some(value)
+            }
+            Self::Detailed(config) => config.channel_name(),
+        }
+    }
+
+    pub fn aliases(&self) -> Vec<String> {
+        match self {
+            Self::Legacy(raw) => normalized_channel_value(Some(raw.clone()))
+                .into_iter()
+                .filter(|value| value.parse::<u64>().is_err())
+                .collect(),
+            Self::Detailed(config) => config.all_names(),
+        }
+    }
+
+    pub fn prompt_file(&self) -> Option<String> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => normalized_channel_value(config.prompt_file.clone()),
+        }
+    }
+
+    pub fn workspace(&self) -> Option<String> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => normalized_channel_value(config.workspace.clone()),
+        }
+    }
+
+    pub fn provider(&self) -> Option<String> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => normalized_channel_value(config.provider.clone()),
+        }
+    }
+
+    pub fn tui_hosting(&self) -> Option<bool> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => config.tui_hosting,
+        }
+    }
+
+    /// Raw runtime override for validation and supported runtime selection.
+    pub fn runtime_mode_raw(&self) -> Option<String> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => normalized_channel_value(config.runtime.clone()),
+        }
+    }
+
+    pub fn model(&self) -> Option<String> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => normalized_channel_value(config.model.clone()),
+        }
+    }
+
+    pub fn reasoning_effort(&self) -> Option<String> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => normalized_channel_value(config.reasoning_effort.clone()),
+        }
+    }
+
+    pub fn peer_agents(&self) -> Option<bool> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => config.peer_agents,
+        }
+    }
+
+    pub fn dispatch_profile(&self) -> Option<String> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => normalize_dispatch_profile(config.dispatch_profile.clone()),
+        }
+    }
+
+    pub fn isolate_override(&self) -> Option<bool> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Detailed(config) => config.isolate_override,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
@@ -129,16 +254,6 @@ pub struct AgentChannelConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub isolate_override: Option<bool>,
-    /// Retained Anthropic prompt-cache TTL selector (#1088). Only `5` or `60`
-    /// minutes are valid. Subscription Claude automatically requests the 1h
-    /// TTL without an env override, so this field is currently inert for
-    /// native sessions.
-    #[serde(
-        default,
-        alias = "cacheTtlMinutes",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub cache_ttl_minutes: Option<u32>,
 }
 
 impl Default for AgentChannelConfig {
@@ -158,7 +273,6 @@ impl Default for AgentChannelConfig {
             peer_agents: None,
             dispatch_profile: None,
             isolate_override: None,
-            cache_ttl_minutes: None,
             aliases: Vec::new(),
             thread_inherit: true,
             a2ui_enabled: false,
@@ -198,6 +312,14 @@ impl AgentChannelConfig {
             }
         }
         names
+    }
+}
+
+pub fn normalize_dispatch_profile(value: Option<String>) -> Option<String> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "lite" => Some("lite".to_string()),
+        "full" | "off" | "default" => Some("full".to_string()),
+        _ => None,
     }
 }
 

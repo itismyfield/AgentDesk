@@ -1,4 +1,6 @@
+use super::super::send_gate::ManualOutboundOptions;
 use super::*;
+use crate::services::discord::announce_audit;
 
 #[derive(Clone, Copy)]
 pub(in crate::services::discord::outbound) struct ManualNotification<'a> {
@@ -36,8 +38,10 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
     client: &C,
     dedup: &OutboundDeduper,
     request: ResolvedManualMessage<'_>,
-    origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
+    options: Option<&ManualOutboundOptions>,
 ) -> (&'static str, String) {
+    let origin = options.and_then(|options| options.output_origin.as_ref());
+    let announce_actor = options.and_then(|options| options.announce_audit_actor);
     let ResolvedManualMessage {
         channel_id_raw,
         target,
@@ -82,6 +86,28 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             return ("503 Service Unavailable", error.to_string());
         }
     };
+    let announce_intent = if let Some(actor) = announce_actor {
+        let Some(pool) = pg_pool else {
+            return (
+                "503 Service Unavailable",
+                serde_json::json!({"ok": false, "error": "Discord audit database unavailable"})
+                    .to_string(),
+            );
+        };
+        match announce_audit::begin_post(pool, actor, channel_id_raw).await {
+            Ok(intent) => Some(intent),
+            Err(error) => {
+                tracing::error!(channel_id = channel_id_raw, %error, "could not persist pre-post announce audit intent");
+                return (
+                    "503 Service Unavailable",
+                    serde_json::json!({"ok": false, "error": "could not persist announce audit intent"})
+                        .to_string(),
+                );
+            }
+        }
+    } else {
+        None
+    };
     let send_result = match guard
         .run(deliver_manual_notification(client, dedup, notification))
         .await
@@ -94,6 +120,9 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             message_id,
             delivery,
         } => {
+            if let Some(intent) = announce_intent {
+                intent.finish_post(&message_id, delivery).await;
+            }
             let ts = chrono::Local::now().format("%H:%M:%S");
             let emoji = manual_delivery_log_emoji(bot);
             let delivery_tag = delivery
@@ -130,6 +159,9 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             ("200 OK", response.to_string())
         }
         ManualDeliveryOutcome::Failed { detail } => {
+            if let Some(intent) = announce_intent {
+                intent.discard().await;
+            }
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
             (
@@ -150,7 +182,7 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
     client: &C,
     dedup: &OutboundDeduper,
     mut request: ResolvedManualMessage<'a>,
-    options: &'a super::super::send_gate::ManualOutboundOptions,
+    options: &'a ManualOutboundOptions,
 ) -> (&'static str, String) {
     request.notification.attachment = options
         .image_attachment
@@ -158,17 +190,16 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
         .map(|image| image.borrowed());
     request.notification.headless_nonce_enabled = options.image_attachment.is_none()
         && (headless_nonce::headless_discord_nonce_enabled(options.trusted_internal_outbox)
+            || headless_nonce::boot_custody_nonce_enabled(
+                options.trusted_internal_outbox,
+                request.notification.source,
+            )
             || routine_incident_nonce::enabled(
                 options.trusted_internal_outbox,
                 request.notification.source,
             ));
     let request_source = request.notification.source;
-    let send = send_resolved_with_origin(client, dedup, request, options.output_origin.as_ref());
-    let send = super::super::notification_policy::source_scoped(
-        request_source,
-        options.notice_class,
-        send,
-    );
+    let send = send_resolved_with_origin(client, dedup, request, Some(options));
     if options.trusted_internal_outbox {
         let tag = crate::services::message_outbox::body_census::delivery_tag(
             request_source,

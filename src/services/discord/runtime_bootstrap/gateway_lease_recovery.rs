@@ -640,7 +640,13 @@ pub(super) async fn spawn_standby_gateway_retry(
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
+    let candidate =
+        crate::services::cluster::intake_worker_capabilities::GatewayCandidate::register(
+            provider.as_str(),
+            &token_hash,
+        );
     tokio::spawn(async move {
+        let _candidate = candidate;
         loop {
             tokio::time::sleep(standby_retry_delay()).await;
             if shared
@@ -651,13 +657,7 @@ pub(super) async fn spawn_standby_gateway_retry(
                 return;
             }
             let diagnostics = &shared.restart.gateway_lease_diagnostics;
-            diagnostics.context(
-                &pool,
-                "standby",
-                provider.as_str(),
-                super::gateway_lease::discord_gateway_lock_id(&token_hash),
-            );
-            match super::gateway_lease::try_acquire_observing_handback(
+            match super::gateway_lease::try_acquire_standby_gateway(
                 &pool,
                 &token_hash,
                 &provider,

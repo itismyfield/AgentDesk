@@ -61,7 +61,8 @@ mod tests {
         );
         assert_eq!(ready.map(FallbackPaneReadiness::is_ready), Some(true));
 
-        let busy = FallbackPaneReadiness::from_pane_scrape(&ProviderKind::Qwen, None, || false);
+        let busy =
+            FallbackPaneReadiness::from_pane_scrape(&ProviderKind::Antigravity, None, || false);
         assert_eq!(busy.map(FallbackPaneReadiness::is_ready), Some(false));
     }
 }

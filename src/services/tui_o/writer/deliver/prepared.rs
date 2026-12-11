@@ -114,7 +114,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
         let (coord, can_reply) = match &piece.reply {
-            Some(ReplyRef::At(coord)) => (coord, true),
+            Some(ReplyRef::At(coord) | ReplyRef::Progress(Some(coord))) => (coord, true),
             Some(ReplyRef::Thinking(Some(coord), _)) => (coord, false),
             Some(ReplyRef::Fixed(anchor)) => return Ok(Some(*anchor)),
             _ => return Ok(None),
@@ -123,7 +123,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Ok(None);
         };
         let (binding, marks, inputs) = match anchors.resolve(coord) {
-            Reply::Wait => return Err(Step::LeaseBusy),
+            Reply::Wait => {
+                return Err(super::super::diagnostics::before_prepare(
+                    piece,
+                    "reply_anchor_wait",
+                    Step::LeaseBusy,
+                ));
+            }
             Reply::Unbound => return Ok(None),
             Reply::To {
                 binding,
@@ -139,7 +145,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             } => {
                 if let Err(error) = self.store.record_anchor(&binding) {
                     tracing::warn!(channel = self.channel, %error, "[tui_o] reply anchor held");
-                    return Err(Step::LeaseBusy);
+                    return Err(super::super::diagnostics::before_prepare(
+                        piece,
+                        "reply_anchor_write",
+                        Step::LeaseBusy,
+                    ));
                 }
                 anchors.pinned([binding.clone()]);
                 (binding, marks, inputs)

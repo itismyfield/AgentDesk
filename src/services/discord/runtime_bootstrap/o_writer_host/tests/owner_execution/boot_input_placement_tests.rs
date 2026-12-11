@@ -150,7 +150,7 @@ async fn placement_case(late: bool) {
                             &ProviderKind::Claude,
                             &f.request(),
                             Vec::new(),
-                            false,
+                            queue_io::input_ingress::IntakeSource::Live,
                             false,
                         ),
                     )

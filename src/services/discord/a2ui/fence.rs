@@ -7,9 +7,36 @@ use serde_json::{Map, Value};
 use super::Surface;
 
 pub struct DetectedSurface<'a> {
+    pub block_index: usize,
     pub surface: Surface,
     pub original_json: &'a str,
     pub fence_range: Range<usize>,
+}
+
+pub struct DetectedReply<'a> {
+    pub(super) body: &'a str,
+    blocks: Vec<DetectedSurface<'a>>,
+}
+
+impl<'a> DetectedReply<'a> {
+    pub fn blocks(&self) -> &[DetectedSurface<'a>] {
+        &self.blocks
+    }
+
+    /// The single body piece to use when removing the fences leaves only whitespace.
+    pub fn notice(&self) -> Option<&'static str> {
+        let mut start = 0;
+        for block in &self.blocks {
+            if !self.body[start..block.fence_range.start].trim().is_empty() {
+                return None;
+            }
+            start = block.fence_range.end;
+        }
+        self.body[start..]
+            .trim()
+            .is_empty()
+            .then_some("-# 아래에 응답이 이어집니다.")
+    }
 }
 
 #[derive(Deserialize)]
@@ -19,9 +46,9 @@ struct CreateSurfaceEnvelope {
     create_surface: Value,
 }
 
-/// Detect a single closed A2UI fence at the start of a Markdown line.
-pub fn detect_surface(body: &str) -> Option<DetectedSurface<'_>> {
-    let mut detected = None;
+/// Detect every top-level A2UI fence in source order, rejecting the reply if any fails validation.
+pub fn detect_surfaces(body: &str) -> Option<DetectedReply<'_>> {
+    let mut blocks = Vec::new();
     for (event, range) in Parser::new(body).into_offset_iter() {
         if range.start != 0 && body.as_bytes()[range.start - 1] != b'\n' {
             continue;
@@ -45,9 +72,6 @@ pub fn detect_surface(body: &str) -> Option<DetectedSurface<'_>> {
         if opening.trim_end_matches([' ', '\t', '\r']) != "```a2ui" {
             continue;
         }
-        if detected.is_some() {
-            return None;
-        }
         let closing_start = contents.rfind('\n')? + 1;
         let (original_json, closing) = contents.split_at(closing_start);
         if !closing.starts_with("```") || !closing.trim_end_matches(' ').bytes().all(|b| b == b'`')
@@ -60,11 +84,12 @@ pub fn detect_surface(body: &str) -> Option<DetectedSurface<'_>> {
             ("createSurface".into(), envelope.create_surface),
         ])))
         .ok()?;
-        detected = Some(DetectedSurface {
+        blocks.push(DetectedSurface {
+            block_index: blocks.len(),
             surface,
             original_json,
             fence_range: range,
         });
     }
-    detected
+    (!blocks.is_empty()).then_some(DetectedReply { body, blocks })
 }

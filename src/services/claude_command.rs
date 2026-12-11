@@ -12,6 +12,20 @@ use std::process::Command;
 
 use crate::services::platform::BinaryResolution;
 
+/// Drop the account-scoped resume flag and its token from a fresh launch.
+pub(super) fn without_resume_arg(args: &[String]) -> Vec<String> {
+    let mut fresh = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--resume" {
+            let _ = iter.next();
+        } else {
+            fresh.push(arg.clone());
+        }
+    }
+    fresh
+}
+
 /// Opaque capability for the builder's resolved Claude executable path.
 ///
 /// This type deliberately does not implement `AsRef<OsStr>`, `AsRef<Path>`,

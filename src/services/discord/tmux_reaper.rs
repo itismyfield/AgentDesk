@@ -1360,15 +1360,6 @@ agents:
             parsed.tmux_session_name.as_deref(),
             Some("AgentDesk-codex-adk-cdx")
         );
-
-        let qwen_line = " 6262     1 /Users/me/.adk/release/bin/agentdesk qwen-tmux-wrapper --output-file /var/folders/x/agentdesk-AgentDesk-qwen-adk-qw.jsonl --input-fifo /var/folders/x/agentdesk-AgentDesk-qwen-adk-qw.unused-fifo";
-        let qwen = parse_orphan_tmux_wrapper_process_line(qwen_line).unwrap();
-        assert_eq!(qwen.pid, 6262);
-        assert_eq!(qwen.provider, ProviderKind::Qwen);
-        assert_eq!(
-            qwen.tmux_session_name.as_deref(),
-            Some("AgentDesk-qwen-adk-qw")
-        );
     }
 
     #[test]
@@ -1418,10 +1409,6 @@ agents:
         assert_eq!(
             provider_for_managed_tmux_wrapper_subcommand("codex-tmux-wrapper"),
             Some(ProviderKind::Codex)
-        );
-        assert_eq!(
-            provider_for_managed_tmux_wrapper_subcommand("qwen-tmux-wrapper"),
-            Some(ProviderKind::Qwen)
         );
         assert_eq!(provider_for_managed_tmux_wrapper_subcommand("gemini"), None);
     }

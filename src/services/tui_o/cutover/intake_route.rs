@@ -3,11 +3,13 @@
 //! and ends a pending adoption on it. Every other channel routes as before.
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::cluster::intake_router_hook::TransientIntake;
 
 mod input;
 pub use input::{
-    for_claimed_input, for_input_placement, held_input_channels, observe_input_placement,
-    selected_codex_input, text_for_input_placement,
+    classify_input_placement, classify_text_input_placement, for_claimed_input,
+    for_input_placement, fresh_input_refused, held_input_channels, observe_input_placement,
+    selected_codex_input, text_for_input_placement, transient_placement,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,6 +135,9 @@ fn held_with(
                     .filter(|&&channel| snapshot.kind(channel).is_none())
                     .copied(),
             );
+            let claude = provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui);
+            let reserved = |&&channel: &&u64| claude && prelaunch_in(snapshot, channel);
+            channels.extend(snapshot.channels().iter().filter(reserved).copied());
         }
     });
     channels
@@ -161,6 +166,11 @@ fn route_parsed_with(
         )),
         Some(channel) => match super::owned_kind(channel) {
             Some(kind) => judge(provider, channel, kind),
+            None if provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
+                && prelaunch_reserved(channel) =>
+            {
+                writer_unready(channel)
+            }
             None if super::test_override::with_channels(|snapshot| {
                 snapshot
                     .is_some_and(|s| s.channels().contains(&channel) && s.kind(channel).is_none())
@@ -177,6 +187,29 @@ fn route_parsed_with(
 
 fn judge(provider: &str, channel: u64, kind: RuntimeHandoffKind) -> IntakeRoute {
     judge_with(provider, channel, kind, writer_route)
+}
+
+/// A Herdr Claude root on the O home whose writer makes its init before any launch: its input
+/// waits for that writer instead of running on Legacy.
+pub fn prelaunch_reserved(channel: u64) -> bool {
+    super::test_override::with_channels(|s| s.is_some_and(|s| prelaunch_in(s, channel)))
+}
+
+fn prelaunch_in(snapshot: &super::BootChannels, channel: u64) -> bool {
+    use super::channel_policy::Adoption;
+    use crate::services::herdr_launch::launch_awaits_o_writer;
+    let reserved = snapshot.output_candidate(channel).is_some_and(|candidate| {
+        candidate.peek() == Adoption::Deferred
+            && candidate.late_adopt_origin()
+            && candidate.child_surface().is_none()
+    });
+    reserved
+        && snapshot.child(channel).is_none()
+        && snapshot.hosts_output(channel)
+        && matches!(snapshot.site(), super::Site::Home)
+        && snapshot
+            .kind(channel)
+            .is_some_and(|kind| launch_awaits_o_writer(channel, kind))
 }
 
 fn judge_with(
@@ -219,6 +252,52 @@ fn writer_unready(channel: u64) -> IntakeRoute {
     IntakeRoute::Hold(format!(
         "O channel {channel} runs only on the gateway with its writer ready"
     ))
+}
+
+/// A known terminal startup failure of this provider's current local O writer.
+pub fn startup_failed(provider: &str, channel: u64) -> bool {
+    crate::services::tui_o::writer::host::channel_startup_failure(channel).is_some()
+        && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
+        && remote_writer(provider, channel).is_none()
+        && super::codex_turn_awaited(channel).is_none()
+}
+
+/// The saved local permit is still evidence for custody while its execution gate is uncertain.
+fn writer_wait(provider: &str, channel: u64) -> Option<TransientIntake> {
+    use crate::services::tui_o::{ownership, writer::host};
+    use ownership::GatewayOwnership::{Lost, Unknown};
+    let gateway = ownership::gate(provider).current();
+    if gateway == Lost || host::channel_startup_failure(channel).is_some() {
+        return None;
+    }
+    let snapshot = super::boot_snapshot()?;
+    let execution = snapshot.execution(channel);
+    if let Some(view) = execution {
+        if view.temporary
+            && view.remote_owner.is_none()
+            && (view.verified().is_some() || matches!(snapshot.site(), super::Site::Home))
+        {
+            return Some(TransientIntake::ExecutionRead);
+        }
+        let permit = view.verified()?;
+        if permit.identity.provider() != provider
+            || permit.identity.raw_channel_id() != channel.to_string()
+        {
+            return None;
+        }
+        match permit.gate().current() {
+            Lost => return None,
+            Unknown => return Some(TransientIntake::ExecutionRead),
+            _ => {}
+        }
+    } else if !matches!(snapshot.site(), super::Site::Home) {
+        return None;
+    }
+    if gateway == Unknown {
+        return Some(TransientIntake::GatewayLease);
+    }
+    (host::channel_starting(channel) || !host::process_readiness().is_hosted(channel))
+        .then_some(TransientIntake::WriterStarting)
 }
 
 pub(super) fn accepts(channel: u64) -> bool {

@@ -22,7 +22,7 @@ def valid(document):
     steps = job["steps"]
     lint = [s for s in steps if s.get("name") == "just lint"]
     upload = [s for s in steps if s.get("name") == "Upload Clippy observation"]
-    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact@v4", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and not any(k in job for k in ("if", "continue-on-error"))
+    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact@v4", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and "continue-on-error" not in job and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
 
 
 class QualityWiringTest(unittest.TestCase):
@@ -124,7 +124,8 @@ class QualityWiringTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "scripts/ci").mkdir(parents=True)
-            for filename in (entrypoint, "scripts/ci/script_check_inputs.py"):
+            for filename in (entrypoint, "scripts/ci/script_check_inputs.py",
+                             "scripts/ci/script_check_timing.sh"):
                 shutil.copyfile(ROOT / filename, root / filename)
             (root / guards["run"]).write_text(sections[0] + advisory[0])
             (root / guards["run"]).chmod(0o755)

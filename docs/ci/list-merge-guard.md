@@ -11,6 +11,22 @@ duplicate/scope, three-way and sorted-order checks for these files.
 | `scripts/ci/rust_test_relocations.txt` | Source binary and test ID, with unique destination IDs per binary |
 | `scripts/ci/test_wait_allowlist.txt` | Repository-relative path |
 
+In `scripts/ci`, put Rust test moves in the `rust_test_relocations`
+subdirectory, one six-field row per `.txt` file. Use the lowercase SHA-256 of the UTF-8 string
+`<base binary> <base test ID>` (one space, no newline) as the filename stem.
+For example, `printf '%s' 'agentdesk old::tests::keeps_config' | shasum -a 256`
+prints the stem. Use this field order.
+
+```text
+<base binary> <base file> <base test ID> <head binary> <head file> <head test ID>
+```
+
+`rust_test_sources.py removed` reads the historical list and the per-test
+files together. Each source ID and each destination ID must be unique within
+its binary. Git merges independent records as ordinary files during landing.
+The guard checks the resulting files against the parent branches and validates
+their names and rows together with the historical list.
+
 The driver combines additions, coalesces identical rows, and drops a base key
 if either side deletes it, including when the other side edits that row.
 Different edits to the same surviving key require manual resolution on the source
@@ -47,6 +63,20 @@ Run `bash scripts/setup-merge-drivers.sh` once per clone to register the
 `agentdesk-list` Git driver. In an unregistered clone, landing regeneration
 can reconstruct the same lists from the merge inputs. The guard still rejects
 a result that resurrects a deleted row.
+
+For a landing PR, merge the target into the branch before publishing its head.
+Run `bash scripts/landing/merge_pr_base.sh origin/main` from the PR worktree,
+or use the landing regeneration helper that calls it. GitHub computes the PR
+merge before the Actions runner starts. When the PR branch contains the target
+commit, a clone without the driver can build the same candidate tree.
+
+After rollout, use a fresh clone on the Mac landing host and a PR with both
+sides editing the same list rows. Record the landing helper exit status, the
+prepared head and target SHAs, and the tree from
+`git merge-tree --write-tree <target> <prepared-head>` in a second unregistered
+clone. Pass when the helper and `merge-tree` both exit 0, the result tree equals
+the prepared head's tree, and GitHub's required checks pass on that PR head
+with `LIST_MERGE_GUARD_OK lists=5`.
 
 Protected function hashes in `scripts/check_legacy_supervision_census.py`
 require a reviewed change to the pin. Git and landing regeneration leave

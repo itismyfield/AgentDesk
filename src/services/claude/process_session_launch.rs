@@ -4,14 +4,14 @@ use super::*;
 
 /// Execute Claude via ProcessBackend (direct child process, no tmux).
 /// Used when tmux is not available or on Windows.
-pub fn execute_streaming_local_process(
+pub(super) fn execute_streaming_local_process(
     args: &[String],
     prompt: &str,
     working_dir: &str,
     sender: Sender<StreamMessage>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     session_name: &str,
-    (compact_percent, compact_lower_bound_tokens): (Option<u64>, u64),
+    launch_effort: LaunchEffort<'_>,
 ) -> Result<(), String> {
     use crate::services::session_backend::{ProcessBackend, SessionConfig};
 
@@ -41,7 +41,7 @@ pub fn execute_streaming_local_process(
     let args = if profile_matches {
         args
     } else {
-        fresh_args = without_resume_arg(args);
+        fresh_args = crate::services::claude_command::without_resume_arg(args);
         &fresh_args
     };
 
@@ -110,12 +110,6 @@ pub fn execute_streaming_local_process(
             .unwrap_or_default(),
         &overlay,
     );
-    let auto_compact_window = launch_auto_compact_window_for_session(
-        session_name,
-        claude_model_from_args(args),
-        compact_percent,
-        compact_lower_bound_tokens,
-    );
     let config = SessionConfig {
         session_name: session_name.to_string(),
         working_dir: working_dir.to_string(),
@@ -130,8 +124,7 @@ pub fn execute_streaming_local_process(
 
     let backend = ProcessBackend::new();
     let handle = backend.create_session_with_command_env(&config, |command| {
-        // Compact-window overlay (#4591).
-        apply_auto_compact_window_to_command(command, auto_compact_window);
+        apply_headless_launch_env(command, launch_effort);
     })?;
 
     let handle = crate::services::session_backend::auth_profiles::record_launch(
@@ -180,21 +173,10 @@ pub fn execute_streaming_local_process(
     Ok(())
 }
 
-pub(super) fn without_resume_arg(args: &[String]) -> Vec<String> {
-    let mut fresh = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--resume" {
-            let _ = iter.next();
-        } else {
-            fresh.push(arg.clone());
-        }
-    }
-    fresh
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::services::claude_command::without_resume_arg;
+
     #[test]
     fn account_switch_drops_only_the_resume_argument_and_its_token() {
         let args = [
@@ -206,11 +188,11 @@ mod tests {
         ]
         .map(String::from);
         assert_eq!(
-            super::without_resume_arg(&args),
+            without_resume_arg(&args),
             ["--verbose", "--model", "sonnet"]
         );
         assert_eq!(
-            super::without_resume_arg(&["--resume".into()]),
+            without_resume_arg(&["--resume".into()]),
             Vec::<String>::new()
         );
     }

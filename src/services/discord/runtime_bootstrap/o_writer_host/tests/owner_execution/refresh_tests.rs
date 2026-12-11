@@ -69,6 +69,7 @@ async fn owner_cleanup_gateway_starts_unmanaged_writer_after_first_prepare_failu
     store
         .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![],

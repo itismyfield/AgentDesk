@@ -32,7 +32,8 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey,
-    HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
+    HostedOwner, HostedRecord, HostedState, HostedTransitionError, bind_pg,
+    load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::{
@@ -47,7 +48,7 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunch, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch, launch_herdr_session,
+    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, clear_epoch,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::cancel_token_claude_interrupt::{
@@ -161,6 +162,8 @@ pub struct HerdrTurn<'a> {
     pub force_fresh: bool,
     pub system_prompt: Option<&'a str>,
     pub model: Option<&'a str>,
+    /// The saved ultra choice takes effect when a Herdr pane starts.
+    pub effort: Option<&'a str>,
     /// The hook receiver a launch reports to; only a launch needs it.
     pub hook_endpoint: Option<String>,
     pub cancel: Option<Arc<CancelToken>>,
@@ -230,6 +233,8 @@ mod attached {
         pub(super) transcript: PathBuf,
         pub(super) target: HerdrTarget,
         pub(super) bound: bool,
+        /// The new process emitted its own SessionStart(resume) before this attachment.
+        pub(super) resumed: bool,
         pub(super) awaiting_clear: bool,
         /// The record's socket and pane, which the gate fences as `socket#pane`.
         pub(super) physical: Option<(String, String)>,
@@ -251,6 +256,7 @@ pub fn owned_prompt_for_tests(
         transcript,
         target: gate(record)?,
         bound: true,
+        resumed: false,
         awaiting_clear: false,
         physical: physical(record),
     };
@@ -273,6 +279,7 @@ pub fn observe_cold_prompt_for_tests(
             transcript,
             target: gate(record)?,
             bound: false,
+            resumed: false,
             awaiting_clear: false,
             physical: physical(record),
         },
@@ -332,6 +339,14 @@ pub fn execute(
             }
             _ => (launched_source(&turn, &runtime, ports)?, Lineage::Created),
         };
+        if attached.bound {
+            runtime.block_on(bind_once_logged(&turn, &attached.nonce));
+        }
+        if attached.resumed {
+            let _ = sender.send(StreamMessage::ProviderProcessResumed {
+                session_id: attached.session_id.clone(),
+            });
+        }
         let notice = ports.hold_notice();
         prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender)
     })
@@ -363,6 +378,7 @@ fn bound_source(
         transcript: PathBuf::from(binding.output_path),
         target,
         bound: true,
+        resumed: false,
         awaiting_clear: false,
         physical: physical(record),
     })
@@ -446,6 +462,7 @@ fn cleared_source(
         transcript,
         target,
         bound: true,
+        resumed: false,
         awaiting_clear: true,
         physical: physical(record),
     })
@@ -539,11 +556,21 @@ pub fn release_hold(nonce: &str) -> HoldRelease {
 /// Unlinks the same validated nonce path for ordinary and durable hold release.
 pub fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     let path = hold_path(nonce)?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok((path, true)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((path, false)),
+    unlink_path(&path).map(|removed| (path, removed))
+}
+
+/// Removes one hold-owned file; an absent file is already removed.
+pub(crate) fn unlink_path(path: &Path) -> Result<bool, String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// Logs, once per process, every input hold still in flight past its warning age.
+pub fn warn_long_in_flight_holds() {
+    hold_resolve::warn_long_in_flight();
 }
 
 /// Each held nonce and when its hold was recorded, from a v1 time or a v2 record.
@@ -711,7 +738,7 @@ fn attach(
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
     nonce: &str,
-    session_id: &str,
+    (session_id, resumed): (&str, bool),
 ) -> Result<Attached, String> {
     let record = match runtime.block_on(load(turn.pool, &turn.owner)) {
         HostedLookup::Found(found) => match found.record {
@@ -738,6 +765,7 @@ fn attach(
         transcript,
         target,
         bound,
+        resumed,
         awaiting_clear: false,
         physical: physical(&record),
     })
@@ -826,7 +854,14 @@ impl HerdrTurnLines {
     }
 
     pub(crate) fn process(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
-        if is_turn_prompt(line) {
+        let json = serde_json::from_str::<serde_json::Value>(line).ok();
+        if json
+            .as_ref()
+            .is_some_and(crate::services::tui_turn_state::claude_sidechain_record)
+        {
+            return false;
+        }
+        if json.as_ref().is_some_and(is_root_prompt) {
             if self.prompt_seen {
                 self.mixed |= self.terminal().is_none();
             } else {
@@ -836,7 +871,7 @@ impl HerdrTurnLines {
                 self.stream.final_result = None;
             }
         } else if !self.prompt_seen {
-            self.mixed |= is_turn_output(line);
+            self.mixed |= json.as_ref().is_some_and(is_root_output);
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
     }
@@ -877,23 +912,28 @@ pub fn herdr_terminal_frame(
 
 /// An assistant or result record: a turn's own output, never metadata.
 fn is_turn_output(line: &str) -> bool {
-    let json = serde_json::from_str::<serde_json::Value>(line).ok();
-    let kind = json.as_ref().and_then(|json| json.get("type")?.as_str());
-    matches!(kind, Some("assistant" | "result"))
+    serde_json::from_str(line).is_ok_and(|json| is_root_output(&json))
+}
+
+fn is_root_output(json: &serde_json::Value) -> bool {
+    !crate::services::tui_turn_state::claude_sidechain_record(json)
+        && matches!(json["type"].as_str(), Some("assistant" | "result"))
 }
 
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
 fn is_turn_prompt(line: &str) -> bool {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(line) else {
-        return false;
-    };
-    if json.get("type").and_then(|kind| kind.as_str()) != Some("user")
+    serde_json::from_str(line).is_ok_and(|json| is_root_prompt(&json))
+}
+
+fn is_root_prompt(json: &serde_json::Value) -> bool {
+    if crate::services::tui_turn_state::claude_sidechain_record(json)
+        || json.get("type").and_then(|kind| kind.as_str()) != Some("user")
         || json.get("isMeta").and_then(|meta| meta.as_bool()) == Some(true)
-        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(&json)
+        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(json)
         || crate::services::tui_turn_state::envelope_is_turn_end_terminator(
             &ProviderKind::Claude,
-            &json,
+            json,
         )
     {
         return false;
@@ -929,10 +969,17 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
         return false;
     };
     let bound = bind_pg(turn.pool, &observed, &turn.owner, nonce).await;
-    if bound != Ok(HostedCasOutcome::Written) {
+    let own_bound = matches!(
+        bound,
+        Ok(HostedCasOutcome::Written)
+            | Err(HostedTransitionError::NotAllowed(Some(HostedState::Bound)))
+    );
+    if !own_bound {
         tracing::warn!(logical, ?bound, "herdr turn: row not bound");
+    } else if let Err(error) = handoff::promote_auth(turn, observed.session_id(), nonce).await {
+        tracing::warn!(logical, %error, "herdr turn: approved auth not published");
     }
-    bound == Ok(HostedCasOutcome::Written)
+    own_bound
 }
 
 mod live_reader;
@@ -944,6 +991,7 @@ use live_reader::read_to_provider_terminal;
 pub use retry_probe::take as take_retry_probe;
 pub mod start_offset;
 mod terminal_replay;
+pub use terminal_replay::closed_own_turn;
 pub use terminal_replay::{
     EndedTurn, Terminal, TurnOutput, TurnRead, closed_turn_read, ended_turn, ended_turn_read,
     replay_herdr_turn,

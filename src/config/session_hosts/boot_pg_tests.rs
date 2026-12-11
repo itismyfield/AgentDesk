@@ -1,8 +1,10 @@
-use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore};
+use crate::config::session_hosts::approval_store::{ApprovalStore, FileApprovalStore, Loaded};
 use crate::config::session_hosts::migration::{self, NoHoldStore, PgRows, RowSource};
 use crate::config::session_hosts::{self, BootSessionHosts};
+use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+use crate::db::postgres;
 
 fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
     serde_json::from_value(serde_json::json!({
@@ -74,51 +76,94 @@ async fn herdr_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> se
     body["herdr"].clone()
 }
 
+// Copied migrations keep their installation timestamps. A fresh run leaves a new ledger.
+async fn migration_run(pool: &sqlx::PgPool) -> String {
+    sqlx::query_scalar(
+        "SELECT md5(string_agg(version::text || ':' || extract(epoch FROM installed_on)::text,
+                               ',' ORDER BY version))
+         FROM _sqlx_migrations",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("read applied migration ledger")
+}
+
 // Exercise the server-owned boot boundaries in isolated children; neither installs global state in the parent.
 #[test]
 fn boot_entries_select_approved_hosts_pg() {
     const CELL: &str = "ADK_TEST_HOSTS_BOOT_CELL";
-    let Ok(cell) = std::env::var(CELL) else {
-        for entry in ["dcserver", "runserver", "cli"] {
-            for scenario in [
-                "first",
-                "unchanged",
-                "unchanged-not-durable",
-                "refused",
-                "removed-agent",
-                "unreadable",
-                "no-pool",
-            ] {
-                let output = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "bootstrap::tests::boot_entries_select_approved_hosts_pg",
-                        "--nocapture",
-                    ])
-                    .env(CELL, format!("{entry}:{scenario}"))
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{entry}:{scenario}\n{}\n{}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
-            }
-        }
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let root = crate::config::runtime_root().unwrap();
-    let (entry, scenario) = cell.split_once(':').unwrap();
+    const MIGRATION_RUN: &str = "boot-migration-run=";
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
+    let Ok(cell) = std::env::var(CELL) else {
+        runtime.block_on(async {
+            let template = TestPostgresDb::create().await;
+            let pool = template.connect_and_migrate().await;
+            let mut runs = std::collections::BTreeSet::from([migration_run(&pool).await]);
+            pool.close().await;
+            for entry in ["dcserver", "runserver", "cli"] {
+                for scenario in [
+                    "first",
+                    "unchanged",
+                    "unchanged-not-durable",
+                    "refused",
+                    "removed-agent",
+                    "unreadable",
+                    "no-pool",
+                ] {
+                    let output = template
+                        .with_clone_for_child(|database| {
+                            std::process::Command::new(std::env::current_exe().unwrap())
+                                .args([
+                                    "--exact",
+                                    "bootstrap::tests::boot_entries_select_approved_hosts_pg",
+                                    "--nocapture",
+                                ])
+                                .env(CELL, format!("{entry}:{scenario}:{database}"))
+                                .output()
+                                .unwrap()
+                        })
+                        .await;
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    assert!(
+                        output.status.success(),
+                        "{entry}:{scenario}\n{stdout}\n{}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    assert!(stdout.contains("1 passed; 0 failed"));
+                    let run = stdout
+                        .lines()
+                        .find_map(|line| line.strip_prefix(MIGRATION_RUN))
+                        .expect("child reports its applied migration ledger");
+                    runs.insert(run.to_owned());
+                }
+            }
+            template.drop().await;
+            assert_eq!(runs.len(), 1, "the 21 cells share one migration run");
+            println!("boot cells passed=21 migration_runs={}", runs.len());
+        });
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
+    let (entry, rest) = cell.split_once(':').unwrap();
+    let (scenario, database) = rest.split_once(':').unwrap();
+    let suffix = database.strip_prefix("agentdesk_db_auto_queue_").unwrap();
+    assert_eq!(
+        uuid::Uuid::try_parse(suffix).unwrap().simple().to_string(),
+        suffix
+    );
     runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let base = postgres::postgres_test_database_url_base().expect("boot test postgres base");
+        let pool = postgres::connect_test_pool_with_max_connections(
+            &format!("{base}/{database}"),
+            "boot session hosts",
+            4,
+        )
+        .await
+        .unwrap();
         let mut old_config = config(&root, "old.sock");
         if matches!(scenario, "first" | "unchanged" | "unchanged-not-durable") {
             // The installed snapshot must keep the source shape used by existing equality consumers.
@@ -128,9 +173,15 @@ fn boot_entries_select_approved_hosts_pg() {
                 .get_mut("herdr.default")
                 .unwrap()
                 .execution_node = " test-node ".into();
-            for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
-                let endpoint = herdr.channels.remove(raw).unwrap();
-                herdr.channels.insert(padded.into(), endpoint);
+            if scenario == "first" {
+                herdr.channels.clear();
+                herdr.default_endpoint = Some("herdr.default".into());
+                old_config.session_hosts.tmux_channels.push("42".into());
+            } else {
+                for (raw, padded) in [("41", " 41"), ("42", "42 ")] {
+                    let endpoint = herdr.channels.remove(raw).unwrap();
+                    herdr.channels.insert(padded.into(), endpoint);
+                }
             }
         }
         let mut candidate = old_config.clone();
@@ -157,6 +208,12 @@ fn boot_entries_select_approved_hosts_pg() {
         }
         if matches!(scenario, "refused" | "removed-agent") {
             seed(&pool, &root, HostedState::Bound, true, 41).await;
+        }
+        if scenario == "refused" {
+            let herdr = &mut candidate.session_hosts.herdr;
+            herdr.channels.clear();
+            herdr.default_endpoint = Some("herdr.default".into());
+            candidate.session_hosts.tmux_channels.push("42".into());
         }
         if scenario == "removed-agent" {
             candidate.agents.clear();
@@ -246,6 +303,34 @@ fn boot_entries_select_approved_hosts_pg() {
         });
         let health = herdr_health(&candidate, &pool).await;
         assert_eq!(health["restart_required"], false);
+        if scenario == "first" {
+            use crate::services::provider::ProviderKind::{Claude, Codex};
+            use crate::services::session_host::surface_policy::{
+                Relation, force_relation_for_test,
+            };
+            use crate::services::turn_host::{TurnHost, for_observation};
+            let vacant = Some("no-such-session");
+            assert_eq!(health["configured_channels"], serde_json::json!(["41"]));
+            assert!(matches!(
+                for_observation(Some(&pool), &Claude, 41, vacant).await,
+                TurnHost::Herdr(_)
+            ));
+            assert!(matches!(
+                for_observation(Some(&pool), &Codex, 42, vacant).await,
+                TurnHost::Tmux
+            ));
+            let _thread = force_relation_for_test(43, Relation::Child { parent: 41 });
+            assert!(matches!(
+                for_observation(Some(&pool), &Claude, 43, vacant).await,
+                TurnHost::Tmux
+            ));
+            if entry != "cli" {
+                let Loaded::Known(approved, None) = store.load() else {
+                    panic!("boot did not save the resolved default assignment");
+                };
+                assert_eq!(approved.channels(), old.channels());
+            }
+        }
         match scenario {
             "first" | "unchanged" => {
                 assert!(health.get("migration").is_none());
@@ -282,6 +367,21 @@ fn boot_entries_select_approved_hosts_pg() {
                 };
                 assert_eq!(health["migration_refused"], entry != "cli");
                 assert_eq!(health["migration"]["reason"], reason);
+                if scenario == "refused" {
+                    assert_eq!(
+                        health["configured_channels"],
+                        serde_json::json!(["41", "42"])
+                    );
+                    assert_eq!(
+                        health["candidate_channels"],
+                        serde_json::json!({"41": "herdr.default"})
+                    );
+                    let mut edited = candidate.clone();
+                    edited.agents.clear();
+                    assert_eq!(herdr_health(&edited, &pool).await["restart_required"], true);
+                } else {
+                    assert_eq!(health["candidate_channels"], serde_json::json!({}));
+                }
                 let before = std::fs::read(store.0.as_ref().unwrap().join("current.json")).unwrap();
                 let cli = migration::select(
                     BootSessionHosts::from_config(&candidate).unwrap(),
@@ -326,8 +426,8 @@ fn boot_entries_select_approved_hosts_pg() {
             ),
             _ => unreachable!(),
         }
+        println!("{MIGRATION_RUN}{}", migration_run(&pool).await);
         pool.close().await;
-        db.drop().await;
     });
 }
 

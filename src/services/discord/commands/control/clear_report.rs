@@ -38,13 +38,35 @@ pub(in crate::services::discord) struct ClearReport {
     pub(super) failed: Vec<&'static str>,
     /// The session transition stayed held past its wait, so the clear went ahead without it.
     pub(super) transition_busy: bool,
+    pub(super) turn_removed: bool,
     pub(super) stop_unconfirmed: bool,
     pub(super) end_unconfirmed: bool,
+    pub(super) previous_session_unconfirmed: bool,
     /// The waiting messages the clear discarded; `None` when the mailbox could not say.
     pub(super) discarded: Option<BTreeSet<MessageId>>,
 }
 
 impl ClearReport {
+    pub(in crate::services::discord) fn stopped_turn(&self) -> bool {
+        self.turn_removed && !self.stop_unconfirmed
+    }
+
+    pub(in crate::services::discord) fn discarded_count(&self) -> Option<usize> {
+        self.discarded.as_ref().map(BTreeSet::len)
+    }
+
+    pub(in crate::services::discord) fn confirmed(&self) -> bool {
+        self.failed.is_empty()
+            && self.discarded.is_some()
+            && !self.transition_busy
+            && !self.stop_unconfirmed
+            && !self.end_unconfirmed
+            && !matches!(
+                self.execution,
+                Some(ExecutionCleanup::Held(_) | ExecutionCleanup::Pending(_))
+            )
+    }
+
     /// One line naming every cause, or none when the clear left nothing behind.
     pub(in crate::services::discord) fn warning(&self) -> Option<String> {
         let kept = self
@@ -65,11 +87,19 @@ impl ClearReport {
         let busy = self.transition_busy.then_some(busy_message);
         let stop = self.stop_unconfirmed.then_some(STOP_UNCONFIRMED);
         let end = self.end_unconfirmed.then_some(END_UNCONFIRMED);
-        let causes: Vec<&str> = [kept, saved, busy, stop, end]
+        let previous = self
+            .previous_session_unconfirmed
+            .then_some("직전 세션 식별값을 확인하지 못했어요.");
+        let causes: Vec<&str> = [kept, saved, busy, stop, end, previous]
             .into_iter()
             .flatten()
             .collect();
         (!causes.is_empty()).then(|| format!("⚠️ {}", causes.join(" ")))
+    }
+
+    pub(super) fn note_previous_session_error(&mut self, error: &str) {
+        tracing::warn!(%error, "clear could not capture the previous provider session");
+        self.previous_session_unconfirmed = true;
     }
 
     /// The cleared notice, the discarded count, and the warning line under them.
@@ -120,6 +150,7 @@ impl ClearReport {
     /// Takes the mailbox clear's write outcome and the queued and marker ids it discarded, each
     /// source id once, without the active or starting turn's.
     pub(super) fn absorb(&mut self, cleared: &ClearChannelResult) {
+        self.turn_removed = cleared.removed_token.is_some();
         self.retried.extend_from_slice(&cleared.persistence.retried);
         self.failed.extend_from_slice(&cleared.persistence.failed);
         self.discarded = (!cleared.persistence.count_unknown).then(|| {

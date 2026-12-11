@@ -147,7 +147,7 @@ it("upgrades single-avatar rows on mouse hover and clears hover on leave, blur, 
   expect(persona().getAttribute("data-persona-motion")).toBe("blink");
 });
 
-it("scopes hover to individual avatars inside multi-avatar buttons (department/fold stacks)", async () => {
+it("scopes hover to individual avatars inside multi-avatar buttons", async () => {
   const target = await render(
     <button type="button">
       <AgentPersona agent={idleAgent} size={24} />

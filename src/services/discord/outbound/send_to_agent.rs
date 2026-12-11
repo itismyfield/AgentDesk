@@ -8,13 +8,13 @@
 //!
 //! Behavior is unchanged from the prior in-`health` implementation: this
 //! is a pure move/regroup. Delivery still flows through
-//! `outbound::send_gate::send_message_with_backends` (also re-exported as
-//! `health::send_message_with_backends` for compatibility).
+//! `outbound::send_gate::send_message_with_backends_and_delivery_options`.
 
 use sqlx::PgPool;
 
-use super::send_gate::send_message_with_backends;
+use super::send_gate::{ManualOutboundOptions, send_message_with_backends_and_delivery_options};
 use crate::domain::bot_role::UtilityBotRole;
+use crate::services::discord::announce_audit::AnnounceActor;
 use crate::services::discord::session_notice::ChannelRuntimeHttp;
 use crate::services::discord::shared_state::health_ports::RuntimeHealth;
 
@@ -75,6 +75,7 @@ pub async fn handle_send_to_agent(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
     pg_pool: Option<&PgPool>,
     body: &str,
+    audit_actor: AnnounceActor,
 ) -> (&'static str, String) {
     let request = match parse_send_to_agent_body(body) {
         Ok(request) => request,
@@ -87,7 +88,7 @@ pub async fn handle_send_to_agent(
     };
 
     let target = format!("agent:{}", request.role_id);
-    send_message_with_backends(
+    send_message_with_backends_and_delivery_options(
         registry,
         pg_pool,
         &target,
@@ -95,6 +96,11 @@ pub async fn handle_send_to_agent(
         "system",
         request.mode.alias(),
         None,
+        None,
+        ManualOutboundOptions {
+            announce_audit_actor: (request.mode == UtilityBotRole::Announce).then_some(audit_actor),
+            ..Default::default()
+        },
     )
     .await
 }

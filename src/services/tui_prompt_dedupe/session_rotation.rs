@@ -344,23 +344,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn drain_progress_resets_the_stall_counter_and_stall_accumulates() {
-        let _serial = serial();
-        record_claude_session_rotation(rotation("pane", "/tmp/a.jsonl", "/tmp/b.jsonl"));
-
-        assert_eq!(record_rotation_drain_progress("pane", 0), 1);
-        assert_eq!(record_rotation_drain_progress("pane", 0), 2);
-        assert_eq!(
-            record_rotation_drain_progress("pane", 64),
-            0,
-            "an advancing frontier means the pre-rotation tail is still draining"
-        );
-        assert_eq!(record_rotation_drain_progress("pane", 64), 1);
-        assert!(clear_claude_session_rotation("pane"));
-        assert!(claude_session_rotation_for_tmux("pane").is_none());
-    }
-
     /// P1-A. The settle pass retires the rotation record on its FIRST ~500ms
     /// tick (a `/clear` leaves no inflight to drain, so the plan is
     /// `RebindOnly`), while the rehydration pass that consumes the adopted id
@@ -389,29 +372,5 @@ mod tests {
              read by a slower poll and is what stops the launch script from \
              reverting delivery to the frozen transcript"
         );
-    }
-
-    /// The authority is refreshed by hooks that record no rotation at all (the
-    /// already-adopted early return), so it does not depend on a rotation
-    /// happening to be in flight.
-    #[test]
-    fn the_adopted_authority_is_writable_without_a_rotation_record() {
-        let _serial = serial();
-        record_hook_adopted_claude_session_id("pane", "hook-uuid");
-        assert!(claude_session_rotation_for_tmux("pane").is_none());
-        assert_eq!(
-            hook_adopted_claude_session_id("pane").as_deref(),
-            Some("hook-uuid")
-        );
-
-        record_hook_adopted_claude_session_id("pane", "  ");
-        assert_eq!(
-            hook_adopted_claude_session_id("pane").as_deref(),
-            Some("hook-uuid"),
-            "a blank payload id must not erase a real one"
-        );
-
-        assert!(forget_hook_adopted_claude_session_id("pane"));
-        assert!(hook_adopted_claude_session_id("pane").is_none());
     }
 }

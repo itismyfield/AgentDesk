@@ -45,20 +45,14 @@ struct PaneArmState {
     last_window_source: Option<CompactWindowSource>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CompactWindowSource {
-    Proven,
-    FallbackMax,
-}
-
-impl CompactWindowSource {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Proven => "proven",
-            Self::FallbackMax => "fallback_max",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CompactWindowSource {
+        Proven => "proven",
+        FallbackMax => "fallback_max",
     }
-}
+    fn as_str(self) -> &'static str
+);
 
 impl PaneArmState {
     fn fresh() -> Self {

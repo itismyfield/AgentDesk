@@ -13,6 +13,7 @@ use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, ShadowProvider, SourceBinding,
 };
+use crate::services::tui_turn_state::TuiTurnState;
 
 pub mod native;
 mod queued;
@@ -80,6 +81,8 @@ pub struct InputFacts {
     /// Whether the last close was an interrupt, kept only when this reader read an opener first, so
     /// every receipt of that turn lies in what it read.
     last_close_aborted: Option<bool>,
+    last_closed_range: Option<((u64, u64), u64)>,
+    open_range: Option<(u64, u64)>,
     opened: bool,
     local: bool,
     /// Queued inputs received and not yet run to a close.
@@ -151,6 +154,8 @@ impl InputFacts {
             carried: TurnState::Unknown,
             awaiting_boundary: false,
             last_close_aborted: None,
+            last_closed_range: None,
+            open_range: None,
             opened: false,
             local: false,
             queued: queued::QueuedInputs::default(),
@@ -241,6 +246,10 @@ impl InputFacts {
     /// read from an opener.
     pub fn last_close_aborted(&self) -> Option<bool> {
         self.last_close_aborted
+    }
+
+    pub fn last_closed_range(&self) -> Option<((u64, u64), u64)> {
+        self.last_closed_range
     }
 
     /// A queued input was received whose native run has not started, so a run is still owed.
@@ -351,6 +360,8 @@ impl InputFacts {
             self.opened = false;
             self.local = false;
             self.last_close_aborted = None;
+            self.last_closed_range = None;
+            self.open_range = None;
             self.queued.closed();
             self.physical_end_id = Some(end_id);
             self.physical_snapshot = snapshot.cloned();
@@ -461,7 +472,7 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in classify(self.binding.provider, &value) {
+            for fact in scoped_facts(&self.binding, &self.state, &value) {
                 self.saw_turn_evidence |= !matches!(fact, RecordFact::Prompt(false, _));
                 // A foreign closer cannot release this channel's running parent turn.
                 if let (RecordFact::Idle(Some(close)), Some(open)) =
@@ -612,6 +623,7 @@ impl InputFacts {
         match &next {
             TurnState::Open { native_turn_id } => {
                 self.opened = true;
+                self.open_range = Some(range);
                 self.open_after = Some(range.1);
                 self.events.push(Ordered::Opened {
                     range,
@@ -623,6 +635,7 @@ impl InputFacts {
                 let aborted = aborted(self.binding.provider, value);
                 let opened = self.opened;
                 self.last_close_aborted = opened.then_some(aborted);
+                self.last_closed_range = self.open_range.take().map(|open| (open, range.1));
                 self.queued.closed();
                 self.events.push(Ordered::Closed {
                     range,
@@ -653,10 +666,24 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     }
 }
 
-// Claude yields Idle from a user row only for its interrupt marker; Codex names the abort.
+fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Vec<RecordFact> {
+    if binding.provider == ShadowProvider::Claude
+        && let TurnState::Open {
+            native_turn_id: Some(open),
+        } = state
+        && TuiTurnState::claude_classifier_target(value, Some(&binding.source.session_id))
+            == Some(open.as_str())
+    {
+        return vec![RecordFact::Idle(Some(open.clone()))];
+    }
+    classify(binding.provider, value)
+}
+
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     match provider {
-        ShadowProvider::Claude => value["type"] == "user",
+        ShadowProvider::Claude => {
+            value["type"] == "user" || TuiTurnState::claude_classifier_target(value, None).is_some()
+        }
         ShadowProvider::Codex => {
             value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
         }

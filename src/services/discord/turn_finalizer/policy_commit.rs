@@ -187,10 +187,6 @@ async fn run_tail(
         Some(snapshot),
         shared.as_ref(),
     );
-    let skip_reaction =
-        super::super::cleanup::relay_ownership_only_for_finalize(key, provider, Some(snapshot));
-    let relay_owner =
-        super::super::cleanup::relay_owner_kind_for_finalize(key, provider, Some(snapshot));
     let ctx = FinalizeContext {
         clear_inflight: false,
         ..FinalizeContext::bridge()
@@ -200,9 +196,9 @@ async fn run_tail(
         &event,
         ctx,
         shared,
-        "finalized",
-        skip_reaction,
-        relay_owner,
+        "turn_finalizer_policy_cleanup",
+        provider,
+        Some(snapshot),
     );
     if decision != PolicyTailDecision::Granted {
         return None;

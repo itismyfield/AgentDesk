@@ -2,7 +2,6 @@ pub(crate) use adk_engine::services::agent_channels;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
 pub use adk_engine::services::auto_queue;
-pub use adk_engine::services::automation_candidate_materializer;
 pub use adk_engine::services::campaign_execution;
 pub use adk_engine::services::codex_tmux_wrapper;
 pub use adk_engine::services::decision_gate;
@@ -23,7 +22,6 @@ pub use adk_runtime::services::codex_tui;
 pub use adk_runtime::services::cswap;
 pub(crate) use adk_runtime::services::dcserver_singleton;
 pub mod discord;
-pub(crate) use adk_engine::services::calendar_sync;
 pub use adk_engine::services::discord_config_audit;
 pub use adk_engine::services::discord_dm_reply_store;
 pub use adk_engine::services::dispatch_watchdog;
@@ -38,7 +36,6 @@ pub use adk_engine::services::health_diagnostics;
 pub(crate) use adk_engine::services::imsg_reply;
 #[cfg(test)]
 pub use adk_engine::services::issue_announcements;
-pub use adk_engine::services::kakao;
 pub use adk_engine::services::kanban;
 pub use adk_engine::services::kanban_cards;
 pub use adk_engine::services::maintenance;
@@ -63,10 +60,10 @@ pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.
     #[allow(unused_imports)]
     pub use adk_runtime::services::observability::{
-        AgentQualityEvent, AnalyticsCounterSnapshot, AnalyticsFilters, InvariantAnalyticsFilters,
-        InvariantSeverity, InvariantViolation, LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT, emit,
-        emit_agent_quality_event, emit_bridge_latency_spans, emit_dispatch_result,
-        emit_guard_fired, emit_inflight_lifecycle_event, emit_intake_latency_spans,
+        AgentQualityEvent, InvariantSeverity, InvariantViolation,
+        LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT, emit, emit_agent_quality_event,
+        emit_bridge_latency_spans, emit_dispatch_result, emit_guard_fired,
+        emit_inflight_lifecycle_event, emit_intake_latency_spans,
         emit_intake_placeholder_post_failed, emit_recovery_fired, emit_relay_delete,
         emit_relay_delete_result, emit_relay_delivery, emit_turn_cancelled,
         emit_turn_finished_with_dispatch_kind, emit_turn_started, emit_watcher_replaced, events,
@@ -91,8 +88,6 @@ pub use adk_engine::services::operator_connectors;
 pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
-pub use adk_engine::services::qwen;
-pub use adk_engine::services::qwen_tmux_wrapper;
 pub(crate) use adk_runtime::services::legacy_body_census;
 pub(crate) use adk_runtime::services::org_catalog;
 pub use adk_runtime::services::pipeline_override;
@@ -118,6 +113,7 @@ pub use adk_engine::services::scheduled_messages;
 pub(crate) use adk_engine::services::scheduling;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
+pub(crate) mod skills_manifest_audit;
 pub use adk_engine::services::slo;
 pub(crate) use adk_engine::services::stale_turn_reconciler;
 #[cfg(test)]
@@ -193,13 +189,9 @@ pub(crate) use adk_runtime::services::turn_summary_line;
 #[cfg(test)]
 pub(crate) mod krx_claude_tests;
 #[cfg(test)]
-mod krx_config_tests;
-#[cfg(test)]
 mod krx_db_b_tests;
 #[cfg(test)]
 pub(crate) mod krx_db_tests;
-#[cfg(all(test, unix))]
-mod krx_db_unix_tests;
 #[cfg(test)]
 mod provider_output_guard_tests;
 

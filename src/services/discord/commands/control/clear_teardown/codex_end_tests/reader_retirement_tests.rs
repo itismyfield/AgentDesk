@@ -124,6 +124,7 @@ pub(super) fn idle_follow_seals_generic_resolution(
         store
             .begin_fixture_era(&[pane.channel], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     policy_parent: None,
                     channel,
                     sources: vec![initial(record.source.clone(), old_len)],
@@ -249,6 +250,7 @@ pub(super) fn actual_end_retires_only_its_old_reader(pane: &Pane) {
                 initial(backlog.clone(), 0),
             ];
             store.begin_fixture_era(&[pane.channel], chrono::Utc::now(), |channel| Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel, sources: sources.clone(), initial_anchor: 100,
                 build_digest: "actual-codex-end-retirement".into(), at: chrono::Utc::now(),

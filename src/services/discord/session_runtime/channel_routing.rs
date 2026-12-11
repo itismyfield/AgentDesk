@@ -213,45 +213,73 @@ fn is_actual_thread_kind(kind: poise::serenity_prelude::ChannelType) -> bool {
 
 pub async fn resolve_runtime_channel_binding_status(
     http: &Arc<serenity::Http>,
-    channel_id: serenity::model::id::ChannelId,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
 ) -> RuntimeChannelBindingStatus {
-    if settings::has_configured_channel_binding(channel_id, None) {
-        return RuntimeChannelBindingStatus::Owned;
-    }
+    resolve_channel_binding_status(http, provider, channel_id, true).await
+}
 
-    let Ok(channel) = channel_id.to_channel(http).await else {
-        return RuntimeChannelBindingStatus::Unknown;
+/// An explicit binding can restore queued work before Discord is reachable.
+pub async fn resolve_queued_channel_binding_status(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+) -> RuntimeChannelBindingStatus {
+    resolve_channel_binding_status(http, provider, channel_id, false).await
+}
+
+async fn resolve_channel_binding_status(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    check_registered_thread_parent: bool,
+) -> RuntimeChannelBindingStatus {
+    use RuntimeChannelBindingStatus::{Owned, Unknown, Unowned};
+
+    let bindings = settings::list_registered_channel_bindings();
+    let excluded = crate::services::channel_roles::channels_owned_by_other_providers(
+        &bindings,
+        provider.as_str(),
+    );
+    let policy_channel = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
+    if excluded.contains(&channel_id.get()) || excluded.contains(&policy_channel) {
+        return Unowned;
+    }
+    let configured = |id: ChannelId| {
+        if excluded.contains(&id.get()) {
+            Unowned
+        } else if bindings
+            .iter()
+            .any(|binding| binding.channel_id == id.get())
+            || settings::has_configured_channel_binding(id, None)
+        {
+            Owned
+        } else {
+            Unowned
+        }
     };
 
-    match channel {
-        serenity::model::channel::Channel::Private(_) => RuntimeChannelBindingStatus::Owned,
-        serenity::model::channel::Channel::Guild(gc) => match gc.kind {
-            kind if is_actual_thread_kind(kind) => {
-                let Some(parent_id) = gc.parent_id else {
-                    return RuntimeChannelBindingStatus::Unowned;
-                };
-                let parent_name = match parent_id.to_channel(http).await {
-                    Ok(serenity::model::channel::Channel::Guild(parent)) => {
-                        Some(parent.name.clone())
-                    }
-                    Ok(_) => None,
-                    Err(_) => None,
-                };
-                if settings::has_configured_channel_binding(parent_id, parent_name.as_deref()) {
-                    RuntimeChannelBindingStatus::Owned
-                } else {
-                    RuntimeChannelBindingStatus::Unowned
-                }
-            }
-            _ => {
-                if settings::has_configured_channel_binding(channel_id, Some(&gc.name)) {
-                    RuntimeChannelBindingStatus::Owned
-                } else {
-                    RuntimeChannelBindingStatus::Unowned
-                }
-            }
-        },
-        _ => RuntimeChannelBindingStatus::Unowned,
+    if let Some(parent) = known_thread_parent(channel_id) {
+        return configured(ChannelId::new(parent));
+    }
+
+    let direct = configured(channel_id);
+    if direct == Owned && !check_registered_thread_parent {
+        return Owned;
+    }
+
+    match channel_id.to_channel(http).await {
+        Ok(serenity::Channel::Private(_)) => Owned,
+        Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => {
+            channel.parent_id.map_or(Unowned, |parent| {
+                remember_thread_parent(channel_id, parent);
+                configured(parent)
+            })
+        }
+        Ok(serenity::Channel::Guild(_)) => direct,
+        Ok(_) => Unowned,
+        Err(_) if direct == Owned => Owned,
+        Err(_) => Unknown,
     }
 }
 
@@ -302,19 +330,71 @@ pub async fn resolve_thread_parent(
     http: &Arc<serenity::Http>,
     channel_id: serenity::model::id::ChannelId,
 ) -> Option<(serenity::model::id::ChannelId, Option<String>)> {
-    let channel = channel_id.to_channel(http).await.ok()?;
-    let serenity::model::channel::Channel::Guild(gc) = channel else {
+    thread_parent_from_read(http, channel_id, channel_id.to_channel(http).await.ok()?).await
+}
+
+/// Reuses the routing read from this provider's Discord client to record the relationship.
+pub async fn resolve_thread_parent_and_record(
+    http: &Arc<serenity::Http>,
+    channel_id: serenity::ChannelId,
+) -> Option<(serenity::ChannelId, Option<String>)> {
+    let read = channel_id.to_channel(http).await;
+    record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
+    thread_parent_from_read(http, channel_id, read.ok()?).await
+}
+
+/// An expired channel read leaves its relationship unresolved. The optional parent name shares
+/// the deadline but has no bearing on a relationship Discord already confirmed.
+pub(in crate::services::discord) async fn resolve_rebind_thread_parent(
+    http: &Arc<serenity::Http>,
+    channel_id: serenity::ChannelId,
+    timeout: std::time::Duration,
+) -> Result<Option<(serenity::ChannelId, Option<String>)>, tokio::time::error::Elapsed> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let read = match tokio::time::timeout_at(deadline, channel_id.to_channel(http)).await {
+        Ok(read) => read,
+        Err(error) => {
+            record_thread_parent_read(channel_id, Err(error.to_string()));
+            return Err(error);
+        }
+    };
+    record_thread_parent_read(channel_id, read.as_ref().map_err(ToString::to_string));
+    tokio::time::timeout_at(deadline, async {
+        thread_parent_from_read(http, channel_id, read.ok()?).await
+    })
+    .await
+}
+
+fn record_thread_parent_read(
+    channel_id: serenity::ChannelId,
+    checked: Result<&serenity::Channel, String>,
+) {
+    if let Err(detail) =
+        crate::services::tui_o::cutover::record_discord_channel_read(channel_id.get(), checked)
+    {
+        tracing::debug!(
+            channel_id = channel_id.get(),
+            detail,
+            "Discord thread relation unresolved"
+        );
+    }
+}
+
+async fn thread_parent_from_read(
+    http: &Arc<serenity::Http>,
+    channel_id: serenity::ChannelId,
+    read: serenity::Channel,
+) -> Option<(serenity::ChannelId, Option<String>)> {
+    let serenity::Channel::Guild(gc) = read else {
         return None;
     };
-    match gc.kind {
-        kind if is_actual_thread_kind(kind) => {
-            let parent_id = gc.parent_id?;
-            remember_thread_parent(channel_id, parent_id);
-            let parent_name = resolve_channel_name(http, parent_id).await.ok().flatten();
-            Some((parent_id, parent_name))
-        }
-        _ => None,
+    if gc.id != channel_id || !is_actual_thread_kind(gc.kind) {
+        return None;
     }
+    let parent_id = gc.parent_id.filter(|parent| *parent != channel_id)?;
+    remember_thread_parent(channel_id, parent_id);
+    let parent_name = resolve_channel_name(http, parent_id).await.ok().flatten();
+    Some((parent_id, parent_name))
 }
 
 /// The thread's parent as an automatic check needs it: a channel that is no thread reads `None`,

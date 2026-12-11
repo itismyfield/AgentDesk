@@ -1,3 +1,5 @@
+use super::discord_checks::discord_bot_check_from_health;
+use super::report_assembly::build_report;
 use super::*;
 use CheckStatus::{Fail, Pass, Warn};
 use stale_mailbox_repair::apply_stale_mailbox_fixes_with_post;
@@ -84,6 +86,36 @@ fn snapshot(body: Value) -> HealthSnapshot {
         body: Some(body),
         error: None,
     }
+}
+
+#[test]
+fn provider_bindings_module_preserves_health_evidence() {
+    let cfg = config::Config::default();
+    let health = snapshot(json!({
+        "providers": [
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": true},
+            {"name": "slack", "connected": false},
+            {"name": "discord", "connected": false},
+        ]
+    }));
+
+    let check = super::provider_bindings::check_provider_bindings(&cfg, &health);
+
+    assert_eq!(check.id, "provider_bindings");
+    assert_eq!(check.status, Warn);
+    assert_eq!(check.severity, Severity::Warning);
+    assert_eq!(
+        check.evidence,
+        Some(json!({
+            "bindings": [],
+            "duplicate_providers": ["discordx2", "slackx2"],
+            "disconnected_providers": ["discord", "slack"],
+            "missing_channels": [],
+            "missing_runtime_providers": [],
+            "missing_auth_hints": [],
+        }))
+    );
 }
 
 fn replace(body: &mut Value, key: &str, value: Option<Value>) {
@@ -189,7 +221,7 @@ fn observations_preserve_unmeasured_diagnostics() {
     ] {
         let mut body = fixture();
         replace(&mut body, "degraded_reasons", value);
-        let check = check_degraded_reasons(&snapshot(body.clone()));
+        let check = runtime_checks::check_degraded_reasons(&snapshot(body.clone()));
         assert_eq!(check.status, expected, "{body}");
         if !field.is_empty() {
             assert_eq!(check.fix_safety, FixSafety::NotFixable);
@@ -197,7 +229,7 @@ fn observations_preserve_unmeasured_diagnostics() {
             assert!(check.detail.contains("unmeasured"));
             let mut degraded = body.clone();
             degraded["status"] = json!("degraded");
-            let server = check_server_running(&snapshot(degraded.clone()));
+            let server = runtime_checks::check_server_running(&snapshot(degraded.clone()));
             assert!(server.detail.contains("unmeasured"));
             assert!(
                 server
@@ -213,7 +245,10 @@ fn observations_preserve_unmeasured_diagnostics() {
                     .contains("unmeasured")
             );
         }
-        assert_eq!(check_server_running(&snapshot(body.clone())).status, Pass);
+        assert_eq!(
+            runtime_checks::check_server_running(&snapshot(body.clone())).status,
+            Pass
+        );
         assert_eq!(
             discord_bot_check_from_health("injected", &body).status,
             Pass
@@ -413,7 +448,7 @@ fn repair_response_report(response: Value, run_context: RunContext) -> DoctorRep
         });
     assert_eq!(calls, 1, "exactly one initial POST, no retry");
     assert_eq!(actions.len(), 1);
-    build_json_report(&options, &[], &actions)
+    build_report(&options, &[], &actions)
 }
 
 #[test]
@@ -587,7 +622,7 @@ fn reason_aggregation_and_human_checks_preserve_safety_restrictions() {
         "inspect the response",
     )
     .with_fix_safety(FixSafety::SafeIdleTmuxRepair);
-    let report = build_json_report(
+    let report = build_report(
         &repair_response_options(RunContext::ManualCli),
         &[check],
         &[],
@@ -699,6 +734,99 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg() {
+    use crate::services::discord::health::HealthRegistry;
+    use adk_discord::services::discord::inflight;
+    use poise::serenity_prelude::ChannelId;
+    use tower::ServiceExt;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let registry = std::sync::Arc::new(HealthRegistry::new());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    registry
+        .register("claude".to_string(), shared.clone())
+        .await;
+    let healthy = 6_871_300_101;
+    let stale = 6_871_300_102;
+    shared.mailboxes.handle(ChannelId::new(healthy));
+    shared.mailboxes.handle(ChannelId::new(stale));
+    let row = inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        stale,
+        None,
+        7,
+        stale + 1,
+        stale + 2,
+        "recover an unfinished turn".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    inflight::save_inflight_state_create_new(&row).unwrap();
+
+    let mut config = crate::config::Config::default();
+    config.policies.hot_reload = false;
+    let events = crate::eventbus::new_broadcast();
+    let app = crate::server::routes::api_router_with_pg(
+        crate::ke_engine_test_host::policy_engine(&config).unwrap(),
+        config,
+        events.clone(),
+        crate::eventbus::spawn_batch_flusher(events),
+        Some(registry),
+        Some(pool.clone()),
+    );
+    let mut request = axum::http::Request::builder()
+        .uri("/health/detail")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.1:8791".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    let response = app.oneshot(request).await.unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let rows = body["mailboxes"]
+        .as_array()
+        .expect("detail includes mailbox observations");
+    for (channel, inflight) in [(healthy, false), (stale, true)] {
+        let row = rows
+            .iter()
+            .find(|row| row["channel_id"] == json!(channel))
+            .unwrap();
+        assert!(row.get("tmux_present").is_none() && row.get("process_present").is_none());
+        assert_eq!(row["inflight_state_present"], inflight);
+    }
+
+    let findings = mailbox::classify_mailbox_findings(&body);
+    let [finding] = findings.as_slice() else {
+        panic!("expected one stale mailbox: {findings:?}")
+    };
+    assert_eq!(finding.id, "stale_watcher_inflight_without_active_turn");
+    assert_eq!(finding.evidence["mailbox"]["channel_id"], stale);
+    assert!(finding.live_work_present.is_err());
+    assert!(finding.request.is_none());
+
+    let snapshot = snapshot(body);
+    let checks = check_mailbox_consistency(&snapshot);
+    assert_eq!(checks[0].fix_safety, FixSafety::NotFixable);
+    let actions = apply_stale_mailbox_fixes_with_post(
+        &snapshot,
+        &repair_response_options(RunContext::ManualCli),
+        |_, _| panic!("unmeasured Herdr execution must not request repair"),
+    );
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].safety_gate, "measurement_unavailable");
+    pool.close().await;
+    db.drop().await;
+}
+
 /// An unanswered snapshot read withholds the active count as a warning whatever its excess, and
 /// that warning repairs nothing; a complete count's excess and each row's own finding still stand.
 #[test]
@@ -796,7 +924,7 @@ fn unanswered_snapshot_read_withholds_only_the_active_count() {
                 );
                 // `ok` means no failure, so a withheld count leaves it true and stays a warning.
                 let report =
-                    serde_json::to_value(build_json_report(&options, &checks, &actions)).unwrap();
+                    serde_json::to_value(build_report(&options, &checks, &actions)).unwrap();
                 let warned: Vec<_> = report["checks"]
                     .as_array()
                     .unwrap()

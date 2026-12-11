@@ -454,7 +454,8 @@ mod tests {
             "MEMENTO_ACCESS_KEY",
             std::ffi::OsStr::new("memento-test-key"),
         );
-        let (_, default) = crate::config::default_memento_mcp_server().expect("key is set");
+        let (_, default): (_, crate::config::mcp_values::McpServerConfig) =
+            crate::config::default_memento_mcp_server().expect("key is set");
         let dir = tempfile::tempdir().unwrap();
         let saved_url = |case: &str, extra: &str| {
             let path = dir.path().join(case).join("agentdesk.yaml");

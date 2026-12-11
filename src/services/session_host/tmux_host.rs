@@ -50,6 +50,8 @@ pub fn tmux_key_name(key: HostKey) -> &'static str {
         HostKey::CtrlS => "C-s",
         HostKey::Left => "Left",
         HostKey::Right => "Right",
+        HostKey::Up => "Up",
+        HostKey::Down => "Down",
         HostKey::Backspace => "BSpace",
     }
 }
@@ -110,7 +112,7 @@ impl TmuxHost {
         tmux::has_live_pane(name)
     }
 
-    pub(crate) fn pane_liveness(&self, name: &str) -> tmux::PaneLiveness {
+    pub fn pane_liveness(&self, name: &str) -> tmux::PaneLiveness {
         tmux::pane_liveness(name)
     }
 

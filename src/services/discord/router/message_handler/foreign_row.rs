@@ -90,6 +90,7 @@ pub(super) async fn admit(
     }
     let reason = "foreign_row_start_deferred";
     if defer_unstarted_turn(shared, provider, state, cancel_token, true, reason).await {
+        crate::services::agent_recovery::recovery_wakeup(provider).notify_one();
         return Ok(false);
     }
     Err(format!(

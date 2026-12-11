@@ -26,10 +26,9 @@ pub(super) use self::evidence::{
 #[cfg(test)]
 pub(super) use self::ops::watcher_rollover_prefixes_to_delete_on_terminal;
 pub(super) use self::ops::{
-    FallbackPlaceholderCleanupDecision, apply_placeholder_suppression,
-    delete_nonterminal_placeholder, delete_nonterminal_placeholder_unless_delivered,
-    delete_terminal_placeholder, delete_terminal_placeholder_unless_delivered,
-    delete_watcher_rollover_frozen_prefixes, fallback_placeholder_cleanup_decision,
+    apply_placeholder_suppression, delete_nonterminal_placeholder,
+    delete_nonterminal_placeholder_unless_delivered, delete_terminal_placeholder,
+    delete_terminal_placeholder_unless_delivered, delete_watcher_rollover_frozen_prefixes,
     record_placeholder_cleanup,
 };
 

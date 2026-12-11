@@ -135,7 +135,12 @@ mod tests {
         });
         let state = &runtime.states[CHANNEL];
         let lease = RecoveryLease::from_state(state);
-        assert!(!allows(state, &ProviderKind::Grok, Some("claude"), None));
+        assert!(!allows(
+            state,
+            &ProviderKind::Antigravity,
+            Some("claude"),
+            None
+        ));
         assert!(!allows(
             state,
             &ProviderKind::Codex,
@@ -166,7 +171,7 @@ mod tests {
         ));
         assert!(!allows(
             &runtime.states[CHANNEL],
-            &ProviderKind::Grok,
+            &ProviderKind::Antigravity,
             None,
             None
         ));

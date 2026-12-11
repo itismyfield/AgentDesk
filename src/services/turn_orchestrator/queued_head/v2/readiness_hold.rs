@@ -4,6 +4,8 @@
 //! 10-minute cap the owner retains the original unsent with one notice instead.
 use super::*;
 use crate::db::turns::TerminalOutcome;
+use crate::services::agents::origin_metadata::metadata_origin_id;
+use serde_json::Value;
 
 /// How long a held front waits for a ready read before the owner refuses it unsent.
 const READINESS_HOLD_MS: u64 = 10_000;
@@ -24,9 +26,79 @@ pub(super) fn uncapped(original: &PendingQueueItem) -> bool {
     original.channel_id.is_some_and(pre_key_hold_enabled)
 }
 
+fn queued_binds<'a>(
+    snapshot: &'a SnapshotV2,
+    index: usize,
+    member: &'a RefusedMember,
+) -> impl Iterator<Item = &'a AdmissionBind> {
+    snapshot.admission_binds.iter().filter(move |bind| {
+        matches!(&bind.at, BindAt::Queued { index: at, item }
+            if *at == index && *item == member.fingerprint)
+    })
+}
+
+fn execution(bind: &AdmissionBind) -> Option<&Value> {
+    bind.context.as_ref()?.execution.as_ref()
+}
+
+fn automatic_headless_start(context: &Value) -> bool {
+    context["origin"] == "headless" && !ChannelMailboxHandle::person_input(Some(context))
+}
+
+impl SnapshotV2 {
+    /// Records an owned routine's rejection for its run observer, or confirms that a known
+    /// headless automation can use the failure receipt already owed by the removal.
+    fn settle_automatic_readiness_refusal(
+        &mut self,
+        index: usize,
+        original: &PendingQueueItem,
+        reason: &str,
+        now: u64,
+    ) -> bool {
+        let member = refused::refused_member(original);
+        let start = {
+            let mut binds = queued_binds(self, index, &member);
+            binds
+                .next()
+                .filter(|_| binds.next().is_none())
+                .and_then(|bind| execution(bind).map(|context| (bind, context)))
+        };
+        let Some((bind, context)) = start else {
+            return false;
+        };
+        if context["origin"] == "routine"
+            && let Some(run_id) = context["run_id"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+        {
+            let origins = vec![run_id.to_owned()];
+            let receipt = bind.receipt.clone();
+            let rejection = (
+                source_admission::digest(context),
+                false,
+                Some(reason.to_owned()),
+            );
+            self.remember_routine_withdrawal(receipt, rejection);
+            self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
+            return true;
+        }
+        automatic_headless_start(context)
+            && matches!(context["source"].as_str(), Some("routine" | "wake-watch"))
+            && metadata_origin_id(context.get("metadata")).is_some()
+    }
+}
+
 impl ReadinessHold {
     fn cap_at(&self) -> u64 {
         self.started_at_ms.saturating_add(HOLD_DEADLINE_MS)
+    }
+
+    fn first_key_due(&self, original: &PendingQueueItem) -> Option<u64> {
+        if uncapped(original) {
+            self.cold_pane.as_ref().map(|_| self.cap_at())
+        } else {
+            Some(self.due_at_ms)
+        }
     }
 
     /// Matches only the surviving prefix of the first held unit, excluding its front.
@@ -78,7 +150,9 @@ impl Owner {
         self.hold_front(front)?;
         let member = refused::refused_member(&front.1);
         let held = self.snapshot.hold_for_member(&member);
-        if let Some(hold) = held.filter(|hold| hold.identity_held_at_ms.is_some()) {
+        if let Some(hold) =
+            held.filter(|hold| hold.identity_held_at_ms.is_some() || hold.cold_pane.is_some())
+        {
             return Ok(hold.clone());
         }
         let mut next = self.snapshot.clone();
@@ -120,7 +194,7 @@ impl Owner {
             return Err("not the owner's unattempted front".into());
         }
         let mut next = self.snapshot.clone();
-        match uncapped(&front.1) {
+        match uncapped(&front.1) || hold.cold_pane.is_some() {
             true => (next.readiness_holds.iter_mut())
                 .filter(|saved| **saved == *hold)
                 .for_each(|saved| saved.identity_held_at_ms = None),
@@ -169,6 +243,17 @@ impl Owner {
         let started = self.granted_start(&front.1).unwrap_or(now);
         self.hold_readiness(front, START_UNPROVEN, started)
             .map(drop)
+    }
+
+    /// A pre-reserve refusal keeps the clock opened by its grant, if the episode is still active.
+    #[cfg(unix)]
+    pub fn keep_pre_reserve_episode(&mut self, front: &Front) -> Result<(), String> {
+        if let Some(started) = self.granted_start(&front.1)
+            && (self.claimed(front.1.message_id, front) || self.grant_number_of(front).is_some())
+        {
+            self.hold_readiness(front, FIRST_ATTEMPT, started)?;
+        }
+        Ok(())
     }
 
     /// Ends the front's episode behind a live turn: its hold and granted start go, so a later
@@ -234,6 +319,14 @@ impl Owner {
             .is_some_and(|hold| self.awaits_boot_read(hold))
     }
 
+    /// A different execution leaves the same original waiting on its existing cap.
+    #[cfg(unix)]
+    pub fn hold_cold_execution_mismatch(&mut self, front: &Front) -> Result<(), String> {
+        self.hold_front(front)?;
+        self.finish_boot_read(&front.1);
+        Ok(())
+    }
+
     pub(super) fn finish_boot_read(&mut self, original: &PendingQueueItem) {
         if let Some(holds) = self
             .unread_boot_holds
@@ -246,7 +339,7 @@ impl Owner {
     }
 
     /// Refuses the expired front `expected` holds in one commit: its unit leaves, origins fail,
-    /// and only sources, fingerprints and one notice stay. `Ok(false)` when no longer that front.
+    /// and only sources, fingerprints and any owed notice stay. `Ok(false)` for a stale front.
     pub fn refuse_readiness_front(
         &mut self,
         expected: &ReadinessHold,
@@ -260,7 +353,14 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
+        let scheduled_receipts = next.scheduled_refusal_receipts(unit.iter(), None);
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
+        let reason = format!("readiness_deadline: {}", expected.cause);
+        let mut notice_satisfied = true;
+        for (index, original) in unit.iter().enumerate() {
+            notice_satisfied &=
+                next.settle_automatic_readiness_refusal(index, original, &reason, now);
+        }
         for item in &unit {
             next.items.remove(0);
             next.unbind_item(0);
@@ -273,10 +373,11 @@ impl Owner {
                 identity: expected.identity.clone(),
             },
             members: unit.iter().map(refused::refused_member).collect(),
-            reason: format!("readiness_deadline: {}", expected.cause),
+            scheduled_receipts,
+            reason,
             notice: NoticeIntent {
                 kind: refused::READINESS_UNPROVEN.into(),
-                enqueued: false,
+                enqueued: notice_satisfied,
             },
             refused_at_ms: now,
         });
@@ -311,19 +412,27 @@ impl Owner {
         }
     }
 
-    /// At the cap, retains the uncapped front's unit unsent and owes one resend notice in one commit.
+    /// At the cap, retains the front's unit unsent and commits the origin receipts and notice intents.
     /// Withdrawing its grant or claim prevents a late writer from reserving and sending a key.
-    fn retain_capped_front(&mut self, expected: &ReadinessHold, now: u64) -> Result<(), String> {
+    pub(super) fn retain_capped_front(
+        &mut self,
+        expected: &ReadinessHold,
+        now: u64,
+    ) -> Result<(), String> {
         let unit: Vec<PendingQueueItem> = std::iter::once(&self.snapshot.items[0])
             .chain(expected.matching_followers(self.snapshot.items.iter().skip(1)))
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
-        for original in &unit {
+        for (index, original) in unit.iter().enumerate() {
+            let member = refused::refused_member(original);
+            let automatic_start = queued_binds(&next, index, &member)
+                .filter_map(execution)
+                .any(automatic_headless_start);
             next.retained_inputs.push(RetainedInput {
                 input: InputAttempt {
-                    identity: sources::identity(original),
+                    identity: member.identity,
                     original: original.clone(),
                     phase: HeadPhase::Reserved,
                     attempt: None,
@@ -343,13 +452,15 @@ impl Owner {
                 disposition: Some(RetainedDisposition::KnownNotSent),
                 notice: NoticeIntent {
                     kind: "retained_retry_required".into(),
-                    enqueued: false,
+                    // The automatic start's failure receipt satisfies its reporting obligation.
+                    enqueued: automatic_start,
                 },
             });
         }
         for bind in &mut next.admission_binds {
             if let BindAt::Queued { index, .. } = &mut bind.at {
                 if *index < unit.len() {
+                    // The receipt still names the retained original and carries its execution context.
                     bind.at = BindAt::Opaque;
                 } else {
                     *index -= unit.len();
@@ -378,7 +489,8 @@ impl Owner {
         };
         self.snapshot
             .readiness_hold(&head.original)
-            .is_some_and(|hold| !uncapped(&head.original) && now >= hold.due_at_ms)
+            .and_then(|hold| hold.first_key_due(&head.original))
+            .is_some_and(|due| now >= due)
     }
 
     /// The readiness due of `key`'s original while `key` is the attempted head.
@@ -401,15 +513,18 @@ impl Owner {
         if self.first_key_approved.as_ref() == Some(key) {
             return Ok(());
         }
-        let readiness_due = self.attempt_readiness_hold(key).map(|hold| hold.due_at_ms);
-        let head = self.snapshot.head_injection.as_ref();
-        let capped = || !head.is_some_and(|head| uncapped(&head.original));
-        if readiness_due.is_some_and(|due| capped() && now() >= due) {
+        let hold = self.attempt_readiness_hold(key);
+        let has_hold = hold.is_some();
+        let readiness_due = hold.and_then(|hold| {
+            let head = self.snapshot.head_injection.as_ref()?;
+            hold.first_key_due(&head.original)
+        });
+        if readiness_due.is_some_and(|due| now() >= due) {
             self.due_refused = Some(key.clone());
             return Err("readiness_deadline".into());
         }
         self.approve_routine_first_key(key, now)?;
-        if readiness_due.is_some() {
+        if has_hold {
             self.first_key_approved = Some(key.clone());
         }
         Ok(())
@@ -461,6 +576,13 @@ impl SnapshotV2 {
 
     /// Drops the hold timing the original `member` names; an identity re-read keeps its own.
     pub(super) fn end_episode(&mut self, member: &RefusedMember) -> bool {
+        // A cold retry carries execution authority until the queued original leaves this hold.
+        if self
+            .hold_for_member(member)
+            .is_some_and(|hold| hold.cold_pane.is_some())
+        {
+            return false;
+        }
         let before = self.readiness_holds.len();
         self.readiness_holds.retain(|hold| {
             hold.identity_held_at_ms.is_some()
@@ -508,6 +630,7 @@ impl SnapshotV2 {
             started_at_ms: now,
             due_at_ms: now.saturating_add(window),
             identity_held_at_ms: None,
+            cold_pane: None,
         };
         self.readiness_holds.push(hold.clone());
         hold

@@ -215,7 +215,9 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
 #[test]
 fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     use super::super::guarded_outcome::SubmissionError;
+    use super::super::host_input::{InputRefusal, InputRun};
     use super::super::input::submission::tests::{ScriptedTmux, view};
+    use crate::services::claude::herdr_turn::composer;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     r.assistant("old answer");
@@ -251,12 +253,46 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     let mut seen = watched(&r.session, None);
     r.append(json!({"type":"ai-title"}));
     assert_eq!(seen.expired(idle), Expiry::Requiet);
+    // A blank screen shows no turn, so an unread screen no longer holds; a running footer does.
     let blank = || Some(" \n".to_owned());
     assert_eq!(
         seen.expired(blank),
-        Expiry::Waits(WaitCause::Screen),
-        "a blank screen is not read"
+        Expiry::Unproven(Unproven::Refused),
+        "a blank screen shows no turn"
     );
+    let running = || {
+        Some(format!(
+            "✻ Thinking… (3s · esc to interrupt)\n{}",
+            view("", false)
+        ))
+    };
+    assert_eq!(
+        seen.expired(running),
+        Expiry::Waits(WaitCause::Screen),
+        "a running turn on screen waits"
+    );
+    let wrapped = || {
+        Some(format!(
+            "✻ Thinking… (3s · esc to\ninterrupt)\n{}",
+            view("", false)
+        ))
+    };
+    let mut herdr = watched(&r.session, None).settling_lost_source();
+    r.append(json!({"type":"ai-title"}));
+    assert_eq!(herdr.expired(wrapped), Expiry::Requiet);
+    assert_eq!(herdr.expired(wrapped), Expiry::Unproven(Unproven::Refused));
+    let keys = std::cell::Cell::new(0);
+    composer::READY_WAIT_FOR_TESTS.with(|budget| budget.set(Some(Duration::ZERO)));
+    let run = composer::when_idle(&r.session, &r.path, wrapped, None, || {
+        keys.set(keys.get() + 1);
+        InputRun::Applied
+    });
+    composer::READY_WAIT_FOR_TESTS.with(|budget| budget.set(None));
+    assert_eq!(
+        run,
+        InputRun::Refused(InputRefusal::Unproven(Unproven::Retained))
+    );
+    assert!(keys.get() <= 1, "the settlement writes at most one key");
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
     let marker = crate::services::tmux_common::session_temp_path(&r.session, "spawn_nonce");
@@ -473,7 +509,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
         ),
     ];
     for (why, history, after) in cases {
-        for herdr in [false, true] {
+        for (herdr, capture) in [(false, None), (true, Some(pane)), (true, None)] {
             let r = resumed_over(history);
             after(&r);
             daemon_restart(&r.session);
@@ -483,7 +519,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
                 let run = composer::when_idle(
                     &r.session,
                     &r.path,
-                    || Some(pane.into()),
+                    || capture.map(str::to_owned),
                     None,
                     || {
                         sent.set(sent.get() + 1);
@@ -641,4 +677,215 @@ fn late_startup_picker_enters_once_before_start_and_then_submits_one_original() 
     assert_eq!(result, Ok(()));
     assert!(handled);
     assert_eq!(tmux.sends(), ["Enter", "load", "paste", "Enter"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_trust_picker_selects_yes_before_enter() {
+    use super::super::input::{
+        self, PromptReadinessKind,
+        submission::tests::{ScriptedTmux, view},
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    if let Some(workspace) = std::env::var_os("ADK_WORKSPACE_TRUST_SMOKE_DIR") {
+        workspace_trust_live_smoke(Path::new(&workspace));
+        return;
+    }
+    let home = dirs::home_dir().unwrap();
+    let menu = format!(
+        "\
+────────────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+
+ {}/i8653-fixture
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source
+ project, or work from your team). If not, take a moment to review what's in this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ {{rows}}
+
+ Enter to confirm · Esc to cancel
+",
+        home.display()
+    );
+    for (sample, rows, keys) in [
+        (
+            "2.1.336",
+            "❯ No, exit\n   Yes, I trust this folder",
+            &["Down", "Enter", "load", "paste", "Enter"][..],
+        ),
+        (
+            "first navigation ignored",
+            "❯ No, exit\n   Yes, I trust this folder",
+            &["Down", "Down", "Enter", "load", "paste", "Enter"][..],
+        ),
+        (
+            "numbered",
+            "❯ 1. Yes, I trust this folder\n   2. No, exit",
+            &["Enter", "load", "paste", "Enter"][..],
+        ),
+        (
+            "scrollback resume above trust",
+            "❯ 1. Yes, I trust this folder\n   2. No, exit",
+            &["Enter", "load", "paste", "Enter"][..],
+        ),
+        (
+            "selection missing",
+            "  No, exit\n   Yes, I trust this folder",
+            &[][..],
+        ),
+        (
+            "selection unread after move",
+            "❯ No, exit\n   Yes, I trust this folder",
+            &["Down"][..],
+        ),
+        (
+            "pane replaced after move",
+            "❯ No, exit\n   Yes, I trust this folder",
+            &["Down"][..],
+        ),
+    ] {
+        let r = Rig::new();
+        let screen = menu.replace("{rows}", rows);
+        let screen = match sample {
+            "2.1.336" => screen + &"\n".repeat(23),
+            "scrollback resume above trust" => format!(
+                "Resume from summary\n{}{screen}",
+                "earlier output\n".repeat(30)
+            ),
+            _ => screen,
+        };
+        let tmux = ScriptedTmux::new(&screen);
+        tmux.set_dead(false);
+        tmux.enable_pinned_input();
+        let dir = tmux.directory();
+        let selected = match sample {
+            "selection unread after move" => "  No, exit\n   Yes, I trust this folder",
+            _ => "  No, exit\n ❯ Yes, I trust this folder",
+        };
+        fs::write(dir.join("selected_yes"), menu.replace("{rows}", selected)).unwrap();
+        if sample == "pane replaced after move" {
+            fs::write(dir.join("replace_on_move"), "").unwrap();
+        }
+        if sample == "first navigation ignored" {
+            fs::write(dir.join("ignore_first_move"), "").unwrap();
+        }
+        fs::write(dir.join("composer"), view("", false)).unwrap();
+        fs::write(
+            dir.join("on_key"),
+            format!(
+                r#"cd {dir} || exit 1
+case "$1" in
+  Down)
+    if [ -f ignore_first_move ]; then rm ignore_first_move; exit 0; fi
+    cp selected_yes screen
+    if [ -f replace_on_move ]; then touch replacement; fi ;;
+  Enter)
+    if grep -Eq '❯ ([0-9]+\. )?Yes, I trust this folder$' screen; then
+      cp composer screen
+    elif grep -q 'Quick safety check' screen; then
+      touch dead
+    fi ;;
+esac
+"#,
+                dir = shell_quote(dir)
+            ),
+        )
+        .unwrap();
+        input::FRESH_TIMEOUT_FOR_TESTS.with(|budget| budget.set(Some(Duration::from_secs(4))));
+        let result = input::send_prompt_with_readiness(
+            &r.session,
+            "one original",
+            PromptReadinessKind::FreshTurn,
+            None,
+        );
+        input::FRESH_TIMEOUT_FOR_TESTS.with(|budget| budget.set(None));
+        assert_eq!(tmux.sends(), keys, "{sample}: {result:?}");
+        assert_eq!(
+            result.is_ok(),
+            keys.contains(&"paste"),
+            "{sample}: {result:?}"
+        );
+        if sample == "2.1.336" {
+            assert!(
+                tmux.pane_calls(&r.session)
+                    .iter()
+                    .filter(|call| call.as_str() == "capture-pane")
+                    .count()
+                    >= 2,
+                "{sample}: trust recapture must target ={}:",
+                r.session
+            );
+        }
+    }
+}
+
+/// Opt-in smoke against Claude on the caller's isolated tmux server.
+#[cfg(all(test, unix))]
+fn workspace_trust_live_smoke(workspace: &Path) {
+    use super::super::input::submission::tests::wait;
+    use std::process::Command;
+
+    let r = Rig::new();
+    let identity = crate::services::session_identity_metadata::runtime_identity(&r.session)
+        .unwrap()
+        .environment_assignment()
+        .unwrap();
+    let start = Command::new("tmux")
+        .args([
+            "new-session",
+            "-d",
+            "-s",
+            &r.session,
+            "-x",
+            "160",
+            "-y",
+            "40",
+            "-e",
+            &identity,
+            "-c",
+        ])
+        .arg(workspace)
+        .arg("claude --tools ''")
+        .status()
+        .unwrap();
+    assert!(start.success());
+    let target = format!("={}:", r.session);
+    let capture = || {
+        let result = Command::new("tmux")
+            .args(["capture-pane", "-pt", &target])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap()
+    };
+    wait("untrusted workspace menu", || {
+        capture().contains("❯ No, exit")
+    });
+    let submitted = crate::services::claude::first_input::submit_created(
+        r.path.to_str().unwrap(),
+        0,
+        &r.session,
+        "Reply with exactly WORKSPACE_TRUST_SMOKE_OK.",
+    );
+    assert!(
+        submitted.is_ok(),
+        "{submitted:?}",
+        submitted = submitted.err()
+    );
+    println!("first input submitted; session={}", r.session);
+    // The input is echoed in the TUI, so the reply must match on its own output line.
+    wait("Claude reply", || {
+        capture().lines().any(|line| {
+            line.trim().trim_start_matches(['●', '⏺']).trim_start() == "WORKSPACE_TRUST_SMOKE_OK"
+        })
+    });
+    assert!(super::super::host_input::legacy_pane_alive(&r.session));
+    assert!(!capture().contains("prompt was not delivered"));
+    println!("reply=WORKSPACE_TRUST_SMOKE_OK undelivered_notice=0 session_alive=1");
 }

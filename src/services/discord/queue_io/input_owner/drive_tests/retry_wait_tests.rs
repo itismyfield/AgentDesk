@@ -7,9 +7,12 @@ use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 
+/// One hold, whatever its error's detail, logs once and keeps its watch, whose end hands on to the
+/// newest probe; a gone watch takes the next one, and A→B→A or a new original is a new hold.
 #[tokio::test]
-async fn repeated_wakes_warn_only_when_front_or_hold_reason_changes() {
+async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_changes() {
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use poise::serenity_prelude::MessageId;
@@ -46,18 +49,37 @@ async fn repeated_wakes_warn_only_when_front_or_hold_reason_changes() {
     let subscriber = tracing_subscriber::registry().with(Warns(warns.clone()));
     let _capture = tracing::subscriber::set_default(subscriber);
 
+    use crate::services::claude_tui::busy_inject::Screen;
     let holds = [
-        (0, MODAL),
-        (0, MODAL),
+        (0, "Modal: /tmp/pane-a nonce 1"),
+        (0, "Modal: /tmp/pane-b nonce 2"),
+        (0, "Modal: /tmp/pane-c nonce 3"),
+        (0, "Modal: /tmp/pane-d nonce 4"),
+        (0, "Modal: /tmp/pane-e nonce 5"),
+        (0, "Modal: /tmp/pane-f nonce 6"),
         (0, "CopyMode"),
         (0, MODAL),
         (1, MODAL),
     ];
+    let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
     let held_mailbox = mailbox.clone();
-    let attempt = AtomicUsize::new(0);
+    let step = Arc::new(AtomicUsize::new(0));
+    let scripted = step.clone();
+    let last_armed = AtomicUsize::new(usize::MAX);
     let handoff: Handoff = Arc::new(move |front| {
-        let (index, reason) = holds[attempt.fetch_add(1, Ordering::Relaxed)];
-        let mailbox = held_mailbox.clone();
+        let probe = scripted.load(Ordering::Relaxed);
+        let (index, reason) = holds[probe];
+        let (mailbox, read) = (held_mailbox.clone(), read.clone());
+        // Every refusal leaves its pane's probe, as the real handoff does; each read ends its watch.
+        if last_armed.swap(probe, Ordering::Relaxed) != probe {
+            held_watch::arm(
+                channel,
+                Box::new(move || {
+                    let _ = read.send(probe);
+                    Screen::Gone
+                }),
+            );
+        }
         Box::pin(async move {
             assert_eq!(front.1.message_id, original(channel, index).message_id);
             let held = mailbox.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
@@ -66,29 +88,64 @@ async fn repeated_wakes_warn_only_when_front_or_hold_reason_changes() {
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let passed = step.clone();
     let drive = Arc::new(Drive {
         mailbox: mailbox.clone(),
         channel,
         handoff,
         settled: Some(Arc::new(move || {
-            pass.send(()).unwrap();
+            let _ = pass.send(passed.load(Ordering::Relaxed));
             Box::pin(async {})
         })),
         notice: None,
     });
     let mut after_each_wake = Vec::new();
     for (index, _) in holds.iter().enumerate() {
-        if index == 4 {
+        if index == 8 {
             let first = MessageId::new(original(channel, 0).message_id);
             let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "drive", None);
             let cancelled = mailbox.cancel_queued_primary_message(first, ctx);
             assert!(await_within(cancelled, WAIT_CAP).await.removed.is_some());
         }
+        step.store(index, Ordering::Relaxed);
         wake(drive.clone());
-        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        await_within(
+            async { while passes.recv().await.unwrap() != index {} },
+            WAIT_CAP,
+        )
+        .await;
         after_each_wake.push(warns.load(Ordering::Relaxed));
+        if index == 4 {
+            assert!(
+                !held_watch::armed(channel),
+                "a repeated hold leaves no probe behind"
+            );
+            let first = await_within(reads.recv(), WAIT_CAP).await;
+            assert_eq!(first, Some(0), "the same hold keeps its first watch");
+            // That watch ended while the repeats ran: the newest repeat's probe is not lost.
+            let spare = await_within(reads.recv(), WAIT_CAP).await;
+            assert_eq!(
+                spare,
+                Some(4),
+                "the ended watch hands on to the newest probe"
+            );
+            let ended = async {
+                while held_watch::has_watch(channel) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            };
+            await_within(ended, WAIT_CAP).await;
+        }
+        if index == 5 {
+            let next = await_within(reads.recv(), WAIT_CAP).await;
+            assert_eq!(
+                next,
+                Some(5),
+                "an ended watch takes the repeated hold's probe"
+            );
+        }
     }
-    assert_eq!(after_each_wake, [1, 1, 2, 3, 4]);
+    assert_eq!(after_each_wake, [1, 1, 1, 1, 1, 1, 2, 3, 4]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -160,10 +217,129 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
     assert_eq!(handed.load(Ordering::SeqCst), 1, "the armed due woke it");
 }
 
+#[tokio::test(start_paused = true)]
+async fn held_front_rechecks_without_wake_or_arm() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_794;
+    let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+    let ready = Arc::new(AtomicBool::new(false));
+    let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+    let submit = handoff(
+        mailbox.clone(),
+        channel,
+        |_| Box::pin(async {}),
+        move |frame| {
+            sent.send(frame.to_owned()).unwrap();
+            Completion::Submitted
+        },
+    );
+    let writer_ready = ready.clone();
+    let actor = mailbox.clone();
+    let handoff: Handoff = Arc::new(move |front| {
+        if writer_ready.load(Ordering::SeqCst) {
+            return submit(front);
+        }
+        let actor = actor.clone();
+        Box::pin(async move {
+            claim_turn(&actor, front.1.message_id, &front)
+                .await?
+                .expect("writer readiness is checked after the claim");
+            actor
+                .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+                .await?;
+            Err("NotSent(\"writer_boot_held\")".into())
+        })
+    });
+    let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    let drive = Arc::new(Drive {
+        notice: None,
+        mailbox: mailbox.clone(),
+        channel,
+        handoff,
+        settled: Some(Arc::new(move || {
+            let _ = pass.send(());
+            Box::pin(async {})
+        })),
+    });
+    let idle = Arc::downgrade(&drive);
+    wake(drive);
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    let held = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(held["items"].as_array().unwrap().len(), 1, "{held}");
+    assert!(!held_watch::has_watch(channel));
+
+    ready.store(true, Ordering::SeqCst);
+    assert_eq!(
+        await_within(sends.recv(), Duration::from_secs(10))
+            .await
+            .as_deref(),
+        Some("input 0")
+    );
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
+    assert_eq!(await_within(passes.recv(), WAIT_CAP).await, None);
+    let after = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(after["items"], json!([]), "{after}");
+    assert!(after["head_injection"].is_null(), "{after}");
+    assert!(
+        idle.upgrade().is_none(),
+        "the empty queue released its drive"
+    );
+    assert!(sends.try_recv().is_err(), "the original was submitted once");
+}
+
 /// Sleeps until `ms` after `start` on the channel's pinned owner clock.
 async fn at(channel: u64, start: u64, ms: u64) {
     let now = test_clock::now(channel).unwrap();
     tokio::time::sleep(Duration::from_millis((start + ms).saturating_sub(now))).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_799;
+    let mailbox = owner(&registry, channel, 1).await;
+    let mut next = original(channel, 1);
+    next.author_id += 1;
+    admit(&mailbox, &next, AdmissionTicket::new()).await;
+    test_clock::pin(channel, NOTICE_START);
+    let claimed = mailbox.clone();
+    let (handed, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let handoff: Handoff = Arc::new(move |front| {
+        let (mailbox, handed) = (claimed.clone(), handed.clone());
+        Box::pin(async move {
+            let message = front.1.message_id;
+            handed.send(message).unwrap();
+            if message == original(channel, 0).message_id {
+                let claim = claim_turn(&mailbox, message, &front);
+                assert!(await_within(claim, WAIT_CAP).await?.is_some());
+                return Err("NotSent(\"idle_unobserved\")".into());
+            }
+            Ok(())
+        })
+    });
+    wake(Arc::new(Drive {
+        mailbox: mailbox.clone(),
+        channel,
+        handoff,
+        settled: None,
+        notice: None,
+    }));
+    let expected = [original(channel, 0).message_id; 3];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    for message in expected.into_iter().chain([next.message_id]) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert_eq!(await_within(seen.recv(), remaining).await, Some(message));
+    }
+    let after = await_within(snapshot(&mailbox), WAIT_CAP).await;
+    assert_eq!(after["items"].as_array().unwrap().len(), 1);
+    let retained = &after["retained_inputs"][0];
+    assert_eq!(retained["disposition"], "known_not_sent", "{after}");
+    assert_eq!(
+        retained["notice"],
+        json!({"kind":"retained_retry_required","enqueued":false})
+    );
 }
 
 /// A person's screen pauses the front's delay clock, even across one failed watch read.
@@ -181,6 +357,7 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     let lost = Arc::new(AtomicBool::new(false));
     let (seen, gone) = (reads.clone(), lost.clone());
     let answer = move |_: &str| {
+        let unavailable = gone.load(Ordering::SeqCst);
         let (seen, gone) = (seen.clone(), gone.clone());
         let probe = move || match seen.fetch_add(1, Ordering::SeqCst) {
             _ if gone.load(Ordering::SeqCst) => Screen::Unknown,
@@ -188,7 +365,11 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
             _ => Screen::Blocked,
         };
         held_watch::arm(channel, Box::new(probe));
-        Completion::Held(MODAL.into())
+        if unavailable {
+            Completion::ReadinessHeld("ScreenUnread".into())
+        } else {
+            Completion::Held(MODAL.into())
+        }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let drive = Arc::new(Drive {

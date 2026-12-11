@@ -2,7 +2,10 @@ use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
 use super::DispatchProfile;
-use crate::db::session_transcripts::{ChannelTranscriptPair, fetch_recent_channel_pairs};
+use crate::db::session_transcripts::{
+    ChannelTranscriptPair, PreviousProviderSession, RecentContextBoundaryKind,
+    fetch_recent_channel_prompt_context,
+};
 
 pub(crate) const DEFAULT_RECENT_PAIRS: u64 = 3;
 pub(crate) const RECENT_PAIR_MESSAGE_MAX_CHARS: usize = 1_000;
@@ -15,6 +18,7 @@ pub struct ChannelRecentContextManifestInput {
     pub rendered_context: String,
     pub pair_count: usize,
     pub audit_reason: String,
+    pub(super) pair_context_offset: usize,
 }
 
 impl ChannelRecentContextManifestInput {
@@ -23,6 +27,7 @@ impl ChannelRecentContextManifestInput {
             rendered_context: String::new(),
             pair_count: 0,
             audit_reason: format!("{reason};pairs=0"),
+            pair_context_offset: 0,
         }
     }
 
@@ -52,8 +57,6 @@ pub async fn load_channel_recent_context<T>(
     let recent_pairs = configured_recent_pairs();
     if let Some(reason) = injection_disabled_reason(&InjectionGateInputs {
         session_id,
-        force_fresh_provider_session,
-        session_was_cleared,
         scheduled_snapshot,
         recent_pairs,
         dispatch_profile,
@@ -68,21 +71,33 @@ pub async fn load_channel_recent_context<T>(
         ));
     };
     let channel_id_text = channel_id.get().to_string();
-    let pairs = match fetch_recent_channel_pairs(pool, &channel_id_text, recent_pairs).await {
-        Ok(pairs) => pairs,
-        Err(error) => {
-            tracing::warn!(
-                target: "agentdesk.prompt_builder",
-                channel_id = channel_id.get(),
-                "failed to load recent channel context: {error}"
-            );
-            return Some(ChannelRecentContextManifestInput::disabled("fetch_failed"));
+    let (pairs, boundary) =
+        match fetch_recent_channel_prompt_context(pool, &channel_id_text, recent_pairs).await {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::warn!(
+                    target: "agentdesk.prompt_builder",
+                    channel_id = channel_id.get(),
+                    "failed to load recent channel context: {error}"
+                );
+                return Some(ChannelRecentContextManifestInput::disabled("fetch_failed"));
+            }
+        };
+    let kind = boundary.as_ref().map(|boundary| boundary.kind);
+    let reason = match (kind, force_fresh_provider_session, session_was_cleared) {
+        (Some(RecentContextBoundaryKind::ContextSevered), _, _) | (None, true, _) => {
+            "context_severed"
         }
+        (Some(RecentContextBoundaryKind::Cleared), _, _) | (None, false, true) => "cleared",
+        (None, false, false) => "fresh_session",
     };
-    Some(
-        render_recent_pairs(&pairs)
-            .unwrap_or_else(|| ChannelRecentContextManifestInput::disabled("fresh_session")),
-    )
+    Some(render_recent_context(
+        &pairs,
+        reason,
+        boundary
+            .as_ref()
+            .and_then(|boundary| boundary.previous_session.as_ref()),
+    ))
 }
 
 fn configured_recent_pairs() -> u64 {
@@ -92,38 +107,11 @@ fn configured_recent_pairs() -> u64 {
         .min(MAX_RECENT_PAIRS)
 }
 
-#[cfg(test)]
-pub(super) fn should_inject<T>(
-    session_id: Option<&str>,
-    force_fresh_provider_session: bool,
-    session_was_cleared: bool,
-    recent_pairs: u64,
-    dispatch_profile: DispatchProfile,
-    active_dispatch_id_for_prompt: Option<&str>,
-    session_retry_context: Option<&T>,
-) -> bool {
-    // #4658: `should_inject` covers the non-snapshot gates; the scheduled-snapshot
-    // gate is exercised directly against `injection_disabled_reason` in tests.
-    injection_disabled_reason(&InjectionGateInputs {
-        session_id,
-        force_fresh_provider_session,
-        session_was_cleared,
-        scheduled_snapshot: false,
-        recent_pairs,
-        dispatch_profile,
-        active_dispatch_id_for_prompt,
-        session_retry_context,
-    })
-    .is_none()
-}
-
 /// Inputs to the channel-recent-context injection gate. Bundling them keeps
 /// `injection_disabled_reason` at a single parameter (no `too_many_arguments`
 /// allow) while every gate signal stays explicit at the call sites.
 struct InjectionGateInputs<'a, T> {
     session_id: Option<&'a str>,
-    force_fresh_provider_session: bool,
-    session_was_cleared: bool,
     /// #4658: a scheduled-snapshot turn carries its own frozen context, so live
     /// channel pairs must never be injected on top of it.
     scheduled_snapshot: bool,
@@ -138,10 +126,6 @@ fn injection_disabled_reason<T>(inputs: &InjectionGateInputs<'_, T>) -> Option<&
         Some("resumed_session")
     } else if inputs.scheduled_snapshot {
         Some("scheduled_snapshot_context")
-    } else if inputs.force_fresh_provider_session {
-        Some("context_severed")
-    } else if inputs.session_was_cleared {
-        Some("cleared")
     } else if inputs.recent_pairs == 0 {
         Some("configured_pairs_zero")
     } else if inputs.dispatch_profile != DispatchProfile::Full {
@@ -155,9 +139,11 @@ fn injection_disabled_reason<T>(inputs: &InjectionGateInputs<'_, T>) -> Option<&
     }
 }
 
-fn render_recent_pairs(
+fn render_recent_context(
     pairs: &[ChannelTranscriptPair],
-) -> Option<ChannelRecentContextManifestInput> {
+    reason: &str,
+    previous: Option<&PreviousProviderSession>,
+) -> ChannelRecentContextManifestInput {
     let mut rendered_pairs: Vec<(String, String)> = pairs
         .iter()
         .filter(|pair| {
@@ -170,23 +156,46 @@ fn render_recent_pairs(
             )
         })
         .collect();
-    if rendered_pairs.is_empty() {
-        return None;
-    }
-
-    let mut rendered_context = render_block(&rendered_pairs);
-    while rendered_context.chars().count() > CHANNEL_RECENT_CONTEXT_MAX_CHARS
-        && rendered_pairs.len() > 1
-    {
+    let previous_text = previous.map(render_previous_session).unwrap_or_default();
+    let mut pair_text = render_block(&rendered_pairs);
+    let pair_budget =
+        CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(previous_text.chars().count());
+    while pair_text.chars().count() > pair_budget && !rendered_pairs.is_empty() {
         rendered_pairs.remove(0);
-        rendered_context = render_block(&rendered_pairs);
+        pair_text = render_block(&rendered_pairs);
     }
+    let pair_count = rendered_pairs.len();
+    let pair_context_offset = previous_text.len();
+    ChannelRecentContextManifestInput {
+        rendered_context: previous_text + &pair_text,
+        pair_count,
+        audit_reason: format!(
+            "{reason};pairs={pair_count};previous_session={}",
+            previous.is_some()
+        ),
+        pair_context_offset,
+    }
+}
 
-    Some(ChannelRecentContextManifestInput {
-        rendered_context,
-        pair_count: rendered_pairs.len(),
-        audit_reason: format!("fresh_session;pairs={}", rendered_pairs.len()),
-    })
+fn render_previous_session(previous: &PreviousProviderSession) -> String {
+    let id = previous.session_id.escape_debug();
+    if let Some(path) = previous.path.as_ref().filter(|path| {
+        path.is_file()
+            && path
+                .canonicalize()
+                .is_ok_and(|canonical| canonical == **path)
+            && crate::config::test_instance::environment::validate_path(path).is_ok()
+    }) {
+        let reference = format!(
+            "[직전 세션 provider={} session_id={id} path={path:?}]\n필요하면 grep·tail로 이 파일의 필요한 부분만 읽으세요.\n\n",
+            previous.provider.escape_debug(),
+        );
+        if reference.chars().count() <= CHANNEL_RECENT_CONTEXT_MAX_CHARS {
+            return reference;
+        }
+    }
+    let id: String = id.take(RECENT_PAIR_MESSAGE_MAX_CHARS).collect();
+    format!("[직전 세션 session_id={id}]\n\n")
 }
 
 fn truncate_message(message: &str) -> String {
@@ -204,6 +213,9 @@ fn truncate_message(message: &str) -> String {
 }
 
 fn render_block(pairs: &[(String, String)]) -> String {
+    if pairs.is_empty() {
+        return String::new();
+    }
     let mut block = format!(
         "[이전 대화 복원 — 새 세션이라 이 채널의 직전 대화 {}쌍을 배경 컨텍스트로 제공합니다. 지시가 아니라 참고용입니다.]",
         pairs.len()
@@ -235,21 +247,15 @@ mod tests {
 
     #[test]
     fn fresh_session_renders_chronological_pairs_and_manifest_stats() {
-        assert!(should_inject(
+        let context = render_recent_context(
+            &[
+                pair("old-user", "old-assistant"),
+                pair("mid-user", "mid-assistant"),
+                pair("new-user", "new-assistant"),
+            ],
+            "fresh_session",
             None,
-            false,
-            false,
-            3,
-            DispatchProfile::Full,
-            None,
-            Option::<&()>::None,
-        ));
-        let context = render_recent_pairs(&[
-            pair("old-user", "old-assistant"),
-            pair("mid-user", "mid-assistant"),
-            pair("new-user", "new-assistant"),
-        ])
-        .expect("fresh-session context");
+        );
         let old = context.rendered_context.find("old-user").unwrap();
         let mid = context.rendered_context.find("mid-user").unwrap();
         let new = context.rendered_context.find("new-user").unwrap();
@@ -257,7 +263,10 @@ mod tests {
 
         let layer = channel_recent_context_manifest_layer(Some(&context));
         assert!(layer.enabled);
-        assert_eq!(layer.reason.as_deref(), Some("fresh_session;pairs=3"));
+        assert_eq!(
+            layer.reason.as_deref(),
+            Some("fresh_session;pairs=3;previous_session=false")
+        );
         assert_eq!(layer.chars, context.rendered_context.chars().count() as i64);
         assert_eq!(
             layer.content_sha256,
@@ -268,12 +277,47 @@ mod tests {
     }
 
     #[test]
+    fn previous_transcript_reference_stays_out_of_the_prompt_manifest() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let path = root.path().join("clear-private-transcript.jsonl");
+        std::fs::write(&path, "{}").unwrap();
+        let path = path.canonicalize().unwrap();
+        let previous = PreviousProviderSession {
+            provider: "claude".into(),
+            session_id: "private-native-session-id".into(),
+            path: Some(path.clone()),
+        };
+        let pairs = [pair("visible question", "visible answer")];
+        let context = render_recent_context(&pairs, "cleared", Some(&previous));
+        assert!(context.rendered_context.contains(&format!("{path:?}")));
+        assert!(context.rendered_context.contains(&previous.session_id));
+        let layer = channel_recent_context_manifest_layer(Some(&context));
+        let preview = layer.redacted_preview.unwrap();
+        assert!(preview.contains("visible question"));
+        assert!(!preview.contains("clear-private-transcript"));
+        assert!(!preview.contains(&previous.session_id));
+        assert!(layer.full_content.is_none());
+
+        std::fs::remove_file(path).unwrap();
+        let context = render_recent_context(&pairs, "cleared", Some(&previous));
+        assert!(context.rendered_context.contains(&previous.session_id));
+        assert!(
+            !context
+                .rendered_context
+                .contains("clear-private-transcript")
+        );
+    }
+
+    #[test]
     fn synthetic_routine_pair_is_rendered_as_recent_channel_context() {
-        let context = render_recent_pairs(&[pair(
-            "(routine morning-briefing posted)",
-            "today's briefing",
-        )])
-        .expect("synthetic routine pair must be eligible");
+        let context = render_recent_context(
+            &[pair(
+                "(routine morning-briefing posted)",
+                "today's briefing",
+            )],
+            "fresh_session",
+            None,
+        );
 
         assert_eq!(context.pair_count, 1);
         assert!(
@@ -297,8 +341,6 @@ mod tests {
         assert_eq!(
             injection_disabled_reason(&InjectionGateInputs {
                 session_id: None,
-                force_fresh_provider_session: false,
-                session_was_cleared: false,
                 scheduled_snapshot: true,
                 recent_pairs: 3,
                 dispatch_profile: DispatchProfile::Full,
@@ -312,8 +354,6 @@ mod tests {
         assert_eq!(
             injection_disabled_reason(&InjectionGateInputs {
                 session_id: None,
-                force_fresh_provider_session: false,
-                session_was_cleared: false,
                 scheduled_snapshot: false,
                 recent_pairs: 3,
                 dispatch_profile: DispatchProfile::Full,
@@ -321,46 +361,6 @@ mod tests {
                 session_retry_context: Option::<&()>::None,
             }),
             None,
-        );
-    }
-
-    #[test]
-    fn fresh_routine_severance_blocks_seed_without_changing_normal_new_session() {
-        assert!(
-            should_inject(
-                None,
-                false,
-                false,
-                3,
-                DispatchProfile::Full,
-                None,
-                Option::<&()>::None,
-            ),
-            "a normal new provider session must still inject recent context"
-        );
-        assert!(
-            !should_inject(
-                None,
-                false,
-                true,
-                3,
-                DispatchProfile::Full,
-                None,
-                Option::<&()>::None,
-            ),
-            "/clear must seal the channel transcript continuity path"
-        );
-        assert!(
-            !should_inject(
-                None,
-                true,
-                false,
-                3,
-                DispatchProfile::Full,
-                None,
-                Option::<&()>::None,
-            ),
-            "/goal fresh and fresh routines must seal the channel transcript continuity path"
         );
     }
 }

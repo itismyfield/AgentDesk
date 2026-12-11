@@ -73,7 +73,11 @@ fn invalid_or_cross_provider_policy_fails_closed() {
     assert!(policy.validate(&ProviderKind::Codex, &catalog).is_err());
     policy.fallback_profile = Some("a".into());
     assert!(policy.validate(&ProviderKind::Claude, &catalog).is_err());
-    assert!(policy.validate(&ProviderKind::Grok, &catalog).is_err());
+    assert!(
+        policy
+            .validate(&ProviderKind::Antigravity, &catalog)
+            .is_err()
+    );
     policy.cooldown_secs = 0;
     assert!(policy.validate(&ProviderKind::Codex, &catalog).is_err());
     assert!(serde_yaml::from_str::<FallbackPolicy>("prioritty: [a]").is_err());
@@ -116,34 +120,34 @@ fn retry_chain_is_bounded_even_after_cooldown_expires() {
     let candidates = vec!["a".into(), "b".into(), "c".into()];
     assert_eq!(
         router
-            .select("qwen", 1, &candidates, 100, |_| true)
+            .select("codex", 1, &candidates, 100, |_| true)
             .as_deref(),
         Some("a")
     );
     assert_eq!(
-        router.fail("qwen", 1, 42, 1, 100, |_| true),
+        router.fail("codex", 1, 42, 1, 100, |_| true),
         Some(("a".into(), "b".into()))
     );
     assert_eq!(
         router
-            .select("qwen", 1, &candidates, 102, |_| true)
+            .select("codex", 1, &candidates, 102, |_| true)
             .as_deref(),
         Some("b")
     );
     assert_eq!(
-        router.fail("qwen", 1, 42, 1, 102, |_| true),
+        router.fail("codex", 1, 42, 1, 102, |_| true),
         Some(("b".into(), "c".into()))
     );
     assert_eq!(
         router
-            .select("qwen", 1, &candidates, 104, |_| true)
+            .select("codex", 1, &candidates, 104, |_| true)
             .as_deref(),
         Some("c")
     );
-    assert_eq!(router.fail("qwen", 1, 42, 1, 104, |_| true), None);
+    assert_eq!(router.fail("codex", 1, 42, 1, 104, |_| true), None);
     // A different user request can use the now recovered account.
     assert_eq!(
-        router.fail("qwen", 1, 43, 1, 106, |_| true),
+        router.fail("codex", 1, 43, 1, 106, |_| true),
         Some(("c".into(), "a".into()))
     );
 }

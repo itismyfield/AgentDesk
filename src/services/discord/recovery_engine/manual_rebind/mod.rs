@@ -18,6 +18,7 @@
 use super::manual_rebind_output_path::saved_output_path_for_rebind_resolution;
 use super::manual_rebind_override::upsert_rebind_session_id_override;
 use super::*;
+use crate::services::provider::session_probe::SessionLiveness;
 
 pub mod adoption;
 mod codex_tui_replay;
@@ -163,6 +164,8 @@ impl PendingRebindInflightRollback {
 /// claim policy (an existing live owner is reused, `watcher_spawned=false`,
 /// and still picks up the new inflight — not an error).
 mod live_bridge_guard;
+#[cfg(any(test, feature = "test-support"))]
+pub use live_bridge_guard::rebind_inflight_for_channel_with_liveness;
 pub use live_bridge_guard::{
     rebind_inflight_for_channel, rebind_inflight_for_channel_with_minimum_start_offset,
 };
@@ -177,6 +180,7 @@ async fn rebind_inflight_for_channel_inner(
     overrides: ManualRebindOverrides,
     minimum_initial_offset: Option<u64>,
     expected_episode: Option<&super::inflight::InflightEpisodePin>,
+    observe_liveness: impl FnOnce(&str) -> SessionLiveness + Send + 'static,
 ) -> Result<RebindOutcome, RebindError> {
     let discord_channel_id =
         watcher_claim::admit_channel(shared, provider, channel_id, &tmux_session_override).await?;
@@ -270,10 +274,10 @@ async fn rebind_inflight_for_channel_inner(
     // Only a pane tmux confirms alive may be rebound; a failed probe or another host is refused.
     // The retry sleeps up to 2s around tmux calls; keep it off the runtime workers.
     let probe_name = tmux_session_name.clone();
-    let observed = tokio::task::spawn_blocking(move || observe_liveness_with_retry(&probe_name))
+    let observed = tokio::task::spawn_blocking(move || observe_liveness(&probe_name))
         .await
-        .unwrap_or(crate::services::provider::session_probe::SessionLiveness::ProbeFailed);
-    if observed != crate::services::provider::session_probe::SessionLiveness::Alive {
+        .unwrap_or(SessionLiveness::ProbeFailed);
+    if observed != SessionLiveness::Alive {
         return Err(RebindError::TmuxNotAlive {
             tmux_session: tmux_session_name,
         });
@@ -287,37 +291,25 @@ async fn rebind_inflight_for_channel_inner(
         tokio::time::timeout(channel_lookup_timeout, discord_channel_id.to_channel(http)).await,
         Ok(Ok(serenity::model::channel::Channel::Private(_)))
     );
-    let (allowlist_channel_id, provider_channel_name) = match tokio::time::timeout(
-        channel_lookup_timeout,
-        super::resolve_thread_parent(http, discord_channel_id),
-    )
-    .await
-    {
-        Ok(Some((pid, pname))) => {
-            // The best-effort parent only picks the checked read that records an O thread.
-            let recorded = crate::services::tui_o::cutover::record_thread_child_by_id(
-                discord_channel_id.get(),
-                pid.get(),
-            );
-            if let Err(detail) = recorded.await {
+    let (allowlist_channel_id, provider_channel_name) =
+        match session_runtime::resolve_rebind_thread_parent(
+            http,
+            discord_channel_id,
+            channel_lookup_timeout,
+        )
+        .await
+        {
+            Ok(Some((pid, pname))) => (pid, pname.or(channel_name.clone())),
+            Ok(None) => (discord_channel_id, channel_name.clone()),
+            Err(_) => {
                 tracing::warn!(
                     channel_id,
-                    detail,
-                    "[tui_o] rebound thread parent not recorded"
+                    provider = provider.as_str(),
+                    "rebind channel metadata lookup timed out; falling back to direct channel validation",
                 );
+                (discord_channel_id, channel_name.clone())
             }
-            (pid, pname.or(channel_name.clone()))
-        }
-        Ok(None) => (discord_channel_id, channel_name.clone()),
-        Err(_) => {
-            tracing::warn!(
-                channel_id,
-                provider = provider.as_str(),
-                "rebind channel metadata lookup timed out; falling back to direct channel validation",
-            );
-            (discord_channel_id, channel_name.clone())
-        }
-    };
+        };
     if validate_bot_channel_routing_with_provider_channel(
         &settings_snapshot,
         provider,

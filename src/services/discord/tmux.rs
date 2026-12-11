@@ -51,8 +51,6 @@ mod relay_decisions;
 mod turn_lifecycle;
 
 pub(in crate::services::discord) use self::relay_decisions::sniff_background_agent_pending_for_completion;
-#[cfg(any(test, feature = "test-support"))]
-use self::relay_decisions::watcher_should_yield_to_inflight_state;
 pub use self::relay_decisions::{
     WatcherLineOutcome, WatcherTerminalKind, should_gate_completion_for_tui_quiescence,
 };
@@ -122,7 +120,7 @@ pub use self::watcher_lifecycle::{
     HostSnapshot, ThreadFollowUpParent, WatchHost, WatchWithheld, WatcherClaimIncarnation,
     claim_or_replace_watcher_for_host, claim_or_reuse_watcher_for_host,
     clear_recovery_handled_channels, fail_dispatch_for_ready_for_input_stall,
-    refresh_session_heartbeat_from_tmux_output, restore_retry, restore_tmux_watchers,
+    refresh_session_heartbeat_from_tmux_output, restore_tmux_watchers,
     session_belongs_to_current_runtime, store_recovery_handled_channels,
     thread_follow_up_parent_channel_id, thread_follow_up_parent_from_live, watch_host_of,
 };
@@ -608,22 +606,6 @@ pub(super) const MONITOR_AUTO_TURN_PREAMBLE_HINT: &str = "[system] 모니터 자
 
 const MONITOR_AUTO_TURN_MISSED_SIGNAL_FALLBACK: tokio::time::Duration =
     tokio::time::Duration::from_secs(30);
-
-/// The monitor auto-turn start a test races against a recovery; `true` once its token is registered.
-#[cfg(any(test, feature = "test-support"))]
-pub fn restored_watcher_should_yield(
-    state: &crate::services::discord::inflight::InflightTurnState,
-    tmux_session_name: &str,
-    data_start_offset: u64,
-    current_offset: u64,
-) -> bool {
-    watcher_should_yield_to_inflight_state(
-        Some(state),
-        tmux_session_name,
-        data_start_offset,
-        current_offset,
-    )
-}
 
 async fn start_monitor_auto_turn_when_available(
     // #3016 phase-5a: `&Arc<SharedData>` (not `&SharedData`) so `register_start`
@@ -1148,7 +1130,7 @@ mod tui_completion_gate_tests {
     #[test]
     fn process_backend_skips_the_gate() {
         assert!(!should_gate_completion_for_tui_quiescence(
-            Some(RuntimeHandoffKind::ProcessBackend),
+            Some(RuntimeHandoffKind::from_str("process_backend").unwrap()),
             false,
             None,
         ));
@@ -1276,7 +1258,7 @@ mod lifecycle_stage_pause_matrix_tests {
 
 #[cfg(test)]
 mod active_bridge_turn_guard_tests {
-    use super::watcher_should_yield_to_inflight_state;
+    use super::relay_decisions::watcher_should_yield_to_inflight_state;
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::discord::inflight::{InflightTurnState, RelayOwnerKind};
     use crate::services::provider::ProviderKind;
@@ -1314,9 +1296,9 @@ mod active_bridge_turn_guard_tests {
 
         let mut state = InflightTurnState::new(
             ProviderKind::Codex,
-            1_479_671_301_387_059_200,
+            900_000_000_008_476_101,
             Some("adk-cdx".to_string()),
-            343_742_347_365_974_026,
+            900_000_000_008_476_102,
             1_520_972_895_491_325_952,
             1_520_975_526_431_424_663,
             "deploy release".to_string(),

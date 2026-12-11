@@ -109,33 +109,3 @@ exit 0
         assert_eq!(pane.alarm_count("busy_inject_unconfirmed"), 0);
     }
 }
-
-#[test]
-fn bundle_handback_preserves_the_original_durable_reference_and_source_count() {
-    use crate::services::cluster::attachment_transfer::{
-        AttachmentMessageIdentity, uploads::BundleRef,
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let message = message(7_196_110, "inspect both", 2);
-    let uploads = [Upload::Bundle(BundleRef {
-        bundle_id: uuid::Uuid::from_u128(7196),
-        identity: AttachmentMessageIdentity {
-            provider: "claude".into(),
-            channel_id: message.channel_id.to_string(),
-            user_msg_id: message.id.to_string(),
-        },
-        source_count: 2,
-    })];
-    let live = live(&message, &uploads);
-    assert_eq!(
-        readiness(&live),
-        None,
-        "one bundle represents both completed files"
-    );
-    let (queued, _) = handback(&live);
-    assert_eq!(
-        queued.pending_uploads, uploads,
-        "queue keeps portable references"
-    );
-    assert_eq!(queued.text, message.content);
-}

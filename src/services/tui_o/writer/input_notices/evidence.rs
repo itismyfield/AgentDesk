@@ -63,16 +63,18 @@ impl Projection {
 /// freeze, or for a row without a time, one whose source the freeze had already bound.
 pub(crate) fn before_migration_floor(
     state: &crate::services::tui_o::store::ledger::input_notices::NoticeState,
-    input: &NoticeEvidence,
+    record: &SourceRange,
+    raw_record: &[u8],
+    origin: Option<&NoticeOrigin>,
 ) -> bool {
     state.migration.as_ref().is_some_and(|snapshot| {
-        let record = &input.record;
         match snapshot.sources.iter().find(|s| s.source == record.source) {
             Some(source) => record.start < source.lower,
-            None => match written_at(&input.raw_record) {
+            None => match written_at(raw_record) {
                 Some(at) => state.frozen_at.is_some_and(|frozen| at < frozen),
-                None => (input.origin.as_ref())
-                    .is_some_and(|origin| origin.binding_seq <= snapshot.binding_checkpoint),
+                None => {
+                    origin.is_some_and(|origin| origin.binding_seq <= snapshot.binding_checkpoint)
+                }
             },
         }
     })

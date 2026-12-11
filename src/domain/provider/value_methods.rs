@@ -100,8 +100,6 @@ impl ProviderKind {
         match self {
             Self::Claude => LegacyDispatchKind::Claude,
             Self::Codex => LegacyDispatchKind::Codex,
-            Self::Grok => LegacyDispatchKind::StreamJsonCli(StreamJsonDialectId::Grok),
-            Self::Qwen => LegacyDispatchKind::Qwen,
             Self::Antigravity => LegacyDispatchKind::StreamJsonCli(StreamJsonDialectId::Agy),
             Self::Unsupported(name) => LegacyDispatchKind::Unsupported(name.clone()),
         }
@@ -141,7 +139,6 @@ impl ProviderKind {
                 Vec::new()
             }
             ProviderCompactionAdapter::CodexCli
-            | ProviderCompactionAdapter::QwenDisabled
             | ProviderCompactionAdapter::StreamJsonDisabled(_) => Vec::new(),
         }
     }
@@ -168,7 +165,6 @@ impl ProviderKind {
                 )]
             }
             ProviderCompactionAdapter::ClaudeEnvironment
-            | ProviderCompactionAdapter::QwenDisabled
             | ProviderCompactionAdapter::StreamJsonDisabled(_) => Vec::new(),
         }
     }

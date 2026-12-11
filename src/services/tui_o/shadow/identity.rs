@@ -1,5 +1,5 @@
 //! Transcript identity rules: which records carry output units, how each unit is keyed,
-//! and which records open or close a turn. Changing a rule here requires `IDENTITY_VERSION`.
+//! and which records open or close a turn. Changes to keys, seals or turn boundaries require `IDENTITY_VERSION`.
 
 use serde_json::Value;
 
@@ -27,6 +27,8 @@ pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnitContent {
     Payload(String),
+    /// Text before a tool call, with the same split and seal as Payload.
+    Progress(String),
     Thinking(String),
     Excluded(&'static str),
 }
@@ -127,7 +129,17 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
                 (UnitKind::Body, content)
             }
             Some("thinking" | "redacted_thinking") => continue,
-            Some("text") => (UnitKind::Body, claude_body(resumed, block)),
+            Some("text") => {
+                let content = match claude_body(resumed, block) {
+                    UnitContent::Payload(text)
+                        if str_at(message, "stop_reason") == Some("tool_use") =>
+                    {
+                        UnitContent::Progress(text)
+                    }
+                    content => content,
+                };
+                (UnitKind::Body, content)
+            }
             Some("tool_use") => (UnitKind::Tool, tool_call(block, &["input"])),
             other => return vec![blocked(&format!("unsupported assistant block {other:?}"))],
         };
@@ -368,6 +380,37 @@ mod tests {
             payload["turn_id"] = turn_id.into();
         }
         json!({"type": "event_msg", "payload": payload})
+    }
+
+    #[test]
+    fn claude_text_stopped_for_tool_use_is_progress() {
+        use super::{RecordFact, UnitContent, classify};
+        use crate::services::tui_o::shadow::{UnitKind, unit_plan::plan};
+
+        let text = "I’ll check the current status.";
+        let answer = UnitContent::Payload(text.into());
+        for stop_reason in [Some("tool_use"), Some("end_turn"), None, Some("max_tokens")] {
+            let mut row = json!({"type": "assistant", "apiBlockIndex": 0,
+                "message": {"id": "msg_1", "content": [{"type": "text", "text": text}]}});
+            if let Some(reason) = stop_reason {
+                row["message"]["stop_reason"] = json!(reason);
+            }
+            let facts = classify(ShadowProvider::Claude, &row);
+            let [
+                RecordFact::Assistant,
+                RecordFact::Unit(key, UnitKind::Body, content),
+            ] = facts.as_slice()
+            else {
+                panic!("expected one body unit for {stop_reason:?}, got {facts:?}");
+            };
+            assert_eq!(key, "msg_1:0");
+            assert_eq!(plan(content), plan(&answer), "{stop_reason:?}");
+            let expected = match stop_reason {
+                Some("tool_use") => UnitContent::Progress(text.into()),
+                _ => answer.clone(),
+            };
+            assert_eq!(content, &expected, "{stop_reason:?}");
+        }
     }
 
     /// Only a synthetic non-error row that is nothing but resume chrome is excluded; API errors

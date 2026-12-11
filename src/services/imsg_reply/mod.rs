@@ -2,6 +2,7 @@
 
 pub mod admission;
 pub mod agy_input;
+pub mod audit_receipts;
 mod contract;
 pub mod episode;
 
@@ -137,7 +138,7 @@ where
     A: FnOnce() -> AF,
     AF: Future<Output = Result<(), HumanInputError>>,
     D: FnOnce() -> DF,
-    DF: Future<Output = Result<HumanInputDelivery, HumanInputError>>,
+    DF: Future<Output = admission::AuditedDelivery>,
     S: FnOnce(Result<HumanInputDelivery, HumanInputError>) -> AdmissionResponse,
 {
     admission::deliver_once(pool, input, "imessage", authorize, deliver, serialize).await

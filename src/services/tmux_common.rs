@@ -65,7 +65,7 @@ impl<'a> TmuxSourceAuthority<'a> {
     }
 
     /// The revision [`Self::invalidate`] advances, for answers kept across holds.
-    pub(crate) fn revision(&self) -> Option<u64> {
+    pub fn revision(&self) -> Option<u64> {
         crate::services::cluster::stream_relay::source_read_proof::revision(self.1)
     }
 
@@ -165,11 +165,6 @@ const CLAUDE_TUI_DRAFT_SCAN_LINES: usize = CLAUDE_TUI_READINESS_SCAN_LINES;
 // classifiers can veto. Keep the acceptance window inside the veto window.
 const CLAUDE_TUI_ACTIVE_SCAN_LINES: usize = CLAUDE_TUI_READINESS_SCAN_LINES;
 const _: () = assert!(CLAUDE_TUI_DRAFT_SCAN_LINES <= CLAUDE_TUI_ACTIVE_SCAN_LINES);
-/// Recent non-empty pane lines scanned for the MCP-authentication-required
-/// cold-boot banner. The warning renders just above the composer on a fresh
-/// boot, so a modest tail window captures it reliably while keeping older
-/// scrollback that merely mentions "authentication" from false-positiving.
-const CLAUDE_TUI_MCP_AUTH_SCAN_LINES: usize = 16;
 const CLAUDE_TUI_READY_BANNER: &str = "Ready for input (type message + Enter)";
 const CLAUDE_TUI_PROMPT_MARKER: &str = "\u{276f}";
 
@@ -778,48 +773,6 @@ pub fn tmux_capture_indicates_claude_tui_idle_suggestion(capture: &str) -> bool 
         .unwrap_or(false)
 }
 
-/// True for the Claude Code cold-boot banner reporting one or more MCP servers
-/// still need authentication, e.g. `⚠ 1 MCP server needs authentication · run
-/// /mcp`. The banner paints on the post-launch welcome screen (commonly when a
-/// remote SSE server failed to authenticate), which still renders normal
-/// composer chrome — so `..._ready_for_input` reads it as READY even though
-/// Claude Code silently drops every submission until `/mcp` is run. The
-/// claude_tui readiness gate uses this to refuse that false-ready and fail fast
-/// with an actionable reason instead of blind-waiting/retrying (#3889).
-pub(crate) fn tmux_capture_indicates_claude_tui_mcp_auth_required(capture: &str) -> bool {
-    let non_empty = capture
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>();
-    let start = non_empty
-        .len()
-        .saturating_sub(CLAUDE_TUI_MCP_AUTH_SCAN_LINES);
-    non_empty[start..]
-        .iter()
-        .any(|line| line_is_mcp_auth_required_warning(line))
-}
-
-/// One pane line is the MCP-auth-needed warning only when it is Claude Code's
-/// system warning banner — **anchored to the `⚠` glyph** (`⚠ N MCP server(s)
-/// need authentication · run /mcp`) AND naming MCP + authentication + (`need` |
-/// `run /mcp`). The `⚠` anchor is load-bearing: assistant/tool transcript output
-/// (lines beginning `⏺`/`✻`, or continuation prose) can say "The MCP server needs
-/// authentication; run /mcp ..." above a perfectly ready composer, so token
-/// presence alone must NOT match — only the chrome glyph the system banner
-/// carries does (#3889 Codex review [1]).
-fn line_is_mcp_auth_required_warning(line: &str) -> bool {
-    let trimmed = trim_prompt_line(line);
-    // Anchor to the system warning banner glyph (U+26A0). `starts_with` matches
-    // regardless of a trailing emoji variation selector (`⚠️`, U+FE0F).
-    if !trimmed.starts_with('\u{26a0}') {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.contains("mcp")
-        && lower.contains("authentic")
-        && (lower.contains("need") || lower.contains("run /mcp"))
-}
-
 fn tmux_recent_lines_show_claude_tui_active_work(lines_reverse_ordered: &[&str]) -> bool {
     let forward = lines_reverse_ordered
         .iter()
@@ -845,21 +798,11 @@ fn tmux_recent_forward_lines_show_claude_tui_active_work(lines: &[&str]) -> bool
 fn tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(lines: &[&str]) -> bool {
     lines.iter().any(|line| {
         let line = trim_prompt_line(line);
-        let lower = line.to_ascii_lowercase();
-        lower.contains("current work")
-            // NOTE: neither the footer context-usage bar (`🤖 Model │ ██░░ │ NN%`)
-            // nor the completed-thinking summary line (`✻ Churned for 4m 56s`) is a
-            // running signal — both render in IDLE/ready states too. #3051 keyed
-            // active-work on the `██` run, which flipped a ready prompt with >20%
-            // context usage to not-ready; the running vs. idle distinction is
-            // instead carried by the footer (`Tools: 0 done` = freshly-started, no
-            // tools yet) handled in `..._show_idle_suggestion_chrome`, plus the
-            // explicit interrupt/status chrome above.
-            || (line.starts_with('⏺')
-                && ((line.contains("Running ") && line.contains("command"))
-                    || line.contains("Searching for ")
-                    || line.contains("Reading ")
-                    || line.contains("Editing ")))
+        line.starts_with('⏺')
+            && ((line.contains("Running ") && line.contains("command"))
+                || line.contains("Searching for ")
+                || line.contains("Reading ")
+                || line.contains("Editing "))
     })
 }
 
@@ -2741,113 +2684,6 @@ Claude Code v2.1.141
 }
 
 #[cfg(test)]
-mod mcp_auth_required_tests {
-    use super::*;
-
-    /// The exact fresh-boot screen from #3889: a welcome box, the
-    /// `⚠ N MCP server needs authentication · run /mcp` warning, and a composer
-    /// that paints the usual separator + bypass-permissions footer. The composer
-    /// chrome means `..._ready_for_input` reads this as READY, so the dedicated
-    /// MCP-auth detector is what keeps the readiness gate from false-submitting
-    /// into it.
-    #[test]
-    fn detects_cold_boot_mcp_auth_welcome_screen() {
-        let pane = "\
-╭─── Claude Code v2.1.195 ───────────────────────────╮
-│            Welcome back 오부장!                    │
-│   Opus 4.8 (1M context) · Claude Max               │
-│   ~/.adk/release/workspaces/ch-ad                  │
-╰────────────────────────────────────────────────────
-
- ⚠ 1 MCP server needs authentication · run /mcp
-
-────────────────────────────────────────────────────
-❯ [Pasted text #1 +59 lines]
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-
-        // The composer chrome makes the legacy readiness predicate read READY...
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(pane));
-        // ...but the MCP-auth detector flags it so the readiness gate refuses it.
-        assert!(tmux_capture_indicates_claude_tui_mcp_auth_required(pane));
-    }
-
-    /// Plural copy (`N MCP servers need authentication`) must still match.
-    #[test]
-    fn detects_plural_servers_need_authentication() {
-        let pane = "\
- ⚠ 2 MCP servers need authentication · run /mcp
-────────────────────────────────────────────────────
-❯
-  🤖 Opus(H) │ 0% │ MCP: 3 │ ⏵⏵ bypass permissions on";
-
-        assert!(tmux_capture_indicates_claude_tui_mcp_auth_required(pane));
-    }
-
-    /// A genuinely ready, empty composer with all MCP servers connected must NOT
-    /// be flagged — the footer mentions `MCP: 2` but never "authentication".
-    #[test]
-    fn ignores_normal_ready_composer_with_connected_mcp() {
-        let pane = "\
-Claude Code v2.1.195
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(pane));
-        assert!(!tmux_capture_indicates_claude_tui_mcp_auth_required(pane));
-    }
-
-    /// Prose that mentions only one of the tokens (e.g. an assistant message
-    /// talking about MCP, or about authentication generally) must not trip the
-    /// detector — all of MCP + authentication + (need | run /mcp) are required.
-    #[test]
-    fn ignores_partial_token_prose() {
-        let mcp_only = "⏺ I configured the MCP server list in settings.";
-        assert!(!tmux_capture_indicates_claude_tui_mcp_auth_required(
-            mcp_only
-        ));
-
-        let auth_only = "⏺ The API needs authentication via a bearer token.";
-        assert!(!tmux_capture_indicates_claude_tui_mcp_auth_required(
-            auth_only
-        ));
-    }
-
-    /// Codex review #3931 [1] (over-block regression): an assistant transcript
-    /// line that contains ALL the tokens (`mcp` + `authentication` + `run /mcp`)
-    /// but sits as `⏺` output above a genuinely ready composer must NOT be
-    /// classified as MCP-auth-blocked — only the system `⚠` warning banner is.
-    #[test]
-    fn ignores_assistant_prose_with_all_tokens_above_ready_composer() {
-        let pane = "\
-Claude Code v2.1.195
-⏺ The MCP server needs authentication; run /mcp to reconnect it, then retry.
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-
-        // The composer is genuinely ready...
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(pane));
-        // ...and the all-token assistant prose above it must not block it.
-        assert!(!tmux_capture_indicates_claude_tui_mcp_auth_required(pane));
-
-        // The real system banner with the same tokens IS blocked — the `⚠`
-        // chrome glyph is the only difference.
-        let banner = "\
-Claude Code v2.1.195
- ⚠ 1 MCP server needs authentication · run /mcp
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-        assert!(tmux_capture_indicates_claude_tui_mcp_auth_required(banner));
-    }
-}
-
-#[cfg(test)]
 mod sentinel_tests {
     use super::*;
 
@@ -3080,7 +2916,7 @@ assistant output
     #[test]
     fn claude_prompt_draft_detector_ignores_submitted_discord_history_prompt() {
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] 이전 턴
+❯ [User: 0hbujang (ID: 900000000004865321)] 이전 턴
 ⏺ 처리했습니다.
 ✻ Baked for 2s
   🤖 Opus(H) │ ██░░░░░░░░ │ 24%";
@@ -3228,11 +3064,11 @@ assistant output
         // misclassified this as no-draft (idle ghost), so the recovery net never
         // fired and the turn was killed at 120s. It must now read as a DRAFT.
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] previous prompt
+❯ [User: 0hbujang (ID: 900000000004865321)] previous prompt
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   🤖 Opus(H) │ █░░░░░░░░░ │ 7%
   CLAUDE.md: 1, MCP: 2 │ Tools: 4 done
@@ -3255,11 +3091,11 @@ assistant output
         // capture-side detector must now read this as a DRAFT (the recovery net's
         // JSONL transcript check, not the footer, decides running-vs-stranded).
         let capture = "\
-❯ [User: 0hbujang (ID: 343742347365974026)] previous prompt
+❯ [User: 0hbujang (ID: 900000000004865321)] previous prompt
 ⏺ acknowledged, nothing to run
 ✻ Brewed for 1s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up whose Enter was dropped
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up whose Enter was dropped
 ─────────────────────────────────────────────────────────────────────────────
   🤖 Opus(H) │ █░░░░░░░░░ │ 7%
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
@@ -3308,7 +3144,7 @@ assistant output
 ⏺ previous response
 ✻ Brewed for 2s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] follow-up that just submitted
+❯ [User: 0hbujang (ID: 900000000004865321)] follow-up that just submitted
 ─────────────────────────────────────────────────────────────────────────────
 · Actioning… (3s · esc to interrupt)
   CLAUDE.md: 1, MCP: 2 │ Tools: 0 done
@@ -3329,7 +3165,7 @@ assistant output
         let capture = "\
 ✻ Crunched for 32s
 ─────────────────────────────────────────────────────────────────────────────
-❯ [User: 0hbujang (ID: 343742347365974026)] earlier follow-up
+❯ [User: 0hbujang (ID: 900000000004865321)] earlier follow-up
 ⏺ handled it
 ✻ Baked for 2s
 ─────────────────────────────────────────────────────────────────────────────

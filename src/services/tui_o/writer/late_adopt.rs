@@ -147,6 +147,11 @@ async fn attempt<I: HostIo>(
     if provider == ShadowProvider::Codex {
         return codex::activate(io, channel, store, log, candidate, gate).await;
     }
+    // A Herdr Claude root launches only once O is ready, so its init comes before any launch.
+    if crate::services::tui_o::cutover::intake_route::prelaunch_reserved(channel) {
+        let at = (channel, provider);
+        return super::host::first_init::prelaunch(io, at, store, log, candidate, gate).await;
+    }
     let alarms = io.alarms();
     let mut wake = Wake::new(log, channel);
     let mut checked = false;
@@ -175,6 +180,10 @@ async fn attempt<I: HostIo>(
                 }
                 if let Ok(facts) = facts {
                     if let Some(detail) = facts.final_blocker() {
+                        candidate.observe_late_adoption_reason(claude::safe_reason(
+                            &detail,
+                            "Claude takeover blocked",
+                        ));
                         release(candidate, &alarms, channel, &detail);
                         return false;
                     }
@@ -191,6 +200,7 @@ async fn attempt<I: HostIo>(
             let events = match events {
                 Ok(events) => events,
                 Err(detail) => {
+                    candidate.observe_late_adoption_reason("binding log could not be read");
                     release(candidate, &alarms, channel, &detail);
                     return false;
                 }
@@ -205,7 +215,7 @@ async fn attempt<I: HostIo>(
             );
             let reserved =
                 candidate.child_surface().is_some() && claude::thread::is_protected(&events);
-            let looked = match (&floor, reserved) {
+            let mut looked = match (&floor, reserved) {
                 (Ok(floor), _) => claude::look(&at, &events, *floor).await,
                 (Err(_), true) => {
                     claude::look(
@@ -222,6 +232,14 @@ async fn attempt<I: HostIo>(
                     claude::Look::Pass(format!("old source completion unproven: {detail}"))
                 }
             };
+            if let claude::Look::Pass(_) = &looked
+                && let Some(first) = claude::look_first_successor(&at, &events, sends).await
+            {
+                looked = first;
+            }
+            if let Some(reason) = looked.adoption_reason() {
+                candidate.observe_late_adoption_reason(reason);
+            }
             match looked {
                 claude::Look::Committed => {
                     tracing::info!(channel, ?floor, "[tui_o] Claude takeover committed");
@@ -309,6 +327,9 @@ async fn attempt<I: HostIo>(
                 Err(refused) if refused.hold == Hold::Binding => {}
                 Err(_) if no_bound_source => {}
                 Err(refused) => {
+                    candidate.observe_late_adoption_reason(
+                        "binding log did not prove an adoptable source",
+                    );
                     release(candidate, &alarms, channel, &refused.to_string());
                     return false;
                 }

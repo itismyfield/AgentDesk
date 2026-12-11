@@ -31,7 +31,7 @@ pub(super) fn classify_local_tmux_startup_plan(
 }
 
 /// Decide whether a stale-classified tmux session must be preserved rather than
-/// killed-and-recreated. Mirrors the Codex (`codex.rs`) and Qwen (`qwen.rs`)
+/// killed-and-recreated. Mirrors the Codex (`codex.rs`)
 /// guards: a pane that is still live (`has_live_pane`) AND was selected for
 /// provider-session reuse (a non-empty resume id) is carrying an active
 /// conversation, so missing wrapper I/O files alone must not trigger a kill.

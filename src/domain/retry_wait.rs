@@ -3,6 +3,9 @@
 #[cfg(unix)]
 const REFUSED: &str = "NotSent(\"pending_unattached:";
 
+#[cfg(unix)]
+pub const IDLE_UNOBSERVED: &str = "NotSent(\"idle_unobserved\")";
+
 /// Why a front waits: a Claude Pending execution's typed refusal, or a held root recovery.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -12,6 +15,7 @@ pub enum RetryCause {
     PendingUnproven { nonce: String },
     OwnLaunchTimeout { nonce: String },
     RootRecoveryHeld,
+    IdleUnobserved,
 }
 
 impl RetryCause {
@@ -22,7 +26,7 @@ impl RetryCause {
             Self::PendingUnstarted { nonce } => Some((nonce, "unstarted")),
             Self::PendingUnproven { nonce } => Some((nonce, "unproven")),
             Self::OwnLaunchTimeout { nonce } => Some((nonce, "own_timeout")),
-            Self::RootRecoveryHeld => None,
+            Self::RootRecoveryHeld | Self::IdleUnobserved => None,
         }
     }
 

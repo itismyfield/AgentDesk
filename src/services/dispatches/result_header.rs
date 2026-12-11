@@ -55,7 +55,7 @@ pub(crate) fn prepend_result_header(body: &str, header: Option<ResultHeader>) ->
     }
 }
 
-fn truncate_chars(value: &str, limit: usize) -> String {
+pub(super) fn truncate_chars(value: &str, limit: usize) -> String {
     let total = value.chars().count();
     if total <= limit {
         return value.to_string();

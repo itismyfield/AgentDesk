@@ -146,6 +146,10 @@ impl TurnViewReconciler {
     ) -> TurnViewDelivery {
         let mut delivery = TurnViewDelivery::Delivered;
         for emoji in TURN_VIEW_REACTIONS {
+            // An untracked human input may already have completed before a replay or restart.
+            if target.kind == TurnViewTargetKind::IntakeUserMessage && emoji == '✅' {
+                continue;
+            }
             delivery = delivery.merge(
                 self.apply_reaction(shared, target, emoji, false, identity, source)
                     .await,
@@ -228,6 +232,7 @@ impl TurnViewReconciler {
                 target.channel_id,
                 target.message_id,
                 emoji,
+                source,
             )
             .await
         } else {
@@ -237,6 +242,7 @@ impl TurnViewReconciler {
                 target.channel_id,
                 target.message_id,
                 emoji,
+                source,
             )
             .await
         };

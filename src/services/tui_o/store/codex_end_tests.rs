@@ -50,6 +50,19 @@ fn record(channel: u64, seq: u64) -> CodexEnd {
 }
 
 #[test]
+fn codex_record_readers_share_one_field_checker() {
+    fn definition_id<F: 'static>(_: F) -> std::any::TypeId {
+        std::any::TypeId::of::<F>()
+    }
+
+    let definitions = std::collections::HashSet::from([
+        definition_id(super::known_fields),
+        definition_id(super::super::codex_provenance::known_fields),
+    ]);
+    assert_eq!(definitions.len(), 1);
+}
+
+#[test]
 fn corrupt_foreign_and_unknown_records_are_preserved_on_append_failure() {
     let root = tempfile::tempdir().unwrap();
     append(root.path(), &record(7, 1)).unwrap();
@@ -251,6 +264,29 @@ fn channel_read_uses_its_own_store_root_and_reopened_reads_keep_the_durable_boun
     assert!(reopened.durable_codex_ends().is_err());
     drop(sync);
     assert_eq!(reopened.durable_codex_ends().unwrap(), [end]);
+}
+
+#[test]
+#[cfg(unix)]
+fn end_records_share_channel_store_root() {
+    use crate::services::tui_o::store::tests::{enabled, sealed};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = enabled(root.path());
+    let era = sealed(&store, &[7]);
+    let mut channel = store.open_channel(&era, 7).unwrap().unwrap();
+    assert_eq!(channel.runtime_root(), Ok(root.path()));
+    assert_eq!(channel.codex_end_path(), Some(path(root.path(), 7)));
+    let missing = Some("the store has no runtime root");
+    for dir in [root.path().join("other").join("7"), "/".into()] {
+        channel.dir = dir;
+        assert_eq!(channel.runtime_root().err().as_deref(), missing);
+        assert_eq!(channel.codex_end_path(), None);
+        assert_eq!(channel.codex_ends().err().as_deref(), missing);
+        assert_eq!(channel.durable_codex_ends().err().as_deref(), missing);
+        assert_eq!(channel.durable_restart_ends().err().as_deref(), missing);
+        assert_eq!(channel.clear_ends().err().as_deref(), missing);
+    }
 }
 
 #[test]

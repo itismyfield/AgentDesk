@@ -61,20 +61,14 @@ pub struct CaptureRequest {
     pub assistant_text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SessionEndReason {
-    IdleExpiry,
-    LocalSessionReset,
-}
-
-impl SessionEndReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::IdleExpiry => "idle_expiry",
-            Self::LocalSessionReset => "local_session_reset",
-        }
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SessionEndReason {
+        IdleExpiry => "idle_expiry",
+        LocalSessionReset => "local_session_reset",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReflectRequest {
