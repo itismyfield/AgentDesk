@@ -504,12 +504,12 @@ def _cfg_attr_predicate(tokens):
     return ("(", *values[1:end], ")")
 
 
-def workspace_packages(repo_root):
+def workspace_packages(repo_root, cargo=None):
     """Explicit workspace member manifests, with the root package first."""
     manifest = repo_root / "Cargo.toml"
     if not manifest.is_file():
         return [(manifest, {})]
-    cargo = tomllib.loads(manifest.read_text("utf-8"))
+    cargo = tomllib.loads(manifest.read_text("utf-8")) if cargo is None else cargo
     workspace = cargo.get("workspace", {})
     excluded = {path.resolve() for pattern in workspace.get("exclude", []) for path in repo_root.glob(pattern)}
     members = set()
@@ -527,10 +527,10 @@ def workspace_packages(repo_root):
     return packages
 
 
-def workspace_lib_roots(repo_root):
+def workspace_lib_roots(repo_root, packages=None):
     repo_root = repo_root.resolve()
     libraries = {}
-    for manifest, cargo in workspace_packages(repo_root):
+    for manifest, cargo in workspace_packages(repo_root) if packages is None else packages:
         root = (manifest.parent / cargo.get("lib", {}).get("path", "src/lib.rs")).resolve()
         if "lib" in cargo and not root.is_file():
             raise ValueError(f"library root not found: {root.relative_to(repo_root)}")
@@ -542,9 +542,11 @@ def workspace_lib_roots(repo_root):
     return libraries
 
 
-def crate_roots(repo_root):
-    roots = [root for _, root in workspace_lib_roots(repo_root).values()]
-    for manifest, _ in workspace_packages(repo_root):
+def crate_roots(repo_root, packages=None, libraries=None):
+    packages = workspace_packages(repo_root) if packages is None else packages
+    libraries = workspace_lib_roots(repo_root, packages) if libraries is None else libraries
+    roots = [root for _, root in libraries.values()]
+    for manifest, _ in packages:
         src = manifest.parent / "src"
         roots.extend((src / "main.rs", *sorted((src / "bin").glob("*.rs")),
                       *sorted((src / "bin").glob("*/main.rs"))))
