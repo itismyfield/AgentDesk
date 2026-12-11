@@ -415,7 +415,7 @@ async fn hand_back(shared: &Arc<SharedData>, provider: &ProviderKind, channel: u
 #[tokio::test(flavor = "current_thread")]
 async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -450,7 +450,7 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
 /// TTL but under T (stored offline by the GC), P waiting, an unreadable pool, a closed gate.
 #[tokio::test(flavor = "current_thread")]
 async fn fresh_tenures_settle_only_for_a_refused_or_offline_preferred_node_pg() {
-    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -487,7 +487,7 @@ async fn fresh_tenures_settle_only_for_a_refused_or_offline_preferred_node_pg() 
 #[tokio::test(flavor = "current_thread")]
 async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -519,7 +519,7 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
 /// A settle answer read while PG was held does not open the tenure a restart or a closed gate left.
 #[tokio::test(flavor = "current_thread")]
 async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
-    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

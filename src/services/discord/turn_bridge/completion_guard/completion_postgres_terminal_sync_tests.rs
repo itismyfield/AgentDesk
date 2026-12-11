@@ -3,7 +3,7 @@
 
 use super::super::runtime_database_test_support::RuntimeDatabase;
 use super::{runtime_pg_complete_dispatch_with_result, runtime_postgres_reconcile_key};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::PgPool;
 
 async fn state(pool: &PgPool) -> (String, String, String, Option<String>, i64, i64, i64) {

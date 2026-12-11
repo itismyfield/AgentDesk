@@ -254,7 +254,7 @@ async fn an_unshown_notice_waits_and_a_durable_ack_is_not_shown_again() {
 #[tokio::test(flavor = "current_thread")]
 async fn s3act_b3b_all_receipt_precedes_replay_debt_pg() {
     let mut fixture = Fixture::new("b3b2-replay", false);
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     Arc::get_mut(&mut fixture.shared).unwrap().pg_pool = Some(pool.clone());
     fixture.row.full_response = "saved receipt debt".into();

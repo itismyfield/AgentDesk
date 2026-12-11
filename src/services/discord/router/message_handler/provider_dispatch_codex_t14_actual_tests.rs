@@ -7,7 +7,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::session_host::herdr_socket_rig_tests::t14_client::RealServer;
 use crate::services::tui_o::ownership::OwnershipGate;

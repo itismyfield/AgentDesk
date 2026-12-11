@@ -186,7 +186,7 @@ fn synthetic_bridge_handoff_fixture(
         .block_on(Box::pin(async {
             if postgres { let _ = tracing_subscriber::fmt().with_test_writer().with_max_level(tracing::Level::INFO).try_init(); }
             let database = if postgres {
-                Some(crate::db::postgres::test_support::TestPostgresDb::create().await)
+                Some(crate::db::test_postgres_db::TestPostgresDb::create().await)
             } else {
                 None
             };

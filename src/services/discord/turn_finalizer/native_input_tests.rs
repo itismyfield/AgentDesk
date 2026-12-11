@@ -370,7 +370,7 @@ async fn native_8148_b2b_same_nonce_successor_actor_and_row_are_preserved() {
 
 #[tokio::test]
 async fn native_8148_b2b_follower_withdrawal_outbox_retry_and_full_ticket_dedupe_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
@@ -1209,7 +1209,7 @@ async fn native_8148_s2_transfer_closes_debt_without_successor_row_or_wake() {
 
 #[tokio::test]
 async fn native_8148_s2_blocked_pg_does_not_hold_finalizer_actor() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(1).await;
@@ -2436,7 +2436,7 @@ async fn native_8148_merge_real_custody_refuses_clear_before_and_after_v2_adopti
 
 #[tokio::test]
 async fn native_8148_supply_backstop_keeps_keyed_input_after_watcher_start_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::turn_finalizer::{actor_state, native_prepare};
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -2827,7 +2827,7 @@ fn supply_rows(f: &Fixture, withdraw: bool, strict: bool) -> u64 {
 
 #[tokio::test]
 async fn native_8148_supply_same_o_capture_late_receipt_closes_once_before_foreign_typed_runs_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::shadow::capture::io_trace;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -2970,7 +2970,7 @@ async fn native_8148_supply_same_o_capture_late_receipt_closes_once_before_forei
 
 #[tokio::test]
 async fn native_8148_supply_withdraw_reaches_native_actor_row_and_next_head_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -3009,7 +3009,7 @@ async fn native_8148_supply_withdraw_reaches_native_actor_row_and_next_head_pg()
 
 #[tokio::test]
 async fn native_8148_supply_stop_labels_do_not_close_the_prepared_input_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -3131,7 +3131,7 @@ impl crate::services::tui_o::writer::actor::native_input::EvidencePort for Pause
 
 #[tokio::test]
 async fn native_8148_supply_late_offer_preserves_control_results_and_successors_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -3358,7 +3358,7 @@ async fn native_8148_supply_late_offer_preserves_control_results_and_successors_
 
 #[tokio::test]
 async fn native_8148_supply_old_boot_debt_uses_original_generation_and_saved_result_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::sync::atomic::Ordering;
     for (i, (saved, keyed)) in [(false, true), (true, true), (false, false)]
         .into_iter()
@@ -3481,7 +3481,7 @@ async fn native_8148_supply_old_boot_debt_uses_original_generation_and_saved_res
 
 #[tokio::test]
 async fn native_8148_receipt_busy_followers_without_manual_event_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -3599,7 +3599,7 @@ async fn supply_resume_binding_receipt(
     resolved: bool,
     seed_receipt: bool,
 ) {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::writer::binding::{BindingCause, BindingRecord};
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -3708,7 +3708,7 @@ async fn supply_resume_binding_receipt(
 
 #[tokio::test]
 async fn native_8148_resume_coexisting_boot_and_live_use_their_own_bindings_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_input::human_frame::history::v2::native::{Episode, Ticket};
     use crate::services::tui_o::writer::binding::{BindingCause, BindingRecord};
     use std::io::Write;
@@ -3877,7 +3877,7 @@ fn barrier_receipt(f: &Fixture) {
 
 #[tokio::test]
 async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -4004,7 +4004,7 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -4119,7 +4119,7 @@ async fn native_8148_barrier_stale_idle_cannot_clean_after_resume_pg() {
 }
 
 async fn barrier_epoch_case(stale_binding: bool) {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::writer::input_notices::NoticeOrigin;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -4392,7 +4392,7 @@ async fn barrier_epoch_case(stale_binding: bool) {
 
 #[tokio::test]
 async fn native_8148_barrier_full_tail_keeps_capture_through_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::io::Write;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -4484,7 +4484,7 @@ async fn native_8148_barrier_full_tail_keeps_capture_through_pg() {
 
 #[tokio::test]
 async fn native_8148_barrier_ambiguous_follower_supply_rechecks_before_marker_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::writer::{
         input_facts::native::{Observation, Projection, registrations_fingerprint},
         input_notices::NoticeOrigin,
@@ -4705,7 +4705,7 @@ async fn native_8148_barrier_ambiguous_follower_supply_rechecks_before_marker_pg
 
 #[tokio::test]
 async fn native_8148_receipt_actual_o_capture_settles_without_fixture_receipt_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::shadow::capture::io_trace;
     use std::sync::atomic::Ordering;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -4846,7 +4846,7 @@ async fn native_8148_receipt_visible_unconfirmed_boot_pg() {
     receipt_visible_unconfirmed(true, true).await;
 }
 async fn receipt_visible_unconfirmed(strict: bool, boot: bool) {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::runtime_store::durable_publish::flush_probe::{
         Plan, Step, Watch,
     };
@@ -5104,7 +5104,7 @@ mod renumber {
 
     #[tokio::test]
     async fn hook_refresh_applies_a_renumber_and_settles_the_native_turn_pg() {
-        use crate::db::postgres::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use sha2::Digest;
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let db = TestPostgresDb::create().await;
@@ -5176,7 +5176,7 @@ mod renumber {
     /// Restarts the application with the same execution nonce and a writer-only stat shift.
     #[tokio::test]
     async fn hook_refresh_settles_the_original_keyed_ticket_after_boot_pg() {
-        use crate::db::postgres::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::renumber};
         use sha2::Digest;
         let runtime = crate::config::TestRuntimeRootGuard::new();

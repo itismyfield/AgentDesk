@@ -422,7 +422,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_campaign_http_auth_conflict_and_history_pg() {
-        let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(pool.clone());
         let body = json!({"id": "api-test", "title": "API checkpoint", "status": "active", "round": 1, "nodes": []});
@@ -488,7 +488,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_campaign_delete_refuses_active_and_removes_history_pg() {
-        let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(pool.clone());
         for seed in [
@@ -550,7 +550,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_campaign_api_reports_completed_nodes_with_open_issues_pg() {
-        let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(pool.clone());
         let issue = |number: i64| format!("https://github.com/owner/repo/issues/{number}");
@@ -636,7 +636,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_ledger_round_trips_a_document_past_the_axum_default_limit_pg() {
-        let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = router_with_pool(Some(pool.clone()));
         let created = json!({"id": "oversize", "title": "Oversize ledger", "status": "active",
@@ -686,7 +686,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_campaign_list_summary_drops_node_details_and_revalidates_pg() {
-        let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(pool.clone());
         let node = json!({"id": "n1", "title": "Task", "status": "pending", "stage": "implement", "round": 1,
@@ -758,7 +758,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_campaign_list_digest_preserves_home_counts_and_approvals_pg() {
-        let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(pool.clone());
         let node = |id: &str, status: &str, stage: &str| json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1});

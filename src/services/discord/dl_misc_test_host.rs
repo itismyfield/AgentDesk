@@ -167,7 +167,7 @@ mod receipt_settle_boot_tests {
     async fn a_boot_records_marked_and_silently_removed_rows_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
             crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
@@ -317,7 +317,7 @@ mod scheduled_turn_restart_tests {
 
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let launched =
             launch_agent_delivery(&pool, "restart-c3", "restart-c3-turn", true, "fail").await;
@@ -471,7 +471,7 @@ mod o_recovery_cut_tests {
         with_isolated_runtime_root(|| async move {
             const PARENT: u64 = 8_372_621;
             const CHILD: u64 = 8_372_622;
-            let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+            let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
                 "i8372_restored",
                 "routine process restored delivery",
             )

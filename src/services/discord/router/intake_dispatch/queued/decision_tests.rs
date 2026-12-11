@@ -3,7 +3,7 @@
 use super::*;
 use crate::db::decisions::EventKind;
 use crate::db::decisions::test_support::{insert_event, row};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::turn_orchestrator::{
     InterventionMode, QueuePersistenceContext, SourceMessageQueuedGeneration,
 };

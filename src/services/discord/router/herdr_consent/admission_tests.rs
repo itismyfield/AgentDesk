@@ -289,7 +289,7 @@ fn applied(consent: &Consent) -> Consent {
 async fn actual_fifo_receipt_release_readmits_once_then_uses_one_start_and_followup_pg() {
     use consent::settlement::{CustodySink, SettlementKey};
     let mut f = Fixture::new("disabled").await;
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     f.shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

@@ -6,7 +6,7 @@ mod projection_tests;
 #[tokio::test(flavor = "multi_thread")]
 async fn clear_before_actual_launch_sends_no_create_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let owner = owner(CHANNEL);
@@ -28,7 +28,7 @@ async fn clear_before_actual_launch_sends_no_create_pg() {
 #[tokio::test(flavor = "multi_thread")]
 async fn clear_after_launch_check_before_create_authorization_sends_nothing_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let owner = owner(CHANNEL);
@@ -60,7 +60,7 @@ async fn clear_after_launch_check_before_create_authorization_sends_nothing_pg()
 #[tokio::test(flavor = "multi_thread")]
 async fn authorized_create_after_clear_still_blocks_clear_until_projection_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_row(&pool, None).await;
     let owner = owner(CHANNEL);

@@ -1,5 +1,5 @@
 use super::write::{self, CanonicalInput, WriteError};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::PgPool;
 
 fn input(key: &str) -> CanonicalInput {

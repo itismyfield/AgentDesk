@@ -1,8 +1,5 @@
 use crate::db::postgres::{self, PostgresTestLifecycleGuard};
 use sqlx::PgPool;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
-use crate::test_support::wait::{WAIT_CAP, join_within};
 
 pub struct TestPostgresDb {
     _lock: Option<PostgresTestLifecycleGuard>,
@@ -116,44 +113,30 @@ impl Drop for TestPostgresDb {
 }
 
 fn cleanup_test_postgres_db_from_drop(admin_url: String, database_name: String) {
-    let cleanup_database_name = database_name.clone();
-    let thread_name = format!("db::auto_queue tests cleanup {cleanup_database_name}");
-    let spawn_result = std::thread::Builder::new()
-        .name(thread_name)
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let thread_database_name = database_name.clone();
+    let spawned = std::thread::Builder::new()
+        .name(format!("db::auto_queue tests cleanup {database_name}"))
         .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_current_thread()
+            let result = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-            {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    eprintln!(
-                        "db::auto_queue tests cleanup runtime failed for {database_name}: {error}"
-                    );
-                    return;
-                }
-            };
-            if let Err(error) = runtime.block_on(crate::db::postgres::drop_test_database(
-                &admin_url,
-                &database_name,
-                "db::auto_queue tests",
-            )) {
-                eprintln!("db::auto_queue tests cleanup failed for {database_name}: {error}");
-            }
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| {
+                    runtime.block_on(crate::db::postgres::drop_test_database(
+                        &admin_url,
+                        &thread_database_name,
+                        "db::auto_queue tests",
+                    ))
+                });
+            let _ = done_tx.send(result);
         });
-
-    match spawn_result {
-        Ok(handle) => {
-            if catch_unwind(AssertUnwindSafe(|| join_within(handle, WAIT_CAP))).is_err() {
-                eprintln!(
-                    "db::auto_queue tests cleanup thread panicked for {cleanup_database_name}"
-                );
-            }
-        }
-        Err(error) => {
-            eprintln!(
-                "db::auto_queue tests cleanup thread spawn failed for {cleanup_database_name}: {error}"
-            );
-        }
+    let outcome = spawned.map_err(|error| error.to_string()).and_then(|_| {
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .map_err(|error| format!("cleanup did not report: {error}"))?
+    });
+    if let Err(error) = outcome {
+        eprintln!("db::auto_queue tests cleanup failed for {database_name}: {error}");
     }
 }

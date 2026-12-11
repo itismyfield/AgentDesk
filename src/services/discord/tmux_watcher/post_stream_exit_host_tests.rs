@@ -2,7 +2,7 @@
 //! is killed, and only a local tmux death ends a turn or clears its row.
 
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
 use crate::services::tmux_common::{session_dead_marker_path, session_temp_path};
 

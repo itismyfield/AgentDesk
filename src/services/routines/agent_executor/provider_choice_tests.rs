@@ -1,7 +1,7 @@
 //! A routine's pinned provider and model through the real start: the chosen channel, never
 //! another provider's, and a mid-run PATCH that waits for the next claim.
 use super::agent_executor_owner_input::settled_generation;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::health_port::owner_input::OwnerInput;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};

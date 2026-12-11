@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 use super::{AppState, domains};
 use crate::db::auto_queue::{RunCompletionBlockedReason, RunCompletionOutcome};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::auto_queue::transactions::{
     finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg,
 };

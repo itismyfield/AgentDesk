@@ -1,7 +1,7 @@
 use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{hook_tests::RECORD_REGISTRY_LOCK, record};
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::{inflight, scheduled_turn::ScheduledTurnMark};
 use crate::services::discord::{receipt_settle, turn_finalizer::native_prepare::BootInputs};
 use crate::services::scheduled_messages::turn_completion::{

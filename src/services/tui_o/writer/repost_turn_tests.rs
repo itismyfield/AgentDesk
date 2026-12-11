@@ -13,7 +13,7 @@ use crate::services::tui_o::writer::test_support::{BOT, CHANNEL, FakePort, Harne
 #[path = "reply_repost_tests.rs"]
 mod reply_repost;
 use super::repost_probe::absent_evidence;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::repost::admission::{Admitter, OriginalAttempt};
 use crate::services::tui_o::repost::dispatch::{self, Admission};
 use crate::services::tui_o::repost::identity::PieceKey;

@@ -9,7 +9,7 @@ use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 use tokio::task::JoinHandle;
 
 use crate::db::auto_queue::PhaseGateStateWrite;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 const AGENT: &str = "agent-owner-guard";
 const CARD: &str = "card-owner-guard";

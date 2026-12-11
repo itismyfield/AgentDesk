@@ -150,7 +150,10 @@ pub mod projection {
     use super::serenity::ChannelId;
     use crate::services::discord::{self, SharedData, inflight};
     use crate::services::provider::ProviderKind;
-    use crate::services::tui_o::writer::agy_delivery::{Effect, Projection, TurnLease};
+    use crate::services::tui_o::writer::agy_delivery::{
+        Effect, Projection, QueueEvidence, TurnLease,
+    };
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
 
     /// SharedData as the dormant agy delivery projection; a local wrapper because the trait lives in the runtime crate.
     pub struct AgyProjection(pub(crate) Arc<SharedData>);
@@ -217,16 +220,27 @@ pub mod projection {
                         .note_mailbox_released(key, shared.clone());
                     Ok(())
                 }
-                Effect::WakeQueue => {
-                    discord::schedule_deferred_idle_queue_kickoff(
-                        shared.clone(),
-                        provider,
-                        channel,
-                        "agy_done",
-                    );
-                    Ok(())
-                }
             }
+        }
+
+        async fn wake_queue(&self, lease: TurnLease) -> Result<QueueEvidence, String> {
+            let shared = &self.0;
+            let provider = ProviderKind::Antigravity;
+            if shared.provider != provider {
+                return Err("agy queue projection is outside its provider".into());
+            }
+            let channel = ChannelId::from(lease.key.destination);
+            discord::schedule_deferred_idle_queue_kickoff(
+                shared.clone(),
+                provider.clone(),
+                channel,
+                "agy_done",
+            );
+            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+            shared
+                .mailbox(channel)
+                .agy_queue_evidence(persistence)
+                .await
         }
     }
 }

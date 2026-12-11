@@ -6,7 +6,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedOwner, HostedState, load_hosted_execution_pg,
 };
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::settled_owner_observation;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_presence::activity::tests::BindingRoot;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::{channel_policy::BootChannels, ownership::GatewayOwnership};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 

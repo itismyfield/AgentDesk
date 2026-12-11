@@ -3,7 +3,7 @@ use super::{
     REDELIVERY_PENDING, REDELIVERY_SUPERSEDED,
 };
 use crate::db::postgres;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use sqlx::migrate::{Migration, Migrator};

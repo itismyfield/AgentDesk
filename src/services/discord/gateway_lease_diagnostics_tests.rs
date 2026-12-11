@@ -21,11 +21,8 @@ fn logs(reader: &mut std::fs::File) -> String {
     logs
 }
 
-async fn database() -> (
-    crate::db::postgres::test_support::TestPostgresDb,
-    sqlx::PgPool,
-) {
-    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+async fn database() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     (fixture, pool)
 }

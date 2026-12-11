@@ -157,7 +157,7 @@ async fn actual_user_default_clear_settlement(retired: bool) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedExecution, HostedOwner, HostedState, SourceRef,
     };
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _boot = session_hosts::force_for_test(Some("node"), &[(CHANNEL, "node")])
         .with_mode(EndpointMode::UserDefault);

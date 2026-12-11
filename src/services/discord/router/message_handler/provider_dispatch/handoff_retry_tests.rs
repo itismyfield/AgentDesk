@@ -467,7 +467,7 @@ mod person_origin {
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let id = 7_896_420;
         let provider = ProviderKind::Claude;
@@ -606,7 +606,7 @@ mod person_origin {
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let rig = busy_rig(7_896_418, pool.clone()).await;
         assert!(!crate::services::claude_tui::owner_input::pre_key_hold_enabled(rig.channel.get()));
@@ -667,7 +667,7 @@ mod person_origin {
         use tokio::time::Instant;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let rig = busy_rig(7_896_419, pool.clone()).await;
         let _policy = force_pre_key_hold_for_test(rig.channel.get());

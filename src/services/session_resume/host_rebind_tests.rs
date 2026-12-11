@@ -77,7 +77,7 @@ fn runtime_binding(session_id: &str) -> crate::services::tui_prompt_dedupe::TuiR
 fn resume_production_path_clears_stale_binding_and_rebinds_runtime() {
     crate::services::tui_prompt_dedupe::run_serial_test(async {
         crate::services::tui_prompt_dedupe::reset_state_for_tests();
-        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         // As in production, the runtime has a pool and the row is the channel's own key, so
         // the force-kill host guard finds the legacy row it admits.
@@ -219,7 +219,7 @@ fn resume_production_path_retains_live_owner_after_teardown() {
     }
     crate::services::tui_prompt_dedupe::run_serial_test(async {
         crate::services::tui_prompt_dedupe::reset_state_for_tests();
-        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -316,7 +316,7 @@ fn resume_production_path_retains_live_owner_after_teardown() {
 async fn production_resume_lock_blocks_effective_intake_snapshot_until_rebind_finishes() {
     #[cfg(unix)]
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -823,7 +823,7 @@ mod resume_tests {
         );
         let choices = f.choices(None, &std::collections::HashSet::new(), "선택");
         let id = choices[0].session_id.clone();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let key = "i6483-selected-sibling";
         sqlx::query("INSERT INTO sessions (session_key, provider, status, cwd, claude_session_id) VALUES ($1, 'claude', 'idle', $2, 'old')")
@@ -923,7 +923,7 @@ mod resume_tests {
 
     #[tokio::test]
     async fn missing_transcript_refuses_rebind_before_mutation_pg() {
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let cwd = tempfile::tempdir().unwrap();
         let key = "i6483-missing-transcript";

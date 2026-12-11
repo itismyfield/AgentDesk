@@ -148,7 +148,7 @@ fn running_row(message: u64, origins: &[&str]) -> String {
 #[tokio::test(flavor = "current_thread")]
 async fn owner_records_alone_answer_for_every_bound_channel_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (primary, counterpart) = (7_340_101_u64, 7_340_102_u64);
     crate::db::agents::insert_agent_channels_for_tests(
@@ -285,7 +285,7 @@ async fn a_queued_origin_reads_accepted_then_its_owed_receipt_pg() {
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
     use poise::serenity_prelude::ChannelId;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_601_u64;
     let insert = crate::db::agents::insert_agent_channels_for_tests;
@@ -442,7 +442,7 @@ async fn ask_answer(app: &Router, origin: &str) -> Value {
 async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     use crate::db::turns::TerminalOutcome;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_801_u64;
     // The production agy binding: the primary channel alone, provider antigravity.
@@ -602,7 +602,7 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
         "INSERT INTO agents (id, name) VALUES ('usage-agent', 'Usage agent');

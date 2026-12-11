@@ -533,7 +533,7 @@ fn slow_session_discovery_returns_partial_results_before_the_shared_deadline_pg(
 }
 
 async fn session_catalog_fixture(network: Network, slow: bool) {
-    let database = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let database = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;
     let root = tempfile::tempdir().unwrap();
     let cwd = root.path().join("current-worktree");

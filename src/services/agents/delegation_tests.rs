@@ -46,7 +46,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
     use super::super::input_result::{InputResult, lookup, metadata_receipt_origins};
     use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
 
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_agent(&pool, "requester", Some("7000001"), Some("7000002")).await;
     seed_agent(&pool, "worker-a", Some("7340901"), None).await;
@@ -258,7 +258,7 @@ async fn each_ended_delegation_gets_one_result_card_in_its_requesting_channel_pg
 #[tokio::test(flavor = "current_thread")]
 async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
     use super::super::input_result::metadata_origin_id;
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES
@@ -353,7 +353,7 @@ async fn a_delegation_handoff_carries_the_origin_and_requester_route_pg() {
 async fn delegation_reserved_origins_do_not_block_result_cards_pg() {
     use super::super::input_result::metadata_origin_id;
 
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::query(
         "INSERT INTO agents (id, name, provider, discord_channel_id)

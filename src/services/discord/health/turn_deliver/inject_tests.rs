@@ -505,7 +505,7 @@ fn queued(message: u64) -> Intervention {
 #[tokio::test(flavor = "current_thread")]
 async fn discord_origin_uses_the_attached_stash_transaction_once_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let ch = 6_845_621;
     let registry = HealthRegistry::new();
@@ -556,7 +556,7 @@ async fn discord_origin_uses_the_attached_stash_transaction_once_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn mixed_human_input_is_submitted_without_an_alert_or_later_hold_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let channel = 6_845_641;
     let registry = HealthRegistry::new();
@@ -669,7 +669,7 @@ fn submissions(pane: &InjectPane) -> Vec<String> {
 #[tokio::test(flavor = "current_thread")]
 async fn an_ignored_enter_leaves_an_unreceived_paste_unconfirmed_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let (received, ignored) = (7_510_001, 7_510_002);
     let registry = HealthRegistry::new();
@@ -734,7 +734,7 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
         ..busy_inject::TIMING
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let body = "첫 줄\n둘째 줄\n셋째 줄";
     let longer = format!("{body}\n추가 지시");
@@ -807,7 +807,7 @@ fn the_switch_opens_only_on_external_or_all() {
 #[tokio::test(flavor = "current_thread")]
 async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let channels = [6_245_401, 6_245_402, 6_245_403, 6_245_404];
     let registry = HealthRegistry::new();
@@ -879,7 +879,7 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
 #[tokio::test(flavor = "current_thread")]
 async fn a_flat_paste_drawn_with_its_indent_is_injected_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let inputs = [
         (
@@ -909,7 +909,7 @@ async fn a_flat_paste_drawn_with_its_indent_is_injected_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_paste_with_unknown_rendering_still_sends_enter_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let x = |n: usize| "x".repeat(n);
     let cases = [
@@ -1025,7 +1025,7 @@ async fn lookup_parked(pool: &sqlx::PgPool) {
 #[tokio::test(flavor = "current_thread")]
 async fn a_rebound_transcript_or_input_queued_during_the_last_lookups_vetoes_the_paste_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let channels = [6_245_511, 6_245_512];
     let registry = HealthRegistry::new();
@@ -1086,7 +1086,7 @@ async fn a_rebound_transcript_or_input_queued_during_the_last_lookups_vetoes_the
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancelled_request_keeps_the_transition_and_its_alert_until_the_paste_ends_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let ch = 6_245_601;
     let registry = Arc::new(HealthRegistry::new());
@@ -1197,7 +1197,7 @@ async fn waiting_input_clear_audits_a_named_v1_handback_after_a_paste_veto_pg() 
     use tower::ServiceExt;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_849_848;
     let registry = Arc::new(HealthRegistry::new());
@@ -1286,7 +1286,7 @@ async fn waiting_input_clear_audits_a_named_v1_handback_after_a_paste_veto_pg() 
 #[tokio::test(flavor = "current_thread")]
 async fn a_vetoed_paste_hands_the_input_back_ahead_of_input_sent_after_its_reservation_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let ch = 6_845_201;
     let registry = Arc::new(HealthRegistry::new());
@@ -1314,7 +1314,7 @@ async fn a_vetoed_paste_hands_the_input_back_ahead_of_input_sent_after_its_reser
 #[tokio::test(flavor = "current_thread")]
 async fn a_handback_that_never_lands_refuses_the_delivery_and_keeps_no_place_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let ch = 6_845_211;
     let channel = ChannelId::new(ch);
@@ -1352,7 +1352,7 @@ async fn a_handback_that_never_lands_refuses_the_delivery_and_keeps_no_place_pg(
 #[tokio::test(flavor = "current_thread")]
 async fn a_cancelled_caller_leaves_the_handback_and_its_kick_to_the_owner_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let ch = 6_845_221;
     let channel = ChannelId::new(ch);
@@ -1407,7 +1407,7 @@ async fn a_cancelled_caller_leaves_the_handback_and_its_kick_to_the_owner_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_handback_onto_a_full_queue_records_its_one_overflow_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let ch = 6_845_231;
     let registry = Arc::new(HealthRegistry::new());
@@ -1464,7 +1464,7 @@ async fn a_handback_onto_a_full_queue_records_its_one_overflow_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn input_left_on_disk_for_an_unloaded_mailbox_stays_ahead_of_a_deliver_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let ch = 6_845_271;
     let channel = ChannelId::new(ch);

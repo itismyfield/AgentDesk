@@ -213,7 +213,7 @@ async fn insert_receipt(
 
 #[tokio::test(flavor = "current_thread")]
 async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::{
         adk_session, health::HealthRegistry, make_shared_data_for_tests_with_storage,
         tmux_watcher_registry::lock_tmux_watcher_registry,

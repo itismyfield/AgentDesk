@@ -393,7 +393,7 @@ mod tests {
 
     #[tokio::test]
     async fn monitor_alert_action_id_is_durable_and_idempotent_pg() {
-        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let router = app_with_pg(crate::config::Config::default(), Some(pool.clone()));
         let body = r#"{"target":"channel:123","content":"monitor alert","action_id":"0123456789abcdef0123456789abcdef","action":"alert","kind":"STUCK"}"#;

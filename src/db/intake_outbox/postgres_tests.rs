@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::intake_outbox_force_fail::{ForceFailError, force_fail_and_retry_as_new};
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use serde_json::json;
 
 fn payload(channel: &str, msg: &str) -> InsertPendingPayload {

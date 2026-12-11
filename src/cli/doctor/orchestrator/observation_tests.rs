@@ -641,7 +641,7 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
     use crate::db::pg_wire_proxy::PgWireProxy;
     use tower::ServiceExt;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let seed = db.connect_and_migrate().await;
     let proxy = PgWireProxy::start(&db.database_url, std::time::Duration::ZERO).await;
     let pool = proxy.pool(8);
@@ -742,7 +742,7 @@ async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg()
     use tower::ServiceExt;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let registry = std::sync::Arc::new(HealthRegistry::new());
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -1033,7 +1033,7 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
     let answered = 6_871_400_002u64;
     main.block_on(async {
         nameless_turn(&shared, ChannelId::new(answered)).await;
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let seed = db.connect_and_migrate().await;
         let proxy = PgWireProxy::start(&db.database_url, std::time::Duration::ZERO).await;
         let pool = proxy.pool(8);

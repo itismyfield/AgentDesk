@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::time::Duration;
 
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::ChannelId;
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, TerminationResult, terminate_registered_herdr, test_turn,

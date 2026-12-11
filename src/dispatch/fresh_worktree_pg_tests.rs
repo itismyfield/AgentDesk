@@ -1,6 +1,6 @@
 //! Fresh issue worktrees created while a dispatch is being made: hook deadline and baseline.
 
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::git::test_origin_fixture::{OriginFixture, git};
 use serde_json::{Value, json};
 use sqlx::PgPool;

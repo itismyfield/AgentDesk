@@ -52,7 +52,7 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use requests::{PublicationOutcome, PublicationState};
 
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let capability = "requester-hash";
     let scope = (7, 7);

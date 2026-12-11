@@ -14,7 +14,7 @@ pub const INTAKE_OUTBOX_OPEN_STATUSES_SQL: &str =
 mod tests {
     use super::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     use crate::db::intake_outbox_status::IntakeOutboxStatus;
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use std::collections::BTreeSet;
 
     /// The single-quoted values of a SQL list or a catalog definition.

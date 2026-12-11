@@ -830,7 +830,7 @@ mod deploy_worktree_protection_tests {
 mod resumable_keep_set_query_pg_tests {
     //! Runs the real `fetch_resumable_cwds` query against Postgres.
     use super::fetch_resumable_cwds;
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     #[allow(clippy::too_many_arguments)]
     async fn seed(
@@ -965,7 +965,7 @@ mod resumable_keep_set_query_pg_tests {
 mod active_dispatch_worktree_keep_set_pg_tests {
     //! Runs the real `fetch_active_dispatch_worktree_paths` queries against Postgres.
     use super::fetch_active_dispatch_worktree_paths;
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     async fn seed_dispatch(
         pool: &sqlx::PgPool,
@@ -1670,7 +1670,7 @@ mod keep_set_query_failure_fail_closed_pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closed_pool_keep_set_query_error_skips_all_deletions() {
-        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         pool.close().await;
 

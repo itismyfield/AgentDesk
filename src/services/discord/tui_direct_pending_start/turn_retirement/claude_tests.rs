@@ -99,7 +99,7 @@ async fn herdr_end_outlives_the_row() {
     let root = root.as_path();
     let channel = 64_761_804;
     let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_takeover(root, channel, "n-taken");
     let owner = owner(&channel.to_string());

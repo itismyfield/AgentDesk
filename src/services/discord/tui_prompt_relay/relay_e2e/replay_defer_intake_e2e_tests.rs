@@ -2,7 +2,7 @@
 //! Deferral never reports custody it does not have, and restored lookup permits one dispatch.
 
 use super::{CHANNEL_ID, RelayE2eHarness};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::runtime_store;
 use poise::serenity_prelude::{ChannelId, MessageId};
 

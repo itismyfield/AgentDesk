@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::{attach_routine, patch_routine};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
 

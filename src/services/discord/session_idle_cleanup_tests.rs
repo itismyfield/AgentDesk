@@ -99,7 +99,7 @@ async fn idle_cleanup_expires_only_legacy_tmux_sessions_pg() {
         "AGENTDESK_ROOT_DIR",
         runtime_root.path(),
     );
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -271,7 +271,7 @@ async fn idle_cleanup_keeps_a_configured_channel_and_its_returned_input_pg() {
         "AGENTDESK_ROOT_DIR",
         runtime_root.path(),
     );
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -337,7 +337,7 @@ async fn idle_cleanup_keeps_session_reactivated_during_probe_pg() {
         "AGENTDESK_ROOT_DIR",
         runtime_root.path(),
     );
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

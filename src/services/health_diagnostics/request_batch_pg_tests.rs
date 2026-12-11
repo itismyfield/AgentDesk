@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use serde_json::json;
 
 /// The outbox counts as four separate statements, the shape the aggregate replaced.

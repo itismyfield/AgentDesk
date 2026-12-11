@@ -647,7 +647,7 @@ mod worktree_reuse_channel_isolation_tests {
     //! #3216 extends this with the safe legacy NULL-channel_id fallback (GAP 1)
     //! and the live-tmux recovery-cwd reconcile policy (GAP 2).
     use super::{restore_session_cwd_from_db, restore_thread_worktree_path_from_db};
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::adk_session::build_namespaced_session_key;
     use crate::services::provider::ProviderKind;
 

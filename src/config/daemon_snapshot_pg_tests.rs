@@ -6,7 +6,7 @@ use crate::config_live_reload::{
 use std::path::Path;
 use std::time::Duration;
 
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 const CHILD: &str = "ADK_TEST_DAEMON_CONFIG_LIFETIME";
 const BOOT_EXPIRY: u64 = 41;

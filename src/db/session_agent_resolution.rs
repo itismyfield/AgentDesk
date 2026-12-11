@@ -369,7 +369,7 @@ mod tests {
     /// A parent channel id names an agent only through an exact binding, never a partial match.
     #[tokio::test(flavor = "current_thread")]
     async fn parent_channel_id_needs_an_exact_binding_pg() {
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         // Synthetic ids; the bound value is a substring of the parent id but not equal to it.
         let seed = crate::db::agents::insert_agent_channels_for_tests;

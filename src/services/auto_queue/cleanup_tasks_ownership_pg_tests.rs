@@ -1,4 +1,4 @@
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::auto_queue::cleanup_tasks::{ReleasedSlot, slot_taken_by_foreign_run_pg};
 use crate::services::auto_queue::runtime::clear_slot_threads_for_runs_pg;
 use crate::services::discord::health::slot_row_host_refusal;
@@ -121,7 +121,7 @@ async fn slot_cleanup_preserves_successor_session_after_ownership_probe_pg() {
 /// pin both halves: promotable runs are accepted end to end, terminal runs
 /// are refused.
 mod activate_upstream_eligibility_gate_pg_tests {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::auto_queue::route::{
         ActivateBody, AutoQueueActivateDeps, activate_with_deps_pg,
     };

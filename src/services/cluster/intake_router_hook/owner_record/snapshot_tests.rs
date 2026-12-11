@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 pub struct Fixture {
     pub db: TestPostgresDb,

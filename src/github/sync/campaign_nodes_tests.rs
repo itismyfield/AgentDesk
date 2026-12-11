@@ -12,7 +12,7 @@ use crate::db::campaigns::{
     self, Campaign, CampaignError, CampaignInput, DriftReason, Node, NodeStatus,
     issue_sync::AUTO_COMPLETED_STAGE,
 };
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 const REPO: &str = "Owner/Repo";
 

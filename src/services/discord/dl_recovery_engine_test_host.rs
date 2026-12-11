@@ -55,7 +55,7 @@ mod rebind_reap_host_guard_tests {
         use crate::services::session_host::test_support::InjectedLivenessGuard;
         use crate::services::session_host::{HostLiveness, HostSessionRef};
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = shared_on(&pool).await;
         let provider = ProviderKind::Claude;
@@ -144,7 +144,7 @@ mod abandon_guard_mailbox_tests {
         use crate::services::session_host::test_support::InjectedLivenessGuard;
         use crate::services::session_host::{HostLiveness, HostSessionRef};
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let root = tempfile::tempdir().expect("runtime root");
         let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -236,7 +236,7 @@ mod abandon_guard_mailbox_tests {
         use crate::services::session_host::test_support::InjectedLivenessGuard;
         use crate::services::session_host::{HostLiveness, HostSessionRef};
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = shared_on(&pool).await;
         let provider = ProviderKind::Claude;
@@ -290,7 +290,7 @@ mod abandon_guard_mailbox_tests {
         use crate::services::discord::host_teardown_gate::test_support::{busy_turn, turn_kept};
         use std::sync::atomic::Ordering;
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = shared_on(&pool).await;
         let provider = ProviderKind::Claude;
@@ -369,7 +369,7 @@ use crate::services::provider::ProviderKind;
         use crate::services::session_host::test_support::InjectedLivenessGuard;
         use crate::services::session_host::{HostLiveness, HostSessionRef};
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = shared_on(&pool).await;
         let http = Arc::new(serenity::Http::new("Bot test-token"));
@@ -434,7 +434,7 @@ use crate::services::discord::recovery_paths::shared::RecoveryRelayOutcome;
     async fn a_captured_answer_relayed_after_boot_settles_its_scheduled_delivery_pg() {
         use crate::services::scheduled_messages::turn_completion::tests as delivery;
         let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         delivery::launch_agent_delivery(&pool, "retire-hook", "retire-hook-turn", true, "fail")
             .await;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 #[test]
 fn node_choices_use_installed_lease_ttl_pg() {

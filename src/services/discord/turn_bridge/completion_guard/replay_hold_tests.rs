@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 struct RuntimeFixture {
     _config_guard: crate::config::TestEnvVarGuard,

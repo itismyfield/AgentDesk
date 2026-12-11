@@ -1,4 +1,4 @@
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::auto_queue::cancel_run::{
     cancel_live_dispatches_for_runs_pg, cancel_selected_runs_with_pg, end_run_with_pg,
 };

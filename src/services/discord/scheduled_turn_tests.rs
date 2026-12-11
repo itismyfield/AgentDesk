@@ -215,7 +215,7 @@ async fn settle_records_nothing_for_a_dead_database_and_never_claims_evidence() 
 
 #[tokio::test]
 async fn boot_settlement_records_each_committed_row_with_its_stored_outcome_pg() {
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (agent, turn) in [
         ("boot-marked", "boot-marked-turn"),

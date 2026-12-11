@@ -49,7 +49,7 @@ fn original(channel: u64, id: u64) -> PendingQueueItem {
 async fn active_legacy_first_message_begins_before_busy_registration_and_two_inputs_stay_queued_pg()
 {
     let root_guard = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -182,7 +182,7 @@ async fn handoff_retry_notice_enqueue_failure_warns_pg() {
     use tracing::instrument::WithSubscriber;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
         "CREATE FUNCTION reject_handoff_retry_notice() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -292,7 +292,7 @@ async fn positive_retry_timer_finishes_an_input_free_bound_journal_pg() {
 }
 async fn input_free_journal_recovers(timer: bool) {
     let root_guard = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -401,7 +401,7 @@ impl Drop for WakeGuard {
 #[tokio::test]
 async fn f3_a_changed_pin_holds_the_original_without_launching_or_closing_a_peer_pg() {
     let root_guard = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

@@ -2,7 +2,7 @@ use rquickjs::{Context, Runtime};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 async fn setup() -> (TestPostgresDb, PgPool) {
     let db = TestPostgresDb::create().await;

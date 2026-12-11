@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 #[tokio::test]
 async fn system_prompt_active_native_binding_precedes_persisted_session() {

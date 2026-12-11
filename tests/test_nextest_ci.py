@@ -2541,7 +2541,7 @@ async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
 fn pure_pg() { production(); }
 """,
             "src/db.rs": "pub mod auto_queue { #[cfg(test)] pub mod test_support; }\n",
-            "src/test_support/postgres.rs": """
+            "src/db/auto_queue/test_support.rs": """
 pub struct TestPostgresDb;
 impl TestPostgresDb {
     pub async fn create() -> Self { connect_test_pool(); Self }

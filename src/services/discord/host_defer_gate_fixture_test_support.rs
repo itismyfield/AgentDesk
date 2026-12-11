@@ -55,8 +55,8 @@ impl Case {
     }
 }
 
-pub async fn postgres() -> (crate::db::postgres::test_support::TestPostgresDb, PgPool) {
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+pub async fn postgres() -> (crate::db::test_postgres_db::TestPostgresDb, PgPool) {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     (db, pool)
 }

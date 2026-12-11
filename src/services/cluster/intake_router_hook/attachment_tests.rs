@@ -3,7 +3,7 @@ use super::pg_tests::{
 };
 use super::*;
 use crate::db::intake_outbox::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::cluster::attachment_transfer::*;
 use serde_json::json;
 

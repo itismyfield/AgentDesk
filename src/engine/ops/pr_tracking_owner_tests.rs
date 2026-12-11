@@ -1,4 +1,4 @@
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use rquickjs::{Context, Runtime};
 use serde_json::Value;
 use sqlx::PgPool;

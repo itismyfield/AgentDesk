@@ -78,7 +78,7 @@ async fn saved_host_case_resumes_original_selector_and_ignores_foreign_hosts_pg(
         return;
     }
     let _root = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (host, instance, name, selector) in [
         (

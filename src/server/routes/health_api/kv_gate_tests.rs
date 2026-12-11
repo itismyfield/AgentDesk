@@ -29,7 +29,7 @@ async fn detail_body(app: &axum::Router) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn health_gate_kv_timeout_does_not_report_fallback_as_effective() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let seed = db.connect_and_migrate().await;
     sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
         .bind("runtime-config")

@@ -466,7 +466,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             // Only the `_pg` test's channel checks the actual outbox enqueue.
             let notice_db = (channel == 816_106).then(|| {
                 runtime.block_on(async {
-                    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+                    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
                     let pool = db.connect_and_migrate().await;
                     let namespace = snapshot["namespace"].as_str().unwrap();
                     let first =

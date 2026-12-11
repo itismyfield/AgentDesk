@@ -138,7 +138,7 @@ async fn a_failed_selector_store_keeps_the_rotation_until_it_lands_pg() {
 
 struct Fixture {
     _root: crate::config::TestRuntimeRootGuard,
-    db: crate::db::postgres::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     api: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
     pool: sqlx::PgPool,

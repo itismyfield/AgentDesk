@@ -3,7 +3,7 @@ use std::time::Duration;
 use chrono::Utc;
 use sqlx::PgPool;
 
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::repost::admission::{
     AdmittedKeys, Admitter, Candidate, OriginalGate, classify,
 };

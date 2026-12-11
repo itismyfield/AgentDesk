@@ -249,7 +249,7 @@ async fn listed_builds(
 #[cfg(unix)]
 #[tokio::test]
 async fn cluster_nodes_show_a_peer_build_only_for_its_registered_boot_pg() {
-    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

@@ -684,7 +684,7 @@ mod tests {
     /// the latest stays an ordinary failure.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn startup_initialization_reports_a_database_ahead_of_the_binary_pg() {
-        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let latest = crate::db::postgres::migration_status(&pool)
             .await

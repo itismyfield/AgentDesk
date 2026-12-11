@@ -34,7 +34,7 @@ mod tests {
     };
     #[tokio::test]
     async fn key_promotion_cluster_directory_uses_stored_provider_and_actual_name_pg() {
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let key = "claude/discord_0123456789abcdef/host:스마트홈-cc";
         sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id) VALUES($1,'claude','idle','81190401')").bind(key).execute(&pool).await.unwrap();

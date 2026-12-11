@@ -24,7 +24,7 @@ use crate::services::session_host::{HostLiveness, HostSessionRef};
 async fn routing_orphan_finalizes_only_a_dead_pane_the_host_guard_admits_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _legacy_output = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
@@ -70,7 +70,7 @@ async fn routing_orphan_finalizes_only_a_dead_pane_the_host_guard_admits_pg() {
 async fn routing_orphan_budget_clear_needs_a_confirmed_dead_pane_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _legacy_output = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;

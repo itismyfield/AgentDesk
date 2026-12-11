@@ -77,7 +77,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
     let _switch = Switch::on();
     let root = tempfile::tempdir().unwrap();
     let _log = TestBindingRoot::enter(Some(root.path()));
-    let db = runtime.block_on(crate::db::postgres::test_support::TestPostgresDb::create());
+    let db = runtime.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
     let pool = runtime.block_on(db.connect_and_migrate());
     for (n, provider) in [ProviderKind::Claude, ProviderKind::Codex]
         .into_iter()

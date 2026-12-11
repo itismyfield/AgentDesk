@@ -31,7 +31,7 @@ enum BodyPath {
 async fn each_direct_body_restore_records_before_its_visible_completion_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
@@ -148,7 +148,7 @@ async fn each_direct_body_restore_records_before_its_visible_completion_pg() {
 async fn an_answerless_recovered_turn_records_empty_before_its_row_goes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;

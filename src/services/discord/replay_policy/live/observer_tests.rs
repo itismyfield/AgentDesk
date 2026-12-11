@@ -1,6 +1,6 @@
 use crate::config::TestEnvVarGuard as Guard;
-use crate::db::postgres::test_support::TestPostgresDb;
 use crate::db::replay_disposition::write::{self, BeginFrom, CanonicalInput, EffectProjection};
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::replay_policy::live::*;
 use crate::services::provider::{CancelToken, ProviderKind};

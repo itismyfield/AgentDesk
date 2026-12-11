@@ -1,7 +1,7 @@
 //! Which forums the intake guard knows, and what it answers while PG is away.
 use super::*;
 use crate::db::decision_forums::{ForumState, store};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 /// Makes the guard's last read old enough to be read again.
 fn age(forums: &Forums) {

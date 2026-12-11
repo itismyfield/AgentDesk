@@ -130,7 +130,7 @@ impl Case {
     fn launched(tag: &str) -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
         let mut fx = Fixture::with_root(tag, None, root);
-        let _: &crate::db::postgres::test_support::TestPostgresDb = fx
+        let _: &crate::db::test_postgres_db::TestPostgresDb = fx
             .db
             .as_ref()
             .expect("the recovery fixture owns a PostgreSQL database");

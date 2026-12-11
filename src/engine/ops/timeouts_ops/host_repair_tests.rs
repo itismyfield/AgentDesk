@@ -15,7 +15,7 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedState, install_pending_pg,
 };
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 const AGENT: &str = "p4d-agent";
 const STALE_REASON: &str = "Stale working session recovery — no active tmux session after 10min";

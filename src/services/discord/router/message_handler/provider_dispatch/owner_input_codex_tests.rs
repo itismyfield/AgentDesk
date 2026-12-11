@@ -2,7 +2,7 @@
 //! captured busy Codex screen under a traced tmux, the owner's actor, and the pane's own record.
 use super::tests::{AUTHOR, NAME, PROMPT, Rig, owned};
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::claude_tui::input::submission::tests::wait;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;

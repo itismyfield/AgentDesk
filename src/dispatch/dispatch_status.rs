@@ -1494,7 +1494,7 @@ mod auto_queue_phase_gate_finalize_wrapper_tests {
         infer_phase_gate_verdict_details, maybe_inject_phase_gate_verdict_pg,
         set_dispatch_status_on_pg_async,
     };
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use serde_json::{Value, json};
     use sqlx::{PgPool, Row};
 
@@ -1976,7 +1976,7 @@ mod auto_queue_phase_gate_finalize_wrapper_tests {
 #[cfg(test)]
 mod review_skip_pg_tests {
     use super::restore_auto_queue_mainline_after_review_skip_on_pg;
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use sqlx::PgPool;
 
     async fn seed_card_in_review(pool: &PgPool) {

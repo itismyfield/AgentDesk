@@ -18,7 +18,7 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 async fn stored_interrupt_barrier_replays(boot: bool) {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::writer::input_facts::native::{Barrier, registrations_fingerprint};
     let mark = "[Request interrupted by user]";
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -95,7 +95,7 @@ async fn native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_bo
 
 #[tokio::test]
 async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -489,7 +489,7 @@ async fn check_file_change(
 
 #[tokio::test]
 async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -621,7 +621,7 @@ enum PollFault {
 }
 
 async fn check_writer_rejection(fault: PollFault) {
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;

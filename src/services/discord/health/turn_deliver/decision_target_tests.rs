@@ -2,7 +2,7 @@
 use super::super::{InjectAttempt, InjectMode, MailboxHolder};
 use super::*;
 use crate::db::decisions::EventKind;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::human_input::ExternalHold;
 use std::collections::VecDeque;
 use std::sync::Mutex;

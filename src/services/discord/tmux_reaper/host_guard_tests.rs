@@ -51,11 +51,8 @@ fn admitted(stored: Stored) -> bool {
     matches!(stored, Stored::Legacy | Stored::Missing)
 }
 
-async fn postgres() -> (
-    crate::db::postgres::test_support::TestPostgresDb,
-    sqlx::PgPool,
-) {
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+async fn postgres() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     (db, pool)
 }

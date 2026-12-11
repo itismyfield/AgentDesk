@@ -125,7 +125,7 @@ async fn scoped_reclaim_preserves_once_marker_across_process_tokens_pg() {
         owner_fence_pg_tests::snapshot,
     };
 
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (channel, fresh_incarnation) in [("891290", false), ("891291", true)] {
         let fixture = consent_handoff::tests::setup(&pool, channel).await;

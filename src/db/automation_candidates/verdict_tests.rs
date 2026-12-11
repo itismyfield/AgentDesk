@@ -177,7 +177,7 @@ fn card_update_guards_require_exactly_one_row() {
 
 #[tokio::test]
 async fn persist_iteration_outcome_pg_rolls_back_when_card_update_matches_zero_rows() {
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let card_id = "non-candidate-card";
 
@@ -229,7 +229,7 @@ async fn persist_iteration_outcome_pg_rolls_back_when_card_update_matches_zero_r
 
 #[tokio::test]
 async fn persist_iteration_outcome_pg_rolls_back_when_card_is_inactive() {
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let card_id = "inactive-automation-candidate";
 
@@ -284,7 +284,7 @@ async fn persist_iteration_outcome_pg_rolls_back_when_card_is_inactive() {
 
 #[tokio::test]
 async fn materialize_dedupe_prefers_ready_child_over_review_parent_pg() {
-    let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let dedupe_key = "candidate-review:dedupe-tie";
     let metadata = serde_json::json!({

@@ -7,7 +7,7 @@ use sqlx::PgPool;
 
 use super::admission_tests::{BOT, admit_on, sidecar};
 use super::repost_probe::absent_evidence;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::dispatch::{Admission, DispatchPermit, RepostWriter};
 use crate::services::tui_o::repost::identity::PieceKey;

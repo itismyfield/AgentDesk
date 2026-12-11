@@ -1,9 +1,9 @@
 use super::live::{Activity, RawObservation, Seen, TerminalKind};
 use super::{ReplayDecision, decide_stale};
-use crate::db::postgres::test_support::TestPostgresDb;
 use crate::db::replay_disposition::write::{
     self, BeginFrom, CanonicalInput, EffectProjection, ExactAttempt,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::PgPool;
 
 async fn start(pool: &PgPool, key: &str) -> ExactAttempt {

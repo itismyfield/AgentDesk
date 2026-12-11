@@ -1,5 +1,5 @@
 //! Legacy restore effects are observed through the public entry in a child with fake tmux.
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::dl_tmux_watcher_test_host::watcher_install_fixture::{
     InstallFixture, fixture_with_pool,
 };

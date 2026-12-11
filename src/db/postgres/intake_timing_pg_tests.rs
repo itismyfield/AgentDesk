@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::logging::intake_timing::{self as timing, tests as support};
 use tracing::Instrument as _;
 

@@ -7,7 +7,7 @@ use sqlx::PgPool;
 
 use super::super::o_writer_host::test_host;
 use crate::db::intake_outbox::{InsertPendingPayload, insert_pending};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::tui_direct_pending_start::{
     PendingStartState, TuiDirectPendingStart, delete, persist,
 };

@@ -10,7 +10,7 @@ use super::{
     herdr_terminate::{test_queue, test_turn},
     session_locator::{RegistrationScope, observe_old_for_tests},
 };
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};

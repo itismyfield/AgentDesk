@@ -69,7 +69,7 @@ mod tests {
 
     #[tokio::test]
     async fn startup_reseed_removes_retired_keys_and_literal_prefixes_pg() {
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let retired = [
             "merge_automation_enabled",

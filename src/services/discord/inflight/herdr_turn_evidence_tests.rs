@@ -146,10 +146,10 @@ async fn begun(
 }
 
 async fn pg_shared() -> (
-    crate::db::postgres::test_support::TestPostgresDb,
+    crate::db::test_postgres_db::TestPostgresDb,
     Arc<crate::services::discord::SharedData>,
 ) {
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let mut shared = crate::services::discord::make_shared_data_for_tests();
     Arc::get_mut(&mut shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
     (db, shared)

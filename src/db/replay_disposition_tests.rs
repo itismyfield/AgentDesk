@@ -2,7 +2,7 @@ use super::*;
 #[cfg(test)]
 use crate::db::intake_outbox;
 use crate::db::intake_outbox::InsertPendingPayload;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::{Executor, Postgres};
 #[cfg(test)]
 use std::time::Duration;

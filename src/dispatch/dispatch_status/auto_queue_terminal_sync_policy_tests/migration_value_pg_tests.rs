@@ -2,7 +2,7 @@
 //! that migration, then compares the stored values and CHECK outcomes.
 
 use crate::db::postgres;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::dispatch::dispatch_status::VALID_DISPATCH_STATUSES;
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;

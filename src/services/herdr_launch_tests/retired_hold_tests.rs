@@ -4,7 +4,7 @@ use crate::services::herdr_launch::retired_durability_tests::{SyncFault, hold_pa
 #[tokio::test(flavor = "multi_thread")]
 async fn retired_launch_requires_absent_n1_hold_durability_before_n2_create_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let n1 = record(&owner(CHANNEL), "retired-n1", HostedState::Retired);
     let raw = Some(wire(&n1));
@@ -80,7 +80,7 @@ async fn retired_launch_normal_fresh_once_and_live_rows_untouched_pg() {
         HostedState::Pending,
         HostedState::Retired,
     ] {
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let n1 = record(&owner(CHANNEL), "normal-n1", state);
         let raw = Some(wire(&n1));
@@ -124,7 +124,7 @@ async fn retired_launch_normal_fresh_once_and_live_rows_untouched_pg() {
 #[tokio::test(flavor = "multi_thread")]
 async fn retired_launch_owner_mismatch_keeps_n1_hold_and_row_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut other = owner(CHANNEL);
     other.runtime_root = "/another-runtime".into();
@@ -158,7 +158,7 @@ async fn retired_launch_keeps_a_claude_takeovers_end_before_its_successor_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let channel: u64 = CHANNEL.parse().unwrap();
-    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     crate::services::discord::seed_claude_takeover(&root, channel, "takeover-n1");
     let n1 = record(&owner(CHANNEL), "takeover-n1", HostedState::Retired);

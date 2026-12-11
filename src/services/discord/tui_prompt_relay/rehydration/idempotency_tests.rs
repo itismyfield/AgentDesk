@@ -156,7 +156,7 @@ fn capture_pass_logs(level: tracing::Level, pass: impl FnOnce()) -> String {
 #[test]
 fn rehydrate_mirror_timeout_warns_once_per_pass_pg() {
     use super::super::source_tick::rehydrate_codex_source_bindings;
-    use crate::db::postgres::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
     use crate::test_support::wait::{WAIT_CAP, await_within};
 

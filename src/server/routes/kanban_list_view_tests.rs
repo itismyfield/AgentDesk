@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use axum::{
     body::{Body, to_bytes},
     extract::ConnectInfo,
@@ -153,8 +153,8 @@ mod kanban_ops_tests {
         reopen_done_auto_queue_entries_on_pg_tx, reopen_raw_pg, set_status_raw_pg,
     };
 
-    async fn pg_test_db() -> crate::dispatch::test_support::DispatchPostgresTestDb {
-        crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    async fn pg_test_db() -> crate::db::dispatch_test_db::DispatchPostgresTestDb {
+        crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_kanban_set_status",
             "set_status_raw_pg review verdict windowing tests",
         )

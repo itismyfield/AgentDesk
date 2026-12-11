@@ -1,4 +1,4 @@
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::routine_ports::build_routine_discord_logger;
 use crate::services::routines::legacy_body_census::{
     MAX_RESPONSE_BYTES, SCRIPT_REF, TEST_INPUT, applies,

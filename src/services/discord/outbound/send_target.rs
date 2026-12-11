@@ -23,7 +23,7 @@ fn parse_channel_target_value(target: &str) -> Option<u64> {
     trimmed
         .parse::<u64>()
         .ok()
-        .or_else(|| crate::services::dispatches::outbox_route::resolve_channel_alias_pub(trimmed))
+        .or_else(|| crate::config::resolve_channel_alias(trimmed))
 }
 
 fn parse_agent_target(target: &str) -> Result<Option<&str>, SendTargetResolutionError> {
@@ -213,7 +213,7 @@ mod send_target_parse_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn routine_thread_hint_follows_the_routine_provider_channel_pg() {
-        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::raw_sql(
             "INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx)

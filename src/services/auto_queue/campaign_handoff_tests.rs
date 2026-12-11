@@ -1,5 +1,5 @@
 use crate::db::campaigns::{self, Campaign, CampaignInput, NodeStatus};
-use crate::db::postgres::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::engine::PolicyEngine;
 use crate::services::auto_queue::route::campaign_handoff::HandoffReport;
 use crate::services::auto_queue::route::hand_off_ready_nodes_pg;

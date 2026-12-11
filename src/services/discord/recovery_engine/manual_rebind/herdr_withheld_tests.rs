@@ -212,7 +212,7 @@ fn a_rebind_withheld_after_its_adoption_keeps_it_and_a_repeat_changes_nothing_pg
         .enable_all()
         .build()
         .expect("current-thread runtime");
-    let db = runtime.block_on(crate::db::postgres::test_support::TestPostgresDb::create());
+    let db = runtime.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
     let pool = runtime.block_on(db.connect_and_migrate());
     let channel_id = 5_340_990_000_000_011_u64;
     let tmux = format!("AgentDesk-claude-p9prelate-{}-cc", std::process::id());
