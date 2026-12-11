@@ -1,5 +1,6 @@
 //! Runtimes, sessions rows, markers and busy turns the host-guard caller tests seed.
 
+use crate::services::session_host;
 use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
@@ -127,7 +128,7 @@ pub async fn seed(pool: &PgPool, key: &str, tmux_name: &str, channel_id: u64, st
         stored,
         Stored::MissingHerdrMarker | Stored::LegacyHerdrMarker
     ) {
-        let marker = crate::services::tmux_common::session_temp_path(tmux_name, "host_kind");
+        let marker = session_host::session_temp_path(tmux_name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
     }

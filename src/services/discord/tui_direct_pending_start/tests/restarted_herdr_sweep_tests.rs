@@ -1,6 +1,7 @@
 //! A prior process's Herdr row whose end has a dedicated owner is left to it: the leaked-row sweep
 //! neither cancels nor completes it, even where it would demote any other stale row.
 use super::*;
+use crate::services::session_host;
 
 /// The dead-frontier row the sweep cancels, but on a Herdr host from a prior process with an
 /// admitted terminal, whose own restart owner settles it.
@@ -20,7 +21,7 @@ fn the_sweep_leaves_a_restarted_herdr_row_to_its_owner() {
         let channel = poise::serenity_prelude::ChannelId::new(channel_id);
         let stale_msg = 7_289_210;
         let tmux = "AgentDesk-claude-7289-restarted-herdr";
-        let marker = crate::services::tmux_common::session_temp_path(tmux, "host_kind");
+        let marker = session_host::session_temp_path(tmux, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, "herdr").unwrap();
         let output_path = root.path().join("restarted-herdr.jsonl");

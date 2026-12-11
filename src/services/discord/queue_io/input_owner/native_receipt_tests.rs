@@ -8,6 +8,7 @@ use crate::services::claude_tui::{
 };
 use crate::services::provider::CancelToken;
 use crate::services::provider::native_stop::NativeUserPin;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use serde_json::json;
 use std::sync::Arc;
@@ -336,7 +337,7 @@ fn b7_sid_spawn_partial_and_missing_uuid_never_borrow_a_later_user() {
         let token = Arc::new(CancelToken::new());
         fresh(&session, &path, "own", &token).unwrap();
         if case == "spawn" {
-            let marker = crate::services::tmux_common::session_temp_path(&session, "spawn_nonce");
+            let marker = session_host::session_temp_path(&session, "spawn_nonce");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, "new-spawn").unwrap();
         }
@@ -546,7 +547,7 @@ fn p2_new_pane_rearms_a_rejected_token_but_same_pane_cannot() {
         )
         .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(session, "spawn_nonce"),
+        session_host::session_temp_path(session, "spawn_nonce"),
         &incarnation.context.execution_nonce,
     )
     .unwrap();
@@ -580,7 +581,7 @@ fn p2_missing_binding_or_unreadable_marker_stays_pending_until_retry() {
         "temporarily missing binding is pending"
     );
     binding(session, &path);
-    let marker = crate::services::tmux_common::session_temp_path(session, "spawn_nonce");
+    let marker = session_host::session_temp_path(session, "spawn_nonce");
     std::fs::create_dir(&marker).unwrap();
     assert_eq!(
         observed(&token, &path),
