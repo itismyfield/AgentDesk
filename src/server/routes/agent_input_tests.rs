@@ -619,12 +619,21 @@ mod desktop_handoff {
     const LOCAL: &str = "127.0.0.1:50000";
     const TAILNET: &str = "100.71.169.11:50000";
     const BEARER: &str = "Bearer desktop-handoff-fixture";
+    const SERVING: &str = "http://100.71.169.10:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
-import base64, json, sys
+import base64, json, sys, time
 from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
     log.write(json.dumps([tool, args]) + "\n")
+marker = Path(__file__).with_name(tool + ".fail")
+if marker.exists():
+    marker.unlink()
+    sys.exit(1)
+marker = Path(__file__).with_name(tool + ".slow")
+if marker.exists():
+    marker.unlink()
+    time.sleep(1)
 if tool == "get_window_state":
     out = sys.argv[sys.argv.index("--screenshot-out-file") + 1]
     Path(out).write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAC0lEQVR4nGNggAAAAAgAAbdYc5UAAAAASUVORK5CYII="))
@@ -635,13 +644,14 @@ print(json.dumps({"ok": True}))
         root: &std::path::Path,
         pool: Option<sqlx::PgPool>,
         registry: Option<Arc<HealthRegistry>>,
+        link_base: &str,
     ) -> Router {
         let mut state = state(root);
         let mut config = (*state.config).clone();
         config.server.auth_token = Some("desktop-handoff-fixture".into());
         config.server.host = "0.0.0.0".into();
         config.server.allow_insecure_nonloopback_bind = true;
-        config.cluster.api_base_url = Some("http://100.71.169.10:8791".into());
+        config.cluster.api_base_url = Some(link_base.into());
         config.discord.owner_id = Some(200);
         state.config = Arc::new(config);
         state.pg_pool = pool;
@@ -686,7 +696,22 @@ print(json.dumps({"ok": True}))
     #[tokio::test]
     async fn desktop_handoff_rejects_untrusted_peers_and_browser_creators() {
         let root = tempfile::tempdir().unwrap();
-        let app = handoff_app(root.path(), None, None);
+        let app = handoff_app(root.path(), None, None, SERVING);
+        let loopback_only = handoff_app(root.path(), None, None, "http://127.0.0.1:8791");
+        let refused = send(
+            &loopback_only,
+            "POST",
+            "/api/handoffs",
+            LOCAL,
+            &[("authorization", BEARER)],
+            json!({}),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            json_body(refused).await["error"],
+            "handoff_node_not_serving"
+        );
         let frame = "/api/handoffs/AAAAAAAAAAAAAAAAAAAAAA/frame";
         for (method, path, peer, headers, expected) in [
             (
@@ -762,7 +787,7 @@ print(json.dumps({"ok": True}))
         let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
         let pane = InjectPane::new(7_896_451, "external");
         pane.set("fail_paste", "");
-        let app = handoff_app(root.path(), Some(pool.clone()), Some(registry));
+        let app = handoff_app(root.path(), Some(pool.clone()), Some(registry), SERVING);
         let auth = [("authorization", BEARER)];
         let create = json!({
             "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
@@ -789,6 +814,10 @@ print(json.dumps({"ok": True}))
         assert_eq!(active().await, 1);
         let at = |op: &str| format!("{link}/{op}");
 
+        std::fs::write(root.path().join("get_window_state.fail"), "").unwrap();
+        let failed = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!failed.headers().contains_key(header::SET_COOKIE));
         let first = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
         assert_eq!(first.status(), StatusCode::OK);
         assert_eq!(first.headers()[header::CONTENT_TYPE], "image/png");
@@ -855,8 +884,39 @@ print(json.dumps({"ok": True}))
         }
 
         let done = at("done");
-        let finish = || send(&app, "POST", &done, TAILNET, &viewer, json!({}));
-        let (left, right) = tokio::join!(finish(), finish());
+        let input = at("input");
+        let after = |millis: u64| tokio::time::sleep(std::time::Duration::from_millis(millis));
+        let finish = async || {
+            after(100).await;
+            send(&app, "POST", &done, TAILNET, &viewer, json!({})).await
+        };
+        std::fs::write(root.path().join("press_key.slow"), "").unwrap();
+        let (busy, left, right, late) = tokio::join!(
+            send(
+                &app,
+                "POST",
+                &input,
+                TAILNET,
+                &viewer,
+                json!({"key": "Return"})
+            ),
+            finish(),
+            finish(),
+            async {
+                after(200).await;
+                send(
+                    &app,
+                    "POST",
+                    &input,
+                    TAILNET,
+                    &viewer,
+                    json!({"text": "late"}),
+                )
+                .await
+            }
+        );
+        assert_eq!(busy.status(), StatusCode::OK);
+        assert_eq!(late.status(), StatusCode::GONE);
         let mut statuses = [left.status(), right.status()];
         statuses.sort();
         assert_eq!(statuses, [StatusCode::OK, StatusCode::GONE]);
@@ -900,8 +960,9 @@ print(json.dumps({"ok": True}))
                 named("press_key").len(),
                 named("end_session").len()
             ),
-            (1, 1, 1)
+            (1, 2, 1)
         );
+        assert_eq!(calls.last().unwrap()[0], "end_session");
         let session = &named("end_session")[0][1]["session"];
         for call in calls.iter().filter(|call| call[0] != "end_session") {
             assert_eq!(
@@ -913,7 +974,7 @@ print(json.dumps({"ok": True}))
         }
 
         let expiring = issue().await;
-        let restarted = handoff_app(root.path(), Some(pool.clone()), None);
+        let restarted = handoff_app(root.path(), Some(pool.clone()), None, SERVING);
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(600)).await;
         for (router, link) in [(&app, &expiring), (&restarted, &expiring), (&app, &link)] {

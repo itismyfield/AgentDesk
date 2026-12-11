@@ -133,7 +133,7 @@ async fn create(
     body: Result<Json<Create>, JsonRejection>,
 ) -> Result<Response, HandoffError> {
     check_peer(&headers, peer, true)?;
-    let base = link_origin(&state).ok_or(HandoffError::Unavailable)?;
+    let base = link_origin(&state).ok_or(HandoffError::NodeNotServing)?;
     let Json(body) = body.map_err(|_| HandoffError::BadRequest)?;
     let prompt = body.resume_prompt.trim();
     if prompt.is_empty() || prompt.len() > 8192 {
@@ -212,10 +212,10 @@ async fn frame(
 ) -> Result<Response, HandoffError> {
     let (_, mut session) = open(&sessions, &id, &headers, peer, true).await?;
     let claimed = session.viewer.is_none().then(new_secret);
+    let response = capture(&sessions, &mut session, StatusCode::OK).await?;
     if let Some((_, viewer)) = &claimed {
         session.viewer = Some(viewer.clone());
     }
-    let response = capture(&sessions, &mut session, StatusCode::OK).await?;
     let Some((token, _)) = claimed else {
         return Ok(response);
     };
@@ -285,17 +285,15 @@ async fn done(
 ) -> Result<Response, HandoffError> {
     tokio::spawn(async move {
         let (hash, mut session) = open(&sessions, &id, &headers, peer, false).await?;
-        if !sessions.remove(&hash) {
-            return Err(HandoffError::Closed);
-        }
-        driver::close(&sessions.driver_bin, &session.driver).await;
-        let (request, thread) = session.resume.take().ok_or(HandoffError::Closed)?;
         let registry = state.health_registry.ok_or(HandoffError::Unavailable)?;
+        let (request, thread) = session.resume.take().ok_or(HandoffError::Closed)?;
+        driver::close(&sessions.driver_bin, &session.driver).await;
         let error = match deliver_without_origin(&registry, thread.as_ref(), request).await {
             Ok(HumanInputDelivery::Unconfirmed { .. }) => Some("inject_unconfirmed"),
             Ok(_) => None,
             Err(error) => Some(error.kind()),
         };
+        sessions.remove(&hash);
         let status = error.map_or("delivered", |_| "failed");
         let body = json!({"ok": true, "resume_status": status, "resume_error": error});
         Ok(Json(body).into_response())
@@ -359,6 +357,7 @@ enum HandoffError {
     BadRequest,
     Closed,
     Unavailable,
+    NodeNotServing,
     WindowClosed,
     DirectOnly,
 }
@@ -370,6 +369,7 @@ impl IntoResponse for HandoffError {
             Self::BadRequest => (StatusCode::BAD_REQUEST, "invalid_handoff_request"),
             Self::Closed => (StatusCode::GONE, "handoff_closed"),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "handoff_unavailable"),
+            Self::NodeNotServing => (StatusCode::SERVICE_UNAVAILABLE, "handoff_node_not_serving"),
             Self::WindowClosed => (StatusCode::CONFLICT, "window_closed"),
             Self::DirectOnly => (StatusCode::FORBIDDEN, "direct_only"),
         };

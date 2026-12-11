@@ -37,11 +37,13 @@ impl Sessions {
 
     pub async fn lock(&self, hash: &str) -> Option<OwnedMutexGuard<Session>> {
         let session = self.live().get(hash).map(|entry| Arc::clone(&entry.1))?;
-        Some(session.lock_owned().await)
+        let guard = Arc::clone(&session).lock_owned().await;
+        let current = self.live().get(hash).map(|entry| Arc::clone(&entry.1))?;
+        Arc::ptr_eq(&current, &session).then_some(guard)
     }
 
-    pub fn remove(&self, hash: &str) -> bool {
-        self.live().remove(hash).is_some()
+    pub fn remove(&self, hash: &str) {
+        self.live().remove(hash);
     }
 
     pub fn live(&self) -> MutexGuard<'_, Entries> {
