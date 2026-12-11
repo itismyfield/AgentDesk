@@ -71,11 +71,6 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: DiscordAction,
     },
-    /// Kanban utility commands without HTTP server dependency
-    Card {
-        #[command(subcommand)]
-        action: CardAction,
-    },
     /// Cherry-pick a worktree branch into main and optionally close its issue
     CherryMerge(CherryMergeArgs),
     /// Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms)
@@ -378,33 +373,6 @@ pub(crate) enum MonitoringAction {
     },
 }
 
-#[derive(Subcommand)]
-pub(crate) enum CardAction {
-    /// Create a card from a GitHub issue
-    Create {
-        /// GitHub issue number to import
-        #[arg(long = "from-issue")]
-        issue_number: i64,
-        /// Repository in owner/repo form
-        #[arg(long)]
-        repo: Option<String>,
-        /// Target status: backlog or ready
-        #[arg(long)]
-        status: Option<String>,
-        /// Agent assignment for ready cards
-        #[arg(long = "agent")]
-        agent_id: Option<String>,
-    },
-    /// Inspect a card and connected lifecycle state
-    Status {
-        /// Card ID or GitHub issue number
-        card_ref: String,
-        /// Repository in owner/repo form
-        #[arg(long)]
-        repo: Option<String>,
-    },
-}
-
 #[derive(Args)]
 pub(crate) struct DispatchArgs {
     #[command(subcommand)]
@@ -665,7 +633,6 @@ mod tests {
             "monitoring",
             "intake-outbox",
             "discord",
-            "card",
             "cherry-merge",
             "tmux-wrapper",
             "codex-tmux-wrapper",
