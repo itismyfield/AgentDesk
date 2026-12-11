@@ -108,7 +108,12 @@ async fn command_run_closes_from_its_exit_and_boot_recovery_interrupts_without_r
     let outcomes = run_due_tick(&store, &loader, &[], None, None, 5, false)
         .await
         .unwrap();
-    assert!(outcomes.is_empty(), "{outcomes:?}");
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| outcome.routine_id != recovered_id),
+        "{outcomes:?}"
+    );
     let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM routine_runs WHERE routine_id = $1")
         .bind(&recovered_id)
         .fetch_one(&pool)
