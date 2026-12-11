@@ -19,6 +19,8 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest.mock import patch
 from pathlib import Path
 
@@ -615,6 +617,29 @@ class RelayContractPathFilterTest(unittest.TestCase):
 
 
 class CliSeverityTest(unittest.TestCase):
+    def test_cli_reads_contract_once_for_both_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp, "contract.md")
+            doc.write_text(
+                "계약 앵커 `sym:module::old`.\n\n"
+                "This paragraph will be updated in the same PR.\n",
+                encoding="utf-8",
+            )
+            stdout = StringIO()
+            with (
+                patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened,
+                redirect_stdout(stdout),
+            ):
+                self.assertEqual(CHECKER.main(["--doc", str(doc)]), 1)
+
+        output = stdout.getvalue()
+        self.assertIn("`sym:module::old` is documented but has no compiler-checked", output)
+        self.assertIn(
+            "forward-promise check: contract paragraph 2 has a same-change update promise",
+            output,
+        )
+        self.assertEqual(sum(call.args[0] == doc for call in opened.call_args_list), 1)
+
     def test_equality_floor_and_form_drift_warns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             doc, source = Path(tmp, "contract.md"), Path(tmp, "source.rs")
