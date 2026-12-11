@@ -352,20 +352,28 @@ def _mount_chain_conditions(declarations_by_parent: dict) -> dict[Path, set[str]
     return chains
 
 
-def _module_subtree(roots: Iterable[Path], declarations_by_parent: dict) -> set[Path]:
+def _files_under(declarations_by_parent: dict) -> dict[Path, list[Path]]:
+    """Every source file keyed by each of its ancestor directories."""
+    index: dict[Path, list[Path]] = {}
+    for path in declarations_by_parent:
+        for directory in path.parents:
+            index.setdefault(directory, []).append(path)
+    return index
+
+
+def _module_subtree(roots: Iterable[Path], declarations_by_parent: dict, files_under: dict[Path, list[Path]]) -> set[Path]:
     """Source files a mount reaches: declared children and everything under their module dirs."""
-    files = set(declarations_by_parent)
     seen: set[Path] = set()
-    pending = [root for root in roots if root in files]
+    pending = [root for root in roots if root in declarations_by_parent]
     while pending:
         path = pending.pop()
         if path in seen:
             continue
         seen.add(path)
         module_dir = path.parent if path.name == "mod.rs" else path.parent / path.stem
-        pending.extend(f for f in files if f not in seen and module_dir in f.parents)
+        pending.extend(f for f in files_under.get(module_dir, ()) if f not in seen)
         for declaration in declarations_by_parent[path]:
-            pending.extend(child for child in declaration.child_paths if child in files)
+            pending.extend(child for child in declaration.child_paths if child in declarations_by_parent)
     return seen
 
 
@@ -377,6 +385,7 @@ def demote_uncomposed_feature_mounts(
     if not any(d.feature_dependent for ds in declarations_by_parent.values() for d in ds):
         return declarations_by_parent
     chains = _mount_chain_conditions(declarations_by_parent)
+    files_under = _files_under(declarations_by_parent)
     file_gates: dict[Path, list[_CfgNode | None]] = {}
 
     def gates_in(path: Path) -> list[_CfgNode | None]:
@@ -400,7 +409,7 @@ def demote_uncomposed_feature_mounts(
             if declaration.feature_dependent:
                 gate = _CfgNode("all", children=tuple(parse_cfg_condition(c) for c in declaration.conditions))
                 around = [parse_cfg_condition(c) for c in chains.get(parent, ())]
-                around += [g for f in _module_subtree(declaration.child_paths, declarations_by_parent) for g in gates_in(f)]
+                around += [g for f in _module_subtree(declaration.child_paths, declarations_by_parent, files_under) for g in gates_in(f)]
                 if not _joins_stay_test_only(gate, around):
                     declaration = dataclasses.replace(declaration, requires_test=False, feature_dependent=False)
             kept.append(declaration)
