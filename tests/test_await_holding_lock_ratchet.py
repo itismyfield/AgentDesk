@@ -120,6 +120,29 @@ class TrackedFileScopeTests(unittest.TestCase):
         total, locs = self._count_in_git_repo(lambda r: _write(r, "src/b.rs", body))
         self.assertEqual(total, 1, locs)
 
+    def test_plain_tracked_file_is_not_split_into_lines(self):
+        split_paths: list[str] = []
+        real_read_text = Path.read_text
+
+        class SplitRecordingText(str):
+            def splitlines(self, *args, **kwargs):
+                split_paths.append(self.rel)
+                return super().splitlines(*args, **kwargs)
+
+        def recording_read_text(path: Path, *args, **kwargs):
+            text = SplitRecordingText(real_read_text(path, *args, **kwargs))
+            text.rel = path.name
+            return text
+
+        def build(root: Path) -> None:
+            _write(root, "src/plain.rs", "async fn plain() {\n    g().await;\n}\n")
+            _write(root, "src/held.rs", TRACKED_RS)
+
+        with mock.patch.object(Path, "read_text", recording_read_text):
+            total, locs = self._count_in_git_repo(build)
+        self.assertEqual((total, locs), (1, ["src/held.rs:2"]))
+        self.assertNotIn("plain.rs", split_paths)
+
 
 class ExitBranchTests(unittest.TestCase):
     """FAIL/NOTE/OK branches, isolated from the real tree via mocking."""

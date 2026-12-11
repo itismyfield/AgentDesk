@@ -20,7 +20,7 @@ use super::binding_context::{
 use super::binding_events::{self, BindingTarget, SourceId};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
 use crate::services::session_host::HostKind;
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::session_host::{self, HostKindMarker, read_host_kind_marker};
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 
 mod observation;
@@ -59,12 +59,10 @@ pub fn herdr_evidence(
     if matches!(record, Some(HostedRecord::Unknown(_))) {
         return Err("synthetic hosted execution is unreadable");
     }
-    Ok(
-        crate::services::session_host::thread_host::runs_herdr(channel)
-            || super::herdr_execution_listed(logical)
-            || marker == HostKindMarker::Known(HostKind::Herdr)
-            || matches!(record, Some(HostedRecord::Known(row)) if row.state != HostedState::Retired),
-    )
+    Ok(session_host::thread_host::runs_herdr(channel)
+        || super::herdr_execution_listed(logical)
+        || marker == HostKindMarker::Known(HostKind::Herdr)
+        || matches!(record, Some(HostedRecord::Known(row)) if row.state != HostedState::Retired))
 }
 
 /// Reads the original file's binding history; a current binding cannot supply a missing origin.
@@ -121,7 +119,7 @@ fn context_matches(provider: &str, logical: &str, channel: u64, context: &Bindin
     context.provider == provider
         && context.tmux_session == logical
         && context.channel_id == Some(channel)
-        && context.owner_runtime_root == crate::services::tmux_common::current_tmux_owner_marker()
+        && context.owner_runtime_root == session_host::current_tmux_owner_marker()
         && binding_context::execution_context(provider, &context.execution_nonce).as_ref()
             == Ok(context)
 }
@@ -146,7 +144,7 @@ pub fn scan_context_from_path(
 }
 
 fn context_current(provider: &str, logical: &str, channel: u64, context: &BindingContext) -> bool {
-    crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+    session_host::with_tmux_source_authority(logical, |_| {
         context_matches(provider, logical, channel, context)
             && binding_context::observe_spawn_nonce_marker(logical)
                 == SpawnNonceMarker::Known(context.execution_nonce.clone())

@@ -351,7 +351,14 @@ class SweepReuse(Fixture):
 
     def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
         self.prepare_sweep()
-        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        read = ZipFile.read
+
+        def read_without_junit(bundle, name, *args):
+            self.assertFalse(str(name).endswith("junit.xml"), name)
+            return read(bundle, name, *args)
+
+        with mock.patch.object(ZipFile, "read", read_without_junit):
+            self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
         published = self.dir / "nextest-reused"
         plan = self.sweep.nextest.load_plan(published / "plan.json")
         self.assertEqual(plan["identity"]["sha"], self.LANDED)
@@ -1246,6 +1253,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
+                    "scripts/ci/pg_self_exec.py",
                     "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
@@ -1828,6 +1836,33 @@ if sys.argv[1:2] == ["archive"]:
         self.assertEqual([archive["file"] for archive in plan["identity"]["archives"]],
                          ["lib-tests.tar.zst", f"lib-tests-{self.UPPER}.tar.zst"])
 
+    def test_warm_prepare_hashes_each_archive_once_for_the_plan(self):
+        reads = self.dir / "archive-reads.log"
+        sitecustomize = self.write("count-reads/sitecustomize.py", f"""
+import builtins
+import sys
+
+real_open = builtins.open
+
+def counting_open(file, mode="r", *args, **kwargs):
+    if sys.argv[1:2] in (["archive"], ["plan"]) and mode == "rb" and str(file).endswith(".tar.zst"):
+        with real_open({str(reads)!r}, "a") as log:
+            log.write(str(file).rsplit("/", 1)[-1] + "\\n")
+    return real_open(file, mode, *args, **kwargs)
+
+builtins.open = counting_open
+""")
+        with mock.patch.dict(os.environ, PYTHONPATH=str(sitecustomize.parent)):
+            rc, out, _ = self.native([], phase="prepare")
+        self.assertEqual(rc, 0, out)
+        upper_archive = f"lib-tests-{self.UPPER}.tar.zst"
+        self.assertEqual(sorted(reads.read_text().splitlines()), sorted(["lib-tests.tar.zst", upper_archive]))
+        directory = (self.dir / "runner/nextest").resolve()
+        plan = json.loads((directory / "plan/plan.json").read_text())
+        self.assertEqual(plan["identity"]["archives"],
+                         [{"file": name, "sha256": hashlib.sha256(name.encode() + b"\n").hexdigest()}
+                          for name in ("lib-tests.tar.zst", upper_archive)])
+
     def check_both_archives(self, runner):
         self.upper_ran(["moved::up"])
         root_tests = ["m::a", "m::health_b", "m::health_pg_c"]
@@ -1871,6 +1906,73 @@ if sys.argv[1:2] == ["archive"]:
             self.assertNotEqual(rc, 0, out)
             self.assertIn(f"archive {upper_archive} digest differs from the plan", out)
             self.assertFalse((self.dir / "runner/cargo.log").exists())
+
+    def test_archive_records_sccache_deltas_outside_build_window_and_unavailable_reasons(self):
+        from datetime import datetime
+        sccache = self.bin / "sccache"
+        sccache.write_text(f"#!{sys.executable}\n" + """\
+import datetime, json, os, sys
+from pathlib import Path
+with open(os.environ["FAKE_SCCACHE_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "argv": sys.argv[1:]}) + "\\n")
+q = Path(os.environ["FAKE_SCCACHE_QUEUE"])
+items = json.loads(q.read_text(encoding="utf-8"))
+item = items.pop(0)
+q.write_text(json.dumps(items), encoding="utf-8")
+sys.stdout.write(item["stdout"])
+sys.exit(item.get("rc", 0))
+""")
+        sccache.chmod(0o755)
+
+        def stats(hits, misses, requests):
+            return {"rc": 0, "stdout": json.dumps({"stats": {
+                "cache_hits": {"counts": {"Rust": hits}}, "cache_misses": {"counts": {"Rust": misses}},
+                "compile_requests": requests}})}
+
+        def row(active, status, reason, mode, hits=None, misses=None, hit_rate=None):
+            return {"active": active, "status": status, "reason": reason, "cache_mode": mode,
+                    "hits": hits, "misses": misses, "hit_rate": hit_rate}
+
+        cases = (
+            ("pr_read_only", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [stats(10, 2, 12), stats(16, 4, 20), stats(16, 4, 20), stats(17, 7, 24)],
+             [row(True, "measured", None, "READ_ONLY", 6, 2, 0.75), row(True, "measured", None, "READ_ONLY", 1, 3, 0.25)]),
+            ("main_read_write", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_WRITE"},
+             [stats(0, 0, 0), stats(0, 4, 4), stats(0, 4, 4), stats(0, 4, 4)],
+             [row(True, "measured", None, "READ_WRITE", 0, 4, 0.0), row(True, "measured", None, "READ_WRITE", 0, 0, None)]),
+            ("inactive", {"RUSTC_WRAPPER": "", "SCCACHE_GHA_ENABLED": "", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [], [row(False, "unavailable", "inactive", None)] * 2),
+            ("query_failed", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [{"rc": 1, "stdout": ""}, stats(5, 1, 6), {"rc": 0, "stdout": "not-json"}],
+             [row(True, "unavailable", "query_failed", "READ_ONLY")] * 2),
+            ("counter_reset", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [stats(10, 2, 12), stats(2, 3, 15), stats(5, 4, 9), stats(6, 1, 10)],
+             [row(True, "unavailable", "counter_reset", "READ_ONLY")] * 2),
+        )
+        for label, extra_env, queue, expected in cases:
+            with self.subTest(case=label):
+                out, log = self.dir / f"sccache-{label}", self.dir / f"sccache-{label}.log"
+                qfile = self.write(f"sccache-{label}.json", queue)
+                env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                       "RUSTC_WORKSPACE_WRAPPER": "", "NATIVE_CARGO_LOG": str(self.dir / f"cargo-{label}.log"),
+                       "NATIVE_LIST": str(self.dir / "native-list.json"), "UPPER_LIST": str(self.dir / "upper-list.json"),
+                       "FAKE_SCCACHE_QUEUE": str(qfile), "FAKE_SCCACHE_LOG": str(log), **extra_env}
+                done = self.sp.run([sys.executable, str(self.repo / "scripts/ci/nextest_ci.py"), "archive",
+                                    "--output", str(out), "--workspace-remap", str(self.repo)],
+                                   cwd=self.repo, env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                rows = json.loads((out / "archives.json").read_text())
+                self.assertEqual([item.get("sccache") for item in rows], expected)
+                self.assertEqual(json.loads(qfile.read_text()), [])
+                if label == "inactive":
+                    self.assertFalse(log.exists())
+                if label == "pr_read_only":
+                    calls = [json.loads(line) for line in log.read_text().splitlines()]
+                    for idx, item in enumerate(rows):
+                        self.assertLessEqual(datetime.fromisoformat(calls[idx * 2]["ts"]),
+                                             datetime.fromisoformat(item["build_started_at"]))
+                        self.assertLessEqual(datetime.fromisoformat(item["build_finished_at"]),
+                                             datetime.fromisoformat(calls[idx * 2 + 1]["ts"]))
 
     # The single-archive cases are NativeScript's; this class only adds the two-archive contract.
     for _name in [n for n in vars(NativeScript) if n.startswith("test_")]:
@@ -2860,6 +2962,27 @@ mod tests {
         out = json.loads((self.root / "out.json").read_text())
         self.assertLessEqual({"t::tests::parent", "t::tests::cycle_a", "t::tests::cycle_b"}, set(out["pg"]))
         self.assertEqual(out["non_pg"], ["s::tests::child_pure", "t::tests::pure_parent", "t::tests::reruns_itself"])
+
+    def test_self_exec_propagation_visits_each_pg_id_and_reverse_edge_once(self):
+        runs = {"link_1": ["link_2"], "link_2": ["link_3"], "link_3": ["link_4"],
+                "ring_a": ["ring_b"], "ring_b": ["ring_a", "link_1"],
+                "loop_a": ["loop_b"], "loop_b": ["loop_a", "plain"]}
+        calls = {name: " ".join(f'run("w::tests::{child}");' for child in children) for name, children in runs.items()}
+        body = "".join(f"    #[test]\n    fn {name}() {{ {call} }}\n" for name, call in calls.items())
+        self.tree({"src/lib.rs": "mod db;\nmod support;\nmod w;\n",
+                   "src/w.rs": "#[cfg(test)]\nmod tests {\n    use std::process::Command;\n"
+                               "    fn run(test: &str) { Command::new(std::env::current_exe().unwrap())"
+                               ".args([\"--exact\", test]).output().unwrap(); }\n" + body
+                               + "    #[test]\n    fn link_4() { TestPostgresDb::new(); }\n"
+                               "    #[test]\n    fn plain() {}\n}\n"})
+        findings = []
+        pg = set(pgc.discover_pg_inventory(self.root, findings).tests)
+        expected = {f"w::tests::{name}" for name in ("link_1", "link_2", "link_3", "link_4", "ring_a", "ring_b")}
+        self.assertEqual({name for name in pg if name.startswith("w::")}, expected)
+        counter = next(f.detail for f in findings if f.kind == "operation-counter")
+        work = dict(re.findall(r"(self_exec_\w+)=(\d+)", counter))
+        self.assertLessEqual(int(work.get("self_exec_visits", 10**9)), len(expected))
+        self.assertLessEqual(int(work.get("self_exec_edges", 10**9)), sum(map(len, runs.values())))
 
     def test_a_self_exec_naming_no_resolvable_test_is_a_problem(self):
         text = ("#[cfg(test)]\nmod tests {\n    #[test]\n    fn opaque() {\n        let name = pick();\n"

@@ -45,7 +45,7 @@ async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
     use sqlx::Connection;
 
     let (_root, _live, _paths) = snapshot_root();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let token = "discord_7465737467617465";
     let key = discord_gateway_lock_id(token);
@@ -372,7 +372,7 @@ mod gateway_admission {
     #[tokio::test]
     async fn unavailable_execution_skips_startup_acquisition_before_advertising_pg() {
         let (root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         publish_capable_peer(&pool, TOKEN).await;
         let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
@@ -433,7 +433,6 @@ mod gateway_admission {
                     &config,
                     Some(pool),
                     crate::services::dispatches::cluster_hooks::HOOKS,
-                    || Box::pin(async {}),
                 ));
                 assert_eq!(node.instance_id(), "book");
                 runtime.shutdown_background();
@@ -473,7 +472,7 @@ mod gateway_admission {
 
         let (root, _live, _paths) = snapshot_root();
         cluster_config(root.path(), Some("book"));
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         {
             let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
@@ -515,7 +514,7 @@ mod gateway_admission {
     async fn standby_retry_acquires_only_after_execution_becomes_available_pg() {
         let (root, _live, _paths) = snapshot_root();
         cluster_config(root.path(), Some("book"));
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let diagnostics = Diagnostics::default();
         let mut breaker = observability_breaker();
@@ -596,7 +595,7 @@ async fn gateway_snapshot_preferred_waiter_uses_live_lease_ttl_pg() {
     disk.cluster.lease_ttl_secs = 1;
     crate::config::save_to_path(&root.path().join("config.yaml"), &disk).unwrap();
     crate::config_live_reload::install(live);
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('snapshot-preferred','online',NOW()-INTERVAL '10 seconds',$1)")
         .bind(json!({"discord_gateway":{"waiting_providers":["claude"]}}))
@@ -625,7 +624,7 @@ async fn execution_owner_rows(pool: &sqlx::PgPool, channel: u64) -> Vec<serde_js
 async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     use crate::services::tui_o::ownership::execution;
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let channel = 5_100_800_001;
     execution::tests::admission(&pool, "claude", channel, "fenced-node").await;
@@ -709,7 +708,7 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
 
     const TOKEN: &str = "discord_7465737467617465";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let direct = fixture.connect_and_migrate().await;
     let options = direct.connect_options();
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -881,7 +880,7 @@ mod preferred_holder {
     #[tokio::test]
     async fn preferred_holder_at_boot_enters_standby_before_first_poll_pg() {
         let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let shared = advertise_home(&pool, 90).await;
         let held = hold(&pool, TOKEN, "home", HOME_PID).await;
@@ -903,7 +902,7 @@ mod preferred_holder {
     #[tokio::test]
     async fn preferred_holder_taking_lease_during_grace_ends_wait_pg() {
         let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let shared = advertise_home(&pool, 90).await;
         let (_capture, reader) = observability_capture();
@@ -938,7 +937,7 @@ mod preferred_holder {
     #[tokio::test]
     async fn preferred_holder_must_match_key_and_current_process_pg() {
         let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let shared = advertise_home(&pool, 1).await;
         let other_key = hold(&pool, "discord_000000000000ffff", "home", HOME_PID).await;
@@ -962,7 +961,7 @@ mod preferred_holder {
     #[tokio::test]
     async fn preferred_holder_error_keeps_yielding_pg() {
         let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let shared = advertise_home(&pool, 1).await;
         sqlx::query("UPDATE worker_nodes SET process_id = NULL WHERE instance_id = 'home'")
@@ -995,7 +994,7 @@ mod preferred_holder {
         use sqlx::Connection;
 
         let (root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         // Only the holder query reads mode. Diagnostics can still read the lock snapshot.
         sqlx::raw_sql(

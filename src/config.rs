@@ -24,8 +24,7 @@ pub use agent_memory::{
 mod agent_channels;
 use agent_channels::default_true;
 pub use agent_channels::{
-    AgentChannel, AgentChannelConfig, AgentChannels, normalize_cache_ttl_minutes,
-    normalize_dispatch_profile,
+    AgentChannel, AgentChannelConfig, AgentChannels, normalize_dispatch_profile,
 };
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
@@ -173,20 +172,6 @@ pub struct Config {
     /// Failed edits/watchers retain the last value; `reload_classes::FIELDS` lists when fields act.
     #[serde(default = "default_true")]
     pub config_hot_reload: bool,
-}
-
-/// Read the retained global prompt-cache TTL selector from the environment
-/// (#2661).
-///
-/// `AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES` accepts `5` or `60`; anything
-/// else (including the variable being unset) returns `None`. The Discord
-/// resolver still carries this value through the existing config chain, but
-/// native subscription Claude already auto-requests the 1h TTL without an env
-/// override.
-pub fn default_cache_ttl_minutes_from_env() -> Option<u32> {
-    let raw = std::env::var("AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES").ok()?;
-    let parsed = raw.trim().parse::<u32>().ok()?;
-    normalize_cache_ttl_minutes(Some(parsed))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]

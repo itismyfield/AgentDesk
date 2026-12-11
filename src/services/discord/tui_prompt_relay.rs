@@ -56,7 +56,6 @@ mod idle_transcript_scan;
 use self::idle_transcript_scan::{
     ClaudeIdleTranscriptScan, CodexIdleRolloutScan, claude_idle_compaction_reanchor,
     claude_idle_prompt_observation_should_tail_response, claude_idle_safe_reanchor_offset,
-    codex_idle_prompt_observation_should_tail_response,
     scan_claude_idle_transcript_for_last_prompt, scan_claude_idle_transcript_for_prompt,
     scan_codex_idle_rollout_for_latest_prompt_matching,
 };
@@ -319,12 +318,10 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             );
             return;
         };
-        match crate::services::discord::outbound::notification_policy::progress(
-            super::http::dispatch_channel_message(
-                &notify_http,
-                channel_id,
-                serenity::CreateMessage::new().content(note),
-            ),
+        match super::http::dispatch_channel_message(
+            &notify_http,
+            channel_id,
+            serenity::CreateMessage::new().content(note),
         )
         .await
         {
@@ -509,12 +506,10 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             synthetic_start_wiring::record_prompt_id_after_post(&prompt, None);
             message_id
         } else {
-            match crate::services::discord::outbound::notification_policy::progress(
-                super::http::dispatch_channel_message(
-                    &notify_http,
-                    channel_id,
-                    serenity::CreateMessage::new().content(content),
-                ),
+            match super::http::dispatch_channel_message(
+                &notify_http,
+                channel_id,
+                serenity::CreateMessage::new().content(content),
             )
             .await
             {

@@ -122,7 +122,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     config.cluster.instance_id = Some(id.into());
     assert!(validate_hosts(&config, id, &host).is_ok());
     let endpoint = super::super::session_hosts::EndpointConfig {
-        mode: super::super::session_hosts::EndpointMode::LegacyDedicated,
+        mode: super::super::session_hosts::EndpointMode::UserDefault,
         execution_node: id.into(),
         socket_path: host.socket.clone(),
         herdr_home: host.home.clone(),
@@ -145,7 +145,7 @@ fn test_instance_herdr_accepts_only_its_dedicated_endpoint() {
     assert!(validate_hosts(&config, id, &host).is_ok());
     for variant in [
         super::super::session_hosts::EndpointConfig {
-            mode: super::super::session_hosts::EndpointMode::UserDefault,
+            mode: super::super::session_hosts::EndpointMode::LegacyDedicated,
             ..endpoint.clone()
         },
         super::super::session_hosts::EndpointConfig {

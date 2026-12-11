@@ -312,8 +312,12 @@ async fn a_cursor_the_resume_preflight_continues_is_read_on_without_reposting() 
         let session = if variant == "empty" { "A" } else { "s1" };
         let resumed = named(&stored, session);
         let cursors = harness.channel().cursors().cloned().collect::<Vec<_>>();
-        let continues = crate::services::tui_o::writer::claude_cursor_continues(&cursors, &resumed);
-        assert_eq!(continues, Ok(true), "{variant}");
+        let offset = crate::services::tui_o::writer::claude_resume_offset(&cursors, &resumed);
+        assert_eq!(
+            offset,
+            Ok(Some(std::fs::metadata(&path).unwrap().len())),
+            "{variant}"
+        );
         bindings.commit(resume(2, &stored, &resumed));
         let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
         append(&path, &row("m2", "after the resume"));

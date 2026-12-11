@@ -5,6 +5,7 @@ use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::discord::tmux::watcher_install_fixture::{list_sessions, pane};
 use crate::services::discord::{SharedData, TmuxWatcherHandle};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use crate::services::tui_prompt_dedupe::{self as binding, TuiRuntimeBinding};
 use poise::serenity_prelude::{self as serenity, ChannelId};
@@ -51,13 +52,17 @@ impl InstallFixture {
                 "cc"
             }
         ));
-        let output = tc::session_temp_path(&session, "jsonl");
+        let output = session_host::session_temp_path(&session, "jsonl");
         std::fs::create_dir_all(Path::new(&output).parent().unwrap()).unwrap();
         std::fs::write(&output, []).unwrap();
-        std::fs::write(tc::session_temp_path(&session, "generation"), "wfx-source").unwrap();
+        std::fs::write(
+            session_host::session_temp_path(&session, "generation"),
+            "wfx-source",
+        )
+        .unwrap();
         std::fs::write(
             tc::tmux_owner_path(&session),
-            tc::current_tmux_owner_marker(),
+            session_host::current_tmux_owner_marker(),
         )
         .unwrap();
         tc::write_tmux_channel_binding(&session, channel.get()).unwrap();
@@ -133,7 +138,7 @@ pub(in crate::services::discord) async fn fixture_with_pool(
         },
     );
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&fixture.session, "host_kind"),
+        session_host::session_temp_path(&fixture.session, "host_kind"),
         "tmux",
     )
     .unwrap();

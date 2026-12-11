@@ -99,10 +99,12 @@ def validate_basename_mounts(
     resolver_skips: set[Path],
     *,
     read_text_fn: Callable[[Path], str] = lambda path: path.read_text(encoding="utf-8"),
+    declarations: dict | None = None,
 ) -> None:
     """Reject lexical production module declarations targeting basename skips."""
     targets = {path.resolve() for path in basename_skips}
-    declarations = _composed_declarations(all_files, read_text_fn)
+    if declarations is None:
+        declarations = _composed_declarations(all_files, read_text_fn)
     for parent in all_files:
         if parent in basename_skips or parent in resolver_skips:
             continue
@@ -126,12 +128,14 @@ def _composed_declarations(all_files: Iterable[Path], read_text_fn: Callable[[Pa
 
 
 def reject_feature_gates_under_negated_mounts(
-    all_files: Iterable[Path], read_text_fn: Callable[[Path], str]
+    all_files: Iterable[Path],
+    read_text_fn: Callable[[Path], str],
+    declarations: dict | None = None,
 ) -> None:
     """A test-support gate inside a file mounted under e.g. not(test) compiles only in feature builds."""
-    found = _INVENTORY.rust_cfg_feature_gates_under_negated_mounts(
-        _composed_declarations(all_files, read_text_fn), read_text_fn
-    )
+    if declarations is None:
+        declarations = _composed_declarations(all_files, read_text_fn)
+    found = _INVENTORY.rust_cfg_feature_gates_under_negated_mounts(declarations, read_text_fn)
     if found:
         raise RuntimeError(
             "FAIL: test-support gate inside a file whose mount cfg leaves it only in "
@@ -271,10 +275,15 @@ def validated_scan_files(
             + _UPDATE_HINT
         )
 
+    declarations = _composed_declarations(all_files, read_text)
     validate_basename_mounts(
-        all_files, basename_skips, resolver_skips, read_text_fn=read_text
+        all_files,
+        basename_skips,
+        resolver_skips,
+        read_text_fn=read_text,
+        declarations=declarations,
     )
-    reject_feature_gates_under_negated_mounts(all_files, read_text)
+    reject_feature_gates_under_negated_mounts(all_files, read_text, declarations)
     whole_skips = frozenset(basename_skips | resolver_skips)
     lexical_skips = {
         path.relative_to(root).as_posix() for path in whole_skips

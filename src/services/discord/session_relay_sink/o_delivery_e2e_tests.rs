@@ -2,6 +2,7 @@ use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::task_notification_delivery as cards;
 use crate::services::session_backend::StreamLineState;
+use crate::services::session_host;
 use crate::services::tui_o::{cutover, shadow::ShadowProvider};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -139,7 +140,7 @@ async fn run(turn: Turn) {
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(&source, "").unwrap();
     let session = &binding.expected_session_name;
-    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let generation_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(Path::new(&generation_path).parent().unwrap()).unwrap();
     std::fs::write(&generation_path, b"e2e-generation").unwrap();
     crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
@@ -240,6 +241,14 @@ async fn run(turn: Turn) {
         std::fs::write(path, bytes).unwrap();
     }
     let before = paths.each_ref().map(|p| snapshot(p));
+    if matches!(turn, Turn::Task) {
+        let _pending = cutover::test_override::force_candidates(&[(channel_id, kind)]);
+        assert_eq!(
+            sink.deliver(&frame).await.unwrap(),
+            RelaySinkOutcome::TerminalNotDelivered
+        );
+        assert_eq!(shared.committed_relay_offset(ChannelId::new(channel_id)), 0);
+    }
     let _delegated = cutover::test_override::force_channels(&[(channel_id, kind)]);
     for _ in 0..2 {
         assert_eq!(
@@ -349,7 +358,7 @@ impl Leg {
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::write(source, "").unwrap();
         let session = &binding.expected_session_name;
-        let generation = crate::services::tmux_common::session_temp_path(session, "generation");
+        let generation = session_host::session_temp_path(session, "generation");
         std::fs::create_dir_all(Path::new(&generation).parent().unwrap()).unwrap();
         std::fs::write(&generation, b"e2e-generation").unwrap();
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(

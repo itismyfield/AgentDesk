@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,11 +42,11 @@ class RepoCase(unittest.TestCase):
         self.git("commit", "-q", "--allow-empty", "-m", "c")
         return self.git("rev-parse", "HEAD")
 
-    def check(self, base_files, head_files, *extra):
+    def check(self, base_files, head_files, *extra, env=None):
         base = self.commit({"Cargo.toml": MANIFEST, **base_files})
         head = self.commit(head_files)
         cmd = [sys.executable, SCRIPT, "--repo", self.repo, "--base", base, "--head", head, "--skip-cargo", *extra]
-        out = subprocess.run(cmd, capture_output=True, text=True).stdout
+        out = subprocess.run(cmd, capture_output=True, text=True, env=env).stdout
         return out.splitlines()[0], out
 
     def assert_c(self, base, head, why):
@@ -104,6 +105,39 @@ class EquivCheckTest(RepoCase):
         self.assertIn("| e logtarget | FAIL |", out)
         self.assertIn("ops/filter.env | 1 | agentdesk::a | risky | False", out)
 
+    def test_changed_rust_blobs_are_read_in_one_batch_per_side(self):
+        moved = f"pub fn foo() -> u32 {{\n{BODY}}}\n"
+        base = self.commit({"Cargo.toml": MANIFEST, "src/lib.rs": "fn bar() {}\n", "src/my mod.rs": moved})
+        head = self.commit({"src/lib.rs": "pub(crate) fn bar() {}\n", "src/my mod.rs": None, "src/new file.rs": moved})
+        real_git = shutil.which("git")
+        batch_supported = subprocess.run([real_git, "-C", self.repo, "cat-file", "--batch", "-Z"],
+                                         input=b"", capture_output=True).returncode == 0
+        bindir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, bindir)
+        log = os.path.join(bindir, "calls")
+        with open(os.path.join(bindir, "git"), "w") as handle:
+            handle.write(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n'
+                         f'case " $* " in *" -Z "*) [ -n "$NO_Z" ] && exit 129;; esac\nexec "{real_git}" "$@"\n')
+        os.chmod(os.path.join(bindir, "git"), 0o755)
+        cmd = [sys.executable, SCRIPT, "--repo", self.repo, "--base", base, "--head", head, "--skip-cargo"]
+        outputs = {}
+        for no_z in ("", "1"):
+            open(log, "w").close()
+            env = {**os.environ, "NO_Z": no_z, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+            outputs[no_z] = subprocess.run(cmd, capture_output=True, text=True, env=env).stdout
+            with open(log) as handle:
+                calls = handle.read().splitlines()
+            per_blob = [c for c in calls if "cat-file -p" in c and c.endswith(".rs")]
+            if batch_supported and not no_z:
+                self.assertEqual(per_blob, [])
+                self.assertEqual(sum("cat-file --batch -Z" in c for c in calls), 2)
+            else:
+                self.assertEqual(len(per_blob), 6)
+        self.assertEqual(outputs[""], outputs["1"])
+        verdict, out = outputs[""].splitlines()[0], outputs[""]
+        self.assertEqual(verdict, "EQUIV_FAIL a")
+        self.assertIn("| b class | move | units moved=1 inplace=1 vis=1 cfg=0", out)
+        self.assertIn("| c tests | PASS |", out)
 
 TWO_MODS = ("mod old {\n    pub fn value() -> u32 {\n        1\n    }\n}\nmod new {\n    pub fn value() -> u32 {\n"
             "        2\n    }\n}\n")

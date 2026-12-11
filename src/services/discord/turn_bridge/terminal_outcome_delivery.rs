@@ -536,7 +536,8 @@ pub async fn run_terminal_outcome_delivery(
                 inflight_state.turn_start_offset,
             );
             delivery_response = if inflight_state.routine_presentation.holds_body() {
-                banner.format_discord_body(&delivery_response)
+                let presentation = &inflight_state.routine_presentation;
+                banner.format_discord_body(presentation.final_body(&delivery_response))
             } else {
                 banner.format_and_prefix(response_sent_offset == 0, &delivery_response)
             };

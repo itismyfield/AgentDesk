@@ -1,5 +1,6 @@
 //! A durable Codex End plus its exact first fresh successor Seal proves only that applied hop.
 
+use crate::services::session_host;
 use std::time::{Duration, SystemTime};
 
 use super::*;
@@ -45,7 +46,7 @@ fn launched_with_policy(root: &Path, policy: Option<&str>) -> BindingContext {
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: "tmux".into(),
         channel_id: Some(CHANNEL),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: stable_host_identity(),
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -311,8 +312,7 @@ async fn exercise_herdr_codex_clear(
     });
     let prepare_hook = |context: &BindingContext| {
         install_herdr_execution(&context.tmux_session, &context.execution_nonce);
-        let marker =
-            crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&context.tmux_session, "spawn_nonce");
         std::fs::write(marker, &context.execution_nonce).unwrap();
         register_codex_herdr_placeholder(&context.tmux_session, CHANNEL);
         HookBindingEnvelope {

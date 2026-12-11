@@ -28,7 +28,7 @@ pub(in crate::services::discord) use entrypoints::*;
 
 /// Each start's resolved role, session key, tmux session, channel name, workspace, source and
 /// session.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static STARTS_RESOLVED: std::sync::Mutex<Vec<(u64, String)>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -154,14 +154,14 @@ async fn start_reserved_headless_turn_admitted(
         return Ok(outcome);
     }
     // Use intake admission before claiming; the driver rechecks the selected host before spawn.
-    let (kept, label) = (metadata.as_ref(), tmux_session_label.as_deref());
-    let session_key = || headless_session_key(shared, channel_id, &provider, kept, label);
+    let start_key = replay_request.start_key(early_thread_parent.as_ref()).await;
+    let (kept, label) = (
+        metadata.as_ref(),
+        start_key.label(replay_request.tmux_label),
+    );
     let pool = shared.pg_pool.as_ref();
-    let host = admission::refusal_before_start;
     let standing = admission::observe_standing(kept, label, owner.is_some());
-    if !prepared_herdr
-        && let Some(refusal) = host(pool, &provider, channel_id.get(), session_key, standing).await
-    {
+    if !prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
         #[cfg(unix)]
         if let Some(owner) = owner.as_ref() {
             owner.refused(refusal.clone());
@@ -243,9 +243,7 @@ async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_herdr
-        && let Some(refusal) = host(pool, &provider, channel_id.get(), session_key, standing).await
-    {
+    if prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
@@ -477,14 +475,9 @@ async fn start_reserved_headless_turn_admitted(
     let scheduled_snapshot_turn = scheduled_snapshot_session_label(metadata.as_ref()).is_some();
     // Both kinds of turn cold-start under their own session key without touching the channel's.
     let turn_local_session = scheduled_snapshot_turn || isolated_run.is_some();
-    let label = tmux_session_label.as_deref();
-    let adk_session_key =
-        headless_session_key(shared, channel_id, &provider, metadata.as_ref(), label).await;
-    let canonical_registration = super::super::super::session_locator::headless_registration(
-        &mut tmux_session_name,
-        adk_session_key.as_deref(),
-        headless_session_basis(metadata.as_ref(), label).is_none() && label.is_none(),
-    );
+    let (adk_session_key, canonical_registration) = start_key
+        .register(&replay_request, &mut tmux_session_name)
+        .await;
     if !turn_local_session
         && valid_routine_metadata(metadata.as_ref()).is_some()
         && let (Some(pool), Some(binding), Some(session_key)) = (
@@ -667,7 +660,8 @@ async fn start_reserved_headless_turn_admitted(
         let channel_pane = channel_name
             .as_deref()
             .map(|name| provider.build_tmux_session_name(name));
-        let own = channel_pane.is_some() && channel_pane == tmux_session_name;
+        let own =
+            start_key.is_thread() || channel_pane.is_some() && channel_pane == tmux_session_name;
         owner.read_late(own, force_fresh_provider_session || turn_local_session);
         owner
     });
@@ -985,6 +979,10 @@ async fn start_reserved_headless_turn_admitted(
             &provider,
             source,
             routine_metadata::routine_process_turn(metadata.as_ref()),
+        )
+        .show_final_only(
+            &provider,
+            routine_metadata::explicit_thread_process(metadata.as_ref()),
         );
     inflight_state
         .routine_presentation
@@ -1160,8 +1158,6 @@ async fn start_reserved_headless_turn_admitted(
             .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
     };
     // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-    let cache_ttl_minutes =
-        super::super::super::settings::resolve_cache_ttl_minutes(channel_id, None);
     let mut provider_execution_context = super::provider_isolation::execution_context(
         &provider,
         role_binding.as_ref(),
@@ -1171,11 +1167,11 @@ async fn start_reserved_headless_turn_admitted(
         channel_name.clone(),
     );
     routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let seen = (&provider_execution_context, &current_path, source);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let seen = (channel_id.get(), format!("{seen:?} {session_id:?}"));
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     STARTS_RESOLVED.lock().unwrap().push(seen);
 
     let prompt_owned = prompt.to_string();
@@ -1240,7 +1236,6 @@ async fn start_reserved_headless_turn_admitted(
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
-                                cache_ttl_minutes,
                                 dispatch_type: None,
                                 force_fresh: force_fresh_provider_session,
                                 submission: submission.as_ref(),

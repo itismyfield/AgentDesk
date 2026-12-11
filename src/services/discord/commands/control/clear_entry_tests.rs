@@ -2,6 +2,7 @@
 //! cleared notice once with one warning, and leave the channel cleared for every later reader.
 #![cfg(unix)]
 
+use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -96,7 +97,7 @@ struct Rig {
     ctx: serenity::Context,
     data: Data,
     pool: sqlx::PgPool,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     gateway: tokio::task::JoinHandle<()>,
     _root: crate::config::TestRuntimeRootGuard,
 }
@@ -190,7 +191,7 @@ impl Rig {
         if let Fault::ActiveMarker(kind) = fault {
             let active = Arc::new(CancelToken::new());
             let name = format!("adk-clear-entry-{kind}-{n}");
-            let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+            let marker = session_host::session_temp_path(&name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, kind).unwrap();
             active.bind_unmanaged_session_name(&name);
@@ -1462,7 +1463,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     use std::time::{Duration, Instant};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = OWNER.to_string();
 
@@ -1616,7 +1617,7 @@ async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
     await_within(
         async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let admin = db.connect_and_migrate().await;
             let mut url = url::Url::parse(&db.database_url).unwrap();
             let role = url.path().trim_start_matches('/').to_owned();
