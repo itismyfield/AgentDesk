@@ -108,14 +108,8 @@ pub(in crate::services::discord) async fn reply(
     let (Some(pool), Some(app)) = (&data.shared.pg_pool, ctx.http.application_id()) else {
         return Ok(());
     };
-    let item = store::thread_request(
-        pool,
-        message.channel_id.get(),
-        ctx.cache.current_user().id.get(),
-        app.get(),
-        None,
-    )
-    .await?;
+    let bot = ctx.cache.current_user().id.get();
+    let item = store::thread_request(pool, message.channel_id.get(), bot, app.get(), None).await?;
     let Some(item) = item else { return Ok(()) };
     let Some(request) = requests::load(pool, item.request_id, None).await? else {
         return Ok(());
