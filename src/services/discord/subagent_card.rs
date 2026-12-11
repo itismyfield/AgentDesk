@@ -562,3 +562,39 @@ async fn connect_thread(
     *bound = Some(thread.id);
     Ok(thread.id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn subagent_card_from_a_thread_posts_in_its_parent_channel() {
+        const PARENT: u64 = 828_801;
+        const THREAD: u64 = 828_802;
+        let mock = await_within(
+            MockDiscord::start_with(Arc::new(|method, path| {
+                let channel = |id, kind, parent: Option<u64>| {
+                    (200, json!({"id":id, "type":kind, "parent_id":parent, "guild_id":"42", "name":"test"}))
+                };
+                match (method.as_str(), path) {
+                    ("GET", "/api/v10/channels/828801") => Some(channel(PARENT, 0, None)),
+                    ("GET", "/api/v10/channels/828802") => Some(channel(THREAD, 11, Some(PARENT))),
+                    ("POST", "/api/v10/channels/828801/messages") =>
+                        Some((200, message_json(828_811, PARENT, 44, "", "2026-12-05T14:00:00Z"))),
+                    _ => None,
+                }
+            })),
+            WAIT_CAP,
+        ).await;
+        let agent = Agent::default();
+        let (resolved, message) =
+            await_within(agent.post(&mock.http, ChannelId::new(THREAD)), WAIT_CAP)
+                .await
+                .unwrap();
+        assert_eq!(resolved.get(), PARENT);
+        assert_eq!(message.get(), 828_811);
+    }
+}

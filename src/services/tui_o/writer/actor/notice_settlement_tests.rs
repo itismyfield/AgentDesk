@@ -84,6 +84,52 @@ async fn unchanged_unavailable_scope_retries_less_often_until_its_inputs_change(
     c.excluded(&mut actor, "missing");
 }
 
+/// Ownership-pending notices kept every poll non-quiescent, so an idle channel re-ran its whole
+/// poll each second; now the poll skips until a notice's retry is due or its inputs change.
+#[tokio::test(start_paused = true)]
+async fn ownership_pending_notice_lets_the_idle_poll_skip_until_it_is_due() {
+    let c = Case::new("pending-skip");
+    let mut actor = c.open();
+    let frame = c.frame();
+    let key = registration(&c.path, &c.logical, "foreign", 8926, false);
+    history::v2::Registry::runtime()
+        .unwrap()
+        .prepare(NAMESPACE, &registered_input(&key, &frame))
+        .unwrap();
+    append(&c.path, &row("pending-skip", &frame));
+    let fresh = actor.read_sources_for_test();
+    actor.prepare_notices_for_test(&fresh).await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    actor.prepare_notices_for_test(&[]).await;
+    assert_eq!(actor.progress_for_test().notice_pending.count, 1);
+    assert!(actor.progress_for_test().debt > 0);
+    assert!(
+        actor.debt_waits_for_test(),
+        "a pending notice on unchanged inputs lets the poll skip"
+    );
+    assert_eq!(
+        evaluations(&mut actor).await,
+        0,
+        "a skipped poll loses no work"
+    );
+    let mut waited = 0;
+    while actor.debt_waits_for_test() {
+        assert!(waited < 60, "the notice's retry never came due");
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        waited += 1;
+    }
+    assert_eq!(evaluations(&mut actor).await, 1, "due after {waited}s");
+
+    append(&c.path, &body("body-after-skip", "skip answer"));
+    assert!(!actor.debt_waits_for_test(), "new output ends the skip");
+    let fresh = actor.read_sources_for_test();
+    actor.prepare_notices_for_test(&fresh).await;
+    assert!(
+        !actor.debt_waits_for_test(),
+        "an owed body is never skipped"
+    );
+}
+
 /// A native view re-settled at the same key every tick, short of the body after a pending
 /// notice, held that body as Ready forever and raised `WaitingTooLong`.
 #[tokio::test(start_paused = true)]

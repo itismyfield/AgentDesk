@@ -134,7 +134,7 @@ class BoundHealthRealTests(RealKeeperTests):
         self.worktree = REPO
         self.manifest = prepare(self.base,self.instance_id,REPO,profile(),{})
         self.root = Path(self.manifest['root'])
-        os.utime(self.root/'herdr-home/config.toml',(time.time()-3,time.time()-3))
+        os.utime(self.root/'herdr-home/.config/herdr/config.toml',(time.time()-3,time.time()-3))
         self.binary = REPO/'target/debug/agentdesk'
         self.assertEqual(self.binary.stat().st_ino,Path(native).stat().st_ino,
                          'the actual lane artifact must be the explicitly pinned native fixture')

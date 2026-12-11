@@ -72,13 +72,12 @@ pub(super) struct StreamingTurn<'a> {
     pub channel_id: u64,
     pub model: Option<&'a str>,
     pub native_fast_mode: Option<bool>,
-    /// The effort level a local Claude TUI launch takes; other drivers ignore it.
+    /// The channel's requested reasoning effort for the provider launch.
     pub effort: Option<&'a str>,
     pub codex_goals: Option<bool>,
     pub compact_percent: Option<u64>,
     pub compact_lower_bound_tokens: u64,
     pub compact_token_limit: Option<u64>,
-    pub cache_ttl_minutes: Option<u32>,
     pub dispatch_type: Option<&'a str>,
     pub force_fresh: bool,
     /// Pre-payload fence of a managed Claude TUI turn; only the Claude legacy driver reads it.
@@ -469,7 +468,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                             turn.effort,
                             turn.compact_percent,
                             turn.compact_lower_bound_tokens,
-                            turn.cache_ttl_minutes,
                             turn.dispatch_type,
                         )
                     },
@@ -623,9 +621,19 @@ mod herdr {
             };
             return crate::services::codex::herdr_turn::execute(codex, &ports, sender);
         }
-        let herdr = HerdrTurn {
+        let herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
+        herdr_turn::execute(herdr, &ports, sender)
+    }
+
+    pub(super) fn claude_turn<'a>(
+        turn: &StreamingTurn<'a>,
+        plan: &'a HerdrTurnPlan,
+        pool: &'a PgPool,
+        row_owner: HostedOwner,
+    ) -> HerdrTurn<'a> {
+        HerdrTurn {
             pool,
-            owner: owner(turn.provider, turn.channel_id)?,
+            owner: row_owner,
             channel_id: turn.channel_id,
             endpoint: plan.endpoint.clone(),
             row: plan.row.as_ref().map(|observed| &observed.record),
@@ -635,11 +643,10 @@ mod herdr {
             force_fresh: turn.force_fresh,
             system_prompt: turn.system_prompt.filter(|prompt| !prompt.is_empty()),
             model: turn.model,
-            effort: turn.effort.filter(|level| *level == "ultra"),
+            effort: turn.effort,
             hook_endpoint: crate::services::claude_tui::hook_server::current_hook_endpoint(),
             cancel: Some(Arc::clone(&turn.cancel)),
-        };
-        herdr_turn::execute(herdr, &ports, sender)
+        }
     }
 
     /// The channel's canonical row owner, named by the session key the turn runs under.
@@ -951,7 +958,6 @@ pub(super) mod tests {
             compact_percent: None,
             compact_lower_bound_tokens: 0,
             compact_token_limit: None,
-            cache_ttl_minutes: None,
             dispatch_type: None,
             force_fresh: false,
             submission: None,
@@ -1049,7 +1055,6 @@ pub(super) mod tests {
                 compact_percent: None,
                 compact_lower_bound_tokens: 0,
                 compact_token_limit: None,
-                cache_ttl_minutes: None,
                 dispatch_type: None,
                 force_fresh: false,
                 submission: None,

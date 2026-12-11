@@ -24,6 +24,8 @@ from scripts.e2e.continuous import companion, inbox
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
 
+from . import NOT_LIVE_BEFORE_DEADLINE
+
 KEYS = {"schema_version", "enabled", "state_dir", "worktree", "profile", "admission", "resources",
         "deploy_lock", "credentials"}
 # One file serves the deploy hook and the launchd tick: `runner` holds the E-66 rotation settings.
@@ -171,7 +173,13 @@ def _pipe(source, sink, env):
 
 
 def instance_env(config):
-    return {"PATH": f"{config['worktree']}/target/debug:/usr/bin:/bin", "HOME": str(Path.home()), "LC_ALL": "C"}
+    home = Path.home()
+    paths = [Path(config["worktree"]) / "target/debug", Path(sys.executable).parent]
+    tool_dirs = (Path("/opt/homebrew/bin"), Path("/opt/homebrew/opt/postgresql@17/bin"),
+                 home / ".local/bin", Path("/usr/local/bin"))
+    paths.extend(path for path in tool_dirs if path.is_dir())
+    paths.extend((Path("/usr/bin"), Path("/bin")))
+    return {"PATH": os.pathsep.join(map(str, dict.fromkeys(paths))), "HOME": str(home), "LC_ALL": "C"}
 
 
 def ensure(config, head, *, execute=_execute, pipe=_pipe):
@@ -265,7 +273,7 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
                 if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
                     return {"status": "DEFERRED_BUSY", "transmissions": 0}
                 if child.poll() is not None or clock() >= deadline:
-                    return {"status": "FAIL", "reasons": {"instance": ["not_live_before_deadline"]}, "transmissions": 0}
+                    return {"status": "FAIL", "reasons": {"instance": [NOT_LIVE_BEFORE_DEADLINE]}, "transmissions": 0}
                 sleep(1)
             return scenario(instance_id)
         finally:

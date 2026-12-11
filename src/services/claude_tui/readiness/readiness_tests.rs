@@ -215,7 +215,9 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
 #[test]
 fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     use super::super::guarded_outcome::SubmissionError;
+    use super::super::host_input::{InputRefusal, InputRun};
     use super::super::input::submission::tests::{ScriptedTmux, view};
+    use crate::services::claude::herdr_turn::composer;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let r = Rig::new();
     r.assistant("old answer");
@@ -251,12 +253,46 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     let mut seen = watched(&r.session, None);
     r.append(json!({"type":"ai-title"}));
     assert_eq!(seen.expired(idle), Expiry::Requiet);
+    // A blank screen shows no turn, so an unread screen no longer holds; a running footer does.
     let blank = || Some(" \n".to_owned());
     assert_eq!(
         seen.expired(blank),
-        Expiry::Waits(WaitCause::Screen),
-        "a blank screen is not read"
+        Expiry::Unproven(Unproven::Refused),
+        "a blank screen shows no turn"
     );
+    let running = || {
+        Some(format!(
+            "✻ Thinking… (3s · esc to interrupt)\n{}",
+            view("", false)
+        ))
+    };
+    assert_eq!(
+        seen.expired(running),
+        Expiry::Waits(WaitCause::Screen),
+        "a running turn on screen waits"
+    );
+    let wrapped = || {
+        Some(format!(
+            "✻ Thinking… (3s · esc to\ninterrupt)\n{}",
+            view("", false)
+        ))
+    };
+    let mut herdr = watched(&r.session, None).settling_lost_source();
+    r.append(json!({"type":"ai-title"}));
+    assert_eq!(herdr.expired(wrapped), Expiry::Requiet);
+    assert_eq!(herdr.expired(wrapped), Expiry::Unproven(Unproven::Refused));
+    let keys = std::cell::Cell::new(0);
+    composer::READY_WAIT_FOR_TESTS.with(|budget| budget.set(Some(Duration::ZERO)));
+    let run = composer::when_idle(&r.session, &r.path, wrapped, None, || {
+        keys.set(keys.get() + 1);
+        InputRun::Applied
+    });
+    composer::READY_WAIT_FOR_TESTS.with(|budget| budget.set(None));
+    assert_eq!(
+        run,
+        InputRun::Refused(InputRefusal::Unproven(Unproven::Retained))
+    );
+    assert!(keys.get() <= 1, "the settlement writes at most one key");
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
     let marker = crate::services::tmux_common::session_temp_path(&r.session, "spawn_nonce");
@@ -473,7 +509,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
         ),
     ];
     for (why, history, after) in cases {
-        for herdr in [false, true] {
+        for (herdr, capture) in [(false, None), (true, Some(pane)), (true, None)] {
             let r = resumed_over(history);
             after(&r);
             daemon_restart(&r.session);
@@ -483,7 +519,7 @@ fn a_resumed_session_takes_its_first_input_once_after_a_restart() {
                 let run = composer::when_idle(
                     &r.session,
                     &r.path,
-                    || Some(pane.into()),
+                    || capture.map(str::to_owned),
                     None,
                     || {
                         sent.set(sent.get() + 1);

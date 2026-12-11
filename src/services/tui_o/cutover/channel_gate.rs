@@ -209,6 +209,7 @@ impl<'a> BodyClaim<'a> {
         Self { direct, ..self }
     }
 
+    /// Resolve the execution kind with the same evidence used for the ownership claim.
     pub fn runtime_kind(self) -> Option<RuntimeHandoffKind> {
         match self.kind {
             KindOf::Known(kind) => kind,

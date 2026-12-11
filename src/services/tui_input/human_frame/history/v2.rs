@@ -1,12 +1,16 @@
 //! Queue-owned frame registrations; passive evidence never consumes a live slot.
 use super::*;
+use crate::services::process_boot::{Gauge, cache};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 #[cfg(unix)]
 pub mod carried;
+#[cfg(unix)]
+mod channel_views;
 mod collision;
 pub(super) mod keyless;
+mod lock_observation;
 mod migration;
 pub mod native;
 #[cfg(unix)]
@@ -17,6 +21,36 @@ pub mod native_support;
 #[cfg(all(test, unix))]
 pub(crate) mod native_tests;
 mod read_stamp;
+pub(super) mod reader;
+mod retention;
+
+/// A 64-bit content digest; equal digests stand for equal bytes.
+fn digest(bytes: &[u8]) -> u64 {
+    let hash = blake3::hash(bytes);
+    let mut head = [0; 8];
+    head.copy_from_slice(&hash.as_bytes()[..8]);
+    u64::from_le_bytes(head)
+}
+
+#[cfg(all(test, unix))]
+mod digest_observation {
+    pub(super) use super::read_stamp::tests::record_digest;
+}
+
+#[cfg(not(all(test, unix)))]
+mod digest_observation {
+    #[inline(always)]
+    pub(super) fn record_digest(_: &blake3::Hasher) {}
+}
+
+fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
+    let mut hasher = blake3::Hasher::new();
+    serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
+    digest_observation::record_digest(&hasher);
+    let mut head = [0; 8];
+    head.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
+    Ok(u64::from_le_bytes(head))
+}
 
 pub use crate::domain::human_input::native_source::Source;
 
@@ -89,8 +123,46 @@ struct Passive {
     registration: Option<Registration>,
     entry: Option<Entry>,
     state: String,
+    /// When a prune pass first saw the entry retired, in seconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retired_at: Option<u64>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Digested<T> {
+    value: T,
     #[serde(skip)]
-    encoded: Option<String>,
+    digest: Option<u64>,
+}
+impl<T> From<T> for Digested<T> {
+    fn from(value: T) -> Self {
+        Self {
+            value,
+            digest: None,
+        }
+    }
+}
+impl<T> std::ops::Deref for Digested<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+impl<T> std::ops::DerefMut for Digested<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.digest = None;
+        &mut self.value
+    }
+}
+impl<T: Serialize> Digested<T> {
+    fn digest(&mut self) -> Result<u64, String> {
+        if let Some(digest) = self.digest {
+            return Ok(digest);
+        }
+        let digest = encoded_digest(&self.value)?;
+        self.digest = Some(digest);
+        Ok(digest)
+    }
 }
 impl Passive {
     /// Settled or abandoned queue evidence keeps every key and matched field; only display text no
@@ -117,10 +189,8 @@ impl Passive {
                 &mut entry.screen_prefix,
             ]);
         }
-        if texts.iter().any(|text| !text.is_empty()) {
-            texts.into_iter().for_each(String::clear);
-            self.encoded = None;
-        }
+        // Drop the allocation too: `clear` would keep every compacted frame's bytes resident.
+        texts.into_iter().for_each(|text| *text = String::new());
     }
 }
 #[derive(Default, Serialize, Deserialize)]
@@ -129,32 +199,31 @@ struct Snapshot {
     live: Vec<Bound>,
     #[serde(default)]
     planned: Vec<Registration>,
-    passive: Vec<Passive>,
+    passive: Vec<Digested<Passive>>,
 }
 impl Snapshot {
-    fn encode(&mut self) -> Result<String, String> {
-        let mut raw = format!(
-            "{{\"version\":{},\"live\":{},\"planned\":{},\"passive\":[",
-            self.version,
-            serde_json::to_string(&self.live).map_err(|e| e.to_string())?,
-            serde_json::to_string(&self.planned).map_err(|e| e.to_string())?
-        );
-        for (index, passive) in self.passive.iter_mut().enumerate() {
-            if passive.encoded.is_none() {
-                passive.encoded = Some(serde_json::to_string(&passive).map_err(|e| e.to_string())?);
-            }
-            if index > 0 {
-                raw.push(',');
-            }
-            raw.push_str(
-                passive
-                    .encoded
-                    .as_deref()
-                    .ok_or("missing passive encoding")?,
-            );
+    fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::with_capacity(1 << 16, out);
+        serde_json::to_writer(&mut out, self)?;
+        std::io::Write::flush(&mut out)
+    }
+    fn digest(&self) -> Result<blake3::Hash, String> {
+        let mut hasher = blake3::Hasher::new();
+        self.write(&mut hasher).map_err(|e| e.to_string())?;
+        digest_observation::record_digest(&hasher);
+        Ok(hasher.finalize())
+    }
+    fn shape(&mut self) -> Result<u64, String> {
+        let mut parts = vec![
+            u64::from(self.version),
+            encoded_digest(&self.live)?,
+            encoded_digest(&self.planned)?,
+        ];
+        for passive in &mut self.passive {
+            parts.push(passive.digest()?);
         }
-        raw.push_str("]}");
-        Ok(raw)
+        let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
+        Ok(digest(&bytes))
     }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
         self.live
@@ -196,7 +265,7 @@ enum Ledger<'a> {
     V2(&'a mut Snapshot),
 }
 
-type PendingPublication = Option<(String, String)>;
+type PendingPublication = Option<(blake3::Hash, blake3::Hash)>;
 const CANDIDATE_UNCONFIRMED: &str = "history candidate durability unconfirmed";
 const PUBLICATION_UNCONFIRMED: &str = "history publication unconfirmed; preserve registration";
 
@@ -206,17 +275,27 @@ pub struct Registry {
     cached: Arc<Mutex<read_stamp::Cache>>,
     /// (old, candidate) of a publication whose durability is unconfirmed.
     pending: Arc<Mutex<PendingPublication>>,
+    locks: Arc<lock_observation::Locks>,
     encode_fault: Arc<std::sync::atomic::AtomicBool>,
+    /// The file stamp whose directory entry this process last confirmed durable.
+    #[cfg(unix)]
+    confirmed: Arc<Mutex<Option<crate::services::tui_o::shadow::capture::Fingerprint>>>,
+    /// When a blocking transaction last pruned retired evidence.
+    pruned: Arc<Mutex<Option<std::time::Instant>>>,
     /// Active slot limit for this handle; only tests lower it below `CAPACITY`.
     capacity: usize,
 }
 impl Registry {
     pub fn at(path: PathBuf) -> Self {
         Self {
+            locks: Arc::new(lock_observation::Locks::new(&path)),
             path,
             cached: Arc::default(),
             pending: Arc::new(Mutex::new(None)),
             encode_fault: Arc::default(),
+            #[cfg(unix)]
+            confirmed: Arc::default(),
+            pruned: Arc::default(),
             capacity: CAPACITY,
         }
     }
@@ -231,18 +310,27 @@ impl Registry {
     fn shared(path: PathBuf) -> Self {
         static SHARED: std::sync::LazyLock<Mutex<std::collections::HashMap<PathBuf, Registry>>> =
             std::sync::LazyLock::new(Default::default);
+        static GAUGE: Gauge<{ cache::REGISTRY }> = Gauge::new();
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-        shared
+        let registry = shared
             .entry(path.clone())
             .or_insert_with(|| Self::at(path))
-            .clone()
+            .clone();
+        let paths: usize = shared.keys().map(|path| path.as_os_str().len()).sum();
+        GAUGE.set(
+            shared.len(),
+            shared.len() * size_of::<(PathBuf, Registry)>() + paths,
+        );
+        registry
     }
+    #[track_caller]
     fn transaction<T>(
         &self,
         apply: impl FnOnce(&mut Snapshot) -> Result<T, String>,
     ) -> Result<T, String> {
         self.transaction_checked(|_| Ok(()), apply)
     }
+    #[track_caller]
     fn transaction_checked<T>(
         &self,
         check: impl FnOnce(&Snapshot) -> Result<(), String>,
@@ -255,6 +343,7 @@ impl Registry {
     }
     /// One transaction under the `cached` mutex and the `.lock` flock. A `keyless` writer gets a V1
     /// file as [`Ledger::V1`] instead of migrating, and V1's success without a directory fsync.
+    #[track_caller]
     fn locked<T>(
         &self,
         keyless: bool,
@@ -262,9 +351,12 @@ impl Registry {
         apply: impl FnOnce(Ledger<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
         use crate::services::discord::runtime_store::{
-            AtomicWriteContext, durable_publish::FlushStatus, durable_publish::*,
+            AtomicWriteContext, durable_publish::FlushStatus,
         };
-        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut observation = self.locks.observe(None);
+        let mut cached = observation
+            .cache
+            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
         std::fs::create_dir_all(self.path.parent().ok_or("history parent missing")?)
             .map_err(|e| e.to_string())?;
         let lock = std::fs::OpenOptions::new()
@@ -275,8 +367,11 @@ impl Registry {
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
+        let _lock = observation.history.hold(lock);
         let context = || AtomicWriteContext::new("injected_frames_v2");
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = observation
+            .publication
+            .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
         let present =
             self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
         if keyless && present && cached.legacy() {
@@ -285,38 +380,41 @@ impl Registry {
         }
         check(cached.state().ok_or("history cache unavailable")?)?;
         let state = cached.state_mut().ok_or("history cache unavailable")?;
-        let encoded = apply(Ledger::V2(state)).and_then(|result| {
+        let applied = apply(Ledger::V2(state)).and_then(|result| {
+            self.prune_due(state);
             if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("history encoding failed".to_string());
             }
-            Ok((result, state.encode()?))
+            Ok(result)
         });
-        let (result, candidate) = match encoded {
+        let (result, shape) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
             Ok(value) => value,
             Err(error) => {
                 cached.clear();
                 return Err(error);
             }
         };
-        if cached.raw() == Some(candidate.as_str()) {
+        let Some(shape) = shape else {
+            cached.measure();
             return Ok(result);
-        }
-        let published = critical_publish_status(&self.path, &candidate, context());
-        super::stamped::published();
+        };
+        let published = cached.publish(&self.path, context());
         match published {
-            Ok(FlushStatus::Flushed) => {
-                cached.published(candidate)?;
+            Ok((FlushStatus::Flushed, candidate)) => {
+                cached.published(candidate, shape)?;
+                #[cfg(unix)]
+                self.note_confirmed();
                 Ok(result)
             }
             // The V1 writer it replaces confirms a rename alone on Windows (no directory fsync).
-            Ok(FlushStatus::UnflushedPlatform) if keyless => {
-                cached.published(candidate)?;
+            Ok((FlushStatus::UnflushedPlatform, candidate)) if keyless => {
+                cached.published(candidate, shape)?;
                 Ok(result)
             }
             status => {
-                let old = cached.take_raw();
-                if status.is_ok() {
-                    *pending = old.map(|raw| (raw, candidate));
+                let old = cached.take_digest();
+                if let Ok((_, candidate)) = status {
+                    *pending = old.map(|old| (old, candidate));
                 }
                 Err(PUBLICATION_UNCONFIRMED.into())
             }
@@ -431,13 +529,13 @@ impl Registry {
                         .is_some_and(|r| r.namespace == namespace && r.key == *key)
                 })
                 .ok_or("attempt registration missing")?;
+            let passive = &mut **passive;
             let registration = passive.registration.as_mut().ok_or("legacy registration")?;
             registration.source = Some(source.clone());
             if let Some(native) = &mut registration.native_settlement {
                 native.ticket.source = Some(source.clone());
             }
             passive.entry = Some(registration.frame.bind(key, source));
-            passive.encoded = None;
             Ok(())
         })
     }
@@ -491,10 +589,10 @@ impl Registry {
                         registration: Some(bound.registration),
                         entry: Some(bound.entry),
                         state: status.into(),
-                        encoded: None,
+                        retired_at: None,
                     };
                     passive.compact();
-                    state.passive.push(passive);
+                    state.passive.push(passive.into());
                 } else {
                     live.push(bound);
                 }
@@ -507,10 +605,10 @@ impl Registry {
                         registration: Some(registration),
                         entry: None,
                         state: status.into(),
-                        encoded: None,
+                        retired_at: None,
                     };
                     passive.compact();
-                    state.passive.push(passive);
+                    state.passive.push(passive.into());
                 } else {
                     planned.push(registration);
                 }
@@ -528,22 +626,26 @@ impl Registry {
                     && rank(next) > rank(&passive.state)
                 {
                     passive.state = next.into();
-                    passive.encoded = None;
                     passive.compact();
                 }
             }
             Ok(())
         })
     }
+    #[track_caller]
     fn inspect<T>(&self, apply: impl FnOnce(&Snapshot) -> Result<T, String>) -> Result<T, String> {
         self.inspect_cache(|cache| apply(cache.state().ok_or("history cache missing")?))
     }
     /// `apply` over the cache once it holds the file's current history, under the history lock.
+    #[track_caller]
     fn inspect_cache<T>(
         &self,
         apply: impl FnOnce(&mut read_stamp::Cache) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut cache = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut observation = self.locks.observe(None);
+        let mut cache = observation
+            .cache
+            .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
         let lock = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -552,6 +654,7 @@ impl Registry {
             .open(self.path.with_extension("lock"))
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
+        let _lock = observation.history.hold(lock);
         cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
         apply(&mut cache)
     }
@@ -634,7 +737,6 @@ impl Registry {
                     .ok_or("unbound passive")?
                     .events
                     .push(event);
-                passive.encoded = None;
             }
             Ok(Some(true))
         })
@@ -866,40 +968,6 @@ fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
         }
     });
     live.chain(planned).chain(passive).collect()
-}
-
-/// What a non-scoped reader sees in a V2 file, as one store; `None` when the file is not V2.
-/// Read and parse failures stay errors.
-pub(super) fn unscoped_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    if !is_v2(path)? {
-        return Ok(None);
-    }
-    let read = super::stamped::read(path, owned_entries).map_err(|e| e.to_string())?;
-    Ok(Some(read?))
-}
-
-/// The V1 append readers' store in a V2 file (`None` if not V2); they match only append entries,
-/// so a file with no `"append":` key is not parsed.
-pub(super) fn append_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    if !is_v2(path)? {
-        return Ok(None);
-    }
-    let raw = std::fs::read(path).map_err(|e| e.to_string())?;
-    if !raw.windows(9).any(|window| window == b"\"append\":") {
-        return Ok(Some(Arc::default()));
-    }
-    Ok(Some(compat::reuse(path, raw, owned_entries)?))
-}
-
-/// The owned entries of the V2 file whose bytes are `raw`.
-fn owned_entries(raw: &[u8]) -> Result<Store, String> {
-    let raw = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
-    let migration::Decoded::V2(state) = migration::decode(raw)? else {
-        return Err("frame history envelope changed while reading".into());
-    };
-    Ok(Store {
-        entries: owned(&state).into_iter().map(|(entry, _)| entry).collect(),
-    })
 }
 
 // Writer fixtures require Unix file identity and confirmed parent directory fsync.

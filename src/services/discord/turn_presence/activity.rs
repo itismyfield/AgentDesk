@@ -21,6 +21,7 @@ pub mod notice_identity;
 use notice_identity::{NoticeObservation, progress};
 mod effort_restart;
 pub mod native_input;
+pub mod operator_boundary;
 
 /// New bytes one effect-point poll may read before it answers `catching_up`.
 pub const CHUNK_BUDGET: u64 = 4 * 1024 * 1024;
@@ -92,6 +93,7 @@ pub struct Watch {
     through: u64,
     grew_at: Instant,
     restart_version: u64,
+    released: Option<operator_boundary::Boundary>,
 }
 
 impl Default for Watch {
@@ -105,6 +107,7 @@ impl Default for Watch {
             through: 0,
             grew_at: Instant::now(),
             restart_version: 0,
+            released: None,
         }
     }
 }
@@ -167,10 +170,14 @@ pub struct Stamp {
     pub generation: u64,
     pub revision: u64,
     activity: Option<crate::services::claude_tui::activity::Snapshot>,
+    released: Option<operator_boundary::Boundary>,
     pub source: Option<String>,
     notice: NoticeObservation,
     closed: Result<ClosedBoundary, NoBoundary>,
 }
+
+#[cfg(unix)]
+use unbound::exact_bound::LocalCodexSource;
 
 mod closed_boundary;
 pub use closed_boundary::{ClosedBoundary, NoBoundary};
@@ -185,6 +192,8 @@ pub struct Reading {
     pub unbound: Option<unbound::live::Stamp>,
     #[cfg(unix)]
     pub admission: Option<unbound::live::inflight_bound::Admission>,
+    #[cfg(unix)]
+    local_codex: Option<LocalCodexSource>,
 }
 
 impl Reading {
@@ -211,6 +220,8 @@ impl Reading {
             unbound: None,
             #[cfg(unix)]
             admission: None,
+            #[cfg(unix)]
+            local_codex: None,
         }
     }
 
@@ -253,6 +264,14 @@ impl Reading {
         } else {
             None
         };
+        #[cfg(unix)]
+        if self
+            .local_codex
+            .as_ref()
+            .is_some_and(|source| !source.current())
+        {
+            return None;
+        }
         let (Some(stamp), Some(watch)) = (&self.stamp, &self.watch) else {
             return Some(publish());
         };
@@ -266,7 +285,11 @@ impl Reading {
         let guard = lock(watch);
         let current = guard.key.as_ref() == Some(&stamp.key)
             && (guard.generation, guard.revision) == (stamp.generation, stamp.revision)
-            && claude_activity::publication_current(&stamp.activity);
+            && claude_activity::publication_current(&stamp.activity)
+            && stamp
+                .released
+                .as_ref()
+                .is_none_or(operator_boundary::Boundary::current);
         if !current {
             #[cfg(unix)]
             if let Some(admission) = &self.admission {
@@ -307,6 +330,7 @@ impl Reading {
             generation: 0,
             revision: 0,
             activity: None,
+            released: None,
             source: source.map(str::to_string),
             notice: NoticeObservation::legacy(observed.reason, session),
             closed: Err(NoBoundary::because("unread")),
@@ -335,6 +359,7 @@ impl Reading {
             generation: 1,
             revision: 0,
             activity: None,
+            released: None,
             source: None,
             notice: NoticeObservation::legacy(observed.reason, "overtaken"),
             closed: Err(NoBoundary::because("unread")),
@@ -362,6 +387,7 @@ fn at(guard: &Watch, answer: Observed) -> Answer {
         generation: guard.generation,
         revision: guard.revision,
         activity: None,
+        released: None,
         source,
         notice: guard.notice.clone().observed(answer),
         closed: closed_boundary::closed_boundary(guard, answer),
@@ -505,6 +531,14 @@ async fn read_now(
         bound => bound,
     };
     #[cfg(unix)]
+    let local_codex = if bound.is_none() && *provider == ProviderKind::Codex {
+        LocalCodexSource::admitted(shared, channel).await
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let bound = bound.or_else(|| local_codex.as_ref().map(|source| source.session.clone()));
+    #[cfg(unix)]
     if bound.is_some() {
         unbound::hold_leaf::rearm(channel.get());
     }
@@ -523,6 +557,7 @@ async fn read_now(
                     watch: Some(watch),
                     unbound: Some(stamp),
                     admission: None,
+                    local_codex: None,
                 };
             }
             #[cfg(not(unix))]
@@ -548,6 +583,8 @@ async fn read_now(
         root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
     });
     let held = watch.clone();
+    #[cfg(unix)]
+    let host_checked = host_checked || local_codex.is_some();
     let judged = tokio::task::spawn_blocking(move || {
         #[cfg(all(unix, any(test, feature = "test-support")))]
         crate::services::tui_o::shadow::capture::io_trace::take();
@@ -564,10 +601,26 @@ async fn read_now(
         );
         answer
     });
-    match judged.await {
+    let judged = judged.await;
+    #[cfg(unix)]
+    if let (Some(source), Ok((answer, stamp))) = (&local_codex, &judged) {
+        if answer.activity != Activity::Unknown
+            && !source.matches_read(stamp.as_ref().and_then(|stamp| stamp.source.as_deref()))
+        {
+            return Reading::bound(
+                observed(Activity::Unknown, "source_changed"),
+                None,
+                None,
+                None,
+            );
+        }
+    }
+    match judged {
         Ok((observed, stamp)) => Reading {
             #[cfg(unix)]
             admission,
+            #[cfg(unix)]
+            local_codex,
             ..Reading::bound(observed, stamp, Some(watch), Some(&label))
         },
         Err(_) => unstamped(observed(Activity::Unknown, "probe_failed")),
@@ -714,6 +767,9 @@ fn judge_with_policy(
             Some(Reload::Proof(outcome)),
         );
     }
+    if let Some(boundary) = operator_boundary::released(&guard, &fact) {
+        return operator_boundary::observe(watch, guard, &key, strict, ports.as_ref(), boundary);
+    }
     match fact.state {
         TurnState::Idle if effort_restart::closed(&guard) => {
             at(&guard, observed(Activity::Idle, "effort_restart_ended"))
@@ -725,7 +781,7 @@ fn judge_with_policy(
             at(&guard, observed(Activity::Busy, "open"))
         }
         TurnState::Open { .. } if provider == ShadowProvider::Claude => {
-            claude_activity::supplement(watch, guard, &key, strict, || {
+            claude_activity::supplement(watch, guard, &key, strict, &fact, || {
                 ports.claude_busy(&key.session)
             })
         }

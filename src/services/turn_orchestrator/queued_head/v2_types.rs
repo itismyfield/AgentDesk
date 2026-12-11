@@ -55,6 +55,9 @@ pub struct SnapshotV2 {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admission_receipts: Vec<String>,
+    /// The owned member of an anonymous or partitioned admission without an exact bind.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) unbound_admission_members: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) admission_sequence: u64,
     /// Which admission ticket each queued, attempted or settled input came in under.

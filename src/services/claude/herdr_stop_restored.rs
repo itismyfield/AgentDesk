@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::services::claude::herdr_unanswered_stop::{self, normalized};
-use crate::services::claude_tui::busy_inject::{HeldRead, held_read};
+use crate::services::claude_tui::busy_inject::{empty_without_stash, modal, typed_body};
 use crate::services::session_host::HerdrTarget;
 
 const ATTEMPTS: u32 = 10;
@@ -38,16 +38,25 @@ pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
     let Some(capture) = composer.capture() else {
         return Restored::Unread;
     };
-    match held_read(&capture) {
-        HeldRead::Empty => Restored::Empty,
-        HeldRead::Text(Some(body)) if normalized(&body) == normalized(sent) => {
+    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&capture);
+    // A running turn or a modal leaves the composer unread for clearing.
+    if crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain)
+        || modal(&capture)
+    {
+        return Restored::Unread;
+    }
+    if empty_without_stash(&capture) {
+        return Restored::Empty;
+    }
+    match typed_body(&capture) {
+        Some(body) if normalized(&body) == normalized(sent) => {
             // The pane may show the keys a moment late; a few short looks settle it.
             let empty = || {
                 (0..SETTLE_LOOKS).any(|look| {
                     if look > 0 {
                         std::thread::sleep(SETTLE);
                     }
-                    composer.capture().map(|c| held_read(&c)) == Some(HeldRead::Empty)
+                    composer.capture().is_some_and(|c| empty_without_stash(&c))
                 })
             };
             match composer.clear(body.chars().count()) && empty() {
@@ -55,8 +64,8 @@ pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
                 false => Restored::Uncleared,
             }
         }
-        HeldRead::Text(Some(_)) => Restored::Draft,
-        HeldRead::Busy | HeldRead::Unread | HeldRead::Text(None) => Restored::Unread,
+        Some(_) => Restored::Draft,
+        None => Restored::Unread,
     }
 }
 

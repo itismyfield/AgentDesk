@@ -7,7 +7,14 @@ use crate::test_support::wait::await_within;
 
 #[test]
 fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
-    for case in ["missing", "old", "foreign", "unknown", "prompt"] {
+    for case in [
+        "missing",
+        "old",
+        "foreign",
+        "unknown",
+        "prompt",
+        "capture-unavailable",
+    ] {
         let fx = Fixture::with_root(
             &format!("busy-active-rebind-{case}"),
             None,
@@ -100,7 +107,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                     .as_deref(),
             )
             .await;
-            let expected = if matches!(case, "foreign" | "unknown") {
+            let expected = if case == "foreign" {
                 BusyState::Held
             } else {
                 BusyState::Busy
@@ -121,6 +128,9 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                 "{case}: {:?}",
                 observation.held_reason()
             );
+            if case == "capture-unavailable" {
+                fx.rig.answer("pane.read", json!({"type":"ok"}));
+            }
             let result = await_within(
                 dispatch::hand_busy(
                     (intake.mailbox.clone(), Some(fx.pool.clone())),
@@ -160,10 +170,15 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                     );
                     assert_eq!(head["attempt"]["source"]["file"], json!([pin.dev, pin.ino]));
                 }
-                assert!(
-                    crate::services::tui_turn_state::observe_claude_jsonl_running_turn_state(&path)
-                        .is_busy()
-                );
+                use crate::services::tui_turn_state::{
+                    TuiTurnState, observe_claude_jsonl_running_turn_state,
+                };
+                let turn = observe_claude_jsonl_running_turn_state(&path);
+                if case == "unknown" {
+                    assert_eq!(turn, TuiTurnState::Unknown);
+                } else {
+                    assert!(turn.is_busy(), "{case}: {turn:?}");
+                }
             }
             assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
         });
@@ -324,4 +339,111 @@ pub(super) async fn ready_writer(
     .await
     .unwrap();
     hosts
+}
+
+#[test]
+fn stale_herdr_turn_releases_only_after_the_pinned_turn_closes_pg() {
+    for mode in ["ready", "unreadable", "unclassified"] {
+        check_stale_release(mode, true);
+    }
+}
+
+/// A closed pinned turn is released on its own proof, before its row ages past the stale window.
+#[test]
+fn idle_herdr_turn_releases_before_its_row_goes_stale_pg() {
+    check_stale_release("ready", false);
+}
+
+fn check_stale_release(mode: &str, aged: bool) {
+    use crate::services::discord::router::thread_guard_test_api;
+    use std::os::unix::fs::MetadataExt;
+
+    let fx = Fixture::with_root(
+        &format!("stale-turn-release-{mode}"),
+        None,
+        crate::config::TestRuntimeRootGuard::new(),
+    );
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::with_parked_writer(&fx, &started);
+    let channel = ChannelId::new(CHANNEL);
+    let provider = ProviderKind::Claude;
+    let screen = |text: &str| {
+        fx.rig.answer("pane.read", json!({"type":"pane_read", "read":{
+        "pane_id":PANE, "source":"recent_unwrapped", "text":text, "revision":7, "truncated":false
+    }}))
+    };
+    let record_at = chrono::Utc::now();
+    let ready = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/tui_input/claude-2.1.293-idle.txt"
+    ));
+    let sends = fx.rig.sends().len();
+    intake.runtime.block_on(async {
+        intake.install_holder(&fx, &started).await;
+        let mut row = inflight::load_inflight_state_read_only(&provider, CHANNEL).unwrap();
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+        };
+        let key = HostedLookupKey::SessionKey(row.session_key.as_deref().unwrap());
+        let HostedLookup::Found(found) = load_hosted_execution_pg(&fx.pool, key).await else {
+            panic!("hosted row");
+        };
+        let HostedRecord::Known(record) = &found.record else {
+            panic!("bound record")
+        };
+        let before = std::fs::metadata(&started.path).unwrap();
+        row.hosted_record_id = Some(found.session_id());
+        row.hosted_execution_nonce = Some(record.execution_nonce.clone());
+        row.herdr_turn_start = serde_json::from_value(json!({
+            "turn_nonce":row.turn_nonce, "execution_nonce":record.execution_nonce,
+            "source":started.path, "file":[before.dev(), before.ino()], "offset":before.len(),
+            "submitted_at":record_at,
+        }))
+        .unwrap();
+        inflight::save_inflight_state(&row).unwrap();
+        let path = inflight::inflight_state_path(
+            &inflight::inflight_runtime_root().unwrap(),
+            &provider,
+            CHANNEL,
+        );
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let age = chrono::Duration::minutes(if aged { 6 } else { 0 });
+        saved["updated_at"] = json!(
+            (chrono::Local::now() - age)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        );
+        std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let user = json!({"type":"user","timestamp":record_at,"sessionId":started.session,
+            "message":{"role":"user","content":"the already running turn"}});
+        append(&started.path, &[user]);
+        screen(ready);
+        assert!(
+            thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await
+        );
+        let terminal = json!({"type":"result","timestamp":record_at,"sessionId":started.session,
+            "result":""});
+        append(&started.path, &[terminal]);
+        match mode {
+            "ready" => screen(ready),
+            "unreadable" => fx.rig.answer("pane.read", Value::Null),
+            _ => screen("unrecognized screen"),
+        }
+        let before = fx.rig.requests().len();
+        assert!(
+            !thread_guard_test_api::queue_guard_active(&intake.shared, &provider, channel).await,
+            "{mode}"
+        );
+        assert!(
+            fx.rig.requests()[before..]
+                .iter()
+                .all(|request| request["method"] != "pane.read")
+        );
+        assert!(!intake.mailbox.has_active_turn().await.unwrap());
+        assert!(inflight::load_inflight_state_read_only(&provider, CHANNEL).is_none());
+    });
+    assert_eq!(fx.rig.sends().len(), sends);
 }

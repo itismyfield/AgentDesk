@@ -661,6 +661,17 @@ impl HerdrTarget {
         self.send_pinned(HerdrRequest::PaneSendKeys { pane_id, keys })
     }
 
+    #[cfg(unix)]
+    pub fn pinned_key_host(&self) -> impl super::InteractiveSessionHost {
+        use super::{herdr_host::HerdrHost, herdr_registry::Shared};
+
+        HerdrHost::with_pinned_keys(
+            self.0.endpoint.clone(),
+            Shared::new(self.0.transport.clone()),
+            self.clone(),
+        )
+    }
+
     /// The stop owner already pinned Cancel; sending Escape consumes that same judgment.
     pub fn interrupt(&self) -> Result<HostMutation, HostError> {
         self.send_keys(&[HostKey::Escape])

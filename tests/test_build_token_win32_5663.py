@@ -271,7 +271,7 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
         mirror = jobs["win32_build_token_required_context"]
         self.assertEqual(mirror["needs"], ["changes", "win32_build_token"])
         self.assertEqual(self._job_condition(mirror["if"]), "!github.event.pull_request.draft && !cancelled()")
-        self.assertEqual(mirror["runs-on"], "ubuntu-latest")
+        self.assertEqual(mirror["runs-on"], "ubuntu-24.04")
         self.assertIs(mirror.get("continue-on-error", False), False)
         execution = [step for step in mirror["steps"] if "run" in step]
         self.assertEqual(len(execution), 1)
@@ -364,7 +364,7 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
         self._reject_workflow_change(lambda jobs: jobs["win32_build_token"]["steps"].append(dict(jobs["win32_build_token"]["steps"][-1])))
 
     def test_required_lane_job_selection_runner_and_python_version_drift_fail(self):
-        for key, value in (("if", False), ("runs-on", "ubuntu-latest"), ("continue-on-error", True)):
+        for key, value in (("if", False), ("runs-on", "ubuntu-24.04"), ("continue-on-error", True)):
             with self.subTest(key=key):
                 self._reject_workflow_change(lambda jobs: jobs["win32_build_token"].update({key: value}))
         self._reject_workflow_change(lambda jobs: jobs["win32_build_token"]["steps"][1]["with"].update({"python-version": "3.14"}))

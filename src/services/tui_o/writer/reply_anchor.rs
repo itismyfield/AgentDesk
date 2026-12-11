@@ -100,6 +100,17 @@ impl Anchors {
         self.0.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
+    /// Kept views, their runs and pins, with an estimate of their bytes.
+    pub(crate) fn size(&self) -> (usize, usize) {
+        let state = self.state();
+        let runs: usize = state.views.values().map(|view| view.runs.len()).sum();
+        let entries = state.views.len() + runs + state.pins.len();
+        let bytes = state.views.len() * size_of::<(SourceId, View)>()
+            + runs * size_of::<RunAnchor>()
+            + state.pins.len() * size_of::<((SourceId, u64), AnchorBinding)>();
+        (entries, bytes)
+    }
+
     /// An opened native source holds its pieces until its first settled analysis.
     pub(crate) fn track(&self, source: &SourceId) {
         let view = View {

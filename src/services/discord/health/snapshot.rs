@@ -475,8 +475,8 @@ impl HealthRegistry {
         provider_filter: Option<&ProviderKind>,
     ) -> Option<WatcherStateSnapshot> {
         let channel = ChannelId::new(channel_id);
-        let providers = self.providers.lock().await;
-        for entry in providers.iter() {
+        let providers = self.provider_entries_snapshot().await;
+        for entry in &providers {
             if let Some(filter) = provider_filter
                 && !entry.name.eq_ignore_ascii_case(filter.as_str())
             {

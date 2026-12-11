@@ -138,6 +138,9 @@ pub struct Batch {
     stamp: Option<Stamp>,
     scopes: Vec<Scope>,
     native: census::Cache,
+    gauge: crate::services::process_boot::Gauge<
+        { crate::services::process_boot::cache::NOTICE_BATCH },
+    >,
 }
 
 fn file_stamp(path: &Path) -> Option<Stamp> {
@@ -150,27 +153,7 @@ fn stamp() -> Option<Stamp> {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub static SNAPSHOT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static CENSUS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// A V2 history shares the kept parse of every reader; a V1 store over 256 KiB is not kept.
-fn read_snapshot(path: &Path) -> Result<std::sync::Arc<compat::Parsed>, String> {
-    let missing = || compat::Parsed::build(br#"{"entries":[]}"#).map(std::sync::Arc::new);
-    let read = match compat::v2_prefix(path) {
-        Ok(true) => match stamped::read(path, compat::Parsed::build) {
-            Ok(parsed) => return parsed,
-            Err(e) => Err(e),
-        },
-        Ok(false) => std::fs::read(path),
-        Err(e) => Err(e),
-    };
-    match read {
-        Ok(bytes) if bytes.len() <= 256 * 1024 => compat::reuse(path, bytes, compat::Parsed::build),
-        Ok(bytes) => compat::Parsed::build(&bytes).map(std::sync::Arc::new),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing(),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 fn same_scope(a: &NoticeOrigin, b: &NoticeOrigin) -> bool {
@@ -234,11 +217,7 @@ impl Batch {
                 .find(|s| same_scope(&s.origin, origin) && s.retry_at.is_some())
                 .filter(|s| s.same_inputs(store, &before, (&mut observations, &mut shared)))
                 .map_or(0, |s| s.repeats.saturating_add(1));
-            let snapshot = snapshot.get_or_insert_with(|| {
-                #[cfg(any(test, feature = "test-support"))]
-                SNAPSHOT_READS.with(|c| c.set(c.get() + 1));
-                path().and_then(|p| read_snapshot(&p))
-            });
+            let snapshot = snapshot.get_or_insert_with(path);
             let (through, native_stamp, rows) = native
                 .entry(origin.record.source.clone())
                 .or_insert_with(|| {
@@ -327,6 +306,30 @@ impl Batch {
         if before != stamp() {
             self.scopes.clear();
         }
+        self.measure();
+    }
+
+    /// Reports kept scopes and census sources to the process memory samples.
+    fn measure(&self) {
+        let (sources, census_bytes) = self.native.size();
+        let answer = size_of::<(String, (u64, Vec<String>, Decision))>();
+        let scope_bytes = self.scopes.iter().map(|scope| {
+            let owners: usize = scope
+                .owners
+                .iter()
+                .map(|(row, owner)| row.len() + owner.len())
+                .sum();
+            let answers = scope.exact.len() + scope.census.len();
+            size_of::<Scope>()
+                + scope.prefix.len()
+                + owners
+                + answers * answer
+                + scope.executions.len() * size_of::<(PathBuf, ContextObservation)>()
+        });
+        self.gauge.set(
+            self.scopes.len() + sources,
+            scope_bytes.sum::<usize>() + census_bytes,
+        );
     }
 
     pub(crate) fn transient(&self, source: &crate::services::tui_o::shadow::SourceId) -> bool {
@@ -438,13 +441,12 @@ impl Batch {
 type Blocked = Vec<(String, &'static str)>;
 
 fn candidates(
-    parsed: &compat::Parsed,
+    history: &Path,
     origin: &NoticeOrigin,
     channel: u64,
     executions: &mut Contexts,
     observations: &mut context_observation::Observations,
 ) -> Result<(Vec<Entry>, Blocked), String> {
-    let value = parsed.value.as_ref();
     let source = &origin.record.source;
     let same = |e: &Entry| {
         e.provider == "claude"
@@ -452,8 +454,8 @@ fn candidates(
             && e.path == source.path
             && e.file == [source.dev, source.ino]
     };
-    if !compat::envelope(value)? {
-        let store: Store = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+    let Some(rows) = v2::reader::notice_rows(history, &origin.logical_session)? else {
+        let store = read(history)?;
         let blocked = store
             .entries
             .iter()
@@ -461,16 +463,11 @@ fn candidates(
             .map(|e| (e.class_hash.clone(), "registration_source_mismatch"))
             .collect();
         return Ok((store.entries.into_iter().filter(same).collect(), blocked));
-    }
+    };
     let mut entries = Vec::new();
     let mut blocked = Vec::new();
-    value["live"].as_array().ok_or("history live missing")?;
-    value["passive"]
-        .as_array()
-        .ok_or("history passive missing")?;
-    let mut decoded = parsed.bound_entries().iter();
-    for (raw, registration) in compat::bound_rows(value) {
-        if raw.is_null() {
+    for (entry, registration) in &rows {
+        let Some(entry) = entry else {
             match relevant(registration, origin, channel, executions, observations) {
                 Relevance::Related => {
                     blocked.push((frame_hash(registration)?, "unbound_pre_source"))
@@ -481,9 +478,7 @@ fn candidates(
                 Relevance::Unrelated => {}
             }
             continue;
-        }
-        let decoded = decoded.next().ok_or("history entries changed")?;
-        let entry = decoded.as_ref().map_err(Clone::clone)?;
+        };
         if entry.provider != "claude" || entry.session != origin.logical_session {
             continue;
         }
@@ -516,20 +511,6 @@ fn candidates(
             entries.push(entry);
         } else {
             blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
-        }
-    }
-    let planned = match value.get("planned") {
-        None => &[][..],
-        Some(serde_json::Value::Array(values)) => values.as_slice(),
-        _ => return Err("history planned invalid".into()),
-    };
-    for registration in planned {
-        match relevant(registration, origin, channel, executions, observations) {
-            Relevance::Related => blocked.push((frame_hash(registration)?, "unbound_pre_source")),
-            Relevance::Uncertain => {
-                blocked.push((frame_hash(registration)?, "execution_context_unavailable"))
-            }
-            Relevance::Unrelated => {}
         }
     }
     Ok((entries, blocked))

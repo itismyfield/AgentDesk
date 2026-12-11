@@ -29,6 +29,105 @@ impl DeliveryLease for Lease {
 }
 
 #[tokio::test]
+async fn agy_post_checks_current_db_owner_pg() {
+    use crate::services::discord::outbound::o_writer_io::GatewayPort;
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::writer::agy_delivery::{Piece, Post, Transport, hash};
+
+    let provider = ProviderKind::Antigravity.as_str();
+    let (_db, pool, origin) =
+        output::tests::fixture_for_provider(&CHANNEL.to_string(), provider).await;
+    let payload = "answer";
+    let correlation = "agy:0123456789abcdef0123456789abcdef";
+    let mut piece = Piece {
+        source: 0..payload.len(),
+        payload: payload.into(),
+        correlation: correlation.into(),
+        payload_hash: hash(payload),
+        output_origin: Some(origin.seal(payload)),
+    };
+    const DIRECT_CHANNEL: u64 = CHANNEL + 1;
+    let response = |channel: u64, id: u64| {
+        let body = json!({
+            "id": id.to_string(), "channel_id": channel.to_string(), "content": payload,
+            "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null},
+            "timestamp": "2026-11-02T00:00:00+00:00", "edited_timestamp": null,
+            "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
+            "attachments": [], "embeds": [{"type": "rich", "footer": {"text": correlation}}],
+            "pinned": false, "type": 0
+        });
+        reply("200 OK", &[], &body.to_string())
+    };
+    let mock = Mock::start(vec![
+        response(CHANNEL, 9001),
+        response(DIRECT_CHANNEL, 9002),
+        response(DIRECT_CHANNEL, 9003),
+    ])
+    .await;
+    let unscoped = GatewayPort::new(
+        Arc::new(
+            serenity::HttpBuilder::new("test-token")
+                .proxy(mock.base.clone())
+                .ratelimiter_disabled(true)
+                .build(),
+        ),
+        42,
+    );
+    let port = unscoped.clone().with_owner_scope(output::Scope {
+        pool: pool.clone(),
+        provider: provider.into(),
+    });
+    assert!(matches!(port.post(CHANNEL, &piece).await, Post::Created(id) if id.get() == 9001));
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].0,
+        format!("/api/v10/channels/{CHANNEL}/messages")
+    );
+    let sent: Value = serde_json::from_slice(&requests[0].1).unwrap();
+    assert_eq!(sent["content"], payload);
+    assert_eq!(sent["embeds"][0]["footer"]["text"], correlation);
+    assert_eq!(sent["nonce"], &correlation[..25]);
+    assert_eq!(sent["enforce_nonce"], true);
+
+    output::tests::revoke(&pool, &origin).await;
+    let denied = port.post(CHANNEL, &piece).await;
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "revoked agy owner reached Discord"
+    );
+    assert!(
+        matches!(denied, Post::NotSent(reason) if reason.contains("owner or original source revoked"))
+    );
+
+    assert!(matches!(
+        unscoped.post(CHANNEL, &piece).await,
+        Post::NotSent(_)
+    ));
+    piece.output_origin = None;
+    assert!(
+        matches!(port.post(CHANNEL, &piece).await, Post::NotSent(reason) if reason.contains("managed output has no origin stamp"))
+    );
+    piece.output_origin = Some(origin.seal("other payload"));
+    assert!(
+        matches!(port.post(CHANNEL, &piece).await, Post::NotSent(reason) if reason.contains("scope or payload changed"))
+    );
+    assert_eq!(mock.requests().len(), 1);
+    piece.output_origin = None;
+    assert!(
+        matches!(port.post(DIRECT_CHANNEL, &piece).await, Post::Created(id) if id.get() == 9002),
+        "unmanaged direct agy output was withheld"
+    );
+    assert!(
+        matches!(unscoped.post(DIRECT_CHANNEL, &piece).await, Post::Created(id) if id.get() == 9003),
+        "direct agy output without PG was withheld"
+    );
+    assert_eq!(mock.requests().len(), 3);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
     let (_db, pool, origin) = output::tests::fixture("73369490").await;
     let mock = Mock::start(vec![created(Some(MARKER))]).await;

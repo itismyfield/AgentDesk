@@ -104,12 +104,14 @@ pub(super) fn reduce(
     let mut fifo_head = 0;
     let mut inputs: Vec<Input> = vec![];
     let mut run: Option<Run> = None;
+    let mut last_boundary = 0;
     let mut member: Vec<Option<Member>> = vec![None; registered.len()];
     let mut results: Vec<Option<Evidence>> = vec![None; registered.len()];
     let mut ambiguous = vec![false; registered.len()];
     let mut barriers = vec![None; registered.len()];
     let mut unmatched_dequeue = false;
-    for record in records.iter().chain(closer) {
+    let mut consumed_command = None;
+    for (index, record) in records.iter().chain(closer).enumerate() {
         if let Some(Event::Prompt(hashes)) = &record.event
             && !record.meta
         {
@@ -141,6 +143,7 @@ pub(super) fn reduce(
                     range,
                     native_turn_id,
                 } => {
+                    let previous_boundary = std::mem::replace(&mut last_boundary, range.1);
                     let opened = Run {
                         start: range.0,
                         native_id: native_turn_id.clone(),
@@ -152,14 +155,24 @@ pub(super) fn reduce(
                         }
                         let Some(owner) = input.owner else { continue };
                         let registration = registered[owner];
-                        if !windows[owner].accepts_row(registration, record)
-                            || member[owner].is_some()
-                        {
-                            continue;
-                        }
                         let Some(pending) = &input.pending else {
                             continue;
                         };
+                        let window = &windows[owner];
+                        // An assistant opener has no input receipt. The preceding command does.
+                        let opens_command = input.command
+                            && record.event.is_none()
+                            && pending.range.0 >= previous_boundary
+                            && window.contains(record.range.0)
+                            && pending
+                                .row
+                                .as_ref()
+                                .is_some_and(|row| registration.receipts.contains(row));
+                        if member[owner].is_some()
+                            || !(opens_command || window.accepts_row(registration, record))
+                        {
+                            continue;
+                        }
                         let prompt_matches = record.event.as_ref()
                         .is_some_and(|event| matches!(event, Event::Prompt(body) if same_body(body, &input.body)));
                         member[owner] = Some(Member {
@@ -185,6 +198,7 @@ pub(super) fn reduce(
                     }
                 }
                 Edge::Closed { range, aborted, .. } => {
+                    last_boundary = range.1;
                     if let Some(closing) = run.take() {
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
@@ -297,6 +311,28 @@ pub(super) fn reduce(
                     })
                     .collect();
                 if let [at] = matches.as_slice() {
+                    // Claude can log consumption as a bare remove followed by its command.
+                    // Require both exact bodies and the unique enqueue's registered owner.
+                    if !delivered
+                        && let Some(owner) = inputs[*at].owner
+                        && let Some(remove) = &record.receipt
+                        && let Some(next) = records.get(index + 1)
+                        && let Some(command) = &next.receipt
+                        && command.is_command()
+                        && enqueues.candidates(body).into_iter().any(|enqueue_index| {
+                            let enqueue = &records[enqueue_index];
+                            enqueue.range.0 == inputs[*at].start
+                                && enqueue.receipt.as_ref().is_some_and(|fact| {
+                                    fact.hashes.contains(&registered[owner].exact_frame_hash)
+                                })
+                        })
+                        && remove.hashes.contains(&registered[owner].exact_frame_hash)
+                        && command.hashes.contains(&registered[owner].exact_frame_hash)
+                        && windows[owner].accepts_row(registered[owner], next)
+                    {
+                        consumed_command = Some(index + 1);
+                        continue;
+                    }
                     settle_removed(
                         &mut inputs[*at],
                         record.range.1,
@@ -320,7 +356,10 @@ pub(super) fn reduce(
                 let absorption = matches!(event, Event::Absorbed(_));
                 let command = matches!(event, Event::Human(_) | Event::Command(_));
                 let receipt = candidate(body, true);
-                if receipt.is_none() && (matches!(event, Event::Command(_)) || record.meta) {
+                if receipt.is_none()
+                    && (record.meta
+                        || (matches!(event, Event::Command(_)) && consumed_command != Some(index)))
+                {
                     continue;
                 }
                 let matches: Vec<_> = bodies
@@ -387,6 +426,26 @@ pub(super) fn reduce(
                     } else {
                         Stage::Attached
                     };
+                } else if let Some(owner) = receipt
+                    && matches!(event, Event::Human(_))
+                    && matches.is_empty()
+                    && run.is_none()
+                {
+                    // A confirmed command may be the only input row before the run starts.
+                    bodies.push(inputs.len(), body);
+                    inputs.push(Input {
+                        body: body.clone(),
+                        owner: Some(owner),
+                        start: record.range.0,
+                        stage: Stage::Attached,
+                        fifo: false,
+                        command: true,
+                        absorbed: false,
+                        pending: Some(PendingMembership {
+                            range: record.range,
+                            row: record.row.clone(),
+                        }),
+                    });
                 }
                 if let Some(record_member) = membership.as_mut() {
                     let receipt_owner = owner.or_else(|| {

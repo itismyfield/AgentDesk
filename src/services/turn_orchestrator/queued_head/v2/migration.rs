@@ -32,6 +32,7 @@ pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta
     SnapshotV2 {
         version: 2,
         admission_receipts: vec![],
+        unbound_admission_members: Default::default(),
         admission_sequence: 0,
         admission_binds: Vec::new(),
         routine_withdrawals: Default::default(),

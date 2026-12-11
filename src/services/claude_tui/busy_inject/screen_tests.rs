@@ -45,6 +45,31 @@ fn measured_interrupt_footers_share_the_existing_layout_reader() {
     }
 }
 
+/// An effort row whose glyph was never measured leaves the stash unread, so no C-s parks a draft.
+#[test]
+fn an_unmeasured_effort_row_never_proves_a_parkable_draft() {
+    let footer = "  ⏵⏵ bypass permissions on (shift+tab to cycle)";
+    let capture = format!("{:>44}{}", "◆ medium · /effort", boxed("❯ draft", footer));
+    assert_eq!(screen::read(&capture).stash, screen::Stash::Unknown);
+    assert!(!screen::parkable(&capture));
+    assert_ne!(
+        super::ownership::draft_sighting(&capture),
+        crate::services::claude_tui::composer_lock::DraftSighting::PersonDraft
+    );
+}
+
+/// A stash marker quoted in scrollback is no stash: only one beside the box makes text a draft.
+#[test]
+fn a_stash_marker_in_scrollback_leaves_an_unread_box_unread() {
+    use super::ownership::{ComposerOwner, composer_owner};
+    let footer = "  ⏵⏵ bypass permissions on · 1 shell, 1";
+    let box_ = boxed("❯ draft", footer);
+    let quoted = format!("설명: \u{203a} stashed (ctrl+s to restore)\n\nearlier output{box_}");
+    assert_eq!(composer_owner(&quoted), ComposerOwner::Unread);
+    let stashed = format!("earlier output{box_}  \u{203a} stashed (ctrl+s to restore)\n");
+    assert_eq!(composer_owner(&stashed), ComposerOwner::Person);
+}
+
 #[test]
 fn agent_list_under_a_cut_footer_keeps_the_live_box_read() {
     let field =

@@ -385,7 +385,7 @@ pub struct NativePrepared {
     namespace: String,
     pub ticket: crate::services::tui_input::human_frame::history::v2::native::Ticket,
     key: TurnKey,
-    actor: Option<Arc<CancelToken>>,
+    pub(super) actor: Option<Arc<CancelToken>>,
     pub started_before: std::time::Instant,
     row_witness: Option<super::super::inflight::InflightTurnState>,
 }
@@ -850,6 +850,9 @@ pub(super) async fn prepare_saved_notice(
     shared: &Arc<SharedData>,
 ) -> Result<Settlement, String> {
     use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    #[cfg(any(test, feature = "test-support"))]
+    let _ = native_supply::native_completion::hook_tests::HOLD_SETTLEMENT_LOCK
+        .try_with(|lock| lock.try_lock().unwrap());
     let mut settlement = history.try_native_settlement(namespace, ticket)?;
     if settlement.cleanup_complete {
         return Ok(settlement);

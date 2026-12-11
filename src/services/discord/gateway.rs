@@ -87,6 +87,20 @@ pub trait TurnGateway: Send + Sync {
         TurnGateway::send_message(self, channel_id, content)
     }
 
+    /// Send guidance with a Discord nonce when the gateway supports it.
+    fn send_notice_with_nonce<'a>(
+        &'a self,
+        _channel_id: ChannelId,
+        _content: &'a str,
+        _nonce: &'a str,
+    ) -> GatewayFuture<'a, Result<MessageId, ClassifiedOutboundPostError>> {
+        Box::pin(async {
+            Err(ClassifiedOutboundPostError::Permanent(
+                "gateway does not support posting a notice with a nonce".into(),
+            ))
+        })
+    }
+
     fn send_long_message_with_rollback<'a>(
         &'a self,
         channel_id: ChannelId,
@@ -598,6 +612,21 @@ impl TurnGateway for DiscordGateway {
         Box::pin(async move {
             send_outbound_message(self.http.clone(), self.shared.clone(), channel_id, content).await
         })
+    }
+
+    fn send_notice_with_nonce<'a>(
+        &'a self,
+        channel_id: ChannelId,
+        content: &'a str,
+        nonce: &'a str,
+    ) -> GatewayFuture<'a, Result<MessageId, ClassifiedOutboundPostError>> {
+        Box::pin(send_outbound_message_with_nonce_classified(
+            self.http.clone(),
+            self.shared.clone(),
+            channel_id,
+            content,
+            nonce,
+        ))
     }
 
     fn send_long_message_with_rollback<'a>(

@@ -1,9 +1,8 @@
 //! Discord token / guild / channel discovery handlers for the onboarding flow.
 //!
 //! Extracted from the historical monolithic `onboarding.rs`. These handlers
-//! depend on two helpers from the parent module (`pg_kv_value` and
-//! `load_onboarding_config`) which are exposed as `pub(super)` so this
-//! submodule can use them without changing their external visibility.
+//! read the saved command bot token through `load_onboarding_config`, which the
+//! parent module exposes as `pub(super)`.
 
 use axum::{Json, http::StatusCode};
 use serde::Deserialize;
@@ -12,7 +11,7 @@ use serde_json::json;
 use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 
-use super::{ChannelMapping, CompleteBody, load_onboarding_config, pg_kv_value};
+use super::{ChannelMapping, CompleteBody, load_onboarding_config};
 
 pub(super) fn apply_runtime_config_defaults<R>(
     state: &AppState<R>,
@@ -170,26 +169,9 @@ pub struct ChannelsBody {
     pub token: Option<String>,
 }
 
-async fn load_channels<R>(
-    state: &AppState<R>,
-    token: Option<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     // Use provided token or saved token
-    let token = match token {
-        Some(token) => Some(token),
-        None if state.pg_pool_ref().is_some() => {
-            match pg_kv_value(
-                state.pg_pool_ref().expect("checked pg_pool_ref"),
-                "onboarding_bot_token",
-            )
-            .await
-            {
-                Ok(token) => token,
-                Err(error) => return Err(AppError::internal(error)),
-            }
-        }
-        None => saved_onboarding_bot_token_without_pg(state),
-    };
+    let token = token.or_else(saved_onboarding_bot_token);
 
     let Some(token) = token else {
         return Err(AppError::bad_request("No token provided"));
@@ -258,8 +240,8 @@ async fn load_channels<R>(
     Ok((StatusCode::OK, Json(json!({"guilds": result_guilds}))))
 }
 
-fn saved_onboarding_bot_token_without_pg<R>(_state: &AppState<R>) -> Option<String> {
-    crate::config::runtime_root()
+pub(super) fn saved_onboarding_bot_token() -> Option<String> {
+    let configured = crate::config::runtime_root()
         .as_ref()
         .and_then(|root| load_onboarding_config(root).ok())
         .and_then(|config| {
@@ -268,25 +250,20 @@ fn saved_onboarding_bot_token_without_pg<R>(_state: &AppState<R>) -> Option<Stri
                 .bots
                 .get("command")
                 .and_then(|bot| bot.token.clone())
-        })
+        });
+    crate::credential::resolve_bot_token("command", configured.as_deref())
 }
 
 /// GET /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token.
-pub async fn channels<R>(
-    state: &AppState<R>,
-    query: ChannelsQuery,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    load_channels(state, query.token).await
+pub async fn channels(query: ChannelsQuery) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    load_channels(query.token).await
 }
 
 /// POST /api/onboarding/channels
 /// Fetches Discord guilds + text channels for the given bot token from request body.
-pub async fn channels_post<R>(
-    state: &AppState<R>,
-    body: ChannelsBody,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    load_channels(state, body.token).await
+pub async fn channels_post(body: ChannelsBody) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    load_channels(body.token).await
 }
 
 #[cfg(test)]

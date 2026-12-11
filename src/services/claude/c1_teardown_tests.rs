@@ -120,8 +120,7 @@ fn a_stale_session_is_recreated_only_under_its_clearance() {
             clearance.as_ref(),
             None,
             None,
-            None,
-            0,
+            LaunchEffort::default(),
         );
         let error = result.expect_err(label);
         assert_eq!(

@@ -221,8 +221,8 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/domain/session_identity/naming.rs:7` | prefix/provider/채널 segment 디코딩, provider 없으면 기본 Claude 계열 | legacy decoder만 유지; 새 이름은 M/S/I/B/H |
 | `src/domain/session_identity/naming.rs:31` | SessionIdentity.provider_and_channel wrapper | caller가 S/I/B에서 명시적 provider·채널을 받게 함 |
 | `src/cli/doctor/orchestrator.rs` | prefix 있는 세션만 현재 runtime owner 파일 확인 후 server PID 수집 | M + `.owner`; PID 수집 범위만 치환 |
-| `src/cli/utils.rs:178` | prefix면 host marker refusal 검사 | M/legacy owner 확인 뒤 동일 refusal 검사 |
-| `src/cli/utils.rs:185` | prefix면 reset-tmux kill 대상 | M + 현재 runtime 소유 대조; 미표식 타인 세션 제외. 기존 prefix만으로 kill하던 main 결함을 넓히지 않음 |
+| `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전) | prefix면 host marker refusal 검사 | M/legacy owner 확인 뒤 동일 refusal 검사 |
+| `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전) | prefix면 reset-tmux kill 대상 | M + 현재 runtime 소유 대조; 미표식 타인 세션 제외. 기존 prefix만으로 kill하던 main 결함을 넓히지 않음 |
 | `src/services/discord/health/o_transition/codex_census.rs:47` | prefix 세션을 Codex census live 집합에 넣음 | M/B가 현재 runtime의 managed locator인지 대조 |
 | `src/services/discord/health/watcher_respawn.rs:167` | prefix로 관리 tmux 여부/respawn eligibility 판단 | M + S/I/B; unknown은 기존 보존 분기로 |
 | `src/services/discord/relay_recovery/decision.rs:252` | prefix로 관리 tmux 여부/복구 분류 | M + S/I/B; probe 실패를 unmanaged로 해석하지 않음 |
@@ -532,7 +532,6 @@ S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리�
 | `docs/agent-maintenance/multinode-two-node-smoke.md` | 38 | AgentDesk-* 보호 규칙을 owner metadata 확인 및 foreign 세션 무조작 규칙으로 대체. |
 | `docs/agent-maintenance/opencode-usability-spec.md` | 292, 371, 410, 477, 522 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
 | `docs/claude-md-load-order.md` | 46 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
-| `docs/design/kakao-calendar.md` | 11 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
 | `docs/gemini-cli-0.38.1-review-issue-36.md` | 14 | AgentDesk-side/managed 등 일반 복합어. 세션 이름 무관, 변경하지 않음. |
 | `docs/generated/cli-reference.md` | 75, 712, 1238 | reset-tmux 설명은 소스 수정 후 공식 생성기 재생성; --no-agentdesk 설명 무관. |
 | `docs/plans/discord-tui-relay-unification.md` | 174, 176, 186 | 과거 path 사례는 legacy 예시로 남기고 신형 경로 계약 링크 추가. |
@@ -1121,7 +1120,7 @@ C=실제 채널/합성 thread/DM hint를 담을 수 있는 저장 문자열; R=r
 | `src/services/routines/session_control.rs:433` | C: 저장 session_key 없을 때 primary-name 또는 parent-tID fallback | 저장 locator 우선; typed Channel/Thread/Dm 경로 |
 | `src/services/routines/session_control.rs:699` | R: fresh teardown의 routine_name/agentID fallback locator | 저장 actual locator 우선; routine name/provider/agentID 경로 |
 
-중앙 정의는 `src/domain/provider/naming.rs:15`. 간접 소비자 `src/cli/run.rs:772`, `cluster/session_matcher.rs:156,170`은 expected_session_name_for→`:426`을 호출한다. parent cfg(test) 아래 `relay_e2e/registered_bootstrap_e2e_tests.rs`, `relay_e2e/thread_guard_host_e2e_tests.rs` (removed), `watchers/lifecycle/watcher_install_fixture_tests.rs:55`는 prod 호출 수에서 뺐다.
+중앙 정의는 `src/domain/provider/naming.rs:15`. 간접 소비자 `src/cli/run.rs:597`, `cluster/session_matcher.rs:156,170`은 expected_session_name_for→`:426`을 호출한다. parent cfg(test) 아래 `relay_e2e/registered_bootstrap_e2e_tests.rs`, `relay_e2e/thread_guard_host_e2e_tests.rs` (removed), `watchers/lifecycle/watcher_install_fixture_tests.rs:55`는 prod 호출 수에서 뺐다.
 
 ## 5. RED 계약·뮤턴트 보강
 

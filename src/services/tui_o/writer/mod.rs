@@ -12,6 +12,7 @@ pub mod codex_snapshot;
 pub mod confirm;
 mod deferred;
 pub mod deliver;
+mod diagnostics;
 pub mod host;
 pub mod input_facts;
 pub mod input_notices;
@@ -134,36 +135,18 @@ pub trait DiscordPort: Send + Sync + 'static {
         }
     }
 
-    /// `post_origin` for one writer unit; the gateway uses `kind` and `progress` for the push decision.
-    /// Every piece of a thinking or pre-tool text unit is progress.
-    fn post_unit(
+    /// Sends with origin evidence and an optional reply reference.
+    fn post_origin_reply(
         &self,
         channel: u64,
         content: String,
         origin: Option<
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
-        kind: crate::services::tui_o::shadow::UnitKind,
-        progress: bool,
-    ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        let _ = (kind, progress);
-        self.post_origin(channel, content, origin)
-    }
-
-    /// `post_unit` as a reply to `reply_to`; a port without references posts it plainly.
-    fn post_unit_reply(
-        &self,
-        channel: u64,
-        content: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
-        kind: crate::services::tui_o::shadow::UnitKind,
-        progress: bool,
         reply_to: Option<u64>,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
         let _ = reply_to;
-        self.post_unit(channel, content, origin, kind, progress)
+        self.post_origin(channel, content, origin)
     }
 
     /// Marks an input confirmed to have joined a running turn; a port without reactions skips it.
@@ -180,11 +163,10 @@ pub trait DiscordPort: Send + Sync + 'static {
         origin: Option<
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
-        kind: crate::services::tui_o::shadow::UnitKind,
         bytes: Vec<u8>,
         filename: String,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        let _ = (channel, caption, origin, kind, bytes, filename);
+        let _ = (channel, caption, origin, bytes, filename);
         std::future::ready(PostOutcome::Withheld(
             "writer port has no attachment upload".into(),
         ))
@@ -356,7 +338,7 @@ mod historical_hops;
 mod past_bind;
 mod renumbered;
 #[cfg(unix)]
-pub(crate) use renumbered::claude_cursor_continues;
+pub(crate) use renumbered::claude_resume_offset;
 // Test builds open it to the transition tests mounted in the upper test hosts.
 #[cfg(not(any(test, feature = "test-support")))]
 mod transition_cleanup;
