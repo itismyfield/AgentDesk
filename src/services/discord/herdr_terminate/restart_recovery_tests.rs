@@ -1,6 +1,6 @@
 use crate::config::TestRuntimeRootGuard;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::restart_recovery::{
     expected_for_restart, recover_ended,

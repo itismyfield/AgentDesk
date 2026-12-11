@@ -186,7 +186,7 @@ fn ctx() -> crate::services::turn_orchestrator::QueuePersistenceContext {
 #[tokio::test(flavor = "current_thread")]
 async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
     let _root = TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (registry, channel) = (ChannelMailboxRegistry::default(), 7_340_307);
     let (handle, path) = owner(&registry, channel).await;

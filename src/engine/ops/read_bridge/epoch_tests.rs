@@ -7,7 +7,7 @@ mod intent_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn emit_supervisor_signal_intent_records_audit_only_decision_pg() {
         use sqlx::Row as _;
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut config = crate::config::Config::default();
         config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");

@@ -1512,8 +1512,6 @@ pub mod tests {
     #[cfg(test)]
     use super::*;
     #[cfg(test)]
-    use crate::db::auto_queue::test_support::TestPostgresDb;
-    #[cfg(test)]
     use crate::test_support::wait::poll_within;
     use sqlx::{Connection, PgConnection, PgPool};
 
@@ -1631,7 +1629,7 @@ pub mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reactivate_reentry_rejects_competing_dispatch_identity_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         setup_entry(&pool, "completed", ENTRY_STATUS_DONE).await;
         seed_dispatch(&pool, "dispatch-requested-reactivation").await;
@@ -1713,7 +1711,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn reactivate_rechecks_cancelled_run_after_waiting_for_token_pg() {
-        let pg_db = TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         setup_entry(&pool, "completed", ENTRY_STATUS_DONE).await;
         seed_dispatch(&pool, "dispatch-rejected-reactivation").await;

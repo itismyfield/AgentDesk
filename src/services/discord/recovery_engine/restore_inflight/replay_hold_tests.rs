@@ -26,10 +26,10 @@ use crate::services::tui_o::cutover::test_override::force_channels;
 use poise::serenity_prelude::ChannelId;
 
 async fn fixture() -> (
-    crate::db::auto_queue::test_support::TestPostgresDb,
+    crate::db::postgres::test_support::TestPostgresDb,
     sqlx::PgPool,
 ) {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let version: String = sqlx::query_scalar("SELECT version()")
         .fetch_one(&pool)

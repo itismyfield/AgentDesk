@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::engine_runtime::health_port::{ManagedResetPort, slot_runtime_health};
+use crate::services::discord::health::health_port::{ManagedResetPort, slot_runtime_health};
 
 /// (thread_group, priority_rank, batch_phase) per card in order. A requested
 /// `thread_group` keeps its lane; other cards get new lanes after the requested ones.
@@ -903,7 +903,7 @@ mod dependency_hold_tests {
 
     #[tokio::test]
     async fn a_card_waits_until_its_declared_prerequisite_is_done_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         sqlx::query(
             "INSERT INTO agents (id, name, provider, status) VALUES ('agent-dep', 'Dep', 'codex', 'idle')",
@@ -986,7 +986,7 @@ mod concurrent_generate_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_generates_at_once_create_one_run_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate_with_max_connections(8).await;
         sqlx::query(
             "INSERT INTO agents (id, name, provider, status) VALUES ('agent-par', 'Par', 'codex', 'idle')",

@@ -334,10 +334,10 @@ pub(crate) async fn list_accepted_unspawned_sla(
 
 #[cfg(test)]
 mod migration_pg_tests {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::db::intake_outbox_force_fail::{ForceFailError, force_fail_and_retry_as_new};
     use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     use crate::db::intake_outbox_status::{IntakeOutboxStatus, OperatorRetryClass};
+    use crate::db::postgres::test_support::TestPostgresDb;
     use serde_json::json;
     use sqlx::{AssertSqlSafe, Row};
 

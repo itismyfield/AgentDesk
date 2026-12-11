@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 
 #[test]
 fn settings_owner_uses_installed_lease_ttl_pg() {

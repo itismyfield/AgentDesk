@@ -6,7 +6,7 @@ use axum::{
 use serde_json::{Value, json, to_value};
 use tower::ServiceExt;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::db::prompt_manifests::{
     PromptContentVisibility, PromptManifestBuilder, PromptManifestLayer,
 };

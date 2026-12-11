@@ -382,7 +382,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn block_on_pg_result_before_maps_unarmed_success_and_error_pg() {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::postgres::test_support::TestPostgresDb;
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let database = TestPostgresDb::create().await;

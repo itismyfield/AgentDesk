@@ -988,7 +988,7 @@ async fn activation_facts_use_only_the_published_self_id_pg() {
         return;
     }
     use crate::services::tui_o::writer::host::HostIo;
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let (own, foreign) = (6_470_001, 6_470_002);
     o_writer_session(&pool, "own", &own.to_string(), "node-self").await;
@@ -1036,7 +1036,7 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
     }
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
     use crate::services::tui_o::writer::host::{Custody, HostIo};
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let own = 6_470_011;
     o_writer_session(&pool, "own", &own.to_string(), "node-self").await;

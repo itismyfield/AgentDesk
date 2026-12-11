@@ -107,7 +107,7 @@ async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
 /// A registered native turn without custody yet, its capture and the counted real port.
 struct Rig {
     runtime: crate::config::TestRuntimeRootGuard,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::postgres::test_support::TestPostgresDb,
     pool: sqlx::PgPool,
     f: Fixture,
     shared: Arc<SharedData>,
@@ -120,7 +120,7 @@ impl Rig {
     /// A withdrawn input's notice needs the pool, so its one connection lets a test starve it.
     async fn new(channel: u64, withdraw: bool) -> Self {
         let runtime = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = match withdraw {
             true => db.connect_and_migrate_with_max_connections(1).await,
             false => db.connect_and_migrate().await,
@@ -907,7 +907,7 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
 async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
     use crate::services::discord::turn_finalizer::terminal_handler::native_supply::BOOT_RECORDS;
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let root = runtime.path().join("runtime");
     let f = Fixture::at(root.join("injected_frames.json"), 83850031, true);

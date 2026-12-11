@@ -1,9 +1,9 @@
 //! A Decision original on a queue no input owner drives is admitted only while its event is open
 //! and as PG approved it; a closed or unapproved one leaves the queue unrun.
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::decisions::EventKind;
 use crate::db::decisions::test_support::{insert_event, row};
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::turn_orchestrator::{
     InterventionMode, QueuePersistenceContext, SourceMessageQueuedGeneration,
 };

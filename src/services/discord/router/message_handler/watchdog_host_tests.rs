@@ -16,7 +16,7 @@ fn http() -> Arc<serenity::Http> {
 async fn a_withheld_paused_attach_leaves_the_row_registry_and_retries_untouched_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _retry = RetryTestGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let root = crate::services::discord::inflight::inflight_runtime_root().unwrap();
@@ -98,7 +98,7 @@ async fn intake_on_an_o_body_makes_no_legacy_watcher_and_keeps_the_input_pg() {
     use std::sync::atomic::Ordering::Relaxed;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _retry = RetryTestGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let root = crate::services::discord::inflight::inflight_runtime_root().unwrap();

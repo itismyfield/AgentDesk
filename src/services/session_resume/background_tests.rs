@@ -108,7 +108,7 @@ fn a_listed_background_session_is_refused_with_its_cleanup_and_keeps_the_binding
     let id = uuid::Uuid::new_v4().to_string();
     let _claude = fake_claude(bin.path(), &listing(&[("background", &id)]));
     block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seeded(&pool, (home.path(), cwd.path()), "old", &id).await;
         let refused = resume(&pool, home.path(), cwd.path(), &id).await;
@@ -135,7 +135,7 @@ fn a_foreground_session_resumes_and_the_same_session_in_the_background_is_refuse
     );
     let id = uuid::Uuid::new_v4().to_string();
     block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seeded(&pool, (home.path(), cwd.path()), &id, &id).await;
         let foreground = fake_claude(bin.path(), &listing(&[("interactive", &id)]));
@@ -182,7 +182,7 @@ fn a_hanging_resolver_is_cut_at_the_lookup_deadline_and_the_resume_rebinds_pg() 
         crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH");
     let id = uuid::Uuid::new_v4().to_string();
     block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seeded(&pool, (home.path(), cwd.path()), "old", &id).await;
         let started = std::time::Instant::now();
@@ -238,7 +238,7 @@ fn the_lookup_reads_the_named_home_the_next_launch_uses_pg() {
     );
     let _claude = fake_claude(bin.path(), &body);
     block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seeded(&pool, (home.path(), cwd.path()), "old", &id).await;
         let refused = resume(&pool, home.path(), cwd.path(), &id).await;
@@ -283,7 +283,7 @@ fn a_refused_resume_leaves_no_copy_from_another_home_pg() {
         ("herdr channel", cwd, Some(herdr), listing(&[])),
     ];
     block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seeded(
             &pool,
@@ -338,7 +338,7 @@ fn a_stale_active_copy_is_refused_for_named_and_automatic_targets_pg() {
     let active = write(home, "{}\n", 1000);
     let newer = write(other, "{}\n{\"type\":\"user\"}\n", 2000);
     block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let unrelated = "11111111-1111-1111-1111-111111111111";
         seeded(&pool, (other, cwd), "old", unrelated).await;

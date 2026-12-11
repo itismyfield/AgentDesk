@@ -196,7 +196,7 @@ fn herdr_busy_input_reaches_the_bound_pane_once_and_never_tmux_pg() {
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     runtime().block_on(async {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let registry = HealthRegistry::new();
         let shared = register_inject_runtime(&registry, &[herdr, plain], Some(pool.clone())).await;
@@ -252,7 +252,7 @@ fn herdr_busy_input_reaches_a_narrow_pane_whose_busy_chrome_wrapped_pg() {
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
     runtime().block_on(async {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let registry = HealthRegistry::new();
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
@@ -282,7 +282,7 @@ fn herdr_ack_without_the_exact_receipt_stays_unconfirmed_pg() {
     let channels = [(unlogged, NODE), (mixed, NODE)];
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &channels);
     runtime().block_on(async {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let registry = HealthRegistry::new();
         let ids = [unlogged, mixed];
@@ -374,7 +374,7 @@ fn queued_herdr_head_stays_queued_when_the_execution_changes_before_the_paste_pg
     let _registry = rig.registry_on_this_thread();
     runtime().block_on(async {
         let _names = name_rest("ann", 200).await;
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let registry = HealthRegistry::new();
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
@@ -434,7 +434,7 @@ fn queued_herdr_head_without_the_exact_receipt_stays_unknown_and_holds_the_tail_
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &channels);
     runtime().block_on(async {
         let _names = name_rest("ann", 200).await;
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let registry = HealthRegistry::new();
         let ids = [unlogged, mixed];

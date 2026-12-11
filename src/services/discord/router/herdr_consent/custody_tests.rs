@@ -357,7 +357,7 @@ fn live_outbox_custody_sink_passes_shared_durable_conformance_pg() {
         .unwrap()
         .block_on(async {
             use crate::db::intake_outbox::consent_handoff::tests::setup;
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(
                 pool.clone(),

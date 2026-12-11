@@ -1,5 +1,5 @@
 use super::live::{LiveAttempt, Seen};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::db::replay_disposition::write::{
     self, BeginFrom, CanonicalInput, EffectProjection, ExactAttempt,
 };

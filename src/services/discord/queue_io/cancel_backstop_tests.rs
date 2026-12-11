@@ -830,7 +830,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn queued_input_cancel_records_cancel_queue_discard_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let rig = busy_rig(7_849_730, Some(pool.clone())).await;
         rig.cancel(Some(ITEMS[0].1)).await;
@@ -966,7 +966,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_marks_each_merged_original_on_a_legacy_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let legacy = legacy_rig(7_849_760, Some(pool.clone())).await;
         let (status, body) = legacy.post(&pool, "{}").await;
@@ -995,7 +995,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_marks_each_input_of_an_unadopted_v2_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let v2 = busy_rig(7_849_770, Some(pool.clone())).await;
         let handle = v2.shared.mailbox(v2.channel);
@@ -1033,7 +1033,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_cancel_refuses_a_null_message_id_and_keeps_the_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let legacy = legacy_rig(7_849_780, Some(pool.clone())).await;
         let (status, refused) = legacy.post(&pool, r#"{"message_id":null}"#).await;
@@ -1076,7 +1076,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_accepts_an_empty_or_blank_body_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let cases = [
             (7_849_790, "", None),
@@ -1176,7 +1176,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_lists_and_cancels_one_input_of_a_queue_kept_only_on_disk_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (before, after, _) = kept_on_disk(7_849_800, &pool, |_| Ok(())).await;
         let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
@@ -1216,7 +1216,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_cancels_a_queue_kept_only_on_disk_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (before, after, _) = kept_on_disk(7_849_805, &pool, |_| Ok(())).await;
         let (status, body) = after.post(&pool, "{}").await;
@@ -1246,7 +1246,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_skips_retained_inputs_an_earlier_clear_cancelled_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (before, after, left) = kept_on_disk(7_849_806, &pool, |owner| {
             arm_user_input(owner, "cancel-pane-retained")?;
@@ -1285,7 +1285,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_keeps_the_armed_head_of_an_unadopted_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (before, after, left) = kept_on_disk(7_849_807, &pool, |owner| {
             arm_user_input(owner, "cancel-pane-armed")
@@ -1321,7 +1321,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_list_picks_the_provider_with_an_input_over_an_empty_queue_file_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let registry = Arc::new(HealthRegistry::new());
         let channel = 7_849_808;
@@ -1370,7 +1370,7 @@ mod waiting_input_cancel {
         use crate::services::turn_orchestrator::queued_head::effort_intent::Request;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let rig = busy_rig_of(7_849_840, Some(pool.clone()), &[]).await;
         let mailbox = rig.shared.mailbox(rig.channel);
@@ -1416,7 +1416,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_owner_conflict_is_visible_on_get_and_post_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let rig = legacy_rig(7_849_841, Some(pool.clone())).await;
         let _other =
@@ -1440,7 +1440,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_reports_failed_audit_insert_for_one_and_all_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::query("ALTER TABLE relay_dead_letter ADD CHECK (kind <> 'cancel_queue_discard')")
             .execute(&pool)
@@ -1496,7 +1496,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_picks_the_owning_runtime_of_two_with_one_name_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let registry = Arc::new(HealthRegistry::new());
         let other = register_inject_runtime(&registry, &[7_849_811], Some(pool.clone())).await;
@@ -1590,7 +1590,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_an_unconfirmed_retained_input_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let only_user = [ITEMS[0]];
         let api = busy_rig_of(7_849_820, Some(pool.clone()), &only_user).await;
@@ -1622,7 +1622,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_inputs_sharing_one_primary_id_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared_id = crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 849_721;
         let twice = [(7, shared_id, false), (7, shared_id, false)];
@@ -1652,7 +1652,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_takes_v1_marker_during_restore_grace_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (rig, lease) = reserved_rig(7_849_844, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
@@ -1688,7 +1688,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn waiting_input_clear_reports_unreadable_v1_marker_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (mut rig, lease) = reserved_rig(7_849_845, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
@@ -1767,7 +1767,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_a_dequeued_unclaimed_input_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (api, api_lease) = reserved_rig(7_849_825, Some(pool.clone())).await;
         let (slash, slash_lease) = reserved_rig(7_849_826, Some(pool.clone())).await;
@@ -1827,7 +1827,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_cancel_refuses_an_unknown_key_and_keeps_the_queue_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let rig = legacy_rig(7_849_824, Some(pool.clone())).await;
         let (status, refused) = rig.post(&pool, r#"{"messageId":"42"}"#).await;
@@ -1922,7 +1922,7 @@ mod waiting_input_cancel {
         };
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (rig, ReserveOutcome::Reserved(ticket)) = injection_rig(
             7_849_846,
@@ -1957,7 +1957,7 @@ mod waiting_input_cancel {
     #[tokio::test(flavor = "current_thread")]
     async fn http_clear_takes_a_busy_injection_reservation_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         for (channel, message) in [
             (7_849_830, Some(MessageId::new(INJECTED))),

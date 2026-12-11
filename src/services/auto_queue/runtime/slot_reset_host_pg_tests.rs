@@ -1,6 +1,6 @@
 //! Slot resets skip every thread with a row that is not a confirmed legacy tmux session.
 
-use crate::services::engine_runtime::health_port::SlotResetOutcome;
+use crate::services::discord::health::health_port::SlotResetOutcome;
 
 use crate::services::auto_queue::runtime::test_support::take_runtime_clears_after_done;
 
@@ -30,7 +30,7 @@ pub(crate) mod host {
 
     use super::runtime_clears_after_done;
     use crate::config::TestEnvVarGuard;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::ke_assembly_test_host::archive_fixture::ArchiveFixture;
     use crate::services::auto_queue::runtime::{
         clear_slot_threads_for_slot_pg, reset_slot_thread_bindings_excluding_pg,

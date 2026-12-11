@@ -91,7 +91,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
 #[tokio::test(flavor = "current_thread")]
 async fn the_recovery_discard_settles_each_removed_origin_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -164,7 +164,7 @@ mod retired_selector {
     }
 
     struct Seeded {
-        db: crate::db::auto_queue::test_support::TestPostgresDb,
+        db: crate::db::postgres::test_support::TestPostgresDb,
         pool: sqlx::PgPool,
         shared: Arc<crate::services::discord::SharedData>,
         channel: ChannelId,

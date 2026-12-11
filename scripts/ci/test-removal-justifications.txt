@@ -1729,7 +1729,19 @@ adk-engine engine::ops::http_ops::tests::quickjs_idle_kill_settles_deadline_and_
 adk-engine engine::ops::http_ops::tests::tick5min_excludes_hosted_records_in_candidate_sql_pg | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
 adk-engine engine::ops::http_ops::tests::tick5min_reserves_idle_settlement_during_slow_g_pg | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
 adk-engine engine::transition::dispatch_attached_tests::scope_assessment_dispatch_stays_in_requested | removed | The retired assessment no longer has a kickoff exception. Consultation coverage remains.
+adk-engine github::sync::terminal_open_alert_tests::enqueue_terminal_open_alert_pg_dedupes_within_ttl | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::format_terminal_open_alert_contains_actionable_context | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::parses_batched_graphql_issue_response | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::pg_card_driven_reconcile_closes_old_closed_issue_missing_from_fetch_window | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::pg_stale_candidate_selection_excludes_custom_terminal_status | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::stale_candidate_selection_excludes_pipeline_terminal_statuses | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::stale_candidate_selection_rotates_past_old_open_frontier | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::stale_candidate_selection_skips_normal_fetch_window | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::terminal_open_alert_tests::stale_fetch_failure_records_metric_without_dropping_normal_issues | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
+adk-engine github::sync::warning_tests::stale_reconcile_caller_keeps_repeats_debug_and_changed_errors_warn | removed | #8705 E①b GitHub 동기화 칸반 상태 감시 제거.
+adk-engine github::sync::warning_tests::terminal_open_caller_warns_repeats_and_recovers_from_loaded_state | removed | #8705 E①b GitHub 동기화 칸반 상태 감시 제거.
 adk-engine services::agents::delegation::tests::a_delegation_handoff_carries_a_server_minted_origin_pg | removed | i8289-caller-origin-mm-2 (landing train): test removed by the item, justification row restored at assembly
+adk-engine services::auto_queue::campaign_handoff_tests::postgres_minute_handoff_catches_cards_closed_by_github_sync_pg | removed | #8705 E①b GitHub 동기화가 칸반 카드를 닫는 경로 제거.
 adk-engine services::auto_queue::route::view::activate_next_dispatch_type_tests::completed_plan_advances_to_implementation_even_for_full | removed | Activation no longer selects work based on the retired planning stages.
 adk-engine services::automation_candidate_materializer::* | removed | #8466: Candidate HTTP retirement removed the materializer's callers and its dedicated tests retire with the module.
 adk-engine services::calendar_sync::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
@@ -1883,6 +1895,7 @@ adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recu
 adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: The Qwen wrapper error frame is retired
 adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and session lifecycle are retired
 adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C: The Qwen managed tmux wrapper is retired
+adk-engine services::routines::store::tests::automation_candidate_card_observations_are_executor_only | removed | #8705 E①b 루틴의 자동화 후보 칸반 관측 소스 제거.
 adk-engine services::turn_orchestrator::registry_purge::tests::enqueue_closed_retry_lands_on_a_fresh_actor_after_purge | removed | #8997: enqueue_with_closed_retry was removed. enqueue_during_purge_lands_on_the_successor checks that the enqueue reaches the successor and leaves the retired actor empty.
 adk-runtime config::config_path::tests::config_file_paths_are_built_only_by_the_resolver | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::explicit_path_wins_over_every_root | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -3410,6 +3423,8 @@ adk-store provider_session_prompts::tests::system_prompt_concurrent_starts_remai
 adk-store provider_session_prompts::tests::system_prompt_sixth_session_retains_five_and_original_is_immutable_pg | removed | Refs #8462, #8463. Serial retention, immutability, provider and channel isolation, and clock rollback are covered by provider_session_prompts::tests::system_prompt_retention_serial_and_concurrent_pg.
 agentdesk cli::args::tests::global_json_reaches_text_only_commands | removed | Renamed to global_json_is_accepted_for_advance after removing the cards, queue, and terminations CLI commands.
 agentdesk cli::args::tests::legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract | removed | Removed with the legacy top-level queue CLI command.
+agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_inserts_new_card_with_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
+agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_on_existing_card_replaces_only_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
 agentdesk cli::doctor::health::health_classification_tests::opencode_warm_server_reason_codes_classify_without_serve_overlap | removed | opencode provider retired (#8466 C): the warm-server degraded reason codes it classified are no longer emitted
 agentdesk cli::doctor::orchestrator::observation_tests::qwen_checks_keep_doctor_contract | removed | #8466 C: The Qwen doctor checks are retired
 agentdesk cli::json_output::tests::cards_empty_is_empty_array | removed | Removed with the cards CLI command and its JSON projection.
@@ -3421,6 +3436,7 @@ agentdesk cli::json_output::tests::terminations_projects_events_with_bool_alive 
 agentdesk cli::utils::reset_tmux_host_tests::reset_tmux_leaves_another_hosts_session_running | removed | #8709 S2b: the reset-tmux CLI and its bulk tmux kill were retired; kill-tmux keeps its own host-marker guard.
 agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::side_path_hijack_pg_tests::scope_assessment_completion_does_not_finalize_pending_entry_pg | removed | The retired assessment no longer has a terminal-sync exception.
 agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::side_path_hijack_pg_tests::scope_assessment_latest_dispatch_is_not_attachable_pg | removed | Consultation now covers excluding side-paths when attaching pending work.
+agentdesk ke_auto_queue_test_host::campaign_handoff_tests::postgres_minute_handoff_catches_cards_closed_by_github_sync_pg | removed | #8705 E①b GitHub 동기화가 칸반 카드를 닫는 경로 제거.
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::absent_scope_depth_never_creates_plan_no_regression_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::card_without_scope_assessment_entry_binds_no_regression_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::late_entry_direct_depth_creates_impl_no_plan_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.

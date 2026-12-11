@@ -44,7 +44,7 @@ fn readiness_review_retry_inherits_the_exact_first_due_pg() {
     let elsewhere = tempfile::tempdir().unwrap();
     rehydrate(&rig, &native);
     let (db, pool) = rig.runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         (db, pool)
     });
@@ -119,7 +119,7 @@ fn screen_hold(name: &str, channel: u64, screen: String) {
     let elsewhere = tempfile::tempdir().unwrap();
     rehydrate(&rig, &native);
     let (db, pool) = rig.runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         (db, pool)
     });

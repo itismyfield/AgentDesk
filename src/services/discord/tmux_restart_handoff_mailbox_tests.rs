@@ -164,7 +164,7 @@ async fn rowless_watcher_death_wakes_the_v2_owner_waiting_input_once() {
 async fn watcher_death_commits_the_dead_turn_origin_as_failed_pg() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     with_isolated_runtime_root(|| async move {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -225,7 +225,7 @@ async fn watcher_death_leaves_a_carried_retry_its_own_terminal_pg() {
     use crate::services::discord::{inflight, receipt_settle};
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     with_isolated_runtime_root(|| async move {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

@@ -852,7 +852,7 @@ pub async fn retire_stale_pending_route_for_local(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use serde_json::json;
 
     // -- fixtures -----------------------------------------------------------

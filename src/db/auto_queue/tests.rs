@@ -39,7 +39,7 @@ mod dispatch_terminal_sync_pg_tests {
         slot_has_recent_terminal_auto_queue_dispatch_pg,
     };
     use crate::db::auto_queue::runs::{RunCompletionBlockedReason, RunCompletionOutcome};
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::services::auto_queue::transactions::{
         finalize_completed_dispatch_terminal_entry_on_pg_tx, finalize_run_if_ready_pg,
         record_entry_dispatch_failure_on_pg, sync_dispatch_terminal_entries_on_pg_tx,
@@ -1359,11 +1359,11 @@ mod dispatch_terminal_sync_pg_tests {
 #[cfg(test)]
 mod card_soft_delete_pg_tests {
     use super::{GenerateCardFilter, list_backlog_cards_pg, list_generate_candidates_pg};
-    use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::db::kanban_cards::{
         CardDeleteOutcome, IssueCardUpsert, ListCardsFilter, card_status_pg, list_cards_pg,
         load_card_json_pg, upsert_card_from_issue_pg,
     };
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::services::kanban_cards::entry_transactions::soft_delete_card_pg;
     use sqlx::PgPool;
 
@@ -1564,7 +1564,7 @@ mod card_soft_delete_pg_tests {
 #[cfg(test)]
 mod grouped_card_count_pg_tests {
     use super::count_cards_by_statuses_pg;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
 
     #[tokio::test]
     async fn grouped_counts_use_one_status_array_and_preserve_filters_pg() {

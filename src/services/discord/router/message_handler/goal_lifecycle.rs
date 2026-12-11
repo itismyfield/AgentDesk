@@ -362,7 +362,7 @@ mod host_guard_tests {
 #[cfg(test)]
 mod fresh_session_boundary_pg_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
 
     async fn boundary_generation(pool: &sqlx::PgPool, channel: ChannelId) -> Option<i64> {
         sqlx::query_scalar(

@@ -135,7 +135,7 @@ async fn fixture(
     confirmed: u8,
 ) {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::postgres::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let root = crate::config::runtime_root().unwrap();
     let _tmux = crate::services::tui_prompt_dedupe::binding_context::tests::fake_tmux(&root);

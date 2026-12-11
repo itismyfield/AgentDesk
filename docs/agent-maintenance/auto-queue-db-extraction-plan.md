@@ -37,7 +37,7 @@ modules.
 | `auto_queue::runs` | `src/db/auto_queue/runs.rs` | 275 | Run pause/resume/complete, ready-to-finalize policy, review-disabled completion hook, completion notification outbox target selection. | `src/engine/ops/auto_queue_ops.rs`, `src/github/sync.rs`, entry terminal sync. |
 | `auto_queue::entries` | `src/db/auto_queue/entries.rs` | 1,436 | Entry lifecycle persistence, status constants/types, transition allowlist, optimistic update/retry, terminal dispatch sync, dispatch-failure retry accounting, reactivation, transition audit, dispatch history, latest Codex session lookup. | Dispatch status, supervisor, kanban transitions, GitHub sync, auto-queue FSM/activation/planning/admin. |
 | `auto_queue::consultation` | `src/db/auto_queue/consultation.rs` | 120 | Consultation metadata merge and atomic card metadata plus entry-dispatched update. | `src/services/auto_queue/fsm.rs`, `src/engine/ops/auto_queue_ops.rs`. |
-| `auto_queue::test_support` / `tests` | `src/db/auto_queue/test_support.rs`, `src/db/auto_queue/tests.rs` | test-only | Shared isolated PG database lifecycle plus migrated invariant tests. | Per-module auto_queue DB tests. |
+| `postgres::test_support` / `tests` | `src/test_support/postgres.rs`, `src/db/auto_queue/tests.rs` | test-only | Shared isolated PG database lifecycle plus migrated invariant tests. | Per-module auto_queue DB tests. |
 
 ## Recommended Extraction Order
 

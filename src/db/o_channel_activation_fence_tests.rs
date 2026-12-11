@@ -1,8 +1,8 @@
 use super::{ActivationRows, activation_rows, fenced_activation_rows};
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::intake_outbox::{
     FailedPreAcceptSweepOutcome, claim_pending_for_target_except, sweep_failed_pre_accept_once,
 };
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::message_outbox::{OutboxMessage, enqueue_outbox_pg_returning_id_with_ttl};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::time::Duration;

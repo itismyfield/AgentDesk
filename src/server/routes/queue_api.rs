@@ -375,7 +375,7 @@ mod cancel_queue_preserve_pg_tests {
     use tower::ServiceExt;
 
     use super::super::domains;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use crate::server::routes::api_transport_tests::pg_route_state;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{

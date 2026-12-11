@@ -1,5 +1,5 @@
 use crate::config::TestEnvVarGuard;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::auto_queue::runtime::clear_slot_threads_for_slot_pg;
 use crate::services::discord::SharedData;
 use crate::services::discord::admin_host_guard;

@@ -1,6 +1,6 @@
 use super::{apply_kv_seed_actions, startup_reseed, startup_reseed_with_warmup_pool};
 use crate::config::{ClusterRole, Config};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::postgres::test_support::TestPostgresDb;
 use crate::services::settings::KvSeedAction;
 use sqlx::PgPool;
 use std::collections::BTreeMap;

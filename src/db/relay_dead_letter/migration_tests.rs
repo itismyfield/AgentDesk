@@ -2,8 +2,8 @@ use super::{
     KIND_TERMINAL_NO_DELIVERY_OWNER, REDELIVERY_CLAIMED, REDELIVERY_DECLINED, REDELIVERY_DELIVERED,
     REDELIVERY_PENDING, REDELIVERY_SUPERSEDED,
 };
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::postgres;
+use crate::db::postgres::test_support::TestPostgresDb;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use sqlx::migrate::{Migration, Migrator};

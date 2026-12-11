@@ -3,7 +3,7 @@ use sqlx::PgPool;
 
 use crate::domain::lifecycle::STALE_TURN_GRACE;
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::engine_runtime::health_port::{AxisBSite, StaleSweepPort};
+use crate::services::discord::health::health_port::{AxisBSite, StaleSweepPort};
 use crate::services::provider::ProviderKind;
 
 /// The registry an automatic sweep asks for its destructive warrant, as a caller passes it in.
@@ -863,7 +863,7 @@ mod tests {
     /// the operator endpoint must be able to reconcile it.
     #[tokio::test]
     async fn keyed_reconcile_pg_releases_busy_session_without_inflight() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         // 30s: far inside STALE_TURN_GRACE, i.e. the heartbeat guard says LIVE.
         seed_session(
@@ -906,7 +906,7 @@ mod tests {
     /// here is worse than the zombie — it abandons work a user is waiting on.
     #[tokio::test]
     async fn keyed_reconcile_pg_never_idles_a_live_busy_session() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
         seed_session(&pool, "host:live-inflight", "turn_active", None, 30).await;
@@ -1072,7 +1072,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn stale_candidate_cas_rejects_heartbeat_move_and_is_non_latching_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let key = "remote-host:cas-heartbeat";
         seed_session(
@@ -1130,7 +1130,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn idle_without_inflight_cas_rejects_heartbeat_move_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let key = "remote-host:idle-cas-heartbeat";
         seed_session(&pool, key, "turn_active", None, 30).await;
@@ -1188,7 +1188,7 @@ mod tests {
             }
         }
 
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let key = "remote-host:automatic-log-cas";
         seed_session(
@@ -1252,7 +1252,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn provider_only_interleaving_fails_the_candidate_cas_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let key = "remote-host:provider-cas";
         seed_session(
@@ -1316,7 +1316,7 @@ mod tests {
     /// actually called twice; a single reading cannot satisfy both assertions.
     #[tokio::test]
     async fn apply_time_tmux_reprobe_holds_a_pane_that_came_back_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let held = "remote-host:tmux-reprobe-held";
         let idle_path = "remote-host:tmux-reprobe-idle-path";
@@ -1383,7 +1383,7 @@ mod tests {
     /// orphan record into a permanent denial for that row.
     #[tokio::test]
     async fn apply_time_inflight_reprobe_holds_a_new_turn_without_denying_a_stable_orphan_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let arrived = "remote-host:inflight-arrived";
         let orphan = "remote-host:inflight-stable-orphan";
@@ -1467,7 +1467,7 @@ mod tests {
     /// absorbed as the baseline.
     #[tokio::test]
     async fn inflight_baseline_is_captured_before_the_tmux_gate_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let key = "remote-host:probe-order";
         seed_session(
@@ -1522,7 +1522,7 @@ mod tests {
     /// is compared on stable fields rather than on mtime or size.
     #[tokio::test]
     async fn inflight_identity_swap_holds_one_tick_then_self_resolves_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let swapped = "remote-host:identity-swap";
         let rewritten = "remote-host:identity-rewritten";
@@ -1606,7 +1606,7 @@ mod tests {
     /// carries the offset for exactly this collision.
     #[tokio::test]
     async fn same_second_zero_id_turns_are_separated_by_the_start_offset_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::postgres::test_support::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         let collided = "remote-host:offset-collision";
         let abstains = "remote-host:offset-abstains";

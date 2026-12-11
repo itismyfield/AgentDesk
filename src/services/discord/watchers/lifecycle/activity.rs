@@ -226,7 +226,7 @@ pub(in crate::services::discord::tmux) async fn maybe_refresh_watcher_activity_h
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::postgres::test_support::TestPostgresDb;
     use std::time::Duration;
 
     #[tokio::test(flavor = "current_thread")]
