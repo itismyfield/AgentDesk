@@ -4,12 +4,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod memory;
 
+/// Set `AGENTDESK_MALLOC_RELIEF=0` to disable macOS 10-minute `malloc_zone_pressure_relief` (enabled by default).
 pub const MALLOC_RELIEF_ENV: &str = "AGENTDESK_MALLOC_RELIEF";
 #[cfg(target_os = "macos")]
 const MALLOC_RELIEF_INTERVAL_SECS: u64 = 600;
 
 pub fn malloc_relief_enabled(value: Option<&str>) -> bool {
-    value.map(str::trim) != Some("0")
+    value != Some("0")
 }
 
 #[derive(Clone, Debug)]
@@ -134,7 +135,7 @@ mod tests {
     #[test]
     fn malloc_relief_switch_disables_only_for_zero() {
         assert!(!malloc_relief_enabled(Some("0")));
-        assert!(!malloc_relief_enabled(Some(" 0 ")));
+        assert!(malloc_relief_enabled(Some(" 0 ")));
         assert!(malloc_relief_enabled(None));
         assert!(malloc_relief_enabled(Some("")));
         assert!(malloc_relief_enabled(Some("1")));
