@@ -31,7 +31,7 @@ jobs:
   reuse_pr_sweep:
     name: Find a full PR sweep for the main tree
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true
     permissions:
@@ -87,7 +87,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
+      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 100
     permissions:
       actions: read
@@ -194,7 +194,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      # Build failure or a missing per-archive peak fails the measurement; the verdict rides in runner-memory.
       - name: Record cold build evidence
         if: always() && env.ADK_CI_COLD_BUILD == '1'
         timeout-minutes: 2
@@ -203,7 +202,6 @@ jobs:
           BASH_ENV: /dev/null
         run: >-
           python3 scripts/ci/nextest_ci.py cold-evidence --archives "$RUNNER_TEMP/nextest/archives.json"
-          --samples "$RUNNER_TEMP/runner-memory/samples.jsonl" --memory-phase "Archive, list and plan"
           --output "$RUNNER_TEMP/runner-memory/cold-build.json"
       - name: Upload nextest plan
         uses: actions/upload-artifact@v4
@@ -245,7 +243,7 @@ jobs:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: rust_build
     if: ${{ !cancelled() && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -366,7 +364,7 @@ jobs:
     name: Rust tests evidence
     needs: [rust_build, rust_tests]
     if: ${{ !cancelled() && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -440,7 +438,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main lint and non-lib tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -569,7 +567,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-lint"]' ||
-      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-latest"]') }}
+      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-24.04"]') }}
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -662,7 +660,7 @@ jobs:
     # Each job runs one ci-script-checks.sh shard, as in ci-pr.yml; only this
     # cargo shard provisions Rust and uploads the shard's evidence artifacts.
     name: Main script checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -773,7 +771,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (guards)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -805,7 +803,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (census)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -835,7 +833,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -887,7 +885,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts2)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -919,7 +917,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts3)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:

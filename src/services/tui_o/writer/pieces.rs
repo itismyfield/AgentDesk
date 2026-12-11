@@ -2,6 +2,7 @@
 //! split text kept so it can be posted.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use super::reply_anchor::{Coord, ReplyRef};
@@ -14,8 +15,9 @@ use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify
 use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, ShadowProvider, THINKING_LABEL_VERSION, UnitKey, UnitKind,
+    CapturedRecord, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey, UnitKind,
 };
+use crate::services::tui_turn_state::TuiTurnState;
 
 pub use crate::services::tui_o::store::ledger::exclusion_reason::{
     TOOL_CALL_CARD, TOOL_CALL_PANEL, TOOL_RESULT_INTERNAL,
@@ -37,6 +39,7 @@ pub struct ImageAttachment {
     pub(super) sha256: String,
     pub(super) bytes: Vec<u8>,
     pub(super) filename: String,
+    pub(super) already_uploaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +66,13 @@ pub(crate) struct OwedWork {
         Option<crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin>,
 }
 
+#[derive(Default)]
+struct UserUploads {
+    turn: Option<String>,
+    hashes: HashSet<String>,
+    calls: HashSet<String>,
+}
+
 pub struct UnitDeriver {
     channel: u64,
     provider: ShadowProvider,
@@ -74,6 +84,9 @@ pub struct UnitDeriver {
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
+    source: Option<SourceId>,
+    classifier_prompts: HashMap<Option<SourceId>, String>,
+    user_uploads: UserUploads,
 }
 
 impl UnitDeriver {
@@ -93,6 +106,9 @@ impl UnitDeriver {
             output_origin: None,
             notices: super::input_notices::Projection::default(),
             restart: super::restart_end::Projection::default(),
+            source: None,
+            classifier_prompts: HashMap::new(),
+            user_uploads: UserUploads::default(),
         }
     }
 
@@ -183,9 +199,19 @@ impl UnitDeriver {
 
     /// Names the transcript the next records come from; turn summaries stay per transcript.
     pub(crate) fn enter_source(&mut self, source: &crate::services::tui_o::shadow::SourceId) {
+        if self.source.as_ref() != Some(source) {
+            self.source = Some(source.clone());
+            self.user_uploads = UserUploads::default();
+        }
         if let Some(summary) = &mut self.summary {
             summary.enter(&source.path);
         }
+    }
+
+    pub(super) fn upload_input_source(&self) -> Option<&SourceId> {
+        self.source
+            .as_ref()
+            .filter(|_| !self.user_uploads.hashes.is_empty())
     }
 
     pub(super) fn restart_projection(&mut self) -> &mut super::restart_end::Projection {
@@ -208,6 +234,10 @@ impl UnitDeriver {
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
+        if self.source.as_ref() == Some(&ended.source) {
+            self.user_uploads = UserUploads::default();
+        }
+        self.classifier_prompts.remove(&Some(ended.source.clone()));
         self.seals.end_announced(&ended.release);
         let mut out = self
             .cards
@@ -274,7 +304,15 @@ impl UnitDeriver {
                 }
             }
         }
-        let mut out = Vec::new();
+        let mut out = self.classifier_notice(&value, identity_version);
+        let track_uploads = self.committed_tool_results.is_some()
+            && self.source.as_ref().is_some_and(|source| {
+                self.provider != ShadowProvider::Claude
+                    || (!crate::services::tui_turn_state::claude_sidechain_record(&value)
+                        && value["sessionId"]
+                            .as_str()
+                            .is_none_or(|session| session == source.session_id.as_str()))
+            });
         for fact in classify_with_version(self.provider, &value, identity_version) {
             match fact {
                 RecordFact::Unit(native_key, kind, content) => {
@@ -286,6 +324,12 @@ impl UnitDeriver {
                         kind,
                     };
                     let meta = (kind == UnitKind::Tool).then(|| tools.next()).flatten();
+                    if track_uploads
+                        && !self.user_uploads.hashes.is_empty()
+                        && let Some(meta) = &meta
+                    {
+                        self.user_uploads.calls.insert(meta.id.clone());
+                    }
                     let failed = match self.provider {
                         ShadowProvider::Claude => Some(matches!(content, UnitContent::Payload(_))),
                         ShadowProvider::Codex => value
@@ -298,7 +342,8 @@ impl UnitDeriver {
                     };
                     let bodies = (kind == UnitKind::ToolResult)
                         .then(|| images.remove(&unit_key.native_key))
-                        .flatten();
+                        .flatten()
+                        .map(|bodies| (bodies, track_uploads));
                     out.extend(self.unit(
                         unit_key,
                         content,
@@ -324,6 +369,9 @@ impl UnitDeriver {
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)
                 | RecordFact::Idle(..)) => {
+                    if track_uploads {
+                        self.observe_upload_boundary(&boundary, &value);
+                    }
                     if let Some(cards) = &mut self.cards {
                         out.extend(cards.close());
                     }
@@ -353,6 +401,85 @@ impl UnitDeriver {
             }
         }
         out
+    }
+
+    fn observe_upload_boundary(&mut self, boundary: &RecordFact, row: &serde_json::Value) {
+        match boundary {
+            RecordFact::TurnStart(turn) => {
+                self.user_uploads = UserUploads {
+                    turn: turn.clone(),
+                    ..UserUploads::default()
+                };
+            }
+            RecordFact::Idle(end)
+                if end.is_none() || self.user_uploads.turn.as_ref() == end.as_ref() =>
+            {
+                self.user_uploads = UserUploads::default();
+            }
+            RecordFact::Prompt(claude, text) => {
+                let user_input = if *claude {
+                    TuiTurnState::claude_prompt_id(row).is_some()
+                } else {
+                    crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt(row)
+                        .is_some()
+                };
+                if user_input {
+                    self.user_uploads.calls.clear();
+                    self.user_uploads.hashes = user_upload_hashes(self.channel, text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
+        use crate::services::provider::ProviderKind;
+        use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
+
+        if self.provider != ShadowProvider::Claude {
+            return Vec::new();
+        }
+        let source = &self.source;
+        let session = source.as_ref().map(|source| source.session_id.as_str());
+        if crate::services::tui_turn_state::claude_sidechain_record(row)
+            || session
+                .zip(row["sessionId"].as_str())
+                .is_some_and(|(a, b)| a != b)
+        {
+            return Vec::new();
+        }
+        if envelope_is_turn_end_terminator(&ProviderKind::Claude, row) {
+            self.classifier_prompts.remove(source);
+        } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
+            self.classifier_prompts
+                .insert(source.clone(), prompt.into());
+        }
+        let Some(target) = TuiTurnState::claude_classifier_target(row, session) else {
+            return Vec::new();
+        };
+        if self.classifier_prompts.get(source).map(String::as_str) != Some(target) {
+            return Vec::new();
+        }
+        self.classifier_prompts.remove(source);
+        if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
+            return Vec::new();
+        }
+        if let (Some(summary), Some(source)) = (&mut self.summary, source) {
+            summary.physical_end(&source.path);
+        }
+        self.unit(
+            UnitKey {
+                channel_id: self.channel,
+                provider: self.provider,
+                native_key: format!("{target}#safety_classifier"),
+                kind: UnitKind::Body,
+            },
+            UnitContent::Payload("Claude의 응답이 안전 분류기에 의해 중단되었습니다.".into()),
+            None,
+            None,
+            version,
+            None,
+        )
     }
 
     /// Whether a unit with this native key was already derived or announced here.
@@ -410,7 +537,7 @@ impl UnitDeriver {
         meta: Option<ToolMeta>,
         failed: Option<bool>,
         identity_version: u32,
-        images: Option<Vec<ImageBody>>,
+        images: Option<(Vec<ImageBody>, bool)>,
     ) -> Vec<Derived> {
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
@@ -455,12 +582,15 @@ impl UnitDeriver {
         if unit_key.kind == UnitKind::ToolResult {
             let reason = TOOL_RESULT_INTERNAL.into();
             let id = unit_key.native_key.clone();
-            out.extend(
-                images
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|body| image_work(&unit_key, body)),
-            );
+            if let Some((bodies, track_uploads)) = images {
+                let uploads = (track_uploads && self.user_uploads.calls.contains(&id))
+                    .then_some(&self.user_uploads.hashes);
+                out.extend(
+                    bodies
+                        .into_iter()
+                        .filter_map(|body| image_work(&unit_key, body, uploads)),
+                );
+            }
             out.push(Derived::Excluded { unit_key, reason });
             if let Some(cards) = &mut self.cards {
                 out.extend(match failed {
@@ -505,7 +635,30 @@ impl UnitDeriver {
     }
 }
 
-fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
+fn user_upload_hashes(channel: u64, prompt: &str) -> HashSet<String> {
+    let channel = channel.to_string();
+    prompt
+        .lines()
+        .filter_map(|line| {
+            let record = line.strip_prefix("[File uploaded] ")?;
+            let mut fields = serde_json::Deserializer::from_str(record).into_iter::<String>();
+            fields.next()?.ok()?;
+            let upload = record.get(fields.byte_offset()..)?.strip_prefix(" → ")?;
+            let (path, size) = upload.strip_suffix(" bytes)")?.rsplit_once(" (")?;
+            size.parse::<u64>().ok()?;
+            crate::services::cluster::attachment_transfer::materialize::uploaded_hash(
+                &channel,
+                Path::new(path),
+            )
+        })
+        .collect()
+}
+
+fn image_work(
+    result: &UnitKey,
+    body: ImageBody,
+    uploads: Option<&HashSet<String>>,
+) -> Option<Derived> {
     let (sha256, media_type, bytes) = match body {
         ImageBody::Inline {
             sha256,
@@ -535,6 +688,7 @@ fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
     Some(Derived::Image(
         piece,
         Arc::new(ImageAttachment {
+            already_uploaded: uploads.is_some_and(|hashes| hashes.contains(&sha256)),
             sha256,
             bytes,
             filename,

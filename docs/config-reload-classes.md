@@ -24,13 +24,6 @@ seconds with content comparison, independently of native filesystem notification
 | `decision_gate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
 | `decision_gate.features.api.enabled` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
 | `decision_gate.features.api.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
-| `decision_gate.features.issue_duplicate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.issue_duplicate.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.host_assignment.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.host_assignment.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.routine_precheck.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.routine_precheck.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.repositories.*.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
 | `server.port` | restart | `src/server/mod.rs` run (listener bind); also seeded as kv server_port by `src/services/settings/startup.rs` startup_reseed |
 | `server.host` | restart | `src/server/mod.rs` run (bind addr) |
 | `server.auth_token` | restart | `src/server/routes/auth.rs` auth_middleware (AppState.config Arc built in server::run) |
@@ -48,7 +41,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
 | `discord.owner_id` | restart | `src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
 | `discord.scheduled_message_required_mention_user_ids` | restart | `src/server/routes/scheduled_messages/discord_mentions.rs` required_from_state (AppState.config) |
-| `discord.secretary_channels` | live | `src/services/discord/outbound/notification_policy.rs` live_suppresses_push (live snapshot per post) |
+| `discord.secretary_channels` | live | `src/services/discord/settings/content.rs` render_secretary_delegation (live snapshot per prompt) |
 | `providers` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (process-global map) |
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
@@ -77,7 +70,6 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.channels.*.peer_agents` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
 | `agents.*.channels.*.dispatch_profile` | live | `src/services/discord/agentdesk_config.rs` resolve_dispatch_profile |
 | `agents.*.channels.*.isolate_override` | live | `src/services/discord/agentdesk_config.rs` resolve_worktree_isolation_policy |
-| `agents.*.channels.*.cache_ttl_minutes` | live | `src/services/discord/agentdesk_config.rs` resolve_cache_ttl_minutes |
 | `agents.*.keywords` | live | `src/config/agent_memory.rs` AgentDef (still parsed; nothing reads it since voice aliases and meetings were removed) |
 | `agents.*.peer_keywords` | live | `src/services/discord/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt) |
 | `agents.*.peer_directory` | live | `src/services/discord/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt) |
@@ -94,7 +86,6 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.enabled` | restart | `src/services/cluster/node_registry.rs` bootstrap |
 | `cluster.instance_id` | restart | `src/services/cluster/node_registry.rs` bootstrap (SELF_INSTANCE_ID OnceLock via resolve_instance_id) |
 | `cluster.role` | restart | `src/services/cluster/node_registry.rs` bootstrap (configured_role, leader lease) |
-| `cluster.preferred_leader` | restart | `src/services/cluster/node_registry.rs` bootstrap (preferred cluster leader instance ID) |
 | `cluster.runtime_profile` | restart | `src/server/mod.rs` run (runtime_profile.modules()) |
 | `cluster.execution_slots` | restart | `src/services/cluster/execution_capacity.rs` LOCAL (OnceLock get_or_init in publish/acquire) |
 | `cluster.heartbeat_interval_secs` | restart | `src/services/cluster/node_registry.rs` spawn_heartbeat_loop |
@@ -131,7 +122,6 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.semaphores.*.capacity` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `cluster.semaphores.*.scope` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `kanban.manager_channel_id` | restart | `src/services/kanban_cards.rs` require_explicit_bearer_token, `src/server/routes/kanban.rs` log_kanban_identity_consumption, `src/services/auto_queue/order_routes.rs` submit_order_with_pg (live runtime_config()); `src/services/auto_queue/control_routes.rs` repair_phase_gates (boot AppState.config authorization) |
-| `kanban.deadlock_manager_channel_id` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv deadlock_manager_channel_id |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
 | `review.enabled` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv review_enabled |
 | `review.max_rounds` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv max_review_rounds |

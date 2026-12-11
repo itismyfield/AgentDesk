@@ -428,7 +428,7 @@ pub(super) fn snapshots() -> Vec<UnknownSnapshot> {
     owners
         .into_iter()
         .filter(|owner| owner.scope.provider != HERDR_CONFIG)
-        .filter(|owner| crate::services::tui_o::turn_mode::transcript_turns(owner.scope.channel))
+        .filter(|owner| super::supervised(owner.scope.channel))
         .filter_map(|owner| owner.snapshot(now))
         .collect()
 }

@@ -40,7 +40,7 @@ impl ChannelMailboxRegistry {
             return existing.clone();
         }
 
-        let resolved = match self.handles.entry(channel_id) {
+        match self.handles.entry(channel_id) {
             dashmap::mapref::entry::Entry::Occupied(entry) => entry.get().clone(),
             dashmap::mapref::entry::Entry::Vacant(entry) => {
                 let signal = Arc::new(RecoveryDoneSignal::new());
@@ -53,12 +53,11 @@ impl ChannelMailboxRegistry {
                 GLOBAL_RECOVERY_DONE_SIGNALS
                     .entry(channel_id)
                     .or_insert(signal);
+                GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, handle.clone());
                 entry.insert(handle.clone());
                 handle
             }
-        };
-        GLOBAL_CHANNEL_MAILBOXES.insert(channel_id, resolved.clone());
-        resolved
+        }
     }
 
     /// #2443 — the recovery-done signal of the channel's live actor

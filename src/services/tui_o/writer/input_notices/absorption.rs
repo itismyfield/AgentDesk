@@ -92,7 +92,7 @@ fn verified_attempts(
                     serde_json::from_value::<(u64, u64)>(proof["membership_range"].clone())
                 && range.0 < range.1
             {
-                reg.candidate = true;
+                std::sync::Arc::make_mut(reg).candidate = true;
                 allowed.insert(owner, Some(range));
             }
         } else if reg.candidate {

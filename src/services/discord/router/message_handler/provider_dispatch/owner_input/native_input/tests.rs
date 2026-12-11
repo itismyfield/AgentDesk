@@ -863,7 +863,6 @@ mod pre_key_row {
                 compact_percent: None,
                 compact_lower_bound_tokens: 0,
                 compact_token_limit: None,
-                cache_ttl_minutes: None,
                 dispatch_type: None,
                 force_fresh: false,
                 submission: None,

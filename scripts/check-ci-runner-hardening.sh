@@ -14,7 +14,7 @@ python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows war
 readonly REQUIRED_CHECKS_JSON='["CI required"]'
 readonly REQUIRED_CHECK_MIRROR_SHA256="57c78a2ea1d5587ff1c74d5d25e2e32d25814198c5ee966e2297845c6230a30d"
 read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
-${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
+${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
 readonly WSL_NON_LIB_TEST_RUNNER="${WSL_RUST_BUILD_RUNNER//adk-wsl-rust/adk-wsl-lint}"
@@ -40,13 +40,13 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb ff00543f2ba116586e3de9ad3e8493b63134e00ff2eef6f3e4f5a18f8b642b49 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 9cc215102bc91f691c056426a6b83b3c7b540bba760238b11dc658744a3f5b5b || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py a79ba7309ebabce3c90b1dedc24ad223d979c1a4395179a5e05db6f86ab45f89 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 57d4c25b28893d20cbf8a4103cff893ad9ebe3d6a0bc3f843b8768c0a821bbc7 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 18ef2f7a8133c42aaa47a3dd0d0edf4e6ad08de5583be2f7040d99aca4d4c763 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 5606336ed9dcc318995266195fc9ee1d797460dd0d0d71074a7e4ba3ce36abc4 || exit 1
-verify_helper_hash scripts/ci/runner-memory.sh a7ff404bcdfd4c9d035f9ac6eae780d30437ee838646b45d4ed53cf43e9d471c || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py a2bfdb73ad25ff5492dff5007cf86cf9b30e23f57ac08091e64c67edbfc5a984 || exit 1
+verify_helper_hash scripts/ci/runner-memory.sh 8f480c0afa02b866679d69e42bc02103eb94c4105031527f2cf87aee118b6260 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then
@@ -503,7 +503,7 @@ expected_required_job = {
   "name" => "CI required",
   "needs" => expected_closure_if.keys - %w[required_contexts rust_scope],
   "if" => "${{ always() }}",
-  "runs-on" => "ubuntu-latest",
+  "runs-on" => "ubuntu-24.04",
   "timeout-minutes" => 15,
   "permissions" => {"contents" => "read"},
   "steps" => [
@@ -527,7 +527,7 @@ end
 required_key_node = jobs_node.children.each_slice(2).find { |key_node, _| key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "required_contexts" }&.first
 required_source = required_key_node && raw_job_source(path, required_key_node).gsub(/\b[0-9a-f]{64}\b/, "<sha256>")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "0acbd9f234daa9e6d87ca91731dae21141d683f803f558fa9dafb2794bc40d7a"
+unless required_source_sha256 == "b9a2a4c26f41dd8bf326b37efa76b98e6cfd551538a0de2dd8587d383d5fae97"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -882,9 +882,9 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "name" => "PostgreSQL 15 owner proof",
     "needs" => %w[changes rust_build],
     "if" => built_gate,
-    "runs_on" => "ubuntu-latest",
+    "runs_on" => "ubuntu-24.04",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "3b1fe7cdcf6917d0026011c3921f546d00defd6ff5243083441253dc02be93f1",
+    "job_sha256" => "8585e9be7c2e4cde92b32d88fab36d98d21b51339cab448166a6ebaaac7fbba2",
     "cargo_steps" => {
       "Reuse archived lib test binary" => {
         "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],
@@ -902,8 +902,8 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "name" => "Relay authority mutations (${{ matrix.shard }})",
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(relay_gate),
-    "runs_on" => "ubuntu-latest",
-    "job_sha256" => "10b25252f8c361baeca11b48c92b633766da3be9d8c98ff28acadcc815ae0cdf",
+    "runs_on" => "ubuntu-24.04",
+    "job_sha256" => "cfae1825e8a21621c03b5fde5c054e5b91b924599717bf5149332441c948b656",
     "job_timeout_minutes" => 80,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {
@@ -1115,7 +1115,7 @@ if lint.is_a?(Hash)
   errors << "main Clippy observation upload must remain exact" unless lint_steps.select { |step| step["name"] == "Upload Clippy observation" } == [expected_upload]
   {"main" => [lint, expected_lint, 2], "PR" => [pr_jobs["lint"], expected_lint.merge("run" => expected_lint_run.sub("--base-ref HEAD^1", '--base-ref "$CLIPPY_BASE_REF"'), "env" => {"CLIPPY_BASE_REF" => "${{ github.event.pull_request.base.sha }}"}), 0]}.each do |label, (job, expected, depth)|
     steps = Array(job && job["steps"])
-    errors << "#{label} lint must run on ubuntu-latest" unless job && job["runs-on"] == "ubuntu-latest"
+    errors << "#{label} lint must run on ubuntu-24.04" unless job && job["runs-on"] == "ubuntu-24.04"
     errors << "#{label} lint must cap concurrent Cargo builds at two" unless job && job.dig("env", "CARGO_BUILD_JOBS") == "2"
     errors << "#{label} lint steps must not override the Cargo build cap" if steps.any? { |step| step.fetch("env", {}).key?("CARGO_BUILD_JOBS") }
     errors << "#{label} warning ceiling must retain exact fail-closed execution" unless steps.select { |step| step["name"] == "just lint" } == [expected]
@@ -1334,7 +1334,7 @@ exit(errors.empty? ? 0 : 1)
 end
 
 # Keep this explicit: deriving approval from workflow values would admit custom runners.
-HOSTED_RUNNER_LABELS = %w[ubuntu-latest ubuntu-24.04 ubuntu-22.04 macos-15 macos-latest windows-latest].freeze
+HOSTED_RUNNER_LABELS = %w[ubuntu-24.04 ubuntu-22.04 macos-15 macos-latest windows-latest].freeze
 
 def retired_runner_reference?(value, implicit_expression = false)
   case value
@@ -1638,6 +1638,8 @@ workflows.each do |workflow|
   if content.include?("RUSTC_WRAPPER=") && !content.include?("SCCACHE_GHA_ENABLED=")
     record_error.call("#{workflow} clears RUSTC_WRAPPER but not SCCACHE_GHA_ENABLED")
   end
+  # ubuntu-latest can roll to an image without Ubuntu apt sources; pin the hosted image.
+  record_error.call("#{workflow} must pin hosted Ubuntu to ubuntu-24.04, not ubuntu-latest") if content.include?("ubuntu-latest")
 end
 
 workflows.each do |workflow|

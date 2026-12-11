@@ -510,7 +510,7 @@ class HerdrProviderHold(unittest.TestCase):
             return driver.run_scenario(scenario, args=self.args, client=self.client, run_id="test")
 
     def assert_reaches_cancel(self, result):
-        self.assertEqual(result["status"], "unexpected_pass", result)
+        self.assertEqual(result["status"], "not_applicable", result)
         self.cancel.assert_called_once_with(base_url=self.args.base_url, channel_id=self.args.channel_id, force=False)
 
     def test_captured_prompt_late_marker_does_not_end_provider_hold(self):

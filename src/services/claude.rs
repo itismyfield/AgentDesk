@@ -570,7 +570,6 @@ pub fn execute_command_streaming(
     effort: Option<&str>,
     _compact_percent: Option<u64>,
     _compact_lower_bound_tokens: u64,
-    _cache_ttl_minutes: Option<u32>,
     dispatch_type: Option<&str>,
 ) -> Result<(), String> {
     debug_log("========================================");

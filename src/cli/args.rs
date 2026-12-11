@@ -50,25 +50,12 @@ pub(crate) enum Commands {
     Send(SendArgs),
     /// Send a trigger-capable agent handoff through the announce bot
     SendToAgent(SendToAgentArgs),
-    /// Submit a review verdict without HTTP server dependency
-    ReviewVerdict(ReviewVerdictArgs),
-    /// Submit a review decision without HTTP server dependency
-    ReviewDecision(ReviewDecisionArgs),
-    /// Recover a review dispatch target commit/worktree through the API
-    ReviewRecoverTarget(ReviewRecoverTargetArgs),
     /// Read API documentation without HTTP server dependency
     Docs(DocsArgs),
-    /// Auto-queue operations without HTTP server dependency
-    AutoQueue {
-        #[command(subcommand)]
-        action: AutoQueueAction,
-    },
     /// Inspect or explicitly release one turn lease while preserving its session
     TurnLease(super::turn_lease::TurnLeaseArgs),
     /// Force-kill a session without HTTP server dependency
     ForceKill(ForceKillArgs),
-    /// Sync GitHub issues without HTTP server dependency
-    GithubSync(GithubSyncArgs),
     /// Monitor status commands for Discord channels
     Monitoring {
         #[command(subcommand)]
@@ -99,27 +86,16 @@ pub(crate) enum Commands {
     ClaudeHookRelay(ClaudeHookRelayArgs),
     /// Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver
     CodexHookRelay(CodexHookRelayArgs),
-    /// Kill all AgentDesk-* tmux sessions and clean temp files
-    ResetTmux,
     /// Check if MCP tool(s) are registered in .claude/settings.json
     Ismcptool(IsmcptoolArgs),
     /// Add MCP tool permission(s) to .claude/settings.json
     Addmcptool(AddmcptoolArgs),
     /// Show server health, active sessions, and auto-queue status
     Status,
-    /// List kanban cards
-    Cards(CardsArgs),
     /// Dispatch operations
     Dispatch(DispatchArgs),
-    /// Resume a stuck kanban card from its current state
-    Resume(ResumeArgs),
     /// Complete pending dispatch and advance to review
     Advance(AdvanceArgs),
-    /// Show auto-queue status with thread links
-    #[command(
-        after_help = "Deprecated compatibility command. For the queue-only inspector, use `agentdesk query queue`; use `agentdesk query` for the combined queue, dispatch, and phase-gate snapshot. This command preserves its legacy text and JSON output shapes."
-    )]
-    Queue,
     /// Unified queue + dispatch + phase-gate inspection (issue #2651).
     ///
     /// First-class replacement for the ad-hoc `curl /api/queue/status |
@@ -127,12 +103,6 @@ pub(crate) enum Commands {
     /// pending dispatches, and phase-gate snapshot into one structured
     /// response. Pass `--json` for machine-readable output.
     Query(QueryArgs),
-    /// Phase-gate violation snapshot (issue #2657).
-    ///
-    /// Read-only inspector that flags auto-queue entries dispatched at a
-    /// higher `batch_phase` than the run's live phase pointer. Same data as
-    /// `GET /api/queue/phase-gates/violations`.
-    Phase(PhaseArgs),
     /// Build + deploy dev + promote to release
     Deploy,
     /// Print this binary's build switches as JSON (read by deploy scripts)
@@ -148,8 +118,6 @@ pub(crate) enum Commands {
     },
     /// Call any API endpoint (curl replacement)
     Api(ApiArgs),
-    /// List session termination events
-    Terminations(TerminationsArgs),
     /// Environment diagnostics
     Doctor(DoctorArgs),
     /// Apply pending PostgreSQL migrations before release activation
@@ -196,13 +164,6 @@ pub(crate) enum QueryAction {
     PhaseGate,
     /// All sections in one shot (default).
     All,
-}
-
-/// Subcommands for `adk phase` (issue #2657).
-#[derive(Subcommand)]
-pub(crate) enum PhaseAction {
-    /// Show current violations (default).
-    Status,
 }
 
 #[derive(Subcommand)]
@@ -313,60 +274,6 @@ pub(crate) enum IntakeOutboxAction {
         /// Operator's reason text recorded in `last_error`.
         #[arg(long, default_value = "operator force-fail via CLI")]
         reason: String,
-    },
-}
-
-#[derive(Subcommand)]
-pub(crate) enum AutoQueueAction {
-    /// Activate an auto-queue run
-    Activate {
-        /// Auto-queue run ID
-        #[arg(long = "run")]
-        run_id: Option<String>,
-        /// Target agent ID
-        #[arg(long = "agent")]
-        agent_id: Option<String>,
-        /// Repository in owner/repo form
-        #[arg(long)]
-        repo: Option<String>,
-        /// Restrict activation to already-live entries
-        #[arg(long)]
-        active_only: bool,
-    },
-    /// Add a card to an auto-queue run
-    Add {
-        /// Card ID or issue number
-        card_id: String,
-        /// Auto-queue run ID
-        #[arg(long = "run")]
-        run_id: Option<String>,
-        /// Explicit priority rank
-        #[arg(long)]
-        priority: Option<i64>,
-        /// Batch phase
-        #[arg(long)]
-        phase: Option<i64>,
-        /// Thread group
-        #[arg(long = "thread-group")]
-        thread_group: Option<i64>,
-        /// Agent override
-        #[arg(long = "agent")]
-        agent_id: Option<String>,
-    },
-    /// Update auto-queue runtime config
-    Config {
-        /// Auto-queue run ID
-        #[arg(long = "run")]
-        run_id: Option<String>,
-        /// Repository in owner/repo form
-        #[arg(long)]
-        repo: Option<String>,
-        /// Target agent ID
-        #[arg(long = "agent")]
-        agent_id: Option<String>,
-        /// Max concurrently active threads
-        #[arg(long = "max-concurrent")]
-        max_concurrent_threads: i64,
     },
 }
 
@@ -710,6 +617,29 @@ mod tests {
     }
 
     #[test]
+    fn removed_top_level_commands_are_rejected_by_clap() {
+        let mut recognized = Vec::new();
+        for name in [
+            "review-recover-target",
+            "cards",
+            "resume",
+            "queue",
+            "phase",
+            "terminations",
+            "github-sync",
+            "auto-queue",
+            "review-verdict",
+            "review-decision",
+        ] {
+            match Cli::try_parse_from(["agentdesk", name]) {
+                Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
+                _ => recognized.push(name),
+            }
+        }
+        assert!(recognized.is_empty(), "still recognized: {recognized:?}");
+    }
+
+    #[test]
     fn top_level_command_name_snapshot_preserves_public_cli_surface() {
         let mut command = Cli::command();
         command.build();
@@ -729,14 +659,9 @@ mod tests {
             "discord-senddm",
             "send",
             "send-to-agent",
-            "review-verdict",
-            "review-decision",
-            "review-recover-target",
             "docs",
-            "auto-queue",
             "turn-lease",
             "force-kill",
-            "github-sync",
             "monitoring",
             "intake-outbox",
             "discord",
@@ -746,24 +671,18 @@ mod tests {
             "codex-tmux-wrapper",
             "claude-hook-relay",
             "codex-hook-relay",
-            "reset-tmux",
             "ismcptool",
             "addmcptool",
             "status",
-            "cards",
             "dispatch",
-            "resume",
             "advance",
-            "queue",
             "query",
-            "phase",
             "deploy",
             "build-info",
             "agents",
             "diag",
             "config",
             "api",
-            "terminations",
             "doctor",
             "release-migrate-postgres",
             "provider-cli",
@@ -879,25 +798,6 @@ mod tests {
                 key: None,
             })) if message == "hello user"
         ));
-    }
-
-    #[test]
-    fn legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract() {
-        let Err(error) = Cli::try_parse_from(["agentdesk", "queue", "--help"]) else {
-            panic!("queue --help must render help instead of running the command");
-        };
-        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
-        assert_eq!(error.exit_code(), 0);
-
-        let help = error
-            .to_string()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(help.contains("Deprecated compatibility command."));
-        assert!(help.contains("`agentdesk query queue`"));
-        assert!(help.contains("`agentdesk query`"));
-        assert!(help.contains("legacy text and JSON output shapes"));
     }
 
     #[test]
@@ -1183,12 +1083,7 @@ mod tests {
     }
 
     #[test]
-    fn global_json_reaches_text_only_commands() {
-        for verb in ["cards", "queue", "terminations"] {
-            let cli = Cli::try_parse_from(["agentdesk", verb, "--json"])
-                .unwrap_or_else(|err| panic!("{verb} --json should parse: {err}"));
-            assert!(cli.json, "{verb} --json did not set the global flag");
-        }
+    fn global_json_is_accepted_for_advance() {
         let advance = Cli::try_parse_from(["agentdesk", "advance", "42", "--json"])
             .expect("advance <n> --json parses");
         assert!(advance.json);

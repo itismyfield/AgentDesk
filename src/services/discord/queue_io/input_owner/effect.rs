@@ -151,11 +151,8 @@ pub async fn run(
                         owner.cancel_seed_not_sent(stop)
                     }
                     (true, _) if readiness_held => owner.hold_readiness_not_sent(&key, proof, at()),
-                    (true, _) if turn_held => owner.hold_turn_not_sent(&key, proof, at()),
-                    (true, _) => {
-                        let now = if pre_key_hold { at() } else { 0 };
-                        owner.hold_not_sent(&key, proof, now)
-                    }
+                    (true, _) if turn_held => owner.hold_turn_not_sent(&key, proof),
+                    (true, _) => owner.hold_not_sent(&key, proof),
                     (_, true) => owner.refuse_not_sent(&key, proof),
                     _ => owner.retain_not_sent(&key, proof),
                 }
@@ -240,11 +237,8 @@ fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> Completio
         Some(Unproven::Retained | Unproven::Lost) => {
             Completion::NotSent(format!("unproven: {hold:?}"))
         }
-        None if matches!(
-            hold.reason,
-            crate::services::claude_tui::input::PreparationHold::HERDR_SCREEN_UNPROVEN
-                | crate::services::claude_tui::input::PreparationHold::COLD_PANE_UNOBSERVED
-        ) =>
+        None if hold.reason
+            == crate::services::claude_tui::input::PreparationHold::COLD_PANE_UNOBSERVED =>
         {
             Completion::ReadinessHeld(format!("held: {hold:?}"))
         }

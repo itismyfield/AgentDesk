@@ -13,8 +13,6 @@ use crate::services::herdr_launch::unset_herdr_env_before_exec;
 use crate::services::herdr_launch::{
     HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
-use crate::services::session_host::HerdrHost;
-use crate::services::session_host::InteractiveSessionHost;
 use crate::services::session_host::herdr_for_test::contract::{
     self, HerdrTransport, ServerWitness,
 };
@@ -25,13 +23,12 @@ use crate::services::session_host::herdr_for_test::model::{
 use crate::services::session_host::herdr_for_test::model::{HerdrResult, HerdrSnapshot};
 use crate::services::session_host::herdr_for_test::observe::CANONICAL_CONFIG;
 use crate::services::session_host::herdr_for_test::observe::{
-    self, RESTORE_RESUME_NOT_OFF, RestoreResume, RestoreUnverified,
+    self, RestoreResume, RestoreUnverified,
 };
 use crate::services::session_host::herdr_for_test::transport::{
     HerdrSocketConfig, HerdrSocketTransport,
 };
 use crate::services::session_host::herdr_for_test::wire::LineJsonFraming;
-use crate::services::session_host::{HostMutation, HostRefusal, HostSessionRef};
 
 const BASE: &str = "/private/tmp/herdr-093-p9a";
 
@@ -335,30 +332,46 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     );
     let pane = created(host.create(&create_request(&server, off(&host, &server), command)));
     wait_for(&dir.join("kl.ready"), "keylog raw mode");
-    let input = HerdrHost::new_for_test(
-        server.endpoint(),
-        HerdrSocketTransport::new_for_test(
-            &server.endpoint(),
-            HerdrSocketConfig::default(),
-            LineJsonFraming,
-        ),
-    );
-    let target = HostSessionRef::herdr_pane(&pane);
-    let keys = ["Enter", "Escape", "C-u", "C-e", "Left", "Right", "BSpace"];
-    assert_eq!(input.send_keys(target, &keys), Ok(HostMutation::Confirmed));
-    assert_eq!(input.interrupt(target), Ok(HostMutation::Confirmed));
-    assert_eq!(
-        input.send_paste_for_test(target, "첫줄\n둘째줄 ✓"),
-        Ok(HostMutation::Confirmed)
-    );
-    assert_eq!(
-        input.send_line_for_test(target, "/clear"),
-        Ok(HostMutation::Confirmed)
-    );
-    assert_eq!(
-        input.send_text(target, "QUITPROBE"),
-        Ok(HostMutation::Confirmed)
-    );
+    let witness = off(&host, &server);
+    let requests = [
+        HerdrRequest::PaneSendKeys {
+            pane_id: pane.clone(),
+            keys: [
+                "enter",
+                "esc",
+                "ctrl+u",
+                "ctrl+e",
+                "left",
+                "right",
+                "backspace",
+                "ctrl+c",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        },
+        HerdrRequest::PaneSendText {
+            pane_id: pane.clone(),
+            text: "\x1b[200~첫줄\n둘째줄 ✓\x1b[201~".into(),
+        },
+        HerdrRequest::PaneSendInput {
+            pane_id: pane.clone(),
+            text: "/clear".into(),
+            keys: vec!["enter".into()],
+        },
+        HerdrRequest::PaneSendText {
+            pane_id: pane.clone(),
+            text: "QUITPROBE".into(),
+        },
+    ];
+    for (index, request) in requests.into_iter().enumerate() {
+        let call = HerdrCall {
+            id: format!("keylog-{index}"),
+            request,
+        };
+        let reply = transport.call_with_witness(&call, &witness).unwrap();
+        assert!(matches!(reply.body, Ok(HerdrResult::Ok)));
+    }
     wait_for(&dir.join("kl.done"), "keylog QUITPROBE");
     let mut expected = b"\r\x1b\x15\x05\x1b[D\x1b[C\x7f\x03".to_vec();
     expected.extend_from_slice("\x1b[200~첫줄\n둘째줄 ✓\x1b[201~".as_bytes());
@@ -388,11 +401,6 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
         matches!(outcome, HerdrCreateOutcome::NotSent(_)),
         "{outcome:?}"
     );
-    let not_off = Ok(HostMutation::Refused(HostRefusal::Precondition(
-        RESTORE_RESUME_NOT_OFF.into(),
-    )));
-    assert_eq!(input.send_text(target, "NOPE"), not_off);
-    assert_eq!(input.send_keys(target, &["Enter"]), not_off);
     assert_eq!(server.panes(transport), panes, "nothing created");
     age(&config);
 

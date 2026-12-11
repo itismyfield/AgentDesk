@@ -40,7 +40,6 @@ enum Case {
     MovedFenced,
     /// The same wait and metadata row under a screen that shows a turn.
     MovedBusy,
-    /// An idle transcript never moves, but the pane still shows its own turn.
     QuietBusy,
 }
 use Case::{Moved, MovedBusy, MovedFenced, MovedRunning};
@@ -389,7 +388,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             assert_eq!(items.len(), if case == Moved { 2 } else { 1 });
             assert!(retained.is_empty());
             let hold_count = snapshot["readiness_holds"].as_array().map_or(0, Vec::len);
-            assert_eq!(hold_count, usize::from(case == Moved), "{case:?}");
+            assert_eq!(hold_count, 1, "{case:?}");
             if case == Moved {
                 assert_eq!(
                     snapshot["readiness_holds"][0]["members"]
@@ -467,7 +466,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             // Only the `_pg` test's channel checks the actual outbox enqueue.
             let notice_db = (channel == 816_106).then(|| {
                 runtime.block_on(async {
-                    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+                    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
                     let pool = db.connect_and_migrate().await;
                     let namespace = snapshot["namespace"].as_str().unwrap();
                     let first =

@@ -88,14 +88,24 @@ fn body(value: &Value) -> Option<String> {
 
 #[cfg(unix)]
 pub use crate::services::tui_input::human_frame::history::v2::native::{
-    EvidenceRegistration as Registration, registrations_fingerprint,
+    EvidenceRegistration, Shared as Registration, registrations_fingerprint,
 };
 
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::same_registered_file;
 
 #[cfg(unix)]
-impl Registration {
+pub fn with_devices(mut registration: Registration, devices: &[u64]) -> Registration {
+    if !devices.is_empty() {
+        std::sync::Arc::make_mut(&mut registration)
+            .devices
+            .extend_from_slice(devices);
+    }
+    registration
+}
+
+#[cfg(unix)]
+impl EvidenceRegistration {
     pub fn matches(&self, binding: &SourceBinding) -> bool {
         self.ticket.matches_binding(binding, &self.devices)
     }
@@ -201,7 +211,7 @@ mod projection {
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
-    use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
+    use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
     use std::io;
 
@@ -379,6 +389,7 @@ mod projection {
                 let (kind, row, range, _) = receipt.record();
                 let mut scoped = registrations.to_vec();
                 for registration in &mut scoped {
+                    let registration = std::sync::Arc::make_mut(registration);
                     registration.candidate =
                         registration.namespace == namespace && registration.ticket == *ticket;
                     registration.barrier = None;
@@ -444,7 +455,7 @@ mod projection {
             }
             let row = row_key(&value);
             let mut boundaries = Vec::new();
-            let facts = classify(self.binding.provider, &value);
+            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
             let strict = terminal::strict(&facts);
             for fact in facts {
                 if let (
@@ -493,7 +504,7 @@ mod projection {
                         _ if self.state != super::super::TurnState::Idle => {
                             boundaries.push(Edge::Closed {
                                 range,
-                                aborted: value["type"] == "user",
+                                aborted: super::super::aborted(self.binding.provider, &value),
                             })
                         }
                         _ => {}

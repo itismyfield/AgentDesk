@@ -45,7 +45,7 @@ pub async fn post_serenity_message_with_nonce(
     nonce: &str,
     enforce_nonce: bool,
 ) -> Result<String, serenity::Error> {
-    let mut message = super::notification_policy::scoped_message(channel_id.get())
+    let mut message = serenity::CreateMessage::new()
         .content(content)
         .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
         .enforce_nonce(enforce_nonce)
@@ -334,7 +334,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
         super::raw_output::request_for_channel(
             target_channel,
             super::raw_output::Operation::Post,
-            crate::services::dispatches::discord_delivery::post_raw_message_once(
+            adk_runtime::services::discord_http::raw_message::post_raw_message_once(
                 &self.client,
                 &self.token,
                 &self.discord_api_base,
@@ -362,7 +362,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
         super::raw_output::request_for_channel(
             target_channel,
             super::raw_output::Operation::Edit,
-            crate::services::dispatches::discord_delivery::edit_raw_message_once(
+            adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
                 &self.client,
                 &self.token,
                 &self.discord_api_base,
@@ -375,7 +375,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
     }
 
     async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
-        let url = crate::services::dispatches::discord_delivery::discord_api_url(
+        let url = adk_runtime::services::discord_http::discord_api_url(
             &self.discord_api_base,
             "/users/@me/channels",
         );

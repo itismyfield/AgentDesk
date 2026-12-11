@@ -65,11 +65,7 @@ pub fn load_pending_queues_checked(
                         channel,
                         QuarantineReason::ReadOnlyV2(snapshot.retained_inputs.len()),
                     ));
-                } else if !snapshot.retained_inputs.is_empty()
-                    || !snapshot.refused_inputs.is_empty()
-                    || !snapshot.refused_fronts.is_empty()
-                    || snapshot.unfinished_handoff.is_some()
-                {
+                } else {
                     recovery.v2_idle.push(channel);
                 }
                 continue;
