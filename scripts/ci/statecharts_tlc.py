@@ -514,15 +514,30 @@ def coverage_problems(selected: list[str], results: list[dict], pending: list[st
 
 
 def aggregate_reports(directory: Path, selected: list[str], count: int) -> dict:
-    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.rglob("*.json"))]
-    identities = Counter((r["shard_index"], r["run_attempt"]) for r in reports)
+    identities, latest = Counter(), {}
+    identity_error = attempt_error = None
+    for path in sorted(directory.rglob("*.json")):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            index, attempt = report["shard_index"], report["run_attempt"]
+            identities[index, attempt] += 1
+        except (KeyError, TypeError) as error:
+            if identity_error is None:
+                identity_error = error.with_traceback(None)
+        else:
+            try:
+                if index not in latest or attempt > latest[index]["run_attempt"]:
+                    latest[index] = report
+            except TypeError as error:
+                if attempt_error is None:
+                    attempt_error = error.with_traceback(None)
+        del report
+    if identity_error is not None:
+        raise identity_error
     if any(copies != 1 for copies in identities.values()):
         raise CheckError("duplicate shard reports for the same run attempt")
-    latest = {}
-    for report in reports:
-        index = report["shard_index"]
-        if index not in latest or report["run_attempt"] > latest[index]["run_attempt"]:
-            latest[index] = report
+    if attempt_error is not None:
+        raise attempt_error
     reports = list(latest.values())
     if Counter(r["shard_index"] for r in reports) != Counter(range(count)):
         raise CheckError("shard coverage mismatch: missing, duplicate or unexpected reports")

@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -945,6 +946,52 @@ class ShardReportTest(unittest.TestCase):
                                            "--upstream-result", state)
                 self.assertEqual(rc, 1)
                 self.assertIn("matrix result", err)
+
+    def test_mixed_attempts_release_obsolete_reports_and_reject_invalid_artifacts(self) -> None:
+        self.shards()
+        (self.reports / "tlc-1.json").rename(self.reports / "ab-shard-1.json")
+        first = self.reports / "tlc-2.json"
+        retry = self.reports / "b-retry.json"
+        report = json.loads(first.read_text())
+        latest_attempt = report["run_attempt"] + 2
+        report["run_attempt"] = latest_attempt
+        first.rename(retry)
+        retry.write_text(json.dumps(report))
+        expected = self.aggregate()
+        self.assertEqual((expected[0], expected[2]), (0, ""))
+
+        old = self.reports / "a-old.json"
+        report.update(run_attempt=latest_attempt - 1, problems=["obsolete violation"])
+        old.write_text(json.dumps(report))
+        report["run_attempt"] -= 1
+        (self.reports / "c-old.json").write_text(json.dumps(report))
+        next_shard = (self.reports / "tlc-0.json").read_text()
+        loads = json.loads
+        obsolete = []
+
+        class Report(dict):
+            pass
+
+        def load_report(source: str) -> dict:
+            if source == next_shard:
+                self.assertEqual([ref() is None for ref in obsolete], [True, True])
+            loaded = Report(loads(source))
+            if loaded["shard_index"] == 2 and loaded["run_attempt"] < latest_attempt:
+                obsolete.append(weakref.ref(loaded))
+            return loaded
+
+        with mock.patch.object(tlc.json, "loads", new=load_report):
+            self.assertEqual(self.aggregate(), expected)
+        selected = sorted(tlc.read_expected(self.root / "expected.tsv"))
+        results = tlc.aggregate_reports(self.reports, selected, 4)["results"]
+        self.assertEqual(results[0]["cfg"], selected[2])
+
+        (self.reports / "d-duplicate.json").write_text(old.read_text())
+        self.assertEqual(self.aggregate(), (1, "", "FAIL duplicate shard reports for the same run attempt\n"))
+        (self.reports / "e-malformed.json").write_text("{")
+        rc, out, err = self.aggregate()
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("Expecting property name", err)
 
     def test_slow_campaign_gets_its_recorded_limit_without_reducing_other_budgets(self) -> None:
         cfg = "campaign-execution/CampaignVerificationClaimKept.cfg"
