@@ -973,6 +973,37 @@ class ManualJsonMappingCheck(unittest.TestCase):
         self.assertEqual(_files(hits), {"src/db/queries.rs"})
         self.assertEqual(len(hits), 2)
 
+    def test_skips_comment_analysis_for_files_without_candidates(self) -> None:
+        files = {
+            "src/db/plain.rs": "fn plain() -> i64 { 1 }\n",
+            "src/db/split.rs": (
+                "fn a() {}\n"
+                "let raw = row./* note */try_get::<serde_json::Value, _>(\"d\")?;\n"
+            ),
+            "src/db/direct.rs": (
+                "fn b() {}\n"
+                "fn c() {}\n"
+                "let raw = row.try_get::<Json<T>, _>(\"p\")?;\n"
+            ),
+        }
+        stripped: list[str] = []
+        real_strip = manual_json_mapping.strip_rust_comments
+
+        def counting_strip(text: str) -> str:
+            stripped.append(text)
+            return real_strip(text)
+
+        with _FakeSrcTree(files), mock.patch.object(
+            manual_json_mapping, "strip_rust_comments", counting_strip
+        ):
+            hits = list(manual_json_mapping.CHECK.runner(set()))
+        self.assertEqual(
+            [(f.file, f.line) for f in hits],
+            [("src/db/direct.rs", 3), ("src/db/split.rs", 2)],
+        )
+        self.assertNotIn(files["src/db/plain.rs"], stripped)
+        self.assertEqual(len(stripped), 2)
+
 
 class LimitClampDuplicationCheck(unittest.TestCase):
     def test_flags_when_3_or_more_files_share_signature(self) -> None:
@@ -2508,6 +2539,28 @@ class HarnessRunSharingTest(unittest.TestCase):
                         self.assertEqual(self._run(specs, jobs=3), self._run(specs, jobs=1))
             finally:
                 sys.path.remove(tmp)
+
+    def test_audit_shares_rust_line_splits_and_preserves_both_findings(self) -> None:
+        files = {
+            "src/giant.rs": _residue_body(1000, 1),
+            "src/residue.rs": _residue_body(120, 500),
+        }
+        paths_by_body = {body: path for path, body in files.items()}
+        with _FakeSrcTree(files), mock.patch.object(
+            giant_files._INVENTORY, "split_prod_test_lines",
+            wraps=giant_files._INVENTORY.split_prod_test_lines,
+        ) as split:
+            findings, _ = HARNESS.run_all([giant_files.CHECK, parent_test_residue.CHECK], {})
+
+        self.assertEqual(
+            [(hit.file, hit.extra["loc"]) for hit in findings["giant_files"]],
+            [("src/giant.rs", "1000")],
+        )
+        self.assertEqual(
+            [(hit.file, hit.extra) for hit in findings["parent_test_residue"]],
+            [("src/residue.rs", {"prod": "120", "test": "503", "raw": "623", "ratio": "4.19"})],
+        )
+        self.assertCountEqual([paths_by_body[call.args[0]] for call in split.call_args_list], files)
 
     def test_run_cache_hands_out_copies_and_expires_with_the_run(self) -> None:
         big = "fn x() {}\n" * (giant_files.THRESHOLD + 1)
