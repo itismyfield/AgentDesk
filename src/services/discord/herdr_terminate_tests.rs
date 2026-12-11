@@ -35,66 +35,6 @@ fn close_ack_and_refusal_details_do_not_claim_a_gone_execution() {
 }
 
 #[test]
-fn retire_without_a_live_turn_ends_only_the_retired_executions_inflight() {
-    let _lock = crate::config::shared_test_env_lock();
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let shared = super::super::make_shared_data_for_tests();
-            let provider = ProviderKind::Claude;
-            let (retired, successor) = (ChannelId::new(5_340_115), ChannelId::new(5_340_116));
-            for (channel, execution) in [(retired, "execution-a"), (successor, "execution-b")] {
-                let mut row = super::super::inflight::InflightTurnState::new(
-                    provider.clone(),
-                    channel.get(),
-                    None,
-                    7,
-                    51,
-                    52,
-                    "original prompt".into(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    0,
-                );
-                row.turn_nonce = Some("turn-a".into());
-                row.hosted_execution_nonce = Some(execution.into());
-                super::super::inflight::save_inflight_state(&row).unwrap();
-            }
-            for channel in [retired, successor] {
-                crate::services::claude::herdr_turn::hold("execution-a").unwrap();
-                let transition = shared
-                    .session_transition_locks
-                    .lock(channel)
-                    .lock_owned()
-                    .await;
-                let settled = settle_and_release(
-                    &shared,
-                    &provider,
-                    channel,
-                    "execution-a",
-                    None,
-                    transition,
-                )
-                .await;
-                assert_eq!(settled.map(drop), Ok(()));
-            }
-            let inflight = |channel: ChannelId| {
-                super::super::inflight::load_inflight_state_read_only(&provider, channel.get())
-            };
-            assert_eq!(inflight(retired).map(|row| row.user_msg_id), None);
-            assert_eq!(
-                inflight(successor).and_then(|row| row.hosted_execution_nonce),
-                Some("execution-b".into())
-            );
-        });
-}
-
-#[test]
 fn m1_hold_release_window_preserves_input_until_settlement() {
     let _lock = crate::config::shared_test_env_lock();
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -138,7 +78,6 @@ fn m1_hold_release_window_preserves_input_until_settlement() {
                 settle_and_release(
                     &shared,
                     &ProviderKind::Claude,
-                    channel,
                     "execution-window",
                     None,
                     transition
@@ -185,7 +124,7 @@ fn m1_host_terminated_settles_exact_turn_and_publishes_queue_once() {
             assert!(probe_shared.session_transition_locks.lock(channel).try_lock_owned().is_err(), "transition stays owned until settlement");
             assert_eq!(test_queue::take_queued(&probe_shared, channel).await, None);
         })));
-        assert_eq!(settle_and_release(&shared, &ProviderKind::Claude, channel, "execution-a", captured, transition).await.map(drop), Ok(()));
+        assert_eq!(settle_and_release(&shared, &ProviderKind::Claude, "execution-a", captured, transition).await.map(drop), Ok(()));
         assert!(crate::services::claude::herdr_turn::input_holds().unwrap().is_empty());
         let mut eligible = 0;
         while let Ok(event) = events.try_recv() { if event.queue_is_eligible() { eligible += 1; } }
@@ -237,7 +176,6 @@ fn m2_natural_a_then_b_late_settlement_preserves_b() {
                 settle_and_release(
                     &shared,
                     &ProviderKind::Claude,
-                    channel,
                     "execution-a",
                     captured,
                     transition

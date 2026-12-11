@@ -169,7 +169,7 @@ pub(in crate::services::discord) async fn restart(
     // The ended TUI's next launch reads the settings now saved; the pendings they answer are spent.
     super::super::control::consume_reflected(shared, provider, channel).await;
     if turn.is_some() {
-        let settled = settle_captured(shared, provider, None, turn).await;
+        let settled = settle_captured(shared, provider, turn).await;
         tracing::info!(
             channel_id = channel.get(),
             ?settled,
