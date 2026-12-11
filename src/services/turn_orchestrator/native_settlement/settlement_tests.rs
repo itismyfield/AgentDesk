@@ -1,0 +1,279 @@
+use super::*;
+
+const CHANNEL: u64 = 7;
+const EPOCH: u64 = 1;
+
+fn id(key: &str) -> AttemptId {
+    AttemptId {
+        namespace: "codex".into(),
+        key: key.into(),
+    }
+}
+
+fn source(ordinal: u64) -> SourceId {
+    SourceId {
+        path: format!("/sessions/rollout-{ordinal}.jsonl"),
+        ino: ordinal,
+    }
+}
+
+fn handle(ordinal: u64) -> SourceHandle {
+    SourceHandle {
+        owner: CHANNEL,
+        source: source(ordinal),
+        generation: 1,
+        range: [0, 1_000],
+        ordinal,
+    }
+}
+
+fn receipt(ordinal: u64, row: u64) -> Receipt {
+    Receipt {
+        source: source(ordinal),
+        generation: 1,
+        kind: ReceiptKind::User,
+        row,
+    }
+}
+
+fn executed(row: u64) -> Command {
+    Command::CommitOutcome(Outcome {
+        disposition: Disposition::Executed,
+        range: Some([row, row + 1]),
+    })
+}
+
+fn durable(
+    settlement: &mut ChannelSettlement,
+    event: SettlementEvent,
+) -> Result<Option<u64>, Refusal> {
+    let revision = settlement.apply(EPOCH, event)?;
+    if let Some(revision) = revision {
+        assert!(settlement.commit_ack(revision));
+    }
+    Ok(revision)
+}
+
+fn plan(
+    settlement: &mut ChannelSettlement,
+    key: &str,
+    input: u64,
+    hash: u64,
+) -> Result<Option<u64>, Refusal> {
+    durable(
+        settlement,
+        SettlementEvent::Plan {
+            attempt: id(key),
+            ticket: Ticket {
+                input,
+                generation: 1,
+            },
+            frame: Frame { hash, offset: 10 },
+        },
+    )
+}
+
+fn run(
+    settlement: &mut ChannelSettlement,
+    key: &str,
+    command: Command,
+) -> Result<Option<u64>, Refusal> {
+    durable(
+        settlement,
+        SettlementEvent::Attempt {
+            attempt: id(key),
+            command,
+        },
+    )
+}
+
+fn keyed_with_receipt(settlement: &mut ChannelSettlement, key: &str, ordinal: u64, row: u64) {
+    run(settlement, key, Command::BindSource(handle(ordinal))).unwrap();
+    run(settlement, key, Command::MarkKeyed).unwrap();
+    run(
+        settlement,
+        key,
+        Command::RecordReceipt(receipt(ordinal, row)),
+    )
+    .unwrap();
+}
+
+fn outcome(settlement: &ChannelSettlement, key: &str) -> Option<Outcome> {
+    settlement.attempt(&id(key)).unwrap().phase.outcome()
+}
+
+#[test]
+fn not_sent_sibling_never_contests_the_absorbed_attempts_receipt() {
+    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+    plan(&mut settlement, "a", 1, 42).unwrap();
+    plan(&mut settlement, "b", 1, 42).unwrap();
+    run(&mut settlement, "a", Command::MarkNotSent).unwrap();
+
+    keyed_with_receipt(&mut settlement, "b", 1, 20);
+
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 20),
+        Provenance::Attempt(id("b"))
+    );
+    assert!(!settlement.input_not_sent(1));
+    run(&mut settlement, "b", executed(20)).unwrap();
+    assert!(matches!(
+        run(&mut settlement, "a", Command::MarkKeyed),
+        Err(Refusal::Illegal { .. })
+    ));
+    assert!(matches!(
+        run(&mut settlement, "a", executed(20)),
+        Err(Refusal::Illegal { .. })
+    ));
+    assert_eq!(outcome(&settlement, "a"), None);
+    assert_eq!(
+        outcome(&settlement, "b").unwrap().disposition,
+        Disposition::Executed
+    );
+}
+
+#[test]
+fn duplicate_receipt_has_one_owner_and_commits_once() {
+    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+    plan(&mut settlement, "x", 1, 1).unwrap();
+    plan(&mut settlement, "y", 2, 2).unwrap();
+    keyed_with_receipt(&mut settlement, "x", 1, 20);
+    run(&mut settlement, "y", Command::BindSource(handle(1))).unwrap();
+    run(&mut settlement, "y", Command::MarkKeyed).unwrap();
+    let revision = settlement.revision();
+
+    assert_eq!(
+        run(&mut settlement, "x", Command::RecordReceipt(receipt(1, 20))),
+        Ok(None)
+    );
+    assert_eq!(
+        run(&mut settlement, "y", Command::RecordReceipt(receipt(1, 20))),
+        Err(Refusal::RowOwned("x".into()))
+    );
+    assert_eq!(settlement.revision(), revision);
+    assert_eq!(
+        settlement.provenance(&source(1), ReceiptKind::User, 20),
+        Provenance::Attempt(id("x"))
+    );
+    run(&mut settlement, "x", executed(20)).unwrap();
+    assert_eq!(
+        run(&mut settlement, "x", Command::RecordReceipt(receipt(1, 20))),
+        Ok(None)
+    );
+}
+
+#[test]
+fn control_and_result_race_fixes_one_outcome() {
+    let mut settlement = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+    plan(&mut settlement, "x", 1, 1).unwrap();
+    plan(&mut settlement, "y", 2, 2).unwrap();
+    keyed_with_receipt(&mut settlement, "x", 1, 20);
+    keyed_with_receipt(&mut settlement, "y", 2, 30);
+
+    let cancel = SettlementEvent::Attempt {
+        attempt: id("x"),
+        command: Command::CommitControl(Control::Cancelled),
+    };
+    let revision = settlement.apply(EPOCH, cancel.clone()).unwrap().unwrap();
+    assert_eq!(
+        settlement.apply(
+            EPOCH,
+            SettlementEvent::Attempt {
+                attempt: id("x"),
+                command: executed(20),
+            }
+        ),
+        Err(Refusal::CommitPending)
+    );
+    assert!(settlement.commit_failed(revision));
+    assert_eq!(outcome(&settlement, "x"), None);
+    durable(&mut settlement, cancel).unwrap();
+
+    assert_eq!(
+        run(&mut settlement, "x", executed(20)),
+        Err(Refusal::OutcomeFixed)
+    );
+    assert_eq!(
+        run(
+            &mut settlement,
+            "x",
+            Command::CommitControl(Control::Cancelled)
+        ),
+        Ok(None)
+    );
+    run(&mut settlement, "x", Command::AckCleanup).unwrap();
+    assert_eq!(
+        run(&mut settlement, "x", executed(20)),
+        Err(Refusal::OutcomeFixed)
+    );
+
+    run(&mut settlement, "y", executed(30)).unwrap();
+    assert_eq!(
+        run(
+            &mut settlement,
+            "y",
+            Command::CommitControl(Control::OperatorReleased)
+        ),
+        Err(Refusal::OutcomeFixed)
+    );
+    assert_eq!(
+        settlement.apply(
+            EPOCH + 1,
+            SettlementEvent::Attempt {
+                attempt: id("y"),
+                command: Command::CommitControl(Control::OperatorReleased),
+            }
+        ),
+        Err(Refusal::StaleEpoch)
+    );
+    assert_eq!(
+        outcome(&settlement, "x").unwrap().disposition,
+        Disposition::Cancelled
+    );
+    assert_eq!(
+        outcome(&settlement, "y").unwrap().disposition,
+        Disposition::Executed
+    );
+}
+
+#[test]
+fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
+    let mut settlement = ChannelSettlement::new(
+        CHANNEL,
+        EPOCH,
+        Budget {
+            passive: 1,
+            debt: 3,
+        },
+    );
+    for ordinal in 1..=3 {
+        plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
+    }
+    assert_eq!(
+        plan(&mut settlement, "s4", 4, 4),
+        Err(Refusal::AdmissionHeld)
+    );
+    for ordinal in 1..=3 {
+        let key = format!("s{ordinal}");
+        keyed_with_receipt(&mut settlement, &key, ordinal, 20);
+        for command in [executed(20), Command::AckCleanup, Command::Retire] {
+            run(&mut settlement, &key, command).unwrap();
+        }
+    }
+    let close = |ordinal| SettlementEvent::CloseSource { ordinal };
+    durable(&mut settlement, close(1)).unwrap();
+    durable(&mut settlement, close(3)).unwrap();
+
+    let seen = |settlement: &ChannelSettlement, ordinal| {
+        settlement.provenance(&source(ordinal), ReceiptKind::User, 20)
+    };
+    assert_eq!(seen(&settlement, 1), Provenance::BelowFloor);
+    assert_eq!(seen(&settlement, 2), Provenance::Attempt(id("s2")));
+    assert_eq!(seen(&settlement, 3), Provenance::Attempt(id("s3")));
+    assert_eq!(seen(&settlement, 9), Provenance::Unknown);
+
+    durable(&mut settlement, close(2)).unwrap();
+    assert_eq!(seen(&settlement, 2), Provenance::BelowFloor);
+    assert_eq!(seen(&settlement, 3), Provenance::Attempt(id("s3")));
+    plan(&mut settlement, "s4", 4, 4).unwrap();
+}
