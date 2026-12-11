@@ -437,6 +437,89 @@ async fn tool_image_post_same_hash_is_sent_once_across_calls_and_restart() {
 }
 
 #[tokio::test]
+async fn tool_image_post_skips_current_user_upload_and_settles_results() {
+    use serde_json::json;
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let provider = ShadowProvider::Codex;
+    let source = SourceId {
+        session_id: "session".into(),
+        path: "session.jsonl".into(),
+        dev: 1,
+        ino: 1,
+    };
+    let upload = b"\x89PNG\r\n\x1a\n";
+    let sha256 = crate::services::cluster::attachment_transfer::attachment_sha256_hex(upload);
+    let directory = crate::services::discord::runtime_store::discord_uploads_root()
+        .unwrap()
+        .join(CHANNEL.to_string());
+    let path = directory.join(format!("c3898bde681d45858138171fb8d4a8ed_0-{sha256}.png"));
+    let input = format!(
+        "[File uploaded] \"original.png\" → {} ({} bytes)\n\nRead the copy and the new image.",
+        path.display(),
+        upload.len()
+    );
+    let turn = |kind, id| json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}});
+    let call = |id: &str, path: &str| {
+        json!({"type":"response_item","payload":{
+        "type":"function_call","id":format!("item-{id}"),"call_id":id,
+        "name":"view_image","arguments":json!({"path":path}).to_string()}})
+    };
+    let result = |id, (mime, base64)| {
+        json!({"type":"response_item","payload":{
+        "type":"function_call_output","call_id":id,
+        "output":[{"type":"input_image","image_url":format!("data:{mime};base64,{base64}")}]}})
+    };
+    let rows = [
+        turn("task_started", "upload-turn"),
+        json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":input}]}}),
+        call("copy", "/tmp/renamed.png"),
+        result("copy", PNG),
+        call("new", "/tmp/generated.jpeg"),
+        result("new", JPEG),
+        turn("task_complete", "upload-turn"),
+    ]
+    .map(record);
+    let mut offset = 0;
+    let rows = rows.map(|mut row| {
+        row.start += offset;
+        row.end += offset;
+        offset = row.end;
+        row
+    });
+
+    for _ in 0..2 {
+        let mut writer = harness.writer();
+        let mut deriver = super::super::actor::fresh_resume::configured_deriver(
+            CHANNEL,
+            provider,
+            writer.store().ledger(),
+        );
+        deriver.enter_source(&source);
+        for row in &rows {
+            for item in derive_scoped_output(&mut deriver, &source, row) {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+        }
+        for id in ["copy", "new"] {
+            assert_eq!(
+                writer.store().ledger().excluded(&UnitKey {
+                    provider,
+                    ..key(id)
+                }),
+                Some(super::super::pieces::TOOL_RESULT_INTERNAL)
+            );
+        }
+        let attachments = harness.port.attachments.lock().unwrap();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].1.as_slice(), b"\xff\xd8\xff");
+        assert!(!writer.store().ledger().image_attempted(&sha256));
+    }
+}
+
+#[tokio::test]
 async fn tool_image_post_attachment_refusal_skips_only_that_attachment() {
     let harness = Harness::new();
     harness.gate.acquired();

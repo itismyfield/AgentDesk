@@ -2453,6 +2453,7 @@ tui-o-writer/ToolImagePostRestartWindow.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImagePostRollbackRefused.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImagePostRoundTrip.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImagePostSameHash.cfg	ToolImagePost	-	-
+tui-o-writer/ToolImagePostUserUpload.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImagePostVerifiedBody.cfg	ToolImagePost	-	-
 tui-o-writer/ToolImageUnresolved.cfg	ToolImage	-	-
 tui-o-writer/WriterAbsorbedNoticeCurrent.cfg	WriterAbsorbedNotice	NoticeExactlyOnce	-
