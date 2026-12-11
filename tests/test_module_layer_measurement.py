@@ -8,10 +8,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from ci.rust_test_sources import production_tokens, walk
+from ci.rust_test_sources import Inventory, production_tokens, walk
 
 
 class ModuleLayerMeasurementTests(unittest.TestCase):
@@ -510,6 +511,36 @@ path = "library.rs"
                     self.assertIn("external.rs", inventory.errors[0])
                     self.assertNotIn(("external",), inventory.logical_modules)
 
+
+    def test_production_walk_reads_each_source_once_across_shared_inventory_walks(self):
+        with TemporaryDirectory() as temporary:
+            repo = Path(temporary).resolve()
+            sources = {
+                "src/lib.rs": "mod a;\n#[cfg(test)]\nmod t;\n#[cfg(unix)]\nmod u;\n",
+                "src/a.rs": "pub fn a() {}\n",
+                "src/t.rs": "pub fn t() {}\n",
+                "src/u.rs": "pub fn u() {}\n",
+            }
+            for name, text in sources.items():
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(text, encoding="utf-8")
+            reads = defaultdict(int)
+            original = Path.read_text
+
+            def counted(path, *args, **kwargs):
+                reads[path.resolve().relative_to(repo).as_posix()] += 1
+                return original(path, *args, **kwargs)
+
+            inventory = Inventory()
+            with mock.patch.object(Path, "read_text", counted):
+                walk(repo / "src/lib.rs", repo, inventory, production=True)
+                first = dict(reads)
+                walk(repo / "src/lib.rs", repo, inventory, production=True)
+            self.assertEqual(first, {"src/lib.rs": 1, "src/a.rs": 1, "src/u.rs": 1})
+            self.assertEqual(dict(reads), first)
+            self.assertEqual(inventory.logical_modules, {(), ("a",), ("u",)})
+            self.assertEqual(inventory.file_cfg_texts[repo / "src/u.rs"], {("unix",)})
+            self.assertNotIn(repo / "src/t.rs", inventory.reached)
 
 if __name__ == "__main__":
     unittest.main()
