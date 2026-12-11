@@ -18,8 +18,6 @@ INVENTORY = (*CONFIG, "src/services/session_host/herdr_registry.rs",
              "src/services/session_host/herdr/policy/diagnostics.rs")
 RULES = {
     "herdr_endpoint": {"accessor": "herdr_endpoint", "owned_paths": INVENTORY},
-    "herdr_configured_for_tui_launch": {"accessor": "herdr_configured_for_tui_launch",
-        "owned_paths": ("src/services/herdr_launch.rs", "src/services/herdr_launch/")},
     "configured_channel_ids": {"accessor": "configured_channel_ids", "owned_paths": CONFIG},
     "with_boot": {"accessor": "with_boot", "owned_paths": INVENTORY},
     "boot_channels": {"accessor": "channels", "owned_paths": INVENTORY},

@@ -346,13 +346,11 @@ raise SystemExit(HARNESS.main(['--check', '--format', 'json', '--allowlist', str
 
     def test_registered_launch_and_inventory_accessors_are_detected(self):
         rows = self.scan("""fn caller() {
-            crate::services::herdr_launch::herdr_configured_for_tui_launch(Some(channel));
             crate::config::session_hosts::configured_channel_ids();
             crate::config::session_hosts::with_boot(|boot| boot.is_some());
         }""")
-        self.assertEqual(self.count(rows), 3)
-        self.assertEqual({row["rule"] for row in rows},
-                         {"herdr_configured_for_tui_launch", "configured_channel_ids", "with_boot"})
+        self.assertEqual(self.count(rows), 2)
+        self.assertEqual({row["rule"] for row in rows}, {"configured_channel_ids", "with_boot"})
 
     def test_owner_module_and_nested_owned_file_are_excluded(self):
         self.write("src/lib.rs", "mod config { pub mod session_hosts; }\nmod consumer;\n")
@@ -371,11 +369,9 @@ raise SystemExit(HARNESS.main(['--check', '--format', 'json', '--allowlist', str
     def test_launch_consumer_is_not_a_raw_endpoint_owner(self):
         self.write("src/lib.rs", "mod services { mod herdr_launch; }\nmod consumer;\n")
         self.write("src/services/herdr_launch.rs", """fn caller() {
-            herdr_configured_for_tui_launch(Some(channel));
             crate::config::session_hosts::herdr_endpoint(channel);
         }""")
         rows = self.scan("")
-        self.assertEqual(self.count(rows, "herdr_configured_for_tui_launch"), 0)
         self.assertEqual(self.count(rows, "herdr_endpoint"), 1)
 
     def test_inline_cfg_test_and_test_only_module_are_excluded(self):
