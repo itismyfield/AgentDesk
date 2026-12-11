@@ -28,12 +28,13 @@ impl RoutineDiscordLogger {
         agent_id: &str,
         thread: ChannelId,
     ) -> Result<String> {
-        let bot_http = self
-            .bot_http
-            .as_deref()
-            .ok_or_else(|| anyhow!("routine thread {thread} parent needs a Discord bot"))?;
         let (_, route, channels) = self.routine_thread_route(routine_id, agent_id).await?;
-        thread_owner_bot(bot_http, &channels, &route.provider, agent_id, thread).await
+        match self.bot_http.as_deref() {
+            Some(bot_http) => {
+                thread_owner_bot(bot_http, &channels, &route.provider, agent_id, thread).await
+            }
+            None => Ok(route.provider.as_str().to_string()),
+        }
     }
 }
 
