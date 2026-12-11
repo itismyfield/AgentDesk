@@ -6,6 +6,7 @@
 use super::binary_resolver;
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
+use crate::services::session_host::SessionPresence;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -104,13 +105,6 @@ pub fn version() -> Result<String, String> {
     } else {
         Err("tmux -V failed".to_string())
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionPresence {
-    Present,
-    Missing,
-    ProbeFailed,
 }
 
 /// Check whether a named tmux session definitely exists or definitely does not.

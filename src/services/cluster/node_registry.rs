@@ -649,7 +649,7 @@ mod tests {
         AdvisoryLockLease, CLUSTER_LEADER_ADVISORY_LOCK_ID, ClusterRole, ClusterRuntime,
         LeaderLease, PgPool, WorkerNodeRegistration, auto_node_can_attempt_leadership,
         current_intake_retry_config, select_capability_route,
-        should_wake_wait_queue_after_node_join, upsert_worker_node,
+        should_wake_wait_queue_after_node_join,
     };
     use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
     use crate::db::test_postgres_db::TestPostgresDb;

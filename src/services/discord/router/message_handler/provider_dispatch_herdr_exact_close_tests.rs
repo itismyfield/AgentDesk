@@ -1,6 +1,7 @@
 //! A private real tmux exercises the production exact-pane close protocol.
 use super::*;
 use crate::services::claude::session_handoff::{EarlierExecution, ExitSend, Liveness};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{
     PreparedIncarnation, SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
 };
@@ -79,7 +80,7 @@ impl OldTmux {
         if *installed {
             return;
         }
-        let marker = crate::services::tmux_common::session_temp_path(&self.logical, "spawn_nonce");
+        let marker = session_host::session_temp_path(&self.logical, "spawn_nonce");
         let script = format!(
             r#"#!/usr/bin/env python3
 import json, os, subprocess, sys

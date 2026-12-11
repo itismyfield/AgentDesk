@@ -136,7 +136,7 @@ pub fn settle_submit_for_test(
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
     use crate::services::codex_tui::execution_end::attempt;
-    use crate::services::tmux_common as tc;
+
     use crate::services::tui_o::store::codex_end::{self, CodexEnd, ContextSnapshot, EndBasis};
 
     pub fn install_clear_end(channel: u64, pane: &str) -> CodexEnd {
@@ -183,7 +183,7 @@ pub mod test_support {
             successor: None,
         };
         codex_end::append(&root, &end).unwrap();
-        tc::with_tmux_source_authority(pane, |authority| {
+        crate::services::session_host::with_tmux_source_authority(pane, |authority| {
             let epoch = attempt::generation(channel, authority);
             assert!(attempt::install_ticket(
                 channel,

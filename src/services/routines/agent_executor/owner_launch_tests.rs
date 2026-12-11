@@ -3,13 +3,13 @@
 use super::*;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::health::health_port::OwnerInputRuntimePort;
+use crate::services::discord::health::health_port::owner_input::OwnerInput;
 use crate::services::discord::health::runtime_registry::{
     RestoreRuntimeRegistry, install_owner_actor,
 };
 #[cfg(unix)]
 use crate::services::discord::shared_data_without_policy_for_tests;
-use crate::services::engine_runtime::health_port::OwnerInputRuntimePort;
-use crate::services::engine_runtime::health_port::owner_input::OwnerInput;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use poise::serenity_prelude::ChannelId;
 use std::cell::Cell;

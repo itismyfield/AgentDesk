@@ -1,0 +1,7 @@
+session-lifecycle/HerdrHandoffLaunchBefore.cfg	HerdrHandoffLaunch	BoundedRetries	FrontProgress
+session-lifecycle/HerdrHandoffLaunchFixed.cfg	HerdrHandoffLaunch	-	-
+session-lifecycle/HerdrHandoffLaunchFresh.cfg	HerdrHandoffLaunch	-	-
+session-lifecycle/HerdrHandoffLaunchImmediateWake.cfg	HerdrHandoffLaunch	Backoff	-
+session-lifecycle/HerdrHandoffLaunchNoCount.cfg	HerdrHandoffLaunch	BoundedRetries	FrontProgress
+session-lifecycle/HerdrHandoffLaunchRetiredJournal.cfg	HerdrHandoffLaunch	RetiredIsFresh	-
+session-lifecycle/HerdrHandoffLaunchSuccess.cfg	HerdrHandoffLaunch	-	-

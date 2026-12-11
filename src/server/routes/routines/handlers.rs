@@ -460,7 +460,11 @@ pub async fn delete_routine(
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let store = routine_store(&state)?;
     let caller_agent_id =
-        crate::services::kanban::resolve_requesting_agent_id_with_pg(store.pool(), &headers).await;
+        crate::services::agents::request_identity::resolve_requesting_agent_id_with_pg(
+            store.pool(),
+            &headers,
+        )
+        .await;
     let result = store
         .delete_detached_routine(
             &routine_id,
