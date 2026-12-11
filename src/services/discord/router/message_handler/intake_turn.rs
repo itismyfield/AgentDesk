@@ -1283,7 +1283,6 @@ pub(super) async fn handle_text_message(
         };
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         let session_retry_context = prepared_prompt.recovery.clone();
-        let feedback_reminder: Option<String> = None;
         let wip_warning: Option<String> = None;
         let reply_context = prepared_prompt.rendered.clone();
 
@@ -1616,7 +1615,6 @@ pub(super) async fn handle_text_message(
                         shared, http, provider: &provider, channel_id, user_msg_id,
                         placeholder_msg_id, turn_start_attempt: _turn_start_attempt,
                         session_retry_context: None,
-                        feedback_reminder: feedback_reminder.as_deref(),
                         wip_warning: wip_warning.as_deref(),
                     },
                     &cancel_token,
@@ -1685,7 +1683,6 @@ pub(super) async fn handle_text_message(
                     placeholder_msg_id,
                     turn_start_attempt: _turn_start_attempt,
                     session_retry_context: None,
-                    feedback_reminder: feedback_reminder.as_deref(),
                     wip_warning: wip_warning.as_deref(),
                 },
                 &enqueue_outcome,
@@ -1962,19 +1959,29 @@ pub(super) async fn handle_text_message(
         // Pause the tmux-session owner watcher before writing to the provider
         // FIFO. In thread follow-ups, the watcher may be owned by the parent
         // channel rather than the requested thread channel.
-        let _ = attach_paused_turn_watcher_for_inflight(
+        if attach_intake_turn_watcher(
             shared,
-            http.clone(),
-            &provider,
             channel_id,
-            watcher_tmux_name,
-            watcher_output_path,
-            inflight_offset,
-            "turn_start_message",
-            final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+            watcher_tmux_name.as_deref(),
+            watcher_output_path.is_some(),
             &mut inflight_state,
         )
-        .await;
+        .is_none()
+        {
+            let _ = attach_paused_turn_watcher_for_inflight(
+                shared,
+                http.clone(),
+                &provider,
+                channel_id,
+                watcher_tmux_name,
+                watcher_output_path,
+                inflight_offset,
+                "turn_start_message",
+                final_thread_parent.map(|(parent_channel_id, _)| parent_channel_id),
+                &mut inflight_state,
+            )
+            .await;
+        }
 
         // Auto-sync worktree before sending message to session
         {
@@ -2029,8 +2036,6 @@ pub(super) async fn handle_text_message(
                 .map(|(_, v)| v.parse::<u64>().unwrap_or(0))
         };
         // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-        let cache_ttl_minutes =
-            super::super::super::settings::resolve_cache_ttl_minutes(channel_id, None);
         let registration_origin = Some(dispatch_id.is_some());
         let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, preserve_on_cancel));
         let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
@@ -2097,7 +2102,6 @@ pub(super) async fn handle_text_message(
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
-                                cache_ttl_minutes,
                                 dispatch_type: dispatch_type_for_mcp.as_deref(),
                                 force_fresh: force_fresh_provider_session,
                                 submission: submission.as_ref(),

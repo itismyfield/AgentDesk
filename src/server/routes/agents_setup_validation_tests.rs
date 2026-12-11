@@ -1,7 +1,7 @@
 use super::super::api_transport_tests::pg_route_state;
 use super::*;
 use crate::config::test_env::{TestEnvVarGuard, TestRuntimeRootGuard};
-use crate::dispatch::test_support::DispatchPostgresTestDb;
+use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn body(path: &Path, id: &str) -> AgentSetupBody {

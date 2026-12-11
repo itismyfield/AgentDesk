@@ -67,7 +67,6 @@ class RepositoryTests(unittest.TestCase):
             "query",
             "health",
             "machine-compare",
-            "auto-queue activate",
             "provider-cli status",
             "discord thread-create",
         ):

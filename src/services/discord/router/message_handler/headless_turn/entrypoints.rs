@@ -1,5 +1,10 @@
 use super::*;
 
+#[path = "persistent_thread_key.rs"]
+mod persistent_thread_key;
+#[cfg(unix)]
+use persistent_thread_key::StartKey;
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owner(
     ctx: &serenity::Context,
@@ -118,21 +123,53 @@ pub(in crate::services::discord) async fn owner_start_session_key(
     context: &serde_json::Value,
 ) -> Option<String> {
     let context = owner_start_context(shared, context).await;
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+        return key;
+    }
     let metadata = Some(&context["metadata"]).filter(|metadata| !metadata.is_null());
     let label = context["synthetic_label"].as_str();
     headless_session_key(shared, channel, &shared.provider, metadata, label).await
 }
 
-/// Whether a kept start runs as the channel's own turn, judged as its headless start judges it.
+/// A kept start's channel key, and whether its verified thread determines the physical pane.
 #[cfg(unix)]
-pub(in crate::services::discord) async fn owner_start_takes_channel(
+pub(in crate::services::discord) async fn owner_channel_start_key(
     shared: &Arc<SharedData>,
+    channel: ChannelId,
     context: &serde_json::Value,
-) -> bool {
+) -> Option<(Option<String>, bool)> {
     let context = owner_start_context(shared, context).await;
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+        return Some((key, true));
+    }
     let metadata = Some(&context["metadata"]).filter(|metadata| !metadata.is_null());
     let label = context["synthetic_label"].as_str();
-    admission::Standing::of(metadata, label, true) == admission::Standing::Channel
+    (admission::Standing::of(metadata, label, true) == admission::Standing::Channel)
+        .then_some(())?;
+    let key =
+        crate::services::discord::adk_session::turn_session_key(shared, channel, &shared.provider)
+            .await;
+    Some((key, false))
+}
+
+#[cfg(unix)]
+async fn owner_thread_key(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    context: &serde_json::Value,
+) -> StartKey {
+    let Some(metadata) = persistent_thread_key::persistent_routine(
+        context["source"].as_str(),
+        context.get("metadata"),
+    ) else {
+        return StartKey::Legacy;
+    };
+    let parent = match shared.http.cached_serenity_ctx.get() {
+        Some(ctx) => session_runtime::resolve_thread_parent_and_record(&ctx.http, channel).await,
+        None => None,
+    };
+    persistent_thread_key::resolve(shared, &shared.provider, channel, metadata, parent.as_ref())
+        .await
 }
 
 /// A start whose pane its channel's name gives, while the lookup of that name failed.
@@ -147,6 +184,14 @@ pub(in crate::services::discord) async fn owner_start_pane(
     context: &serde_json::Value,
 ) -> Result<Option<(String, bool)>, Unnamed> {
     let context = owner_start_context(shared, context).await;
+    #[cfg(unix)]
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+        let pane = key
+            .as_deref()
+            .and_then(crate::services::discord::session_identity::tmux_name_from_session_key)
+            .ok_or(Unnamed)?;
+        return Ok(Some((pane, true)));
+    }
     let metadata = Some(context["metadata"].clone()).filter(|m| !m.is_null());
     let hint = context["channel_name_hint"].as_str().map(str::to_owned);
     let channel_name = start_channel_name(shared, channel, hint).await;
