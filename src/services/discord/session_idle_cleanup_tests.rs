@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 
@@ -181,7 +182,7 @@ async fn idle_cleanup_expires_only_legacy_tmux_sessions_pg() {
         save_channel_queue(&provider, &token, id, &[queued(81)], None).unwrap();
         save_channel_pending_dispatch_marker(&provider, &token, id, &queued(82), None).unwrap();
     }
-    let marker = crate::services::tmux_common::session_temp_path(&tmux("traced"), "host_kind");
+    let marker = session_host::session_temp_path(&tmux("traced"), "host_kind");
     std::fs::write(marker, "herdr").unwrap();
     // Every in-memory session is now past the idle limit.
     tokio::time::pause();

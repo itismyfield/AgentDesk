@@ -492,7 +492,7 @@ mod tests {
     }
 
     fn write_generation_marker(tmux: &str) -> std::path::PathBuf {
-        let path = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(
+        let path = std::path::PathBuf::from(crate::services::session_host::session_temp_path(
             tmux,
             "generation",
         ));

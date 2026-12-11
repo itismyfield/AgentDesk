@@ -4,6 +4,7 @@
 use super::super::late_host::Legacy;
 use super::*;
 use crate::config::Config;
+use crate::services::session_host;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
@@ -361,9 +362,9 @@ async fn reserved_child_preserves_old_source_offer_but_holds_reused_turn_nonce_o
         (None, cutover::claude_thread::launch_policy(CH)),
     )
     .unwrap();
-    crate::services::tmux_common::host_marker::record_tmux_host_marker(&f.binds.tmux);
+    session_host::record_tmux_host_marker(&f.binds.tmux);
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&f.binds.tmux, "spawn_nonce"),
+        session_host::session_temp_path(&f.binds.tmux, "spawn_nonce"),
         &launch.context.execution_nonce,
     )
     .unwrap();
@@ -415,9 +416,9 @@ fn mark_fixture_launch(f: &Reserved, native: &str, resume: bool) -> String {
         (None, policy),
     )
     .unwrap();
-    crate::services::tmux_common::host_marker::record_tmux_host_marker(&f.binds.tmux);
+    session_host::record_tmux_host_marker(&f.binds.tmux);
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&f.binds.tmux, "spawn_nonce"),
+        session_host::session_temp_path(&f.binds.tmux, "spawn_nonce"),
         &launch.context.execution_nonce,
     )
     .unwrap();
@@ -775,7 +776,7 @@ fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
             (None, policy.clone()),
         )
         .unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(&tmux, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
         let before = runtime_binding_for_tmux_session(&tmux).is_some();

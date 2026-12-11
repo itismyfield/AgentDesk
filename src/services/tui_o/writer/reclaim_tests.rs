@@ -7,6 +7,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
     observe_binding_hook, tests::backdate_fixture_pin,
 };
 use crate::services::claude_tui::hook_server::relay_receipts::RELAY_PUBLISHED_AT_HEADER;
+use crate::services::session_host;
 use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -15,7 +16,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 
 impl ProducerPane {
     fn history(&self) -> crate::services::claude_tui::source_verify::SourceHistory {
-        let marker = crate::services::tmux_common::session_temp_path(self.tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(self.tmux, "spawn_nonce");
         let nonce = std::fs::read_to_string(marker).unwrap();
         p5::claude_history(CHANNEL, self.tmux, Some(nonce.trim()))
             .unwrap()
@@ -45,7 +46,7 @@ fn launched(a: &str) -> (Harness, PathBuf) {
 }
 
 fn execution_headers(pane: &ProducerPane, session: &str, path: &Path) -> axum::http::HeaderMap {
-    let marker = crate::services::tmux_common::session_temp_path(pane.tmux, "spawn_nonce");
+    let marker = session_host::session_temp_path(pane.tmux, "spawn_nonce");
     let execution_nonce = std::fs::read_to_string(marker).unwrap();
     let prepared = PreparedIncarnation::create(BindingContext {
         schema: 1,
@@ -54,7 +55,7 @@ fn execution_headers(pane: &ProducerPane, session: &str, path: &Path) -> axum::h
         execution_nonce,
         tmux_session: pane.tmux.into(),
         channel_id: Some(CHANNEL),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: None,
         expected_native_session_id: Some(session.into()),
         launch_mode: "fresh".into(),
