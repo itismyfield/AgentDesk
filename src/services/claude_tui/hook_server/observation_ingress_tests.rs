@@ -639,7 +639,7 @@ fn a_launched_pane_stays_refused_past_the_grace_until_a_pass_lists_tmux() {
     let ingress = Ingress::new();
     let (tmux, a, b) = (format!("ingress-grace-{}", uuid()), uuid(), uuid());
     let prepared = PreparedIncarnation::prepare("claude", &tmux, Some(7_495), None, false).unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+    let marker = crate::services::session_host::session_temp_path(&tmux, "spawn_nonce");
     fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     fs::write(marker, &prepared.context.execution_nonce).unwrap();
     let encode = |context: BindingContext| {

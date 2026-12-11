@@ -19,6 +19,7 @@ use super::launch_script::{
     claude_launch_observation, claude_launch_transcript, claude_tui_rehydrated_binding,
 };
 use super::*;
+use crate::services::session_host::{self, TmuxSourceAuthority, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::pane_registration::{
     register_judged_claude_pane, register_unmoved_claude_pane,
 };
@@ -37,7 +38,7 @@ use super::resolve_rehydrated_claude_tmux_channel_id as claude_channel;
 use crate::services::tmux_diagnostics::tmux_session_has_live_pane as claude_pane_live;
 #[cfg(any(not(test), not(unix)))]
 fn claude_session_names() -> Result<Vec<String>, String> {
-    crate::services::session_host::TmuxHost.list_session_names()
+    session_host::TmuxHost.list_session_names()
 }
 #[cfg(all(test, unix))]
 use claude_pass_tests::{claude_channel, claude_pane_live, claude_session_names};
@@ -173,7 +174,7 @@ fn codex_pass_tmux_session_names() -> Result<Vec<String>, String> {
     if let Some(sessions) = CODEX_PASS_TMUX_VIEW.with_borrow(Clone::clone) {
         return Ok(sessions);
     }
-    crate::services::session_host::TmuxHost.list_session_names()
+    session_host::TmuxHost.list_session_names()
 }
 
 #[cfg(unix)]
@@ -242,7 +243,7 @@ fn evict_herdr_mirror(
     binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
     herdr_nonce: Option<&str>,
 ) {
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    with_tmux_source_authority(tmux_session_name, |authority| {
         if crate::services::tui_prompt_dedupe::evict_previous_tmux_mirror_under_source_authority(
             authority,
             binding,
@@ -384,7 +385,7 @@ pub(crate) fn observer_binding_published(
     runtime.spawn(async move {
         // Publication keeps source authority until its channel mapping is installed too.
         let attached = tokio::task::spawn_blocking(move || {
-            crate::services::tmux_common::with_tmux_source_authority(&tmux, |authority| {
+            with_tmux_source_authority(&tmux, |authority| {
                 let current = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
                 if (current.runtime_kind, &current.session_id, &current.output_path)
                     != (published.runtime_kind, &published.session_id, &published.output_path)
@@ -848,15 +849,12 @@ fn rehydrate_codex_tui_binding_transaction(
 ) -> Option<crate::services::tui_prompt_dedupe::TuiRuntimeBinding> {
     let (tmux_session_name, epoch) = pane;
     // Restore durable claims before discovery asks the generic publication gate.
-    let recovered = crate::services::tmux_common::with_tmux_source_authority(
-        tmux_session_name,
-        |authority| {
-            epoch.is_current(authority)
+    let recovered = with_tmux_source_authority(tmux_session_name, |authority| {
+        epoch.is_current(authority)
                 && crate::services::tui_prompt_dedupe::recover_discovered_codex_binding_under_source_authority(
                     authority, channel_id,
                 )
-        },
-    );
+    });
     if !recovered {
         return None;
     }
@@ -1036,7 +1034,7 @@ fn codex_tui_rehydrate_observations(
             }) {
                 Some(true) => {
                     if let Some(cwd) = epoch.probe(tmux_session_name, || {
-                        crate::services::session_host::TmuxHost.pane_current_path(tmux_session_name)
+                        session_host::TmuxHost.pane_current_path(tmux_session_name)
                     }) {
                         live_pane = true;
                         canonical_cwd = cwd
@@ -1222,10 +1220,7 @@ pub(in crate::services::discord) fn codex_tui_rehydrated_binding_from_rollout_pa
 
 #[cfg(unix)]
 fn rehydrated_codex_tui_binding_for_tmux_session(
-    pane: (
-        &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-        &TmuxMirrorEpoch,
-    ),
+    pane: (&TmuxSourceAuthority<'_>, &TmuxMirrorEpoch),
     claimed_rollout_paths: &HashSet<PathBuf>,
     reserved_rollout_paths: &HashSet<PathBuf>,
     duplicate_marker_paths: &HashSet<PathBuf>,
@@ -1269,7 +1264,7 @@ fn rehydrated_codex_tui_binding_for_tmux_session(
     if !epoch.is_current(authority) {
         return None;
     }
-    let cwd = crate::services::session_host::TmuxHost.pane_current_path(tmux_session_name)?;
+    let cwd = session_host::TmuxHost.pane_current_path(tmux_session_name)?;
     let sessions_dir = crate::services::codex_tui::rollout_tail::default_codex_sessions_dir()?;
     let mut excluded_rollout_paths = reserved_rollout_paths.clone();
     excluded_rollout_paths.extend(claimed_rollout_paths.iter().cloned());

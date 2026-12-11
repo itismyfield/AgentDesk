@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use p5::codex::{Claim, ClaimEvidence, Decision};
 use serde_json::{Value, json};
 
@@ -47,7 +48,7 @@ fn source(pane: &Pane) -> p5::SourceId {
 fn install_context(pane: &mut Pane, context: BindingContext) {
     pane.context_path = PreparedIncarnation::create(context.clone()).unwrap().path;
     std::fs::write(
-        tc::session_temp_path(&pane.name, "spawn_nonce"),
+        session_host::session_temp_path(&pane.name, "spawn_nonce"),
         &context.execution_nonce,
     )
     .unwrap();
@@ -81,7 +82,7 @@ fn resume_with_companions(pane: &mut Pane) -> (u64, u64) {
             first_prompt_digest: None,
         },
     };
-    let (anchor, companion) = tc::with_tmux_source_authority(&pane.name, |_| {
+    let (anchor, companion) = session_host::with_tmux_source_authority(&pane.name, |_| {
         p5::codex::commit_claim_published(
             &pane.context,
             &native("session_start", Some("resume")),
