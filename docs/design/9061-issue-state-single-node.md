@@ -89,7 +89,7 @@ CREATE TABLE github_open_issues (
   한 트랜잭션에서 그 저장소의 행을 이 목록으로 바꾼다(없어진 번호 삭제, 나머지 upsert).
   돌려받은 수가 상한(1000)과 같으면 잘린 목록이므로 삭제는 하지 않고 upsert만 한다.
 - 같은 트랜잭션에서 `kv_meta`의 `github_sync.open_issues_refreshed_at:<repo>`에 시각을 쓴다
-  (stale cursor가 이미 쓰는 표, `src/github/sync.rs:777`). 잘린 주기는 시각을 쓰지 않는다 —
+  (stale cursor가 이미 쓰는 표, `src/github/sync.rs`). 잘린 주기는 시각을 쓰지 않는다 —
   이 시각은 "이때 본 열린 목록이 완전했다"는 뜻이다.
 - 읽기 실패한 주기는 표를 건드리지 않는다. 표는 "github-sync가 마지막으로 본 열린 이슈"이고
   권위가 아니다 — 이슈 상태의 정본은 GitHub이고, 이 표는 보고용 투영이다.
