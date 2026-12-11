@@ -278,6 +278,63 @@ else:
                         finally:
                             command(*sampler, "finish")
 
+    def test_archive_universe_streams_the_merged_listing_bytes(self):
+        # #8895: the merged inventory is written in pieces, byte for byte what the whole-string write produced.
+        import nextest_ci
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            upper = root / "crates/adk-upper-extra"
+            upper.mkdir(parents=True)
+            (upper / "Cargo.toml").write_text('[package]\nname = "adk-upper-extra"\n')
+            cargo = root / "bin/cargo"
+            cargo.parent.mkdir()
+            stems = ("lib-tests", "lib-tests-adk-upper-extra")
+            listings = [{"rust-build-meta": {"stem": stem}, "test-count": 1000,
+                         "rust-suites": {f"{stem}::{i}": {"binary-id": f"{stem}::{i}", "kind": "lib",
+                                                          "testcases": {f"t{n}": {"ignored": False} for n in range(50)}}
+                                         for i in range(20)}} for stem in stems]
+            for stem, listing in zip(stems, listings):
+                (cargo.parent / f"{stem}.json").write_text(json.dumps(listing))
+            cargo.write_text(f"#!{sys.executable}\n" + """\
+from pathlib import Path
+import sys
+
+archive = Path(sys.argv[sys.argv.index("--archive-file") + 1])
+if sys.argv[2] == "archive":
+    archive.write_text("archive")
+else:
+    print((Path(sys.argv[0]).parent / archive.name.replace(".tar.zst", ".json")).read_text())
+""")
+            cargo.chmod(0o755)
+            merged = copy.deepcopy(listings[0])
+            merged["rust-suites"].update(listings[1]["rust-suites"])
+            merged["test-count"] += listings[1]["test-count"]
+            expected = json.dumps(merged) + "\n"
+            out = root / "out"
+            writes, real_open = [], Path.open
+
+            def recording_open(path, *args, **kwargs):
+                handle = real_open(path, *args, **kwargs)
+                if path.name == "universe.json":
+                    write = handle.write
+                    handle.write = lambda data: writes.append(data) or write(data)
+                return handle
+
+            args = mock.Mock(output=str(out), workspace_remap=str(root), extract_to=None, memory_phase=None)
+            env = {"PATH": f"{cargo.parent}:{os.environ['PATH']}", "RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": "",
+                   "ADK_CI_COLD_BUILD": "", "RUNNER_ENVIRONMENT": ""}
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                with mock.patch.dict(os.environ, env), mock.patch.object(Path, "open", recording_open):
+                    self.assertEqual(nextest_archives.cmd_archive(nextest_ci._SELF, args), 0)
+            finally:
+                os.chdir(cwd)
+            self.assertEqual((out / "universe.json").read_bytes(), expected.encode())
+            self.assertEqual("".join(writes), expected)
+            self.assertGreater(len(writes), 1)
+
 
 # #8464: a hung evidence upload (PR #8842, >2h) must not hold the landing gate.
 PR_EVIDENCE = ("Upload landing regeneration diff", "Upload giant-file progress evidence", "Upload maintainability audit artifact")
