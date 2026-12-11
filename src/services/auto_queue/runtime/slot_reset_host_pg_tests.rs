@@ -1,6 +1,6 @@
 //! Slot resets skip every thread with a row that is not a confirmed legacy tmux session.
 
-use crate::services::engine_runtime::health_port::SlotResetOutcome;
+use crate::services::discord::health::health_port::SlotResetOutcome;
 
 use crate::services::auto_queue::runtime::test_support::take_runtime_clears_after_done;
 

@@ -338,7 +338,7 @@ impl Failure {
                 tokio::spawn(async move {
                     let wake = if let Some(watch) = watch {
                         let pin = watch.key();
-                        #[cfg(test)]
+                        #[cfg(any(test, feature = "test-support"))]
                         let nonce = token
                             .as_ref()
                             .and_then(|token| token.turn_nonce())
@@ -346,7 +346,7 @@ impl Failure {
                             .to_string();
                         let row = async {
                             watch.removed().await;
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "test-support"))]
                             fact(channel, &nonce, "row_removed");
                         };
                         let released = async {
@@ -357,7 +357,7 @@ impl Failure {
                                 token.as_ref().expect("captured wrapper token"),
                             )
                             .await;
-                            #[cfg(test)]
+                            #[cfg(any(test, feature = "test-support"))]
                             if result.is_ok() {
                                 fact(channel, &nonce, "token_released");
                             }
@@ -393,7 +393,7 @@ impl Failure {
                 });
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if decision.is_some() {
             let gate = {
                 let mut slot = COMMIT_GATE.lock().unwrap();
@@ -570,7 +570,7 @@ pub(super) fn run(
             _ => unreachable!(),
         },
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         let gate = {
             let mut slot = BRIDGE_GATE.lock().unwrap();
@@ -595,17 +595,17 @@ pub(super) fn run(
         .finish(&context, watch, result)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type CommitGate = (
     u64,
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static COMMIT_GATE: std::sync::Mutex<Option<CommitGate>> =
     std::sync::Mutex::new(None);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static BRIDGE_GATE: std::sync::Mutex<Option<CommitGate>> =
     std::sync::Mutex::new(None);
 
@@ -639,15 +639,15 @@ async fn token_released(
 }
 mod herdr_unsent_unwind;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type FactSender = (
     u64,
     tokio::sync::mpsc::UnboundedSender<(String, &'static str)>,
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static FACTS: std::sync::Mutex<Option<FactSender>> =
     std::sync::Mutex::new(None);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn fact(channel: poise::serenity_prelude::ChannelId, nonce: &str, event: &'static str) {
     if let Some((_, sender)) = FACTS
         .lock()

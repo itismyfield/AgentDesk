@@ -5,8 +5,8 @@ use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
 use super::HealthRegistry;
+use crate::services::discord::health::health_port::{ManagedResetPort, SlotResetVerdict};
 use crate::services::discord::{admin_host_guard::managed_reset_verdict, host_teardown_gate};
-use crate::services::engine_runtime::health_port::{ManagedResetPort, SlotResetVerdict};
 
 impl ManagedResetPort for HealthRegistry {
     fn managed_reset_verdict<'a>(

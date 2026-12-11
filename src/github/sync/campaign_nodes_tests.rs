@@ -831,14 +831,6 @@ async fn postgres_a_stale_closed_list_keeps_the_report_of_a_reopened_node_pg() {
 async fn postgres_a_failed_campaign_issue_read_is_reported_and_changes_nothing_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    sqlx::query(
-        "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
-         VALUES ('card-81', 'card-81', 'in_progress', $1, 81)",
-    )
-    .bind(REPO)
-    .execute(&pool)
-    .await
-    .unwrap();
     seed(
         &pool,
         "outage",
@@ -854,7 +846,6 @@ async fn postgres_a_failed_campaign_issue_read_is_reported_and_changes_nothing_p
     let before = campaigns::get(&pool, "outage").await.unwrap();
     assert!(before.nodes[1].auto_closed_from.is_some());
 
-    // The card sync still works while every campaign issue read fails.
     github.script([
         closed(81, "COMPLETED", at(5), pr_closer(981), 0),
         reopened(82),
@@ -867,11 +858,10 @@ async fn postgres_a_failed_campaign_issue_read_is_reported_and_changes_nothing_p
         &github,
     )
     .await
-    .expect("card sync succeeds");
-    assert_eq!(result.closed_count, 1);
-    assert_eq!(result.campaign_nodes.fetch_errors, 1);
-    assert_eq!(result.campaign_nodes.changed_nodes, 0);
-    assert!(result.campaign_nodes.failed());
+    .expect("sync records the issue read failure");
+    assert_eq!(result.fetch_errors, 1);
+    assert_eq!(result.changed_nodes, 0);
+    assert!(result.failed());
     let after = campaigns::get(&pool, "outage").await.unwrap();
     assert_eq!(after.revision, before.revision);
     assert_eq!(after.nodes[0].input.status, NodeStatus::Pending);

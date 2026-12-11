@@ -60,7 +60,7 @@ fn source(consent: &Consent) -> Result<Arc<dyn PeerSource>, String> {
 
 fn peer(endpoint: &HerdrLaunchEndpoint) -> Result<Arc<dyn PeerSource>, String> {
     require_local(endpoint)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(source) = TEST_SOURCE.with(|source| source.borrow().clone()) {
         return Ok(source);
     }
@@ -71,7 +71,7 @@ fn peer(endpoint: &HerdrLaunchEndpoint) -> Result<Arc<dyn PeerSource>, String> {
 }
 
 async fn records() -> Result<Vec<Consent>, String> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     STORE_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     tokio::task::spawn_blocking(|| store().load_all())
         .await
@@ -443,27 +443,27 @@ fn now() -> u64 {
 #[path = "herdr_consent/service_tests.rs"]
 mod service_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static STORE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static TEST_SOURCE: std::cell::RefCell<Option<Arc<dyn PeerSource>>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn boot_input_effect_probe_for_tests(
     effects: Arc<std::sync::atomic::AtomicUsize>,
     completed: Arc<tokio::sync::Notify>,
 ) -> impl Drop {
-    admission::tests::install_final_local_probe(move |_| {
+    admission::hooks::install_final_local_probe(move |_| {
         effects.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         completed.notify_one();
         Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn dispatch_boot_live_for_tests(
     deps: &super::message_handler::IntakeDeps<'_>,
     request: super::message_handler::IntakeRequest,
@@ -472,7 +472,7 @@ pub(in crate::services::discord) async fn dispatch_boot_live_for_tests(
     dispatch_boot_with_provider_for_tests(deps, ProviderKind::Claude, request, checkpoint).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn dispatch_boot_with_provider_for_tests(
     deps: &super::message_handler::IntakeDeps<'_>,
     provider: ProviderKind,
@@ -493,15 +493,15 @@ pub(in crate::services::discord) async fn dispatch_boot_with_provider_for_tests(
     super::intake_dispatch::dispatch_live_text_intake(deps, submission, checkpoint).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn pause_boot_preflight_for_tests(
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Semaphore>,
 ) -> impl Drop {
-    admission::tests::install_boot_preflight_pause(entered, release)
+    admission::hooks::install_boot_preflight_pause(entered, release)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn override_boot_effect_for_tests(
     mut callback: impl FnMut(
         &super::message_handler::IntakeRequest,
@@ -509,10 +509,10 @@ pub(in crate::services::discord) fn override_boot_effect_for_tests(
         -> Result<crate::services::cluster::intake_turn::IntakeExecution, Error>
     + 'static,
 ) -> impl Drop {
-    admission::tests::override_final_local_probe(move |submission| callback(&submission.request))
+    admission::hooks::override_final_local_probe(move |submission| callback(&submission.request))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn dispatch_boot_gate_for_tests(
     deps: &super::message_handler::IntakeDeps<'_>,
     request: super::message_handler::IntakeRequest,
@@ -532,7 +532,7 @@ pub(in crate::services::discord) async fn dispatch_boot_gate_for_tests(
     super::intake_dispatch::dispatch_o_hold_intake(deps, submission, checkpoint).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn dispatch_boot_payload_for_tests(
     deps: &super::message_handler::IntakeDeps<'_>,
     request: super::message_handler::IntakeRequest,
@@ -553,7 +553,7 @@ pub(in crate::services::discord) async fn dispatch_boot_payload_for_tests(
     super::intake_dispatch::dispatch_live_text_intake(deps, submission, checkpoint).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn override_boot_payload_for_tests(
     mut callback: impl FnMut(
         &super::message_handler::IntakeRequest,
@@ -562,7 +562,7 @@ pub(in crate::services::discord) fn override_boot_payload_for_tests(
         -> Result<crate::services::cluster::intake_turn::IntakeExecution, Error>
     + 'static,
 ) -> impl Drop {
-    admission::tests::override_final_local_probe(move |submission| {
+    admission::hooks::override_final_local_probe(move |submission| {
         callback(&submission.request, &submission.preloaded_uploads)
     })
 }
