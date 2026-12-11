@@ -68,10 +68,10 @@ UNREACHABLE_RUST_FILES = (
      "src/services/discord/tmux/monitor_auto_turn_inflight.rs"),
     ("src/services/discord/tmux/task_notification_kind_restart_roundtrip_tests.rs",
      "src/services/discord/tmux.rs"),
-    ("src/services/discord/tmux_output_stream/provider_output_guard_tests.rs",
-     "src/services/discord/tmux_output_stream.rs"),
     ("src/services/discord/tmux_watcher/terminal_direct_fallback_tests.rs",
      "src/services/discord/tmux_watcher/terminal_direct_fallback.rs"),
+    ("src/services/discord/turn_finalizer/transcript_lines/provider_output_guard_tests.rs",
+     "src/services/discord/turn_finalizer/transcript_lines/tests.rs"),
 )
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"

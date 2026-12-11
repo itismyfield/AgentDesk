@@ -5,7 +5,9 @@ use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscript
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::outbound::completed_turn_ledger::o_pending;
-use crate::services::discord::tmux::tmux_output_stream::{WatcherToolState, process_watcher_lines};
+use crate::services::discord::turn_finalizer::transcript_lines::{
+    WatcherToolState, process_watcher_lines,
+};
 use crate::services::scheduled_messages::turn_completion::{
     ScheduledTurnOutcome, classify, terminal_error_event,
 };
@@ -257,7 +259,7 @@ async fn write(
                 user_message: &row.user_text,
                 assistant_message: body,
                 events,
-                duration_ms: crate::services::discord::tmux::inflight_duration_ms(Some(
+                duration_ms: crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms(Some(
                     row.started_at.as_str(),
                 )),
                 turn_started_at_millis:
