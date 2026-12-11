@@ -569,22 +569,21 @@ def has_test_attr(path):
     return False
 
 
-def lib_inventory(repo_root):
-    """Lib-target tests plus every file any crate root reaches (for the orphan check)."""
-    manifests = {root: manifest.parent for manifest, root in workspace_lib_roots(repo_root).values()}
+def lib_inventory(repo_root, packages=None, libraries=None):
+    packages = workspace_packages(repo_root.resolve()) if packages is None else packages
+    libraries = workspace_lib_roots(repo_root, packages) if libraries is None else libraries
+    manifests = {root: manifest.parent for manifest, root in libraries.values()}
     root = next(iter(manifests), repo_root / "src/lib.rs")
     lib = walk(root, repo_root, manifest_dir=manifests.get(root))
     reached = Inventory(reached=set(lib.reached))
-    for other in crate_roots(repo_root):
+    for other in crate_roots(repo_root, packages, libraries):
         if other != root:
             walk(other, repo_root, reached, manifest_dir=manifests.get(other))
     lib.reached = reached.reached
-    for path, chains in reached.file_cfgs.items():
-        lib.file_cfgs.setdefault(path, set()).update(chains)
-    for path, chains in reached.file_cfg_texts.items():
-        lib.file_cfg_texts.setdefault(path, set()).update(chains)
-    for path, directories in reached.module_dirs.items():
-        lib.module_dirs.setdefault(path, set()).update(directories)
+    for current, extra in ((lib.file_cfgs, reached.file_cfgs), (lib.file_cfg_texts, reached.file_cfg_texts),
+                           (lib.module_dirs, reached.module_dirs)):
+        for path, values in extra.items():
+            current.setdefault(path, set()).update(values)
     lib.errors += [e for e in reached.errors if e not in lib.errors]
     lib.missing_files += [e for e in reached.missing_files if e not in lib.missing_files]
     lib.unreadable += [u for u in reached.unreadable if u not in lib.unreadable]
@@ -592,10 +591,11 @@ def lib_inventory(repo_root):
 
 
 def lib_tests_by_binary(repo_root):
-    """Binary ID -> (manifest directory, library-local inventory)."""
-    return {binary: (manifest.parent, lib_inventory(repo_root) if index == 0 else
+    packages = workspace_packages(repo_root.resolve())
+    libraries = workspace_lib_roots(repo_root, packages)
+    return {binary: (manifest.parent, lib_inventory(repo_root, packages, libraries) if index == 0 else
                      walk(root, repo_root, manifest_dir=manifest.parent))
-            for index, (binary, (manifest, root)) in enumerate(workspace_lib_roots(repo_root).items())}
+            for index, (binary, (manifest, root)) in enumerate(libraries.items())}
 
 
 def orphans(repo_root, inventory):

@@ -162,6 +162,51 @@ class RustLexStripperTests(unittest.TestCase):
         self.assertTrue(any(c == ' ' for c in result[8:]))
 
 
+class RustSourceInventoryTests(unittest.TestCase):
+    def test_library_inventory_reads_each_workspace_manifest_once(self):
+        files = {
+            "Cargo.toml": '[package]\nname = "z-root"\n[workspace]\n'
+                          'members = [".", "crates/*"]\nexclude = ["crates/skip"]\n',
+            "src/lib.rs": "#[test]\nfn root_case() {}\n",
+            "crates/member/Cargo.toml": '[package]\nname = "a-member"\n[lib]\npath = "../../shared/lib.rs"\n',
+            "shared/lib.rs": 'include!(concat!(env!("CARGO_MANIFEST_DIR"), "/cases.rs"));\n',
+            "crates/member/cases.rs": "#[test]\nfn member_case() {}\n",
+            "crates/member/src/bin/tool.rs": 'fn main() {}\ninclude!("../../tool_cases.rs");\n',
+            "crates/member/tool_cases.rs": "#[test]\nfn bin_case() {}\n",
+            "crates/skip/Cargo.toml": '[package]\nname = "skip"\n',
+            "crates/skip/src/lib.rs": "#[test]\nfn excluded_case() {}\n",
+        }
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for rel, source in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding="utf-8")
+
+            manifest_reads = []
+            read_text = Path.read_text
+
+            def record_read(path, *args, **kwargs):
+                if path.name == "Cargo.toml":
+                    manifest_reads.append(path.relative_to(root).as_posix())
+                return read_text(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", record_read):
+                libraries = rust_test_sources.lib_tests_by_binary(root)
+
+            self.assertEqual(list(libraries), ["z-root", "a-member"])
+            self.assertEqual(
+                {binary: set(inv.tests) for binary, (_, inv) in libraries.items()},
+                {"z-root": {"root_case"}, "a-member": {"member_case"}},
+            )
+            self.assertEqual(
+                {path.relative_to(root).as_posix() for path in libraries["z-root"][1].reached},
+                {"src/lib.rs", "shared/lib.rs", "crates/member/cases.rs", "crates/member/src/bin/tool.rs",
+                 "crates/member/tool_cases.rs"},
+            )
+            self.assertCountEqual(manifest_reads, ["Cargo.toml", "crates/member/Cargo.toml"])
+
+
 class PgClassifierExternalModuleTests(unittest.TestCase):
     def test_external_scan_lexes_only_files_with_declaration_candidates(self):
         files = {
