@@ -562,7 +562,8 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
         hook: None,
     };
     assert_eq!(p5::record_source(&launch).unwrap(), p5::Committed::Appended);
-    let claim = BodyClaim::tmux(CH, Some(&f.binds.tmux));
+    let tmux = f.binds.tmux.clone();
+    let claim = BodyClaim::tmux(CH, Some(&tmux));
     assert_eq!(claim.peek(), Err(IdentityError::ChildDeliveryHeld));
 
     let hook = HookSignal::from_payload_for_test(
