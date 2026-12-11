@@ -132,6 +132,18 @@ mod tests {
                 "api_key_id=public-id\n한글 🙂 safe text\n",
                 "api_key_id=public-id\n한글 🙂 safe text\n",
             ),
+            (
+                "<task-notification> agentdesk-release-20261211 risk-assessment_v2",
+                "<task-notification> agentdesk-release-20261211 risk-assessment_v2",
+            ),
+            (
+                "sk-ant-fixture0001 \"sk-fixture00002\" k=sk-fixture00003 k:sk-fixture00004",
+                "*** \"***\" k=*** k:***",
+            ),
+            (
+                "sk-fixture00005 sk-fixture00006,sk-fixture00007",
+                "*** ***,***",
+            ),
         ] {
             assert_eq!(
                 redact_sensitive_for_placeholder(input),
