@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::requests::{PublicationState, RequestRow};
 
 #[derive(sqlx::FromRow)]
-pub(crate) struct Thread {
+pub struct Thread {
     pub request_id: Uuid,
     pub state: PublicationState,
     pub forum_id: String,
@@ -17,14 +17,14 @@ pub(crate) struct Thread {
     pub reply_cursor: Option<String>,
 }
 
-pub(crate) async fn publication(pool: &PgPool, id: Uuid) -> Result<Option<Thread>, sqlx::Error> {
+pub async fn publication(pool: &PgPool, id: Uuid) -> Result<Option<Thread>, sqlx::Error> {
     sqlx::query_as("SELECT * FROM decision_publications WHERE request_id = $1")
         .bind(id)
         .fetch_optional(pool)
         .await
 }
 
-pub(crate) async fn thread_request(
+pub async fn thread_request(
     pool: &PgPool,
     thread: u64,
     bot: u64,
@@ -43,7 +43,7 @@ pub(crate) async fn thread_request(
     .await
 }
 
-pub(crate) async fn live_items(pool: &PgPool, bot: u64) -> Result<Vec<Thread>, sqlx::Error> {
+pub async fn live_items(pool: &PgPool, bot: u64) -> Result<Vec<Thread>, sqlx::Error> {
     sqlx::query_as(
         "SELECT p.* FROM decision_publications p WHERE p.provider_bot_id = $1
          AND (p.state IN ('posting', 'disabled', 'activating', 'open', 'selected')
@@ -56,7 +56,7 @@ pub(crate) async fn live_items(pool: &PgPool, bot: u64) -> Result<Vec<Thread>, s
     .await
 }
 
-pub(crate) async fn rendered(
+pub async fn rendered(
     pool: &PgPool,
     id: Uuid,
     from: PublicationState,
@@ -72,12 +72,12 @@ pub(crate) async fn rendered(
 }
 
 #[derive(sqlx::FromRow)]
-pub(crate) struct Selection {
+pub struct Selection {
     pub option_ordinal: i16,
     pub state: String,
 }
 
-pub(crate) async fn selection(pool: &PgPool, id: Uuid) -> Result<Option<Selection>, sqlx::Error> {
+pub async fn selection(pool: &PgPool, id: Uuid) -> Result<Option<Selection>, sqlx::Error> {
     sqlx::query_as(
         "SELECT e.option_ordinal, a.state FROM decision_input_events e
          JOIN decision_delivery_attempts a USING (event_id)
@@ -88,7 +88,7 @@ pub(crate) async fn selection(pool: &PgPool, id: Uuid) -> Result<Option<Selectio
     .await
 }
 
-pub(crate) async fn pending(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+pub async fn pending(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT e.event_id, e.pending_text FROM decision_input_events e
          JOIN decision_delivery_attempts a USING (event_id)
@@ -100,10 +100,7 @@ pub(crate) async fn pending(pool: &PgPool, id: Uuid) -> Result<Vec<(Uuid, String
     .await
 }
 
-pub(crate) async fn lock_open(
-    tx: &mut Transaction<'_, Postgres>,
-    id: Uuid,
-) -> Result<bool, sqlx::Error> {
+async fn lock_open(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<bool, sqlx::Error> {
     let state: PublicationState = sqlx::query_scalar(
         "SELECT state FROM decision_publications WHERE request_id = $1 FOR UPDATE",
     )
@@ -122,7 +119,7 @@ pub(crate) async fn lock_open(
     .await
 }
 
-pub(crate) async fn admit(
+pub async fn admit(
     pool: &PgPool,
     request: &RequestRow,
     actor: u64,
@@ -175,7 +172,7 @@ pub(crate) async fn admit(
     Ok(inserted.rows_affected() == 1)
 }
 
-pub(crate) async fn save_cursor(pool: &PgPool, id: Uuid, high: u64) -> Result<(), sqlx::Error> {
+pub async fn save_cursor(pool: &PgPool, id: Uuid, high: u64) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE decision_publications SET reply_cursor = $2 WHERE request_id = $1")
         .bind(id)
         .bind(high.to_string())

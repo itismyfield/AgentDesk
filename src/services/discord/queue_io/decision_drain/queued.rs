@@ -104,7 +104,7 @@ pub async fn end(pool: Option<&PgPool>, event_id: Option<Uuid>, ended: Ended) {
 
 /// Settles the events of a channel no owner drives from their turns' receipts. The queue's
 /// kickoff asks at each turn boundary; until this process met an approved event nothing reads PG.
-pub(crate) async fn settle_started(pool: Option<&PgPool>, channel: u64) {
+pub async fn settle_started(pool: Option<&PgPool>, channel: u64) {
     let Some(pool) = pool.filter(|_| OPEN.load(Ordering::Relaxed)) else {
         return;
     };

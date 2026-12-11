@@ -219,7 +219,7 @@ async fn decision_only_a_confirmed_unsent_refusal_normalizes_and_only_once_pg() 
         started("discord:7:2"),
     ]);
     let event = pg.event().await;
-    let normalizer = normalizes([Normalized::RetryDelivery]);
+    let normalizer = normalizes([Normalized::Started]);
     let started_after = FirstAttempt::Started {
         turn_id: "discord:7:2".into(),
     };
@@ -238,7 +238,7 @@ async fn decision_only_a_confirmed_unsent_refusal_normalizes_and_only_once_pg() 
         ..ports([])
     };
     let event = pg.event().await;
-    let normalizer = normalizes([Normalized::RetryDelivery]);
+    let normalizer = normalizes([Normalized::Started]);
     let failed = FirstAttempt::Failed("queue_refused: full".into());
     assert_eq!(pg.attempt(&refuses, event, &normalizer).await, failed);
     assert_eq!(

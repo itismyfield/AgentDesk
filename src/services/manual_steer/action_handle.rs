@@ -2,6 +2,7 @@
 
 pub(crate) use super::handle_value::ActionHandle;
 
+#[cfg(test)]
 const CUSTOM_ID_PREFIX: &str = "msteer:";
 const CUSTOM_ID_VERSION: &str = "v1";
 
@@ -22,10 +23,12 @@ impl ActionHandle {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn to_custom_id(self) -> String {
         self.to_namespaced_id(CUSTOM_ID_PREFIX)
     }
 
+    #[cfg(test)]
     pub(crate) fn parse_custom_id(custom_id: &str) -> Result<Self, CustomIdError> {
         Self::parse_namespaced_id(custom_id, CUSTOM_ID_PREFIX)
     }

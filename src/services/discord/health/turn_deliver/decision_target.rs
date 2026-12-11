@@ -35,7 +35,7 @@ pub enum Normalized {
     /// The session start carried this input as its first prompt, under this turn. Like any
     /// start it is no receipt: the event settles from the evidence that turn leaves.
     FirstPrompt(String),
-    RetryDelivery,
+    Started,
     NotSentRefused(String),
     Unknown(String),
 }
@@ -234,7 +234,7 @@ where
                     .await?;
                 return Ok(FirstAttempt::Started { turn_id });
             }
-            Normalized::RetryDelivery => {
+            Normalized::Started => {
                 if !workflow.step((Normalizing, Resolving), None, None).await? {
                     return Ok(FirstAttempt::AlreadyReserved);
                 }
@@ -252,7 +252,17 @@ where
 
 /// Delivers an approved event once on the runtime that owns its channel now. `provider` is the
 /// channel's current binding as the caller just resolved it.
-pub(crate) async fn deliver_once(
+pub async fn deliver_once(
+    registry: &HealthRegistry,
+    pool: &PgPool,
+    input: (Uuid, &str),
+    provider: &ProviderKind,
+    normalizer: &dyn Normalizer,
+) -> Result<FirstAttempt, sqlx::Error> {
+    deliver_once_on(registry, pool, input, provider, None, normalizer).await
+}
+
+pub(crate) async fn deliver_once_on(
     registry: &HealthRegistry,
     pool: &PgPool,
     (event_id, text): (Uuid, &str),

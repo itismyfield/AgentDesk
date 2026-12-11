@@ -115,7 +115,7 @@ struct RefreshTarget;
 #[async_trait]
 impl Normalizer for RefreshTarget {
     async fn normalize_once(&self) -> Normalized {
-        Normalized::RetryDelivery
+        Normalized::Started
     }
 }
 
@@ -158,7 +158,7 @@ async fn deliver_pending(
         Some(thread)
     };
     for (id, text) in pending {
-        decision_target::deliver_once(
+        decision_target::deliver_once_on(
             registry,
             pool,
             (id, &text),

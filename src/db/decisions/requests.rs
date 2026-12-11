@@ -237,7 +237,7 @@ pub async fn load_owned(
     load(pool, request_id, Some(capability_sha256)).await
 }
 
-pub(crate) async fn load(
+pub async fn load(
     pool: &PgPool,
     request_id: Uuid,
     capability_sha256: Option<&str>,

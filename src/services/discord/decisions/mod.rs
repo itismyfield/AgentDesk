@@ -1,4 +1,10 @@
+#[path = "../../manual_steer/action_handle.rs"]
+mod action_handle;
 pub(in crate::services::discord) mod discussion;
+#[path = "../../manual_steer/fixed_str.rs"]
+mod fixed_str;
+#[path = "../../manual_steer/handle_value.rs"]
+mod handle_value;
 pub(crate) mod ingress;
 pub(crate) mod publication;
 pub(crate) mod requester;

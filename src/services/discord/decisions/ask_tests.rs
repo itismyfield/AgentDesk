@@ -122,8 +122,8 @@ async fn decision_discussion_admits_the_owner_once_across_reconnect_pg() {
     }))
     .unwrap();
     let (id, _, _) = store(&pool, &ask, (7, 8), "owner").await.unwrap();
-    let handle = crate::services::manual_steer::action_handle::ActionHandle::generate()
-        .to_namespaced_id(publication::BUTTON);
+    let handle =
+        super::action_handle::ActionHandle::generate().to_namespaced_id(publication::BUTTON);
     requests::begin_publication(&pool, id, 11, 12, 13, std::slice::from_ref(&handle))
         .await
         .unwrap();

@@ -3,6 +3,7 @@ use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::action_handle::ActionHandle;
 use crate::db::decisions::{
     discussion::{self, Selection, Thread},
     requests::{self, Publication, PublicationOutcome, PublicationState, RequestRow},
@@ -10,7 +11,6 @@ use crate::db::decisions::{
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::{Error, SharedData, decision_forums, health::HealthRegistry};
-use crate::services::manual_steer::action_handle::ActionHandle;
 use crate::services::provider::ProviderKind;
 
 pub(super) const BUTTON: &str = "decision:";
