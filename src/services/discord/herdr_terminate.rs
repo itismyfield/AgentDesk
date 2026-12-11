@@ -302,48 +302,10 @@ async fn settle_and_release<E>(
     }
 }
 
-async fn settle_retired_inflight(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    execution: &str,
-) -> TerminationResult {
-    let owned = |row: &super::inflight::InflightTurnState| {
-        row.hosted_execution_nonce.as_deref() == Some(execution)
-    };
-    let load = || super::inflight::load_inflight_state_read_only(provider, channel.get());
-    let Some(row) = load().filter(owned) else {
-        return TerminationResult::Retired;
-    };
-    let key = TurnKey::new(
-        channel,
-        row.effective_finalizer_turn_id(),
-        shared.restart.current_generation,
-    )
-    .with_episode_nonce(row.turn_nonce.as_deref());
-    shared
-        .turn_finalizer
-        .submit_terminal_with_claim_snapshot(
-            key,
-            provider.clone(),
-            TerminalEvent::HostTerminated,
-            FinalizeContext::host_terminated(),
-            Some(SyntheticClaimSnapshot::from_row(&row)),
-            shared.clone(),
-        )
-        .await;
-    if load().is_some_and(|row| owned(&row)) {
-        return TerminationResult::Indeterminate(
-            "retired, hold released; retired execution's inflight kept".into(),
-        );
-    }
-    TerminationResult::Retired
-}
-
 pub async fn settle_captured(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    retired: Option<(ChannelId, &str)>,
+    _retired: Option<(ChannelId, &str)>,
     turn: Option<CapturedTurn>,
 ) -> TerminationResult {
     let Some(CapturedTurn {
@@ -354,12 +316,7 @@ pub async fn settle_captured(
         ..
     }) = turn
     else {
-        return match retired {
-            Some((channel, execution)) => {
-                settle_retired_inflight(shared, provider, channel, execution).await
-            }
-            None => TerminationResult::Retired,
-        };
+        return TerminationResult::Retired;
     };
     let outcome = shared
         .turn_finalizer
