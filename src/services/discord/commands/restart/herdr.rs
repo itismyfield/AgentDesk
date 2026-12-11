@@ -536,7 +536,6 @@ type DisconnectProbe = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
 #[cfg(test)]
 #[derive(Default)]
 struct RestartProbes {
-    before_disconnect: Option<DisconnectProbe>,
     before_seed: Option<DisconnectProbe>,
     seed_admitted: Option<DisconnectProbe>,
 }
@@ -552,18 +551,9 @@ pub(in crate::services::discord) fn probe_restart_seed_admitted_for_tests(probe:
 pub(in crate::services::discord) fn probe_restart_seed_for_tests(probe: DisconnectProbe) {
     PROBES.with(|slot| slot.borrow_mut().before_seed = Some(probe));
 }
-#[cfg(test)]
-pub(in crate::services::discord) fn probe_restart_disconnect_for_tests(probe: DisconnectProbe) {
-    PROBES.with(|slot| slot.borrow_mut().before_disconnect = Some(probe));
-}
-
 async fn apply(held: &RetiredExclusion, pool: &PgPool, id: i64, epoch: &Epoch) -> Applied {
     if !epoch.unchanged() {
         return clear_selector(held, pool, id).await;
-    }
-    #[cfg(test)]
-    if let Some(probe) = PROBES.with(|slot| slot.borrow_mut().before_disconnect.take()) {
-        probe().await;
     }
     match held.disconnect_session_keeping_provider(pool).await {
         Ok(_) if epoch.unchanged() => Applied::Ended,

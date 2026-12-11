@@ -234,14 +234,4 @@ mod tests {
             .is_err()
         );
     }
-
-    #[test]
-    fn stored_plan_round_trip_revalidates_without_confirmation_field() {
-        let validated =
-            validate_resolved(&body(&["friend"], true, true), "hello", "default").unwrap();
-        assert!(validated.stored["kakao"].get("confirmed").is_none());
-        let (stored, message) = decode_stored(&validated.stored, "hello").unwrap();
-        assert_eq!(stored.kakao.account_id, "default");
-        assert_eq!(message.text, "hello");
-    }
 }

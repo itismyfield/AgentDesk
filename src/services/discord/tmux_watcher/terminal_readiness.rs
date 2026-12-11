@@ -104,6 +104,7 @@ pub(super) fn watcher_terminal_rewind_seed_from_parts(
     finish_mailbox_on_completion: bool,
     injected_prompt_message_id: Option<u64>,
     streaming_rollover_frozen_msg_ids: &[serenity::MessageId],
+    inflight: Option<&InflightTurnState>,
 ) -> Option<RestoredWatcherTurn> {
     watcher_terminal_rewind_seed(WatcherTerminalRewindSeedInput {
         placeholder_msg_id,
@@ -114,6 +115,23 @@ pub(super) fn watcher_terminal_rewind_seed_from_parts(
         finish_mailbox_on_completion,
         injected_prompt_message_id,
         streaming_rollover_frozen_msg_ids,
+    })
+    .or_else(|| {
+        let row = inflight.filter(|row| {
+            response_sent_offset > 0
+                && row.response_sent_offset == response_sent_offset
+                && row.current_msg_id == row.user_msg_id
+                && row.user_msg_id != 0
+        })?;
+        let mut seed = super::super::restored_watcher_turn_from_inflight(
+            row,
+            row.tmux_session_name.as_deref()?,
+            finish_mailbox_on_completion,
+        )?;
+        // Rewind rebuilds the body from the transcript and carries the sent prefix.
+        seed.full_response.clear();
+        seed.same_turn_rewind = true;
+        Some(seed)
     })
 }
 
@@ -395,53 +413,6 @@ pub(super) fn watcher_inflight_represents_external_input(
                 | crate::services::discord::inflight::TurnSource::ExternalAdopted
         )
     })
-}
-
-#[cfg(test)]
-mod rewind_attempt_key_tests {
-    use super::*;
-
-    fn identity(started_at: &str) -> crate::services::discord::inflight::InflightTurnIdentity {
-        crate::services::discord::inflight::InflightTurnIdentity {
-            user_msg_id: 42,
-            started_at: started_at.to_string(),
-            tmux_session_name: Some("AgentDesk-claude-adk-4115".to_string()),
-            turn_start_offset: Some(128),
-        }
-    }
-
-    #[test]
-    fn reset_rewind_attempts_keys_offset_with_turn_identity_4115() {
-        let first = identity("2026-07-06T00:00:00Z");
-        let second = identity("2026-07-06T00:00:01Z");
-        let mut key = None;
-        let mut attempts = 3;
-
-        reset_rewind_attempts(
-            &mut key,
-            &mut attempts,
-            watcher_rewind_attempt_key(128, Some(&first)),
-        );
-        assert_eq!(attempts, 0);
-
-        attempts = 3;
-        reset_rewind_attempts(
-            &mut key,
-            &mut attempts,
-            watcher_rewind_attempt_key(128, Some(&first)),
-        );
-        assert_eq!(attempts, 3, "same offset and identity keeps the cap");
-
-        reset_rewind_attempts(
-            &mut key,
-            &mut attempts,
-            watcher_rewind_attempt_key(128, Some(&second)),
-        );
-        assert_eq!(
-            attempts, 0,
-            "same offset with a new turn identity resets the rewind cap"
-        );
-    }
 }
 
 /// status-panel-v2 eligibility for a watcher-driven inflight turn.

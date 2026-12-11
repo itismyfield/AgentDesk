@@ -519,10 +519,6 @@ async fn isolated(kind: &str) {
         81489932
     });
     let mut server = Server::start().await;
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        &server.root,
-    );
     let path = server.root.join("transcript.jsonl");
     std::fs::write(&path, "").unwrap();
     let meta = std::fs::metadata(&path).unwrap();
@@ -562,6 +558,7 @@ async fn isolated(kind: &str) {
     store
         .begin_fixture_era(&[channel.get()], chrono::Utc::now(), |c| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 channel: c,
                 sources: vec![InitSource {
                     source_id: source.clone(),
@@ -579,7 +576,7 @@ async fn isolated(kind: &str) {
     let mailbox = shared.mailbox(channel);
     mailbox
         .v2_adopt(
-            server.root.join("runtime/owner.json"),
+            runtime.path().join("runtime/owner.json"),
             "isolated-native".into(),
         )
         .await

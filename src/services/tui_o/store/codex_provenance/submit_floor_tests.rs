@@ -390,3 +390,33 @@ fn s2b1a_real_parent_sync_failure_prevents_prepare_and_close_ack() {
         ));
     }
 }
+
+#[test]
+fn s2b1a_strict_old_reader_rejects_schema2_and_unknown_schema1_without_writes() {
+    let mut fixture = Fixture::new();
+    fixture
+        .store
+        .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(fixture.floor.clone())))
+        .unwrap();
+    let before = tree(fixture.root.path());
+    assert!(
+        matches!(fixture.store.read_codex_schema1(), Sidecar::Unavailable(_)),
+        "the old reader cannot decode the gated schema2 envelope"
+    );
+    assert_eq!(tree(fixture.root.path()), before);
+    let old = old_evidence(&fixture.floor);
+    let mut value = serde_json::to_value(&old).unwrap();
+    value["future"] = true.into();
+    std::fs::write(fixture.path(), serde_json::to_vec(&value).unwrap()).unwrap();
+    let before = tree(fixture.root.path());
+    assert!(matches!(
+        fixture.store.read_codex_schema1(),
+        Sidecar::Unavailable(_)
+    ));
+    assert_eq!(tree(fixture.root.path()), before);
+    std::fs::write(fixture.path(), serde_json::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(
+        fixture.store.read_codex_schema1(),
+        Sidecar::Present(super::super::ValidatedCodexProvenance::checked(7, old).unwrap())
+    );
+}

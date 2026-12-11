@@ -187,6 +187,14 @@ async fn collect_turn_stream_body(
         utf8_decoder.clear_pending();
         return CollectOutcome::ContinueWatcherLoop;
     };
+    let mut suppress_tui_body = continuation
+        .as_ref()
+        .is_some_and(|turn| turn.suppress_tui_body)
+        || tui_streaming_source(
+            &tmux_session_name,
+            &output_path,
+            startup_inflight_snapshot.as_ref(),
+        );
     let (completion_actor, summary_actor) = if let Some(turn) = continuation.as_ref() {
         (turn.completion_actor.clone(), turn.summary_actor.clone())
     } else {
@@ -334,7 +342,6 @@ async fn collect_turn_stream_body(
     let mut monitor_auto_turn_preamble_injected = false;
     // Process any complete lines we already have
     let initial_buffer_len = all_data.len();
-    observe_qwen_user_prompts_in_buffer(&all_data, &watcher_provider, &tmux_session_name);
     let turn_terminal_start_offset = turn_identity_for_panel
         .as_ref()
         .and_then(|identity| identity.turn_start_offset)
@@ -536,6 +543,7 @@ async fn collect_turn_stream_body(
         let mut streaming_suppressed_by_recent_stop = false;
         let mut streaming_suppressed_by_missing_inflight = false;
         let mut fresh_ready_for_input_idle = false;
+        let mut streaming_source_matches = true;
 
         while !found_result {
             // Loop can wait minutes for a long tool/test; keep the registry heartbeat
@@ -565,6 +573,7 @@ async fn collect_turn_stream_body(
 
             match read_more.map(|r| r.map(|r| r.map(|batch| batch.into_parts()))) {
                 Ok(Ok(Ok((chunk, off, file_identity)))) if !chunk.is_empty() => {
+                    streaming_source_matches &= file_identity == source_authority.source_file;
                     maybe_refresh_watcher_activity_heartbeat(
                         shared.pg_pool.as_ref(),
                         &shared.token_hash,
@@ -744,7 +753,16 @@ async fn collect_turn_stream_body(
                     watcher_provider: &watcher_provider,
                     tmux_session_name: &tmux_session_name,
                     output_path: &output_path,
-                    source_authority,
+                    source_authority: WatcherSourceAuthority {
+                        claude_read: source_authority.claude_read.filter(|_| {
+                            streaming_source_matches
+                                && !mixed_read_provenance
+                                && !found_result
+                                && !paused.load(Ordering::Acquire)
+                                && pause_epoch.load(Ordering::Acquire) == epoch_snapshot
+                        }),
+                        ..source_authority
+                    },
                     turn_identity: watcher_turn_identity.as_ref(),
                     turn_nonce: watcher_turn_nonce.as_deref(),
                     turn_delivered: &turn_delivered,
@@ -775,6 +793,7 @@ async fn collect_turn_stream_body(
                     last_status_panel_text: &mut last_status_panel_text,
                 },
                 &mut StreamingSuppressState {
+                    suppress_tui_body: &mut suppress_tui_body,
                     turn_is_external_input_for_session: &mut turn_is_external_input_for_session,
                     turn_identity_for_panel: &mut turn_identity_for_panel,
                     streaming_suppressed_by_recent_stop: &mut streaming_suppressed_by_recent_stop,
@@ -782,9 +801,6 @@ async fn collect_turn_stream_body(
                         &mut streaming_suppressed_by_missing_inflight,
                     active_stream_inflight_reacquire_logged:
                         &mut active_stream_inflight_reacquire_logged,
-                },
-                &mut PanelGenerationState {
-                    this_turn_status_panel_generation: &mut this_turn_status_panel_generation,
                 },
             )
             .await
@@ -809,6 +825,7 @@ async fn collect_turn_stream_body(
         ..source_authority
     };
     return CollectOutcome::Fallthrough(CollectedTurnStream {
+        suppress_tui_body,
         mixed_read_provenance,
         turn_data_start_offset,
         source_authority,

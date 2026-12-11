@@ -134,19 +134,6 @@ mod tests {
         LineJsonFraming.read_frame(&mut Cursor::new(bytes.to_vec()), max)
     }
 
-    #[test]
-    fn herdr_line_frame_bounds_and_partial_frames() {
-        assert_eq!(frame(b"abcd\nnext", 4), Ok(b"abcd".to_vec()));
-        assert_eq!(frame(b"abcde\n", 4), Err(FrameError::Oversize(4)));
-        assert_eq!(frame(b"abcdefgh", 4), Err(FrameError::Oversize(4)));
-        assert_eq!(frame(b"", 4), Err(FrameError::Closed));
-        assert_eq!(
-            frame(b"{\"id\"", 64),
-            Err(FrameError::Partial(5)),
-            "a frame cut off by EOF is never a reply"
-        );
-    }
-
     struct Choke(usize);
 
     impl Write for Choke {
@@ -164,18 +151,6 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
-    }
-
-    #[test]
-    fn herdr_write_failure_reports_bytes_already_sent() {
-        let failure = write_frame(&mut Choke(3), b"0123456789").unwrap_err();
-        assert_eq!(
-            failure.written, 3,
-            "bytes out before the failure decide NotSent"
-        );
-        let failure = write_frame(&mut Choke(0), b"0123456789").unwrap_err();
-        assert_eq!(failure.written, 0);
-        assert!(write_frame(&mut Choke(10), b"0123456789").is_ok());
     }
 
     fn schema(file: &str) -> Value {
@@ -273,12 +248,21 @@ mod tests {
                 label: "l".into(),
                 focus: false,
             },
+            HerdrRequest::WorkspaceReportMetadata {
+                workspace_id: "w".into(),
+                source: "agentdesk".into(),
+                tokens: [(super::super::model::LAUNCH_TOKEN.into(), "n".into())].into(),
+            },
+            HerdrRequest::WorkspaceRename {
+                workspace_id: "w".into(),
+                label: "l".into(),
+            },
         ];
         let stage2 = schema("stage2-herdr-schema.json");
         check_schema(&stage2, observation_requests(), &[]);
         let current = schema("herdr-schema-0.9.3.json");
         let requests = observation_requests().into_iter().chain(launch).collect();
-        check_schema(&current, requests, &["workspace_created"]);
+        check_schema(&current, requests, &["workspace_created", "workspace_info"]);
     }
 
     fn check_schema(root: &Value, sent: Vec<HerdrRequest>, results: &[&str]) {

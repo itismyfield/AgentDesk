@@ -488,9 +488,17 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         let killed_now = if preserve_for_test {
             false
         } else if crate::services::platform::tmux::has_session(kill_target) {
-            crate::services::session_host::TmuxHost
-                .kill(kill_target, &format!("explicit cleanup via {reason}"))
+            adk_runtime::services::provider_teardown::kill_tmux_preserving_claude_end(
+                kill_target,
+                &format!("explicit cleanup via {reason}"),
+            )
         } else {
+            #[cfg(unix)]
+            if tmux_was_alive {
+                adk_runtime::services::provider_teardown::preserve_claude_end_before_missing_cleanup(
+                    kill_target,
+                );
+            }
             tmux_was_alive
         };
         // Delete persistent + legacy session temp files alongside the kill

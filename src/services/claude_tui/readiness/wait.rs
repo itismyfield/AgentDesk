@@ -1,4 +1,5 @@
 use super::super::input::{PreparationHold, PromptReadinessKind};
+use super::watched::{ConfirmedTurn, Watched};
 use super::{CHANGED, Expiry, Proof, Unproven, ledger, observe};
 use crate::services::provider::{CancelToken, cancel_requested};
 use std::path::Path;
@@ -9,12 +10,33 @@ use std::time::{Duration, Instant};
 pub(crate) struct Stopped {
     pub(crate) error: String,
     pub(crate) unproven: Option<Unproven>,
+    pub(crate) turn: Option<ConfirmedTurn>,
 }
+const TIMEOUT: &str =
+    "timeout waiting for claude tui current Idle/SessionStart evidence and empty composer";
+
 impl From<String> for Stopped {
     fn from(error: String) -> Self {
         Self {
             error,
             unproven: None,
+            turn: None,
+        }
+    }
+}
+
+impl Stopped {
+    fn at_owner_deadline(watched: &mut Watched) -> Self {
+        match watched.expired(|| None) {
+            Expiry::ConfirmedTurn(turn) => Self::waiting_for_turn(turn),
+            _ => PreparationHold::OWNER_READINESS_DEADLINE.to_string().into(),
+        }
+    }
+
+    fn waiting_for_turn(turn: ConfirmedTurn) -> Self {
+        Self {
+            turn: Some(turn),
+            ..TIMEOUT.to_string().into()
         }
     }
 }
@@ -48,22 +70,16 @@ pub(crate) fn prepare(
         if !std::mem::take(&mut observe_first)
             && owner_deadline.is_some_and(|due| Instant::now() >= due)
         {
-            return Err(PreparationHold::OWNER_READINESS_DEADLINE.to_string().into());
+            return Err(Stopped::at_owner_deadline(&mut watched));
         }
         let revision = ledger().revision;
         let dialog_pending = dialogs.poll(session, cancel)?;
-        if !dialog_pending
-            && let Some(proof) = observe(session, path)
-            && (readiness == PromptReadinessKind::ProvenWarmFollowup
-                || super::super::host_input::observe_draft(session)
-                    .as_deref()
-                    .is_some_and(|capture| composer_prepared(session, capture)))
-        {
+        if !dialog_pending && let Some(proof) = observe(session, path) {
             return Ok(proof);
         }
         if Instant::now() >= deadline {
             if owner_deadline.is_some_and(|due| Instant::now() >= due) {
-                return Err(PreparationHold::OWNER_READINESS_DEADLINE.to_string().into());
+                return Err(Stopped::at_owner_deadline(&mut watched));
             }
             let unproven =
                 match watched.expired(|| super::super::host_input::observe_draft(session)) {
@@ -72,11 +88,12 @@ pub(crate) fn prepare(
                         continue;
                     }
                     Expiry::Unproven(end) => Some(end),
+                    Expiry::ConfirmedTurn(turn) => return Err(Stopped::waiting_for_turn(turn)),
                     Expiry::Waits(_) => None,
                 };
             return Err(Stopped {
-                error: "timeout waiting for claude tui current Idle/SessionStart evidence and empty composer".into(),
                 unproven,
+                ..TIMEOUT.to_string().into()
             });
         }
         let state = ledger();
@@ -90,24 +107,4 @@ pub(crate) fn prepare(
             )
             .unwrap_or_else(|e| e.into_inner());
     }
-}
-
-// Existing managed stash authority may park a draft; source readiness is still required first.
-fn composer_prepared(session: &str, capture: &str) -> bool {
-    if super::empty_draft(capture) {
-        return true;
-    }
-    #[cfg(unix)]
-    if let Some((fence, context)) = super::super::submission_fence::idle_stash_scope()
-        && context.available
-        && context.target == session
-        && fence.idle_stash_admits(session)
-        && (fence.stash_any_channel()
-            || super::super::busy_inject::stash_enabled(Some(context.channel)))
-    {
-        return super::super::busy_inject::screen::parkable(capture);
-    }
-    #[cfg(not(unix))]
-    let _ = session;
-    false
 }

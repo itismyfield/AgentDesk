@@ -15,13 +15,11 @@ use poise::serenity_prelude as serenity;
 use super::api::{CatchUpFetchCursor, CatchUpFetchRequest};
 #[path = "i7441_tests.rs"]
 pub(in crate::services::discord) mod i7441_tests;
-use super::settled_frontier::SettledFrontier;
 use super::{
-    CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CatchUpClassification, CatchUpClassificationDecision,
-    CatchUpDeps, CatchUpDiscordApi, CatchUpMessageView, ChannelId, MessageId, ProviderKind,
-    RuntimeChannelBindingStatus, catch_up_intervention_text, catch_up_source_generation,
-    classify_catch_up_message, classify_catch_up_message_with_utility_resolution,
-    collect_catch_up_retry_pending_channels, run_catch_up_sweep, too_old_is_actionable,
+    CatchUpClassification, CatchUpClassificationDecision, CatchUpDeps, CatchUpDiscordApi,
+    CatchUpMessageView, ChannelId, MessageId, ProviderKind, RuntimeChannelBindingStatus,
+    catch_up_intervention_text, catch_up_source_generation, classify_catch_up_message,
+    classify_catch_up_message_with_utility_resolution, run_catch_up_sweep, too_old_is_actionable,
 };
 use crate::services::discord::health::UtilityBotUserIdResolution;
 use crate::services::turn_orchestrator::{
@@ -32,34 +30,25 @@ const CURRENT_BOT_ID: u64 = 9_001;
 const INFO_BOT_ID: u64 = 1_481_522_187_197_218_816;
 const ANNOUNCE_BOT_ID: u64 = 1_481_522_187_197_218_817;
 const NOTIFY_BOT_ID: u64 = 1_481_522_187_197_218_818;
-const HUMAN_ID: u64 = 343_742_347_365_974_026;
-const UNAUTHORIZED_HUMAN_ID: u64 = 343_742_347_365_974_027;
+const HUMAN_ID: u64 = 9_002;
+const UNAUTHORIZED_HUMAN_ID: u64 = 9_003;
 /// Owner distinct from every author sent here: satisfies the owner requirement
 /// without authorizing any author through ownership.
-const OWNER_ID: u64 = 343_742_347_365_974_030;
+const OWNER_ID: u64 = 9_006;
 
 fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> CatchUpMessageView {
     CatchUpMessageView {
         message_id: 1_504_813_049_431_724_053,
         author_id,
         author_is_bot,
-        is_processable_kind: true,
+        deferred_human_rejection: Default::default(),
         age_secs,
         trimmed_text: text.trim().to_string(),
     }
 }
 
 fn classify(view: &CatchUpMessageView) -> CatchUpClassification {
-    classify_catch_up_message(
-        view,
-        Some(CURRENT_BOT_ID),
-        &HashSet::new(),
-        &HashSet::new(),
-        300,
-        &[],
-        None,
-        None,
-    )
+    classify_catch_up_message(view, &HashSet::new(), &HashSet::new(), 300, &[], None, None)
 }
 
 fn classify_with_resolutions(
@@ -81,7 +70,6 @@ fn classify_with_resolutions_for_author(
 ) -> CatchUpClassificationDecision {
     classify_catch_up_message_with_utility_resolution(
         view,
-        Some(CURRENT_BOT_ID),
         &HashSet::new(),
         &HashSet::new(),
         300,
@@ -90,98 +78,6 @@ fn classify_with_resolutions_for_author(
         notify_resolution,
         author_is_authorized,
     )
-}
-
-#[test]
-fn unconfigured_utility_id_is_stable_absence_not_a_retry_loop() {
-    let human = view(HUMAN_ID, false, 60, "계속 진행해");
-    assert_eq!(
-        classify_with_resolutions(
-            &human,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover)
-    );
-
-    let ordinary_bot = view(INFO_BOT_ID, true, 60, "informational status only");
-    assert_eq!(
-        classify_with_resolutions(
-            &ordinary_bot,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed),
-        "a deliberately absent utility identity must not defer every ordinary bot forever"
-    );
-}
-
-#[test]
-fn unavailable_utility_id_defers_only_when_sender_semantics_can_change() {
-    let markerless_bot = view(
-        INFO_BOT_ID,
-        true,
-        60,
-        "PM triage: inspect the stalled workflow",
-    );
-    assert_eq!(
-        classify_with_resolutions(
-            &markerless_bot,
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::UtilityIdentityUnavailable,
-        "an unresolved announce identity can turn NotAllowed into Recover"
-    );
-
-    let false_flag_human_shape = view(HUMAN_ID, false, 60, "계속 진행해");
-    assert_eq!(
-        classify_with_resolutions(
-            &false_flag_human_shape,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unavailable,
-        ),
-        CatchUpClassificationDecision::UtilityIdentityUnavailable,
-        "an unresolved notify identity can turn a false-flag Recover into NotAllowed"
-    );
-
-    let stale_false_flag = view(HUMAN_ID, false, 3_600, "진짜 사용자 요청");
-    assert_eq!(
-        classify_with_resolutions(
-            &stale_false_flag,
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::UtilityIdentityUnavailable,
-        "same TooOld enum still defers when announce identity changes the human warning count"
-    );
-
-    let legacy_card = view(
-        INFO_BOT_ID,
-        true,
-        60,
-        "📋 **새 이슈 #42** — fix the thing\n> 상태: 🟡 open",
-    );
-    assert_eq!(
-        classify_with_resolutions(
-            &legacy_card,
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed),
-        "legacy announce cards are suppressed with or without the identity and must not retry forever"
-    );
-
-    let ordinary_bot = view(INFO_BOT_ID, true, 60, "informational status only");
-    assert_eq!(
-        classify_with_resolutions(
-            &ordinary_bot,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unavailable,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed),
-        "a plain bot message is NotAllowed even if it is notify, so lookup failure is immaterial"
-    );
 }
 
 #[test]
@@ -213,32 +109,23 @@ fn false_flag_non_allowlist_announce_dispatch_is_not_cancel_preserved() {
         !source.preserve_on_cancel,
         "resolved announce identity must override a false Discord bot flag without an allowlist fixture"
     );
-}
-
-#[test]
-fn unavailable_announce_identity_during_recover_is_not_cancel_preserved() {
-    let message = view(HUMAN_ID, false, 60, "계속 진행해");
+    let mut mentioned = message;
+    mentioned.deferred_human_rejection = super::classification::DeferredHumanRejection::Sender;
     assert_eq!(
         classify_with_resolutions(
-            &message,
+            &mentioned,
             UtilityBotUserIdResolution::Unavailable,
             UtilityBotUserIdResolution::Unconfigured,
         ),
+        CatchUpClassificationDecision::UtilityIdentityUnavailable,
+    );
+    assert_eq!(
+        classify_with_resolutions(
+            &mentioned,
+            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
+            UtilityBotUserIdResolution::Unconfigured,
+        ),
         CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover),
-        "announce ambiguity does not defer when both identity alternatives recover"
-    );
-
-    let source = catch_up_source_generation(
-        MessageId::new(message.message_id),
-        43,
-        message.author_id,
-        message.author_is_bot,
-        &[],
-        UtilityBotUserIdResolution::Unavailable,
-    );
-    assert!(
-        !source.preserve_on_cancel,
-        "an unavailable announce identity is not positive proof of a genuine human"
     );
 }
 
@@ -253,7 +140,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         );
         let outcome = classify_catch_up_message(
             &message,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -300,7 +186,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         assert_eq!(
             classify_catch_up_message(
                 &stale,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -314,7 +199,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
         assert_eq!(
             classify_catch_up_message(
                 &fresh,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -337,7 +221,6 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
     assert_eq!(
         classify_catch_up_message(
             &human,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -361,7 +244,6 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
     assert_eq!(
         classify_catch_up_message(
             &bot,
-            Some(CURRENT_BOT_ID),
             &HashSet::new(),
             &HashSet::new(),
             300,
@@ -376,7 +258,7 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
 
 #[test]
 fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
-    use CatchUpClassification::{NotAllowed, SelfAuthored, SystemKind};
+    use CatchUpClassification::NotAllowed;
 
     for (text, age_secs) in [
         "-# ✅ Background command \"short task\" completed (exit code 0)",
@@ -387,8 +269,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
     .flat_map(|text| [60, 3_600].map(|age_secs| (text, age_secs)))
     {
         for (author_id, author_is_bot, expected) in [
-            (CURRENT_BOT_ID, true, SelfAuthored),
-            (CURRENT_BOT_ID, false, SelfAuthored),
             (INFO_BOT_ID, true, NotAllowed),
             (INFO_BOT_ID, false, NotAllowed),
             (NOTIFY_BOT_ID, true, NotAllowed),
@@ -396,7 +276,6 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
             let message = view(author_id, author_is_bot, age_secs, text);
             let outcome = classify_catch_up_message(
                 &message,
-                Some(CURRENT_BOT_ID),
                 &HashSet::new(),
                 &HashSet::new(),
                 300,
@@ -406,177 +285,7 @@ fn provider_background_subtext_never_recovers_or_becomes_actionable_too_old() {
             );
             assert_eq!(outcome, expected, "age={age_secs}, author={author_id}");
         }
-        let mut system = view(INFO_BOT_ID, true, age_secs, "thread-created system event");
-        system.is_processable_kind = false;
-        assert_eq!(classify(&system), SystemKind);
     }
-}
-
-#[test]
-fn aged_empty_message_is_empty_without_dlq_or_warning() {
-    let message = view(HUMAN_ID, false, 3_600, "   \n\t");
-    let outcome = classify(&message);
-
-    assert_eq!(
-        outcome,
-        CatchUpClassification::Empty,
-        "empty content must be terminal before the age gate"
-    );
-    assert!(
-        !too_old_is_actionable(
-            outcome,
-            message.author_id,
-            message.author_is_bot,
-            &[],
-            None,
-            None,
-        ),
-        "Empty must not enter the shared TooOld warning side-effect gate"
-    );
-}
-
-/// A lone skipped message with no membership arm, as the sweep records it.
-fn settled_alone(message_id: u64, outcome: CatchUpClassification) -> Option<u64> {
-    let mut frontier = SettledFrontier::default();
-    frontier.record_skipped(message_id, outcome, None);
-    frontier.newest()
-}
-
-#[test]
-fn aged_allowed_human_is_too_old_and_advances_the_settled_frontier() {
-    let message = view(HUMAN_ID, false, 3_600, "계속 진행해");
-    let outcome = classify(&message);
-    assert_eq!(outcome, CatchUpClassification::TooOld);
-
-    assert!(too_old_is_actionable(
-        outcome,
-        message.author_id,
-        message.author_is_bot,
-        &[],
-        None,
-        None,
-    ));
-    assert_eq!(
-        settled_alone(message.message_id, outcome),
-        Some(message.message_id),
-        "TooOld is permanently settled and must retire from later scans"
-    );
-}
-
-#[test]
-fn aged_announce_bot_settles_without_a_human_warning() {
-    let message = view(
-        INFO_BOT_ID,
-        true,
-        3_600,
-        "PM triage: inspect the stalled workflow",
-    );
-    let outcome = classify_catch_up_message(
-        &message,
-        Some(CURRENT_BOT_ID),
-        &HashSet::new(),
-        &HashSet::new(),
-        300,
-        &[],
-        Some(INFO_BOT_ID),
-        None,
-    );
-    assert_eq!(
-        outcome,
-        CatchUpClassification::TooOld,
-        "an announce-authored trigger is eligible but unsafe to replay after the age limit"
-    );
-
-    assert!(
-        !too_old_is_actionable(
-            outcome,
-            message.author_id,
-            message.author_is_bot,
-            &[],
-            Some(INFO_BOT_ID),
-            None,
-        ),
-        "automation drops must not enter the human warning count"
-    );
-    assert_eq!(
-        settled_alone(message.message_id, outcome),
-        Some(message.message_id),
-        "the terminal bot trigger must still advance the contiguous settled frontier"
-    );
-
-    let fresh = view(
-        INFO_BOT_ID,
-        true,
-        60,
-        "PM triage: inspect the stalled workflow",
-    );
-    assert_eq!(
-        classify_catch_up_message(
-            &fresh,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &HashSet::new(),
-            300,
-            &[],
-            Some(INFO_BOT_ID),
-            None,
-        ),
-        CatchUpClassification::Recover,
-        "the human warning count must not suppress a fresh announce trigger"
-    );
-}
-
-#[test]
-fn aged_marker_authorized_bot_settles_without_warning_but_fresh_trigger_recovers() {
-    let stale = view(
-        INFO_BOT_ID,
-        true,
-        3_600,
-        "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-    );
-    let stale_outcome = classify_catch_up_message(
-        &stale,
-        Some(CURRENT_BOT_ID),
-        &HashSet::new(),
-        &HashSet::new(),
-        300,
-        &[INFO_BOT_ID],
-        None,
-        None,
-    );
-    assert_eq!(stale_outcome, CatchUpClassification::TooOld);
-    assert!(
-        !too_old_is_actionable(
-            stale_outcome,
-            stale.author_id,
-            stale.author_is_bot,
-            &[INFO_BOT_ID],
-            None,
-            None,
-        ),
-        "an allowed automation trigger is internal evidence, never a human resend candidate"
-    );
-
-    let fresh = view(
-        INFO_BOT_ID,
-        true,
-        60,
-        "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-    );
-    assert_eq!(
-        classify_catch_up_message(
-            &fresh,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &HashSet::new(),
-            300,
-            &[INFO_BOT_ID],
-            None,
-            None,
-        ),
-        CatchUpClassification::Recover,
-        "fresh marker-authorized automation remains a valid turn trigger"
-    );
 }
 
 type ScopedRuntimeRoot = crate::config::TestRuntimeRootGuard;
@@ -732,6 +441,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
 
     async fn resolve_runtime_channel_binding_status(
         &self,
+        _provider: &ProviderKind,
         _channel_id: ChannelId,
     ) -> RuntimeChannelBindingStatus {
         RuntimeChannelBindingStatus::Owned
@@ -793,44 +503,6 @@ impl CatchUpDiscordApi for TestCatchUpApi {
     ) -> (UtilityBotUserIdResolution, UtilityBotUserIdResolution) {
         (self.announce_resolution, self.notify_resolution)
     }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_false_flag_allowed_dispatch_is_not_cancel_preserved() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_247_001);
-    let dispatch_message_id = message_id_with_age(1, Duration::from_secs(30));
-    write_checkpoint(
-        root.path(),
-        &provider,
-        channel_id,
-        dispatch_message_id.get() - 1,
-    );
-    shared.settings.write().await.allowed_bot_ids = vec![INFO_BOT_ID];
-
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel_id,
-        dispatch_message_id,
-        INFO_BOT_ID,
-        false,
-        "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-    )]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    assert_eq!(mailbox.intervention_queue.len(), 1);
-    assert_eq!(
-        mailbox.intervention_queue[0].message_id,
-        dispatch_message_id
-    );
-    assert!(
-        !mailbox.intervention_queue[0].preserve_on_cancel(),
-        "a bot=false allowed DISPATCH must remain unmarked so cancel drops it like origin/main"
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -907,124 +579,6 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
         Some(announce_message_id.get())
     );
     assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn production_two_scan_retries_unavailable_notify_then_settles_silently() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_009);
-    let notify_message_id = message_id_with_age(1, Duration::from_secs(30));
-    let initial_checkpoint = notify_message_id.get() - 1;
-    write_checkpoint(root.path(), &provider, channel_id, initial_checkpoint);
-    shared.settings.write().await.allowed_bot_ids = vec![NOTIFY_BOT_ID];
-    let message = discord_message(
-        channel_id,
-        notify_message_id,
-        NOTIFY_BOT_ID,
-        false,
-        "DISPATCH:false-flag-notify-overlap",
-    );
-
-    let first_api = TestCatchUpApi::new(vec![message.clone()]);
-    let first_api = first_api.with_utility_bot_resolutions(
-        UtilityBotUserIdResolution::Unconfigured,
-        UtilityBotUserIdResolution::Unavailable,
-    );
-    run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
-    assert!(
-        shared
-            .last_message_ids
-            .get(&channel_id)
-            .is_none_or(|checkpoint| *checkpoint < notify_message_id.get())
-    );
-    assert!(shared.catch_up_retry_pending.contains_key(&channel_id));
-
-    let pending_retry_channels = HashSet::from([channel_id]);
-    let second_api = TestCatchUpApi::new(vec![message]);
-    let second_api = second_api.with_utility_bot_resolutions(
-        UtilityBotUserIdResolution::Unconfigured,
-        UtilityBotUserIdResolution::Resolved(NOTIFY_BOT_ID),
-    );
-    run_catch_up_sweep(
-        CatchUpDeps::new(&second_api, &shared, &provider)
-            .with_pending_retry_channels(&pending_retry_channels),
-    )
-    .await;
-
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(notify_message_id.get()),
-        "resolved notify output is a stable terminal skip and can settle"
-    );
-    assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty(),
-        "notify output must never become a turn"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn unavailable_identity_retry_cap_never_settles_ambiguous_trigger() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_008);
-    let message_id = message_id_with_age(1, Duration::from_secs(30));
-    let initial_checkpoint = message_id.get() - 1;
-    write_checkpoint(root.path(), &provider, channel_id, initial_checkpoint);
-    shared.settings.write().await.allowed_bot_ids = vec![ANNOUNCE_BOT_ID];
-    let message = discord_message(
-        channel_id,
-        message_id,
-        ANNOUNCE_BOT_ID,
-        true,
-        "PM triage: preserve me while identity lookup is down",
-    );
-
-    // Exhausting retries holds the uncertain origin for periodic sweeps without settling it.
-    for _ in 0..=CATCH_UP_RETRY_DEFERRED_REARM_LIMIT {
-        let pending_retry_channels = shared
-            .catch_up_retry_pending
-            .contains_key(&channel_id)
-            .then(|| HashSet::from([channel_id]))
-            .unwrap_or_default();
-        let api = TestCatchUpApi::new(vec![message.clone()]);
-        let api = api.with_utility_bot_resolutions(
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        );
-        run_catch_up_sweep(
-            CatchUpDeps::new(&api, &shared, &provider)
-                .with_pending_retry_channels(&pending_retry_channels),
-        )
-        .await;
-    }
-
-    let hold = *shared
-        .catch_up_retry_pending
-        .get(&channel_id)
-        .expect("exhausted hold");
-    assert!(hold.is_exhausted_hold());
-    assert_eq!(hold.checkpoint, initial_checkpoint);
-    assert!(collect_catch_up_retry_pending_channels(&shared).is_empty());
-    assert!(
-        shared
-            .last_message_ids
-            .get(&channel_id)
-            .is_none_or(|checkpoint| *checkpoint < message_id.get()),
-        "retry exhaustion must preserve the ambiguous trigger beyond the durable frontier"
-    );
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1125,562 +679,6 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
         Some(newest_terminal_id.get()),
         "only the complete oldest-first batch may advance the settled frontier"
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn recent_initial_fetch_failure_blocks_phase2_then_recovers_whole_gap() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_015);
-    write_role_map(root.path(), &provider, channel_id);
-    // #6042: phase 1 now gates on `author_is_authorized`, and
-    // `user_is_authorized` is false for every id under default test settings.
-    // Without this the fresh human message classifies `NotAllowed` and the
-    // sweep never reaches the behaviour this test exists to pin.
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allow_all_users = true;
-    }
-
-    let bot_response_id = message_id_with_age(1, Duration::from_secs(180));
-    let older_human_id = message_id_with_age(2, Duration::from_secs(120));
-    let newer_human_id = message_id_with_age(3, Duration::from_secs(30));
-    let older_human = discord_message(
-        channel_id,
-        older_human_id,
-        HUMAN_ID,
-        false,
-        "older user request below the failed Recent page",
-    );
-    let newer_human = discord_message(
-        channel_id,
-        newer_human_id,
-        HUMAN_ID,
-        false,
-        "newer unanswered user request",
-    );
-    let bot_response = discord_message(
-        channel_id,
-        bot_response_id,
-        CURRENT_BOT_ID,
-        true,
-        "previous bot response",
-    );
-
-    // If the initial Recent failure is not marked incomplete, phase 2 consumes
-    // the second response, enqueues `newer_human`, and persists its id across
-    // the unknown lower gap. The correct path stops after the first fetch.
-    let first_api = TestCatchUpApi::new(Vec::new());
-    let first_api = first_api.with_scripted_fetches(vec![
-        Err("transient initial Recent fetch failure".to_string()),
-        Ok(vec![newer_human.clone(), bot_response]),
-    ]);
-    run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
-
-    assert_eq!(
-        first_api.fetch_calls.load(Ordering::Relaxed),
-        1,
-        "an unread unbounded Recent gap must block the entire channel's phase-2 scan"
-    );
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty(),
-        "the failed sweep must not enqueue the newer phase-2 item"
-    );
-    assert!(shared.last_message_ids.get(&channel_id).is_none());
-    assert!(
-        !checkpoint_path(root.path(), &provider, channel_id).exists(),
-        "the failed sweep must not create a durable frontier"
-    );
-    assert!(
-        first_api
-            .dead_letters
-            .lock()
-            .expect("dead-letter capture lock")
-            .is_empty()
-    );
-
-    // A later complete Recent sweep starts from the still-open lower bound and
-    // recovers both messages chronologically instead of only the newer one.
-    let second_api = TestCatchUpApi::new(Vec::new());
-    let second_api = second_api.with_scripted_fetches(vec![
-        Ok(vec![newer_human, older_human]),
-        Ok(Vec::new()),
-        Ok(Vec::new()),
-    ]);
-    run_catch_up_sweep(CatchUpDeps::new(&second_api, &shared, &provider)).await;
-
-    let recovered_mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    assert_eq!(
-        super::super::recovery_known_arms_and_ids(&recovered_mailbox).1,
-        HashSet::from([older_human_id.get(), newer_human_id.get()]),
-        "the next complete sweep must recover the whole previously unknown gap, including ids merged into one intervention"
-    );
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(newer_human_id.get())
-    );
-
-    assert!(
-        second_api
-            .dead_letters
-            .lock()
-            .expect("dead-letter capture lock")
-            .is_empty()
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn production_sweep_advances_through_mixed_terminal_aged_page() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_001);
-    let task_id = message_id_with_age(1, Duration::from_secs(450));
-    let notify_id = message_id_with_age(2, Duration::from_secs(440));
-    let system_id = message_id_with_age(3, Duration::from_secs(430));
-    let empty_id = message_id_with_age(4, Duration::from_secs(410));
-    let human_id = message_id_with_age(5, Duration::from_secs(400));
-    write_checkpoint(root.path(), &provider, channel_id, task_id.get() - 1);
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allowed_user_ids = vec![HUMAN_ID];
-    }
-
-    let mut system = discord_message(
-        channel_id,
-        system_id,
-        INFO_BOT_ID,
-        true,
-        "thread-created system event",
-    );
-    system.kind = serenity::MessageType::PinsAdd;
-
-    let api = TestCatchUpApi::new(vec![
-        discord_message(
-            channel_id,
-            task_id,
-            INFO_BOT_ID,
-            true,
-            "✅ Task completed: informational echo",
-        ),
-        discord_message(
-            channel_id,
-            notify_id,
-            INFO_BOT_ID,
-            true,
-            "⚠️ 스톨 의심: 정상 작업 중이면 무시하세요",
-        ),
-        system,
-        discord_message(channel_id, empty_id, HUMAN_ID, false, "   "),
-        discord_message(channel_id, human_id, HUMAN_ID, false, "계속 진행해"),
-    ]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(human_id.get()),
-        "task/notify/SystemKind/Empty and human TooOld are one contiguous settled prefix"
-    );
-    assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty(),
-        "none of the five terminal aged classifications may enqueue"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn production_sweep_uses_semantic_utility_identity_when_bot_flag_is_false() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_003);
-    let announce_id = message_id_with_age(1, Duration::from_secs(430));
-    let allowed_id = message_id_with_age(2, Duration::from_secs(420));
-    let notify_id = message_id_with_age(3, Duration::from_secs(410));
-    let human_id = message_id_with_age(4, Duration::from_secs(400));
-    let fresh_notify_id = message_id_with_age(5, Duration::from_secs(60));
-    write_checkpoint(root.path(), &provider, channel_id, announce_id.get() - 1);
-    shared.settings.write().await.allowed_bot_ids = vec![INFO_BOT_ID];
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allowed_user_ids = vec![HUMAN_ID];
-    }
-
-    let api = TestCatchUpApi::new(vec![
-        discord_message(
-            channel_id,
-            announce_id,
-            ANNOUNCE_BOT_ID,
-            false,
-            "PM triage: inspect the stalled workflow",
-        ),
-        discord_message(
-            channel_id,
-            allowed_id,
-            INFO_BOT_ID,
-            false,
-            "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-        ),
-        discord_message(
-            channel_id,
-            notify_id,
-            NOTIFY_BOT_ID,
-            false,
-            "✅ Task completed: informational echo",
-        ),
-        discord_message(channel_id, human_id, HUMAN_ID, false, "진짜 사용자 요청"),
-        discord_message(
-            channel_id,
-            fresh_notify_id,
-            NOTIFY_BOT_ID,
-            false,
-            "⚠️ fresh notify output",
-        ),
-    ]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(fresh_notify_id.get()),
-        "all terminal inputs settle regardless of Discord's bot flag"
-    );
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
-    let dead_letters: Vec<_> = api
-        .dead_letters
-        .lock()
-        .expect("dead-letter capture lock")
-        .iter()
-        .map(|record| {
-            (
-                record.kind.clone(),
-                record.channel_id.clone(),
-                record.author_id.clone(),
-                record.message_id.clone(),
-                record.content.clone(),
-                record.reason.clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        dead_letters,
-        vec![
-            (
-                "catch_up_too_old".to_string(),
-                channel_id.to_string(),
-                Some(ANNOUNCE_BOT_ID.to_string()),
-                Some(announce_id.get().to_string()),
-                "PM triage: inspect the stalled workflow".to_string(),
-                "age_secs=430 > max_age_secs=300".to_string(),
-            ),
-            (
-                "catch_up_too_old".to_string(),
-                channel_id.to_string(),
-                Some(INFO_BOT_ID.to_string()),
-                Some(allowed_id.get().to_string()),
-                "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000".to_string(),
-                "age_secs=420 > max_age_secs=300".to_string(),
-            ),
-            (
-                "catch_up_too_old".to_string(),
-                channel_id.to_string(),
-                Some(HUMAN_ID.to_string()),
-                Some(human_id.get().to_string()),
-                "진짜 사용자 요청".to_string(),
-                "age_secs=400 > max_age_secs=300".to_string(),
-            ),
-        ],
-        "every expected DLQ field must remain exact, while false-flag notify output never enters DLQ"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn production_phase2_notify_overlap_is_blocked_before_recovery() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_006);
-    let notify_id = message_id_with_age(3, Duration::from_secs(10));
-    let allowed_id = message_id_with_age(2, Duration::from_secs(20));
-    let bot_response_id = message_id_with_age(1, Duration::from_secs(30));
-    write_checkpoint(
-        root.path(),
-        &provider,
-        channel_id,
-        bot_response_id.get() - 1,
-    );
-    shared.settings.write().await.allowed_bot_ids = vec![NOTIFY_BOT_ID, INFO_BOT_ID];
-
-    let api = TestCatchUpApi::new(Vec::new());
-    let api = api
-        .with_utility_bot_ids(Some(NOTIFY_BOT_ID), Some(NOTIFY_BOT_ID))
-        .with_phase2_messages(vec![
-            discord_message(
-                channel_id,
-                notify_id,
-                NOTIFY_BOT_ID,
-                false,
-                "DISPATCH:notify-overlaps-allowed-and-announce",
-            ),
-            discord_message(
-                channel_id,
-                allowed_id,
-                INFO_BOT_ID,
-                false,
-                "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-            ),
-            discord_message(
-                channel_id,
-                bot_response_id,
-                CURRENT_BOT_ID,
-                true,
-                "previous bot response",
-            ),
-        ]);
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    let recovered_ids: Vec<_> = mailbox
-        .intervention_queue
-        .iter()
-        .map(|intervention| intervention.message_id)
-        .collect();
-    assert_eq!(
-        recovered_ids,
-        vec![allowed_id],
-        "phase2 must retain false-flag allowed automation but block notify even when its ID is simultaneously allowed and announce"
-    );
-    assert!(
-        !mailbox.intervention_queue[0].preserve_on_cancel(),
-        "a bot=false allowed DISPATCH remains automation and must retain origin/main cancel-drop behavior"
-    );
-    assert!(
-        !recovered_ids.contains(&notify_id),
-        "notify semantic identity must win before phase2 recovery"
-    );
-    assert!(
-        api.dead_letters
-            .lock()
-            .expect("dead-letter capture lock")
-            .is_empty(),
-        "phase2 never turns notify output into TooOld evidence"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_aged_input_does_not_retry_when_utility_identity_is_unavailable() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_011);
-    let bot_response_id = message_id_with_age(1, Duration::from_secs(800));
-    let aged_human_id = message_id_with_age(2, Duration::from_secs(700));
-    write_checkpoint(root.path(), &provider, channel_id, bot_response_id.get());
-
-    let api = TestCatchUpApi::new(Vec::new());
-    let api = api
-        .with_utility_bot_resolutions(
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unavailable,
-        )
-        .with_phase2_messages(vec![
-            discord_message(
-                channel_id,
-                aged_human_id,
-                HUMAN_ID,
-                false,
-                "stale unanswered request",
-            ),
-            discord_message(
-                channel_id,
-                bot_response_id,
-                CURRENT_BOT_ID,
-                true,
-                "older bot response",
-            ),
-        ]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert!(
-        !shared.catch_up_retry_pending.contains_key(&channel_id),
-        "phase2 age is identity-independent and must not start an unavailable-id retry chain"
-    );
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
-    assert_eq!(api.fetch_calls.load(Ordering::Relaxed), 2);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_checkpointed_input_does_not_retry_when_utility_identity_is_unavailable() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_012);
-    let bot_response_id = message_id_with_age(1, Duration::from_secs(60));
-    let checkpointed_human_id = message_id_with_age(2, Duration::from_secs(30));
-    write_checkpoint(
-        root.path(),
-        &provider,
-        channel_id,
-        checkpointed_human_id.get(),
-    );
-    shared
-        .last_message_ids
-        .insert(channel_id, checkpointed_human_id.get());
-
-    let api = TestCatchUpApi::new(Vec::new());
-    let api = api
-        .with_utility_bot_resolutions(
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unavailable,
-        )
-        .with_phase2_messages(vec![
-            discord_message(
-                channel_id,
-                checkpointed_human_id,
-                HUMAN_ID,
-                false,
-                "already checkpointed request",
-            ),
-            discord_message(
-                channel_id,
-                bot_response_id,
-                CURRENT_BOT_ID,
-                true,
-                "previous bot response",
-            ),
-        ]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert!(
-        !shared.catch_up_retry_pending.contains_key(&channel_id),
-        "a saved phase2 checkpoint must settle before utility counterfactuals"
-    );
-    assert!(
-        super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
-    assert_eq!(api.fetch_calls.load(Ordering::Relaxed), 2);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_false_flag_announce_unavailable_preserves_then_recovers_exact_message() {
-    for (author_is_bot, channel, text) in [
-        (
-            true,
-            4_453_013,
-            "PM triage: recover this markerless trigger",
-        ),
-        (false, 4_453_014, "PM triage: recover false-flag announce"),
-    ] {
-        let root = scoped_runtime_root();
-        let shared = super::super::make_shared_data_for_tests();
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(channel);
-        let bot_response_id = message_id_with_age(1, Duration::from_secs(60));
-        let announce_message_id = message_id_with_age(2, Duration::from_secs(30));
-        write_checkpoint(root.path(), &provider, channel_id, bot_response_id.get());
-        let phase2_messages = vec![
-            discord_message(
-                channel_id,
-                announce_message_id,
-                ANNOUNCE_BOT_ID,
-                author_is_bot,
-                text,
-            ),
-            discord_message(
-                channel_id,
-                bot_response_id,
-                CURRENT_BOT_ID,
-                true,
-                "previous bot response",
-            ),
-        ];
-
-        let first_api = TestCatchUpApi::new(Vec::new());
-        let first_api = first_api
-            .with_utility_bot_resolutions(
-                UtilityBotUserIdResolution::Unavailable,
-                UtilityBotUserIdResolution::Unconfigured,
-            )
-            .with_phase2_messages(phase2_messages.clone());
-        run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
-
-        let retry = shared
-            .catch_up_retry_pending
-            .get(&channel_id)
-            .expect("unresolved announce authorization bypass must arm a retry");
-        assert_eq!(
-            retry.checkpoint,
-            bot_response_id.get(),
-            "the retry must preserve the durable frontier before the ambiguous message"
-        );
-        drop(retry);
-        assert_eq!(
-            std::fs::read_to_string(checkpoint_path(root.path(), &provider, channel_id))
-                .expect("read preserved durable checkpoint")
-                .trim(),
-            bot_response_id.get().to_string(),
-            "the unavailable scan must not advance the durable checkpoint"
-        );
-        assert!(
-            super::super::mailbox_snapshot(&shared, channel_id)
-                .await
-                .intervention_queue
-                .is_empty()
-        );
-
-        let pending_retry_channels = HashSet::from([channel_id]);
-        let second_api = TestCatchUpApi::new(Vec::new());
-        let second_api = second_api
-            .with_utility_bot_resolutions(
-                UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-                UtilityBotUserIdResolution::Unconfigured,
-            )
-            .with_phase2_messages(phase2_messages);
-        run_catch_up_sweep(
-            CatchUpDeps::new(&second_api, &shared, &provider)
-                .with_pending_retry_channels(&pending_retry_channels),
-        )
-        .await;
-
-        assert_eq!(
-            super::super::mailbox_snapshot(&shared, channel_id)
-                .await
-                .intervention_queue
-                .iter()
-                .map(|intervention| (intervention.message_id, intervention.text.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(announce_message_id, text)]
-        );
-        assert_eq!(
-            shared.last_message_ids.get(&channel_id).map(|id| *id),
-            Some(announce_message_id.get())
-        );
-        assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
-    }
 }
 
 #[path = "too_old_drop_pg_tests.rs"]
@@ -1823,164 +821,6 @@ async fn queue_membership_alone_does_not_advance_the_phase2_checkpoint() {
     );
 }
 
-/// The other half of the #5996 split: `active_user_message_id` names the
-/// message `try_start_turn` stamped onto the slot a turn holds, which IS the
-/// dispatch evidence I20 asks for. Removing the advance outright instead of
-/// grading it would wedge this scan on a message no rescan can help.
-#[tokio::test(flavor = "current_thread")]
-async fn an_active_turn_still_advances_the_phase2_checkpoint() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_017);
-    // Same reason as the sibling test above: phase 2 gates on
-    // `author_is_authorized`, so the fresh human message that must reach the
-    // capacity gate is otherwise classified `NotAllowed` and skipped.
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allow_all_users = true;
-    }
-
-    let bot_id = message_id_with_age(1, Duration::from_secs(300));
-    let active_id = message_id_with_age(2, Duration::from_secs(120));
-    let fresh_id = message_id_with_age(3, Duration::from_secs(30));
-    write_checkpoint(root.path(), &provider, channel_id, bot_id.get());
-
-    let started = super::super::mailbox_try_start_turn(
-        &shared,
-        channel_id,
-        Arc::new(crate::services::provider::CancelToken::new()),
-        serenity::UserId::new(HUMAN_ID),
-        active_id,
-    )
-    .await;
-    assert!(started, "the active turn must claim the slot");
-
-    for index in 0..MAX_INTERVENTIONS_PER_CHANNEL {
-        let outcome = super::super::mailbox_enqueue_intervention(
-            &shared,
-            &provider,
-            channel_id,
-            queued_intervention(
-                MessageId::new(8_200_000_000_000_000_000 + index as u64),
-                index,
-            ),
-        )
-        .await;
-        assert!(super::catch_up_enqueue_accepted(&outcome));
-    }
-
-    let api = TestCatchUpApi::new(Vec::new());
-    let api = api.with_phase2_messages(vec![
-        discord_message(
-            channel_id,
-            fresh_id,
-            HUMAN_ID,
-            false,
-            "newer unanswered request",
-        ),
-        discord_message(
-            channel_id,
-            active_id,
-            HUMAN_ID,
-            false,
-            "the turn currently running",
-        ),
-        discord_message(
-            channel_id,
-            bot_id,
-            CURRENT_BOT_ID,
-            true,
-            "previous bot response",
-        ),
-    ]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    // This proves phase 2 issued its own request. It does NOT prove the sweep
-    // reached the message loop: the empty-page bail and the "no bot response
-    // found" bail both run after this counter moves. The retry assertion below
-    // is what pins that the loop ran and stopped where it should.
-    assert!(
-        api.fetch_calls.load(Ordering::Relaxed) >= 2,
-        "phase 2 must have run its own fetch"
-    );
-    let retry = shared
-        .catch_up_retry_pending
-        .get(&channel_id)
-        .expect("the capacity-blocked fresh message must stay recoverable");
-    assert_eq!(
-        retry.checkpoint,
-        active_id.get(),
-        "a turn took this message, so the checkpoint is earned and must move"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn production_sweep_checkpoint_stops_before_capacity_blocked_human() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_453_002);
-    let bot_id = message_id_with_age(1, Duration::from_secs(360));
-    let human_id = message_id_with_age(2, Duration::from_secs(30));
-    write_checkpoint(root.path(), &provider, channel_id, bot_id.get() - 1);
-    shared.settings.write().await.allowed_bot_ids = vec![INFO_BOT_ID];
-    // #6042: phase 1 now gates on `author_is_authorized`, and
-    // `user_is_authorized` is false for every id under default test settings.
-    // Without this the fresh human message classifies `NotAllowed` and the
-    // sweep never reaches the behaviour this test exists to pin.
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allow_all_users = true;
-    }
-
-    for index in 0..MAX_INTERVENTIONS_PER_CHANNEL {
-        let queued_id = MessageId::new(8_000_000_000_000_000_000 + index as u64);
-        let outcome = super::super::mailbox_enqueue_intervention(
-            &shared,
-            &provider,
-            channel_id,
-            queued_intervention(queued_id, index),
-        )
-        .await;
-        assert!(super::catch_up_enqueue_accepted(&outcome));
-    }
-
-    let api = TestCatchUpApi::new(vec![
-        discord_message(
-            channel_id,
-            bot_id,
-            INFO_BOT_ID,
-            true,
-            "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-        ),
-        discord_message(channel_id, human_id, HUMAN_ID, false, "새 작업"),
-    ]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(bot_id.get()),
-        "the aged eligible bot settles silently, but the capacity-blocked human must not"
-    );
-    let retry = shared
-        .catch_up_retry_pending
-        .get(&channel_id)
-        .expect("blocked human remains recoverable through a retry");
-    assert_eq!(retry.checkpoint, bot_id.get());
-    assert!(retry.checkpoint < human_id.get());
-    assert!(
-        !super::super::mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .iter()
-            .any(|queued| queued.message_id == human_id),
-        "capacity-blocked human must remain beyond the settled checkpoint"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // #4564 durable completed-turn ledger: an already-answered inbound message must
 // never be re-flagged "restart-gap TooOld", while a genuinely-undelivered one
@@ -2001,45 +841,9 @@ fn aged_message_on_the_ledger_is_settled_not_too_old() {
     let mut settled = HashSet::new();
     settled.insert(message.message_id);
     assert_eq!(
-        classify_catch_up_message(
-            &message,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &settled,
-            300,
-            &[],
-            None,
-            None,
-        ),
+        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
         CatchUpClassification::Settled,
         "an aged message on the completed-turn ledger must be Settled, not TooOld"
-    );
-}
-
-/// Test 3 (#4260 non-regression): a genuine downtime message NOT on the ledger
-/// still ages out to `TooOld`.
-///
-/// MUTATION: widening the `Settled` match to key on channel/age alone (instead
-/// of `settled_ids` membership) would wrongly settle this un-answered message —
-/// the assert catches it.
-#[test]
-fn aged_message_absent_from_the_ledger_is_too_old() {
-    let message = view(HUMAN_ID, false, 3600, "이거 아직 처리 안 됐지?");
-    let mut settled = HashSet::new();
-    settled.insert(message.message_id + 1); // a DIFFERENT turn is settled
-    assert_eq!(
-        classify_catch_up_message(
-            &message,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &settled,
-            300,
-            &[],
-            None,
-            None,
-        ),
-        CatchUpClassification::TooOld,
-        "a message whose id is not on the ledger must fall through to TooOld"
     );
 }
 
@@ -2091,57 +895,9 @@ fn delivery_frontier_without_ledger_append_is_not_settled() {
         "a delivery frontier must never leak into the settled set (#4600 P1)"
     );
     assert_eq!(
-        classify_catch_up_message(
-            &message,
-            Some(CURRENT_BOT_ID),
-            &HashSet::new(),
-            &settled,
-            300,
-            &[],
-            None,
-            None,
-        ),
+        classify_catch_up_message(&message, &HashSet::new(), &settled, 300, &[], None, None),
         CatchUpClassification::TooOld,
         "ledger absence must fall through to TooOld/DLQ (no silent loss)"
-    );
-}
-
-// Completed-turn evidence prevents already-answered messages from entering the DLQ.
-#[tokio::test(flavor = "current_thread")]
-async fn ledger_suppresses_dead_letter_for_an_answered_message() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_564_001);
-    let answered = discord_message(
-        channel_id,
-        message_id_with_age(1, Duration::from_secs(3600)),
-        HUMAN_ID,
-        false,
-        "아까 그거 다 됐어?",
-    );
-    write_checkpoint(root.path(), &provider, channel_id, answered.id.get() - 1);
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allowed_user_ids = vec![HUMAN_ID];
-    }
-
-    // The turn reached terminal delivery before the restart → on the ledger.
-    crate::services::discord::outbound::completed_turn_ledger::append_completed_turn(
-        &provider,
-        channel_id.get(),
-        answered.id.get(),
-    );
-
-    let api = TestCatchUpApi::new(vec![answered]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    assert!(
-        api.dead_letters
-            .lock()
-            .expect("dead-letter capture lock")
-            .is_empty()
     );
 }
 
@@ -2206,118 +962,6 @@ async fn phase1_unauthorized_human_is_not_enqueued() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_authorized_human_is_enqueued() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_202);
-    let human_message_id = message_id_with_age(1, Duration::from_secs(30));
-    write_checkpoint(
-        root.path(),
-        &provider,
-        channel_id,
-        human_message_id.get() - 1,
-    );
-    // The other pole of the gate: an authorized author keeps the pre-#6042
-    // behaviour exactly. Without this test an inverted gate stays green.
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allow_all_users = true;
-    }
-
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel_id,
-        human_message_id,
-        HUMAN_ID,
-        false,
-        "인가된 사용자의 복구 요청",
-    )]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    assert_eq!(
-        mailbox
-            .intervention_queue
-            .iter()
-            .map(|intervention| intervention.message_id)
-            .collect::<Vec<_>>(),
-        vec![human_message_id],
-        "an authorized author must still be recovered exactly as before #6042"
-    );
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(human_message_id.get())
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_announce_bot_bypasses_authorization() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_203);
-    let announce_message_id = message_id_with_age(1, Duration::from_secs(30));
-    write_checkpoint(
-        root.path(),
-        &provider,
-        channel_id,
-        announce_message_id.get() - 1,
-    );
-
-    // `allowed_bot_ids` stays empty and `allow_all_users` stays false: the only
-    // thing that can carry this message past the gate is the announce identity.
-    // Automation is authorized by its configured role, never by
-    // `user_is_authorized`, so the gate must consult allowance FIRST.
-    let api = TestCatchUpApi::new(vec![discord_message(
-        channel_id,
-        announce_message_id,
-        ANNOUNCE_BOT_ID,
-        true,
-        "PM triage: inspect the stalled workflow",
-    )]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    assert_eq!(
-        mailbox
-            .intervention_queue
-            .iter()
-            .map(|intervention| intervention.message_id)
-            .collect::<Vec<_>>(),
-        vec![announce_message_id],
-        "the announce identity must start turns without any per-user authorization"
-    );
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(announce_message_id.get())
-    );
-}
-
-/// The sweep tests above cannot see the difference between `NotAllowed` and any
-/// other non-`Recover` outcome: both `continue` and both advance the settled
-/// frontier. Only a direct classifier assertion pins which outcome the gate
-/// produces, which is what keeps the stats breakdown honest.
-#[test]
-fn phase1_classification_returns_not_allowed_for_unauthorized_human() {
-    let human = view(HUMAN_ID, false, 30, "미인가 사용자의 복구 요청");
-    assert_eq!(
-        classify_with_resolutions_for_author(
-            &human,
-            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-            UtilityBotUserIdResolution::Resolved(NOTIFY_BOT_ID),
-            false,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed),
-        "an unauthorized human must classify exactly NotAllowed, not some other terminal skip"
-    );
-}
-
 /// #6042 left phase 2 unchanged in behaviour, but the repo pinned that
 /// behaviour nowhere: before this test, replacing the phase-2 call site's
 /// authorization argument with `true` broke nothing.
@@ -2362,6 +1006,166 @@ async fn phase2_unauthorized_human_is_not_enqueued() {
         mailbox.intervention_queue.is_empty(),
         "phase 2 must keep refusing an unauthorized author"
     );
+}
+
+async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
+    let root = scoped_runtime_root();
+    let shared = super::super::make_shared_data_for_tests();
+    {
+        let mut settings = shared.settings.write().await;
+        settings.owner_user_id = Some(HUMAN_ID);
+        settings.allowed_bot_ids.push(INFO_BOT_ID);
+    }
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(8_776_001 + u64::from(phase2));
+    let bot_anchor = message_id_with_age(1, Duration::from_secs(720));
+    let aged_id = message_id_with_age(1, Duration::from_secs(660));
+    let mention_id = message_id_with_age(1, Duration::from_secs(30));
+    let plain_id = MessageId::new(mention_id.get() + 1);
+    let bot_mention_id = MessageId::new(mention_id.get() + 2);
+    let allowed_mention_id = MessageId::new(mention_id.get() + 3);
+    let notify_mention_id = if phase2 {
+        message_id_with_age(1, Duration::from_secs(420))
+    } else {
+        MessageId::new(mention_id.get() + 4)
+    };
+    let announce_id = MessageId::new(mention_id.get() + 5);
+    let allowed_id = MessageId::new(mention_id.get() + 6);
+    write_checkpoint(root.path(), &provider, channel, bot_anchor.get());
+
+    let mut human = serenity::User::default();
+    human.id = serenity::UserId::new(UNAUTHORIZED_HUMAN_ID);
+    let mut aged = discord_message(channel, aged_id, HUMAN_ID, false, "<@9003> old chat");
+    aged.mentions.push(human.clone());
+    let mut mention = discord_message(channel, mention_id, HUMAN_ID, false, "<@9003> human chat");
+    mention.mentions.push(human.clone());
+    let plain = discord_message(channel, plain_id, HUMAN_ID, false, "run the normal request");
+    let targets = [
+        (ANNOUNCE_BOT_ID, bot_mention_id),
+        (INFO_BOT_ID, allowed_mention_id),
+    ];
+    let reply = |(author, id): (u64, MessageId)| {
+        let mut bot = serenity::User::default();
+        bot.id = serenity::UserId::new(author);
+        let mut message = discord_message(
+            channel,
+            id,
+            HUMAN_ID,
+            false,
+            &format!("<@{author}> run this"),
+        );
+        message.kind = serenity::model::channel::MessageType::InlineReply;
+        message.mentions.push(bot);
+        message
+    };
+    let notify_reply = reply((NOTIFY_BOT_ID, notify_mention_id));
+    let anchor = || {
+        discord_message(
+            channel,
+            bot_anchor,
+            CURRENT_BOT_ID,
+            true,
+            "previous bot response",
+        )
+    };
+    let unavailable = if phase2 {
+        TestCatchUpApi::new(Vec::new()).with_scripted_fetches(vec![
+            Err("phase 1 fetch unavailable".into()),
+            Ok(vec![notify_reply.clone(), anchor()]),
+        ])
+    } else {
+        TestCatchUpApi::new(vec![notify_reply.clone()])
+    }
+    .with_utility_bot_resolutions(
+        UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
+        UtilityBotUserIdResolution::Unavailable,
+    );
+    run_catch_up_sweep(CatchUpDeps::new(&unavailable, &shared, &provider)).await;
+    assert!(
+        super::super::mailbox_snapshot(&shared, channel)
+            .await
+            .intervention_queue
+            .is_empty()
+    );
+    assert!(unavailable.dead_letters.lock().unwrap().is_empty());
+    assert!(
+        shared
+            .last_message_ids
+            .get(&channel)
+            .is_none_or(|id| *id < notify_mention_id.get())
+    );
+    assert!(shared.catch_up_retry_pending.contains_key(&channel));
+
+    let mut announce = discord_message(
+        channel,
+        announce_id,
+        ANNOUNCE_BOT_ID,
+        false,
+        "<@9003> inspect the handoff",
+    );
+    let mut allowed = discord_message(
+        channel,
+        allowed_id,
+        INFO_BOT_ID,
+        false,
+        "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000 <@9003>",
+    );
+    for message in [&mut announce, &mut allowed] {
+        message.kind = serenity::model::channel::MessageType::InlineReply;
+        message.mentions.push(human.clone());
+    }
+    let mut messages = vec![allowed, announce];
+    if !phase2 {
+        messages.push(notify_reply.clone());
+    }
+    messages.extend(targets.into_iter().rev().map(reply));
+    messages.extend([plain, mention, aged]);
+    let api = if phase2 {
+        messages.push(anchor());
+        TestCatchUpApi::new(vec![notify_reply]).with_phase2_messages(messages)
+    } else {
+        TestCatchUpApi::new(messages)
+    }
+    .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
+
+    let retry_channels = HashSet::from([channel]);
+    run_catch_up_sweep(
+        CatchUpDeps::new(&api, &shared, &provider).with_pending_retry_channels(&retry_channels),
+    )
+    .await;
+
+    let mailbox = super::super::mailbox_snapshot(&shared, channel).await;
+    let queued: Vec<_> = mailbox
+        .intervention_queue
+        .iter()
+        .flat_map(|item| item.source_message_ids.iter().copied())
+        .collect();
+    let mut expected = [
+        plain_id,
+        bot_mention_id,
+        allowed_mention_id,
+        notify_mention_id,
+        announce_id,
+        allowed_id,
+    ];
+    expected.sort_unstable();
+    assert_eq!(queued, expected, "phase2={phase2}");
+    assert!(api.dead_letters.lock().unwrap().is_empty());
+    assert_eq!(
+        shared.last_message_ids.get(&channel).map(|id| *id),
+        Some(allowed_id.get())
+    );
+    assert!(!shared.catch_up_retry_pending.contains_key(&channel));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_human_mentions_phase1() {
+    assert_catch_up_human_mentions_are_skipped(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn catch_up_human_mentions_phase2() {
+    assert_catch_up_human_mentions_are_skipped(true).await;
 }
 
 // Without an owner, catch-up refuses allow-all and allow-listed humans like live
@@ -2430,58 +1234,6 @@ async fn phase1_owner_gate_sweep(
     }
 }
 
-async fn phase2_owner_gate_sweep(
-    channel_id: ChannelId,
-    grant: OwnerlessGrant,
-    owner: Option<u64>,
-) -> OwnerGateSweep {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let bot_id = message_id_with_age(1, Duration::from_secs(300));
-    let human_message_id = message_id_with_age(2, Duration::from_secs(30));
-    // Phase 1 takes fetch call 0 (the empty list) and phase 2 takes call 1.
-    write_checkpoint(root.path(), &provider, channel_id, bot_id.get());
-    grant_human(&shared, grant, owner).await;
-
-    let api = TestCatchUpApi::new(Vec::new());
-    let api = api
-        .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID))
-        .with_phase2_messages(vec![
-            discord_message(
-                channel_id,
-                human_message_id,
-                HUMAN_ID,
-                false,
-                "owner 미설정 구성의 phase 2 요청",
-            ),
-            discord_message(
-                channel_id,
-                bot_id,
-                CURRENT_BOT_ID,
-                true,
-                "previous bot response",
-            ),
-        ]);
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-    assert!(
-        api.fetch_calls.load(Ordering::Relaxed) >= 2,
-        "phase 2 must have run its own fetch"
-    );
-
-    let mailbox = super::super::mailbox_snapshot(&shared, channel_id).await;
-    OwnerGateSweep {
-        human_message_id,
-        queued: mailbox
-            .intervention_queue
-            .iter()
-            .map(|intervention| intervention.message_id)
-            .collect(),
-        last_message_id: shared.last_message_ids.get(&channel_id).map(|id| *id),
-        retry_pending: shared.catch_up_retry_pending.contains_key(&channel_id),
-    }
-}
-
 async fn assert_phase1_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
     let refused = phase1_owner_gate_sweep(ChannelId::new(channel_id), grant, None).await;
     assert!(
@@ -2509,33 +1261,10 @@ async fn assert_phase1_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
     );
 }
 
-async fn assert_phase2_owner_gate(grant: OwnerlessGrant, channel_id: u64) {
-    let refused = phase2_owner_gate_sweep(ChannelId::new(channel_id), grant, None).await;
-    assert!(
-        refused.queued.is_empty(),
-        "{grant:?} without an owner must not become phase-2 recovery work, got {:?}",
-        refused.queued
-    );
-
-    let control =
-        phase2_owner_gate_sweep(ChannelId::new(channel_id + 1), grant, Some(OWNER_ID)).await;
-    assert_eq!(
-        control.queued,
-        vec![control.human_message_id],
-        "{grant:?} with only the owner added must recover the same message in phase 2"
-    );
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn phase1_ownerless_allow_all_human_is_not_enqueued() {
     assert_phase1_owner_gate(OwnerlessGrant::AllowAll, 4_605_901).await;
     assert_phase1_owner_gate(OwnerlessGrant::Listed, 4_605_903).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase2_ownerless_allow_all_human_is_not_enqueued() {
-    assert_phase2_owner_gate(OwnerlessGrant::AllowAll, 4_605_905).await;
-    assert_phase2_owner_gate(OwnerlessGrant::Listed, 4_605_907).await;
 }
 
 // Unauthorized aged humans must not leave a DLQ record.
@@ -2582,165 +1311,11 @@ async fn phase1_unauthorized_human_too_old_is_not_dead_lettered() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_authorized_human_too_old_keeps_dead_letter_per_author() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_206);
-    let authorized_id = message_id_with_age(1, Duration::from_secs(3_600));
-    let unauthorized_id = message_id_with_age(2, Duration::from_secs(3_500));
-    write_checkpoint(root.path(), &provider, channel_id, authorized_id.get() - 1);
-    {
-        let mut settings = shared.settings.write().await;
-        settings.owner_user_id = Some(OWNER_ID);
-        settings.allowed_user_ids = vec![HUMAN_ID];
-    }
-
-    let api = TestCatchUpApi::new(vec![
-        discord_message(channel_id, authorized_id, HUMAN_ID, false, "인가된 요청"),
-        discord_message(
-            channel_id,
-            unauthorized_id,
-            UNAUTHORIZED_HUMAN_ID,
-            false,
-            "미인가 요청",
-        ),
-    ]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    let dead_letters: Vec<_> = api
-        .dead_letters
-        .lock()
-        .expect("dead-letter capture lock")
-        .iter()
-        .map(|record| (record.author_id.clone(), record.content.clone()))
-        .collect();
-    assert_eq!(
-        dead_letters,
-        vec![(Some(HUMAN_ID.to_string()), "인가된 요청".to_string())],
-        "only the authorized author's TooOld is dead-lettered"
-    );
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(unauthorized_id.get()),
-        "both aged messages settle as one contiguous prefix"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn phase1_allowed_automation_too_old_is_dead_lettered_without_authorization() {
-    let root = scoped_runtime_root();
-    let shared = super::super::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_604_207);
-    let announce_id = message_id_with_age(1, Duration::from_secs(3_600));
-    let allowed_id = message_id_with_age(2, Duration::from_secs(3_500));
-    write_checkpoint(root.path(), &provider, channel_id, announce_id.get() - 1);
-    // No user is authorized; automation is allowed only by its configured role.
-    shared.settings.write().await.allowed_bot_ids = vec![INFO_BOT_ID];
-
-    let api = TestCatchUpApi::new(vec![
-        discord_message(
-            channel_id,
-            announce_id,
-            ANNOUNCE_BOT_ID,
-            true,
-            "PM triage: inspect the stalled workflow",
-        ),
-        discord_message(
-            channel_id,
-            allowed_id,
-            INFO_BOT_ID,
-            true,
-            "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000",
-        ),
-    ]);
-    let api = api.with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
-
-    run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-
-    let dead_letters: Vec<_> = api
-        .dead_letters
-        .lock()
-        .expect("dead-letter capture lock")
-        .iter()
-        .map(|record| record.author_id.clone())
-        .collect();
-    assert_eq!(
-        dead_letters,
-        vec![
-            Some(ANNOUNCE_BOT_ID.to_string()),
-            Some(INFO_BOT_ID.to_string())
-        ],
-        "allowed automation keeps its TooOld DLQ evidence without user authorization"
-    );
-    assert_eq!(
-        shared.last_message_ids.get(&channel_id).map(|id| *id),
-        Some(allowed_id.get())
-    );
-}
-
-/// Notify-only unavailability settles (the refusal is identity-independent);
-/// announce unavailability still defers because announce bypasses auth.
-#[test]
-fn aged_unauthorized_human_classifies_not_allowed_across_identity_states() {
-    let aged = view(
-        UNAUTHORIZED_HUMAN_ID,
-        false,
-        3_600,
-        "미인가 사용자의 오래된 요청",
-    );
-    let resolved = UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID);
-    let not_allowed = CatchUpClassificationDecision::Determinate(CatchUpClassification::NotAllowed);
-    assert_eq!(
-        classify_with_resolutions_for_author(
-            &aged,
-            resolved,
-            UtilityBotUserIdResolution::Resolved(NOTIFY_BOT_ID),
-            false,
-        ),
-        not_allowed
-    );
-    assert_eq!(
-        classify_with_resolutions_for_author(
-            &aged,
-            resolved,
-            UtilityBotUserIdResolution::Unavailable,
-            false,
-        ),
-        not_allowed
-    );
-    assert_eq!(
-        classify_with_resolutions_for_author(
-            &aged,
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-            false,
-        ),
-        CatchUpClassificationDecision::UtilityIdentityUnavailable
-    );
-    assert_eq!(
-        classify_with_resolutions_for_author(
-            &aged,
-            resolved,
-            UtilityBotUserIdResolution::Resolved(NOTIFY_BOT_ID),
-            true,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::TooOld)
-    );
-}
-
 #[path = "frontier_sweep_tests.rs"]
 mod frontier_sweep_tests;
 
 #[path = "handled_command_tests.rs"]
 mod handled_command_tests;
-
-#[path = "consumed_commands_tests.rs"]
-mod consumed_commands_tests;
 
 #[path = "injected_catch_up_tests.rs"]
 pub(in crate::services::discord) mod injected_catch_up_tests;

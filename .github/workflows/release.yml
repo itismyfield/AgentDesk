@@ -35,7 +35,7 @@ env:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
@@ -74,7 +74,7 @@ jobs:
 
   dashboard:
     needs: validate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -84,8 +84,6 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
       - name: Verify and build shared dashboard
         run: bash scripts/verify-dashboard.sh
-        env:
-          DASHBOARD_AUDIT_WAIVER: "GHSA-fc5q-39xc-vjpf picomatch ReDoS: no patched release; dev-only build tooling (vite/vitest), not in the browser bundle. Remove when patched (#8236)"
       - uses: actions/upload-artifact@v4
         with:
           name: release-dashboard
@@ -194,7 +192,7 @@ jobs:
   publish:
     needs: [validate, native]
     if: needs.validate.outputs.publish == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

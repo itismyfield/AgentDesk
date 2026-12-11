@@ -3,159 +3,6 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 
-async fn placeholder_deletes(anchored: bool, cancelled: bool) -> (usize, bool) {
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-    driver.inflight.runtime_kind = Some(ClaudeTui);
-    if !anchored {
-        driver.inflight.current_msg_id = 0;
-    }
-    crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        DRIVER_CHANNEL_ID,
-        ClaudeTui,
-    )]);
-    let (mut ctx, mut state) = driver.parts();
-    ctx.cancelled = cancelled;
-    // Only the anchor's own delete is counted, not the driver's seeded replay cleanup.
-    state.terminal_full_replay_cleanup_msg_ids.clear();
-    if !anchored {
-        ctx.current_msg_id =
-            crate::services::discord::turn_bridge::current_message_anchor::detached_current_msg_id_from_durable(0);
-        state.inflight_state.current_msg_id = 0;
-    }
-    let output = tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))
-        .await
-        .expect("terminal outcome delivery must not hang");
-    let deletes = driver
-        .observations()
-        .iter()
-        .filter(|observed| observed.call == DriverCall::Delete)
-        .count();
-    let committed = output.terminal_delivery_committed || output.status_panel_terminal_committed;
-    (deletes, committed)
-}
-
-#[tokio::test]
-async fn an_anchorless_o_turn_completes_without_deleting_anything() {
-    for cancelled in [false, true] {
-        let (deletes, committed) = placeholder_deletes(false, cancelled).await;
-        assert_eq!(deletes, 0, "cancelled={cancelled}: no message to delete");
-        assert!(committed, "cancelled={cancelled}: the turn still settles");
-    }
-}
-
-#[tokio::test]
-async fn an_anchored_o_turn_still_deletes_its_own_placeholder() {
-    for cancelled in [false, true] {
-        let (deletes, committed) = placeholder_deletes(true, cancelled).await;
-        assert_eq!(deletes, 1, "cancelled={cancelled}: the placeholder goes");
-        assert!(committed, "cancelled={cancelled}");
-    }
-}
-
-/// A notice on a turn-mode turn with no anchor writes nothing through the gateway, shows once as a
-/// reply to the user's message, and settles the turn without a cleanup retry.
-async fn anchorless_notice(prompt_too_long: bool) {
-    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-    driver.inflight.runtime_kind = Some(ClaudeTui);
-    driver.inflight.current_msg_id = 0;
-    crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[(
-        DRIVER_CHANNEL_ID,
-        ClaudeTui,
-    )]);
-    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(DRIVER_CHANNEL_ID);
-    let discord =
-        crate::services::discord::recovery_engine::o_cut_recorder::start(DRIVER_CHANNEL_ID).await;
-    let _rest = crate::services::discord::shared_state::test_rest::install(discord.http.clone());
-    let (mut ctx, mut state) = driver.parts();
-    state.terminal_full_replay_cleanup_msg_ids.clear();
-    ctx.current_msg_id =
-        crate::services::discord::turn_bridge::current_message_anchor::detached_current_msg_id_from_durable(0);
-    state.inflight_state.current_msg_id = 0;
-    if prompt_too_long {
-        state.full_response = "Error: prompt is too long".to_string();
-        ctx.is_prompt_too_long = true;
-    } else {
-        // The rendered provider failure summary is what classifies a failed turn.
-        let summary =
-            crate::services::discord::turn_bridge::status_panel::provider_failure::PROVIDER_FAILURE_SUMMARY;
-        state.full_response = format!("⚠️ {summary}\nthe transport closed");
-        ctx.transport_error = true;
-    }
-    let case = if prompt_too_long {
-        "prompt too long"
-    } else {
-        "provider failure"
-    };
-    let output = tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))
-        .await
-        .expect("terminal outcome delivery must not hang");
-    let writes: Vec<_> = driver
-        .observations()
-        .into_iter()
-        .filter(|observed| {
-            matches!(
-                observed.call,
-                DriverCall::Replace | DriverCall::Edit | DriverCall::Delete
-            )
-        })
-        .collect();
-    assert!(
-        writes.is_empty(),
-        "{case}: nothing aimed at a missing message: {writes:?}"
-    );
-    let calls = discord.calls();
-    assert_eq!(calls.len(), 1, "{case}: one notice: {calls:?}");
-    #[cfg(unix)]
-    assert!(calls[0].route.starts_with("POST "), "{case}: {calls:?}");
-    assert_eq!(
-        calls[0].reply_to,
-        Some(DRIVER_USER_MSG_ID.to_string()),
-        "{case}: a reply to the user's message"
-    );
-    assert!(
-        !output.preserve_inflight_for_cleanup_retry,
-        "{case}: no cleanup retry for a message that never existed"
-    );
-    assert!(
-        output.terminal_delivery_committed || output.status_panel_terminal_committed,
-        "{case}: the shown notice settles the turn"
-    );
-}
-
-#[tokio::test]
-async fn an_anchorless_turn_mode_failure_notice_is_one_reply() {
-    anchorless_notice(false).await;
-}
-
-#[tokio::test]
-async fn an_anchorless_turn_mode_prompt_too_long_notice_is_one_reply() {
-    anchorless_notice(true).await;
-}
-
-/// The live gateway sends no edit for a turn's in-memory absence: there is no message to edit.
-#[tokio::test]
-async fn the_live_gateway_sends_no_edit_for_the_sentinel() {
-    let channel = 7_507_601;
-    let discord = crate::services::discord::recovery_engine::o_cut_recorder::start(channel).await;
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let gateway = crate::services::discord::gateway::DiscordGateway::new(
-        discord.http.clone(),
-        shared,
-        ProviderKind::Claude,
-        None,
-    );
-    let sentinel =
-        crate::services::discord::turn_bridge::current_message_anchor::detached_current_msg_id_from_durable(0);
-    let edited = TurnGateway::edit_message(&gateway, ChannelId::new(channel), sentinel, "x").await;
-    assert_eq!(
-        edited,
-        Err(crate::services::discord::gateway::SYNTHETIC_MESSAGE_EDIT_ERROR.to_string())
-    );
-    assert!(discord.calls().is_empty(), "{:?}", discord.calls());
-}
-
 const LISTED_CHANNEL_ID: u64 = DRIVER_CHANNEL_ID + 7;
 
 /// A boot config binding the driver channel as a Claude TUI or a pipe runtime beside a second TUI
@@ -269,7 +116,7 @@ fn assert_held(case: &str, delivered: &Delivered) {
 /// binding the list leaves out is held, and a non-TUI channel in the same config stays Legacy's.
 #[tokio::test]
 async fn o_delegated_tui_body_is_cut_on_direct_gateways_but_not_headless() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, ProcessBackend};
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper};
     use crate::services::tui_o::channel_policy::Adoption;
     // Alarms are process-wide, so the cases run in this order in a process of their own.
     if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
@@ -291,8 +138,8 @@ async fn o_delegated_tui_body_is_cut_on_direct_gateways_but_not_headless() {
     );
     let listed = || serde_json::json!({"channels": [LISTED_CHANNEL_ID]});
     assert_legacy(
-        "listed, pipe",
-        &deliver(bound(false, listed()), ProcessBackend).await,
+        "unselected non-TUI",
+        &deliver(bound(false, listed()), LegacyTmuxWrapper).await,
     );
     assert_held(
         "listed, tui",
@@ -340,7 +187,7 @@ async fn child_w10_tui_body_is_cut_on_direct_gateways() {
 /// The same split when the writer is explicitly off and the selection is empty.
 #[tokio::test]
 async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_channels() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, ProcessBackend};
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper};
     if !crate::services::tui_o::cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
         "::explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_channels"
@@ -349,8 +196,115 @@ async fn explicitly_off_writer_holds_tui_bodies_and_keeps_legacy_for_other_chann
     }
     let off = || serde_json::json!({"all_tui": false});
     assert_legacy(
-        "off, pipe",
-        &deliver(bound(false, off()), ProcessBackend).await,
+        "writer off, non-TUI",
+        &deliver(bound(false, off()), LegacyTmuxWrapper).await,
     );
     assert_held("off, tui", &deliver(bound(true, off()), ClaudeTui).await);
+}
+
+/// The reserved writer posts a body held from Legacy (`ChildDeliveryHeld`). The bridge
+/// leaves it undelivered and clears the inflight row so the next input can proceed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the_next_input() {
+    use super::super::rowless_receipt_test_support::run_postlude;
+    use crate::services::discord::inflight;
+    use crate::services::observability::events::test_capture;
+    use crate::services::session_host::surface_policy::VerifiedSurface;
+    use crate::services::tui_o::cutover::{BodyClaim, IdentityError, claude_thread, test_override};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+    const PARENT: u64 = DRIVER_CHANNEL_ID + 9;
+    const NATIVE: &str = "c1a0de00-0000-4000-8000-000000008118";
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    driver.inflight.runtime_kind = Some(ClaudeTui);
+    crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
+    let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id": "p", "name": "P",
+            "channels": {"claude": {"id": PARENT.to_string(), "runtime": "tui"}}}],
+        "tui_o": {"writer": {"channels": [PARENT], "late_adopt": true},
+            "turn": {"channels": [PARENT]}}
+    }))
+    .unwrap();
+    let pending = |_: &_, _| {
+        Ok(std::collections::BTreeMap::from([(
+            PARENT,
+            crate::services::tui_o::channel_policy::Adoption::Pending,
+        )]))
+    };
+    let boot = crate::services::tui_o::channel_policy::BootChannels::validate(&config)
+        .unwrap()
+        .seeded_for_test(&config, pending)
+        .unwrap();
+    let thread: poise::serenity_prelude::GuildChannel = serde_json::from_value(serde_json::json!({
+        "id": DRIVER_CHANNEL_ID.to_string(), "parent_id": PARENT.to_string(),
+        "type": 11, "name": "i8118"
+    }))
+    .unwrap();
+    boot.reserve_boot_children(&[(DRIVER_CHANNEL_ID, PARENT)]);
+    let surface = VerifiedSurface::from_discord_for_test(&thread, ClaudeTui).unwrap();
+    assert!(boot.resolve_child_for_test(DRIVER_CHANNEL_ID, surface, false));
+    let candidate = boot.output_candidate_for_test(DRIVER_CHANNEL_ID).unwrap();
+    assert!(candidate.defer_for_test(DRIVER_CHANNEL_ID));
+    let _boot = test_override::force_boot(boot);
+    // The thread's launch, as a reserved Claude thread's tmux launch records it.
+    let policy = claude_thread::launch_policy(DRIVER_CHANNEL_ID);
+    assert!(policy.is_some());
+    let launch = PreparedIncarnation::prepare_pinned(
+        "claude",
+        DRIVER_TMUX_SESSION,
+        Some(DRIVER_CHANNEL_ID),
+        Some(NATIVE),
+        false,
+        Some(driver._temp.path().to_owned()),
+        (None, policy),
+    )
+    .unwrap();
+    let marker =
+        crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
+    assert_eq!(
+        BodyClaim::tmux(DRIVER_CHANNEL_ID, Some(DRIVER_TMUX_SESSION)).peek(),
+        Err(IdentityError::ChildDeliveryHeld),
+        "the writer's reservation holds this body from Legacy"
+    );
+
+    let (ctx, state) = driver.parts();
+    let output = tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))
+        .await
+        .expect("terminal outcome delivery must not hang");
+    let calls: Vec<_> = driver.observations().into_iter().map(|o| o.call).collect();
+    let body_writes = calls
+        .iter()
+        .filter(|call| {
+            matches!(
+                call,
+                DriverCall::Replace | DriverCall::Send | DriverCall::Edit
+            )
+        })
+        .count();
+    let committed = output.terminal_delivery_committed;
+    let (finished, _) = test_capture::capture_async(async {
+        run_postlude(&driver, output, false, false).await;
+        test_capture::one("turn_finished")
+    })
+    .await;
+    let mut second = driver.inflight.clone();
+    second.user_msg_id += 1;
+    second.turn_nonce = Some("second".into());
+    assert_eq!(
+        (
+            body_writes,
+            committed,
+            inflight::save_inflight_state_create_new(&second).is_ok(),
+        ),
+        (0, false, true),
+        "no Legacy body, no committed delivery, and the next input starts: {calls:?}"
+    );
+    assert_eq!(
+        finished.payload["status"].as_str(),
+        Some("delivery_unresolved"),
+        "the held answer must not count as an SLO success"
+    );
 }

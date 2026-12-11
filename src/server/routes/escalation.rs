@@ -5,6 +5,7 @@ use sqlx::Row as SqlxRow;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::routes::AppState;
+use crate::utils::format::normalize_whitespace;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 const DISCORD_MESSAGE_CHAR_LIMIT: usize = 2000;
@@ -129,10 +130,6 @@ fn format_reason_lines(reasons: &[String]) -> String {
         .map(|reason| format!("- {reason}"))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn normalize_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
@@ -985,67 +982,5 @@ mod manual_decision_gate_tests {
         server.abort();
         pool.close().await;
         pg_db.drop().await;
-    }
-}
-
-#[cfg(test)]
-mod retired_settings_route_tests {
-    use crate::server::routes::AppState;
-    use axum::{
-        body::Body,
-        extract::ConnectInfo,
-        http::{Request, StatusCode},
-    };
-    use tower::ServiceExt;
-
-    fn loopback_request(method: &str, path: &str, body: &str) -> Request<Body> {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        request.extensions_mut().insert(ConnectInfo(
-            "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
-        ));
-        request
-    }
-
-    /// The routing-settings API is gone; the emit route stays mounted.
-    #[tokio::test]
-    async fn escalation_settings_route_is_gone_and_emit_stays_mounted() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut config = crate::config::Config::default();
-        config.policies.dir = dir.path().join("policies");
-        config.policies.hot_reload = false;
-        config.data.dir = dir.path().join("data");
-        std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let state = AppState {
-            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
-            config: std::sync::Arc::new(config),
-            pg_pool: None,
-            broadcast_tx: crate::eventbus::new_broadcast(),
-            batch_buffer: Default::default(),
-            health_registry: None,
-            cluster_instance_id: None,
-        };
-        let app = super::super::compose_api_router(state.clone()).with_state(state);
-        for (method, body) in [("GET", ""), ("PUT", r#"{"mode":"user"}"#)] {
-            let response = app
-                .clone()
-                .oneshot(loopback_request(method, "/settings/escalation", body))
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method}");
-        }
-        let emit = app
-            .oneshot(loopback_request(
-                "POST",
-                "/internal/escalation/emit",
-                r#"{"card_id":"card-1","reasons":["needs a person"]}"#,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(emit.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }

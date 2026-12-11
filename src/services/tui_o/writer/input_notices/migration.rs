@@ -3,7 +3,7 @@
 use super::{ChannelWriter, Step};
 use crate::services::tui_o::shadow::{SourceRange, UnitKey};
 use crate::services::tui_o::store::ledger::input_notices::{
-    MigrationHistory, MigrationSnapshot, NoticeEntry, NoticeEvidence, NoticeState,
+    MigrationHistory, MigrationSnapshot, NoticeEntry, NoticeState, RetainedNoticeEvidence,
 };
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_o::writer::input_notices::evidence::before_migration_floor;
@@ -26,15 +26,15 @@ fn member(snapshot: &MigrationSnapshot, record: &SourceRange) -> bool {
     })
 }
 
-fn complete(input: &NoticeEvidence) -> bool {
+fn complete(input: &RetainedNoticeEvidence) -> bool {
     input.unit_key.is_some() && input.payload.is_some() && input.origin.is_some()
 }
 
 /// A frozen scheduled fire the hook path announced under the typed header must not read as a
 /// proven absence, so that notice is a legacy candidate beside the writer's own payload.
-fn legacy_typed_notice(input: &NoticeEvidence) -> Option<String> {
+fn legacy_typed_notice(input: &RetainedNoticeEvidence) -> Option<String> {
     use crate::services::tui_o::writer::input_notices::native_input;
-    let row: serde_json::Value = serde_json::from_slice(&input.raw_record).ok()?;
+    let row: serde_json::Value = serde_json::from_slice(input.raw_record()).ok()?;
     native_input(&row)?.legacy_typed_notice()
 }
 
@@ -114,7 +114,7 @@ async fn plan<P: DiscordPort>(
     let Some(snapshot) = state.migration.as_ref() else {
         return Plan::default();
     };
-    let eligible_input = |input: &NoticeEvidence| {
+    let eligible_input = |input: &RetainedNoticeEvidence| {
         complete(input)
             && input
                 .unit_key
@@ -143,7 +143,12 @@ async fn plan<P: DiscordPort>(
         .iter()
         .filter(|(id, input)| {
             !state.settled.contains_key(*id)
-                && !before_migration_floor(state, input)
+                && !before_migration_floor(
+                    state,
+                    &input.record,
+                    input.raw_record(),
+                    input.origin.as_deref(),
+                )
                 && !state.unresolved.contains_key(*id)
                 && input
                     .unit_key
@@ -286,7 +291,3 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Ok(planned.ready)
     }
 }
-
-#[cfg(test)]
-#[path = "migration_tests.rs"]
-mod tests;

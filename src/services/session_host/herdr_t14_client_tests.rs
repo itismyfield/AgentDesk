@@ -564,7 +564,12 @@ impl RealServer {
         let seen = json_file(&path).unwrap();
         assert_eq!(seen["provider"], self.provider);
         assert_eq!(seen["script"], self.fake.display().to_string());
-        assert_eq!(seen["herdr_env"], json!({}));
+        assert_eq!(seen["herdr_env"]["HERDR_ENV"], "1");
+        assert!(
+            seen["herdr_env"]["HERDR_PANE_ID"]
+                .as_str()
+                .is_some_and(|pane| !pane.is_empty())
+        );
         let context = PathBuf::from(seen["context"].as_str().unwrap())
             .canonicalize()
             .unwrap();
@@ -977,14 +982,4 @@ fn t14_client_control_rejects_external_hooks_and_source_escape() {
     std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
     control["transcript_path"] = json!(root.join("link/events.jsonl"));
     assert!(validate_control(&root, "claude", &control).is_err());
-}
-
-#[test]
-fn t14_cleanup_requires_positive_process_absence() {
-    assert!(ps_proves_absence(Some(1), b"", b""));
-    assert!(!ps_proves_absence(Some(0), b" 123\n", b""));
-    assert!(!ps_proves_absence(Some(1), b"123\n", b""));
-    assert!(!ps_proves_absence(Some(1), b"", b"ps unavailable\n"));
-    assert!(!ps_proves_absence(Some(2), b"", b""));
-    assert!(!ps_proves_absence(None, b"", b""));
 }

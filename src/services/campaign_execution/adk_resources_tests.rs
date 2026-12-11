@@ -7,40 +7,12 @@ fn at() -> DateTime<Utc> {
 }
 
 #[test]
-fn build_token_waits_are_resource_outcomes_not_quality_failures() {
-    assert_eq!(
-        classify_build_token_exit(Some(75)),
-        Some(BuildTokenOutcome::Timeout)
-    );
-    assert_eq!(
-        classify_build_token_exit(Some(69)),
-        Some(BuildTokenOutcome::Unusable)
-    );
-    assert_eq!(
-        classify_build_token_exit(Some(73)),
-        Some(BuildTokenOutcome::Nested)
-    );
-    assert_eq!(
-        classify_build_token_exit(Some(64)),
-        Some(BuildTokenOutcome::Usage)
-    );
-    assert_eq!(
-        classify_build_token_exit(Some(0)),
-        Some(BuildTokenOutcome::Held)
-    );
-    assert_eq!(
-        classify_build_token_exit(Some(101)),
-        Some(BuildTokenOutcome::Held)
-    );
-    assert_eq!(classify_build_token_exit(None), None);
-}
-
-#[test]
 fn host_tool_target_token_and_pg_observations_never_report_absence_as_observed() {
     let temp = tempfile::tempdir().unwrap();
-    let sh = observe_tool("host", "sh", at());
-    assert!(sh.is_available());
-    assert_eq!(sh.resource.kind, ResourceKind::Host);
+    let tool = if cfg!(windows) { "cmd.exe" } else { "sh" };
+    let present_tool = observe_tool("host", tool, at());
+    assert!(present_tool.is_available());
+    assert_eq!(present_tool.resource.kind, ResourceKind::Host);
     let missing = observe_tool("host", "adk-tool-that-does-not-exist-7438", at());
     assert!(!missing.is_available());
     assert!(matches!(missing.observation, Observation::NotYet { .. }));

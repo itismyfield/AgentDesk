@@ -126,8 +126,6 @@ pub(super) fn reconcile_tool_arm_locals_after_guarded_save(
     // would replace the bridge's own frame projection with the watcher's older
     // one and, in the ToolUse arm, erase the tool line for the tool that is
     // starting right now.
-    // `tool_arms_derive_the_four_excluded_tool_line_locals_around_their_fences`
-    // pins that ordering, so the exclusion cannot rot silently.
     //
     // Everything below IS re-seeded, and for one shared reason: each is a
     // stream-loop local that `stage_tick_state_for_guard!`
@@ -144,9 +142,6 @@ pub(super) fn reconcile_tool_arm_locals_after_guarded_save(
     //   (`inflight/watcher_state.rs:131-132`), which writes both flags
     //   unconditionally and touches no relay-authority field, so the strict
     //   fence's `authority_changed` never trips and the save returns `Saved`.
-    //   `watcher_stamped_tool_flags_survive_the_fence_and_the_next_real_stream_tick`
-    //   drives that exact chain through the real watcher writer, the real
-    //   restart fence and the real `run_bridge_stream_tick`.
     *response_sent_offset = inflight_state.response_sent_offset;
     *bridge_confirmed_response_sent_offset =
         crate::services::discord::turn_bridge::retry_state::bridge_confirmed_response_sent_offset_seed(

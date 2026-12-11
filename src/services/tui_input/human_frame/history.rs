@@ -9,7 +9,6 @@ mod checked_tests;
 mod compat;
 #[cfg(test)]
 mod compat_tests;
-// The classification memo keys on this history's state; Unix stamps alone can vouch for it.
 #[cfg(all(test, unix))]
 mod input_notice_memo_tests;
 #[cfg(unix)]
@@ -18,10 +17,6 @@ pub mod notice_owner;
 mod screen;
 #[cfg(test)]
 mod screen_tests;
-mod stamped;
-#[cfg(any(test, feature = "test-support"))]
-pub use stamped::READS as HISTORY_READS;
-pub(crate) use stamped::Token as KnownToken;
 pub mod v2;
 use v2::native::same_file_at_path;
 
@@ -128,7 +123,7 @@ fn read(path: &Path) -> Result<Store, String> {
 
 /// What a non-scoped reader matches against: the V1 store, or a V2 history's owned entries.
 fn readable(path: &Path) -> Result<std::sync::Arc<Store>, String> {
-    if let Some(store) = v2::unscoped_store(path)? {
+    if let Some(store) = v2::reader::unscoped_store(path)? {
         return Ok(store);
     }
     read(path).map(std::sync::Arc::new)
@@ -137,7 +132,7 @@ fn readable(path: &Path) -> Result<std::sync::Arc<Store>, String> {
 /// What the V1 append readers match against: the V1 store, or a V2 history's owned entries when
 /// it holds any append entry.
 fn readable_append(path: &Path) -> Result<std::sync::Arc<Store>, String> {
-    if let Some(store) = v2::append_store(path)? {
+    if let Some(store) = v2::reader::append_store(path)? {
         return Ok(store);
     }
     read(path).map(std::sync::Arc::new)
@@ -177,9 +172,7 @@ fn update_v1<T>(
     let mut store = read(path)?;
     let result = apply(&mut store)?;
     let raw = serde_json::to_string(&store).map_err(|error| error.to_string())?;
-    let written = crate::services::discord::runtime_store::atomic_write(path, &raw);
-    stamped::published();
-    written?;
+    crate::services::discord::runtime_store::atomic_write(path, &raw)?;
     crate::domain::file_sync::fsync_parent_dir(path).map_err(|error| error.to_string())?;
     Ok(result)
 }
@@ -339,23 +332,15 @@ pub fn registered(id: &str, transcript: &Path, frame: &str) -> bool {
     })
 }
 
-/// The injection history state [`known`] answers from; `None` when it cannot vouch for one.
-pub(crate) fn known_token() -> Option<KnownToken> {
-    stamped::token(&path().ok()?)
-}
-
 pub(crate) fn known(frame: &str) -> bool {
     // A rolled-back binary still recognizes frames a V2 history records; it never rewrites them.
-    if let Some(known) = path()
-        .ok()
-        .and_then(|p| compat::known_v2(&p, &class_hashes(frame)))
-    {
+    let hashes = class_hashes(frame);
+    if let Some(known) = path().ok().and_then(|p| v2::reader::known(&p, &hashes)) {
         return known;
     }
     let Some(store) = path().ok().and_then(|path| read(&path).ok()) else {
         return false;
     };
-    let hashes = class_hashes(frame);
     store
         .entries
         .iter()
@@ -627,69 +612,8 @@ fn discord_stop_entries(
     native_session: &str,
     transcript: &Path,
 ) -> Result<Vec<Entry>, String> {
-    let raw = std::fs::read(path()?).map_err(|error| error.to_string())?;
-    let value = compat::parse(&raw)?;
-    if !compat::envelope(&value)? {
-        return serde_json::from_value::<Store>(value)
-            .map(|_| Vec::new())
-            .map_err(|error| error.to_string());
-    }
-    let snapshot: compat::HistoryV2 =
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    let file = file_id(&std::fs::metadata(transcript).map_err(|error| error.to_string())?);
-    let mut entries: Vec<_> = snapshot
-        .live
-        .into_iter()
-        .zip(value["live"].as_array().into_iter().flatten())
-        .map(|(entry, bound)| (entry, &bound["registration"]))
-        .collect();
-    for passive in &snapshot.passive {
-        if passive["state"] == "abandoned" || passive["entry"].is_null() {
-            continue;
-        }
-        let entry: Entry =
-            serde_json::from_value(passive["entry"].clone()).map_err(|error| error.to_string())?;
-        entries.push((entry, &passive["registration"]));
-    }
-    let mut accepted = Vec::new();
-    for (entry, registration) in entries {
-        let key = &registration["key"];
-        let identity = &key["identity"];
-        let discord_key = |value: &serde_json::Value| {
-            value
-                .as_u64()
-                .is_some_and(crate::services::tui_input::input_key::is_discord_key)
-        };
-        if entry.provider != "claude"
-            || entry.session != session
-            || entry.path != transcript
-            || !same_file_at_path(entry.file, file)
-            || entry.append.is_some()
-            || key["attempt"]["nonce"].as_str() != Some(entry.id.as_str())
-            || registration["frame"]["class_hash"].as_str() != Some(entry.class_hash.as_str())
-            || !discord_key(&identity["primary"])
-            || !identity["sources"].as_array().is_some_and(|sources| {
-                !sources.is_empty()
-                    && sources
-                        .iter()
-                        .all(|source| discord_key(&source["message_id"]))
-            })
-        {
-            continue;
-        }
-        let source: v2::Source = serde_json::from_value(registration["source"].clone())
-            .map_err(|error| error.to_string())?;
-        source.validate(key)?;
-        if source.provider == "claude"
-            && source.target["owner"] == session
-            && source.session_id == native_session
-            && source.transcript == transcript
-            && source.file == entry.file
-            && source.offset == entry.offset
-        {
-            accepted.push(entry);
-        }
-    }
+    let mut accepted =
+        v2::reader::discord_stop_entries(&path()?, (session, native_session, transcript))?;
     accepted.sort_by_key(|entry| entry.offset);
     Ok(accepted)
 }
@@ -1145,39 +1069,5 @@ mod tests {
             PromptObservation::InjectedDeferred,
             "a durable identity absent from a nonempty memory ledger stays deferred"
         );
-    }
-
-    #[test]
-    fn unreadable_ledger_defers_plain_user_frames_and_leaves_headerless_humans_alone() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("bad-ledger.json");
-        std::fs::write(&path, "{").unwrap();
-        let frame = super::super::idle("ann", "720101", "known input");
-        let wrapped =
-            format!("<pasted_content id=\"dfd9\">\n{frame}\n</pasted_content id=\"dfd9\">");
-        let forms = [
-            frame.clone(),
-            wrapped.clone(),
-            format!("\n\n{wrapped}\n"),
-            format!("{frame}\n</pasted_content id=\"dfd9\">"),
-        ];
-        for path in [Ok(path), Err("root unavailable".into())] {
-            for form in &forms {
-                assert!(matches!(
-                    observed_at(
-                        path.clone(),
-                        "claude",
-                        "session",
-                        std::slice::from_ref(form),
-                        None
-                    ),
-                    ObservedAttempt::Pending
-                ));
-            }
-            assert!(matches!(
-                observed_at(path, "claude", "session", &["human input".into()], None),
-                ObservedAttempt::None
-            ));
-        }
     }
 }

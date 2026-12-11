@@ -591,6 +591,7 @@ pub(super) fn herdr_eof(
     turn: (u64, Option<&str>),
     accept: &RecordAcceptance<'_>,
     is_alive: &mut dyn FnMut() -> bool,
+    wait_for_append: impl FnOnce(),
 ) -> Option<Option<ReadOutputResult>> {
     let actor = accept.token?;
     let logical = crate::services::provider::herdr_provider_terminal_only(Some(actor))?;
@@ -628,7 +629,7 @@ pub(super) fn herdr_eof(
         let offset = turn.0.saturating_add(state.bytes_read);
         return Some(Some(ReadOutputResult::SessionDied { offset }));
     }
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_for_append();
     Some(None)
 }
 

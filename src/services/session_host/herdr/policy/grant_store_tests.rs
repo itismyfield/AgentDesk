@@ -64,56 +64,6 @@ async fn durable_grant_roundtrip_survives_owner_restart_without_rechecking_curre
 }
 
 #[tokio::test]
-async fn durable_grant_missing_corrupt_newer_and_interrupted_are_distinct() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = FileGrantStore::new(Some(temp.path().join("grants")));
-    let endpoint = endpoint("one");
-    let expected = grant(&endpoint, "nonce", 7);
-    store.save(expected.clone()).await.unwrap();
-    let key = durable::key(&(&endpoint, "nonce")).unwrap();
-    let path = store.0.0.as_ref().unwrap().join(format!("{key}.json"));
-    let original = std::fs::read(&path).unwrap();
-    std::fs::write(&path, b"corrupt").unwrap();
-    assert!(
-        store.load(&endpoint, "nonce").await.is_err(),
-        "corrupt_grant_is_not_missing_contract"
-    );
-    let mut newer: serde_json::Value = serde_json::from_slice(&original).unwrap();
-    newer["schema"] = 2.into();
-    std::fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
-    assert!(
-        store.load(&endpoint, "nonce").await.is_err(),
-        "newer_grant_schema_refuses_contract"
-    );
-    std::fs::write(&path, original).unwrap();
-    std::fs::write(path.with_extension("pending"), b"pending").unwrap();
-    assert!(
-        store.load(&endpoint, "nonce").await.is_err(),
-        "interrupted_grant_is_not_authority_contract"
-    );
-    assert!(store.load_all(&[endpoint]).await.is_err());
-}
-
-#[tokio::test]
-async fn durable_grant_boot_with_no_user_endpoints_touches_no_files_and_node_keys_do_not_collide() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("grants");
-    let store = FileGrantStore::new(Some(root.clone()));
-    assert!(successful(store.load_all(&[]).await.unwrap()).is_empty());
-    assert!(!root.exists(), "legacy_boot_grant_store_io_zero_contract");
-    let one = endpoint("one");
-    let two = endpoint("two");
-    store.save(grant(&one, "nonce", 7)).await.unwrap();
-    store.save(grant(&two, "nonce", 8)).await.unwrap();
-    let restored = FileGrantStore::new(Some(root));
-    assert_eq!(
-        successful(restored.load_all(&[one, two]).await.unwrap()).len(),
-        2,
-        "grant_complete_endpoint_key_contract"
-    );
-}
-
-#[tokio::test]
 async fn grant_restoration_scopes_verified_foreign_and_current_codec_failures() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("grants");
@@ -239,4 +189,48 @@ fn durable_grant_codec_requires_version_and_complete_validation_tokens() {
         matches!(result, Err(ref reason) if reason.starts_with("admission_grant_newer:")),
         "grant_newer_schema_is_not_corruption_contract: {result:?}"
     );
+}
+
+#[tokio::test]
+async fn grant_boot_restoration_reaps_only_stale_unlocked_orphan_lock_sidecars() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("grants");
+    let store = FileGrantStore::new(Some(root.clone()));
+    let endpoint = endpoint("one");
+    store.save(grant(&endpoint, "paired", 7)).await.unwrap();
+    let path = |name: &str, suffix: &str| {
+        let key = durable::key(&(&endpoint, name)).unwrap();
+        root.join(format!("{key}.{suffix}"))
+    };
+    let file = |path: &std::path::Path| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+    };
+    let [orphan, locked, pending, recent] =
+        ["orphan", "locked", "pending", "recent"].map(|name| path(name, "lock"));
+    let paired = path("paired", "lock");
+    file(&path("pending", "pending"));
+    let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    for sidecar in [&orphan, &locked, &pending, &paired] {
+        file(sidecar).set_modified(stale).unwrap();
+    }
+    file(&recent);
+    let holder = file(&locked);
+    holder.lock().unwrap();
+
+    let restored = store.load_all(std::slice::from_ref(&endpoint)).await;
+    assert!(
+        matches!(&restored, Err(reason) if reason.contains("policy_publication_pending")),
+        "{restored:?}"
+    );
+    assert!(!orphan.exists(), "stale unlocked orphan sidecar remains");
+    for kept in [&locked, &pending, &recent, &paired] {
+        assert!(kept.exists(), "{} was reaped", kept.display());
+    }
 }

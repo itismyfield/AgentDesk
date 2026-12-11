@@ -7,6 +7,7 @@
 //! value into a helper: each case seeds a real durable row in a temporary
 //! runtime root and drives the shipped writer against it.
 
+use super::identity_gate::touch_inflight_state_if_matches_identity_in_root;
 use super::*;
 use crate::services::provider::ProviderKind;
 
@@ -18,7 +19,7 @@ fn turn(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
         PROVIDER,
         channel_id,
         Some("adk-5951-s1".to_string()),
-        343_742_347_365_974_026,
+        42_001,
         user_msg_id,
         18,
         "user prompt".to_string(),
@@ -78,6 +79,10 @@ fn guarded_save_outcome_truth_table_separates_all_six_identity_mismatch_causes()
     // The value that authorizes repair: nothing on disk at all.
     let temp = tempfile::TempDir::new().expect("runtime root");
     let mut orphan = turn(5_951_000, 77_010);
+    assert!(
+        orphan.request_owner_user_id == 42_001,
+        "guarded-save fixture must use the synthetic requester ID"
+    );
     let row_absent =
         save_inflight_state_if_identity_unchanged_in_root(temp.path(), &mut orphan, CALLER);
     assert_eq!(row_absent, GuardedSaveOutcome::RowAbsent);
@@ -179,32 +184,4 @@ fn guarded_save_outcome_truth_table_separates_all_six_identity_mismatch_causes()
         unnameable, output_path_changed,
         "a caller that cannot name itself is not the same refusal as a pinned row"
     );
-}
-
-/// Every variant the pre-#5951 `IdentityMismatch` stood for answers the legacy
-/// predicate, and `Saved` / `RowAbsent` / `IoError` stay outside it. The gate
-/// verdicts themselves are pinned beside each gate in `turn_bridge`.
-#[test]
-fn every_split_variant_keeps_the_pre_split_identity_mismatch_verdict() {
-    const LEGACY: [GuardedSaveOutcome; 3] = [
-        GuardedSaveOutcome::AuthorityPinned,
-        GuardedSaveOutcome::Unnameable,
-        GuardedSaveOutcome::SuccessorOwned,
-    ];
-    for refusal in LEGACY {
-        assert!(
-            refusal.is_identity_mismatch_legacy(),
-            "{refusal:?} must answer the legacy identity-mismatch predicate"
-        );
-    }
-    for outside in [
-        GuardedSaveOutcome::Saved,
-        GuardedSaveOutcome::RowAbsent,
-        GuardedSaveOutcome::IoError,
-    ] {
-        assert!(
-            !outside.is_identity_mismatch_legacy(),
-            "{outside:?} was never an IdentityMismatch and must not become one"
-        );
-    }
 }

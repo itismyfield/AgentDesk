@@ -16,7 +16,7 @@ pub(super) fn send_followup_to_tmux(
         // check and this write (wrapper exited, cleaned up its FIFO, broken
         // pipe). Treat those infrastructure failures as a stale session and
         // request recreation (which resumes via session id) instead of surfacing
-        // a hard provider error — mirroring the Claude/Qwen FIFO follow-up path.
+        // a hard provider error — mirroring the Claude FIFO follow-up path.
         if should_recreate_session_after_followup_fifo_error(&error) {
             return Ok(FollowupResult::RecreateSession { error });
         }

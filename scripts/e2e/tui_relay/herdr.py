@@ -21,9 +21,18 @@ TMUX_STEPS = {
 # Server reasons name a channel only as its raw Discord id; provider and counter aggregates never do.
 AGGREGATE_REASON_PREFIXES = ("provider:", "global_active_counter_", "no_providers_registered")
 CHANNEL_ID = re.compile(r"\d{17,}")
-# Text !clear refusals as worded in commands/control/native.rs and control.rs, which share this prefix.
-# A wording change only loses the fail-fast: the acknowledgement wait then times out as before.
+# Legacy text !clear refusal prefix.
 CLEAR_REFUSAL_PREFIXES = ("세션을 초기화하지 못했어요:",)
+PARTIAL_CLEAR_PREFIX = "대기 메시지 수를 확인하지 못했어요.\n"
+# Incomplete outcomes from clear_report.rs can appear together on one warning line.
+CLEAR_INCOMPLETE_WARNINGS = (
+    "이전 세션 프로세스의 종료를 확인하지 못했어요.",
+    "실행 중이던 턴의 종료를 확인하지 못했어요.",
+    "일부 정리를 완료하지 못했어요.",
+    "일부 저장을 한 번 재시도했지만 완료하지 못했어요.",
+    "진행 중인 세션 작업의 완료를 확인하지 못했어요.",
+    "입력 보관 파일은 읽기 전용이라 비우지 않았어요.",
+)
 HERDR_BIN = "/opt/homebrew/bin/herdr"
 # tmux key names a scenario may use, as Herdr names them (session_host/herdr_gate.rs herdr_key).
 HERDR_KEYS = {"C-m": "enter", "Enter": "enter", "Escape": "esc", "Esc": "esc", "Space": "space", "C-c": "ctrl+c", "C-u": "ctrl+u",
@@ -121,9 +130,11 @@ def detail_ready(driver, http_status, payload, *, allowed, channel, foreign_only
         raise assertions.AssertionError("Herdr detail health readiness failed or incomplete")
     if foreign_only:
         patterns = tuple(allowed)
+        # Cell alarms carry a channel directly, outside the node's degraded reason strings.
         blocked = sorted({
             (code, scope) for reason, code, scope in health_readiness.classify_degraded_reasons(payload, channel)
-            if scope != "foreign" or reason is None or not driver._health_reason_allowed(reason, patterns)
+            if scope != "foreign" or (code != "e2e_cell_alarm"
+                                      and (reason is None or not driver._health_reason_allowed(reason, patterns)))
         })
         if blocked:
             raise assertions.AssertionError(f"Herdr detail degraded_reasons not waived: {blocked}")
@@ -263,6 +274,18 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True):
                                          ignored_degraded_reasons_unattributed=[] if foreign_only else unattributed(ignored))
             if any(health_readiness.unknown_family(r) for r in ignored):
                 evidence["readiness"]["presence_unknown_waiver"] = "verified_foreign"
+        if cold and foreign_only and allowed:
+            stage = "busy"
+            mailboxes = payload.get("mailboxes")
+            target = health_readiness.channel_id(args.channel_id)
+            if target is None or not isinstance(mailboxes, list):
+                raise assertions.AssertionError("Herdr target mailbox state unavailable")
+            for box in mailboxes:
+                channel = health_readiness.channel_id(box.get("channel_id")) if isinstance(box, dict) else None
+                if channel is None:
+                    raise assertions.AssertionError("Herdr mailbox channel unavailable")
+                if channel == target and driver._mailbox_busy_reasons(box):
+                    raise assertions.AssertionError("Herdr target mailbox is busy")
         stage = "herdr_readiness"
         block = ready(payload, endpoint=getattr(args, "herdr_endpoint", None), channel=args.channel_id)
         evidence["herdr"] = {k: block[k] for k in
@@ -289,16 +312,30 @@ def observe(driver, args, *, reconnected=False, cold=False, waivable=True):
         raise
 
 
-def clear_reply(row, prefixes, *, after, channel):
-    """A bot message in this channel, after the !clear message `after`, starting with one of `prefixes`."""
-    content = row.get("content") or ""
+def _clear_reply_candidate(row, *, after, channel):
+    """A bot message in this channel after the !clear message `after`."""
     return bool((row.get("author") or {}).get("bot") and str(row.get("id", "")).isdigit() and int(row["id"]) > after
-                and str(row.get("channel_id", channel)) == str(channel) and content.startswith(prefixes))
+                and str(row.get("channel_id", channel)) == str(channel))
+
+
+def clear_reply(row, prefixes, *, after, channel):
+    return _clear_reply_candidate(row, after=after, channel=channel) and (row.get("content") or "").startswith(prefixes)
 
 
 def clear_refusal(rows, *, after, channel):
     """The bot reply refusing the pending text !clear; refusal and completion share one boundary."""
-    return next((r["content"] for r in rows if clear_reply(r, CLEAR_REFUSAL_PREFIXES, after=after, channel=channel)), None)
+    for row in rows:
+        if not _clear_reply_candidate(row, after=after, channel=channel):
+            continue
+        content = row.get("content") or ""
+        if content.startswith(CLEAR_REFUSAL_PREFIXES):
+            return content
+        reference = row.get("message_reference") or {}
+        if str(reference.get("message_id")) == str(after) and (
+            content.startswith(PARTIAL_CLEAR_PREFIX) or any(warning in content for warning in CLEAR_INCOMPLETE_WARNINGS)
+        ):
+            return content
+    return None
 
 
 def expected_cancel_refusal(error):
@@ -443,7 +480,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
             state = "not_applicable" if TMUX_STEPS.intersection(step) else "planned"
             print(f"[dry-run] {state}: {json.dumps(step, ensure_ascii=False)}")
         if scenario["id"] == "E-12":
-            print("[dry-run] planned: force cancel via turn API (expected-fail #5340 P11)")
+            print("[dry-run] planned: force cancel via turn API")
         if profile:
             print(f"[dry-run] expected-fail (execute, do not skip): {profile['issue']}")
         for item in result["not_applicable"]:
@@ -576,7 +613,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                 is_clear = prompt.strip().split(maxsplit=1)[0:1] == ["!clear"]
                 if is_clear:
                     first_response, prompt_count = False, -1
-                elif profile and profile["issue"] in ("#5340 P10-2", herdr_stop.GAP) and prompt_count and first_response:
+                elif profile and profile["issue"] == herdr_stop.GAP and prompt_count and first_response:
                     marker = step.get("hold_marker") if step.get("request_key") == "QA" else step.get("body_marker")
                     open_gap(step_index, marker.replace("{run_id}", run_id) if marker else None)
                 window.mark_prompt_sent()

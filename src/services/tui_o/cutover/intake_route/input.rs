@@ -1,31 +1,105 @@
 //! Fresh admission is only for input; ordinary writer readiness retains its own meaning.
 
-use super::{IntakeRoute, RuntimeHandoffKind};
+use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind, TransientIntake};
 use crate::services::tui_o::writer::host;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 
+const FRESH_REFUSAL: &str = "O writer refused fresh input";
+
+pub fn fresh_input_refused(detail: &str) -> bool {
+    detail.starts_with(FRESH_REFUSAL)
+}
+
 pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
-    placement(provider, Some(channel)).await
+    classify_input_placement(provider, channel)
+        .await
+        .unwrap_or_else(|_| super::writer_unready(channel))
 }
 
 pub async fn text_for_input_placement(provider: &str, channel: &str) -> IntakeRoute {
-    placement(provider, channel.parse().ok()).await
+    placement(provider, channel.parse().ok())
+        .await
+        .unwrap_or_else(RemoteWriter::hold)
 }
 
-async fn placement(provider: &str, channel: Option<u64>) -> IntakeRoute {
+pub async fn observe_input_placement(
+    provider: &str,
+    channel: u64,
+) -> Result<IntakeRoute, RemoteWriter> {
+    placement(provider, Some(channel)).await
+}
+
+pub async fn classify_input_placement(
+    provider: &str,
+    channel: u64,
+) -> Result<IntakeRoute, TransientIntake> {
+    classify(provider, Some(channel)).await
+}
+
+pub async fn classify_text_input_placement(
+    provider: &str,
+    channel: &str,
+) -> Result<IntakeRoute, TransientIntake> {
+    classify(provider, channel.parse().ok()).await
+}
+
+async fn classify(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, TransientIntake> {
+    let route = match placement(provider, channel).await {
+        Ok(route) => route,
+        Err(remote) => return Ok(remote.hold()),
+    };
+    match channel.and_then(|channel| transient_placement(provider, channel, &route)) {
+        Some(reason) => Err(reason),
+        None => Ok(route),
+    }
+}
+
+pub fn transient_placement(
+    provider: &str,
+    channel: u64,
+    route: &IntakeRoute,
+) -> Option<TransientIntake> {
+    let Some(kind) = super::super::owned_kind(channel) else {
+        // As `writer_wait`: only a gateway owner whose writer has not failed keeps it local.
+        use crate::services::tui_o::ownership::{GatewayOwnership::Owned, gate};
+        let owned = matches!(gate(provider).current(), Owned { .. });
+        let up = owned
+            && crate::services::tui_o::writer::host::channel_startup_failure(channel).is_none();
+        let held = super::prelaunch_reserved(channel) && *route == super::writer_unready(channel);
+        return (provider == "claude" && up && held).then_some(TransientIntake::WriterStarting);
+    };
+    let mut reason = None;
+    super::judge_with(provider, channel, kind, |channel| {
+        reason = super::writer_wait(provider, channel);
+        IntakeRoute::Gateway
+    });
+    match (reason, route) {
+        (Some(TransientIntake::GatewayLease), IntakeRoute::Gateway) => reason,
+        (Some(_), _) if *route == super::writer_unready(channel) => reason,
+        (Some(TransientIntake::ExecutionRead), IntakeRoute::Hold(detail))
+            if super::super::boot_snapshot()
+                .and_then(|s| s.execution(channel))
+                .is_some_and(|view| view.permit.as_ref().err() == Some(detail)) =>
+        {
+            reason
+        }
+        _ => None,
+    }
+}
+
+async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, RemoteWriter> {
     if let Some(channel) = channel
         && let Err(detail) = super::super::resolve_reserved_child(provider, channel).await
     {
-        return IntakeRoute::Hold(detail);
+        return Ok(IntakeRoute::Hold(detail));
     }
     if !channel.is_some_and(|channel| selected_codex_input(provider, channel)) {
-        return match channel {
-            Some(channel) => super::route_for_placement(provider, channel),
-            None => super::placed(provider, None),
-        };
+        return super::placed_with(provider, channel, super::judge);
     }
     let provider = provider.to_owned();
-    blocking_route(move || super::placed_with(&provider, channel, judge)).await
+    tokio::task::spawn_blocking(move || super::placed_with(&provider, channel, judge))
+        .await
+        .unwrap_or_else(|error| Ok(observation_failed(error)))
 }
 
 /// A claimed row keeps its adoption; only its current intake eligibility is checked again.
@@ -76,7 +150,11 @@ pub fn selected_codex_input(provider: &str, channel: u64) -> bool {
 async fn blocking_route(work: impl FnOnce() -> IntakeRoute + Send + 'static) -> IntakeRoute {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|error| IntakeRoute::Hold(format!("O input observation failed: {error}")))
+        .unwrap_or_else(observation_failed)
+}
+
+fn observation_failed(error: tokio::task::JoinError) -> IntakeRoute {
+    IntakeRoute::Hold(format!("O input observation failed: {error}"))
 }
 
 fn judge(provider: &str, channel: u64, kind: RuntimeHandoffKind) -> IntakeRoute {
@@ -108,22 +186,27 @@ fn judge_at(
         }
         if let Some(refusal) = host::initial_fresh_refusal(channel) {
             reason = refusal;
-            return super::writer_unready(channel);
+            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));
         }
         // The turn host judges the retired row; placement only sees the pin and the vacant pane.
-        if clear_relaunch::herdr_bootstrap::local_eligible(channel).is_ok() {
-            reason = "herdr_retired_bootstrap";
-            if phase == "placement" {
-                tracing::info!(channel, provider, reason, "[tui_o] input admission passed");
-            }
-            return IntakeRoute::Gateway;
-        }
-        if clear_relaunch::input_reason_for_channel(channel).is_some() {
-            IntakeRoute::Gateway
-        } else {
+        let herdr = clear_relaunch::herdr_bootstrap::local_eligible(channel).is_ok();
+        if !herdr && clear_relaunch::input_reason_for_channel(channel).is_none() {
             reason = clear_relaunch::input_hold_reason_for_channel(channel);
-            super::writer_unready(channel)
+            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {reason}"));
         }
+        if let Some(refusal) = host::initial_fresh_refusal(channel) {
+            reason = refusal;
+            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));
+        }
+        if herdr && phase == "placement" {
+            tracing::info!(
+                channel,
+                provider,
+                reason = "herdr_retired_bootstrap",
+                "[tui_o] input admission passed"
+            );
+        }
+        IntakeRoute::Gateway
     });
     note(channel, provider, phase, row, reason, &route);
     route

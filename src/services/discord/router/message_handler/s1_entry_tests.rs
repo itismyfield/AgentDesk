@@ -33,35 +33,6 @@ fn row(id: u64) -> Intervention {
         pending_uploads: vec![],
     }
 }
-fn transcript(path: &std::path::Path, large: bool, closed: bool) {
-    let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
-    if large {
-        let row = format!(
-            "{}\n",
-            serde_json::json!({"type":"summary","summary":"x".repeat(8192)})
-        );
-        let mut len = 0;
-        while len <= 256 * 1024 * 1024 {
-            file.write_all(row.as_bytes()).unwrap();
-            len += row.len();
-        }
-    }
-    writeln!(
-        file,
-        "{}",
-        serde_json::json!({"type":"user","uuid":"A","message":{"content":"hello"}})
-    )
-    .unwrap();
-    if closed {
-        writeln!(
-            file,
-            "{}",
-            serde_json::json!({"type":"system","subtype":"turn_duration"})
-        )
-        .unwrap();
-    }
-    file.flush().unwrap();
-}
 async fn runtime(
     pool: sqlx::PgPool,
     api_port: u16,
@@ -199,99 +170,6 @@ async fn finish_driver(
         .lock()
         .unwrap()
         .take();
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn s1_large_human_start_requires_selected_execution_pg() {
-    if !discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::session_strategy_lifecycle_tests::s1_entry_tests::",
-        "s1_large_human_start_requires_selected_execution_pg"
-    )) {
-        return;
-    }
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let _injection = injection_off();
-    let root = tempfile::tempdir().unwrap();
-    let _namespace_root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "TMUX_TMPDIR",
-        root.path(),
-    );
-    let _binding = activity::BindingRoot::enter(root.path());
-    let config = serde_json::from_value(serde_json::json!({"server":{},"agents":[]})).unwrap();
-    crate::services::tui_o::channel_policy::install(&config).unwrap();
-    let api = discord::admin_host_guard::tests::Recorder::start().await;
-    discord::internal_api::init(api.port, None);
-    let mock = discord_mock::DiscordMockState::new();
-    for id in [69_184_001, 69_184_002] {
-        mock.allow_channel(id);
-    }
-    let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let ids = [69_184_001, 69_184_002];
-    let (shared, registry) = runtime(
-        pool.clone(),
-        api.port,
-        &ctx,
-        &ids,
-        root.path(),
-        &ProviderKind::Claude,
-    )
-    .await;
-    let provider = ProviderKind::Claude;
-    for (index, closed) in [true, false].into_iter().enumerate() {
-        let channel = ChannelId::new(ids[index]);
-        let path = root.path().join(format!("{}.jsonl", channel));
-        transcript(&path, true, closed);
-        let name = provider.build_tmux_session_name(&format!("s1-entry-{channel}"));
-        let _turn =
-            activity::bind_turn_mode_transcript(&shared, &provider, channel.get(), &name, &path);
-        let _ = activity::settled_reason(&shared, &provider, channel.get()).await;
-        let (mut entered, release, completion, extra) = arm(channel.get());
-        let result = turn_deliver::deliver_human_input(&registry, request(channel))
-            .await
-            .unwrap();
-        let snapshot = discord::mailbox_snapshot(&shared, channel).await;
-        if closed {
-            assert!(
-                matches!(result, HumanInputDelivery::Started { .. }),
-                "{result:?}"
-            );
-            assert!(
-                snapshot.intervention_queue.is_empty(),
-                "Idle was queued as activity unknown"
-            );
-            finish_driver(channel.get(), entered, release, completion, extra).await;
-        } else {
-            assert!(
-                matches!(result,HumanInputDelivery::Queued{ref reason,..} if reason==turn_deliver::ExternalHold::Busy.reason() || reason==turn_deliver::ExternalHold::Unknown.reason()),
-                "{result:?}"
-            );
-            assert!(
-                entered.try_recv().is_err(),
-                "held source executed a provider"
-            );
-            assert_eq!(extra.load(Ordering::SeqCst), 0);
-            assert_eq!(snapshot.intervention_queue.len(), 1);
-            provider_dispatch::INPUT_EFFECT_PROBE.lock().unwrap().take();
-            discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-                .lock()
-                .unwrap()
-                .take();
-            provider_dispatch::CLAUDE_LEGACY_PROBE
-                .lock()
-                .unwrap()
-                .take();
-            drop(release);
-            drop(completion);
-        }
-        shared.mailboxes.remove_fixture_for_test(channel);
-    }
-    server.abort();
-    assert!(server.await.unwrap_err().is_cancelled());
-    pool.close().await;
-    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]

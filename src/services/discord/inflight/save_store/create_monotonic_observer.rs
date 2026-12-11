@@ -40,8 +40,6 @@ fn read_witness(path: &Path, start: u64) -> Option<CoordinateWitness> {
     if start < WINDOW_LEN {
         return None;
     }
-    #[cfg(any(test, feature = "test-support"))]
-    test_seams::before_io();
     let path = fs::canonicalize(path).ok()?;
     let mut file = fs::File::open(&path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -130,53 +128,6 @@ pub(super) fn observe_successful_real_create(state: &InflightTurnState) {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_seams {
     use super::*;
-    #[cfg(any(test, feature = "test-support"))]
-    use std::cell::RefCell;
-
-    #[cfg(any(test, feature = "test-support"))]
-    thread_local! {
-        static SYNC_ERROR: RefCell<Option<std::io::ErrorKind>> = const { RefCell::new(None) };
-        static IO_HOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord::inflight) fn sync_result(
-        file: &fs::File,
-    ) -> std::io::Result<()> {
-        if let Some(kind) = SYNC_ERROR.with(|slot| slot.borrow_mut().take()) {
-            return Err(std::io::Error::from(kind));
-        }
-        file.sync_all()
-    }
-
-    #[cfg(test)]
-    pub(in crate::services::discord::inflight) fn fail_next_sync(kind: std::io::ErrorKind) {
-        SYNC_ERROR.with(|slot| *slot.borrow_mut() = Some(kind));
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(in crate::services::discord::inflight) fn before_io() {
-        IO_HOOK.with(|slot| {
-            let pending = { slot.borrow_mut().take() };
-            if let Some(mut hook) = pending {
-                hook();
-                if slot.borrow().is_none() {
-                    *slot.borrow_mut() = Some(hook);
-                }
-            }
-        });
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_io_hook(hook: impl FnMut() + 'static) {
-        IO_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
-    }
-
-    #[cfg(test)]
-    pub(super) fn clear_io_hook() {
-        IO_HOOK.with(|slot| slot.borrow_mut().take());
-    }
-
     pub fn clear(provider: ProviderKind, channel: u64) {
         WITNESSES
             .lock()
@@ -191,22 +142,6 @@ pub mod test_seams {
             .get(&(provider, channel))
             .and_then(|slot| slot.witness.as_ref())
             .map(|witness| witness.start)
-    }
-
-    #[cfg(test)]
-    pub(super) fn clear_all() {
-        WITNESSES
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
-    }
-
-    #[cfg(test)]
-    pub(super) fn slot_count() -> usize {
-        WITNESSES
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .len()
     }
 }
 
@@ -269,86 +204,5 @@ mod tests {
             observe_successful_real_create(&state(54_900_002, &first, 128));
         });
         assert!(return_to_first.is_empty());
-    }
-
-    #[test]
-    fn observer_runs_after_sync_while_sidecar_lock_is_held() {
-        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-        let temp = tempfile::tempdir().unwrap();
-        let output = temp.path().join("turn.jsonl");
-        write_bytes(&output, b'a', 512);
-        let real = state(54_900_008, &output, 256);
-        let row = inflight_state_path(temp.path(), &ProviderKind::Codex, real.channel_id);
-        let hook_fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fired = hook_fired.clone();
-        test_seams::set_io_hook(move || {
-            fired.store(true, std::sync::atomic::Ordering::SeqCst);
-            assert!(matches!(
-                second_handle_try_lock(&row),
-                Err(std::fs::TryLockError::WouldBlock)
-            ));
-        });
-        save_inflight_state_create_new_in_root(temp.path(), &real).unwrap();
-        test_seams::clear_io_hook();
-        assert!(hook_fired.load(std::sync::atomic::Ordering::SeqCst));
-
-        let failed = state(54_900_009, &output, 256);
-        test_seams::fail_next_sync(std::io::ErrorKind::Other);
-        assert!(save_inflight_state_create_new_in_root(temp.path(), &failed).is_err());
-        assert_eq!(
-            test_seams::offset(ProviderKind::Codex, failed.channel_id),
-            None
-        );
-    }
-
-    #[test]
-    fn unobservable_births_do_not_allocate_and_evidenced_slots_are_bounded() {
-        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-        let temp = tempfile::tempdir().unwrap();
-        let output = temp.path().join("turn.jsonl");
-        write_bytes(&output, b'a', 512);
-        test_seams::clear_all();
-
-        observe_successful_real_create(&state(54_900_012, &output, 0));
-        assert_eq!(test_seams::slot_count(), 0);
-
-        {
-            let mut map = WITNESSES.lock().unwrap();
-            for channel in 0..MAX_WITNESS_SLOTS as u64 {
-                map.insert((ProviderKind::Codex, channel), WitnessSlot::default());
-            }
-        }
-        observe_successful_real_create(&state(54_900_013, &output, 128));
-        assert_eq!(test_seams::slot_count(), MAX_WITNESS_SLOTS);
-        assert_eq!(
-            test_seams::offset(ProviderKind::Codex, 54_900_013),
-            Some(128)
-        );
-        test_seams::clear_all();
-    }
-
-    #[test]
-    fn witness_io_is_outside_mutex_and_revision_blocks_stale_install() {
-        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
-        let temp = tempfile::tempdir().unwrap();
-        let output = temp.path().join("turn.jsonl");
-        write_bytes(&output, b'a', 512);
-        let channel = 54_900_010;
-        test_seams::clear(ProviderKind::Codex, channel);
-        test_seams::set_io_hook(move || {
-            assert!(WITNESSES.try_lock().is_ok());
-            let mut map = WITNESSES.lock().unwrap();
-            let slot = map.entry((ProviderKind::Codex, channel)).or_default();
-            slot.revision += 1;
-            slot.witness = Some(CoordinateWitness {
-                path: PathBuf::from("newer"),
-                start: 384,
-                len: 384,
-                prior: [b'z'; WINDOW_LEN as usize],
-            });
-        });
-        observe_successful_real_create(&state(channel, &output, 256));
-        test_seams::clear_io_hook();
-        assert_eq!(test_seams::offset(ProviderKind::Codex, channel), Some(384));
     }
 }

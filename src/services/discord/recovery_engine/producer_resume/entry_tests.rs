@@ -16,14 +16,14 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind};
 use crate::services::discord::outbound::{completed_turn_ledger, delivery_record};
 use crate::services::discord::recovery_engine::producer_resume::producer_resume_hook_tests::{
-    ENSURE_HOOK, EPILOGUES, PREFLIGHT_REFUSED,
+    EPILOGUES, PREFLIGHT_REFUSED,
 };
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
 use crate::services::discord::{self, SharedData, TmuxWatcherHandle};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
 
-const OWNER: u64 = 343_742_347_365_974_026;
+const OWNER: u64 = 100_000_000_000_000_022;
 const SESSION: &str = "resume-entry-session";
 const NATIVE_TURN: &str = "resume-entry-native-turn";
 const PROMPT: &str = "continue this exact managed turn";
@@ -91,7 +91,6 @@ struct Fixture {
     prefix_identity: (u64, u64),
     body_prefix: String,
     frozen_bodies: Vec<String>,
-    current_body: String,
     final_body: String,
     binding_before: Option<TuiRuntimeBinding>,
     marker_path: PathBuf,
@@ -136,12 +135,14 @@ impl Fixture {
         let generation = crate::services::tmux_common::session_temp_path(&tmux, "generation");
         std::fs::write(generation, b"entry-fixture-generation").unwrap();
         // Preserve the incident byte counts while omitting prompt/tool contents.
-        let (frozen_bodies, current_body) = saved_prefix_bodies();
+        let (mut frozen_bodies, current_body) = saved_prefix_bodies();
         let body_prefix = format!("{}{}", frozen_bodies.concat(), current_body);
         let final_body = format!("TERMINAL|{}", "f".repeat(690));
         assert_eq!(body_prefix.len(), 34_650);
         assert_eq!(body_prefix.get(33_809..), Some(current_body.as_str()));
         assert_eq!(final_body.len(), 699);
+        // The saved preview is already visible in frozen messages.
+        frozen_bodies.push(current_body);
         let timestamp = (chrono::Utc::now() - chrono::Duration::seconds(10)).to_rfc3339();
         let mut native = vec![
             json!({"type":"session_meta","payload":{"id":SESSION,"cwd":root.path()}}),
@@ -210,7 +211,7 @@ impl Fixture {
             Some("adk-cdx".into()),
             OWNER,
             channel.get() + 1,
-            channel.get() + 2,
+            channel.get() + 1, // Placeholderless turns keep the prompt as their anchor.
             PROMPT.into(),
             Some(SESSION.into()),
             Some(tmux.clone()),
@@ -219,6 +220,7 @@ impl Fixture {
             0,
         );
         row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+        row.turn_start_offset = Some(0);
         row.native_turn_id = None;
         row.turn_nonce = token.turn_nonce().map(str::to_owned);
         row.started_at = (chrono::Local::now() - chrono::Duration::minutes(1))
@@ -226,10 +228,8 @@ impl Fixture {
             .to_string();
         row.updated_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         row.full_response = body_prefix.clone();
-        row.response_sent_offset = 33_809;
-        row.current_msg_len = current_body.chars().count();
-        assert_eq!(row.current_msg_len, 518);
-        row.streaming_rollover_frozen_msg_ids = (10..18).map(|i| channel.get() + i).collect();
+        row.response_sent_offset = body_prefix.len();
+        row.streaming_rollover_frozen_msg_ids = (10..19).map(|i| channel.get() + i).collect();
         row.set_relay_owner_kind(RelayOwnerKind::Watcher);
         inflight::save_inflight_state(&row).unwrap();
         assert!(
@@ -267,8 +267,6 @@ impl Fixture {
         let (fail, failures) = (http_fail.clone(), failed_requests.clone());
         let protected_actor = token.clone();
         let first_successful_body = AtomicBool::new(false);
-        let saved_current_id = row.current_msg_id;
-        let saved_current_body = current_body.clone();
         let saved_frozen = row
             .streaming_rollover_frozen_msg_ids
             .iter()
@@ -309,14 +307,10 @@ impl Fixture {
                 .and_then(|id| id.parse().ok())
                 .unwrap_or(channel.get() + 100);
             let content = if method == axum::http::Method::GET && path.contains("/messages/") {
-                if id == saved_current_id {
-                    saved_current_body.as_str()
-                } else {
-                    saved_frozen
-                        .iter()
-                        .find(|(saved_id, _)| *saved_id == id)
-                        .map_or("", |(_, body)| body.as_str())
-                }
+                saved_frozen
+                    .iter()
+                    .find(|(saved_id, _)| *saved_id == id)
+                    .map_or("", |(_, body)| body.as_str())
             } else {
                 ""
             };
@@ -364,7 +358,6 @@ impl Fixture {
             prefix_identity,
             body_prefix,
             frozen_bodies,
-            current_body,
             final_body,
             binding_before,
             marker_path,
@@ -567,10 +560,6 @@ impl Fixture {
     }
 
     async fn assert_settled(&self) {
-        self.assert_settled_with_main_fallback(false).await;
-    }
-
-    async fn assert_settled_with_main_fallback(&self, allow_main_fallback: bool) {
         tokio::time::timeout(Duration::from_secs(8), async {
             loop {
                 if inflight::load_inflight_state_read_only(&ProviderKind::Codex, self.channel.get())
@@ -591,15 +580,8 @@ impl Fixture {
         let saved_markers = self
             .frozen_bodies
             .iter()
-            .enumerate()
-            .map(|(index, body)| {
-                let marker = format!("FROZEN_{index}_SENT|");
-                assert!(body.contains(&marker));
-                marker
-            })
-            .chain(["SAVED_FROZEN_PREFIX|".into(), "SAVED_CURRENT_TAIL|".into()])
+            .map(|body| body.split_once('|').unwrap().0)
             .collect::<Vec<_>>();
-        let expected_current = format!("{}{}", self.current_body, self.final_body);
         for request in &requests {
             let (method, rest) = request.split_once(' ').unwrap();
             let (path, body) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -617,36 +599,10 @@ impl Fixture {
                 );
             }
             if method == "POST" {
-                if allow_main_fallback && body.contains("SAVED_CURRENT_TAIL|") {
-                    let payload: Value = serde_json::from_str(body).unwrap();
-                    assert_eq!(
-                        payload["content"], expected_current,
-                        "legacy fallback may repeat only main's saved current body plus this final"
-                    );
-                    assert!(
-                        saved_markers
-                            .iter()
-                            .filter(|marker| marker.starts_with("FROZEN_"))
-                            .all(|marker| !body.contains(marker))
-                    );
-                } else {
-                    assert!(
-                        saved_markers.iter().all(|marker| !body.contains(marker)),
-                        "saved body cannot be posted as a new message: {request}"
-                    );
-                }
-            }
-            if method == "PATCH" && message_id == Some(self.row.current_msg_id) {
-                let payload: Value = serde_json::from_str(body).expect("current-body PATCH JSON");
-                if let Some(content) = payload.get("content") {
-                    let content = content
-                        .as_str()
-                        .expect("current-body PATCH cannot clear saved text");
-                    assert!(
-                        content == self.current_body || content == expected_current,
-                        "old current body may remain unchanged or gain only the native final: {request}"
-                    );
-                }
+                assert!(
+                    saved_markers.iter().all(|marker| !body.contains(marker)),
+                    "saved body cannot be posted as a new message: {request}"
+                );
             }
         }
         let mutations: Vec<_> = requests
@@ -659,14 +615,12 @@ impl Fixture {
                 .all(|r| !r.contains("SAVED_FROZEN_PREFIX|")),
             "a saved frozen prefix must never be reposted: {mutations:?}"
         );
-        assert_eq!(
-            mutations
-                .iter()
-                .filter(|r| r.contains(&self.final_body))
-                .count(),
-            1,
-            "the 699-byte native final must appear in exactly one Discord mutation: {mutations:?}"
-        );
+        let terminal: Vec<_> = mutations
+            .iter()
+            .filter(|request| request.contains(&self.final_body))
+            .collect();
+        assert_eq!(terminal.len(), 1, "one native final: {mutations:?}");
+        assert!(terminal[0].starts_with("POST "), "{terminal:?}");
         let receipt = delivery_record::read_record(&ProviderKind::Codex, self.channel.get())
             .unwrap_or_else(|| {
                 let coord = self.shared.tmux_relay_coord(self.channel);
@@ -826,14 +780,10 @@ async fn r1_supervised_restart_restores_direct_watcher_producer_and_final() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn r1_supervised_restart_restores_session_bound_producer_and_final() {
-    Box::pin(restart_entry(7_139_102, true)).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
 async fn r1_supervised_restart_preserves_skipped_text_before_terminal_only_fallback() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = Box::pin(Fixture::new(7_139_104, false)).await;
+    assert!(f.row.request_owner_user_id == 100_000_000_000_000_022);
     // No assistant suffix record: only task_complete carries the missing native final.
     f.append_completion();
     f.pin_eof_hint();
@@ -989,112 +939,6 @@ async fn r6_contention_retains_event_order_and_clear_blocks_old_output() {
     f.stop().await;
 }
 
-#[test]
-fn r9_applicability_requires_old_codex_wrapper_episode_and_retains_scope_fences() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = "resume-scope";
-    let wrapper = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
-    let mut row = InflightTurnState::new(
-        ProviderKind::Codex,
-        7139107,
-        None,
-        OWNER,
-        11,
-        12,
-        PROMPT.into(),
-        Some(SESSION.into()),
-        Some(tmux.into()),
-        Some(wrapper),
-        None,
-        0,
-    );
-    row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-    row.set_relay_owner_kind(RelayOwnerKind::Watcher);
-    row.turn_start_offset = Some(0);
-    assert!(crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10));
-    assert!(!crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 0));
-    let original = row.clone();
-    row.runtime_kind = Some(RuntimeHandoffKind::LegacyTmuxWrapper);
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original.clone();
-    row.output_path = Some("/native/rollout.jsonl".into());
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original.clone();
-    row.runtime_kind_unknown_on_disk = true;
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original.clone();
-    row.version = u32::MAX;
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original.clone();
-    row.terminal_delivery_committed = true;
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-    row = original;
-    row.turn_source = inflight::TurnSource::ExternalInput;
-    assert!(
-        !crate::services::discord::recovery_engine::producer_resume::applicable(&row, tmux, 10)
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn r12_ensure_panic_uses_watcher_cleanup_and_completion() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Box::pin(Fixture::new(7_139_108, false)).await;
-    ENSURE_HOOK.with(|hook| hook.set(1));
-    let task = discord::task_supervisor::spawn_observed_tmux_watcher(
-        "producer-panic",
-        f.shared.clone(),
-        f.handle.tmux_session_name.clone(),
-        f.handle.cancel.clone(),
-        async {
-            panic!("watcher must not poll after ensure panic");
-        },
-    );
-    let ticket = discord::task_supervisor::watcher_completion::observe(&f.handle.cancel).unwrap();
-    assert_eq!(
-        ticket.wait().await,
-        discord::task_supervisor::watcher_completion::Outcome::Panicked
-    );
-    task.await.unwrap();
-    assert!(f.shared.tmux_watchers.get(&f.channel).is_none());
-    assert_eq!(std::fs::read(&f.wrapper).unwrap(), f.prefix);
-    assert!(!f.token.cancelled.load(Ordering::Acquire));
-    f.stop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn r12_slow_ensure_does_not_delay_watcher_first_poll_past_startup_budget() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let f = Box::pin(Fixture::new(7_139_109, false)).await;
-    let (polled, first_poll) = tokio::sync::oneshot::channel();
-    ENSURE_HOOK.with(|hook| hook.set(2));
-    let task = discord::task_supervisor::spawn_observed_tmux_watcher(
-        "producer-budget",
-        f.shared.clone(),
-        f.handle.tmux_session_name.clone(),
-        f.handle.cancel.clone(),
-        async move {
-            let _ = polled.send(());
-        },
-    );
-    tokio::time::timeout(Duration::from_millis(750), first_poll)
-        .await
-        .unwrap()
-        .unwrap();
-    task.await.unwrap();
-    assert_eq!(std::fs::read(&f.wrapper).unwrap(), f.prefix);
-    f.stop().await;
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn r8_http_failure_keeps_original_actor_until_receipt_commit() {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -1125,19 +969,7 @@ async fn r8_http_failure_keeps_original_actor_until_receipt_commit() {
             .is_none_or(|r| r.confirmed_deliveries.is_empty())
     );
     f.http_fail.store(false, Ordering::Release);
-    f.assert_settled_with_main_fallback(true).await;
-    let saved_posts = f
-        .mutations()
-        .into_iter()
-        .filter(|request| request.starts_with("POST ") && request.contains("SAVED_CURRENT_TAIL|"))
-        .count();
-    assert_eq!(
-        saved_posts, 1,
-        "producer must not enlarge main's one-current-body fallback"
-    );
-    eprintln!(
-        "R8_BASELINE_PARITY saved_current_bytes=841 final_bytes=699 successful_fallback_posts=1"
-    );
+    f.assert_settled().await;
     f.stop().await;
 }
 

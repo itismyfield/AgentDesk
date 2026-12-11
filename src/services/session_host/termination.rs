@@ -28,22 +28,27 @@ fn close_operator(
     warrant: crate::services::termination_audit::host_terminate::herdr_terminate::OperatorTerminateWarrant<'_>,
 ) -> crate::services::termination_audit::host_terminate::herdr_terminate::HerdrTerminateResult {
     use crate::services::termination_audit::host_terminate::herdr_terminate::{
-        HerdrTerminateResult, TerminateRefusal,
+        HerdrTerminateResult, OperatorCloseProof, TerminateRefusal,
     };
 
-    let (target, fence) = warrant.into_parts();
+    let proof = warrant.into_proof();
     if !crate::config_live_reload::current()
         .is_some_and(|config| config.runtime.herdr_terminate_enabled == Some(true))
     {
-        target.discard_pin();
+        if let OperatorCloseProof::Recorded(target, _) = proof {
+            target.discard_pin();
+        }
         return HerdrTerminateResult::Refused(TerminateRefusal::Disabled);
     }
-    let judged = match fence.as_ref() {
-        Some(fence) => target.pin_terminate_fenced(fence),
-        None => target.pin_terminate(),
+    let judged = match proof {
+        OperatorCloseProof::Recorded(target, Some(fence)) => {
+            target.pin_terminate_fenced(fence).map(|()| target)
+        }
+        OperatorCloseProof::Recorded(target, None) => target.pin_terminate().map(|()| target),
+        OperatorCloseProof::Placed(placed, fence) => placed.pin(fence),
     };
-    if let Err(why) = judged {
-        return HerdrTerminateResult::Refused(TerminateRefusal::Gate(why));
+    match judged {
+        Ok(target) => target.send_close_pinned().into(),
+        Err(why) => HerdrTerminateResult::Refused(TerminateRefusal::Gate(why)),
     }
-    target.send_close_pinned().into()
 }

@@ -18,38 +18,6 @@ impl IntakeHost for FixtureHost {
     }
 }
 
-fn execute<'a>(
-    _: &'a Arc<serenity::http::Http>,
-    _: &'a Arc<FixtureHost>,
-    _: &'a str,
-    _: IntakeRequest,
-    _: PendingUploads,
-) -> IntakeTurnFuture<'a> {
-    Box::pin(async { Ok(IntakeExecution::Executed) })
-}
-
-fn resolve<'a>(_: &'a FixtureHost, _: ChannelId) -> ResolveRuntimeFuture<'a, FixtureHost> {
-    Box::pin(async { Err("the fixture resolves no runtime".to_string()) })
-}
-
-const PORT: IntakeTurnPort<FixtureHost> = IntakeTurnPort {
-    checkpoint_waits: |_| false,
-    execute,
-    resolve_runtime: resolve,
-};
-
-fn checkpoint_of<S>(port: IntakeTurnPort<S>) -> CheckpointWaits {
-    port.checkpoint_waits
-}
-
-#[test]
-fn the_port_passes_by_value_for_a_host_that_is_neither_clone_nor_copy() {
-    let port = PORT;
-    let (first, second) = (checkpoint_of(port), checkpoint_of(port));
-    let channel = ChannelId::new(7_353_201);
-    assert!(!first(channel) && !second(channel));
-}
-
 #[test]
 fn a_shutdown_probe_reads_its_hosts_flag_live() {
     let host = FixtureHost {

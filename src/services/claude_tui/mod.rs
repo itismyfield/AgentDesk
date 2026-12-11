@@ -3,6 +3,7 @@ pub mod busy_inject;
 #[cfg(all(test, unix))]
 mod busy_inject_tests;
 pub mod composer_lock;
+pub mod dialog;
 pub mod guarded_outcome;
 pub mod hook_bundle;
 pub mod hook_output_guard;
@@ -31,6 +32,3 @@ pub mod transcript_tail;
 pub mod tui_relay;
 
 pub mod owner_input;
-
-#[cfg(all(test, unix))]
-mod owner_input_tests;

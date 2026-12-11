@@ -46,7 +46,11 @@ pub(super) async fn record_terminal_receipt(
         provider: provider.as_str(),
         session_key,
         started_at: Some(inflight_state.started_at.as_str()),
-        consumed_origin_ids: &inflight_state.input_origin_ids,
+        consumed_origin_ids: &crate::services::discord::receipt_settle::receipt_origins(
+            inflight_state,
+            provider,
+            outcome,
+        ),
         outcome,
         confirmed_at: chrono::Utc::now(),
     };
@@ -71,6 +75,7 @@ pub(super) fn pending_delivery_outcome(
     signal: BridgeCompletionSignal,
     preserve: bool,
     held_by_other: bool,
+    body_held_for_child_writer: bool,
 ) -> &'static str {
     if !matches!(
         primary_outcome,
@@ -83,7 +88,9 @@ pub(super) fn pending_delivery_outcome(
             "delivery_pending"
         }
         _ if preserve && held_by_other => "delivery_pending",
-        BridgeCompletionSignal::Unresolved if preserve => "delivery_unresolved",
+        BridgeCompletionSignal::Unresolved if preserve || body_held_for_child_writer => {
+            "delivery_unresolved"
+        }
         _ => primary_outcome,
     }
 }
@@ -418,7 +425,8 @@ pub(in crate::services::discord) fn persist_turn_analytics_row_with_handles(
         return;
     };
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        let _ = runtime.spawn(persist_pg(pg_pool, entry));
+        // Dropping the join handle detaches the persistence task.
+        drop(runtime.spawn(persist_pg(pg_pool, entry)));
         return;
     }
     match tokio::runtime::Builder::new_current_thread()
@@ -530,7 +538,7 @@ mod pending_delivery_outcome_tests {
                 (Signal::Finalized, false, false),
             ] {
                 assert_eq!(
-                    pending_delivery_outcome(primary, signal, preserve, held_by_other),
+                    pending_delivery_outcome(primary, signal, preserve, held_by_other, false),
                     primary
                 );
             }
@@ -553,7 +561,7 @@ mod pending_delivery_outcome_tests {
                 (Signal::Finalized, false, false, primary),
             ] {
                 assert_eq!(
-                    pending_delivery_outcome(primary, signal, preserve, held_by_other),
+                    pending_delivery_outcome(primary, signal, preserve, held_by_other, false),
                     expected
                 );
             }

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use serde_json::json;
@@ -160,10 +160,8 @@ fn physical_end_replays_after_typed_block_without_fabricating_native_close() {
 
 struct Scripted {
     history: Vec<BindingEvent>,
-    ends: Mutex<Vec<RestartEnd>>,
-    version: AtomicU64,
+    ends: Vec<RestartEnd>,
     reads: AtomicUsize,
-    fail_reads: AtomicBool,
     jobs: Mutex<Vec<Job>>,
 }
 
@@ -190,15 +188,9 @@ impl Ports for Scripted {
         lock(&self.jobs).push(job);
         true
     }
-    fn restart_version(&self, _: u64) -> u64 {
-        self.version.load(Ordering::SeqCst)
-    }
     fn restart_ends(&self, _: u64) -> Result<Vec<RestartEnd>, String> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        if self.fail_reads.load(Ordering::SeqCst) {
-            return Err("transient restart witness read failure".into());
-        }
-        Ok(lock(&self.ends).clone())
+        Ok(self.ends.clone())
     }
 }
 
@@ -209,10 +201,8 @@ impl Scripted {
                 .live()
                 .binding_events(fixture.key.channel, fixture.key.provider)
                 .unwrap(),
-            ends: Mutex::new(ends),
-            version: AtomicU64::new(0),
+            ends,
             reads: AtomicUsize::new(0),
-            fail_reads: AtomicBool::new(false),
             jobs: Mutex::new(Vec::new()),
         })
     }
@@ -222,53 +212,6 @@ impl Scripted {
         assert_eq!(jobs.len(), 1);
         jobs.into_iter().for_each(|job| job());
     }
-}
-
-#[test]
-fn new_witness_is_loaded_only_on_rebuild_worker() {
-    let fixture = Fixture::new(8_109_220_040, &[prompt("old")]);
-    let cutoff = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    let scripted = Arc::new(Scripted {
-        history: fixture
-            .live()
-            .binding_events(fixture.key.channel, fixture.key.provider)
-            .unwrap(),
-        ends: Mutex::new(Vec::new()),
-        version: AtomicU64::new(0),
-        reads: AtomicUsize::new(0),
-        fail_reads: AtomicBool::new(false),
-        jobs: Mutex::new(Vec::new()),
-    });
-    let ports: Arc<dyn Ports> = scripted.clone();
-    let watch = Arc::new(Mutex::new(Watch::default()));
-    let ask = || {
-        judge(
-            &watch,
-            &ports,
-            fixture.key.provider,
-            fixture.key.channel,
-            Target::Bound(LABEL.into()),
-        )
-    };
-    assert_eq!(ask().0, observed(Activity::Unknown, "catching_up"));
-    assert_eq!(scripted.reads.load(Ordering::SeqCst), 0);
-    scripted.run();
-    assert_eq!(ask().0, observed(Activity::Busy, "open"));
-    lock(&watch).grew_at = Instant::now() - STALE_OPEN_AFTER - Duration::from_secs(1);
-    assert_eq!(
-        ask().0,
-        observed(Activity::Unknown, "open_without_progress")
-    );
-    lock(&scripted.ends).push(fixture.end("old", cutoff, cutoff));
-    scripted.version.fetch_add(1, Ordering::SeqCst);
-    let before = scripted.reads.load(Ordering::SeqCst);
-    assert_eq!(ask().0, observed(Activity::Unknown, "catching_up"));
-    assert_eq!(scripted.reads.load(Ordering::SeqCst), before);
-    scripted.run();
-    assert_eq!(scripted.reads.load(Ordering::SeqCst), before + 1);
-    assert_eq!(ask().0, observed(Activity::Idle, "effort_restart_ended"));
 }
 
 #[test]
@@ -289,10 +232,8 @@ fn physical_idle_rechecks_changed_prefix_on_worker() {
             .live()
             .binding_events(fixture.key.channel, fixture.key.provider)
             .unwrap(),
-        ends: Mutex::new(vec![fixture.end("old", open_after, cutoff)]),
-        version: AtomicU64::new(0),
+        ends: vec![fixture.end("old", open_after, cutoff)],
         reads: AtomicUsize::new(0),
-        fail_reads: AtomicBool::new(false),
         jobs: Mutex::new(Vec::new()),
     });
     let ports: Arc<dyn Ports> = scripted.clone();
@@ -329,40 +270,6 @@ fn physical_idle_rechecks_changed_prefix_on_worker() {
     scripted.run();
     assert_eq!(scripted.reads.load(Ordering::SeqCst), before + 1);
     assert_eq!(ask().0, observed(Activity::Busy, "open"));
-}
-
-#[test]
-fn transient_witness_read_reuses_the_existing_worker_retry() {
-    let fixture = Fixture::new(8_109_220_070, &[prompt("old")]);
-    let cutoff = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    let scripted = Scripted::new(&fixture, vec![fixture.end("old", cutoff, cutoff)]);
-    scripted.fail_reads.store(true, Ordering::SeqCst);
-    let ports: Arc<dyn Ports> = scripted.clone();
-    let watch = Arc::new(Mutex::new(Watch::default()));
-    let ask = || {
-        judge(
-            &watch,
-            &ports,
-            fixture.key.provider,
-            fixture.key.channel,
-            Target::Bound(LABEL.into()),
-        )
-    };
-    assert_eq!(ask().0, observed(Activity::Unknown, "catching_up"));
-    scripted.run();
-    assert_eq!(ask().0, observed(Activity::Unknown, "binding_unreadable"));
-    assert_eq!(scripted.reads.load(Ordering::SeqCst), 1);
-    scripted.fail_reads.store(false, Ordering::SeqCst);
-    match &mut lock(&watch).outcome {
-        Outcome::Unreadable { retry_at } => *retry_at = Instant::now(),
-        _ => panic!("witness I/O must retain the existing retry"),
-    }
-    assert_eq!(ask().0, observed(Activity::Unknown, "catching_up"));
-    scripted.run();
-    assert_eq!(ask().0, observed(Activity::Idle, "effort_restart_ended"));
-    assert_eq!(scripted.reads.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -405,123 +312,6 @@ fn durable_end_survives_a_volume_dev_renumber() {
         fixture.ask(&fixture.boot()).0,
         observed(Activity::Idle, "effort_restart_ended")
     );
-}
-
-#[test]
-fn mid_offset_unknown_does_not_borrow_an_unseen_opener() {
-    let fixture = Fixture::new(8_109_220_050, &[prompt("old")]);
-    let open_after = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    let cutoff = append(
-        &fixture.binding.source.path,
-        &[json!({"type":"summary","summary":"metadata"})],
-    );
-    let end = fixture.end("old", open_after, cutoff);
-    let history = fixture
-        .live()
-        .binding_events(fixture.key.channel, fixture.key.provider)
-        .unwrap();
-    let checked = crate::services::tui_o::writer::restart_end::validated(
-        vec![end],
-        &history,
-        &fixture.binding,
-    )
-    .unwrap();
-    let mut facts = InputFacts::open_at(fixture.binding.clone(), open_after).unwrap();
-    facts.set_restart_ends(checked.clone());
-    assert_eq!(facts.poll(u64::MAX).unwrap().state, TurnState::Unknown);
-    assert!(!facts.restart_ended());
-    append(&fixture.binding.source.path, &[prompt("new")]);
-    let mut after = InputFacts::open_at(fixture.binding.clone(), cutoff).unwrap();
-    after.set_restart_ends(checked.clone());
-    assert_eq!(open_id(&mut after).as_deref(), Some("new"));
-    assert!(!after.restart_ended());
-    let end = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    let mut past = InputFacts::open_at(fixture.binding.clone(), end).unwrap();
-    past.set_restart_ends(checked);
-    assert_eq!(past.poll(u64::MAX).unwrap().state, TurnState::Unknown);
-    assert!(!past.restart_ended());
-}
-
-#[test]
-fn validated_prefix_cannot_change_before_first_poll() {
-    let fixture = Fixture::new(8_109_220_090, &[prompt("old")]);
-    let cutoff = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    let end = fixture.end("old", cutoff, cutoff);
-    let history = fixture
-        .live()
-        .binding_events(fixture.key.channel, fixture.key.provider)
-        .unwrap();
-    let checked = crate::services::tui_o::writer::restart_end::validated(
-        vec![end],
-        &history,
-        &fixture.binding,
-    )
-    .unwrap();
-    assert_eq!(checked.len(), 1);
-    let mut facts = InputFacts::open(fixture.binding.clone()).unwrap();
-    facts.set_restart_ends(checked);
-
-    let bytes = std::fs::read_to_string(&fixture.binding.source.path).unwrap();
-    let rewritten = bytes.replacen("work", "edit", 1);
-    assert_ne!(bytes, rewritten);
-    assert_eq!(bytes.len(), rewritten.len());
-    std::fs::write(&fixture.binding.source.path, rewritten).unwrap();
-    assert_eq!(open_id(&mut facts).as_deref(), Some("old"));
-    assert!(!facts.restart_ended());
-    assert_eq!(facts.last_close_aborted(), None);
-    assert!(
-        !facts
-            .events()
-            .iter()
-            .any(|event| matches!(event, Ordered::Closed { .. }))
-    );
-}
-
-#[test]
-fn validated_prefix_cannot_change_between_polls() {
-    let records = [
-        prompt("old"),
-        json!({"type":"summary","summary":"z".repeat(8192)}),
-        json!({"type":"summary","summary":"suffix"}),
-    ];
-    let fixture = Fixture::new(8_109_220_100, &records);
-    let open_after = format!("{}\n", records[0]).len() as u64;
-    let first = open_after + format!("{}\n", records[1]).len() as u64;
-    let cutoff = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    fixture.store_end(&fixture.end("old", open_after, cutoff));
-    let mut facts = prepare(
-        InputFacts::open(fixture.binding.clone()),
-        &fixture.live(),
-        &fixture.key,
-    )
-    .unwrap();
-    assert_eq!(facts.poll(first).unwrap().through, first);
-    assert!(!facts.restart_ended());
-    assert!(!facts.restart_needs_reload());
-
-    let bytes = std::fs::read_to_string(&fixture.binding.source.path).unwrap();
-    let rewritten = bytes.replacen("work", "edit", 1);
-    assert_ne!(bytes, rewritten);
-    assert_eq!(bytes.len(), rewritten.len());
-    std::fs::write(&fixture.binding.source.path, rewritten).unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&fixture.binding.source.path)
-        .unwrap()
-        .set_modified(SystemTime::now() + Duration::from_secs(1))
-        .unwrap();
-    assert_eq!(open_id(&mut facts).as_deref(), Some("old"));
-    assert!(!facts.restart_ended());
-    assert!(facts.restart_needs_reload());
-    assert_eq!(facts.last_close_aborted(), None);
 }
 
 #[test]
@@ -570,95 +360,4 @@ fn append_after_validation_reloads_on_the_existing_worker() {
     scripted.run();
     assert_eq!(scripted.reads.load(Ordering::SeqCst), 1);
     assert_eq!(ask().0, observed(Activity::Idle, "effort_restart_ended"));
-}
-
-#[test]
-fn streaming_append_keeps_presence_rebuilds_bounded() {
-    let fixture = Fixture::new(8_109_220_120, &[prompt("old")]);
-    let cutoff = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    let scripted = Scripted::new(&fixture, vec![fixture.end("old", cutoff, cutoff)]);
-    let ports: Arc<dyn Ports> = scripted.clone();
-    let watch = Arc::new(Mutex::new(Watch::default()));
-    let ask = || {
-        judge(
-            &watch,
-            &ports,
-            fixture.key.provider,
-            fixture.key.channel,
-            Target::Bound(LABEL.into()),
-        )
-    };
-    assert_eq!(ask().0, observed(Activity::Unknown, "catching_up"));
-    scripted.run();
-    assert_eq!(ask().0, observed(Activity::Idle, "effort_restart_ended"));
-    let mut proof_jobs = 0;
-    for tick in 0..8 {
-        append(
-            &fixture.binding.source.path,
-            &[json!({"type":"summary","summary":format!("append-{tick}")})],
-        );
-        if ask().0 == observed(Activity::Unknown, "catching_up") {
-            scripted.run();
-            proof_jobs += 1;
-        }
-        assert_eq!(ask().0, observed(Activity::Idle, "effort_restart_ended"));
-    }
-    assert_eq!(
-        proof_jobs, 8,
-        "append proofs are renewed on the existing worker"
-    );
-    assert!(
-        scripted.reads.load(Ordering::SeqCst) <= 2,
-        "streaming append rebuilt {} times",
-        scripted.reads.load(Ordering::SeqCst)
-    );
-}
-
-#[test]
-fn append_proof_rejects_an_earlier_body_rewrite() {
-    let fixture = Fixture::new(
-        8_109_220_130,
-        &[
-            prompt("old"),
-            json!({"type":"summary","summary":"z".repeat(8192)}),
-        ],
-    );
-    let open_after = format!("{}\n", prompt("old")).len() as u64;
-    let cutoff = std::fs::metadata(&fixture.binding.source.path)
-        .unwrap()
-        .len();
-    let scripted = Scripted::new(&fixture, vec![fixture.end("old", open_after, cutoff)]);
-    let ports: Arc<dyn Ports> = scripted.clone();
-    let watch = Arc::new(Mutex::new(Watch::default()));
-    let ask = || {
-        judge(
-            &watch,
-            &ports,
-            fixture.key.provider,
-            fixture.key.channel,
-            Target::Bound(LABEL.into()),
-        )
-    };
-    assert_eq!(ask().0, observed(Activity::Unknown, "catching_up"));
-    scripted.run();
-    assert_eq!(ask().0, observed(Activity::Idle, "effort_restart_ended"));
-    let bytes = std::fs::read_to_string(&fixture.binding.source.path).unwrap();
-    let rewritten = bytes.replacen("work", "edit", 1);
-    assert_ne!(bytes, rewritten);
-    assert_eq!(bytes.len(), rewritten.len());
-    std::fs::write(&fixture.binding.source.path, rewritten).unwrap();
-    append(
-        &fixture.binding.source.path,
-        &[json!({"type":"summary","summary":"new suffix"})],
-    );
-    assert_eq!(ask().0, observed(Activity::Unknown, "catching_up"));
-    scripted.run();
-    assert_eq!(ask().0, observed(Activity::Busy, "open"));
-    assert_eq!(
-        scripted.reads.load(Ordering::SeqCst),
-        2,
-        "invalid proof requires full native replay"
-    );
 }

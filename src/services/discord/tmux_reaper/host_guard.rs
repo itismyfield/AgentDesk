@@ -1,7 +1,10 @@
 //! Host guard pieces the tmux reaper's automatic teardowns take before a state change.
 //! They reuse the keyed sessions-row gate; a failed tmux probe never reads as absent.
 
+use std::future::Future;
+use std::process::Output;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
@@ -11,10 +14,24 @@ use super::super::adk_session::build_namespaced_session_key;
 use super::super::host_teardown_gate::shared_teardown;
 use super::super::inflight::{KeyedTeardown, keyed_teardown};
 use super::super::session_identity::tmux_name_from_session_key;
+use crate::services::cluster::node_registry::resolve_self_instance_id_without_config;
+use crate::services::platform::tmux::list_session_names_with_timeout;
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
 use crate::services::session_host::{
     HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
+use crate::services::tmux_diagnostics::record_tmux_exit_reason;
+
+pub(super) const REAPER_TMUX_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(super) fn kill_reaper_tmux(
+    name: &str,
+    reason: &str,
+    timeout: Duration,
+) -> Result<Output, String> {
+    record_tmux_exit_reason(name, reason);
+    TmuxHost.kill_output_timeout(name, reason, timeout)
+}
 
 /// Host verdict the stale-busy heal takes before its first probe; `true` lets it go on.
 pub(super) type HostGate = dyn for<'a> Fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId, &'a str) -> Admits<'a>
@@ -51,6 +68,75 @@ pub(super) fn tmux_session_not_missing(name: String) -> BoxFuture<'static, bool>
             _ => true,
         }
     })
+}
+
+/// Runs cleanup only when the list succeeds within the caller's wait budget.
+pub(super) async fn with_reaper_list<F: Future<Output = ()>>(
+    caller: &'static str,
+    clean: impl FnOnce(Vec<String>) -> F,
+) -> bool {
+    with_reaper_list_using(
+        caller,
+        REAPER_TMUX_TIMEOUT,
+        list_session_names_with_timeout,
+        clean,
+    )
+    .await
+}
+
+pub(super) async fn with_reaper_list_using<F: Future<Output = ()>>(
+    caller: &'static str,
+    timeout: Duration,
+    list: impl FnOnce(Duration) -> Result<Vec<String>, String> + Send + 'static,
+    clean: impl FnOnce(Vec<String>) -> F,
+) -> bool {
+    let lookup_id = uuid::Uuid::new_v4();
+    let instance_id = resolve_self_instance_id_without_config();
+    let started = Instant::now();
+    tracing::info!(%lookup_id, caller, %instance_id, phase = "started", "tmux reaper list");
+
+    let mut worker = tokio::task::spawn_blocking(move || {
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err("tmux reaper list deadline elapsed before execution".to_string());
+        }
+        list(remaining)
+    });
+
+    let listed =
+        match tokio::time::timeout(timeout.saturating_sub(started.elapsed()), &mut worker).await {
+            Ok(Ok(listed)) if started.elapsed() < timeout => listed,
+            Ok(Err(error)) => {
+                tracing::warn!(%lookup_id, caller, %instance_id, phase = "join_error",
+                %error, elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
+                return false;
+            }
+            overdue => {
+                // Abort a queued worker. A running worker enforces the process deadline
+                // itself, so wait for it to finish reaping before returning to the caller.
+                if overdue.is_err() {
+                    worker.abort();
+                    let _ = worker.await;
+                }
+                tracing::warn!(%lookup_id, caller, %instance_id, phase = "wait_timeout",
+                elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
+                return false;
+            }
+        };
+
+    let (result, error) = match &listed {
+        Ok(_) => ("ok", None),
+        Err(error) => ("command_error", Some(error.as_str())),
+    };
+    tracing::info!(%lookup_id, caller, %instance_id, phase = "completed", result, error,
+        elapsed_ms = started.elapsed().as_millis(), "tmux reaper list");
+
+    if let Ok(names) = listed {
+        clean(names).await;
+        true
+    } else {
+        false
+    }
 }
 
 /// The fresh-routine backstop's gate: each row a run recorded as owning `session_name` is

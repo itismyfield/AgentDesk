@@ -7,39 +7,25 @@ use crate::services::provider::ProviderKind;
 const PLACEHOLDER_CLEANUP_TTL: Duration = Duration::from_secs(60 * 60);
 const PLACEHOLDER_CLEANUP_CAPACITY: usize = 512;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaceholderCleanupOperation {
-    DeleteTerminal,
-    DeleteNonterminal,
-    EditTerminal,
-    EditPreserve,
-}
-
-impl PlaceholderCleanupOperation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::DeleteTerminal => "delete_terminal",
-            Self::DeleteNonterminal => "delete_nonterminal",
-            Self::EditTerminal => "edit_terminal",
-            Self::EditPreserve => "edit_preserve",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlaceholderCleanupOperation {
+        DeleteTerminal => "delete_terminal",
+        DeleteNonterminal => "delete_nonterminal",
+        EditTerminal => "edit_terminal",
+        EditPreserve => "edit_preserve",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaceholderCleanupFailureClass {
-    PermissionOrRoutingDiagnostic,
-    LifecycleFailure,
-}
-
-impl PlaceholderCleanupFailureClass {
-    pub(super) fn as_str(self) -> &'static str {
-        match self {
-            Self::PermissionOrRoutingDiagnostic => "permission_or_routing_diagnostic",
-            Self::LifecycleFailure => "lifecycle_failure",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlaceholderCleanupFailureClass {
+        PermissionOrRoutingDiagnostic => "permission_or_routing_diagnostic",
+        LifecycleFailure => "lifecycle_failure",
     }
-}
+    pub(super) fn as_str(self) -> &'static str
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlaceholderCleanupOutcome {

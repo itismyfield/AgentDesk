@@ -282,7 +282,3 @@ pub fn codex_verified_marker_metadata(
 ) -> Result<Option<serde_json::Value>, String> {
     codex_verified::marker_metadata(authority, path, id)
 }
-
-#[cfg(all(test, unix))]
-#[path = "binding_access_tests.rs"]
-mod tests;

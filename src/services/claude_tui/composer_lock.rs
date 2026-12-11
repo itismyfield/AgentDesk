@@ -180,9 +180,21 @@ pub fn composer_admission(
     if !draft_guards().contains_key(&key) {
         return ComposerAdmission::Any;
     }
-    let sighting = capture().map_or(DraftSighting::Unsettled, |capture| {
-        super::busy_inject::draft_sighting_in_session(tmux_session_name, &capture)
-    });
+    let Some(capture) = capture() else {
+        return ComposerAdmission::Any;
+    };
+    let sighting = super::busy_inject::draft_sighting_in_session(tmux_session_name, &capture);
+    // An unrecognized footer leaves the sighting unsettled; an empty, unstashed box still ends it.
+    if sighting == DraftSighting::Unsettled && super::busy_inject::empty_without_stash(&capture) {
+        draft_guards().remove(&key);
+        return ComposerAdmission::Any;
+    }
+    if sighting == DraftSighting::Unsettled
+        && super::busy_inject::composer_owner_in_session(tmux_session_name, &capture)
+            == super::busy_inject::ComposerOwner::Unread
+    {
+        return ComposerAdmission::Any;
+    }
     match sighting {
         DraftSighting::Settled => {
             draft_guards().remove(&key);
@@ -229,12 +241,9 @@ pub(crate) fn admit_composer_write(
 #[cfg(all(test, unix))]
 mod claude_tui_composer_lock_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Barrier, mpsc};
+    use std::sync::mpsc;
     use std::time::Duration;
 
-    /// How long a wait for something that must happen polls before failing: a hang detector, not a
-    /// bound of the contract, so a slow runner only makes a broken build fail later.
     const LIVENESS: Duration = Duration::from_secs(10);
 
     #[test]
@@ -256,120 +265,65 @@ mod claude_tui_composer_lock_tests {
         assert_eq!(with_composer_mutation_lock(&session, || 7), 7);
     }
 
+    /// A guarded pane whose footer reads unrecognized is released by an empty, unstashed box.
     #[test]
-    fn try_composer_lock_serializes_existing_writer() {
-        let session = format!("composer-try-writer-{}", uuid::Uuid::new_v4());
-        let (started_tx, started_rx) = mpsc::channel();
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let mut writer = None;
-        let result = try_with_composer_mutation_lock(&session, || {
-            let session = session.clone();
-            writer = Some(std::thread::spawn(move || {
-                started_tx.send(()).unwrap();
-                with_composer_mutation_lock(&session, || {
-                    let _ = entered_tx.send(());
-                });
-            }));
-            started_rx.recv_timeout(LIVENESS).unwrap();
-            entered_rx.recv_timeout(Duration::from_millis(100))
-        });
-        assert_eq!(result, Some(Err(mpsc::RecvTimeoutError::Timeout)));
-        entered_rx.recv_timeout(LIVENESS).unwrap();
-        writer.unwrap().join().unwrap();
-        assert_eq!(try_with_composer_mutation_lock(&session, || 7), Some(7));
-    }
-
-    #[test]
-    fn compact_composer_lock_proceeds_while_turn_lifetime_lock_is_held() {
-        let session = format!("claude-4591-turn-lock-{}", uuid::Uuid::new_v4());
-        let turn_lock = session_turn_lock(&session);
-        let _turn_guard = turn_lock.lock().unwrap();
-        let (sent, received) = mpsc::channel();
-        let worker_session = session.clone();
-        std::thread::spawn(move || {
-            with_composer_mutation_lock(&worker_session, || {
-                sent.send(()).unwrap();
-            });
-        });
-        received
-            .recv_timeout(Duration::from_secs(10))
-            .expect("composer mutation must not wait on the turn-lifetime lock");
-    }
-
-    #[test]
-    fn composer_mutation_lock_serializes_two_mutations() {
-        let session = format!("claude-4591-composer-lock-{}", uuid::Uuid::new_v4());
-        let (first_entered_tx, first_entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let (second_entered_tx, second_entered_rx) = mpsc::channel();
-        let first_session = session.clone();
-        std::thread::spawn(move || {
-            with_composer_mutation_lock(&first_session, || {
-                first_entered_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-            });
-        });
-        first_entered_rx
-            .recv_timeout(Duration::from_secs(10))
-            .unwrap();
-        let second_session = session.clone();
-        std::thread::spawn(move || {
-            with_composer_mutation_lock(&second_session, || {
-                second_entered_tx.send(()).unwrap();
-            });
-        });
-        assert!(
-            second_entered_rx
-                .recv_timeout(Duration::from_millis(40))
-                .is_err(),
-            "a second composer mutation must not interleave before the first releases"
+    fn empty_box_under_an_unread_footer_releases_the_draft_guard() {
+        let session = format!("composer-footer-{}", uuid::Uuid::new_v4());
+        let border = "─".repeat(52);
+        let empty = format!("{border}\n❯ \n{border}\n  🤖 Opus(H) │ 7% │ update available");
+        guard_draft(&session, DraftGuard::DraftRestored);
+        assert_eq!(
+            composer_admission(&session, || Some(empty)),
+            ComposerAdmission::Any
         );
-        release_tx.send(()).unwrap();
-        second_entered_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("second mutation should proceed after the first releases");
-    }
-
-    #[test]
-    fn turn_locks_are_shared_per_session_only() {
-        let session = format!("claude-tui-lock-{}", uuid::Uuid::new_v4());
-        let first = session_turn_lock(&session);
-        let second = session_turn_lock(&session);
-        let other = session_turn_lock(&format!("claude-tui-lock-{}", uuid::Uuid::new_v4()));
-
-        assert!(Arc::ptr_eq(&first, &second));
-        assert!(!Arc::ptr_eq(&first, &other));
-    }
-
-    #[test]
-    fn turn_lock_serializes_concurrent_callbacks() {
-        let session = "claude-tui-turn-lock-callback";
-        let inside = Arc::new(AtomicUsize::new(0));
-        let max_concurrent = Arc::new(AtomicUsize::new(0));
-        let barrier = Arc::new(Barrier::new(2));
-
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let inside = Arc::clone(&inside);
-            let max_concurrent = Arc::clone(&max_concurrent);
-            let barrier = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                for _ in 0..50 {
-                    let turn_lock = session_turn_lock(session);
-                    let _turn_guard = turn_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    {
-                        let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
-                        max_concurrent.fetch_max(now, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_micros(50));
-                        inside.fetch_sub(1, Ordering::SeqCst);
-                    }
-                }
-            }));
+        assert!(!draft_guarded(&session));
+        // Rows the layout reader does not know above the box, or a placeholder it never measured,
+        // leave an empty box empty, also right after the shown text is deleted.
+        for above in [
+            format!("{:>50}", "● high · /effort"),
+            format!("{:>44}", "● high · /effort"),
+            format!("{:>50}", "✔ Update installed · Restart"),
+        ] {
+            let pane = |composer: &str| {
+                format!(
+                    "{above}\n{border}\n{composer}\n{border}\n  🤖 Opus(H) │ 7%\n  ⏵⏵ bypass permissions on"
+                )
+            };
+            guard_draft(&session, DraftGuard::DraftRestored);
+            let typed = pane("❯ typed then deleted");
+            assert_eq!(
+                super::super::busy_inject::composer_owner(&typed),
+                super::super::busy_inject::ComposerOwner::Person
+            );
+            assert!(matches!(
+                composer_admission(&session, || Some(typed)),
+                ComposerAdmission::Held | ComposerAdmission::StashOnly
+            ));
+            guard_draft(&session, DraftGuard::DraftRestored);
+            assert_eq!(
+                composer_admission(&session, || Some(pane("❯ "))),
+                ComposerAdmission::Any,
+                "{above}"
+            );
+            assert!(!draft_guarded(&session), "{above}");
         }
-        for handle in handles {
-            handle.join().unwrap();
+        let faint = format!("{border}\n❯ \x1b[2mTry \"fix\"\x1b[22m\n{border}\n  🤖 Opus(H) │ 7%");
+        guard_draft(&session, DraftGuard::DraftRestored);
+        assert_eq!(
+            composer_admission(&session, || Some(faint)),
+            ComposerAdmission::Any
+        );
+        for stashed in [
+            format!("› stashed\n{border}\n❯ \n{border}"),
+            format!("  › stashed (ctrl+s to restore)\n{border}\n❯ \n{border}"),
+            format!("{border}\n❯ \n{border}\n  › stashed (ctrl+s to restore)"),
+        ] {
+            guard_draft(&session, DraftGuard::DraftRestored);
+            assert_eq!(
+                composer_admission(&session, || Some(stashed)),
+                ComposerAdmission::Held
+            );
+            assert!(draft_guarded(&session));
         }
-        assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
     }
 }

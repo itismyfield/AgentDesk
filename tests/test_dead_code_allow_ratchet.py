@@ -1,17 +1,25 @@
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 from scripts import check_dead_code_allow_ratchet as ratchet
-from scripts.check_dead_code_allow_ratchet import BASELINE, collect, count, problems
+from scripts.check_dead_code_allow_ratchet import collect, count, problems
 
 
 class DeadCodeRatchetTest(unittest.TestCase):
     def test_clean_repository(self):
-        self.assertEqual(problems(collect(), json.loads(BASELINE.read_text())), [])
+        result = subprocess.run(
+            [sys.executable, ratchet.__file__],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_new_and_relocated_suppressions_fail(self):
         self.assertTrue(problems({"src/new.rs": 1}, {}))
@@ -111,6 +119,21 @@ class DeadCodeAdmissionTest(unittest.TestCase):
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 1)
         self.write_baselines({"src/a.rs": 1}, {})
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 0)
+
+    def test_cli_reports_total_and_inner_from_one_source_read(self):
+        self.write_baselines({"src/a.rs": 2}, {"src/a.rs": 1})
+        reads = []
+        original = Path.read_text
+
+        def tracked(path, *args, **kwargs):
+            reads.append(path.name)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", tracked), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 0)
+        self.assertEqual(out.getvalue().splitlines()[:2], [
+            "dead-code suppression ratchet PASS: 2/2", "inner suppression allocation: 1/1"])
+        self.assertEqual(reads.count("a.rs"), 1)
 
     def test_missing_or_malformed_current_inner_baseline_fails(self):
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 1)

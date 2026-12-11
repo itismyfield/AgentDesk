@@ -3,11 +3,9 @@
 
 use clap::Args;
 
-use crate::services::discord::outbound::notification_policy::NoticeClass;
-
 use super::{
     AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
-    PhaseAction, QueryAction, ReportProvider,
+    QueryAction, ReportProvider,
 };
 
 #[derive(Args)]
@@ -21,7 +19,7 @@ pub(crate) struct RestartDcserverArgs {
     /// Discord channel ID for restart completion report
     #[arg(long)]
     pub(crate) report_channel_id: Option<u64>,
-    /// Provider for restart report (claude, codex, opencode, or qwen)
+    /// Provider for restart report (claude or codex)
     #[arg(long, value_enum)]
     pub(crate) report_provider: Option<ReportProvider>,
     /// Existing message ID to edit for restart report
@@ -80,9 +78,6 @@ pub(crate) struct SendArgs {
     /// Preferred Discord bot name
     #[arg(long)]
     pub(crate) bot: Option<String>,
-    /// Purpose of the message (answer|progress|unrequested|reminder); without it the source decides
-    #[arg(long)]
-    pub(crate) notice_class: Option<NoticeClass>,
     /// Message body
     #[arg(long)]
     pub(crate) content: String,
@@ -117,63 +112,6 @@ pub(crate) struct SendToAgentArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ReviewVerdictArgs {
-    /// Review dispatch ID
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: String,
-    /// Verdict: pass, improve, rework, reject, approved
-    #[arg(long = "verdict")]
-    pub(crate) verdict: String,
-    /// Optional verdict notes
-    #[arg(long)]
-    pub(crate) notes: Option<String>,
-    /// Optional detailed feedback
-    #[arg(long)]
-    pub(crate) feedback: Option<String>,
-    /// Reviewer provider id for counter-model reviews
-    #[arg(long)]
-    pub(crate) provider: Option<String>,
-    /// Reviewed commit SHA
-    #[arg(long)]
-    pub(crate) commit: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct ReviewDecisionArgs {
-    /// Kanban card ID
-    #[arg(long = "card")]
-    pub(crate) card_id: String,
-    /// Decision: approve, rework, escalate, accept, dispute, dismiss, requeue, resume
-    #[arg(long = "decision")]
-    pub(crate) decision: String,
-    /// Optional decision comment
-    #[arg(long)]
-    pub(crate) comment: Option<String>,
-    /// Optional dispatch scope for agent reply decisions
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct ReviewRecoverTargetArgs {
-    /// Review dispatch ID
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: Option<String>,
-    /// Kanban card ID, used to resolve the latest review dispatch when --dispatch is omitted
-    #[arg(long = "card")]
-    pub(crate) card_id: Option<String>,
-    /// Reviewed commit SHA to pin
-    #[arg(long = "commit")]
-    pub(crate) target_commit: Option<String>,
-    /// Worktree path whose HEAD must match the reviewed commit
-    #[arg(long = "worktree")]
-    pub(crate) worktree_path: Option<String>,
-    /// Operator reason stored in the audit event
-    #[arg(long)]
-    pub(crate) reason: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct DocsArgs {
     /// Optional docs category
     pub(crate) category: Option<String>,
@@ -190,13 +128,6 @@ pub(crate) struct ForceKillArgs {
     /// Requeue card after force-kill
     #[arg(long)]
     pub(crate) retry: bool,
-}
-
-#[derive(Args)]
-pub(crate) struct GithubSyncArgs {
-    /// Repository in owner/repo form. Omit to sync all registered sync-enabled repos.
-    #[arg(long)]
-    pub(crate) repo: Option<String>,
 }
 
 #[derive(Args)]
@@ -277,40 +208,6 @@ pub(crate) struct CodexTmuxWrapperArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct QwenTmuxWrapperArgs {
-    /// Path to the output capture file
-    #[arg(long)]
-    pub(crate) output_file: String,
-    /// Path to the input FIFO
-    #[arg(long)]
-    pub(crate) input_fifo: String,
-    /// Path to the prompt file
-    #[arg(long)]
-    pub(crate) prompt_file: String,
-    /// Path to qwen binary
-    #[arg(long)]
-    pub(crate) qwen_bin: String,
-    /// Optional qwen model override
-    #[arg(long)]
-    pub(crate) qwen_model: Option<String>,
-    /// Qwen built-in core tool allowlist entry
-    #[arg(long = "qwen-core-tool")]
-    pub(crate) qwen_core_tools: Vec<String>,
-    /// Optional resume session id for the first turn
-    #[arg(long)]
-    pub(crate) resume_session_id: Option<String>,
-    /// Force the first turn to start without reusing provider session state
-    #[arg(long)]
-    pub(crate) fresh_session: bool,
-    /// Working directory (defaults to ".")
-    #[arg(long, default_value = ".")]
-    pub(crate) cwd: String,
-    /// Input mode: fifo on Unix or pipe on all platforms
-    #[arg(long, value_enum, default_value_t = InputModeArg::default())]
-    pub(crate) input_mode: InputModeArg,
-}
-
-#[derive(Args)]
 pub(crate) struct ClaudeHookRelayArgs {
     /// Hook receiver base endpoint, e.g. http://127.0.0.1:49152
     #[arg(long)]
@@ -357,25 +254,6 @@ pub(crate) struct AddmcptoolArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct CardsArgs {
-    /// Filter by status (e.g. ready, in_progress, done)
-    #[arg(long)]
-    pub(crate) status: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct ResumeArgs {
-    /// Card ID or GitHub issue number
-    pub(crate) card_id: String,
-    /// Force resume (bypass guards for manual-intervention states)
-    #[arg(long)]
-    pub(crate) force: bool,
-    /// Reason for audit log
-    #[arg(long)]
-    pub(crate) reason: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct AdvanceArgs {
     /// GitHub issue number
     pub(crate) issue_number: String,
@@ -398,15 +276,6 @@ pub(crate) struct QueryArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct PhaseArgs {
-    #[command(subcommand)]
-    pub(crate) action: Option<PhaseAction>,
-    /// Show full per-entry detail.
-    #[arg(long, global = true)]
-    pub(crate) detailed: bool,
-}
-
-#[derive(Args)]
 pub(crate) struct DiagArgs {
     /// Agent ID or Discord channel ID
     pub(crate) identifier: String,
@@ -420,22 +289,6 @@ pub(crate) struct ApiArgs {
     pub(crate) path: String,
     /// Optional JSON body
     pub(crate) body: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct TerminationsArgs {
-    /// Filter by kanban card ID
-    #[arg(long)]
-    pub(crate) card_id: Option<String>,
-    /// Filter by dispatch ID
-    #[arg(long)]
-    pub(crate) dispatch_id: Option<String>,
-    /// Filter by session key
-    #[arg(long)]
-    pub(crate) session: Option<String>,
-    /// Max number of events to show
-    #[arg(long, default_value = "50")]
-    pub(crate) limit: u32,
 }
 
 #[derive(Args)]

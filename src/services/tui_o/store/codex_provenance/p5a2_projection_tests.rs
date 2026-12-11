@@ -148,3 +148,44 @@ fn p5a2_deny_readback_mismatch_and_foreign_identity_are_typed() {
         P::ReadBackMismatch
     );
 }
+
+#[test]
+fn p5a2_schema1_readback_is_owned_and_read_only() {
+    let mut f = Fixture::new(false);
+    let span = fixture::terminal(&f.floor);
+    let original = CodexProvenance {
+        schema: 1,
+        channel: 7,
+        spans: vec![span.clone()],
+        denies: vec![],
+    };
+    let bytes = serde_json::to_vec(&original).unwrap();
+    std::fs::write(f.path(), &bytes).unwrap();
+    let read = f.read();
+    assert_eq!(read.evidence().spans(), std::slice::from_ref(&span));
+    assert!(read.evidence().floors().is_empty());
+    assert_eq!(std::fs::read(f.path()).unwrap(), bytes);
+    let deny = CodexEpisodeDeny {
+        execution: span.execution.clone(),
+        episode: span.episode.clone(),
+    };
+    let mut wrong_owner = deny.clone();
+    wrong_owner.episode.request_owner_id += 1;
+    assert_eq!(
+        f.store.record_codex_deny(wrong_owner).unwrap_err(),
+        P::IdentityMismatch
+    );
+    assert_eq!(std::fs::read(f.path()).unwrap(), bytes);
+    f.store.record_codex_deny(deny.clone()).unwrap();
+    assert!(
+        read.evidence().denies().is_empty(),
+        "owned read-back cannot change beneath a consumer"
+    );
+    let next = f.read();
+    assert_eq!(next.evidence().denies(), &[deny]);
+    assert_eq!(next.evidence().spans(), &[span]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(f.path()).unwrap()).unwrap()["schema"],
+        2
+    );
+}

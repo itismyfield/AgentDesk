@@ -135,6 +135,30 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         assert result["coverage"][0]["source"] == "missing"
         assert "budget exhausted" in result["issues"][0]
 
+    def test_timing_sample_includes_legacy_and_expanded_runs(self):
+        runs = [(1, "old-pr", 6), (2, "land/batch-new", 12), (3, "new-pr", 12),
+                (4, "land/batch-partial", 11), (5, "main", 6), (6, "main", 12)]
+        payloads = {
+            f"workflows/{workflow}/runs?created={WINDOW}&{PAGE}": page(
+                "workflow_runs", *(run(rid, branch, conclusion="success")
+                                   for rid, branch, _ in runs if (branch == "main") == (workflow == "ci-main.yml")))
+            for workflow in ("ci-pr.yml", "ci-main.yml")
+        }
+        for rid, _, count in runs:
+            jobs = [worker(rid * 100 + i, "success", i) for i in range(count)]
+            payloads[f"runs/{rid}/attempts/1/jobs?{PAGE}"] = page("jobs", *jobs)
+            if rid == 4:
+                continue
+            payloads[f"runs/{rid}/artifacts?{PAGE}"] = page("artifacts")
+            for job in jobs:
+                payloads[f"jobs/{job['id']}/logs"] = b"test m::sample ... ok\ntest result: ok. 1 passed; 0 failed;\n"
+        install(self.tmp, payloads)
+        proc, result = invoke(self.tmp, "--timing-runs", "3")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(result["timing_run_ids"], [1, 2, 3, 5, 6])
+        self.assertEqual(len(result["coverage"]), 48)
+        self.assertFalse(result["collection"]["partial"])
+
 
 if __name__ == "__main__":
     unittest.main()

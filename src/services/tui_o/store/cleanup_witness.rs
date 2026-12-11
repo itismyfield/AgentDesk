@@ -141,6 +141,7 @@ mod tests {
             .unwrap();
         let now = chrono::Utc::now();
         let init = Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel: 7,
             at: now,

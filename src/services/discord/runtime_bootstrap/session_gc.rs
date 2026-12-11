@@ -29,7 +29,7 @@ pub(super) async fn gc_stale_fixed_working_sessions(shared: &Arc<SharedData>) {
     let Some(pool) = shared.pg_pool.as_ref() else {
         return;
     };
-    use crate::db::dispatched_sessions::gc_stale_fixed_working_sessions_filtered_pg as gc_fixed;
+    use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_fixed_working_sessions_filtered_pg as gc_fixed;
     let p = shared.settings.read().await.provider.clone();
     let w = &shared.tmux_watchers;
     let cleared = gc_fixed(pool, |rp, t| {

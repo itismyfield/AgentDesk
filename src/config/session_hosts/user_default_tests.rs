@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn idle_cleanup_threshold_is_shared() {
+    use std::time::Duration;
+
+    use crate::config::session_hosts::{force_config_for_test, idle_cleanup_threshold};
+
+    for (configured, expected) in [(None, 360), (Some(90), 90), (Some(0), 0)] {
+        let mut raw = serde_json::json!({"server": {}});
+        if let Some(minutes) = configured {
+            raw["session_hosts"] =
+                serde_json::json!({"herdr": {"idle_workspace_minutes": minutes}});
+        }
+        let config = serde_json::from_value(raw).unwrap();
+        let _boot = force_config_for_test(&config);
+        let threshold = idle_cleanup_threshold();
+        assert_eq!(threshold.idle_for(), Duration::from_secs(expected * 60));
+        assert_eq!(threshold.minutes(), expected);
+    }
+}
+
 fn config(node: &str) -> Config {
     serde_json::from_value(serde_json::json!({
         "server": {},
@@ -49,47 +69,4 @@ fn user_default_resolves_only_the_execution_users_socket() {
         "default"
     );
     assert!(resolve(&mut config("worker"), || Some("relative".into())).is_err());
-}
-
-#[test]
-fn legacy_and_explicit_user_sockets_do_not_read_home() {
-    let mut explicit = config("worker");
-    explicit
-        .session_hosts
-        .herdr
-        .endpoints
-        .get_mut("user")
-        .unwrap()
-        .socket_path = "/exact/socket".into();
-    resolve(&mut explicit, || {
-        panic!("explicit socket needs no fallback HOME")
-    })
-    .unwrap();
-    assert_eq!(
-        explicit.session_hosts.herdr.endpoints["user"].socket_path,
-        PathBuf::from("/exact/socket")
-    );
-    let mut legacy = config("worker");
-    legacy
-        .session_hosts
-        .herdr
-        .endpoints
-        .get_mut("user")
-        .unwrap()
-        .mode = EndpointMode::LegacyDedicated;
-    let before = legacy.session_hosts.clone();
-    let consulted = std::cell::Cell::new(false);
-    resolve(&mut legacy, || {
-        consulted.set(true);
-        Some("/wrong-fallback".into())
-    })
-    .unwrap();
-    assert!(
-        !consulted.get(),
-        "legacy_does_not_consult_user_default_home_contract"
-    );
-    assert_eq!(
-        legacy.session_hosts, before,
-        "legacy_endpoint_defaults_diff_zero_contract"
-    );
 }

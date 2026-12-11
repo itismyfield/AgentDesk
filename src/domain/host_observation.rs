@@ -1,22 +1,17 @@
 //! Host kinds and marker observations; filesystem reads stay with their adapters.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HostKind {
-    Tmux,
-    Process,
-    Herdr,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum HostKind {
+        Tmux => "tmux",
+        Process => "process",
+        Herdr => "herdr",
+    }
+    /// Name written to disk (inflight locator, `.host_kind` marker).
+    pub fn as_str(self) -> &'static str
+);
 
 impl HostKind {
-    /// Name written to disk (inflight locator, `.host_kind` marker).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Tmux => "tmux",
-            Self::Process => "process",
-            Self::Herdr => "herdr",
-        }
-    }
-
     /// Exact inverse of `as_str`; any other text is `None`, never a tmux default.
     pub fn from_persisted(value: &str) -> Option<Self> {
         match value {

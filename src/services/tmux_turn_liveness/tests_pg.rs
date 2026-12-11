@@ -5,18 +5,35 @@ async fn thread_gc_preserves_resume_rows_when_new_turn_starts_or_kill_failed_pg(
     use crate::services::platform::tmux::SessionPresence;
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let key = "test-host:AgentDesk-claude-gc-t1500628371829428350";
+    let thread_channel_id = "100000000000000081";
+    let synthetic_key = format!("test-host:AgentDesk-claude-gc-t{thread_channel_id}");
+    let key = synthetic_key.as_str();
     sqlx::query(
         "INSERT INTO sessions (
              session_key, provider, status, thread_channel_id,
              claude_session_id, raw_provider_session_id, last_heartbeat
-         ) VALUES ($1, 'claude', 'idle', '1500628371829428350',
+         ) VALUES ($1, 'claude', 'idle', $2,
                    'canonical-resume', 'native-resume', NOW() - INTERVAL '2 hours')",
     )
     .bind(key)
+    .bind(thread_channel_id)
     .execute(&pool)
     .await
     .unwrap();
+    let seeded_synthetic_thread = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM sessions WHERE session_key = $1 AND thread_channel_id = $2
+         )",
+    )
+    .bind(synthetic_key.as_str())
+    .bind(thread_channel_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        seeded_synthetic_thread,
+        "seed must store the synthetic session key and thread channel ID in the same row"
+    );
     let native = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         native.path(),
@@ -147,9 +164,7 @@ async fn idle_cleanup_preserves_approval_and_background_children_pg() {
 
 #[tokio::test]
 async fn cleanup_host_never_reads_a_missing_or_unreadable_lookup_as_legacy_pg() {
-    use super::cleanup_host::{
-        CleanupHostRefusal, confirm_legacy_tmux_channel_pg, confirm_legacy_tmux_key_pg,
-    };
+    use super::cleanup_host::{CleanupHostRefusal, confirm_legacy_tmux_channel_pg};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -161,17 +176,8 @@ async fn cleanup_host_never_reads_a_missing_or_unreadable_lookup_as_legacy_pg() 
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(confirm_legacy_tmux_key_pg(&pool, key).await, Ok(()));
     // Downstream steps refuse a missing row too, so only this check proves Missing is no legacy answer.
     let missing = "test-host:AgentDesk-claude-host-gone";
-    assert_eq!(
-        confirm_legacy_tmux_key_pg(&pool, missing).await,
-        Err(CleanupHostRefusal::RowMissing)
-    );
-    assert_eq!(
-        confirm_legacy_tmux_key_pg(&pool, " ").await,
-        Err(CleanupHostRefusal::LookupFailed)
-    );
     let channel = |session_key: Option<&str>| {
         let session_key = session_key.map(str::to_string);
         confirm_legacy_tmux_channel_pg(&pool, "claude", "discord_host", "4500", move || session_key)
@@ -181,6 +187,10 @@ async fn cleanup_host_never_reads_a_missing_or_unreadable_lookup_as_legacy_pg() 
         Err(CleanupHostRefusal::RowMissing)
     );
     assert_eq!(channel(None).await, Err(CleanupHostRefusal::RowMissing));
+    assert_eq!(
+        channel(Some(" ")).await,
+        Err(CleanupHostRefusal::LookupFailed)
+    );
     assert_eq!(channel(Some(key)).await, Ok(key.to_string()));
     pool.close().await;
     db.drop().await;

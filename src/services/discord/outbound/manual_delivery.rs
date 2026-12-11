@@ -16,7 +16,7 @@ pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::result::{DeliveryResult, FallbackUsed};
 use crate::services::discord::formatting::{build_long_message_attachment, split_message};
-use crate::services::discord::http::dispatch_channel_message;
+use crate::services::discord::http::{classify_discord_post_error, dispatch_channel_message};
 use crate::services::discord::outbound::delivery::{
     deliver_outbound as deliver_v3_outbound, first_raw_message_id,
 };
@@ -48,49 +48,6 @@ fn manual_delivery_log_emoji(bot: &str) -> &'static str {
         Some(UtilityBotRole::Notify) => "🔔",
         Some(UtilityBotRole::Announce) | None => "📨",
     }
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn send_resolved_manual_message_with_client<C: ManualOutboundClient>(
-    client: &C,
-    dedup: &OutboundDeduper,
-    channel_id_raw: u64,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-    pg_pool: Option<&PgPool>,
-    record_transcript: bool,
-    transcript_source_label: Option<&str>,
-    headless_nonce_authorized: bool,
-) -> (&'static str, String) {
-    send_resolved_manual_message(
-        client,
-        dedup,
-        ResolvedManualMessage {
-            channel_id_raw,
-            target,
-            pg_pool,
-            record_transcript,
-            transcript_source_label,
-            notification: ManualNotification {
-                channel_id: &channel_id_raw.to_string(),
-                content,
-                bot,
-                source,
-                summary,
-                delivery_id,
-                headless_nonce_enabled: headless_nonce::headless_discord_nonce_enabled(
-                    headless_nonce_authorized,
-                ),
-                attachment: None,
-            },
-        },
-    )
-    .await
 }
 
 fn synthetic_routine_pair<'a>(
@@ -162,20 +119,6 @@ pub(super) struct SerenityManualOutboundClient {
     pub(super) http: Arc<serenity::Http>,
 }
 
-fn map_serenity_post_error(error: serenity::Error) -> DispatchMessagePostError {
-    let detail = error.to_string();
-    let lowered = detail.to_ascii_lowercase();
-    let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("length")
-    {
-        DispatchMessagePostErrorKind::MessageTooLong
-    } else {
-        DispatchMessagePostErrorKind::Other
-    };
-    DispatchMessagePostError::new(kind, detail)
-}
-
 impl DiscordOutboundClient for SerenityManualOutboundClient {
     async fn post_message(
         &self,
@@ -198,7 +141,7 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(map_serenity_post_error)
+        .map_err(classify_discord_post_error)
     }
 
     async fn post_message_with_nonce(
@@ -227,7 +170,7 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(map_serenity_post_error)
+        .map_err(classify_discord_post_error)
     }
 
     async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {

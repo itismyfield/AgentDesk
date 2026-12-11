@@ -7,19 +7,34 @@ import unittest
 from scripts.check_test_env_lock_references import audit, canonical_owners, rust_text, use_paths
 
 
-CONFIG = """
-fn shared_test_env_lock() { LOCK.get_or_init(|| std::sync::Mutex::new(())) }
-mod test_env_lock {
-    fn acquire_shared_test_env_lock() {
-        let mutex = super::shared_test_env_lock(); mutex.lock();
+TEST_ENV_GATE = '#[cfg(any(test, feature = "test-support"))]'
+LOCK_EXPORT = "pub use test_env::{shared_test_env_lock, test_env_lock};"
+CONFIG = f"""
+{TEST_ENV_GATE}
+pub mod test_env;
+{TEST_ENV_GATE}
+{LOCK_EXPORT}
+{TEST_ENV_GATE}
+pub use test_env::{{TestEnvVarGuard, TestRuntimeRootGuard, set_agentdesk_root_for_test}};
+"""
+ENV = TEST_ENV_GATE + """
+pub fn shared_test_env_lock() -> &'static std::sync::Mutex<()> {
+    crate::db::postgres::assert_test_lifecycle_lock_not_held_before_env_lock();
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+""" + TEST_ENV_GATE + """
+pub mod test_env_lock {
+    pub fn acquire_shared_test_env_lock() -> SharedTestEnvLockGuard {
+        let mutex = super::shared_test_env_lock();
+        let lock = crate::test_support::lock_holder::ENV_LOCK
+            .hold(|| mutex.lock().unwrap_or_else(|poison| poison.into_inner()));
+        SharedTestEnvLockGuard { _lock: lock }
     }
 }
-use test_env::{TestEnvVarGuard, TestRuntimeRootGuard, set_agentdesk_root_for_test};
-"""
-ENV = """
 impl TestEnvVarGuard {
     fn set_path(key: &str, value: &Path) {
-        let lock = super::test_env_lock::acquire_shared_test_env_lock();
+        let lock = test_env_lock::acquire_shared_test_env_lock();
         std::env::set_var(key, value); Self { _lock: Some(lock) }
     }
 }
@@ -95,6 +110,22 @@ class FileReferencePolicy(unittest.TestCase):
     def test_qualified_canonical_raw_lock_is_green(self):
         self.check(RAW + WRITE, True)
         self.check("use crate::config::{self}; config::shared_test_env_lock();" + WRITE, True)
+
+    def test_moved_lock_requires_gated_canonical_reexport(self):
+        for prefix in ("crate::config", "crate::config::test_env"):
+            for call in ("shared_test_env_lock().lock()", "test_env_lock::acquire_shared_test_env_lock()"):
+                self.check(f"{prefix}::{call};" + WRITE, True)
+        for path, source, expected in (
+            ("src/config.rs", CONFIG.replace(f"{TEST_ENV_GATE}\n{LOCK_EXPORT}", LOCK_EXPORT),
+             "gated re-export"),
+            ("src/config/test_env.rs", ENV.replace(TEST_ENV_GATE, "", 1), "test-only declarations"),
+            ("src/config/test_env.rs", ENV.replace("super::shared_test_env_lock()", "&OTHER"),
+             "canonical mutex"),
+        ):
+            with self.subTest(expected=expected):
+                self.write(path, source)
+                self.assertIn(expected, audit(self.root)[0][0])
+                self.write(path, CONFIG if path == "src/config.rs" else ENV)
 
     def test_canonical_owning_setter_is_green(self):
         self.check(SETTER, True)

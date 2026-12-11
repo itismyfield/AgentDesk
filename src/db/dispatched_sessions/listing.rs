@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
 #[derive(Debug, Clone)]
 pub struct DispatchedSessionSnapshot {
@@ -15,12 +15,8 @@ pub struct DispatchedSessionSnapshot {
     pub cwd: Option<String>,
     pub last_heartbeat: Option<DateTime<Utc>>,
     pub session_info: Option<String>,
-    pub department_id: Option<String>,
     pub sprite_number: Option<i64>,
     pub avatar_emoji: Option<String>,
-    pub department_name: Option<String>,
-    pub department_name_ko: Option<String>,
-    pub department_color: Option<String>,
     pub thread_channel_id: Option<String>,
     pub dispatch_thread_id: Option<String>,
     pub dispatch_type: Option<String>,
@@ -33,108 +29,71 @@ pub struct DispatchedSessionSnapshot {
     pub auto_queue_thread_group: Option<i64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SessionListingMode {
+    Dispatched,
+    IncludeMerged,
+    Live,
+}
+
 pub async fn list_dispatched_session_snapshots_pg(
     pool: &PgPool,
-    include_all: bool,
+    mode: SessionListingMode,
 ) -> Result<Vec<DispatchedSessionSnapshot>, String> {
-    let sql = if include_all {
-        "SELECT
-            s.id,
-            s.session_key,
-            s.instance_id,
-            s.agent_id,
-            s.provider,
-            s.status,
-            s.active_dispatch_id,
-            s.model,
-            s.tokens,
-            s.cwd,
-            s.last_heartbeat,
-            s.session_info,
-            a.department,
-            a.sprite_number,
-            a.avatar_emoji,
-            d.name AS department_name,
-            d.name_ko AS department_name_ko,
-            d.color AS department_color,
-            s.thread_channel_id,
-            td.thread_id AS dispatch_thread_id,
-            td.dispatch_type AS dispatch_type,
-            td.status AS dispatch_row_status,
-            td.created_at AS dispatch_created_at,
-            sent_evt.sent_at AS dispatch_sent_at,
-            aqe.id AS auto_queue_entry_id,
-            aqe.run_id AS auto_queue_run_id,
-            aqe.slot_index::BIGINT AS auto_queue_slot_index,
-            aqe.thread_group::BIGINT AS auto_queue_thread_group
-         FROM sessions s
-         LEFT JOIN agents a ON s.agent_id = a.id
-         LEFT JOIN departments d ON a.department = d.id
-         LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
-         LEFT JOIN LATERAL (
-            SELECT MIN(created_at) AS sent_at
-            FROM dispatch_delivery_events
-            WHERE dispatch_id = s.active_dispatch_id AND status = 'sent'
-         ) sent_evt ON TRUE
-         LEFT JOIN LATERAL (
-            SELECT id, run_id, slot_index, thread_group
-            FROM auto_queue_entries
-            WHERE dispatch_id = s.active_dispatch_id
-            ORDER BY created_at DESC, id ASC
-            LIMIT 1
-         ) aqe ON TRUE
-         ORDER BY s.id"
-    } else {
-        "SELECT
-            s.id,
-            s.session_key,
-            s.instance_id,
-            s.agent_id,
-            s.provider,
-            s.status,
-            s.active_dispatch_id,
-            s.model,
-            s.tokens,
-            s.cwd,
-            s.last_heartbeat,
-            s.session_info,
-            a.department,
-            a.sprite_number,
-            a.avatar_emoji,
-            d.name AS department_name,
-            d.name_ko AS department_name_ko,
-            d.color AS department_color,
-            s.thread_channel_id,
-            td.thread_id AS dispatch_thread_id,
-            td.dispatch_type AS dispatch_type,
-            td.status AS dispatch_row_status,
-            td.created_at AS dispatch_created_at,
-            sent_evt.sent_at AS dispatch_sent_at,
-            aqe.id AS auto_queue_entry_id,
-            aqe.run_id AS auto_queue_run_id,
-            aqe.slot_index::BIGINT AS auto_queue_slot_index,
-            aqe.thread_group::BIGINT AS auto_queue_thread_group
-         FROM sessions s
-         LEFT JOIN agents a ON s.agent_id = a.id
-         LEFT JOIN departments d ON a.department = d.id
-         LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
-         LEFT JOIN LATERAL (
-            SELECT MIN(created_at) AS sent_at
-            FROM dispatch_delivery_events
-            WHERE dispatch_id = s.active_dispatch_id AND status = 'sent'
-         ) sent_evt ON TRUE
-         LEFT JOIN LATERAL (
-            SELECT id, run_id, slot_index, thread_group
-            FROM auto_queue_entries
-            WHERE dispatch_id = s.active_dispatch_id
-            ORDER BY created_at DESC, id ASC
-            LIMIT 1
-         ) aqe ON TRUE
-         WHERE s.active_dispatch_id IS NOT NULL
-         ORDER BY s.id"
+    let filter = match mode {
+        SessionListingMode::Dispatched => " WHERE s.active_dispatch_id IS NOT NULL",
+        SessionListingMode::IncludeMerged => "",
+        SessionListingMode::Live => {
+            " WHERE COALESCE(LOWER(BTRIM(s.status)), '') NOT IN ('aborted', 'disconnected')"
+        }
     };
+    let mut query = QueryBuilder::<Postgres>::new(
+        "SELECT
+            s.id,
+            s.session_key,
+            s.instance_id,
+            s.agent_id,
+            s.provider,
+            s.status,
+            s.active_dispatch_id,
+            s.model,
+            s.tokens,
+            s.cwd,
+            s.last_heartbeat,
+            s.session_info,
+            a.sprite_number,
+            a.avatar_emoji,
+            s.thread_channel_id,
+            td.thread_id AS dispatch_thread_id,
+            td.dispatch_type AS dispatch_type,
+            td.status AS dispatch_row_status,
+            td.created_at AS dispatch_created_at,
+            sent_evt.sent_at AS dispatch_sent_at,
+            aqe.id AS auto_queue_entry_id,
+            aqe.run_id AS auto_queue_run_id,
+            aqe.slot_index::BIGINT AS auto_queue_slot_index,
+            aqe.thread_group::BIGINT AS auto_queue_thread_group
+         FROM sessions s
+         LEFT JOIN agents a ON s.agent_id = a.id
+         LEFT JOIN task_dispatches td ON td.id = s.active_dispatch_id
+         LEFT JOIN LATERAL (
+            SELECT MIN(created_at) AS sent_at
+            FROM dispatch_delivery_events
+            WHERE dispatch_id = s.active_dispatch_id AND status = 'sent'
+         ) sent_evt ON TRUE
+         LEFT JOIN LATERAL (
+            SELECT id, run_id, slot_index, thread_group
+            FROM auto_queue_entries
+            WHERE dispatch_id = s.active_dispatch_id
+            ORDER BY created_at DESC, id ASC
+            LIMIT 1
+         ) aqe ON TRUE",
+    );
 
-    let rows = sqlx::query(sql)
+    let rows = query
+        .push(filter)
+        .push(" ORDER BY s.id")
+        .build()
         .fetch_all(pool)
         .await
         .map_err(|error| format!("list postgres sessions: {error}"))?;
@@ -180,26 +139,12 @@ pub async fn list_dispatched_session_snapshots_pg(
         let session_info: Option<String> = row
             .try_get("session_info")
             .map_err(|error| format!("decode postgres session_info for session {id}: {error}"))?;
-        let department_id: Option<String> = row
-            .try_get("department")
-            .map_err(|error| format!("decode postgres department for session {id}: {error}"))?;
         let sprite_number: Option<i64> = row
             .try_get("sprite_number")
             .map_err(|error| format!("decode postgres sprite_number for session {id}: {error}"))?;
         let avatar_emoji: Option<String> = row
             .try_get("avatar_emoji")
             .map_err(|error| format!("decode postgres avatar_emoji for session {id}: {error}"))?;
-        let department_name: Option<String> = row.try_get("department_name").map_err(|error| {
-            format!("decode postgres department_name for session {id}: {error}")
-        })?;
-        let department_name_ko: Option<String> =
-            row.try_get("department_name_ko").map_err(|error| {
-                format!("decode postgres department_name_ko for session {id}: {error}")
-            })?;
-        let department_color: Option<String> =
-            row.try_get("department_color").map_err(|error| {
-                format!("decode postgres department_color for session {id}: {error}")
-            })?;
         let thread_channel_id: Option<String> =
             row.try_get("thread_channel_id").map_err(|error| {
                 format!("decode postgres thread_channel_id for session {id}: {error}")
@@ -252,12 +197,8 @@ pub async fn list_dispatched_session_snapshots_pg(
             cwd,
             last_heartbeat,
             session_info,
-            department_id,
             sprite_number,
             avatar_emoji,
-            department_name,
-            department_name_ko,
-            department_color,
             thread_channel_id,
             dispatch_thread_id,
             dispatch_type,

@@ -2,6 +2,7 @@
 //! reservation, and report every discarded inbound id.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 
@@ -15,6 +16,9 @@ use super::{
     QueuePersistenceContext, clear_pending_user_dispatch, queued_head, release_active_turn_anchor,
 };
 use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
+use crate::services::provider::CancelToken;
+#[cfg(unix)]
+use crate::services::tui_input::human_frame::history::v2::Registry;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ActivePolicy {
@@ -22,14 +26,35 @@ pub(super) enum ActivePolicy {
     Preserve,
 }
 
+pub(super) type ClearAttempt = (ClearChannelResult, Option<Arc<CancelToken>>);
+
 pub(super) fn dispatch(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
-    reply: super::closed_verdict::VerdictReply<ClearChannelResult>,
+    retry_actor: Option<Arc<CancelToken>>,
+    reply: super::closed_verdict::VerdictReply<ClearAttempt>,
 ) {
-    let _ = reply.send(clear_and_signal(state, channel_id, persistence, active));
+    if retry_actor.as_ref().is_some_and(|old| {
+        state
+            .cancel_token
+            .as_ref()
+            .is_some_and(|current| !Arc::ptr_eq(old, current))
+    }) {
+        tracing::warn!(
+            channel_id = channel_id.get(),
+            "clear retry refused by a successor turn"
+        );
+        let _ = reply.send((native_refused(false), None));
+        return;
+    }
+    let result = clear_and_signal(state, channel_id, persistence, active);
+    let retry = state
+        .cancel_token
+        .clone()
+        .filter(|_| result.persistence.native_busy);
+    let _ = reply.send((result, retry));
 }
 
 /// Clears the state and frees turn-finished waiters when the active turn is released.
@@ -81,8 +106,21 @@ pub struct ClearPersistence {
     pub failed: Vec<&'static str>,
     /// Durable input could not be counted, or the mailbox did not answer.
     pub count_unknown: bool,
+    pub(super) native_busy: bool,
     /// The running turn's ids with its absorbed sources and a starting turn's: never waiting.
     pub not_waiting: Vec<MessageId>,
+}
+
+fn native_refused(busy: bool) -> ClearChannelResult {
+    ClearChannelResult {
+        persistence: ClearPersistence {
+            failed: vec!["native_input"],
+            count_unknown: true,
+            native_busy: busy,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 impl ClearPersistence {
@@ -138,16 +176,14 @@ pub(super) fn clear_channel_state(
         };
     }
     if active == ActivePolicy::Release
-        && super::policy_close::admit_control(state, channel_id, false).is_err()
+        && let Err(error) = super::policy_close::admit_control(state, channel_id, false)
     {
-        return ClearChannelResult {
-            persistence: ClearPersistence {
-                failed: vec!["native_input"],
-                count_unknown: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        #[cfg(unix)]
+        let busy = Registry::is_native_control_busy(&error);
+        #[cfg(not(unix))]
+        let busy = false;
+        tracing::debug!(channel_id = channel_id.get(), %error, busy, "clear native input control was refused");
+        return native_refused(busy);
     }
     if let Some(result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active) {
         return result;
@@ -446,11 +482,11 @@ mod merge_tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
-    struct Admission {
-        allowed: AtomicBool,
+    struct Admission<F> {
         calls: AtomicUsize,
+        admit: F,
     }
-    impl ControlCustody for Admission {
+    impl<F: Fn() -> Result<(), String> + Send + Sync> ControlCustody for Admission<F> {
         fn input(&self) -> &str {
             "clear-admission"
         }
@@ -465,10 +501,7 @@ mod merge_tests {
         }
         fn admit(&self, _: bool) -> Result<(), String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.allowed
-                .load(Ordering::SeqCst)
-                .then_some(())
-                .ok_or("native admission unavailable".into())
+            (self.admit)()
         }
     }
 
@@ -515,9 +548,16 @@ mod merge_tests {
                 std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
             }
             let before = std::fs::read(&path).unwrap();
+            let allowed = Arc::new(AtomicBool::new(false));
+            let allow_admission = allowed.clone();
             let admission = Arc::new(Admission {
-                allowed: AtomicBool::new(false),
                 calls: AtomicUsize::new(0),
+                admit: move || {
+                    allow_admission
+                        .load(Ordering::SeqCst)
+                        .then_some(())
+                        .ok_or_else(|| "native admission unavailable".into())
+                },
             });
             state.control_custody = Some(admission.clone());
             let signal = super::super::turn_finished_signal(channel);
@@ -531,7 +571,7 @@ mod merge_tests {
             assert!(Arc::ptr_eq(state.cancel_token.as_ref().unwrap(), &actor));
             assert!(signal.wait().now_or_never().is_none());
 
-            admission.allowed.store(true, Ordering::SeqCst);
+            allowed.store(true, Ordering::SeqCst);
             let cleared = clear_and_signal(&mut state, channel, context(), ActivePolicy::Release);
             assert!(cleared.persistence.failed.is_empty());
             assert!(cleared.removed_token.is_some());
@@ -546,6 +586,86 @@ mod merge_tests {
                 after["admission_binds"],
                 serde_json::from_slice::<serde_json::Value>(&before).unwrap()["admission_binds"]
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clear_retries_native_contention_without_releasing_a_successor() {
+        use crate::services::tui_input::human_frame::history::v2::{
+            native::Disposition, native_support::Fixture,
+        };
+        use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+        use poise::serenity_prelude::UserId;
+        use std::time::Duration;
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let registry = ChannelMailboxRegistry::default();
+        for replace in [false, true] {
+            let channel = ChannelId::new(8_720_100 + u64::from(replace));
+            let mailbox = registry.handle(channel);
+            let actor = Arc::new(CancelToken::new());
+            let path = root.path().join("runtime").join(format!("{channel}.json"));
+            let f = Fixture::at(path.clone(), channel.get(), true);
+            f.history
+                .note_native_any_key("native-fixture", &f.ticket)
+                .unwrap();
+            mailbox
+                .restore_active_turn(actor.clone(), UserId::new(7), MessageId::new(100))
+                .await;
+            let history = f.history.clone();
+            let custody = Arc::new(Admission {
+                calls: AtomicUsize::new(0),
+                admit: move || {
+                    history.try_native_control(
+                        "native-fixture",
+                        &f.ticket,
+                        Disposition::Cancelled,
+                        None,
+                    )
+                },
+            });
+            assert!(mailbox.install_control_custody(custody.clone()).await);
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path.with_extension("lock"))
+                .unwrap();
+            lock.try_lock().unwrap();
+            let clear = mailbox.clear_or_refused(context());
+            tokio::pin!(clear);
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep(Duration::from_millis(325)) => {}
+                result = &mut clear => panic!("clear returned while history was busy: {:?}", result.unwrap().persistence),
+            }
+            assert!(Arc::ptr_eq(
+                &mailbox.snapshot().await.cancel_token.unwrap(),
+                &actor
+            ));
+            let successor = Arc::new(CancelToken::new());
+            if replace {
+                mailbox
+                    .restore_active_turn(successor.clone(), UserId::new(7), MessageId::new(101))
+                    .await;
+            }
+            let busy_attempts = custody.calls.load(Ordering::SeqCst);
+            assert!(busy_attempts > 1);
+            lock.unlock().unwrap();
+            let result = await_within(clear, WAIT_CAP).await.unwrap();
+            if replace {
+                assert_eq!(result.persistence.failed, ["native_input"]);
+                assert!(result.removed_token.is_none());
+                assert!(Arc::ptr_eq(
+                    &mailbox.snapshot().await.cancel_token.unwrap(),
+                    &successor
+                ));
+                assert_eq!(custody.calls.load(Ordering::SeqCst), busy_attempts);
+            } else {
+                assert!(result.persistence.failed.is_empty());
+                assert!(Arc::ptr_eq(&result.removed_token.unwrap(), &actor));
+                assert_eq!(custody.calls.load(Ordering::SeqCst), busy_attempts + 1);
+            }
         }
     }
 }

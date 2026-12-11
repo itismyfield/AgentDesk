@@ -54,8 +54,20 @@ pub async fn put(
     pool: &PgPool,
     validated: &ValidatedAttachmentBundle,
 ) -> Result<BundleRef, String> {
+    put_checked(pool, validated)
+        .await
+        .map_err(|error| match error {
+            ReadError::Storage(error) => error.to_string(),
+            ReadError::Rejected(detail) => detail,
+        })
+}
+
+pub async fn put_checked(
+    pool: &PgPool,
+    validated: &ValidatedAttachmentBundle,
+) -> Result<BundleRef, ReadError> {
     let bundle = validated.as_bundle();
-    check_limits(bundle)?;
+    check_limits(bundle).map_err(ReadError::Rejected)?;
     let manifest = serde_json::to_value(
         bundle
             .entries
@@ -67,30 +79,31 @@ pub async fn put(
             })
             .collect::<Vec<_>>(),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| ReadError::Rejected(e.to_string()))?;
     let payload: Vec<u8> = bundle
         .entries
         .iter()
         .flat_map(|entry| entry.bytes.iter().copied())
         .collect();
-    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "SELECT pg_advisory_xact_lock(hashtext('agentdesk.attachment-bundles.v1')::BIGINT)",
     )
     .execute(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
+    .await?;
     sqlx::query("DELETE FROM intake_attachment_bundles WHERE expires_at <= NOW() AND NOT intake_routing_bundle_pinned(id)")
         .execute(&mut *tx)
         .await
-        .map_err(|e| e.to_string())?;
+        ?;
     let existing: Option<(uuid::Uuid, serde_json::Value, Vec<u8>)> = sqlx::query_as(
         "SELECT id, manifest, payload FROM intake_attachment_bundles WHERE provider=$1 AND channel_id=$2 AND user_msg_id=$3")
         .bind(&bundle.identity.provider).bind(&bundle.identity.channel_id).bind(&bundle.identity.user_msg_id)
-        .fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+        .fetch_optional(&mut *tx).await?;
     let id = if let Some((id, old_manifest, old_payload)) = existing {
         if old_manifest != manifest || old_payload != payload {
-            return Err("attachment identity already contains different bytes".into());
+            return Err(ReadError::Rejected(
+                "attachment identity already contains different bytes".into(),
+            ));
         }
         id
     } else {
@@ -98,19 +111,20 @@ pub async fn put(
             "SELECT COALESCE(SUM(octet_length(payload)),0)::BIGINT FROM intake_attachment_bundles",
         )
         .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
         if used + payload.len() as i64 > MAX_STORE_BYTES {
-            return Err("attachment storage budget exhausted (1 GiB); retry after expiry".into());
+            return Err(ReadError::Rejected(
+                "attachment storage budget exhausted (1 GiB); retry after expiry".into(),
+            ));
         }
         let id = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO intake_attachment_bundles (id,provider,channel_id,user_msg_id,manifest,payload) VALUES ($1,$2,$3,$4,$5,$6)")
             .bind(id).bind(&bundle.identity.provider).bind(&bundle.identity.channel_id)
             .bind(&bundle.identity.user_msg_id).bind(&manifest).bind(&payload)
-            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            .execute(&mut *tx).await?;
         id
     };
-    tx.commit().await.map_err(|e| e.to_string())?;
+    tx.commit().await?;
     Ok(BundleRef {
         bundle_id: id,
         identity: bundle.identity.clone(),

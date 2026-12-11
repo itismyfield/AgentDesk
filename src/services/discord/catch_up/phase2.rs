@@ -6,11 +6,13 @@ use crate::services::turn_orchestrator::{
 };
 use poise::serenity_prelude::{ChannelId, Message, MessageId};
 
+use super::super::MailboxEnqueueOutcome;
 use super::super::recovery_known_ids::RecoveryKnownIdArm;
-use super::super::{MailboxEnqueueOutcome, router};
 use super::classification::{CatchUpClassification, is_restart_gap_notice};
 use super::frontier_evidence::FrontierEvidence;
 use super::settled_frontier::{RetainedBarrier, clamp_retry_cursor, safe_durable_candidate};
+
+pub(super) const MAX_AGE_SECS: i64 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase2PreGate {
@@ -22,18 +24,14 @@ pub(super) enum Phase2PreGate {
 
 pub(super) fn phase2_pre_gate(
     message: &Message,
-    current_bot_user_id: Option<u64>,
     existing_ids: &HashSet<u64>,
     checkpoint: Option<u64>,
     age_reference: chrono::DateTime<chrono::Utc>,
 ) -> Phase2PreGate {
-    if !router::should_process_turn_message(message.kind)
-        || Some(message.author.id.get()) == current_bot_user_id
-    {
-        return Phase2PreGate::Skip;
-    }
     let text = message.content.trim();
-    if text.is_empty() || is_restart_gap_notice(message.author.bot, text) {
+    if (text.is_empty() && (message.author.bot || !super::o_threads::has_attachments(message)))
+        || is_restart_gap_notice(message.author.bot, text)
+    {
         return Phase2PreGate::Skip;
     }
     let message_id = message.id.get();
@@ -47,7 +45,7 @@ pub(super) fn phase2_pre_gate(
     let age_secs = age_reference
         .signed_duration_since(*message.id.created_at())
         .num_seconds();
-    if age_secs > 600 {
+    if age_secs > MAX_AGE_SECS {
         Phase2PreGate::TooOld { age_secs }
     } else {
         Phase2PreGate::Proceed { age_secs }
@@ -64,7 +62,7 @@ pub(super) fn log_catch_up_phase2_age_out(
         channel_id = channel_id.get(),
         message_id = message_id.get(),
         age_secs,
-        max_age_secs = 600,
+        max_age_secs = MAX_AGE_SECS,
         reason = "catch_up_age_out",
         "catch-up phase2 message aged out"
     );

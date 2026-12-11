@@ -5,6 +5,11 @@ pub use crate::domain::file_sync::{PARENT_DIR_FSYNC_FLUSHES, fsync_parent_dir};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::services::channel_roles::{
+    channels_owned_by_other_providers, list_registered_channel_bindings,
+};
+
+pub mod channel_store_path;
 pub mod checkpoint_lock;
 pub mod completed_turn_ledger_model;
 mod durable_ancestors;
@@ -221,33 +226,36 @@ pub fn generation_path() -> Option<PathBuf> {
 
 // <epoch-provenance-surface>
 
-/// How this process's generation was selected; variants describe observed calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GenerationAllocationRoute {
-    /// `read_generation_counter` returned `Parsed` or `Absent`, `atomic_write`
-    /// returned `Ok`, `next != current`, and `fsync_parent_dir` returned `Ok`
-    /// after flushing the parent directory.
-    AdvancedWithSyncedRename,
-    /// As `AdvancedWithSyncedRename`, but `fsync_parent_dir` returned `Ok`
-    /// without flushing (`PARENT_DIR_FSYNC_FLUSHES` is false).
-    AdvancedWithUnflushedRename,
-    /// `atomic_write` returned `Ok`, but `fsync_parent_dir` returned `Err`.
-    ParentSyncFailed,
-    /// `atomic_write` and `fsync_parent_dir` returned `Ok`, but
-    /// `read_generation_counter` returned `Failed`.
-    CounterReadFailed,
-    /// `atomic_write` returned `Ok`, but `next == current`; parent sync skipped.
-    Saturated,
-    /// `atomic_write` returned `Err`.
-    WriteFailed,
-    /// `lock_generation_path` returned `Err`; an unsynchronized
-    /// `read_generation_counter` followed and no write was attempted.
-    LockFailed,
-    /// No generation path was available; no filesystem call was attempted.
-    PathUnavailable,
-    /// No transaction is bound, or a test pin supplied no provenance.
-    Unwitnessed,
-}
+enum_labels!(
+    /// How this process's generation was selected; variants describe observed calls.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum GenerationAllocationRoute {
+        /// `read_generation_counter` returned `Parsed` or `Absent`, `atomic_write`
+        /// returned `Ok`, `next != current`, and `fsync_parent_dir` returned `Ok`
+        /// after flushing the parent directory.
+        AdvancedWithSyncedRename => "advanced_with_synced_rename",
+        /// As `AdvancedWithSyncedRename`, but `fsync_parent_dir` returned `Ok`
+        /// without flushing (`PARENT_DIR_FSYNC_FLUSHES` is false).
+        AdvancedWithUnflushedRename => "advanced_with_unflushed_rename",
+        /// `atomic_write` returned `Ok`, but `fsync_parent_dir` returned `Err`.
+        ParentSyncFailed => "parent_sync_failed",
+        /// `atomic_write` and `fsync_parent_dir` returned `Ok`, but
+        /// `read_generation_counter` returned `Failed`.
+        CounterReadFailed => "counter_read_failed",
+        /// `atomic_write` returned `Ok`, but `next == current`; parent sync skipped.
+        Saturated => "saturated",
+        /// `atomic_write` returned `Err`.
+        WriteFailed => "write_failed",
+        /// `lock_generation_path` returned `Err`; an unsynchronized
+        /// `read_generation_counter` followed and no write was attempted.
+        LockFailed => "lock_failed",
+        /// No generation path was available; no filesystem call was attempted.
+        PathUnavailable => "path_unavailable",
+        /// No transaction is bound, or a test pin supplied no provenance.
+        Unwitnessed => "unwitnessed",
+    }
+    fn as_str(self) -> &'static str
+);
 
 /// Generation and allocation route are published as one value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,20 +319,6 @@ impl CounterRead {
 impl GenerationAllocationRoute {
     fn advanced(self) -> bool {
         matches!(self, Self::AdvancedWithSyncedRename)
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::AdvancedWithSyncedRename => "advanced_with_synced_rename",
-            Self::AdvancedWithUnflushedRename => "advanced_with_unflushed_rename",
-            Self::ParentSyncFailed => "parent_sync_failed",
-            Self::CounterReadFailed => "counter_read_failed",
-            Self::Saturated => "saturated",
-            Self::WriteFailed => "write_failed",
-            Self::LockFailed => "lock_failed",
-            Self::PathUnavailable => "path_unavailable",
-            Self::Unwitnessed => "unwitnessed",
-        }
     }
 }
 
@@ -424,11 +418,11 @@ pub fn load_generation() -> u64 {
 static PROCESS_GENERATION: std::sync::OnceLock<ProcessGenerationAllocation> =
     std::sync::OnceLock::new();
 #[cfg(any(test, feature = "test-support"))]
-static TEST_PROCESS_GENERATION_OVERRIDE: std::sync::Mutex<Option<u64>> =
-    std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
-static TEST_PROCESS_GENERATION_ALLOCATION: std::sync::Mutex<Option<ProcessGenerationAllocation>> =
-    std::sync::Mutex::new(None);
+static TEST_PROCESS_GENERATION: std::sync::Mutex<TestGeneration> =
+    std::sync::Mutex::new(TestGeneration {
+        pin: None,
+        memo: None,
+    });
 static PROCESS_GENERATION_ALLOCATION_TRANSACTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(any(test, feature = "test-support"))]
@@ -437,13 +431,50 @@ fn lock_unpoisoned<T>(cell: &'static std::sync::Mutex<T>) -> std::sync::MutexGua
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn test_generation_override() -> std::sync::MutexGuard<'static, Option<u64>> {
-    lock_unpoisoned(&TEST_PROCESS_GENERATION_OVERRIDE)
+#[derive(Clone, Copy, Default)]
+struct TestGeneration {
+    pin: Option<u64>,
+    memo: Option<ProcessGenerationAllocation>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn test_allocation_memo() -> std::sync::MutexGuard<'static, Option<ProcessGenerationAllocation>> {
-    lock_unpoisoned(&TEST_PROCESS_GENERATION_ALLOCATION)
+impl TestGeneration {
+    fn pinned(&self) -> Option<ProcessGenerationAllocation> {
+        self.pin.map(unwitnessed_generation)
+    }
+
+    fn cached_allocation(&self) -> Option<ProcessGenerationAllocation> {
+        self.pinned().or(self.memo)
+    }
+
+    fn allocate(
+        &mut self,
+        allocate: impl FnOnce() -> ProcessGenerationAllocation,
+    ) -> ProcessGenerationAllocation {
+        self.pinned()
+            .unwrap_or_else(|| *self.memo.get_or_insert_with(allocate))
+    }
+
+    fn generation(&self, load: impl FnOnce() -> u64) -> u64 {
+        self.pin.unwrap_or_else(load)
+    }
+
+    fn binding(
+        &self,
+        published: Option<ProcessGenerationAllocation>,
+        load: impl FnOnce() -> u64,
+    ) -> ProcessGenerationAllocation {
+        self.pinned()
+            .or(published)
+            .unwrap_or_else(|| unwitnessed_generation(load()))
+    }
+
+    fn set_pin(&mut self, generation: Option<u64>) {
+        self.pin = generation;
+        if generation.is_none() {
+            self.memo = None;
+        }
+    }
 }
 
 fn allocate_once_with(
@@ -479,12 +510,7 @@ fn lock_generation_path(path: &Path) -> Result<GenerationFileLock, String> {
     if let Some(parent) = lock_path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(lock_path)
-        .map_err(|error| error.to_string())?;
+    let file = record_lock::open_lock_sidecar(&lock_path)?;
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -519,39 +545,25 @@ pub(in crate::services::discord) fn allocate_process_generation_binding()
         allocate_once_with(
             &PROCESS_GENERATION,
             &PROCESS_GENERATION_ALLOCATION_TRANSACTION,
-            allocate_generation_epoch,
+            || allocate_generation_epoch(generation_path()),
         )
     }
     #[cfg(any(test, feature = "test-support"))]
     {
-        if let Some(generation) = *test_generation_override() {
-            return ProcessGenerationAllocation {
-                generation,
-                route: GenerationAllocationRoute::Unwitnessed,
-            };
-        }
-        if let Some(bound) = *test_allocation_memo() {
+        if let Some(bound) = lock_unpoisoned(&TEST_PROCESS_GENERATION).cached_allocation() {
             return bound;
         }
         let _allocation = lock_unpoisoned(&PROCESS_GENERATION_ALLOCATION_TRANSACTION);
-        if let Some(generation) = *test_generation_override() {
-            return ProcessGenerationAllocation {
-                generation,
-                route: GenerationAllocationRoute::Unwitnessed,
-            };
-        }
-        if let Some(bound) = *test_allocation_memo() {
-            return bound;
-        }
-        let allocated = allocate_generation_epoch();
-        *test_allocation_memo() = Some(allocated);
+        let mut state = *lock_unpoisoned(&TEST_PROCESS_GENERATION);
+        let allocated = state.allocate(|| allocate_generation_epoch(generation_path()));
+        *lock_unpoisoned(&TEST_PROCESS_GENERATION) = state;
         allocated
     }
 }
 
-fn allocate_generation_epoch() -> ProcessGenerationAllocation {
+fn allocate_generation_epoch(path: Option<PathBuf>) -> ProcessGenerationAllocation {
     allocate_generation_epoch_with_io(GenerationIo {
-        path: generation_path(),
+        path,
         lock: lock_generation_path,
         read: read_generation_counter,
         write: atomic_write,
@@ -738,32 +750,32 @@ pub fn process_generation() -> u64 {
     }
     #[cfg(any(test, feature = "test-support"))]
     {
-        if let Some(generation) = *test_generation_override() {
-            return generation;
-        }
-        load_generation()
+        let state = *lock_unpoisoned(&TEST_PROCESS_GENERATION);
+        state.generation(load_generation)
     }
 }
 
 pub fn process_generation_binding() -> ProcessGenerationAllocation {
     #[cfg(not(any(test, feature = "test-support")))]
-    if let Some(bound) = PROCESS_GENERATION.get() {
-        return *bound;
+    {
+        PROCESS_GENERATION
+            .get()
+            .copied()
+            .unwrap_or_else(|| unwitnessed_generation(load_generation()))
     }
     #[cfg(any(test, feature = "test-support"))]
     {
-        if let Some(generation) = *test_generation_override() {
-            return ProcessGenerationAllocation {
-                generation,
-                route: GenerationAllocationRoute::Unwitnessed,
-            };
-        }
-        if let Some(bound) = test_generation_publication::published_binding() {
-            return bound;
-        }
+        let state = *lock_unpoisoned(&TEST_PROCESS_GENERATION);
+        state.binding(
+            test_generation_publication::published_binding(),
+            load_generation,
+        )
     }
+}
+
+fn unwitnessed_generation(generation: u64) -> ProcessGenerationAllocation {
     ProcessGenerationAllocation {
-        generation: load_generation(),
+        generation,
         route: GenerationAllocationRoute::Unwitnessed,
     }
 }
@@ -777,10 +789,7 @@ pub fn next_process_generation() -> u64 {
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_process_generation_for_tests(generation: Option<u64>) {
     let _allocation = lock_unpoisoned(&PROCESS_GENERATION_ALLOCATION_TRANSACTION);
-    *test_generation_override() = generation;
-    if generation.is_none() {
-        *test_allocation_memo() = None;
-    }
+    lock_unpoisoned(&TEST_PROCESS_GENERATION).set_pin(generation);
 }
 
 pub fn last_message_root() -> Option<PathBuf> {
@@ -835,8 +844,14 @@ mod checkpoint_lock_tests;
 
 /// Save all last_message_ids from a map (used during SIGTERM).
 pub fn save_all_last_message_ids(provider: &str, ids: &std::collections::HashMap<u64, u64>) {
+    if ids.is_empty() {
+        return;
+    }
+    let excluded = channels_owned_by_other_providers(&list_registered_channel_bindings(), provider);
     for (channel_id, message_id) in ids {
-        save_last_message_id(provider, *channel_id, *message_id);
+        if !excluded.contains(channel_id) {
+            save_last_message_id(provider, *channel_id, *message_id);
+        }
     }
 }
 
@@ -1253,62 +1268,54 @@ mod generation_allocation_tests {
 
     #[test]
     fn test_pin_memo_fallback_and_reset_remain_structurally_separate() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let path = generation_path().unwrap();
+        let path = root.path().join("runtime").join("generation");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        set_process_generation_for_tests(None);
+        let mut state = TestGeneration::default();
+        let allocate = || allocate_generation_epoch(Some(path.clone()));
+        let load = || read_generation_counter(&path).value();
 
         std::fs::write(&path, "7").unwrap();
-        expect(allocate_process_generation_binding(), 8, ADVANCED);
+        expect(state.allocate(allocate), 8, ADVANCED);
         std::fs::write(&path, "19").unwrap();
         expect(
-            process_generation_binding(),
+            state.binding(None, load),
             19,
             GenerationAllocationRoute::Unwitnessed,
         );
-        assert_eq!(process_generation(), 19);
+        assert_eq!(state.generation(load), 19);
+        expect(state.allocate(allocate), 8, ADVANCED);
 
-        set_process_generation_for_tests(Some(73));
+        state.set_pin(Some(73));
         expect(
-            allocate_process_generation_binding(),
+            state.allocate(allocate),
             73,
             GenerationAllocationRoute::Unwitnessed,
         );
         expect(
-            process_generation_binding(),
+            state.binding(None, load),
             73,
             GenerationAllocationRoute::Unwitnessed,
         );
 
-        set_process_generation_for_tests(None);
+        state.set_pin(None);
         std::fs::write(&path, "40").unwrap();
         expect(
-            process_generation_binding(),
+            state.binding(None, load),
             40,
             GenerationAllocationRoute::Unwitnessed,
         );
-        expect(allocate_process_generation_binding(), 41, ADVANCED);
-        set_process_generation_for_tests(None);
+        expect(state.allocate(allocate), 41, ADVANCED);
     }
 
     #[test]
     fn production_composer_advances_with_synced_parent() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
         let path = root.path().join("runtime").join("generation");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "7").unwrap();
 
-        expect(allocate_generation_epoch(), 8, ADVANCED);
+        expect(allocate_generation_epoch(Some(path.clone())), 8, ADVANCED);
         assert_eq!(std::fs::read_to_string(path).unwrap(), "8");
     }
 

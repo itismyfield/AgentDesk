@@ -215,9 +215,11 @@ class RatchetDiscriminationTests(unittest.TestCase):
         "src/services/discord/fixtures/herdr_termination_rig_socket.rs": 1,
         "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_e2e_tests.rs": 1,
         "src/services/discord/tui_prompt_relay/relay_e2e/herdr_terminate_o_real_tests.rs": 2,
-        "src/services/session_host/herdr/model.rs": 2,
-        "src/services/session_host/herdr_gate.rs": 3,
+        "src/services/session_host/herdr/launch_host_tests.rs": 1,
+        "src/services/session_host/herdr/model.rs": 5,
+        "src/services/session_host/herdr_gate.rs": 6,
         "src/services/session_host/herdr_gate_tests.rs": 4,
+        "src/services/session_host/herdr_host.rs": 2,
         "src/services/session_host/herdr_terminate_real_tests.rs": 1,
     }
 
@@ -512,7 +514,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
 
     def test_host_terminate_is_owner_only_whatever_the_baseline_lists(self) -> None:
         owner = ratchet.HOST_TERMINATE_OWNER
-        outside = "src/services/session_host/herdr_host.rs"
+        outside = "src/services/session_host/herdr_registry.rs"
         body = 'fn close(w: HostTerminateWarrant) { send("pane.close"); }\n'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -671,6 +673,25 @@ fn test_only_turbofish() { std::fs::remove_file::<&Path>(test_path); }
                 result = ratchet.main(["--check"], repo_root=root)
         self.assertEqual(result, 1)
         self.assertIn("fs_unlink: UNLISTED call site", stderr.getvalue())
+
+    def test_whole_test_fixture_source_is_read_once_per_scan(self) -> None:
+        rel = "src/services/session_host/herdr/close_probe_tests.rs"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, rel, 'fn close() { send("pane.close"); }\n')
+            fixture = (root / rel).resolve()
+            original = Path.read_text
+            reads: list[Path] = []
+
+            def counting_read_text(path: Path, *args, **kwargs) -> str:
+                if path.resolve() == fixture:
+                    reads.append(path)
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", counting_read_text):
+                actual, _subcounts = ratchet.scan(root)
+        self.assertEqual(actual["host_terminate"], {rel: 1})
+        self.assertEqual(len(reads), 1)
 
     def test_cfg_test_is_included_for_map_wide_categories_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

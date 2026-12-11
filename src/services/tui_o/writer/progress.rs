@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use tokio::time::Instant;
+
 use crate::services::tui_o::store::ledger::LedgerState;
 
 /// What a channel's actor still had to deliver after its latest delivered piece or poll.
@@ -16,6 +18,14 @@ pub struct ChannelProgress {
     pub unsealed: bool,
     /// The ledger's next serial; it grows with every piece the actor prepares.
     pub serial: u64,
+    pub notice_pending: NoticePendingProgress,
+}
+
+/// Input notices currently waiting for an ownership decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoticePendingProgress {
+    pub count: usize,
+    pub oldest_since: Option<Instant>,
 }
 
 /// A channel's position: `owed` pieces, a pending local retry and an open `Prepared` are debt.
@@ -24,12 +34,14 @@ pub(super) fn position(
     retry: bool,
     ledger: &LedgerState,
     unsealed: bool,
+    notice_pending: NoticePendingProgress,
 ) -> ChannelProgress {
     let open = usize::from(ledger.unresolved().is_some());
     ChannelProgress {
         debt: owed + usize::from(retry) + open,
         unsealed,
         serial: ledger.next_serial(),
+        notice_pending,
     }
 }
 
@@ -100,12 +112,14 @@ mod tests {
             debt: 1,
             unsealed: false,
             serial: 4,
+            ..ChannelProgress::default()
         });
         let second = Publisher::new(7_333_001);
         second.publish(ChannelProgress {
             debt: 0,
             unsealed: true,
             serial: 5,
+            ..ChannelProgress::default()
         });
         drop(first);
         assert_eq!(read(7_333_001).map(|p| p.serial), Some(5));

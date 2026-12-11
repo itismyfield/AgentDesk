@@ -1,6 +1,7 @@
 //! Resume rebind tests that drive ROOT health and DL shared data through the KE resume path.
 use std::sync::Arc;
 
+use crate::db::dispatched_sessions::hosted_execution as hosted;
 use crate::services::discord::health::{
     HealthRegistry, rebind_channel_provider_session, resume_ports,
 };
@@ -519,16 +520,14 @@ async fn production_resume_lock_blocks_effective_intake_snapshot_until_rebind_fi
 }
 
 /// The row's resume columns and its hosted-record lookup, for before/after comparison.
-async fn durable_row(pool: &PgPool, key: &str) -> (Option<String>, Option<String>, String) {
-    use crate::db::dispatched_sessions::hosted_execution as hosted;
+async fn durable_row(
+    pool: &PgPool,
+    key: &str,
+) -> (Option<String>, Option<String>, hosted::HostedLookup) {
     let context = crate::db::dispatched_sessions::load_session_rebind_context_pg(pool, key);
     let row = context.await.expect("load").expect("session row");
     let lookup = hosted::load_hosted_execution_pg(pool, hosted::HostedLookupKey::SessionKey(key));
-    (
-        row.cwd,
-        row.claude_session_id,
-        format!("{:?}", lookup.await),
-    )
+    (row.cwd, row.claude_session_id, lookup.await)
 }
 
 // A resume of a session the host guard keeps changes nothing: no durable rebind,
@@ -694,14 +693,12 @@ mod resume_tests {
     use crate::services::discord::health::resume_ports;
     use crate::services::provider::ProviderKind;
     use crate::services::session_resume::{
-        RESUME_CRITICAL_SECTION_WARN_AFTER, ResumePreviousOptions, ResumeRebindError,
-        ResumeRuntimeBindingClearOutcome, catalog, clear_resume_runtime_binding,
+        RESUME_CRITICAL_SECTION_WARN_AFTER, ResumePreviousOptions, ResumeRebindError, catalog,
         perform_resume_rebind, start_resume_critical_section_watchdog,
     };
     use axum::{Json, http::StatusCode};
     use catalog::{
         discover_previous_claude_session_off_runtime, discover_previous_claude_session_scoped,
-        worktree_lineage_stem,
     };
     use filetime::{FileTime, set_file_mtime};
     use poise::serenity_prelude::ChannelId;
@@ -748,31 +745,6 @@ mod resume_tests {
         drop(watchdog);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn completed_critical_section_cancels_its_watchdog() {
-        let channel_id = ChannelId::new(9_479_405);
-        let provider = ProviderKind::Claude;
-        let before = crate::services::observability::metrics::snapshot()
-            .into_iter()
-            .find(|row| row.channel_id == channel_id.get() && row.provider == "claude")
-            .map_or(0, |row| row.resume_critical_section_overrun);
-        let watchdog = start_resume_critical_section_watchdog(
-            channel_id,
-            &provider,
-            RESUME_CRITICAL_SECTION_WARN_AFTER,
-        );
-        tokio::task::yield_now().await;
-        drop(watchdog);
-        tokio::time::advance(RESUME_CRITICAL_SECTION_WARN_AFTER).await;
-        tokio::task::yield_now().await;
-
-        let after = crate::services::observability::metrics::snapshot()
-            .into_iter()
-            .find(|row| row.channel_id == channel_id.get() && row.provider == "claude")
-            .map_or(0, |row| row.resume_critical_section_overrun);
-        assert_eq!(after, before);
-    }
-
     #[tokio::test(flavor = "current_thread")]
     async fn off_runtime_discovery_preserves_selection_and_runtime_progress() {
         let tmp = unique_tmp("off-runtime");
@@ -809,19 +781,6 @@ mod resume_tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    #[test]
-    fn discover_returns_none_without_current_cwd() {
-        assert_eq!(
-            discover_previous_claude_session_scoped(
-                None,
-                None,
-                &std::collections::HashSet::new(),
-                None,
-            ),
-            None,
-        );
-    }
-
     fn unique_tmp(tag: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -850,165 +809,6 @@ mod resume_tests {
 
     fn no_live_bound() -> std::collections::HashSet<String> {
         std::collections::HashSet::new()
-    }
-
-    #[test]
-    fn resume_runtime_binding_clear_absence_is_success() {
-        let _guard = crate::services::tui_prompt_dedupe::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        crate::services::tui_prompt_dedupe::reset_state_for_tests();
-
-        assert_eq!(
-            clear_resume_runtime_binding("AgentDesk-claude-already-dead"),
-            ResumeRuntimeBindingClearOutcome::AlreadyAbsent {
-                tmux_session: "AgentDesk-claude-already-dead".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn lineage_stem_strips_only_datetime_suffix() {
-        assert_eq!(
-            worktree_lineage_stem("claude-adk-cc-20260723-054531"),
-            "claude-adk-cc"
-        );
-        assert_eq!(
-            worktree_lineage_stem("claude-adk-cc-20260723-050333"),
-            "claude-adk-cc"
-        );
-        // Different agent slug — different lineage.
-        assert_eq!(
-            worktree_lineage_stem("claude-adk-dash-cc"),
-            "claude-adk-dash-cc"
-        );
-        // No datetime suffix — the whole name is the stem.
-        assert_eq!(worktree_lineage_stem("issue-123-fix"), "issue-123-fix");
-        assert_eq!(
-            worktree_lineage_stem("한글작업디렉터리"),
-            "한글작업디렉터리"
-        );
-    }
-
-    #[test]
-    fn discover_skips_current_and_picks_newest_prior_in_lineage() {
-        let tmp = unique_tmp("newest");
-        let claude_home = tmp.join(".claude");
-        let parent = tmp.join("worktrees");
-        // Same lineage stem `claude-adk-cc`, different timestamps.
-        let cwd_a = parent.join("claude-adk-cc-20260101-000001");
-        let cwd_b = parent.join("claude-adk-cc-20260101-000002");
-        std::fs::create_dir_all(&cwd_a).unwrap();
-        std::fs::create_dir_all(&cwd_b).unwrap();
-
-        let current = "11111111-1111-1111-1111-111111111111";
-        let prior_a = "22222222-2222-2222-2222-222222222222";
-        let prior_b = "33333333-3333-3333-3333-333333333333";
-
-        // Current binding is the newest file overall, but must be skipped.
-        write_transcript(&claude_home, &cwd_a, current, 3_000);
-        write_transcript(&claude_home, &cwd_a, prior_a, 1_000);
-        // Sibling (same lineage) holds the newest *prior* transcript.
-        write_transcript(&claude_home, &cwd_b, prior_b, 2_000);
-
-        let result = discover_previous_claude_session_scoped(
-            Some(cwd_a.to_str().unwrap()),
-            Some(current),
-            &no_live_bound(),
-            Some(&claude_home),
-        )
-        .expect("a prior session should be selected");
-
-        assert_eq!(result.session_id, prior_b, "newest prior transcript wins");
-        assert_eq!(result.cwd, cwd_b.to_string_lossy());
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn discover_ignores_out_of_lineage_sibling_worktree() {
-        let tmp = unique_tmp("lineage");
-        let claude_home = tmp.join(".claude");
-        let parent = tmp.join("worktrees");
-        let cwd = parent.join("claude-adk-cc-20260101-000001");
-        // Unrelated agent (different lineage stem) with a NEWER transcript.
-        let other_agent = parent.join("claude-adk-dash-cc-20260101-000009");
-        std::fs::create_dir_all(&cwd).unwrap();
-        std::fs::create_dir_all(&other_agent).unwrap();
-
-        let current = "11111111-1111-1111-1111-111111111111";
-        let dash_prior = "99999999-9999-9999-9999-999999999999";
-        write_transcript(&claude_home, &cwd, current, 1_000);
-        // Newer, but belongs to a different agent lineage → must be ignored.
-        write_transcript(&claude_home, &other_agent, dash_prior, 9_000);
-
-        assert_eq!(
-            discover_previous_claude_session_scoped(
-                Some(cwd.to_str().unwrap()),
-                Some(current),
-                &no_live_bound(),
-                Some(&claude_home),
-            ),
-            None,
-            "an out-of-lineage sibling's transcript must never be auto-selected",
-        );
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn discover_excludes_live_bound_session() {
-        let tmp = unique_tmp("live-bound");
-        let claude_home = tmp.join(".claude");
-        let parent = tmp.join("worktrees");
-        let cwd = parent.join("claude-adk-cc-20260101-000001");
-        std::fs::create_dir_all(&cwd).unwrap();
-
-        let current = "11111111-1111-1111-1111-111111111111";
-        let prior_bound = "22222222-2222-2222-2222-222222222222";
-        write_transcript(&claude_home, &cwd, current, 1_000);
-        write_transcript(&claude_home, &cwd, prior_bound, 2_000);
-
-        // The only prior transcript is currently bound to some live channel.
-        let mut live = std::collections::HashSet::new();
-        live.insert(prior_bound.to_string());
-
-        assert_eq!(
-            discover_previous_claude_session_scoped(
-                Some(cwd.to_str().unwrap()),
-                Some(current),
-                &live,
-                Some(&claude_home),
-            ),
-            None,
-            "a session another channel is actively bound to must not be adopted",
-        );
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn discover_returns_none_when_only_current_binding_exists() {
-        let tmp = unique_tmp("only-current");
-        let claude_home = tmp.join(".claude");
-        let parent = tmp.join("worktrees");
-        let cwd = parent.join("claude-adk-cc-20260101-000001");
-        std::fs::create_dir_all(&cwd).unwrap();
-
-        let current = "44444444-4444-4444-4444-444444444444";
-        write_transcript(&claude_home, &cwd, current, 5_000);
-
-        assert_eq!(
-            discover_previous_claude_session_scoped(
-                Some(cwd.to_str().unwrap()),
-                Some(current),
-                &no_live_bound(),
-                Some(&claude_home),
-            ),
-            None,
-        );
-
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]

@@ -320,75 +320,6 @@ fn row_writes_never_lower_promote_or_transfer_the_submission_record() {
     );
 }
 
-/// A row without the field loads as LegacyUnknown, an unknown phase survives a rewrite, and
-/// only the Claude TUI on tmux receives a boundary.
-#[test]
-fn legacy_and_unmanaged_routes_stay_unknown() {
-    let mut state = InflightTurnState::new(
-        ProviderKind::Claude,
-        6_804_001,
-        None,
-        7,
-        6_804_011,
-        6_804_012,
-        "legacy".into(),
-        None,
-        Some("AgentDesk-claude-zp1".into()),
-        None,
-        None,
-        0,
-    );
-    let mut json = serde_json::to_value(&state).unwrap();
-    assert!(json.get("managed_submission").is_none());
-    let loaded: InflightTurnState = serde_json::from_value(json.clone()).unwrap();
-    assert_eq!(loaded.managed_submission, None);
-
-    json["managed_submission"] = serde_json::json!({"protocol": 1, "phase": "observed"});
-    let future: InflightTurnState = serde_json::from_value(json).unwrap();
-    let record = future.managed_submission.clone().unwrap();
-    assert!(!record.is_waiting());
-    assert_eq!(
-        serde_json::to_value(&future).unwrap()["managed_submission"]["phase"],
-        "observed"
-    );
-    let mut stale = future.clone();
-    stale.managed_submission = Some(ManagedSubmissionRecord::at(SubmissionPhase::Waiting));
-    carry_forward(Some(&future), &mut stale);
-    assert_eq!(
-        stale.managed_submission,
-        Some(record),
-        "never lowered below a newer phase"
-    );
-
-    let refused = TurnHost::Refused(HerdrRefusal::ProviderUnsupported {
-        provider: "claude".into(),
-    });
-    for (provider, runtime, host) in [
-        (
-            ProviderKind::Claude,
-            Some(RuntimeHandoffKind::LegacyTmuxWrapper),
-            &TurnHost::Tmux,
-        ),
-        (ProviderKind::Claude, None, &TurnHost::Tmux),
-        (
-            ProviderKind::Codex,
-            Some(RuntimeHandoffKind::CodexTui),
-            &TurnHost::Tmux,
-        ),
-        (
-            ProviderKind::Claude,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            &refused,
-        ),
-    ] {
-        state.provider = provider.as_str().to_string();
-        state.runtime_kind = runtime;
-        assert!(install_managed_submission_boundary(&mut state, host).is_none());
-        assert_eq!(state.managed_submission, None, "{provider:?} {runtime:?}");
-        assert!(state.managed_submission_capability().is_none());
-    }
-}
-
 /// A menu at the one pre-read refuses before the fence, so the row stays Waiting: Waiting keeps
 /// meaning "no payload was allowed".
 #[test]
@@ -541,64 +472,6 @@ fn a2_transient_admission_hold_clears_only_at_an_accepted_payload_fence() {
 }
 
 #[test]
-fn a2_resolved_fresh_sid_survives_nested_receipt_recapture() {
-    use crate::services::claude_tui::guarded_outcome;
-    use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
-    use std::io::Write;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (mut row, _) = managed_row(7_314_293);
-    row.session_id = Some("previous-session-sid".into());
-    let cap = install_managed_submission_boundary(&mut row, &TurnHost::Tmux).unwrap();
-    super::super::clear_inflight_state(&ProviderKind::Claude, row.channel_id);
-    super::super::save_inflight_state_create_new(&row).unwrap();
-    let session = row.tmux_session_name.as_deref().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("fresh-native.jsonl");
-    std::fs::write(&path, "").unwrap();
-    tui_prompt_dedupe::register_tmux_runtime_binding(
-        session,
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some("resolved-fresh-sid".into()),
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    guarded_outcome::with_owner(Some(cap.observer()), || {
-        guarded_outcome::fresh_receipt(
-            session,
-            &row.user_text,
-            path.to_str().unwrap(),
-            "resolved-fresh-sid",
-        );
-        guarded_outcome::capture_preparation(|| {
-            guarded_outcome::receipt(session, &row.user_text);
-            cap.fence().before_first_payload().unwrap();
-            writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{}",
-                serde_json::json!({"type":"user", "sessionId":"resolved-fresh-sid", "message":{"content":row.user_text}})).unwrap();
-            Ok(())
-        })
-        .unwrap();
-    });
-    let (sender, _rx) = std::sync::mpsc::channel();
-    crate::services::claude::emit_claude_tui_watcher_handoff(
-        &sender,
-        path.to_str().unwrap(),
-        session,
-        &path,
-    );
-    cap.observer().receipt_finished(session);
-    assert!(
-        cap.exact_user_receipt(),
-        "resolved fresh SID survives nested adapters and an older inflight SID"
-    );
-    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
-}
-
-#[test]
 fn a2_fresh_launch_receipt_survives_stale_binding_until_real_handoff() {
     use crate::services::claude_tui::guarded_outcome;
     use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
@@ -654,4 +527,131 @@ fn a2_fresh_launch_receipt_survives_stale_binding_until_real_handoff() {
         });
         tui_prompt_dedupe::clear_tmux_runtime_binding(session);
     }
+}
+
+/// A row without the field loads as LegacyUnknown, an unknown phase survives a rewrite, and
+/// only the Claude TUI on tmux receives a boundary.
+#[test]
+fn legacy_and_unmanaged_routes_stay_unknown() {
+    let mut state = InflightTurnState::new(
+        ProviderKind::Claude,
+        6_804_001,
+        None,
+        7,
+        6_804_011,
+        6_804_012,
+        "legacy".into(),
+        None,
+        Some("AgentDesk-claude-zp1".into()),
+        None,
+        None,
+        0,
+    );
+    let mut json = serde_json::to_value(&state).unwrap();
+    assert!(json.get("managed_submission").is_none());
+    let loaded: InflightTurnState = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(loaded.managed_submission, None);
+
+    json["managed_submission"] = serde_json::json!({"protocol": 1, "phase": "observed"});
+    let future: InflightTurnState = serde_json::from_value(json).unwrap();
+    let record = future.managed_submission.clone().unwrap();
+    assert!(!record.is_waiting());
+    assert_eq!(
+        serde_json::to_value(&future).unwrap()["managed_submission"]["phase"],
+        "observed"
+    );
+    let mut stale = future.clone();
+    stale.managed_submission = Some(ManagedSubmissionRecord::at(SubmissionPhase::Waiting));
+    carry_forward(Some(&future), &mut stale);
+    assert_eq!(
+        stale.managed_submission,
+        Some(record),
+        "never lowered below a newer phase"
+    );
+
+    let refused = TurnHost::Refused(HerdrRefusal::ProviderUnsupported {
+        provider: "claude".into(),
+    });
+    for (provider, runtime, host) in [
+        (
+            ProviderKind::Claude,
+            Some(RuntimeHandoffKind::LegacyTmuxWrapper),
+            &TurnHost::Tmux,
+        ),
+        (ProviderKind::Claude, None, &TurnHost::Tmux),
+        (
+            ProviderKind::Codex,
+            Some(RuntimeHandoffKind::CodexTui),
+            &TurnHost::Tmux,
+        ),
+        (
+            ProviderKind::Claude,
+            Some(RuntimeHandoffKind::ClaudeTui),
+            &refused,
+        ),
+    ] {
+        state.provider = provider.as_str().to_string();
+        state.runtime_kind = runtime;
+        assert!(install_managed_submission_boundary(&mut state, host).is_none());
+        assert_eq!(state.managed_submission, None, "{provider:?} {runtime:?}");
+        assert!(state.managed_submission_capability().is_none());
+    }
+}
+
+#[test]
+fn a2_resolved_fresh_sid_survives_nested_receipt_recapture() {
+    use crate::services::claude_tui::guarded_outcome;
+    use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
+    use std::io::Write;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (mut row, _) = managed_row(7_314_293);
+    row.session_id = Some("previous-session-sid".into());
+    let cap = install_managed_submission_boundary(&mut row, &TurnHost::Tmux).unwrap();
+    super::super::clear_inflight_state(&ProviderKind::Claude, row.channel_id);
+    super::super::save_inflight_state_create_new(&row).unwrap();
+    let session = row.tmux_session_name.as_deref().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fresh-native.jsonl");
+    std::fs::write(&path, "").unwrap();
+    tui_prompt_dedupe::register_tmux_runtime_binding(
+        session,
+        TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: path.display().to_string(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some("resolved-fresh-sid".into()),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+    guarded_outcome::with_owner(Some(cap.observer()), || {
+        guarded_outcome::fresh_receipt(
+            session,
+            &row.user_text,
+            path.to_str().unwrap(),
+            "resolved-fresh-sid",
+        );
+        guarded_outcome::capture_preparation(|| {
+            guarded_outcome::receipt(session, &row.user_text);
+            cap.fence().before_first_payload().unwrap();
+            writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(), "{}",
+                serde_json::json!({"type":"user", "sessionId":"resolved-fresh-sid", "message":{"content":row.user_text}})).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    });
+    let (sender, _rx) = std::sync::mpsc::channel();
+    crate::services::claude::emit_claude_tui_watcher_handoff(
+        &sender,
+        path.to_str().unwrap(),
+        session,
+        &path,
+    );
+    cap.observer().receipt_finished(session);
+    assert!(
+        cap.exact_user_receipt(),
+        "resolved fresh SID survives nested adapters and an older inflight SID"
+    );
+    tui_prompt_dedupe::clear_tmux_runtime_binding(session);
 }

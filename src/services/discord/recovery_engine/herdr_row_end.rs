@@ -8,6 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
+use chrono::{DateTime, Utc};
+
 use super::herdr_before_start_restart::herdr_turn_held;
 use super::*;
 use crate::db::dispatched_session_canonical_identity::{
@@ -21,6 +23,9 @@ use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::agent_protocol::NativeTerminalKind;
 use crate::services::claude::herdr_turn::{HoldRelease, Terminal, TurnOutput, release_hold};
 use crate::services::claude_tui::host_input::{HostCapture, HostInputOutcome, InputTarget};
+use crate::services::claude_tui::source_verify::{
+    Observation, PinJudgment, judge_pin, observe_open_transcript,
+};
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end, retire_confirmed};
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::session_host::{
@@ -129,9 +134,16 @@ pub async fn row_end_pass(shared: &Arc<SharedData>, provider: &ProviderKind) {
         let (shared, provider) = (shared.clone(), provider.clone());
         super::task_supervisor::spawn_observed("herdr_row_end", async move {
             let _ending = ending;
+            #[cfg(any(test, feature = "test-support"))]
+            let channel = row.channel_id;
             match live {
                 true => _ = live::end_live(&shared, &provider, row).await,
                 false => end_row(&shared, &provider, row).await,
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                drop(_ending);
+                row_end_hook_tests::pass_finished(channel).await;
             }
         });
     }
@@ -253,6 +265,7 @@ async fn settle_row(
         }
     }
     let silent = matches!(settle, Settle::Silent | Settle::Restart(_));
+    let mut cleanup_card = silent;
     if silent {
         diagnostics::phase(provider, channel.get(), "commit");
         commit(pool, &seen).await?;
@@ -268,7 +281,9 @@ async fn settle_row(
         diagnostics::phase(provider, channel.get(), "commit");
         commit(pool, &seen).await?;
         diagnostics::phase(provider, channel.get(), "notice");
-        if notice(&http, shared, provider, &row, settle).await != RecoveryRelayOutcome::Delivered {
+        let outcome = notice(&http, shared, provider, &row, settle).await;
+        cleanup_card = outcome == RecoveryRelayOutcome::NoticeOnly;
+        if !outcome.delivered() && !cleanup_card {
             kept(&row, "notice not delivered");
             return Err("notice_not_delivered");
         }
@@ -292,7 +307,7 @@ async fn settle_row(
     drop(transition);
     let notice = super::super::queue_io::input_owner::closed::closed;
     notice(shared, provider, channel, "herdr_row_end");
-    if silent {
+    if cleanup_card {
         placeholder::spawn_cleanup(shared, provider, &row);
     }
     Ok(())
@@ -328,13 +343,26 @@ async fn notice(
         Settle::Neutral(text) => text,
         Settle::Silent | Settle::Restart(_) => return RecoveryRelayOutcome::Delivered,
     };
-    let channel = ChannelId::new(row.channel_id);
-    let card = inflight::opt_message_id(row.current_msg_id);
-    match relay_recovered_terminal_text_to_placeholder(http, shared, channel, card, &text, None)
+    relay_neutral_notice(http, shared, row, &text).await
+}
+
+/// A neutral notice through transport alone, recording no body or anchor: on the turn's own card,
+/// else as a new message once that card is gone.
+pub(super) async fn relay_neutral_notice(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &super::inflight::InflightTurnState,
+    text: &str,
+) -> RecoveryRelayOutcome {
+    let Some(channel) = super::inflight::opt_channel_id(row.channel_id) else {
+        return RecoveryRelayOutcome::TransientFailure;
+    };
+    let card = super::inflight::opt_message_id(row.current_msg_id);
+    match relay_recovered_terminal_text_to_placeholder(http, shared, channel, card, text, None)
         .await
     {
         RecoveryRelayOutcome::PermanentFailure if card.is_some() => {
-            relay_recovered_terminal_text_to_placeholder(http, shared, channel, None, &text, None)
+            relay_recovered_terminal_text_to_placeholder(http, shared, channel, None, text, None)
                 .await
         }
         outcome => outcome,
@@ -431,7 +459,7 @@ async fn observe(
         }
     };
     let source = logged_source(row.channel_id, &logical, &nonce).ok();
-    let source = source.filter(|source| same_session(row, source));
+    let source = source.filter(|logged| same_session(row, &logged.source));
     let (kind, submitted) = (provider.clone(), submitted_at(row));
     let read = move || ended_read(&kind, source.as_ref(), submitted);
     let outcome = tokio::task::spawn_blocking(read)
@@ -456,7 +484,7 @@ async fn idle(
     let view = herdr_endpoints()
         .view(record)
         .ok_or("endpoint_unavailable")?;
-    let source = logged_source(row.channel_id, &record.owner.logical_key, nonce)?;
+    let source = logged_source(row.channel_id, &record.owner.logical_key, nonce)?.source;
     if !same_session(row, &source) {
         return Err("session_mismatch");
     }
@@ -481,20 +509,36 @@ fn submitted_at(row: &inflight::InflightTurnState) -> Option<chrono::DateTime<ch
 /// input's time can name it.
 fn ended_read(
     provider: &ProviderKind,
-    source: Option<&SourceId>,
+    logged: Option<&LoggedSource>,
     submitted: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Outcome {
     use crate::services::claude::herdr_turn::ended_turn_read;
     let read = || {
-        let (source, submitted) = (source?, submitted?);
+        let (logged, submitted) = (logged?, submitted?);
         if *provider != ProviderKind::Claude {
             return None;
         }
+        let source = &logged.source;
         let mut file = std::fs::File::open(&source.path).ok()?;
         let meta = file.metadata().ok()?;
-        let same = (meta.dev(), meta.ino()) == (source.dev, source.ino);
-        let read = ended_turn_read(&mut file, submitted, meta.len());
-        same.then_some(read.ok()?.into())
+        if (meta.dev(), meta.ino()) != (source.dev, source.ino) {
+            let opened = observe_open_transcript(&file);
+            let judgment = judge_pin(
+                Some(source),
+                Some(logged.committed_at),
+                &source.session_id,
+                &source.path,
+                Observation::Opened(opened.as_ref()),
+            );
+            if !matches!(judgment, PinJudgment::Verified(_)) {
+                return None;
+            }
+        }
+        Some(
+            ended_turn_read(&mut file, submitted, meta.len())
+                .ok()?
+                .into(),
+        )
     };
     read().unwrap_or(Outcome::Unknown)
 }
@@ -549,8 +593,13 @@ async fn hosted_record(
         .ok_or("execution_unpinned")
 }
 
-/// The pane's latest logged source when execution `nonce` logged it, as source reconnect reads it.
-fn logged_source(channel: u64, logical: &str, nonce: &str) -> Result<SourceId, Held> {
+struct LoggedSource {
+    source: SourceId,
+    committed_at: DateTime<Utc>,
+}
+
+/// The pane's latest logged source and the time the same execution committed its binding.
+fn logged_source(channel: u64, logical: &str, nonce: &str) -> Result<LoggedSource, Held> {
     let events = binding_events_since(channel, 0).map_err(|_| "source_unreadable")?;
     let last = events
         .into_iter()
@@ -562,7 +611,12 @@ fn logged_source(channel: u64, logical: &str, nonce: &str) -> Result<SourceId, H
         return Err("source_nonce_mismatch");
     }
     match last.new {
-        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => Ok(source),
+        BindingTarget::Source(source) | BindingTarget::Resolved { source, .. } => {
+            Ok(LoggedSource {
+                source,
+                committed_at: last.committed_at,
+            })
+        }
         _ => Err("source_pending"),
     }
 }
@@ -588,11 +642,10 @@ fn idle_read(
     if *root != expected.root || *running != expected.provider_process {
         return Err("exec_changed");
     }
-    let screen = target.capture(-80).ok_or("composer_unreadable")?;
     match provider {
         ProviderKind::Claude => {
             let input = InputTarget::Herdr(target.clone());
-            let capture = HostCapture::Complete(screen);
+            let capture = HostCapture::Complete(target.capture(-80).ok_or("composer_unreadable")?);
             let classify = crate::services::claude_tui::host_input::classify;
             match classify(&input, SessionLiveness::Alive, &capture) {
                 HostInputOutcome::ReadySameExecution => {}
@@ -603,11 +656,11 @@ fn idle_read(
         }
         ProviderKind::Codex => {
             use crate::services::codex_tui::input::{self as codex, ComposerContent};
-            if !codex::pane_looks_ready_for_codex_prompt(&screen) {
-                return Err("composer_busy");
-            }
-            if codex::active_composer_content_in_pane(&screen) != ComposerContent::Empty {
-                return Err("composer_draft");
+            let screen = target.capture_ansi(-80).ok_or("composer_unreadable")?;
+            match codex::active_composer_content_in_pane(&screen) {
+                ComposerContent::Empty => {}
+                ComposerContent::Draft => return Err("composer_draft"),
+                ComposerContent::Unread => return Err("composer_busy"),
             }
         }
         _ => return Err("composer_unreadable"),
@@ -708,10 +761,6 @@ fn codex_last_turn_closed(file: &mut std::fs::File, len: u64) -> Option<bool> {
 
 #[path = "herdr_row_end/diagnostics.rs"]
 pub(in crate::services::discord) mod diagnostics;
-#[cfg(any(test, feature = "test-support"))]
-pub fn last_reason_for_test(provider: &ProviderKind, channel: u64) -> Option<&'static str> {
-    diagnostics::last_reason(provider, channel)
-}
 #[path = "herdr_row_end_live.rs"]
 mod live;
 #[path = "herdr_row_end/outcome.rs"]

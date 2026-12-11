@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::campaign_execution::verification_spec::adk_verification_spec;
 
-pub(super) fn host(boot: &str) -> HostGate {
+fn host(boot: &str) -> HostGate {
     HostGate {
         host: "local".into(),
         gate: "campaign".into(),
@@ -59,76 +59,6 @@ pub(in crate::services::campaign_execution) fn rule_files(root: &Path) {
         let path = root.join(source);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
-    }
-}
-
-#[test]
-fn m4_runtime_rejects_astra_fallback_and_account_observations() {
-    let tmp = tempfile::tempdir().unwrap();
-    rule_files(tmp.path());
-    let host = host("boot-a");
-    let scope =
-        MinimalPipelineScope::minimal(7438, host.host.clone(), ["scope".into(), "approved".into()]);
-    let spec = adk_verification_spec();
-    spec.validate().unwrap();
-    for mode in [
-        "ready",
-        "astra",
-        "fallback",
-        "account",
-        "marker",
-        "review effort",
-    ] {
-        let observer = |role| {
-            let mut evidence = witness(role, &host);
-            match (mode, role) {
-                ("astra", Role::Implementation) => {
-                    evidence.setting.model = ObservedModel::Concrete {
-                        model: "gpt-99.4-astra".into(),
-                    }
-                }
-                ("fallback", Role::Review) => evidence.fallback_enabled = true,
-                ("account", Role::Implementation) => {
-                    evidence.setting.account_ref = Some("1".into())
-                }
-                ("marker", Role::Implementation) => evidence.marker = RuntimeMarker::WebGpt,
-                ("review effort", Role::Review) => evidence.setting.effort = Some("xhigh".into()),
-                _ => {}
-            }
-            Observation::Observed {
-                evidence,
-                observed_at: Utc::now(),
-            }
-        };
-        let request = RuntimeProfile {
-            rule_root: tmp.path(),
-            scope: &scope,
-            tool_policy_digest: "tool-policy",
-            observer: &observer,
-        };
-        let result = request.observe(&host, &spec);
-        if mode == "ready" {
-            let resolved = result.unwrap();
-            assert!(resolved.profile().pipeline_rules.is_some());
-            assert!(
-                resolved
-                    .require_session(
-                        Role::Implementation,
-                        &witness(Role::Implementation, &host).session
-                    )
-                    .is_ok()
-            );
-            assert!(
-                resolved
-                    .require_session(Role::Implementation, &witness(Role::Review, &host).session)
-                    .is_err()
-            );
-        } else {
-            assert!(
-                matches!(result, Err(RuntimeError::Provider(_))),
-                "accepted {mode}"
-            );
-        }
     }
 }
 

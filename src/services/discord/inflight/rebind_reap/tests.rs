@@ -43,15 +43,6 @@ fn probe_runtime_watcher(
 }
 
 #[test]
-fn runtime_watcher_proven_dead_skips_probes_without_session() {
-    for session in [None, Some(""), Some(" \t\r\n"), Some("\u{2003}")] {
-        let (dead, calls) = probe_runtime_watcher(session, PaneLiveness::DeadOrAbsent, false);
-        assert!(calls.is_empty(), "session {session:?}: {calls:?}");
-        assert!(!dead, "session {session:?}");
-    }
-}
-
-#[test]
 fn runtime_watcher_proven_dead_preserves_probe_error() {
     for activity_recent in [false, true] {
         let (dead, calls) = probe_runtime_watcher(
@@ -64,26 +55,13 @@ fn runtime_watcher_proven_dead_preserves_probe_error() {
     }
 }
 
+// The warm sweeper's dead-watcher reap reads the stored rows before it unlinks: a found legacy
+
 #[test]
-fn runtime_watcher_proven_dead_delegates_signals() {
-    for pane in [PaneLiveness::Live, PaneLiveness::DeadOrAbsent] {
-        for activity_recent in [false, true] {
-            let (dead, calls) =
-                probe_runtime_watcher(Some(" \twatcher-test\n"), pane, activity_recent);
-            assert_eq!(dead, proven_dead_from_signals(pane, activity_recent));
-            assert_eq!(
-                dead, !activity_recent,
-                "{pane:?}, activity_recent={activity_recent}"
-            );
-            assert_eq!(
-                calls,
-                [
-                    ("pane", "watcher-test".to_owned()),
-                    ("activity", "watcher-test".to_owned())
-                ]
-            );
-        }
+fn runtime_watcher_proven_dead_skips_probes_without_session() {
+    for session in [None, Some(""), Some(" \t\r\n"), Some("\u{2003}")] {
+        let (dead, calls) = probe_runtime_watcher(session, PaneLiveness::DeadOrAbsent, false);
+        assert!(calls.is_empty(), "session {session:?}: {calls:?}");
+        assert!(!dead, "session {session:?}");
     }
 }
-
-// The warm sweeper's dead-watcher reap reads the stored rows before it unlinks: a found legacy

@@ -38,6 +38,23 @@ pub enum Mark {
 
 pub const NOT_TMUX: [Mark; 4] = [Mark::Herdr, Mark::Process, Mark::Zellij, Mark::Unreadable];
 
+pub fn preserve_stop_cases(server: Server) -> impl Iterator<Item = (Mark, bool)> {
+    let refused: &[(Mark, bool)] = match server {
+        Server::Live => &[(Mark::Herdr, true), (Mark::Process, false)],
+        Server::Missing => &[(Mark::Zellij, true), (Mark::Unreadable, false)],
+        Server::NoSocket => &[
+            (Mark::Process, true),
+            (Mark::Herdr, false),
+            (Mark::Zellij, false),
+            (Mark::Unreadable, true),
+        ],
+    };
+    refused
+        .iter()
+        .copied()
+        .chain([(Mark::Absent, true), (Mark::Absent, false)])
+}
+
 pub fn mark(name: &str, mark: Mark) {
     let path = crate::services::tmux_common::session_temp_path(name, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();

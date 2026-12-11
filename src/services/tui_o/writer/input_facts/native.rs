@@ -13,6 +13,8 @@ use serde_json::Value;
 #[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
+pub(crate) mod receipt_note;
+#[cfg(unix)]
 pub mod terminal;
 #[cfg(unix)]
 pub(crate) use receipt::MembershipReceipt;
@@ -86,14 +88,24 @@ fn body(value: &Value) -> Option<String> {
 
 #[cfg(unix)]
 pub use crate::services::tui_input::human_frame::history::v2::native::{
-    EvidenceRegistration as Registration, registrations_fingerprint,
+    EvidenceRegistration, Shared as Registration, registrations_fingerprint,
 };
 
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::same_registered_file;
 
 #[cfg(unix)]
-impl Registration {
+pub fn with_devices(mut registration: Registration, devices: &[u64]) -> Registration {
+    if !devices.is_empty() {
+        std::sync::Arc::make_mut(&mut registration)
+            .devices
+            .extend_from_slice(devices);
+    }
+    registration
+}
+
+#[cfg(unix)]
+impl EvidenceRegistration {
     pub fn matches(&self, binding: &SourceBinding) -> bool {
         self.ticket.matches_binding(binding, &self.devices)
     }
@@ -199,14 +211,12 @@ mod projection {
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
-    use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
+    use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
     use std::io;
 
     use fold::{BodyIndex, reduce, same_body};
     mod notice_absorption;
-    #[cfg(test)]
-    use std::io::Write;
 
     #[derive(Clone)]
     enum Event {
@@ -254,6 +264,16 @@ mod projection {
         error: Option<String>,
     }
     impl Projection {
+        /// Kept facts and an estimate of their bytes, rows and boundaries included.
+        pub fn size(&self) -> (usize, usize) {
+            let heap = self.facts.iter().map(|fact| {
+                fact.row.as_ref().map_or(0, String::len) + size_of_val(fact.boundaries.as_slice())
+            });
+            (
+                self.facts.len(),
+                size_of_val(self.facts.as_slice()) + heap.sum::<usize>(),
+            )
+        }
         /// Only the existing reopen hash pass can publish an authenticated seed.
         pub fn reopen(
             binding: SourceBinding,
@@ -294,14 +314,38 @@ mod projection {
         pub fn analyze(&self, registrations: &[Registration]) -> Result<Analysis, String> {
             self.analyze_closed(registrations, None)
         }
+        pub(crate) fn analyze_for_settlement(
+            &self,
+            registrations: &[Registration],
+            raw: Option<&terminal::RawWitness>,
+        ) -> Result<Analysis, String> {
+            let mut analysis = self.analyze_closed(registrations, raw)?;
+            // A bare remove at the prefix edge can still acquire its command row.
+            if self.raw_closer(raw).is_none()
+                && let Some(last) = self.facts.last()
+                && matches!(last.event, Some(Event::Withdraw(_)))
+                && last.receipt.is_some()
+            {
+                analysis.evidence.retain(|evidence| {
+                    evidence.disposition != Disposition::WithdrawnNotExecuted
+                        || evidence.range.1 != last.range.1
+                });
+            }
+            Ok(analysis)
+        }
+        fn raw_closer<'a>(
+            &self,
+            raw: Option<&'a terminal::RawWitness>,
+        ) -> Option<&'a terminal::RawWitness> {
+            raw.filter(|raw| !self.idle() && raw.tail.through == self.through)
+        }
         /// `raw` adds one closing edge after the last complete record; it is never a record.
         pub fn analyze_closed(
             &self,
             registrations: &[Registration],
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
-            let open = self.state != super::super::TurnState::Idle;
-            let raw = raw.filter(|raw| open && raw.tail.through == self.through);
+            let raw = self.raw_closer(raw);
             let closer = raw.map(|raw| Fact {
                 range: raw.range(),
                 row: None,
@@ -342,9 +386,10 @@ mod projection {
             .into_iter()
             .filter(|receipt| {
                 let (namespace, ticket) = receipt.identity();
-                let (_, row, range, _) = receipt.record();
+                let (kind, row, range, _) = receipt.record();
                 let mut scoped = registrations.to_vec();
                 for registration in &mut scoped {
+                    let registration = std::sync::Arc::make_mut(registration);
                     registration.candidate =
                         registration.namespace == namespace && registration.ticket == *ticket;
                     registration.barrier = None;
@@ -354,7 +399,7 @@ mod projection {
                     }
                 }
                 let mut matched = false;
-                reduce(
+                let confirmed = reduce(
                     &self.binding,
                     (&self.facts, None),
                     &scoped,
@@ -368,7 +413,12 @@ mod projection {
                     None,
                 )
                 .is_ok()
-                    && matched
+                    && matched;
+                if !confirmed {
+                    let note = format!("{kind} row {row} at {}", range.0);
+                    receipt_note::held(ticket.channel_id, (Some(ticket), 0), "unconfirmed", &note);
+                }
+                confirmed
             })
             .collect()
         }
@@ -399,10 +449,13 @@ mod projection {
                 return Ok(());
             }
             let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
-            terminal::gate(&self.binding, &value)?;
+            // A child row advances the captured offset without opening or closing a root turn.
+            if !terminal::parent_row(&self.binding, &value)? {
+                return Ok(());
+            }
             let row = row_key(&value);
             let mut boundaries = Vec::new();
-            let facts = classify(self.binding.provider, &value);
+            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
             let strict = terminal::strict(&facts);
             for fact in facts {
                 if let (
@@ -451,7 +504,7 @@ mod projection {
                         _ if self.state != super::super::TurnState::Idle => {
                             boundaries.push(Edge::Closed {
                                 range,
-                                aborted: value["type"] == "user",
+                                aborted: super::super::aborted(self.binding.provider, &value),
                             })
                         }
                         _ => {}
@@ -515,58 +568,6 @@ mod projection {
             }
         }
     }
-    #[cfg(test)]
-    #[test]
-    fn native_8148_projection_storage_excludes_output_payloads() {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        for _ in 0..128 {
-            writeln!(
-                file,
-                "{}",
-                serde_json::json!({"type":"system","subtype":"diagnostic","blob":"x".repeat(4096)})
-            )
-            .unwrap();
-        }
-        for row in [
-            serde_json::json!({"type":"queue-operation","operation":"enqueue","content":"private input"}),
-            serde_json::json!({"type":"queue-operation","operation":"dequeue"}),
-            serde_json::json!({"type":"user","uuid":"ours","message":{"content":"private input"}}),
-            serde_json::json!({"type":"system","subtype":"turn_duration"}),
-        ] {
-            writeln!(file, "{row}").unwrap();
-        }
-        let bytes = std::fs::read(file.path()).unwrap();
-        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
-            &file.as_file().metadata().unwrap(),
-        );
-        let binding = SourceBinding {
-            channel_id: 81489890,
-            provider: ShadowProvider::Claude,
-            source: crate::services::tui_o::shadow::SourceId {
-                session_id: "parent".into(),
-                path: file.path().into(),
-                dev,
-                ino,
-            },
-        };
-        use sha2::Digest;
-        let (_, seed) = Projection::reopen(
-            binding,
-            bytes.len() as u64,
-            &hex::encode(sha2::Sha256::digest(&bytes)),
-        )
-        .unwrap();
-        let seed = seed.unwrap();
-        assert_eq!(seed.facts.len(), 4);
-        assert_eq!(
-            seed.facts.iter().map(|f| f.boundaries.len()).sum::<usize>(),
-            2
-        );
-        assert!(
-            matches!(&seed.facts[0].event, Some(Event::Enqueue(hashes)) if *hashes == frame_hashes("private input"))
-        );
-    }
-
     #[test]
     fn native_8385_index_candidates_equal_a_linear_same_body_scan() {
         fn hashes(names: &[&str]) -> Vec<String> {

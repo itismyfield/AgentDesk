@@ -135,13 +135,24 @@ impl StreamChild {
     }
 
     pub fn wait(&mut self, child: &mut Child) -> io::Result<ExitStatus> {
+        self.wait_with_cancel(child, |lifecycle, child| {
+            lifecycle.terminate(child);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn wait_with_cancel(
+        &mut self,
+        child: &mut Child,
+        mut cancel: impl FnMut(&mut Self, &mut Child) -> io::Result<()>,
+    ) -> io::Result<ExitStatus> {
         loop {
             self.observe_exit(child)?;
             if let Some(status) = self.status {
                 return Ok(status);
             }
             if cancel_requested(self.token.as_deref()) {
-                self.terminate(child);
+                cancel(self, child)?;
             }
             std::thread::sleep(EXIT_POLL);
         }

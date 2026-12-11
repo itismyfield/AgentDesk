@@ -22,7 +22,6 @@ pub(super) struct FinalizeEnqueueContext<'a> {
         Option<crate::services::discord::turn_view_reconciler::TurnStartAttempt>,
     pub(super) session_retry_context:
         Option<&'a crate::services::discord::router::turn_start::FormattedSessionRetryContext>,
-    pub(super) feedback_reminder: Option<&'a str>,
     pub(super) wip_warning: Option<&'a str>,
 }
 
@@ -44,7 +43,6 @@ pub(super) async fn defer_owned_front(
         placeholder_msg_id,
         turn_start_attempt,
         session_retry_context,
-        feedback_reminder,
         wip_warning,
     } = context;
     let started = shared.turn_start_times.get(&channel_id).map(|at| *at);
@@ -75,13 +73,6 @@ pub(super) async fn defer_owned_front(
             provider,
             channel_id,
             wip_warning,
-            Some("owned_busy_pre_submit"),
-        );
-        put_back_voluntary_feedback_reminder(
-            shared,
-            provider,
-            channel_id,
-            feedback_reminder,
             Some("owned_busy_pre_submit"),
         );
         if !defer_busy_view {
@@ -120,7 +111,6 @@ pub(super) async fn finalize_enqueue(
         placeholder_msg_id,
         turn_start_attempt,
         session_retry_context,
-        feedback_reminder,
         wip_warning,
     } = context;
     let accepted = present_or_accepted(outcome);
@@ -157,7 +147,6 @@ pub(super) async fn finalize_enqueue(
             provider,
             (channel_id, user_msg_id, placeholder_msg_id),
             session_retry_context,
-            feedback_reminder,
             wip_warning,
             outcome.refusal_reason,
         )
@@ -283,19 +272,28 @@ async fn note_busy_result_routed(
                                 )
                             }))
                         })
-                        .await
-                        .unwrap_or(false);
-                    if queued {
-                        let owner = TurnViewOwner::for_message(channel, message, generation);
-                        view.note_queue_marker_added(
-                            shared,
-                            target,
-                            owner,
-                            identity,
-                            '📬',
-                            "busy_inject_handback",
-                        )
                         .await;
+                    match queued {
+                        Ok(true) => {
+                            let owner = TurnViewOwner::for_message(channel, message, generation);
+                            view.note_queue_marker_added(
+                                shared,
+                                target,
+                                owner,
+                                identity,
+                                '📬',
+                                "busy_inject_handback",
+                            )
+                            .await;
+                        }
+                        Ok(false) => {}
+                        Err(_) => tracing::warn!(
+                            reason = "busy_inject_queue_lookup_failed",
+                            channel_id = channel.get(),
+                            message_id = message.get(),
+                            queued_generation = generation,
+                            "could not verify queued source after an unsent busy retry"
+                        ),
                     }
                 } else {
                     view.note_untracked_reaction_added(
@@ -308,7 +306,13 @@ async fn note_busy_result_routed(
                     .await;
                 }
             }
-            Err(_) => {}
+            Err(_) => tracing::warn!(
+                reason = "busy_inject_result_not_routed",
+                channel_id = channel.get(),
+                message_id = message.get(),
+                queued_generation = generation,
+                "busy retry failed outside the queued-head gate"
+            ),
         }
     }
 }

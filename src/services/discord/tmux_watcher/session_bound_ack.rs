@@ -13,8 +13,7 @@ use super::supervisor_relay::SessionBoundRelayAckTarget;
 /// #3041 P1-5: the watcher's view of the session-bound terminal ACK. The
 /// non-failure arms fold 1:1 onto the cross-actor 3-way `DeliveryOutcome`
 /// (`Delivered`, `NotDelivered`); every failure/unconfirmed arm collapses to
-/// `DeliveryOutcome::Unknown` for the resend decision (see
-/// `session_bound_ack_delivery_outcome`) but stays distinct here so the
+/// `DeliveryOutcome::Unknown` for the resend decision but stays distinct here so the
 /// flight-recorder / metrics keep exact provenance. `NotAttempted` (#3579) is
 /// the benign watcher-owned non-attempt sentinel — distinct from
 /// `MissingTarget` (ack-wait ran but had no target) so metrics can exclude it,
@@ -37,35 +36,6 @@ pub enum SessionBoundRelayAckOutcome {
     MissingTarget,
     /// #3579: watcher-owned non-attempt sentinel (see type doc).
     NotAttempted,
-}
-
-/// #3041 P1-5: collapse the watcher ACK onto the canonical cross-actor 3-way
-/// `DeliveryOutcome` for the resend DECISION — §3.2 reconciliation treats
-/// `NotDelivered` and `Unknown` identically, so this fold guarantees neither
-/// gets a blind fast-path.
-#[cfg(test)]
-pub(super) fn session_bound_ack_delivery_outcome(
-    ack_outcome: SessionBoundRelayAckOutcome,
-) -> crate::services::cluster::stream_relay::DeliveryOutcome {
-    use crate::services::cluster::stream_relay::DeliveryOutcome;
-    match ack_outcome {
-        SessionBoundRelayAckOutcome::Delivered => DeliveryOutcome::Delivered,
-        SessionBoundRelayAckOutcome::FreshDelivered {
-            committed_to,
-            persistence_recorded,
-        } => DeliveryOutcome::FreshDelivered {
-            committed_to,
-            persistence_recorded,
-        },
-        SessionBoundRelayAckOutcome::NotDelivered => DeliveryOutcome::NotDelivered,
-        SessionBoundRelayAckOutcome::RingUnknown
-        | SessionBoundRelayAckOutcome::Dropped
-        | SessionBoundRelayAckOutcome::SinkError
-        | SessionBoundRelayAckOutcome::TimedOut
-        | SessionBoundRelayAckOutcome::MissingTarget
-        // #3579: folds like `MissingTarget` — only the provenance label differs.
-        | SessionBoundRelayAckOutcome::NotAttempted => DeliveryOutcome::Unknown,
-    }
 }
 
 pub(super) fn sequence_reached(latest: Option<u64>, target: u64) -> bool {

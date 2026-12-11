@@ -415,7 +415,7 @@ pub async fn tmux_output_watcher_with_restore(
                         data_start_offset,
                         epoch_snapshot,
                         source_authority,
-                    } => (data, data_start_offset, epoch_snapshot, source_authority),
+                    } => (data, data_start_offset, epoch_snapshot, *source_authority),
                     PollOutcome::ContinueWatcherLoop => continue,
                     PollOutcome::DiscardPendingBufferAndContinue => {
                         discard_watcher_pending_buffer_after_suppressed_turn(
@@ -707,6 +707,10 @@ pub async fn tmux_output_watcher_with_restore(
                 host: &host,
             };
             let terminal_preflight_locals = TerminalPreflightLocals {
+                source_authority: authority_for_decoded_text(
+                    source_authority,
+                    mixed_read_provenance,
+                ),
                 current_offset,
                 single_message_panel_footer_mode,
                 all_data: &all_data,
@@ -836,6 +840,7 @@ pub async fn tmux_output_watcher_with_restore(
             let evidence_source = o_evidence_source(source_authority, mixed_read_provenance);
             let terminal_relay_plan_context = TerminalRelayPlanContext {
                 evidence_source,
+                source_epoch: Some(source_authority.relay_epoch()),
                 http: &http,
                 shared: &shared,
                 channel_id,
@@ -1346,6 +1351,7 @@ pub async fn tmux_output_watcher_with_restore(
                     finish_mailbox_on_completion,
                     restored_injected_prompt_message_id,
                     &watcher_streaming_rollover_frozen_msg_ids,
+                    inflight_before_relay.as_ref(),
                 );
                 // #3041 P1-1 / #4169: a non-committing terminal delivery path
                 // (partial send failure or WaitInFlight defer) must retry the SAME range
@@ -2222,36 +2228,6 @@ pub async fn tmux_output_watcher_with_restore(
             .await;
         }
 
-        // Mark user message as completed: ⏳ → ✅ when inflight metadata is
-        // available and terminal output is committed. #897 round-3 Medium:
-        // skip the reaction + transcript + analytics block entirely for
-        // `rebind_origin` inflights. Their `user_msg_id=0` points at no real
-        // message, and persisting a transcript with
-        // `turn_id=discord:<channel>:0` poisons session_transcripts /
-        // turn_analytics. The notify-bot outbox enqueue above already
-        // delivered the recovered response to the user; nothing else on the
-        // success path is legitimate here.
-        //
-        // #2293 H2 — also skip on `lifecycle_stage_paused`. The ✅ reaction +
-        // transcript row + analytics row all claim completion at this exact
-        // JSONL offset; while the pane is still busy past the gate timeout
-        // they would either lie about completion (✅) or write a row that
-        // gets contradicted by the next pass (transcript / analytics).
-        // Skip rebind_origin (synthetic) and user_msg_id == 0 (e.g. a
-        // TUI-direct turn with no anchored Discord user message): there is no
-        // message to react against, `discord:<channel>:0` would be a bogus
-        // analytics/turn-id key, and `MessageId::new(0)` would panic. The
-        // recovered response was already delivered via the notify-bot outbox
-        // enqueue above, so skipping the reaction/analytics step is safe.
-        //
-        // #3016 (codex R3): also skip when `completion_is_stale_for_newer_turn` —
-        // the late `inflight_state` belongs to a NEWER follow-up turn that began
-        // AFTER this committed range. Marking it `✅` and writing its transcript /
-        // analytics here would lie about a still-running turn's completion. The
-        // finalize below independently refuses this turn (its
-        // `pinned_finalize_user_msg_id` returns 0 via the complementary offset
-        // test), so this gate keeps the reaction/transcript/analytics consistent
-        // with that decision. No-op for every normal completion.
         if terminal_output_committed
             && !lifecycle_stage_paused
             && !completion_is_stale_for_newer_turn
@@ -2264,16 +2240,6 @@ pub async fn tmux_output_watcher_with_restore(
         {
             let state = record.state;
             let user_msg_id = serenity::MessageId::new(state.user_msg_id);
-            crate::services::discord::turn_view_reconciler::note_intake_turn_completed(
-                &shared,
-                &http,
-                channel_id,
-                user_msg_id,
-                state.born_generation,
-                "tmux_watcher_terminal_commit",
-            )
-            .await;
-
             if has_assistant_response && shared.pg_pool.is_some() {
                 let role_binding = resolve_role_binding(channel_id, state.channel_name.as_deref());
                 let dispatch_id = record

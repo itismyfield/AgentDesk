@@ -90,6 +90,21 @@ describe("onboardingDraft", () => {
     ).toBe(true);
   });
 
+  it("drops retired command slots when restoring a saved draft", () => {
+    const retired = [
+      { provider: "qwen", token: "retired-qwen" },
+      { provider: "opencode", token: "retired-opencode" },
+    ];
+    const active = { provider: "codex", token: "active-codex" };
+    for (const [saved, expected] of [
+      [retired, [{ provider: "claude", token: "", botInfo: null }]],
+      [[retired[0], active, retired[1]], [{ ...active, botInfo: null }]],
+    ]) {
+      const stored = JSON.stringify({ version: 1, command_bots: saved });
+      expect(serverDraftToLocalDraft(JSON.parse(stored))?.commandBots).toEqual(expected);
+    }
+  });
+
   describe("restoreServerDraftTokens", () => {
     const emptyStatus: OnboardingStatusResponse = {};
 

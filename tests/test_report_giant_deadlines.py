@@ -29,7 +29,7 @@ import report_giant_deadlines as reporter  # noqa: E402
 
 WORKFLOW = REPO_ROOT / ".github/workflows/giant-deadline-warning.yml"
 WORKFLOW_NAME = "Giant deadline warning"
-LEDGERS = ("scripts/audit_maintainability_giant_baseline.toml", "scripts/giant_file_closed_issue_transition_list.txt")
+LEDGERS = ("scripts/giant_file_closed_issue_transition_list.txt",)
 STAMP = "2026-10-06T23:02:50Z"
 REFRESHED = datetime(2026, 10, 6, 23, 2, 50, tzinfo=timezone.utc)
 NOW = datetime(2026, 10, 13, 12, 0, tzinfo=timezone.utc)

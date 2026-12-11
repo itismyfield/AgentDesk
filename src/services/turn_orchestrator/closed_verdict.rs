@@ -1,14 +1,18 @@
 //! For these arms an empty answer reads as "nothing to do", so a [`VerdictReply`] lets callers tell
 //! a purge-closed (or dead) actor's refusal apart and stop before any follow-up.
 
+use std::{sync::Arc, time::Duration};
+
 use poise::serenity_prelude::{ChannelId, MessageId};
 use tokio::sync::oneshot;
 
+use super::clear_channel::{ActivePolicy, ClearAttempt};
 use super::{
     ChannelMailboxHandle, ChannelMailboxMsg, ClearChannelResult, HydratePendingQueueResult,
     Intervention, MailboxUnreachable, QueuePersistenceContext, TakeHeadCondition,
     TakeNextSoftResult,
 };
+use crate::services::provider::CancelToken;
 
 /// Why the actor did not carry out a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,26 +74,49 @@ impl ChannelMailboxHandle {
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<ClearChannelResult, MailboxRefusal> {
-        self.clear_with_policy(persistence, super::clear_channel::ActivePolicy::Release)
-            .await
+        // Await outside the mailbox so terminal settlement can release the contended custody.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut actor = None;
+        loop {
+            let (result, retry_actor) = self
+                .clear_with_policy(persistence.clone(), ActivePolicy::Release, actor)
+                .await?;
+            if let Some(expected) = retry_actor
+                && tokio::time::Instant::now() < deadline
+            {
+                actor = Some(expected);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+            if result.persistence.failed.contains(&"native_input") {
+                tracing::warn!(
+                    native_busy = result.persistence.native_busy,
+                    "clear could not admit native input control"
+                );
+            }
+            return Ok(result);
+        }
     }
 
     pub async fn discard_waiting_or_refused(
         &self,
         persistence: QueuePersistenceContext,
     ) -> Result<ClearChannelResult, MailboxRefusal> {
-        self.clear_with_policy(persistence, super::clear_channel::ActivePolicy::Preserve)
+        self.clear_with_policy(persistence, ActivePolicy::Preserve, None)
             .await
+            .map(|(result, _)| result)
     }
 
     async fn clear_with_policy(
         &self,
         persistence: QueuePersistenceContext,
-        active: super::clear_channel::ActivePolicy,
-    ) -> Result<ClearChannelResult, MailboxRefusal> {
+        active: ActivePolicy,
+        retry_actor: Option<Arc<CancelToken>>,
+    ) -> Result<ClearAttempt, MailboxRefusal> {
         self.request_verdict(|reply| ChannelMailboxMsg::Clear {
             persistence,
             active,
+            retry_actor,
             reply,
         })
         .await

@@ -1,6 +1,6 @@
 use super::spawn_skill_manifest_audit_once;
-use crate::server::routes::skills_manifest_audit::{
-    audit_skill_manifest_agents, build_manifest_audit_request,
+use crate::services::skills_manifest_audit::{
+    DirectoryScope, audit_skill_manifest_agents, build_manifest_audit_request,
 };
 use std::collections::BTreeSet;
 use std::sync::{
@@ -36,10 +36,7 @@ async fn stale_agent_and_unlisted_skill_emit_one_boot_warning_in_same_process() 
                     ids.clone(),
                     Some(ids.clone()),
                     Some(ids),
-                    vec![(
-                        manifest,
-                        crate::server::routes::skills_manifest_audit::DirectoryScope::OwnManifest,
-                    )],
+                    vec![(manifest, DirectoryScope::OwnManifest)],
                 ))
                 .warning()
             },
@@ -81,10 +78,7 @@ async fn clean_audit_emits_no_boot_warning_and_scheduling_never_waits_for_inspec
                 ids.clone(),
                 Some(ids.clone()),
                 Some(ids),
-                vec![(
-                    manifest,
-                    crate::server::routes::skills_manifest_audit::DirectoryScope::OwnManifest,
-                )],
+                vec![(manifest, DirectoryScope::OwnManifest)],
             ))
             .warning()
         },
@@ -99,4 +93,26 @@ async fn clean_audit_emits_no_boot_warning_and_scheduling_never_waits_for_inspec
             .unwrap(),
         None
     );
+}
+
+/// A launchd MallocStackLogging override applies to dcserver alone, never to the children it spawns.
+#[cfg(unix)]
+#[test]
+fn dcserver_children_do_not_inherit_malloc_stack_logging() {
+    use crate::config::TestEnvVarGuard;
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let keys = ["MallocStackLogging", "MallocStackLoggingNoCompact"];
+    let _restore = keys.map(|key| {
+        TestEnvVarGuard::set_value_after_shared_test_env_lock(key, std::ffi::OsStr::new("1"))
+    });
+
+    super::drop_child_env();
+
+    let output = std::process::Command::new("env").output().unwrap();
+    let inherited = String::from_utf8_lossy(&output.stdout);
+    let leaked: Vec<_> = inherited
+        .lines()
+        .filter(|line| keys.iter().any(|key| line.starts_with(&format!("{key}="))))
+        .collect();
+    assert!(leaked.is_empty(), "child inherited {leaked:?}");
 }

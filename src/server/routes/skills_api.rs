@@ -13,7 +13,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::skills_manifest_audit::{audit_skill_manifest_agents, manifest_audit_request};
 use super::{
     AppState,
     skill_usage_analytics::{
@@ -22,6 +21,9 @@ use super::{
     },
 };
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::skills_manifest_audit::{
+    SkillRootKind, audit_skill_manifest_agents, manifest_audit_request, skill_roots,
+};
 
 fn skill_description_from_markdown(content: &str) -> String {
     content
@@ -58,74 +60,10 @@ struct DiscoveredSkill {
     updated_at: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SkillRootKind {
-    ManagedDirectory,
-    CachedDirectory,
-    Directory,
-    MarkdownFile,
-}
-
-fn push_skill_root(
-    roots: &mut Vec<(PathBuf, SkillRootKind)>,
-    seen: &mut HashSet<PathBuf>,
-    path: PathBuf,
-    kind: SkillRootKind,
-) {
-    if seen.insert(path.clone()) {
-        roots.push((path, kind));
-    }
-}
-
 #[derive(Debug, Default)]
 struct DiscoveryResult {
     skills: Vec<DiscoveredSkill>,
     any_root_errored: bool,
-}
-
-pub(super) fn skill_roots(
-    runtime_root: Option<PathBuf>,
-    home: Option<PathBuf>,
-) -> Vec<(PathBuf, SkillRootKind)> {
-    let mut roots = Vec::new();
-    let mut seen_roots = HashSet::new();
-    if let Some(runtime_root) = runtime_root {
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            crate::runtime_layout::managed_skills_root(&runtime_root),
-            SkillRootKind::CachedDirectory,
-        );
-    }
-    if let Some(home) = home {
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join("ObsidianVault")
-                .join("RemoteVault")
-                .join("99_Skills"),
-            SkillRootKind::ManagedDirectory,
-        );
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".adk").join("release").join("skills"),
-            SkillRootKind::CachedDirectory,
-        );
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".codex").join("skills"),
-            SkillRootKind::Directory,
-        );
-        push_skill_root(
-            &mut roots,
-            &mut seen_roots,
-            home.join(".claude").join("commands"),
-            SkillRootKind::MarkdownFile,
-        );
-    }
-    roots
 }
 
 fn discover_skills_from_disk() -> DiscoveryResult {

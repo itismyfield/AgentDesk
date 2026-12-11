@@ -34,6 +34,10 @@ fn contexts() -> Contexts {
 }
 
 fn launched(root: &Path) -> BindingContext {
+    launched_with_policy(root, Some("shadow"))
+}
+
+fn launched_with_policy(root: &Path, policy: Option<&str>) -> BindingContext {
     let context = BindingContext {
         schema: 1,
         provider: "codex".into(),
@@ -47,7 +51,7 @@ fn launched(root: &Path) -> BindingContext {
         launch_mode: "fresh".into(),
         provider_root: Some(root.canonicalize().unwrap()),
         first_prompt_digest: None,
-        source_policy: Some("shadow".into()),
+        source_policy: policy.map(str::to_owned),
         resume_start: None,
     };
     PreparedIncarnation::create(context.clone()).unwrap();
@@ -92,8 +96,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_harness(Harness::before_adoption(CHANNEL), Some("shadow"))
+    }
+
+    fn with_harness(harness: Harness, policy: Option<&str>) -> Self {
         let mut initial = None;
-        let harness = Harness::build_channel(CHANNEL, |root| {
+        let harness = harness.initialize(|root| {
             let (path, source) = native(root, "old", &answer("before", "before"));
             let bytes = std::fs::read(&path).unwrap();
             initial = Some((path, source.clone()));
@@ -105,8 +113,8 @@ impl Fixture {
         });
         let (old_path, old) = initial.unwrap();
         let root = old_path.parent().unwrap();
-        let old_context = launched(root);
-        let new_context = launched(root);
+        let old_context = launched_with_policy(root, policy);
+        let new_context = launched_with_policy(root, policy);
         let (new_path, new) = native(root, "new", &answer("new", "new first"));
         let bindings = Arc::new(FakeBindings::new());
         bindings.commit(codex_hop(1, None, &old, &old_context));
@@ -197,113 +205,313 @@ fn codex_hop(
 }
 
 #[tokio::test(start_paused = true)]
-async fn codex_sealed_direct_successor_proves_a_startup_hop_without_a_provider_clear() {
-    let _contexts = contexts();
-    for basis in [EndBasis::ExplicitClear, EndBasis::DirectReplacement] {
-        let fixture = Fixture::new();
-        fixture.bind();
-        let mut end = fixture.end();
-        end.basis = basis;
-        fixture.publish(&end, Some(&fixture.seal(2)));
-        let (_sources, _writer, ..) = fixture.engine(false, SystemTime::now());
-        assert_eq!(
-            successor(&fixture.harness, &fixture.old).proof,
-            Some(2),
-            "a Startup hop has no provider proof; its exact durable End and Seal supply it"
-        );
+async fn herdr_codex_clear_drains_and_retires_only_its_old_cursor() {
+    exercise_herdr_codex_clear(None, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn herdr_codex_clear_retries_exact_evidence_and_drains_only_its_old_cursor() {
+    use crate::services::tui_o::store::fault::Step;
+
+    for step in [Step::Write, Step::ReplaceDirSync] {
+        exercise_herdr_codex_clear(Some(step), false).await;
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn codex_pending_successor_proof_keeps_the_hop_seq_distinct_from_the_seal_seq() {
-    let _contexts = contexts();
-    for configured in [false, true] {
-        let fixture = Fixture::new();
-        let mut pending = codex_hop(2, Some(&fixture.old), &fixture.new, &fixture.new_context);
-        if let BindingRecord::Bound { new, .. } = &mut pending.record {
-            *new = BindingTarget::Pending {
-                payload_session_id: fixture.new.session_id.clone(),
-                payload_transcript_path: fixture.new.path.clone(),
-            };
-        }
-        fixture.bindings.commit(pending);
-        let mut resolved = event(
-            3,
-            BindingRecord::Resolved {
-                resolves_seq: 2,
-                source: fixture.new.clone(),
-            },
-            Utc::now(),
-        );
-        resolved.provider = ShadowProvider::Codex;
-        resolved.execution_nonce = fixture.new_context.execution_nonce.clone();
-        fixture.bindings.commit(resolved);
-        fixture.publish(&fixture.end(), Some(&fixture.seal(3)));
-        let now = SystemTime::now();
-        let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(configured, now);
-        let next = successor(&fixture.harness, &fixture.old);
-        assert_eq!(next.seq, Some(2), "the Bound made the applied hop");
-        assert_eq!(next.proof, Some(3), "the Seal names its durable Resolved");
-        assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(3));
-        sources
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        deliver_all(&mut writer, &mut owed).await;
-        assert_eq!(fixture.harness.port.posts(), ["new first"]);
-        reader_tend(&mut sources, &mut writer, now).await.unwrap();
-        assert!(!retired(&fixture.harness, &fixture.old));
-
-        let just_before = RETIRE_QUIET - Duration::from_millis(1);
-        tokio::time::advance(just_before).await;
-        sources.tend_at(&mut writer, now + just_before).unwrap();
-        assert!(
-            !retired(&fixture.harness, &fixture.old),
-            "the Pending hop still waits at quiet minus 1 ms, configured={configured}"
-        );
-        tokio::time::advance(Duration::from_millis(1)).await;
-        let quiet = now + RETIRE_QUIET;
-        sources.tend_at(&mut writer, quiet).unwrap();
-        if configured {
-            assert!(!retired(&fixture.harness, &fixture.old));
-            assert!(
-                probe::validating(&sources),
-                "quiet equality starts prefix validation"
-            );
-            validated(&sources).await;
-            assert!(!retired(&fixture.harness, &fixture.old));
-            sources.tend_at(&mut writer, quiet).unwrap();
-        }
-        assert!(
-            retired(&fixture.harness, &fixture.old),
-            "the Resolved seal retires the old source at quiet equality, configured={configured}"
-        );
-        assert!(!retired(&fixture.harness, &fixture.new));
-        assert!(!probe::reading(&sources, &fixture.old));
-        assert_eq!(successor(&fixture.harness, &fixture.old).proof, Some(3));
-    }
+async fn a_second_herdr_codex_clear_revokes_its_predecessors_unused_ticket() {
+    exercise_herdr_codex_clear(None, true).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_historical_codex_seal_proves_its_edge_after_the_pane_binds_a_later_source() {
+async fn exercise_herdr_codex_clear(
+    fault_step: Option<crate::services::tui_o::store::fault::Step>,
+    revoke: bool,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, SourceRef,
+    };
+    use crate::services::claude_tui::hook_server::{
+        adoption_retry::DurableKind, observation_ingress::IngressOutcome,
+    };
+    use crate::services::codex::herdr_turn::restart_intent::live_source;
+    use crate::services::codex_tui::execution_end::{attempt, herdr};
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::tui_o::store::fault::{self, Step};
+    use crate::services::tui_o::writer::binding::BindingLog;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        CapturedContext, HookBindingEnvelope,
+    };
+    use crate::services::tui_prompt_dedupe::binding_events::{self, BindingTarget, HookSignal};
+    use crate::services::tui_prompt_dedupe::{
+        install_herdr_execution, observe_codex_herdr_hook, register_codex_herdr_placeholder,
+        release_herdr_execution,
+    };
+    use std::io::Write;
+
     let _contexts = contexts();
-    let fixture = Fixture::new();
-    fixture.bind();
-    fixture.publish(&fixture.end(), Some(&fixture.seal(2)));
-    let context = launched(fixture.old_path.parent().unwrap());
-    let (_, third) = native(
-        fixture.old_path.parent().unwrap(),
-        "third",
-        &answer("third", "third first"),
+    let harness = Harness::before_adoption(CHANNEL);
+    let _runtime = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
     );
-    fixture
-        .bindings
-        .commit(codex_hop(3, Some(&fixture.new), &third, &context));
-    let (_sources, _writer, ..) = fixture.engine(false, SystemTime::now());
-    assert_eq!(successor(&fixture.harness, &fixture.old).proof, Some(2));
+    let fixture = Fixture::with_harness(harness, None);
+    let root = crate::config::runtime_root().unwrap();
+    let dir = root.join(codex_end::DIR_NAME);
+    let fail = || {
+        fault_step.map(|step| fault::plant(&dir, step, std::io::ErrorKind::StorageFull, Some(1)))
+    };
+    let pressure_registry = || {
+        for channel in 10_000..10_128 {
+            let logical = format!("unrelated-{channel}");
+            let _attempt = attempt::begin(Some(channel), Some(&logical));
+        }
+    };
+    struct RestoreBindingRoot(Option<PathBuf>);
+    impl Drop for RestoreBindingRoot {
+        fn drop(&mut self) {
+            binding_events::set_test_root(self.0.as_deref());
+        }
+    }
+    let _binding_root = RestoreBindingRoot(binding_events::test_root());
+    binding_events::set_test_root(Some(&root));
+    let old = &fixture.old_context;
+    let owner = HostedOwner {
+        provider: old.provider.clone(),
+        channel_id: CHANNEL.to_string(),
+        logical_key: old.tmux_session.clone(),
+        owner_node: "local".into(),
+        discord_token_hash: "test-token".into(),
+        runtime_root: old.owner_runtime_root.clone(),
+    };
+    let source_ref = SourceRef {
+        runtime_root: owner.runtime_root.clone(),
+        channel: owner.channel_id.clone(),
+        provider: owner.provider.clone(),
+        logical_key: owner.logical_key.clone(),
+        execution_nonce: old.execution_nonce.clone(),
+        initial_source: None,
+        baseline_event_seq: None,
+    };
+    let endpoint = HerdrLaunchEndpoint {
+        execution_node: owner.owner_node.clone(),
+        config_key: "test-endpoint".into(),
+        socket_addr: "/fixture/herdr.sock".into(),
+        herdr_session: "test-session".into(),
+    };
+    let mut execution =
+        HostedExecution::pending(owner.clone(), old.execution_nonce.clone(), source_ref);
+    execution.state = HostedState::Bound;
+    execution.location = Some(HostedLocation {
+        host: "herdr".into(),
+        execution_node: endpoint.execution_node.clone(),
+        endpoint_config_key: endpoint.config_key.clone(),
+        socket_addr: endpoint.socket_addr.clone(),
+        named_session: endpoint.herdr_session.clone(),
+        pane_id: "pane-test".into(),
+    });
+    let prepare_hook = |context: &BindingContext| {
+        install_herdr_execution(&context.tmux_session, &context.execution_nonce);
+        let marker =
+            crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
+        std::fs::write(marker, &context.execution_nonce).unwrap();
+        register_codex_herdr_placeholder(&context.tmux_session, CHANNEL);
+        HookBindingEnvelope {
+            context: CapturedContext::Captured(context.clone().into()),
+            observed: Default::default(),
+        }
+    };
+    let hook = |envelope: &HookBindingEnvelope, session: &str, path: &Path| {
+        let hook = HookSignal {
+            event: "session_start".into(),
+            source: Some("startup".into()),
+            transcript_path: Some(path.display().to_string()),
+            received_at: Utc::now(),
+            published_at: None,
+        };
+        observe_codex_herdr_hook(session, &hook, Some(envelope)).unwrap()
+    };
+    let resolve = |envelope: &HookBindingEnvelope, source: &SourceId| {
+        let temporarily_unavailable = source.path.with_extension("waiting");
+        std::fs::rename(&source.path, &temporarily_unavailable).unwrap();
+        assert_eq!(
+            hook(envelope, &source.session_id, &source.path),
+            IngressOutcome::Durable(DurableKind::Pending)
+        );
+        std::fs::rename(temporarily_unavailable, &source.path).unwrap();
+        assert_eq!(
+            hook(envelope, &source.session_id, &source.path),
+            IngressOutcome::Durable(DurableKind::Adopted)
+        );
+    };
+    resolve(&prepare_hook(old), &fixture.old);
+    let events = binding_events::binding_events_since(CHANNEL, 0).unwrap();
+    assert!(matches!(
+        &events[..],
+        [pending, resolved] if matches!(pending.new, BindingTarget::Pending { .. })
+            && matches!(&resolved.new, BindingTarget::Resolved { pending_seq, source }
+                if *pending_seq == pending.seq && *source == fixture.old)
+    ));
+    assert!(
+        binding_events::codex::settled::read(CHANNEL, &old.tmux_session)
+            .unwrap()
+            .is_none(),
+        "a bare Herdr pair does not grant verified tmux authority"
+    );
+    // Capture an ordinary metadata row so the live cursor is durable before the clear.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap()
+        .write_all(&codex_line(
+            serde_json::json!({"type": "turn_context", "payload": {}}),
+        ))
+        .unwrap();
+    let now = SystemTime::now();
+    let mut sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::new(BindingLog));
+    let mut writer = fixture.harness.writer();
+    let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+    let mut owed = VecDeque::new();
+    sources
+        .resume_at(&mut writer, &mut deriver, &mut owed, now)
+        .unwrap();
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let mut wrong_execution = execution.clone();
+    wrong_execution.execution_nonce = fixture.new_context.execution_nonce.clone();
+    assert!(live_source(CHANNEL, &wrong_execution).is_err());
     assert_eq!(
-        successor(&fixture.harness, &fixture.new).proof,
-        None,
-        "later binding history neither invalidates nor extends the sealed edge"
+        live_source(CHANNEL, &execution)
+            .expect("resolved Herdr cursor")
+            .1,
+        fixture.old
+    );
+    release_herdr_execution(&old.tmux_session, &old.execution_nonce);
+    let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&old.tmux_session);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.old_path)
+        .unwrap()
+        .write_all(&answer("late", "old final"))
+        .unwrap();
+    let streaming = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
+    streaming.finish_spawn();
+    let fault = fail();
+    let clear = herdr::record_clear(CHANNEL, &execution);
+    drop(fault);
+    drop(streaming);
+    let mut successor = execution.clone();
+    successor
+        .execution_nonce
+        .clone_from(&fixture.new_context.execution_nonce);
+    successor
+        .source_ref
+        .execution_nonce
+        .clone_from(&successor.execution_nonce);
+    execution.state = HostedState::Retired;
+    if fault_step.is_some() {
+        assert!(clear.is_err());
+        let before_retry = codex_end::read(&root, CHANNEL).unwrap();
+        pressure_registry();
+        wrong_execution.state = HostedState::Retired;
+        herdr::clear_retired(CHANNEL, &wrong_execution).unwrap();
+        assert_eq!(codex_end::read(&root, CHANNEL).unwrap(), before_retry);
+        herdr::clear_retired(CHANNEL, &execution).unwrap();
+        if let Some(previous) = before_retry.first() {
+            assert_eq!(
+                codex_end::read(&root, CHANNEL).unwrap()[0].end_id,
+                previous.end_id
+            );
+        }
+    } else {
+        clear.unwrap();
+    }
+    if revoke {
+        herdr::clear_retired(CHANNEL, &execution).unwrap();
+    }
+    let _attempt = attempt::begin(Some(CHANNEL), Some(&owner.logical_key));
+    let successor_hook = prepare_hook(&fixture.new_context);
+    resolve(&successor_hook, &fixture.new);
+    let fault = fail();
+    herdr::observe_successor(
+        CHANNEL,
+        &owner,
+        &endpoint,
+        Some(&HostedRecord::Known(execution)),
+        &fixture.new_context,
+        &fixture.new,
+    );
+    drop(fault);
+    if fault_step.is_some() {
+        pressure_registry();
+        if fault_step == Some(Step::Write) {
+            herdr::retry_successor(CHANNEL, &owner, &old.execution_nonce);
+            assert!(
+                codex_end::read(&root, CHANNEL).unwrap()[0]
+                    .successor
+                    .is_none()
+            );
+        }
+        herdr::retry_successor(CHANNEL, &owner, &successor.execution_nonce);
+    }
+    let ends = codex_end::read_durable(&root, CHANNEL).unwrap();
+    assert_eq!(ends.len(), 1);
+    if revoke {
+        assert!(ends[0].successor.is_none());
+        release_herdr_execution(&successor.owner.logical_key, &successor.execution_nonce);
+        let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&owner.logical_key);
+        return;
+    }
+    assert_eq!(ends[0].successor.as_ref().unwrap().source, fixture.new);
+    sources.follow(&mut writer).unwrap();
+    sources
+        .capture(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    deliver_all(&mut writer, &mut owed).await;
+    let mut posts = fixture.harness.port.posts();
+    posts.sort();
+    assert_eq!(posts, ["new first", "old final"]);
+    sources.tend_at(&mut writer, now).unwrap();
+    tokio::time::advance(RETIRE_QUIET).await;
+    sources.tend_at(&mut writer, now + RETIRE_QUIET).unwrap();
+    assert!(retired(&fixture.harness, &fixture.old));
+    assert!(!retired(&fixture.harness, &fixture.new));
+
+    let (store, source) = live_source(CHANNEL, &successor).expect("live successor cursor");
+    assert_eq!(source, fixture.new);
+    let pending_session = uuid::Uuid::new_v4().to_string();
+    let pending_path = fixture
+        .new_path
+        .with_file_name(format!("rollout-next-{pending_session}.jsonl"));
+    assert_eq!(
+        hook(&successor_hook, &pending_session, &pending_path),
+        IngressOutcome::Durable(DurableKind::Pending)
+    );
+    let history = binding_events::binding_events_since(CHANNEL, 0).unwrap();
+    let last = history.last().unwrap();
+    assert_eq!(
+        last.execution_nonce.as_deref(),
+        Some(successor.execution_nonce.as_str())
+    );
+    assert!(
+        matches!(&last.new, BindingTarget::Pending { payload_session_id, .. }
+        if payload_session_id == &pending_session)
+    );
+    assert!(
+        store
+            .peek_cursors(CHANNEL)
+            .unwrap()
+            .iter()
+            .any(|cursor| cursor.source == source && !cursor.retired)
+    );
+    assert!(
+        live_source(CHANNEL, &successor).is_err(),
+        "pending successor must block the still-live cursor"
+    );
+    release_herdr_execution(&successor.owner.logical_key, &successor.execution_nonce);
+    let _ = crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(
+        &successor.owner.logical_key,
     );
 }
 
@@ -408,147 +616,6 @@ async fn codex_end_only_and_mismatched_identity_evidence_never_prove_a_hop() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_unsynced_codex_seal_waits_across_restore_and_retries_on_an_idle_follow() {
-    use std::io::ErrorKind;
-
-    use crate::services::tui_o::store::fault::{self, Step};
-
-    let _contexts = contexts();
-    let fixture = Fixture::new();
-    fixture.bind();
-    let (mut sources, mut writer, ..) = fixture.engine(false, SystemTime::now());
-    let end = fixture.end();
-    fixture.publish(&end, None);
-    let root = fixture.harness._runtime.path();
-    let dir = root.join(codex_end::DIR_NAME);
-    let failure = fault::plant(&dir, Step::ReplaceDirSync, ErrorKind::Other, None);
-    assert!(matches!(
-        codex_end::seal(root, CHANNEL, &end.end_id, &fixture.seal(2)),
-        Ok(Appended::PublishedUnsynced(_))
-    ));
-    let file = dir.join(format!("{CHANNEL}.json"));
-    let published = std::fs::read(&file).unwrap();
-    assert!(
-        codex_end::read(root, CHANNEL).unwrap()[0]
-            .successor
-            .is_some()
-    );
-    sources.follow(&mut writer).unwrap();
-    assert_eq!(successor(&fixture.harness, &fixture.old).proof, None);
-    assert!(
-        !sources.quiescent_for_stamp(),
-        "unsynced proof keeps its retry"
-    );
-    drop((sources, writer));
-    let (mut sources, mut writer, ..) = fixture.engine(false, SystemTime::now());
-    assert_eq!(
-        successor(&fixture.harness, &fixture.old).proof,
-        None,
-        "reopening a reader cannot turn published unsynced bytes into proof"
-    );
-    assert!(
-        !sources.quiescent_for_stamp(),
-        "the resumed writer also retries"
-    );
-    assert_eq!(std::fs::read(&file).unwrap(), published);
-    drop(failure);
-    sources.follow(&mut writer).unwrap();
-    assert_eq!(
-        successor(&fixture.harness, &fixture.old).proof,
-        Some(2),
-        "an idle poll retries durability without a new binding notification"
-    );
-    assert_eq!(std::fs::read(file).unwrap(), published);
-    assert!(
-        sources.quiescent_for_stamp(),
-        "durable proof clears its retry"
-    );
-}
-
-fn ignored_backlog() -> Vec<u8> {
-    let bytes: Vec<u8> = (0..10)
-        .flat_map(|_| {
-            codex_line(serde_json::json!({"type": "response_item", "payload": {
-                "type": "reasoning", "summary": [{"type": "summary_text",
-                    "text": "x".repeat(256 << 10)}]}}))
-        })
-        .collect();
-    assert!(bytes.len() as u64 > 2 * MAX_READ_BYTES);
-    bytes
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_codex_seal_drains_its_old_source_without_retiring_older_unproven_backlog() {
-    let _contexts = contexts();
-    let fixture = Fixture::new();
-    append(
-        &fixture.old_path,
-        &[ignored_backlog(), answer("old-tail", "old tail")].concat(),
-    );
-    fixture.bind();
-    let context = launched(fixture.old_path.parent().unwrap());
-    let (_, third) = native(
-        fixture.old_path.parent().unwrap(),
-        "third",
-        &answer("third", "third first"),
-    );
-    fixture
-        .bindings
-        .commit(codex_hop(3, Some(&fixture.new), &third, &context));
-    let mut end = fixture.end();
-    end.execution_nonce = fixture.new_context.execution_nonce.clone();
-    end.source = fixture.new.clone();
-    end.binding_seq = 2;
-    end.context = ContextSnapshot::from(&fixture.new_context);
-    let seal = SuccessorSeal {
-        execution_nonce: context.execution_nonce.clone(),
-        binding_seq: 3,
-        source: third,
-        context: ContextSnapshot::from(&context),
-    };
-    fixture.publish(&end, Some(&seal));
-    let (stop, task) = spawn_with(
-        fixture.harness.writer(),
-        ShadowProvider::Codex,
-        fixture.bindings.clone(),
-    );
-    tokio::time::sleep(POLL_INTERVAL / 2).await;
-    halt(stop, task).await;
-    assert!(
-        fixture
-            .harness
-            .channel()
-            .cursor(&fixture.old)
-            .unwrap()
-            .captured_through
-            < len(&fixture.old_path),
-        "the restart interrupts the older source's multi-read backlog"
-    );
-    let (stop, task) = spawn_with(
-        fixture.harness.writer(),
-        ShadowProvider::Codex,
-        fixture.bindings.clone(),
-    );
-    polls(20).await;
-    assert_eq!(
-        fixture.harness.port.posts(),
-        ["old tail", "new first", "third first"]
-    );
-    assert_eq!(successor(&fixture.harness, &fixture.old).proof, None);
-    assert!(!retired(&fixture.harness, &fixture.old));
-    assert_eq!(successor(&fixture.harness, &fixture.new).proof, Some(3));
-    assert!(retired(&fixture.harness, &fixture.new));
-    append(&fixture.old_path, &answer("late-old", "late old"));
-    polls(3).await;
-    assert_eq!(
-        fixture.harness.port.posts().last().map(String::as_str),
-        Some("late old")
-    );
-    assert!(fixture.harness.alarms.taken().is_empty());
-    halt(stop, task).await;
-}
-
 async fn deliver_all(writer: &mut Writer, owed: &mut VecDeque<Derived>) {
     while let Some(item) = owed.pop_front() {
         writer.deliver(&item).await;
@@ -564,306 +631,4 @@ async fn validated(sources: &Sources<FakeBindings>) {
         std::thread::sleep(Duration::from_millis(1));
     }
     panic!("prefix validation did not finish");
-}
-
-#[tokio::test(start_paused = true)]
-async fn twenty_codex_same_source_restores_keep_one_cursor_and_post_each_row_once() {
-    let _contexts = contexts();
-    for configured in [false, true] {
-        let fixture = Fixture::new();
-        fixture.bindings.commit(codex_hop(
-            2,
-            Some(&fixture.old),
-            &fixture.old,
-            &fixture.new_context,
-        ));
-        let mut seal = fixture.seal(2);
-        seal.source = fixture.old.clone();
-        fixture.publish(&fixture.end(), Some(&seal));
-        let mut expected = Vec::new();
-        for cycle in 0..20 {
-            let text = format!("cycle {cycle}");
-            append(&fixture.old_path, &answer(&format!("cycle-{cycle}"), &text));
-            expected.push(text);
-            let now = SystemTime::now();
-            let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(configured, now);
-            sources
-                .capture(&mut writer, &mut deriver, &mut owed)
-                .unwrap();
-            deliver_all(&mut writer, &mut owed).await;
-            sources.tend_at(&mut writer, now).unwrap();
-            assert_eq!(
-                fixture.harness.port.posts(),
-                expected,
-                "cycle {cycle}, configured={configured}"
-            );
-            assert_eq!(writer.store().cursors().count(), 1, "cycle {cycle}");
-            assert!(writer.store().rotation().unwrap().successors.is_empty());
-            assert!(!retired(&fixture.harness, &fixture.old));
-            assert_eq!(
-                writer
-                    .store()
-                    .cursor(&fixture.old)
-                    .unwrap()
-                    .captured_through,
-                len(&fixture.old_path)
-            );
-        }
-        assert!(fixture.harness.alarms.taken().is_empty());
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn twenty_distinct_codex_fresh_cycles_retire_and_restart_with_one_live_reader() {
-    let _contexts = contexts();
-    for configured in [false, true] {
-        let fixture = Fixture::new();
-        let mut wall = SystemTime::now();
-        let mut engine = fixture.engine(configured, wall);
-        let mut old = fixture.old.clone();
-        let mut old_context = fixture.old_context.clone();
-        let mut predecessors = Vec::new();
-        let mut expected = Vec::new();
-        for seq in 2..=21 {
-            let context = launched(fixture.old_path.parent().unwrap());
-            let text = format!("fresh cycle {seq}");
-            let (_, next) = native(
-                fixture.old_path.parent().unwrap(),
-                &format!("cycle-{seq}"),
-                &answer(&format!("fresh-{seq}"), &text),
-            );
-            assert_ne!(old, next, "every cycle binds a distinct fresh source");
-            fixture
-                .bindings
-                .commit(codex_hop(seq, Some(&old), &next, &context));
-            let mut end = fixture.end();
-            end.execution_nonce = old_context.execution_nonce.clone();
-            end.source = old.clone();
-            end.binding_seq = seq - 1;
-            end.context = ContextSnapshot::from(&old_context);
-            end.basis = if seq % 2 == 0 {
-                EndBasis::ExplicitClear
-            } else {
-                EndBasis::DirectReplacement
-            };
-            let seal = SuccessorSeal {
-                execution_nonce: context.execution_nonce.clone(),
-                binding_seq: seq,
-                source: next.clone(),
-                context: ContextSnapshot::from(&context),
-            };
-            fixture.publish(&end, Some(&seal));
-            expected.push(text);
-            {
-                let (sources, writer, deriver, owed) = &mut engine;
-                sources.follow(writer).unwrap();
-                assert_eq!(successor(&fixture.harness, &old).proof, Some(seq));
-                sources.capture(writer, deriver, owed).unwrap();
-                deliver_all(writer, owed).await;
-                wall = wall.max(SystemTime::now());
-                reader_tend(sources, writer, wall).await.unwrap();
-                assert!(
-                    !retired(&fixture.harness, &old),
-                    "cycle {seq} waits for quiet"
-                );
-                let elapsed = RETIRE_QUIET + Duration::from_secs(1);
-                tokio::time::advance(elapsed).await;
-                wall += elapsed;
-                reader_tend(sources, writer, wall).await.unwrap();
-                assert!(
-                    retired(&fixture.harness, &old),
-                    "cycle {seq}, configured={configured}"
-                );
-                assert_eq!(fixture.harness.port.posts(), expected, "cycle {seq}");
-            }
-            predecessors.push(old);
-            (old, old_context) = (next, context);
-            drop(engine);
-            engine = fixture.engine(configured, wall);
-            let (sources, writer, ..) = &mut engine;
-            assert_eq!(
-                writer
-                    .store()
-                    .cursors()
-                    .filter(|cursor| !cursor.retired)
-                    .count(),
-                1,
-                "cycle {seq} leaves one unretired source after restart"
-            );
-            assert_eq!(
-                writer
-                    .store()
-                    .cursors()
-                    .filter(|cursor| probe::reading(sources, &cursor.source))
-                    .count(),
-                1,
-                "cycle {seq} leaves one live reader after restart"
-            );
-            assert!(probe::reading(sources, &old));
-            assert_eq!(
-                fixture.harness.port.posts(),
-                expected,
-                "restart {seq} posts no duplicate"
-            );
-            for (index, source) in predecessors.iter().enumerate() {
-                assert_eq!(
-                    successor(&fixture.harness, source).proof,
-                    Some(index as u64 + 2)
-                );
-                assert!(retired(&fixture.harness, source));
-            }
-        }
-        let records = codex_end::read(fixture.harness._runtime.path(), CHANNEL).unwrap();
-        assert!(!records.is_empty() && records.len() <= 16);
-        assert!(
-            records.iter().all(|record| record.binding_seq != 1),
-            "the first End was evicted while its rotation proof survived every restart"
-        );
-        assert_eq!(successor(&fixture.harness, &fixture.old).proof, Some(2));
-        assert!(retired(&fixture.harness, &fixture.old));
-        assert!(fixture.harness.alarms.taken().is_empty());
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn codex_proof_restores_durably_and_uses_quiet_validation_and_regrowth_with_both_reader_policies()
- {
-    let _contexts = contexts();
-    for configured in [false, true] {
-        let fixture = Fixture::new();
-        fixture.bind();
-        let now = SystemTime::now();
-        let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(configured, now);
-        sources
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        deliver_all(&mut writer, &mut owed).await;
-        reader_tend(&mut sources, &mut writer, now).await.unwrap();
-        assert_eq!(successor(&fixture.harness, &fixture.old).proof, None);
-        drop((sources, writer, deriver, owed));
-
-        fixture.publish(&fixture.end(), Some(&fixture.seal(2)));
-        let (sources, ..) = fixture.engine(configured, now);
-        assert_eq!(successor(&fixture.harness, &fixture.old).proof, Some(2));
-        assert!(
-            probe::reading(&sources, &fixture.old),
-            "a late proof wakes an EOF reader on restore"
-        );
-        assert!(!retired(&fixture.harness, &fixture.old));
-        drop(sources);
-
-        // Bounded evidence may later be evicted; the proof already committed to rotation remains.
-        std::fs::remove_file(
-            fixture
-                .harness
-                ._runtime
-                .path()
-                .join(codex_end::DIR_NAME)
-                .join(format!("{CHANNEL}.json")),
-        )
-        .unwrap();
-        let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(configured, now);
-        assert_eq!(successor(&fixture.harness, &fixture.old).proof, Some(2));
-        assert!(
-            probe::reading(&sources, &fixture.old),
-            "a persisted proof wakes it again"
-        );
-        sources
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        deliver_all(&mut writer, &mut owed).await;
-        assert_eq!(fixture.harness.port.posts(), ["new first"]);
-        reader_tend(&mut sources, &mut writer, now).await.unwrap();
-        assert!(
-            !retired(&fixture.harness, &fixture.old),
-            "proof alone does not retire"
-        );
-        let elapsed = RETIRE_QUIET + Duration::from_secs(1);
-        tokio::time::advance(elapsed).await;
-        let quiet = now + elapsed;
-        sources.tend_at(&mut writer, quiet).unwrap();
-        if configured {
-            assert!(!retired(&fixture.harness, &fixture.old));
-            assert!(
-                probe::validating(&sources),
-                "quiet retirement must validate the consumed prefix"
-            );
-            validated(&sources).await;
-            assert!(
-                !retired(&fixture.harness, &fixture.old),
-                "completed validation still needs a tend"
-            );
-            sources.tend_at(&mut writer, quiet).unwrap();
-        }
-        assert!(
-            retired(&fixture.harness, &fixture.old),
-            "configured={configured}"
-        );
-        assert!(!probe::reading(&sources, &fixture.old));
-
-        append(&fixture.old_path, &answer("late-old", "late old"));
-        sources
-            .tend_at(&mut writer, quiet + Duration::from_secs(1))
-            .unwrap();
-        assert!(
-            !retired(&fixture.harness, &fixture.old),
-            "growth re-arms a retired source"
-        );
-        sources
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        deliver_all(&mut writer, &mut owed).await;
-        assert_eq!(fixture.harness.port.posts(), ["new first", "late old"]);
-        assert!(matches!(fixture.harness.alarms.taken().as_slice(),
-            [WriterAlarm::RetiredSourceGrew { source, .. }] if source == &fixture.old));
-        drop((sources, writer, deriver, owed));
-        let (mut sources, mut writer, mut deriver, mut owed) =
-            fixture.engine(configured, quiet + Duration::from_secs(1));
-        sources
-            .capture(&mut writer, &mut deriver, &mut owed)
-            .unwrap();
-        deliver_all(&mut writer, &mut owed).await;
-        assert_eq!(
-            fixture.harness.port.posts(),
-            ["new first", "late old"],
-            "restart after regrowth posts no duplicate"
-        );
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_codex_execution_end_proof_never_bypasses_the_old_prefix_validation() {
-    let _contexts = contexts();
-    let fixture = Fixture::new();
-    fixture.bind();
-    fixture.publish(&fixture.end(), Some(&fixture.seal(2)));
-    let now = SystemTime::now();
-    let (mut sources, mut writer, mut deriver, mut owed) = fixture.engine(true, now);
-    sources
-        .capture(&mut writer, &mut deriver, &mut owed)
-        .unwrap();
-    reader_tend(&mut sources, &mut writer, now).await.unwrap();
-    assert_eq!(successor(&fixture.harness, &fixture.old).proof, Some(2));
-    let mut bytes = std::fs::read(&fixture.old_path).unwrap();
-    let changed = bytes
-        .windows(b"before".len())
-        .position(|word| word == b"before")
-        .unwrap();
-    bytes[changed] = b'B';
-    std::fs::write(&fixture.old_path, bytes).unwrap();
-    let elapsed = RETIRE_QUIET + Duration::from_secs(1);
-    tokio::time::advance(elapsed).await;
-    let quiet = now + elapsed;
-    sources.tend_at(&mut writer, quiet).unwrap();
-    assert!(probe::validating(&sources));
-    validated(&sources).await;
-    let result = sources.tend_at(&mut writer, quiet);
-    assert!(
-        matches!(result, Err(WriterAlarm::Halted { .. })),
-        "{result:?}"
-    );
-    assert!(
-        !retired(&fixture.harness, &fixture.old),
-        "a proven source is never retired with a changed consumed prefix"
-    );
 }

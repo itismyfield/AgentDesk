@@ -1,0 +1,206 @@
+//! Recover O threads through the same Discord parent proof used by live intake.
+use poise::serenity_prelude::{Channel, GuildChannel, GuildId, Message};
+
+use super::*;
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::session_host::surface_policy::VerifiedSurface;
+use crate::services::tui_o::cutover::{self, intake_route};
+use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
+
+async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<GuildChannel> {
+    match guild.get_active_threads(http).await {
+        Ok(result) => result.threads,
+        Err(error) => {
+            tracing::debug!(%guild, %error, "catch-up could not list active O threads");
+            Vec::new()
+        }
+    }
+}
+
+pub(super) async fn collect<A: CatchUpDiscordApi + ?Sized>(
+    api: &A,
+    shared: &SharedData,
+    provider: &ProviderKind,
+    foreign_channels: &HashSet<u64>,
+    candidates: &mut BTreeMap<u64, CatchUpChannelCandidate>,
+) {
+    let Some(boot) = cutover::boot_snapshot() else {
+        return;
+    };
+    let kind = match provider {
+        ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
+        ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
+        _ => return,
+    };
+    if let Some(http) = api.discord_http() {
+        let settings = shared.settings.read().await.clone();
+        let mut parents = BTreeMap::<GuildId, HashSet<u64>>::new();
+        for candidate in candidates.values() {
+            let parent = candidate.channel_id;
+            if !boot.channels().contains(&parent.get()) || boot.kind(parent.get()) != Some(kind) {
+                continue;
+            }
+            if !candidate_allowed(&settings, provider, candidate, foreign_channels) {
+                continue;
+            }
+            if let Ok(Channel::Guild(channel)) = parent.to_channel(http).await {
+                parents
+                    .entry(channel.guild_id)
+                    .or_default()
+                    .insert(parent.get());
+            }
+        }
+        for (guild, parents) in parents {
+            for thread in active_threads(http, guild).await {
+                if VerifiedSurface::checked_parent(&thread).is_some_and(|id| parents.contains(&id))
+                    && cutover::record_thread_child(&thread, false)
+                    && !has_foreign_owner(foreign_channels, thread.id)
+                {
+                    insert_configured_catch_up_candidate(
+                        candidates,
+                        provider,
+                        provider,
+                        thread.id.get(),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn has_foreign_owner(foreign_channels: &HashSet<u64>, channel_id: ChannelId) -> bool {
+    let channel = channel_id.get();
+    foreign_channels.contains(&channel)
+        || foreign_channels.contains(&cutover::writer_policy_channel(channel))
+        || super::super::session_runtime::known_thread_parent(channel_id)
+            .is_some_and(|parent| foreign_channels.contains(&parent))
+}
+
+pub(super) fn candidate_allowed(
+    settings: &DiscordBotSettings,
+    provider: &ProviderKind,
+    candidate: &CatchUpChannelCandidate,
+    foreign_channels: &HashSet<u64>,
+) -> bool {
+    if has_foreign_owner(foreign_channels, candidate.channel_id) {
+        return false;
+    }
+    let channel = candidate.channel_id.get();
+    if intake_route::remote_writer(provider.as_str(), channel).is_some() {
+        return false;
+    }
+    let parent = cutover::writer_policy_channel(channel);
+    if parent != channel {
+        return settings::validate_bot_channel_routing(
+            settings,
+            provider,
+            ChannelId::new(parent),
+            None,
+            false,
+        )
+        .is_ok();
+    }
+    if candidate.disk_checkpoint.is_some()
+        || scan_progress::has_file(provider, candidate.channel_id)
+    {
+        return settings::bot_settings_allow_channel(settings, candidate.channel_id, false);
+    }
+    settings::validate_bot_channel_routing(
+        settings,
+        provider,
+        candidate.channel_id,
+        candidate.fallback_name.as_deref(),
+        false,
+    )
+    .is_ok()
+}
+
+pub(super) fn has_attachments(message: &Message) -> bool {
+    !message.attachments.is_empty()
+        && cutover::boot_snapshot()
+            .is_some_and(|boot| boot.kind(message.channel_id.get()).is_some())
+}
+
+/// Classification needs a nonempty surface for attachment-only human messages.
+pub(super) fn classification_text(text: &str, message: &Message) -> String {
+    if text.is_empty() && !message.author.bot && has_attachments(message) {
+        return message.attachments[0].filename.clone();
+    }
+    text.to_owned()
+}
+
+pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
+    context: &SweepContext<'_, A>,
+    (channel_id, observed): (ChannelId, ClaimObservation),
+    msg: &Message,
+    intervention_text: &str,
+    (allowed_bot_ids, announce_resolution): (&[u64], health::UtilityBotUserIdResolution),
+    already_noticed: bool,
+    consumed: &consumed_commands::ConsumedCommands,
+) -> MailboxEnqueueOutcome {
+    let CatchUpDeps {
+        api,
+        shared,
+        provider,
+        ..
+    } = context.deps;
+    let queued_generation = crate::services::discord::runtime_store::process_generation();
+    let source_generation = catch_up_source_generation(
+        msg.id,
+        queued_generation,
+        msg.author.id.get(),
+        msg.author.bot,
+        allowed_bot_ids,
+        announce_resolution,
+    );
+    let mut intervention = Intervention {
+        author_id: msg.author.id,
+        author_is_bot: msg.author.bot,
+        message_id: msg.id,
+        queued_generation,
+        source_message_ids: vec![msg.id],
+        source_message_queued_generations: vec![source_generation],
+        source_text_segments: Vec::new(),
+        text: intervention_text.to_owned(),
+        mode: InterventionMode::Soft,
+        created_at: catch_up_intervention_created_at(
+            context.scan_wall_time,
+            context.scan_instant,
+            msg.id,
+        ),
+        reply_context: None,
+        has_reply_boundary: msg.message_reference.is_some(),
+        merge_consecutive: !msg.author.bot
+            && !intervention_text.starts_with('!')
+            && !intervention_text.starts_with('/')
+            && !intervention_text.starts_with("DISPATCH:"),
+        pending_uploads: Vec::new(),
+    };
+    let enqueue = async move {
+        if has_attachments(msg) {
+            match router::prepare_catch_up_uploads(shared, provider, msg).await {
+                Ok(uploads) => {
+                    intervention.pending_uploads = uploads;
+                    intervention.merge_consecutive = false;
+                }
+                Err(error) => {
+                    return MailboxEnqueueOutcome {
+                        persistence_error: Some(error),
+                        ..Default::default()
+                    };
+                }
+            }
+        }
+        if intake_route::remote_writer(provider.as_str(), channel_id.get()).is_some() {
+            return MailboxEnqueueOutcome {
+                persistence_error: Some("O execution moved to another node".into()),
+                ..Default::default()
+            };
+        }
+        api.enqueue_intervention(shared, provider, channel_id, intervention, observed)
+            .await
+    };
+    let enqueue = queue_io::input_ingress::notice_claimed(already_noticed, enqueue);
+    consumed.guard(enqueue, msg.id, intervention_text).await
+}

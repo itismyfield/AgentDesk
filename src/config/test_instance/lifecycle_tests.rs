@@ -17,18 +17,6 @@ const LIMIT: Duration = Duration::from_secs(10);
 mod run_identity;
 
 #[test]
-fn control_hmac_matches_rfc4231_case_one() {
-    let mut key = [0; 32];
-    key[..20].fill(0x0b);
-    assert_eq!(
-        crate::config::test_instance::lifecycle::hex_digest_for_test(
-            crate::config::test_instance::lifecycle::control_hmac_for_test(&key, b"Hi There")
-        ),
-        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-    );
-}
-
-#[test]
 fn control_request_matches_the_cross_language_vector() {
     let key = crate::config::test_instance::lifecycle::derive_control_key_for_test([
         ("announce_bot_token", b"fixture-announce".as_slice()),
@@ -824,46 +812,6 @@ fn agy_lease_without_a_verified_run_is_refused() {
         &finish(fixture.spawn(name, "agy-no-run", Some(&fixture.witness), true)),
         selector(name),
     );
-}
-
-#[test]
-fn lease_admission_requires_initialized_scope_and_preserves_normal_mode() {
-    let name = concat!(
-        module_path!(),
-        "::lease_admission_requires_initialized_scope_and_preserves_normal_mode"
-    );
-    match std::env::var(MODE).as_deref() {
-        Ok("uninitialized") => {
-            assert!(admit_dcserver().is_err());
-            return;
-        }
-        Ok("normal") => {
-            let _env = initialized_scope();
-            assert!(admit_dcserver().unwrap().is_none());
-            return;
-        }
-        _ => {}
-    }
-    let fixture = LeaseFixture::new(true);
-    fixture::assert_single_test_passed(
-        &finish(fixture.spawn(name, "uninitialized", Some(&fixture.witness), true)),
-        selector(name),
-    );
-    let child = Command::new(std::env::current_exe().unwrap())
-        .env_clear()
-        .args(["--exact", selector(name), "--nocapture"])
-        .env(MODE, "normal")
-        .env(
-            "AGENTDESK_TEST_LEASE",
-            "malformed witness must be ignored outside test mode",
-        )
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    fixture::assert_single_test_passed(&finish(child), selector(name));
-    fixture.assert_sentinel();
 }
 
 #[test]

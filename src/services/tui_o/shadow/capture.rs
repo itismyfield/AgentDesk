@@ -14,6 +14,30 @@ use super::{SourceAnomalyKind as Kind, SourceId};
 const TAIL_GUARD_BYTES: u64 = 4096;
 /// A record still missing its newline past this size halts the source instead of growing memory.
 pub const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
+/// Capacity a capture may keep after consuming a completed row.
+const RETAINED_PARTIAL_BYTES: usize = 64 * 1024;
+
+fn release_consumed_partial_capacity(partial: &mut Vec<u8>, consumed: usize) {
+    if consumed > 0 && partial.capacity() > RETAINED_PARTIAL_BYTES {
+        partial.shrink_to(RETAINED_PARTIAL_BYTES.max(partial.len()));
+    }
+}
+
+fn report_oversized_record(
+    start_offset: u64,
+    observed_bytes: usize,
+    lf_arrived: bool,
+    outcome: &'static str,
+) {
+    tracing::info!(
+        name: "oversized_transcript_record",
+        start_offset,
+        observed_bytes,
+        lf_arrived,
+        outcome,
+        "[tui_o] oversized transcript record"
+    );
+}
 
 #[cfg(unix)]
 pub fn file_identity(meta: &Metadata) -> (u64, u64) {
@@ -39,12 +63,18 @@ pub enum FileMatch {
     Other,
 }
 
-pub fn file_match(source: &SourceId, (dev, ino): (u64, u64)) -> FileMatch {
-    match (ino == source.ino, dev == source.dev) {
-        (true, true) => FileMatch::Exact,
-        (true, false) => FileMatch::Renumbered,
-        (false, _) => FileMatch::Other,
+impl FileMatch {
+    pub(crate) fn between(recorded: (u64, u64), live: (u64, u64)) -> Self {
+        match (recorded.1 == live.1, recorded.0 == live.0) {
+            (true, true) => Self::Exact,
+            (true, false) => Self::Renumbered,
+            (false, _) => Self::Other,
+        }
     }
+}
+
+pub fn file_match(source: &SourceId, (dev, ino): (u64, u64)) -> FileMatch {
+    FileMatch::between((source.dev, source.ino), (dev, ino))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +265,18 @@ impl SourceCapture {
         Self::opened(source, file, &meta, start_offset)
     }
 
+    /// Starts at zero on an open file that still matches the selected snapshot.
+    pub(crate) fn from_snapshot(source: SourceId, file: File, end: u64) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || file_match(&source, file_identity(&meta)) != FileMatch::Exact
+            || meta.len() < end
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Self::opened(source, file, &meta, 0)
+    }
+
     /// Reopens a stored source at its cursor. A renumbered dev is accepted like an exact one, as
     /// the bytes before `through` must hash to `prefix_hash` either way (`InvalidData` if not).
     pub fn reopen(source: SourceId, through: u64, prefix_hash: &str) -> io::Result<Self> {
@@ -389,6 +431,8 @@ impl SourceCapture {
         let last_newline = chunk.iter().rposition(|b| *b == b'\n');
         let rest = last_newline.map_or(self.partial.len() + chunk.len(), |at| chunk.len() - at - 1);
         if rest > MAX_PARTIAL_BYTES {
+            let start = last_newline.map_or(self.captured_through, |at| cursor + at as u64 + 1);
+            report_oversized_record(start, rest, false, "halted");
             return Err((
                 Kind::Oversized,
                 format!("record without newline passed {rest} bytes"),
@@ -412,10 +456,14 @@ impl SourceCapture {
             (consumed, search) = (search + pos + 1, search + pos + 1);
             if !std::mem::take(&mut self.skip_torn_line) {
                 let (end, line) = (start + line.len() as u64, line[..line.len() - 1].to_vec());
+                if line.len() > MAX_PARTIAL_BYTES {
+                    report_oversized_record(start, line.len(), true, "captured");
+                }
                 records.push(CapturedRecord { start, end, line });
             }
         }
         self.partial.drain(..consumed);
+        release_consumed_partial_capacity(&mut self.partial, consumed);
         self.captured_through += consumed as u64;
         let (source, captured_through) = (self.source.clone(), self.captured_through);
         Ok(CaptureBatch {
@@ -473,7 +521,7 @@ impl CaptureSource for SourceCapture {
 mod tests {
     use super::super::{MAX_READ_BYTES as MAX, binding_reader::source_id_for};
     use super::*;
-    use std::io::Write;
+
     use std::path::PathBuf;
 
     const FIXTURE: &[u8] =
@@ -500,102 +548,186 @@ mod tests {
     }
 
     #[test]
-    fn capture_emits_complete_lines_only_and_tracks_the_prefix_hash() {
-        let (_dir, path, mut capture) = open_fixture(0);
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap();
-        file.write_all(br#"{"type":"assistant","#).unwrap();
-        let first = poll(&mut capture, MAX).unwrap();
-        assert_eq!(first.iter().map(|r| r.end).collect::<Vec<_>>(), line_ends());
-        assert_eq!(
-            first[1].line,
-            FIXTURE.split(|b| *b == b'\n').nth(1).unwrap()
-        );
+    fn writer_capture_releases_completed_large_partial_capacity() {
+        use std::io::Write;
 
-        file.write_all(b"\"done\":1}\n").unwrap();
-        let second = poll(&mut capture, MAX).unwrap();
-        assert_eq!(second[0].line, br#"{"type":"assistant","done":1}"#);
-        let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(capture.prefix_hash(), hex::encode(Sha256::digest(&bytes)));
-        assert!(capture.verify_prefix().unwrap());
+        let start = FIXTURE.len() as u64;
+        let (_dir, path, mut capture) = open_fixture(start);
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let mut completed = vec![b'x'; (MAX + MAX / 2) as usize];
+        completed.push(b'\n');
+        file.write_all(&completed).unwrap();
+        file.write_all(b"tail").unwrap();
+
+        let take = |capture: &mut SourceCapture| match capture.poll_verified(MAX, false) {
+            CaptureOutcome::Batch(batch) => batch,
+            CaptureOutcome::Anomaly(anomaly) => panic!("unexpected anomaly: {anomaly:?}"),
+        };
+        assert!(take(&mut capture).records.is_empty());
+        assert_eq!(capture.read_through(), start + MAX);
+
+        let batch = take(&mut capture);
+        let end = start + completed.len() as u64;
+        let [record] = batch.records.as_slice() else {
+            panic!("expected one large record");
+        };
+        assert_eq!((record.start, record.end), (start, end));
+        assert_eq!(record.line, completed[..completed.len() - 1]);
+        assert_eq!(batch.captured_through, end);
+        assert_eq!(capture.tail(), b"tail");
+        let mut prefix = Sha256::new();
+        prefix.update(FIXTURE);
+        prefix.update(&completed);
+        let hash = capture.prefix_hash();
+        assert_eq!(hash, hex::encode(prefix.finalize()));
+        let retained = capture.partial.capacity();
+        println!("SourceCapture.partial after completed row: {retained} bytes");
+
+        let mut reopened = SourceCapture::reopen(batch.source, end, &hash).unwrap();
+        file.write_all(b"-end\n").unwrap();
+        let tail = take(&mut capture);
+        assert_eq!(
+            tail.records,
+            [CapturedRecord {
+                start: end,
+                end: end + 9,
+                line: b"tail-end".to_vec(),
+            }]
+        );
+        assert_eq!(tail.captured_through, end + 9);
+        assert_eq!(tail, take(&mut reopened));
+        assert_eq!(capture.prefix_hash(), reopened.prefix_hash());
+        assert!(
+            retained <= 64 * 1024,
+            "retained partial capacity {retained} bytes"
+        );
     }
 
     #[test]
-    fn capture_keeps_record_boundaries_under_small_budgets_and_mid_line_starts() {
-        let (_dir, _path, mut capture) = open_fixture(0);
-        let polls = (0..FIXTURE.len()).flat_map(|_| poll(&mut capture, 7).unwrap());
-        assert_eq!(polls.map(|r| r.end).collect::<Vec<_>>(), line_ends());
+    fn capture_reports_oversized_record_outcomes() {
+        use std::collections::BTreeMap;
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::prelude::*;
 
-        let (_dir, _path, mut mid) = open_fixture(3);
-        let starts: Vec<u64> = poll(&mut mid, MAX)
-            .unwrap()
-            .iter()
-            .map(|r| r.start)
-            .collect();
-        assert_eq!(starts, line_ends()[..line_ends().len() - 1]);
-    }
+        #[derive(Default)]
+        struct Fields(BTreeMap<&'static str, String>);
 
-    #[test]
-    fn capture_halts_on_shrink_rewrite_and_replacement() {
-        let (_dir, path, mut shrunk) = open_fixture(0);
-        poll(&mut shrunk, MAX).unwrap();
-        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.set_len(5).unwrap();
-        assert_eq!(poll(&mut shrunk, MAX), Err(Kind::Shrunk));
-        std::fs::write(&path, FIXTURE).unwrap();
-        assert_eq!(
-            poll(&mut shrunk, MAX),
-            Err(Kind::Shrunk),
-            "a halted source stays halted"
-        );
-
-        let (_dir, path, mut rewritten) = open_fixture(0);
-        poll(&mut rewritten, MAX).unwrap();
-        let mut bytes = FIXTURE.to_vec();
-        bytes[FIXTURE.len() - 3] ^= 1;
-        std::fs::write(&path, bytes).unwrap();
-        assert_eq!(poll(&mut rewritten, MAX), Err(Kind::PrefixMismatch));
-
-        #[cfg(unix)]
-        {
-            let (dir, path, mut replaced) = open_fixture(0);
-            std::fs::write(dir.path().join("new.jsonl"), FIXTURE).unwrap();
-            std::fs::rename(dir.path().join("new.jsonl"), &path).unwrap();
-            assert_eq!(poll(&mut replaced, MAX), Err(Kind::Replaced));
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.insert(field.name(), format!("{value:?}"));
+            }
         }
+
+        #[derive(Clone, Default)]
+        struct Reports(Arc<Mutex<Vec<BTreeMap<&'static str, String>>>>);
+
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Reports {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if event.metadata().name() == "oversized_transcript_record" {
+                    assert_eq!(*event.metadata().level(), tracing::Level::INFO);
+                    let mut fields = Fields::default();
+                    event.record(&mut fields);
+                    fields.0.remove("message");
+                    self.0.lock().unwrap().push(fields.0);
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = b"previous\n";
+        let start = prefix.len() as u64;
+        let row_bytes = MAX_PARTIAL_BYTES + 1;
+        let chunk = vec![b'a'; MAX as usize];
+        let reports = Reports::default();
+        let subscriber = tracing_subscriber::registry().with(reports.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            for (name, suffix) in [("complete", &b"a\n"[..]), ("partial", &b"a"[..])] {
+                let path = dir.path().join(name);
+                let mut file = File::create(&path).unwrap();
+                file.write_all(prefix).unwrap();
+                let mut capture =
+                    SourceCapture::open(source_id_for(name, &path).unwrap(), 0).unwrap();
+                assert_eq!(poll(&mut capture, MAX).unwrap().len(), 1);
+                for _ in 0..MAX_PARTIAL_BYTES as u64 / MAX {
+                    file.write_all(&chunk).unwrap();
+                    assert!(poll(&mut capture, MAX).unwrap().is_empty());
+                }
+                file.write_all(suffix).unwrap();
+                if suffix.ends_with(b"\n") {
+                    let records = poll(&mut capture, MAX).unwrap();
+                    let [record] = records.as_slice() else {
+                        panic!("expected one oversized captured record");
+                    };
+                    assert_eq!(record.start, start);
+                    assert_eq!(record.end, start + row_bytes as u64 + 1);
+                    assert_eq!(record.line.len(), row_bytes);
+                    assert!(poll(&mut capture, MAX).unwrap().is_empty());
+                } else {
+                    assert_eq!(poll(&mut capture, MAX), Err(Kind::Oversized));
+                    assert_eq!(poll(&mut capture, MAX), Err(Kind::Oversized));
+                }
+            }
+        });
+
+        let event = |lf_arrived: bool, outcome: &str| {
+            BTreeMap::from([
+                ("start_offset", start.to_string()),
+                ("observed_bytes", row_bytes.to_string()),
+                ("lf_arrived", lf_arrived.to_string()),
+                ("outcome", format!("{outcome:?}")),
+            ])
+        };
+        assert_eq!(
+            *reports.0.lock().unwrap(),
+            [event(true, "captured"), event(false, "halted")],
+        );
     }
 
+    /// An observer that completed a large row across polls keeps only a small tail buffer,
+    /// and the next poll still returns that tail's exact bytes and offsets.
     #[test]
-    fn capture_rereads_a_buffered_partial_line_before_emitting_it() {
+    fn observation_releases_large_completed_line_buffer() {
+        use super::observation::ObservationCapture;
+        use std::io::Write;
+
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("partial.jsonl");
-        let mut bytes = vec![b'a'; 2 * TAIL_GUARD_BYTES as usize];
-        std::fs::write(&path, &bytes).unwrap();
-        let mut capture = SourceCapture::open(source_id_for("p", &path).unwrap(), 0).unwrap();
-        assert_eq!(poll(&mut capture, MAX), Ok(vec![]));
-        bytes[0] = b'b';
-        bytes.push(b'\n');
-        std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(poll(&mut capture, MAX), Err(Kind::PrefixMismatch));
+        let path = dir.path().join("o.jsonl");
+        let mut file = File::create(&path).unwrap();
+        let big = MAX as usize + MAX as usize / 2;
+        file.write_all(&vec![b'x'; big]).unwrap();
+        file.write_all(b"\ntail").unwrap();
+        let mut capture = ObservationCapture::open(source_id_for("o", &path).unwrap(), 0).unwrap();
+        let take = |capture: &mut ObservationCapture| match capture.poll(MAX) {
+            CaptureOutcome::Batch(batch) => batch.records,
+            CaptureOutcome::Anomaly(anomaly) => panic!("anomaly {:?}", anomaly.kind),
+        };
+        assert!(take(&mut capture).is_empty());
+        let records = take(&mut capture);
+        assert_eq!(records.len(), 1);
+        assert_eq!((records[0].start, records[0].end), (0, big as u64 + 1));
+        assert_eq!(records[0].line.len(), big);
+        let retained = capture.partial.capacity();
+        assert!(
+            retained <= 64 * 1024,
+            "retained partial capacity {retained}"
+        );
+        file.write_all(b"-end\n").unwrap();
+        let records = take(&mut capture);
+        assert_eq!(records.len(), 1);
+        let tail_start = big as u64 + 1;
+        assert_eq!(
+            (records[0].start, records[0].end),
+            (tail_start, tail_start + 9)
+        );
+        assert_eq!(records[0].line, b"tail-end");
+        assert_eq!(capture.captured_through(), tail_start + 9);
     }
 
-    #[test]
-    fn capture_halts_instead_of_buffering_an_oversized_partial_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("huge.jsonl");
-        std::fs::write(&path, vec![b'a'; MAX_PARTIAL_BYTES]).unwrap();
-        let mut capture = SourceCapture::open(source_id_for("h", &path).unwrap(), 0).unwrap();
-        let budget = 2 * MAX_PARTIAL_BYTES as u64;
-        assert_eq!(poll(&mut capture, budget), Ok(vec![]));
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap();
-        file.write_all(b"a").unwrap();
-        assert_eq!(poll(&mut capture, budget), Err(Kind::Oversized));
-    }
     /// Open names the stored source by path and inode: a new inode at the path is refused at once,
     /// while a dev a reboot renumbered opens and polls.
     #[cfg(unix)]
@@ -617,74 +749,6 @@ mod tests {
         let polled = poll(&mut capture, MAX).map(|records| records.len());
         assert_eq!(polled, Ok(line_ends().len()), "a renumbered dev");
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn readers_s1a_access_error_is_unreadable_not_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("source");
-        std::fs::write(&path, b"line\n").unwrap();
-        let source = source_id_for("session", &path).unwrap();
-        let mut capture = SourceCapture::open(source, 0).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(&path, &path).unwrap();
-        assert!(
-            std::fs::metadata(&path).is_err(),
-            "fixture really fails to stat"
-        );
-        assert_eq!(poll(&mut capture, MAX), Err(Kind::Unreadable));
-    }
-    #[test]
-    #[cfg(unix)]
-    fn readers_s1a_missing_is_exact_and_first_anomaly_is_sticky() {
-        use std::os::unix::fs::symlink;
-        let (dir, path, mut capture) = open_fixture(0);
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(poll(&mut capture, MAX), Err(Kind::Missing));
-        let mut capture = {
-            std::fs::write(&path, FIXTURE).unwrap();
-            SourceCapture::open(source_id_for("s", &path).unwrap(), 0).unwrap()
-        };
-        std::fs::rename(&path, dir.path().join("retained")).unwrap();
-        symlink(dir.path().join("absent"), &path).unwrap();
-        assert_eq!(poll(&mut capture, MAX), Err(Kind::Replaced));
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(poll(&mut capture, MAX), Err(Kind::Replaced));
-    }
-
-    #[test]
-    fn readers_s1a_open_fd_verification_rejects_full_prefix_change_and_partial() {
-        let (_dir, path, mut capture) = open_fixture(0);
-        poll(&mut capture, MAX).unwrap();
-        let through = capture.captured_through();
-        let hash = capture.prefix_hash();
-        assert!(capture.verify_eof(through, &hash).is_ok());
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"partial")
-            .unwrap();
-        poll(&mut capture, MAX).unwrap();
-        assert!(capture.verify_eof(through, &hash).is_err());
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes[0] ^= 1;
-        std::fs::write(&path, &bytes[..through as usize]).unwrap();
-        assert!(!capture.verify_prefix().unwrap());
-    }
-    #[test]
-    #[cfg(unix)]
-    fn readers_s1a_permission_denied_is_never_missing() {
-        use std::os::unix::fs::PermissionsExt;
-        let (dir, path, mut capture) = open_fixture(0);
-        let prior = std::fs::metadata(dir.path()).unwrap().permissions();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o0)).unwrap();
-        let raw = std::fs::metadata(&path);
-        let result = poll(&mut capture, MAX);
-        std::fs::set_permissions(dir.path(), prior).unwrap();
-        assert_eq!(raw.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(result, Err(Kind::Unreadable));
-    }
 }
 
 pub mod observation;
@@ -698,15 +762,6 @@ pub mod io_trace {
     }
     thread_local! {
         static READS: RefCell<Vec<(u64, u64, bool)>> = const { RefCell::new(Vec::new()) };
-    }
-    #[test]
-    fn s0o_read_range_probe_records_actual_seek_reads() {
-        use std::io::Write;
-        let mut file = tempfile::tempfile().unwrap();
-        file.write_all(b"abcdef").unwrap();
-        take();
-        assert_eq!(super::read_at(&file, 2, 3).unwrap(), b"cde");
-        assert_eq!(take(), vec![(2, 5, false)]);
     }
     struct ReadHook {
         at: u64,

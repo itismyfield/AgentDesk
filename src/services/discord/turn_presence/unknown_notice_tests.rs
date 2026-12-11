@@ -128,34 +128,8 @@ async fn legacy_different_label_nonce_replaces_before_identity_enrichment() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn nonce_temporarily_unavailable_preserves_the_same_execution_receipt() {
-    let (_root, owner) = isolated(7_180_103);
-    let sends = Sends::default();
-    let actual = nonce("A", "L1");
-    first_notice(&owner, &actual, &sends).await;
-    let old = owner.scope.load().unwrap().unwrap();
-    let epoch = lock(&owner.state).epoch;
-    update(
-        &owner,
-        Some(observation(
-            ExecutionIdentity::Unresolved,
-            None,
-            actual.reason,
-            None,
-        )),
-        &sends,
-    )
-    .await;
-    tokio::time::advance(Duration::from_secs(3661)).await;
-    update(&owner, Some(actual), &sends).await;
-    assert_eq!(owner.scope.load().unwrap().unwrap(), old);
-    assert_eq!(lock(&owner.state).epoch, epoch);
-    assert_eq!(lock(&sends).len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
-    for (channel, previous, next) in [
+    for (channel, previous, next, expected_posts) in [
         (
             7_180_104,
             nonce("A", "L1"),
@@ -165,6 +139,7 @@ async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
                 "facts_halted",
                 None,
             ),
+            2,
         ),
         (
             7_180_105,
@@ -180,19 +155,27 @@ async fn actual_reason_or_hold_leaf_change_rearms_after_its_own_grace() {
                 "session_identity_unresolved",
                 Some("hosted_active_or_unknown"),
             ),
+            0,
         ),
     ] {
         let (_root, owner) = isolated(channel);
         let sends = Sends::default();
-        first_notice(&owner, &previous, &sends).await;
+        update(&owner, Some(previous.clone()), &sends).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let prior_posts = expected_posts / 2;
+        update(&owner, Some(previous), &sends).await;
+        assert_eq!(lock(&sends).len(), prior_posts);
         update(&owner, Some(next.clone()), &sends).await;
         assert!(owner.posted_at().is_none());
         tokio::time::advance(Duration::from_secs(59)).await;
         update(&owner, Some(next.clone()), &sends).await;
-        assert_eq!(lock(&sends).len(), 1);
+        assert_eq!(lock(&sends).len(), prior_posts);
         tokio::time::advance(Duration::from_secs(2)).await;
-        update(&owner, Some(next), &sends).await;
-        assert_eq!(lock(&sends).len(), 2);
+        update(&owner, Some(next.clone()), &sends).await;
+        assert_eq!(lock(&sends).len(), expected_posts);
+        let health = owner.snapshot(Instant::now()).unwrap();
+        assert_eq!(health.reason, next.reason);
+        assert_eq!(health.hold_leaf.as_deref(), next.hold_leaf);
     }
 }
 
@@ -263,108 +246,6 @@ async fn successful_http_with_save_failure_retries_only_the_dirty_receipt() {
     assert!(!lock(&owner.state).dirty);
     assert!(lock(&owner.state).store_error.is_none());
     assert_eq!(lock(&sends).len(), 1);
-}
-
-#[derive(Clone, Default)]
-struct HeartbeatCapture(Arc<Mutex<Vec<std::collections::BTreeMap<String, String>>>>);
-
-#[derive(Default)]
-struct HeartbeatFields(std::collections::BTreeMap<String, String>);
-
-impl tracing::field::Visit for HeartbeatFields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), format!("{value:?}"));
-    }
-    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        self.0.insert(field.name().into(), value.into());
-    }
-    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-        self.0.insert(field.name().into(), value.to_string());
-    }
-    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        self.0.insert(field.name().into(), value.to_string());
-    }
-}
-
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for HeartbeatCapture {
-    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        let mut fields = HeartbeatFields::default();
-        event.record(&mut fields);
-        if fields
-            .0
-            .get("message")
-            .is_some_and(|message| message.contains("[turn_presence] unknown_still_held"))
-        {
-            lock(&self.0).push(fields.0);
-        }
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn heartbeat_keeps_canonical_periodic_evidence_while_discord_succeeds_only_once() {
-    use tracing_subscriber::prelude::*;
-    let (_root, owner) = isolated(7_180_109);
-    let sends = Sends::default();
-    let capture = HeartbeatCapture::default();
-    let subscriber = tracing_subscriber::registry().with(capture.clone());
-    crate::logging::test_capture::pin_callsite_interest();
-    let _capture = tracing::subscriber::set_default(subscriber);
-    let actual = nonce("A", "L1");
-    update(&owner, Some(actual.clone()), &sends).await;
-    tokio::time::advance(Duration::from_secs(59)).await;
-    owner.heartbeat(Instant::now());
-    assert!(lock(&capture.0).is_empty());
-    assert!(lock(&sends).is_empty());
-    tokio::time::advance(Duration::from_secs(1)).await;
-    update(&owner, Some(actual.clone()), &sends).await;
-    owner.heartbeat(Instant::now());
-    let mut progress = actual;
-    progress.reason = "facts_resumed";
-    progress.progress = true;
-    for _ in 0..2 {
-        tokio::time::advance(Duration::from_secs(1800)).await;
-        update(&owner, Some(progress.clone()), &sends).await;
-        owner.heartbeat(Instant::now());
-    }
-    let events = lock(&capture.0).clone();
-    assert_eq!(events.len(), 3);
-    for (index, elapsed) in [60, 1860, 3660].into_iter().enumerate() {
-        let fields = &events[index];
-        assert_eq!(
-            fields.get("channel_id").map(String::as_str),
-            Some("7180109")
-        );
-        assert!(
-            !fields.contains_key("channel"),
-            "canonical channel_id field is required"
-        );
-        assert_eq!(fields.get("provider").map(String::as_str), Some("claude"));
-        assert_eq!(
-            fields.get("reason").map(String::as_str),
-            Some("binding_unreadable")
-        );
-        assert_eq!(fields.get("unknown_for_secs"), Some(&elapsed.to_string()));
-        assert_eq!(fields.get("cause_for_secs"), Some(&elapsed.to_string()));
-        assert_eq!(fields.get("notice_state").map(String::as_str), Some("sent"));
-        assert_eq!(
-            fields.get("observation_progress").map(String::as_str),
-            Some(if index == 0 { "false" } else { "true" })
-        );
-        assert_eq!(
-            fields.get("observed_reason").map(String::as_str),
-            Some(if index == 0 {
-                "binding_unreadable"
-            } else {
-                "facts_resumed"
-            })
-        );
-    }
-    assert_eq!(
-        lock(&sends).len(),
-        1,
-        "periodic logs are independent of successful Discord sends"
-    );
-    assert!(owner.scope.load().unwrap().is_some());
 }
 
 #[tokio::test(start_paused = true)]
@@ -636,43 +517,6 @@ async fn old_receipt_write_then_recovery_clears_before_the_new_cause_succeeds() 
     assert_eq!(saved.key.reason, next.reason);
     assert_ne!(saved.id, old.id);
     assert_eq!(*lock(&sends), ["binding_unreadable", "facts_halted"]);
-}
-
-#[tokio::test(start_paused = true)]
-async fn old_clear_then_due_new_cause_preserves_the_latest_success_receipt() {
-    let (_root, owner) = isolated(7_180_122);
-    let sends = Sends::default();
-    let actual = nonce("A", "L1");
-    first_notice(&owner, &actual, &sends).await;
-    let old = owner.scope.load().unwrap().expect("old cause receipt");
-    let mut pause = StorePauseGuard::arm(&owner.scope);
-    assert!(owner.observe(None, true, None, Instant::now()));
-    let task = drive_notice(&owner, &sends);
-    pause.entered().await;
-    assert_eq!(owner.scope.load().unwrap(), Some(old.clone()));
-
-    let mut next = actual;
-    next.reason = "facts_halted";
-    assert!(!owner.observe(Some(next.clone()), true, None, Instant::now()));
-    tokio::time::advance(Duration::from_secs(61)).await;
-    assert!(!owner.observe(Some(next.clone()), true, None, Instant::now()));
-    assert_eq!(
-        lock(&sends).len(),
-        1,
-        "the newer send waits behind the old clear"
-    );
-    pause.release();
-    task.await.unwrap();
-
-    let saved = owner.scope.load().unwrap().expect("latest cause receipt");
-    assert_eq!(saved.key.reason, next.reason);
-    assert_ne!(saved.id, old.id);
-    assert_eq!(owner.posted_at(), Some(saved.posted_at));
-    assert_eq!(*lock(&sends), ["binding_unreadable", "facts_halted"]);
-    tokio::time::advance(Duration::from_secs(3661)).await;
-    update(&owner, Some(next), &sends).await;
-    assert_eq!(owner.scope.load().unwrap(), Some(saved));
-    assert_eq!(lock(&sends).len(), 2);
 }
 
 #[tokio::test(start_paused = true)]

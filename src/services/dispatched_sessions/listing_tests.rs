@@ -17,7 +17,14 @@ use crate::services::dispatched_sessions::{
 };
 use crate::services::session_activity::SessionActivityResolver;
 
-// Frozen listing implementation from d419392; the service result is compared independently.
+const REMOVED_DEPARTMENT_FIELDS: [&str; 4] = [
+    "department_id",
+    "department_name",
+    "department_name_ko",
+    "department_color",
+];
+
+// Frozen listing implementation from d419392, with the removed fields omitted from comparison.
 fn dispatch_type_label_for_session_info(dispatch_type: Option<&str>) -> String {
     let kind = match dispatch_type {
         Some("implementation") => "구현",
@@ -350,7 +357,7 @@ async fn legacy_list_dispatched_sessions_pg(
         let dispatch_created_at_iso = dispatch_created_at.map(|value| value.to_rfc3339());
         let dispatch_sent_at_iso = dispatch_sent_at.map(|value| value.to_rfc3339());
 
-        sessions.push(json!({
+        let mut session = json!({
             "id": id.to_string(),
             "session_key": session_key,
             "instance_id": instance_id,
@@ -397,7 +404,12 @@ async fn legacy_list_dispatched_sessions_pg(
                 "auto_queue_slot_index": auto_queue_slot_index,
                 "auto_queue_thread_group": auto_queue_thread_group,
             },
-        }));
+        });
+        let fields = session.as_object_mut().unwrap();
+        for key in REMOVED_DEPARTMENT_FIELDS {
+            fields.remove(key);
+        }
+        sessions.push(session);
     }
 
     Ok(sessions)
@@ -503,6 +515,18 @@ fn assert_same_bytes(actual: &[Value], expected: &[Value]) {
     );
 }
 
+fn assert_no_department_fields(sessions: &[Value]) {
+    for session in sessions {
+        for key in REMOVED_DEPARTMENT_FIELDS {
+            assert!(
+                session.get(key).is_none(),
+                "session {} contains removed field {key}",
+                session["id"]
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
@@ -558,6 +582,7 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
         let actual = list_dispatched_sessions_pg(&pool, include_all)
             .await
             .unwrap();
+        assert_no_department_fields(&actual);
         assert_same_bytes(&actual, &expected);
         assert_eq!(actual.len(), if include_all { 8 } else { 3 });
         let recent = actual
@@ -582,6 +607,76 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
     database.drop().await;
     drop(tmux);
     drop(runtime_root);
+}
+
+/// `dispatched_session_new`/`dispatched_session_update` WebSocket payloads
+/// no longer project the agent's department, but keep session and avatar fields.
+#[tokio::test]
+async fn session_event_payload_omits_departments_pg() {
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    seed_joined_rows(&pool).await;
+    let key = "s410-remote:AgentDesk-claude-event";
+    seed_session(&pool, key, "turn_active", Some(RECENT), true).await;
+    let payload = crate::db::dispatched_sessions::load_session_event_payload_pg(&pool, key)
+        .await
+        .unwrap()
+        .expect("payload for seeded session");
+    assert_no_department_fields(std::slice::from_ref(&payload));
+    assert_eq!(payload["session_key"], key);
+    assert_eq!(payload["linked_agent_id"], "listing-agent");
+    assert_eq!(payload["status"], "turn_active");
+    assert_eq!(payload["active_dispatch_id"], "listing-dispatch");
+    assert_eq!(payload["sprite_number"], 17);
+    assert_eq!(payload["avatar_emoji"], "🦊");
+    pool.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
+async fn agent_status_event_payload_omits_department_pg() {
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    seed_joined_rows(&pool).await;
+    sqlx::query(
+        "UPDATE agents
+         SET discord_channel_id = '123456789012345', discord_channel_alt = '123456789012346',
+             discord_channel_cc = '123456789012347', discord_channel_cdx = '123456789012348'
+         WHERE id = 'listing-agent'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let key = "s410-remote:AgentDesk-claude-event";
+    seed_session(&pool, key, "turn_active", Some(RECENT), false).await;
+
+    for (session_key, status) in [
+        (key, json!("turn_active")),
+        ("missing-session", Value::Null),
+    ] {
+        let payload = crate::db::dispatched_sessions::load_agent_status_payload_pg(
+            &pool,
+            "listing-agent",
+            session_key,
+        )
+        .await
+        .unwrap()
+        .expect("payload for seeded agent");
+        assert!(
+            payload.get("department").is_none(),
+            "agent_status payload contains department"
+        );
+        assert_eq!(payload["id"], "listing-agent");
+        assert_eq!(payload.get("status"), Some(&status));
+        assert_eq!(payload["avatar_emoji"], "🦊");
+        assert_eq!(payload["discord_channel_id"], "123456789012345");
+        assert_eq!(payload["discord_channel_alt"], "123456789012346");
+        assert_eq!(payload["discord_channel_cc"], "123456789012347");
+        assert_eq!(payload["discord_channel_cdx"], "123456789012348");
+        assert_eq!(payload["discord_channel_id_codex"], "123456789012348");
+    }
+    pool.close().await;
+    database.drop().await;
 }
 
 #[tokio::test]
@@ -711,6 +806,7 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
             State(state.clone()),
             Query(ListDispatchedSessionsQuery {
                 include_merged: include_all.then(|| "1".to_string()),
+                view: None,
             }),
         )
         .await
@@ -730,6 +826,95 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
     assert_eq!(body.0["session_owner_error"], Value::Null);
     assert_eq!(session_rows(&pool).await, before);
     assert!(tmux.take_calls().is_empty());
+    drop(state);
+    pool.close().await;
+    database.drop().await;
+    drop(tmux);
+    drop(runtime_root);
+}
+
+#[tokio::test]
+async fn listing_live_view_includes_idle_and_direct_input_pg() {
+    let runtime_root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = ScriptedTmux::install();
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    seed_joined_rows(&pool).await;
+
+    let host = std::process::Command::new("hostname")
+        .arg("-s")
+        .output()
+        .unwrap();
+    assert!(host.status.success());
+    let host = String::from_utf8(host.stdout).unwrap();
+    let host = host.trim();
+    let direct_sessions = [
+        ("turn_active", RECENT),
+        ("awaiting_bg", STALE),
+        ("awaiting_user", STALE),
+        ("idle", STALE),
+    ];
+    let terminal_statuses = ["aborted", "disconnected"];
+    for (status, heartbeat) in direct_sessions {
+        let key = format!("{host}:AgentDesk-claude-listing-{status}");
+        seed_session(&pool, &key, status, Some(heartbeat), false).await;
+    }
+    for status in terminal_statuses {
+        let key = format!("{host}:AgentDesk-claude-listing-{status}");
+        seed_session(&pool, &key, status, Some(RECENT), true).await;
+    }
+
+    let state = app_state(&pool, runtime_root.path());
+    for path in [
+        "/api/dispatched-sessions?view=live",
+        "/api/dispatched-sessions?includeMerged=1&view=live",
+    ] {
+        let uri = path.parse().unwrap();
+        let (status, body) = crate::server::routes::dispatched_sessions::list_dispatched_sessions(
+            State(state.clone()),
+            Query::try_from_uri(&uri).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let calls = tmux.take_calls();
+        assert!(calls.is_empty(), "{path} called tmux: {calls:?}");
+        let sessions = body.0["sessions"].as_array().unwrap();
+        assert_no_department_fields(sessions);
+        for (status, _) in direct_sessions {
+            let name = format!("AgentDesk-claude-listing-{status}");
+            let key = format!("{host}:{name}");
+            let row = sessions
+                .iter()
+                .find(|row| row["session_key"] == key)
+                .unwrap_or_else(|| panic!("{path} did not include {key}: {sessions:?}"));
+            assert_eq!(row["status"], status);
+            assert_eq!(row["active_dispatch_id"], Value::Null);
+            assert_eq!(row["owner"]["instance_id"], "listing-node");
+            let recovery = &row["recovery_identifiers"];
+            assert_eq!(recovery["session_key"], key);
+            assert_eq!(recovery["tmux_session"], name);
+            assert_eq!(recovery["thread_channel_id"], "123456789012345");
+        }
+        assert_eq!(
+            sessions.len(),
+            direct_sessions.len(),
+            "{path}: {sessions:?}"
+        );
+    }
+
+    let uri = "/api/dispatched-sessions?includeMerged=1".parse().unwrap();
+    let (status, body) = crate::server::routes::dispatched_sessions::list_dispatched_sessions(
+        State(state.clone()),
+        Query::try_from_uri(&uri).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let sessions = body.0["sessions"].as_array().unwrap();
+    for status in terminal_statuses {
+        assert!(sessions.iter().any(|row| row["status"] == status));
+    }
     drop(state);
     pool.close().await;
     database.drop().await;

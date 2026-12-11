@@ -35,9 +35,9 @@ Evidence:
 
 AgentDesk already consumes the most relevant live signal from Qwen's streaming path:
 
-- `src/services/qwen.rs:238` through `src/services/qwen.rs:337` run Qwen in streaming mode with retry-aware session handling.
-- `src/services/qwen.rs:536` through `src/services/qwen.rs:589` inspect Qwen stream events and update status from usage-bearing payloads.
-- `src/services/qwen_tmux_wrapper.rs:328` through `src/services/qwen_tmux_wrapper.rs:371` retry stalled tmux-backed Qwen sessions instead of assuming the stream is healthy forever.
+- `src/services/qwen.rs:238` (removed) through `src/services/qwen.rs:337` (removed) run Qwen in streaming mode with retry-aware session handling.
+- `src/services/qwen.rs:536` (removed) through `src/services/qwen.rs:589` (removed) inspect Qwen stream events and update status from usage-bearing payloads.
+- `src/services/qwen_tmux_wrapper.rs:328` (removed) through `src/services/qwen_tmux_wrapper.rs:371` (removed) retry stalled tmux-backed Qwen sessions instead of assuming the stream is healthy forever.
 - `src/services/discord/model_picker_interaction.rs:211` through `src/services/discord/model_picker_interaction.rs:243` remain model-only and do not expose separate Qwen telemetry controls.
 
 ## Classification

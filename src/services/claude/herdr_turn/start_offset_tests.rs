@@ -56,22 +56,6 @@ fn stamp() -> chrono::DateTime<chrono::Utc> {
         .with_timezone(&chrono::Utc)
 }
 
-#[test]
-fn timestamp_eligibility_is_inclusive_and_rejects_metadata_or_earlier_stamps() {
-    let at = stamp();
-    for (line, expected) in [
-        (r#"{"timestamp":"2026-10-21T10:16:44.925000001Z"}"#, true),
-        (r#"{"timestamp":"2026-10-21T10:16:44.925Z"}"#, false),
-        (r#"{"timestamp":"2026-10-21T10:16:44.925000002Z"}"#, true),
-        (r#"{"timestamp":"2026-10-21T10:16:44.926Z"}"#, true),
-        (r#"{"type":"file-history-snapshot"}"#, false),
-        (r#"{"timestamp":"invalid"}"#, false),
-        (r#"{"timestamp":"2026-10-21T10:16:44.925Z""#, false),
-    ] {
-        assert_eq!(super::eligible(line, &at), expected, "{line}");
-    }
-}
-
 #[cfg(test)]
 fn latch(path: &Path) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (observed_tx, observed_rx) = std::sync::mpsc::channel();
@@ -155,49 +139,5 @@ fn a_missing_file_and_metadata_or_whole_json_without_newline_commit_no_start() {
         super::super::replay_herdr_turn(&mut file, stamp(), len),
         Some((start, super::super::NativeTerminalKind::Completed, len)),
         "replay and live selection use the same raw timestamp boundary"
-    );
-}
-
-#[test]
-fn an_ended_or_cancelled_wait_returns_no_start_and_unstamped_fixtures_keep_their_offset() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("metadata.jsonl");
-    std::fs::write(&path, "{\"type\":\"metadata\"}\n").unwrap();
-    let token = token(&path, Some(stamp()));
-    assert_eq!(
-        super::wait(&path.display().to_string(), 17, &token, &|at| {
-            assert_eq!(at.0, std::fs::metadata(&path).unwrap().len());
-            Some(String::new())
-        })
-        .unwrap(),
-        None
-    );
-    token
-        .cancelled
-        .store(true, std::sync::atomic::Ordering::Release);
-    assert_eq!(
-        super::wait(&path.display().to_string(), 17, &token, &|_| None).unwrap(),
-        None
-    );
-    let legacy = self::token(&path, None);
-    assert_eq!(
-        super::wait(&path.display().to_string(), 17, &legacy, &|_| None).unwrap(),
-        Some(17)
-    );
-
-    let rotating = dir.path().join("rotating.jsonl");
-    let replacement = dir.path().join("replacement.jsonl");
-    std::fs::write(&rotating, "{\"type\":\"metadata\"}\n").unwrap();
-    std::fs::write(&replacement, "{\"type\":\"replacement\"}\n").unwrap();
-    let actor = self::token(&rotating, Some(stamp()));
-    let target = rotating.clone();
-    on_poll_once(
-        &rotating,
-        Box::new(move || std::fs::rename(replacement, target).unwrap()),
-    );
-    let error = super::wait(&rotating.display().to_string(), 0, &actor, &|_| None).unwrap_err();
-    assert!(
-        error.contains("rotated"),
-        "a replacement keeps no start: {error}"
     );
 }

@@ -15,6 +15,7 @@ pub(crate) mod start_deferral;
 mod surface;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+mod thread_target;
 use reliability::{current_attempt_started_at, provider_error_from_completion};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
@@ -26,9 +27,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider_error_transcript::is_strong_provider_error_transcript;
 use crate::utils::format::is_no_reply_only;
 
-use super::discord_port::{
-    RoutineBotHttpPort, RoutineFailureAdmissionPort, resolve_routine_thread_http,
-};
+use super::discord_port::{RoutineBotHttpPort, RoutineFailureAdmissionPort};
 use super::fresh_context_guaranteed;
 use super::runtime::RoutineRunOutcome;
 use super::session_control::RoutineSessionController;
@@ -70,22 +69,17 @@ struct AgentQualityCompletionRow {
     created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AgentTurnCompletionEvidence {
-    AssistantTranscript,
-    NoReplyTranscript,
-    TerminalTurn,
-}
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum AgentTurnCompletionEvidence {
+        AssistantTranscript => "session_transcripts",
+        NoReplyTranscript => "session_transcripts_no_reply",
+        TerminalTurn => "agent_quality_event_terminal",
+    }
+    fn as_str(self) -> &'static str
+);
 
 impl AgentTurnCompletionEvidence {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::AssistantTranscript => "session_transcripts",
-            Self::NoReplyTranscript => "session_transcripts_no_reply",
-            Self::TerminalTurn => "agent_quality_event_terminal",
-        }
-    }
-
     fn confirms_assistant_delivery(self) -> bool {
         matches!(self, Self::AssistantTranscript)
     }
@@ -1065,157 +1059,12 @@ impl RoutineAgentExecutor {
         .await
         .map_err(|error| anyhow!("check routine agent timeout {}: {error}", run.run_id))
     }
-
-    async fn resolve_or_create_routine_thread(
-        &self,
-        store: &RoutineStore,
-        bot_http: &dyn RoutineBotHttpPort,
-        claimed: &ClaimedRoutineRun,
-        agent_id: &str,
-        provider_name: &str,
-        parent_channel_id: poise::serenity_prelude::ChannelId,
-    ) -> Result<RoutineThreadTarget> {
-        if let Some(thread_id) = claimed
-            .discord_thread_id
-            .as_deref()
-            .and_then(parse_channel_id)
-        {
-            match validate_routine_thread(bot_http, provider_name, agent_id, thread_id).await {
-                Ok(delivery_bot) => {
-                    return Ok(RoutineThreadTarget {
-                        channel_id: thread_id,
-                        discord_thread_id: Some(thread_id.get().to_string()),
-                        delivery_bot,
-                    });
-                }
-                // A thread that is only unreachable right now is retried, never replaced.
-                Err(error)
-                    if start_deferral::is_transient(&error)
-                        && store.run_forbids_primary_fallback(&claimed.run_id).await? =>
-                {
-                    return Err(error);
-                }
-                Err(error) => {
-                    let warning = format!(
-                        "routine saved discord thread reuse failed; creating replacement: {error}"
-                    );
-                    let _ = store
-                        .record_discord_log_result(&claimed.run_id, "failed", Some(&warning))
-                        .await;
-                    tracing::warn!(
-                        routine_id = claimed.routine_id,
-                        run_id = claimed.run_id,
-                        error = %warning,
-                        "routine discord thread reuse failed"
-                    );
-                }
-            }
-        } else if claimed.discord_thread_id.as_deref().is_some() {
-            let warning = "routine saved discord_thread_id is invalid; creating replacement";
-            let _ = store
-                .record_discord_log_result(&claimed.run_id, "failed", Some(warning))
-                .await;
-        }
-
-        let title = routine_thread_title(&claimed.name, agent_id);
-        let (thread_id, delivery_bot) =
-            create_routine_thread(bot_http, provider_name, agent_id, parent_channel_id, &title)
-                .await?;
-        let thread_id_string = thread_id.get().to_string();
-        let saved = store
-            .update_run_discord_thread_id(&claimed.run_id, &thread_id_string)
-            .await;
-        if !matches!(saved, Ok(true)) {
-            // Fails as an unconfirmed create does: no provider starts and no second one is made.
-            let message = format!("routine discord thread {thread_id} not saved: {saved:?}");
-            let unsaved = poise::serenity_prelude::Error::Other("routine thread not saved");
-            return Err(start_deferral::thread_error(message, &unsaved, false));
-        }
-        Ok(RoutineThreadTarget {
-            channel_id: thread_id,
-            discord_thread_id: Some(thread_id_string),
-            delivery_bot,
-        })
-    }
 }
 
 struct StartedAgentTurn {
     result_json: Value,
     disposition: AgentStartDisposition,
     fresh_context_guaranteed: bool,
-}
-
-struct RoutineThreadTarget {
-    channel_id: poise::serenity_prelude::ChannelId,
-    discord_thread_id: Option<String>,
-    delivery_bot: String,
-}
-
-fn parse_channel_id(value: &str) -> Option<poise::serenity_prelude::ChannelId> {
-    value
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(poise::serenity_prelude::ChannelId::new)
-}
-
-async fn validate_routine_thread(
-    bot_http: &dyn RoutineBotHttpPort,
-    provider_name: &str,
-    agent_id: &str,
-    thread_id: poise::serenity_prelude::ChannelId,
-) -> Result<String> {
-    let resolved = resolve_routine_thread_http(bot_http, provider_name, agent_id)
-        .await
-        .map_err(start_deferral::thread_runtime_error)?;
-    let channel = thread_id
-        .to_channel(&*resolved.http)
-        .await
-        .map_err(|error| {
-            let message = format!("fetch saved routine thread {}: {error}", thread_id.get());
-            start_deferral::thread_error(message, &error, true)
-        })?;
-    match channel {
-        poise::serenity_prelude::Channel::Guild(channel)
-            if matches!(
-                channel.kind,
-                poise::serenity_prelude::ChannelType::PublicThread
-                    | poise::serenity_prelude::ChannelType::PrivateThread
-            ) =>
-        {
-            Ok(resolved.bot)
-        }
-        _ => Err(anyhow!(
-            "saved routine discord_thread_id {} is not a thread",
-            thread_id.get()
-        )),
-    }
-}
-
-async fn create_routine_thread(
-    bot_http: &dyn RoutineBotHttpPort,
-    provider_name: &str,
-    agent_id: &str,
-    parent_channel_id: poise::serenity_prelude::ChannelId,
-    title: &str,
-) -> Result<(poise::serenity_prelude::ChannelId, String)> {
-    let resolved = resolve_routine_thread_http(bot_http, provider_name, agent_id)
-        .await
-        .map_err(start_deferral::thread_runtime_error)?;
-    let thread = parent_channel_id
-        .create_thread(
-            &*resolved.http,
-            poise::serenity_prelude::builder::CreateThread::new(title)
-                .kind(poise::serenity_prelude::ChannelType::PublicThread)
-                .auto_archive_duration(poise::serenity_prelude::AutoArchiveDuration::OneDay),
-        )
-        .await
-        .map_err(|error| {
-            let parent = parent_channel_id.get();
-            let message = format!("create routine discord thread in {parent}: {error}");
-            start_deferral::thread_error(message, &error, false)
-        })?;
-    Ok((thread.id, resolved.bot))
 }
 
 fn routine_thread_title(routine_name: &str, agent_id: &str) -> String {
@@ -2020,7 +1869,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -2065,7 +1914,7 @@ pub(crate) mod tests {
                 "provider": "codex",
                 "channel_id": "500",
                 "parent_channel_id": "100",
-                "dm_user_id": "343742347365974026",
+                "dm_user_id": "000000000000847601",
                 "is_dm": true,
                 "routine_id": "routine-family-profile",
                 "run_id": "run-family-profile",
@@ -2078,7 +1927,7 @@ pub(crate) mod tests {
                     "pendingDelivery": {
                         "kind": "family-profile-probe",
                         "targetKey": "obujang",
-                        "target": "343742347365974026",
+                        "target": "000000000000847601",
                         "triggerDate": "2026-05-30",
                         "triggeredAt": "2026-05-30T12:00:00+09:00",
                         "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
@@ -2363,7 +2212,7 @@ pub(crate) mod tests {
         // (their session is not thread-resolvable).
         assert!(started_turn_is_dm(&json!({ "is_dm": true })));
         assert!(started_turn_is_dm(
-            &json!({ "dm_user_id": "343742347365974026" })
+            &json!({ "dm_user_id": "000000000000847601" })
         ));
         assert!(started_turn_is_dm(
             &json!({ "is_dm": false, "dm_user_id": "1" })
@@ -2372,14 +2221,13 @@ pub(crate) mod tests {
 
     #[test]
     fn started_turn_is_dm_false_for_thread_turn() {
-        assert!(!started_turn_is_dm(&json!({
-            "is_dm": false,
-            "dm_user_id": Value::Null,
-            "discord_thread_id": "1485506232256168011",
-        })));
-        assert!(!started_turn_is_dm(&json!({
-            "discord_thread_id": "1485506232256168011",
-        })));
+        for result in [
+            json!({ "is_dm": false, "dm_user_id": null, "discord_thread_id": "9100000000000847602" }),
+            json!({ "discord_thread_id": "9100000000000847602" }),
+        ] {
+            assert!(result["discord_thread_id"] == "9100000000000847602");
+            assert!(!started_turn_is_dm(&result));
+        }
         assert!(!started_turn_is_dm(&json!({})));
     }
 }

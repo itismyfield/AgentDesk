@@ -41,6 +41,34 @@ class SmokeReplayTests(unittest.TestCase):
         self.assertTrue(rows[1]['attempted'])
         self.assertEqual(rows[1]['classification'], '불명')
 
+    def test_skip_reason_redacts_discord_ids(self):
+        queue = 'busy: pending_queue:/snapshot/discord_pending_queue/claude/discord_test/{}.json: nonempty'
+        mailbox = 'busy: mailbox codex:{} relay_health.pending_discord_callback_msg_id={}; mailbox claude:{} queue_depth=2'
+        queue_channel, mailbox_channel, callback = '111111111111111111', '222222222222222222', '333333333333333333'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'report-inventory.mac-book.json').write_text('[]')
+            boundary = root/'reports/mac-book/post-deploy-smoke-turns-20261105T135229Z-31815--report.json'
+            boundary.parent.mkdir(parents=True)
+            boundary.write_text(json.dumps(dict(scenarios=[dict(completed_at='2026-11-05T22:55:19')])))
+            files = []
+            for index, reason in enumerate((queue.format(queue_channel), mailbox.format(mailbox_channel, callback, queue_channel))):
+                source = root/f'deploy-{index}.log'
+                source.write_text(f'evidence: post-deploy-smoke-20261105T15000{index}Z-10.log\n'
+                                  f'relay E-50/E-51=skipped: {reason}\n'
+                                  'turn scenarios: E-50=skipped E-51=skipped\n')
+                files.append(dict(copy=str(source), bytes=source.stat().st_size, sha256=replay.digest(source)))
+            for host, items in (('mac-book', files[::-1]), ('mac-mini', [])):
+                (root/f'inventory.{host}.json').write_text(json.dumps(dict(snapshot_at='2026-11-06T00:00:00+09:00', files=items)))
+            rows = replay.build(root)['records']
+
+        expected = [queue.format('channel-1'), mailbox.format('channel-2', 'message-1', 'channel-1')]
+        self.assertEqual([row['skip_reason'] for row in rows], [expected[0], expected[0], expected[1], expected[1]])
+        for row in rows:
+            self.assertEqual(row['result'], 'SKIPPED')
+            self.assertIs(row['attempted'], False)
+            self.assertIs(row['executed'], False)
+
     def test_missing_cost_and_actual_host_stay_unknown(self):
         row = self.parse('relay E-51 cell=codex-tui result=pass path=herdr')[1]
         for key in ('native_turns', 'usage', 'elapsed_s', 'actual_runtime_host', 'executed'):

@@ -1,7 +1,4 @@
 //! Shared Kakao account transport with fail-closed environment configuration.
-//!
-//! Account credentials and authentication retries are shared by messages and calendar.
-//! Durable intent, idempotency and recovery policy remain with each feature's store.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -12,7 +9,6 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 
 pub mod account;
-pub(crate) mod calendar;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod token_store;
@@ -202,25 +198,6 @@ impl KakaoClient {
 
     pub fn account_id(&self) -> &str {
         &self.environment.account_id
-    }
-
-    pub(crate) async fn require_durable_credentials(&self) -> Result<(), KakaoError> {
-        if self.store.is_none() {
-            return Err(KakaoError::InvalidConfiguration(
-                "operation requires opt-in durable token storage",
-            ));
-        }
-        let mut tokens = self.tokens.lock().await;
-        // Retry saving already-rotated tokens before allowing any new claim.
-        // Storage outages must not drain queued work into manual recovery.
-        if tokens.persistence_failed {
-            self.persist(&mut tokens)?;
-        }
-        if self.rest_api_key.is_none() || tokens.refresh_token.as_deref().is_none_or(str::is_empty)
-        {
-            return Err(KakaoError::MissingCredentials);
-        }
-        Ok(())
     }
 
     /// Validate the loaded credential owner without sending or refreshing tokens.

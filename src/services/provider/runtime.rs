@@ -59,7 +59,7 @@ impl ProviderRuntimeExt for ProviderKind {
                     .provider_from_channel_suffix(channel_name)
             })
             .as_deref()
-            .and_then(Self::from_str)
+            .and_then(Self::from_str_or_retired)
     }
 
     fn resolve_runtime_path(&self) -> Option<String> {
@@ -91,7 +91,7 @@ impl ProviderRuntimeExt for ProviderKind {
     ) -> Option<Self> {
         explicit_provider
             .cloned()
-            .filter(ProviderKind::is_supported)
+            .filter(|provider| Self::from_str_or_retired(provider.as_str()).is_some())
             .or_else(|| channel_name.and_then(Self::from_channel_suffix))
             .or_else(Self::default_channel_provider)
     }
@@ -102,11 +102,10 @@ impl ProviderRuntimeExt for ProviderKind {
         is_dm: bool,
         explicit_provider: Option<&ProviderKind>,
     ) -> bool {
-        if is_dm {
-            return self.is_supported();
-        }
-        Self::resolve_channel_provider(channel_name, explicit_provider)
-            .is_some_and(|provider| provider == *self)
+        self.is_supported()
+            && (is_dm
+                || Self::resolve_channel_provider(channel_name, explicit_provider)
+                    .is_some_and(|provider| provider == *self))
     }
 
     /// Resolve the context window for a specific model.

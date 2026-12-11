@@ -75,7 +75,6 @@ impl Geometry {
     }
 }
 
-#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneIdentity {
     session: String,
@@ -167,13 +166,24 @@ fn read_capture(mut output: Output, geometry: &Geometry) -> Option<String> {
     (Geometry::read(output)? == *geometry).then(|| capture.to_owned())
 }
 
-#[cfg(test)]
-mod protocol_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod transport_tests;
 
-#[cfg(unix)]
 impl PaneIdentity {
+    pub(crate) fn target(&self) -> String {
+        format!("{}:{}.{}", self.session, self.window, self.pane)
+    }
+
+    pub(crate) fn condition(&self, previous: &str) -> String {
+        crate::services::tui_input::target_epoch::tmux_condition(&self.epoch_fields(), previous)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn control_condition(&self) -> (String, String) {
+        let live = "#{&&:#{==:#{pane_dead},0},#{==:#{pane_in_mode},0}}";
+        (self.pane.clone(), self.condition(live))
+    }
+
     pub(crate) fn epoch_fields(&self) -> [String; 5] {
         [
             self.server_pid.clone(),

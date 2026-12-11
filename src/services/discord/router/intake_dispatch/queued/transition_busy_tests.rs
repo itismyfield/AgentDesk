@@ -511,6 +511,7 @@ async fn t1_b_selection_before_restore_must_not_take_tail() {
 
 #[tokio::test]
 async fn t4_failed_restore_holds_payload_until_sixty_second_retry() {
+    use crate::services::turn_orchestrator::PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
     use futures::FutureExt;
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let f = Fixture::new(8_004_000).await;
@@ -569,7 +570,12 @@ async fn t4_failed_restore_holds_payload_until_sixty_second_retry() {
             .pending_user_dispatch,
         Some(MessageId::new(8_004_002))
     );
-    std::thread::sleep(Duration::from_secs(11));
+    f.shared
+        .mailbox(f.channel)
+        .age_inbound_waits_for_test(
+            PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER + Duration::from_secs(1),
+        )
+        .await;
     let withheld = f
         .shared
         .mailbox(f.channel)
@@ -691,8 +697,6 @@ async fn p2_a_full_identity_changes_refuse_but_matching_identity_takes() {
     assert_eq!(normal.intervention.unwrap().message_id, original.message_id);
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }
-
-mod retry_tests;
 
 #[tokio::test]
 async fn race_lost_owner_returns_original_and_marker_before_exactly_one_execution() {

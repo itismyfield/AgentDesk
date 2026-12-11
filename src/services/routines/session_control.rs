@@ -20,20 +20,14 @@ use crate::services::turn_lifecycle::{ForceKillRow, TurnLifecycleStopResult, Tur
 use super::agent_executor::routine_agent_session_name;
 use super::store::RoutineRecord;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoutineSessionCommand {
-    Reset,
-    Kill,
-}
-
-impl RoutineSessionCommand {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Reset => "reset",
-            Self::Kill => "kill",
-        }
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RoutineSessionCommand {
+        Reset => "reset",
+        Kill => "kill",
     }
-}
+    pub fn as_str(self) -> &'static str
+);
 
 pub enum RuntimeResetOutcome {
     Applied,
@@ -305,12 +299,11 @@ impl RoutineSessionController {
         )
         .await?;
         let (provider, primary_channel) = (route.provider, route.channel);
-        let primary_channel_id =
-            crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&primary_channel)
-                .or_else(|| primary_channel.parse::<u64>().ok())
-                .ok_or_else(|| {
-                    anyhow!("agent {agent_id} primary channel is invalid: {primary_channel}")
-                })?;
+        let primary_channel_id = crate::config::resolve_channel_alias(&primary_channel)
+            .or_else(|| primary_channel.parse::<u64>().ok())
+            .ok_or_else(|| {
+                anyhow!("agent {agent_id} primary channel is invalid: {primary_channel}")
+            })?;
         let routine_thread_channel_id = routine
             .discord_thread_id
             .as_deref()

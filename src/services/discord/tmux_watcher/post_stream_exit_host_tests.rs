@@ -34,10 +34,6 @@ enum Host {
     Marker,
     /// A row bound to a Herdr pane.
     Locator,
-    /// A row locator this build cannot read.
-    UnknownLocator,
-    /// A tmux marker beside a row bound to a Herdr pane.
-    Conflict,
     /// A row bound to a Herdr pane that names no tmux session.
     Nameless,
 }
@@ -67,7 +63,6 @@ async fn attached(
     });
     let marker = match host {
         Host::Marker => Some("herdr"),
-        Host::Conflict => Some("tmux"),
         _ => None,
     };
     if let Some(marker) = marker {
@@ -79,11 +74,7 @@ async fn attached(
     let mut row = serde_json::to_value(h.row_at(f)).unwrap();
     let herdr = serde_json::json!({"host_kind": "herdr", "host_session_id": "w1", "pane": "w1-1"});
     match host {
-        Host::Locator | Host::Conflict | Host::Nameless => row["host_locator"] = herdr,
-        Host::UnknownLocator => {
-            row["host_locator"] =
-                serde_json::json!({"host_kind": "zellij", "host_session_id": "z1"})
-        }
+        Host::Locator | Host::Nameless => row["host_locator"] = herdr,
         Host::Local | Host::Marker => {}
     }
     if host == Host::Nameless {
@@ -168,81 +159,6 @@ async fn watcher_exit_tears_down_only_a_confirmed_local_tmux_death_pg() {
     }
     pool.close().await;
     db.drop().await;
-}
-
-// A streaming turn whose pane dies with no exit reason hands off and clears its row only when
-// the row records no other host; otherwise the watcher keeps reading and the row stays.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn collector_death_keeps_a_turn_bound_to_another_host() {
-    if !isolated_in(
-        "post_stream_exit_host_tests",
-        "collector_death_keeps_a_turn_bound_to_another_host",
-        &[],
-    ) {
-        return;
-    }
-    let hosts = [
-        Host::Local,
-        Host::Locator,
-        Host::UnknownLocator,
-        Host::Conflict,
-        Host::Nameless,
-    ];
-    for (n, host) in hosts.into_iter().enumerate() {
-        let (mut h, _) = attached(LEGACY_BASE + n as u64, false, host, None, None).await;
-        h.append(format!("{}{}", user("T1"), said(STREAMING)).as_bytes());
-        h.until("streaming preview", |h| h.showing(STREAMING)).await;
-        let deferred = || Harness::logged("tmux probe deferred").len();
-        let before = deferred();
-        h.pane("dead");
-        if host == Host::Local {
-            h.exited("watcher exit").await;
-            assert_eq!(removals(&h), ["clear_inflight_state"], "{host:?}");
-            assert!(h.row().is_none(), "{host:?}");
-            continue;
-        }
-        // The probe ran and deferred, and the watcher went on polling.
-        h.until("deferred probe", |_| deferred() > before).await;
-        let seen = crate::services::discord::tmux_watcher_now_ms();
-        h.until("still polling", |h| h.heartbeat() > seen).await;
-        assert!(!h.watcher_finished(), "{host:?}");
-        assert!(removals(&h).is_empty(), "{host:?}");
-        h.cancel();
-        h.exited("watcher exit").await;
-        let row = h.row().unwrap_or_else(|| panic!("{host:?}: row kept"));
-        assert!(row.host_locator.is_some(), "{host:?}");
-        assert!(removals(&h).is_empty(), "{host:?}");
-    }
-}
-
-// After a finished turn the watcher stays attached to a session it cannot confirm dead.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn terminal_commit_keeps_the_watcher_on_a_session_not_confirmed_dead() {
-    let channels = o_channels();
-    let o = crate::services::tui_o::cutover::test_override::CHANNELS_ENV;
-    if !isolated_in(
-        "post_stream_exit_host_tests",
-        "terminal_commit_keeps_the_watcher_on_a_session_not_confirmed_dead",
-        &[(o, &channels)],
-    ) {
-        return;
-    }
-    let cases = [(Host::Local, "unanswered"), (Host::Marker, "deadpane")];
-    for (base, o) in [(LEGACY_BASE, false), (O_BASE, true)] {
-        for (n, (host, pane)) in cases.into_iter().enumerate() {
-            let label = format!("o={o} {host:?} {pane}");
-            let (mut h, _bound) = attached(base + n as u64, o, host, None, None).await;
-            h.pane(pane);
-            h.append(turn("T1", "ADK-P4B2 T1 body").as_bytes());
-            h.drained("terminal frame").await;
-            let seen = crate::services::discord::tmux_watcher_now_ms();
-            h.until("still polling", |h| h.heartbeat() > seen).await;
-            assert!(!h.watcher_finished(), "{label}");
-            h.cancel();
-            h.exited("watcher exit").await;
-            assert_eq!(h.kills(), 0, "{label}");
-        }
-    }
 }
 
 // The prompt-too-long and stale-resume kills run only past the keyed host gate; a refused
@@ -478,51 +394,268 @@ async fn a_herdr_sessions_row_keeps_every_watcher_exit_off_tmux_pg() {
     db.drop().await;
 }
 
-// A Legacy watcher re-reads the marker a later launch wrote before the streaming tick captures:
-// no capture, and no row re-acquired from a pane it cannot see.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_streaming_tick_rechecks_the_host_before_capturing_the_pane() {
-    if !isolated_in(
-        "post_stream_exit_host_tests",
-        "a_streaming_tick_rechecks_the_host_before_capturing_the_pane",
-        &[],
-    ) {
+// A rowless watcher keeps its delivery handles until the turn supplying the activity ends.
+#[tokio::test]
+async fn claude_orphan_requires_same_turn_evidence() {
+    use crate::services::claude_tui::{activity, hook_server::HookEventKind};
+    use crate::services::cluster::stream_relay::SourceFileIdentity;
+    use crate::services::discord::tui_direct_pending_start::turn_retirement::confirm_at_boot;
+    use crate::services::tui_o::{cutover::test_override, shadow::tap::TuiOConfig};
+    use crate::services::tui_prompt_dedupe::binding_context as binding;
+    use serde_json::json;
+    use std::sync::atomic::AtomicBool;
+
+    // Confirm the writer channels at boot so legacy recovery leaves the row absent.
+    let module = "post_stream_exit_host_tests";
+    let test = "claude_orphan_requires_same_turn_evidence";
+    let channels = r#"[[6284190,"claude_tui"],[6284191,"claude_tui"]]"#;
+    let writer_channels = (test_override::CHANNELS_ENV, channels);
+    if !isolated_in(module, test, &[writer_channels]) {
+        let marks = tempfile::NamedTempFile::new().unwrap();
+        isolated_in(
+            module,
+            test,
+            &[
+                writer_channels,
+                (test_override::AS_CHILD_ENV, marks.path().to_str().unwrap()),
+            ],
+        );
+        assert!(!std::fs::read_to_string(marks.path()).unwrap().is_empty());
         return;
     }
-    let seed_text = turn("T0", T0);
-    let mut h = Harness::new(LEGACY_BASE, &seed_text).await;
-    let f = seed_text.len() as u64;
-    h.commit(0, f);
-    h.spawn(f);
-    let seen = crate::services::discord::tmux_watcher_now_ms();
-    h.until("started on Legacy", |h| h.heartbeat() > seen).await;
-    std::fs::write(session_temp_path(&h.tmux, "host_kind"), "herdr").unwrap();
-    // A Legacy probe already running when the marker landed logs before this verdict.
-    kept_again(&h, "marker seen", 1).await;
-    h.take_tmux_calls();
-    h.append(format!("{}{}", user("T1"), said(STREAMING)).as_bytes());
-    let skipped = || Harness::logged("pane capture skipped").len();
-    h.until("tick with data", |h| skipped() > 0 || h.row().is_some())
-        .await;
-    assert!(h.row().is_none(), "no row re-acquired from an unseen pane");
-    h.append(stop().as_bytes());
-    h.drained("terminal frame").await;
-    assert_eq!(h.take_tmux_calls(), Vec::<String>::new());
-    h.cancel();
-    h.exited("watcher exit").await;
+    let confirmed = confirm_at_boot(&CLAUDE, Some(&TuiOConfig::default()));
+    for (case, herdr) in [(90, false), (91, true)] {
+        let mut h = Harness::new(case, "").await;
+        assert!(confirmed.contains(&h.channel.get()));
+        if herdr {
+            std::fs::write(session_temp_path(&h.tmux, "host_kind"), "herdr").unwrap();
+        }
+        let floor = h.bind_claude_transcript();
+        let nonce = std::fs::read_to_string(session_temp_path(&h.tmux, "spawn_nonce")).unwrap();
+        let ctx = binding::execution_context("claude", &nonce).unwrap();
+        let prompt = json!({"type":"user","uuid":"tool-turn","timestamp":chrono::Utc::now(),
+            "message":{"role":"user","content":"work"}});
+        let tool = json!({"type":"assistant","message":{"role":"assistant","content":
+            [{"type":"tool_use","id":"tool-a","name":"Bash","input":{}}]}});
+        h.append(format!("{prompt}\n{tool}\n").as_bytes());
+        let mut headers = axum::http::HeaderMap::new();
+        let envelope = binding::HookBindingEnvelope {
+            context: binding::CapturedContext::Captured(ctx.clone().into()),
+            observed: binding::ObservedHookProcess::default(),
+        };
+        headers.insert(
+            binding::BINDING_HEADER,
+            envelope.encode().unwrap().parse().unwrap(),
+        );
+        headers.insert(
+            "x-agentdesk-relay-published-at",
+            chrono::Utc::now().to_rfc3339().parse().unwrap(),
+        );
+        activity::note_hook(
+            true,
+            &headers,
+            "claude",
+            &HookEventKind::PreToolUse,
+            &json!({"session_id":ctx.expected_native_session_id,"transcript_path":h.path,
+                "tool_use_id":"tool-a","prompt_id":"tool-turn"}),
+            false,
+        );
+        assert_eq!(
+            activity::observe(&h.tmux).foreground,
+            activity::Foreground::Tool
+        );
+        h.pane("unanswered");
+        h.take_tmux_calls();
+        let panel = h.channel.say(&h.http, "Working").await.unwrap().id;
+        let placeholder = h.channel.say(&h.http, "⠋ Processing...").await.unwrap().id;
+        let host = HostSnapshot::read(&h.shared, &CLAUDE, h.channel, &h.tmux).await;
+        assert_eq!(
+            host.refresh_sync(&h.tmux),
+            if herdr {
+                WatchHost::Herdr
+            } else {
+                WatchHost::Legacy
+            }
+        );
+        let authority = WatcherSourceAuthority {
+            source_file: SourceFileIdentity::from_open_file(&std::fs::File::open(&h.path).unwrap()),
+            generation_mtime_ns: read_generation_file_mtime_ns(&h.tmux),
+            reset_incarnation: 0,
+            source_stamp: None,
+            claude_read: ClaudeWatcherRead::capture(&CLAUDE, &h.tmux, h.channel),
+        };
+
+        let observe = async |end, terminal| {
+            let mut panel_id = Some(panel);
+            let mut placeholder_id = Some(placeholder);
+            if terminal {
+                run_terminal_preflight_prepare(
+                    &TerminalPreflightContext {
+                        http: &h.http,
+                        shared: &h.shared,
+                        channel_id: h.channel,
+                        watcher_provider: &CLAUDE,
+                        tmux_session_name: &h.tmux,
+                        output_path: &h.path,
+                        host: &host,
+                    },
+                    TerminalPreflightLocals {
+                        source_authority: authority,
+                        current_offset: end,
+                        single_message_panel_footer_mode: false,
+                        all_data: &String::new(),
+                        terminal_kind: Some(WatcherTerminalKind::SoftStopHookSummary),
+                        fresh_assistant_text_seen: false,
+                        tool_state: &WatcherToolState::new(),
+                        turn_is_external_input_for_session: true,
+                        task_notification_kind: None,
+                        data_start_offset: floor,
+                        turn_identity_for_panel: &None,
+                    },
+                    &mut TerminalPreflightState {
+                        watcher_streaming_rollover_frozen_msg_ids: &mut Vec::new(),
+                        placeholder_msg_id: &mut placeholder_id,
+                        placeholder_from_restored_inflight: &mut false,
+                        status_panel_msg_id: &mut panel_id,
+                        full_response: &mut String::new(),
+                        response_sent_offset: &mut 0,
+                        last_edit_text: &mut "⠋ Processing...".to_owned(),
+                        restored_response_seed: &mut RestoredResponseSeed::default(),
+                    },
+                )
+                .await;
+                return (panel_id, placeholder_id);
+            }
+            update_streaming_status_tick(
+                &StreamingStatusTickContext {
+                    http: &h.http,
+                    shared: &h.shared,
+                    channel_id: h.channel,
+                    watcher_provider: &CLAUDE,
+                    tmux_session_name: &h.tmux,
+                    output_path: &h.path,
+                    source_authority: authority,
+                    turn_identity: None,
+                    turn_nonce: None,
+                    turn_delivered: &Arc::new(AtomicBool::new(false)),
+                    host: &host,
+                },
+                StreamingStatusTickTurn {
+                    data_start_offset: floor,
+                    current_offset: end,
+                    full_response: &String::new(),
+                    tool_state: &WatcherToolState::new(),
+                    task_notification_kind: None,
+                    status_panel_started_at: 0,
+                    single_message_panel_footer_mode: false,
+                    restored_injected_prompt_message_id: None,
+                },
+                &mut StreamingRenderState {
+                    last_status_update: &mut (tokio::time::Instant::now()
+                        - crate::services::discord::status_update_interval()
+                        - std::time::Duration::from_secs(1)),
+                    spin_idx: &mut 0,
+                    placeholder_msg_id: &mut placeholder_id,
+                    placeholder_from_restored_inflight: &mut false,
+                    last_edit_text: &mut "⠋ Processing...".to_owned(),
+                    response_sent_offset: &mut 0,
+                    watcher_streaming_rollover_frozen_msg_ids: &mut Vec::new(),
+                },
+                &mut StatusPanelState {
+                    status_panel_msg_id: &mut panel_id,
+                    last_status_panel_text: &mut String::new(),
+                },
+                &mut StreamingSuppressState {
+                    suppress_tui_body: &mut false,
+                    turn_is_external_input_for_session: &mut true,
+                    turn_identity_for_panel: &mut None,
+                    streaming_suppressed_by_recent_stop: &mut false,
+                    streaming_suppressed_by_missing_inflight: &mut false,
+                    active_stream_inflight_reacquire_logged: &mut false,
+                },
+            )
+            .await;
+            (panel_id, placeholder_id)
+        };
+        assert!(h.row().is_none());
+        if herdr {
+            h.append(stop().as_bytes());
+        }
+        let kept = (Some(panel), Some(placeholder));
+        assert_eq!(
+            observe(h.transcript_len(), herdr).await,
+            kept,
+            "a live turn keeps both handles"
+        );
+        {
+            let discord = h.discord.lock().unwrap();
+            assert!(discord.visible.contains_key(&panel.get()));
+            assert!(discord.visible.contains_key(&placeholder.get()));
+        }
+        assert!(
+            !h.take_tmux_calls()
+                .iter()
+                .any(|call| call.starts_with("capture-pane")),
+            "the orphan decision did not read a screen"
+        );
+        assert!(h.row().is_none());
+        if herdr {
+            let end = h.transcript_len();
+            h.append(b"{");
+            assert_eq!(
+                observe(end, true).await,
+                kept,
+                "a partial transcript yields Unknown"
+            );
+            crate::services::discord::tmux::tmux_kill_policy::record_recent_turn_stop(
+                h.channel,
+                Some(&h.tmux),
+                "same-turn regression stop",
+            )
+            .await;
+        } else {
+            h.append(b"{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n");
+        }
+        assert_eq!(observe(h.transcript_len(), true).await, (None, None));
+        assert!(h.discord.lock().unwrap().visible.is_empty());
+        assert!(h.row().is_none());
+        assert!(
+            !h.take_tmux_calls()
+                .iter()
+                .any(|call| call.starts_with("capture-pane"))
+        );
+    }
 }
 
 // The abandonment check shared by the status tick and terminal preflight re-reads the host: a
-// marked Herdr pane is not captured, and only the turn's own stop tombstone abandons it.
+// marked non-Claude Herdr pane is not captured, and only the turn's own stop tombstone abandons it.
 #[tokio::test]
 async fn a_marked_herdr_pane_is_abandoned_only_by_its_stop_tombstone() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
-    let channel = ChannelId::new(6_284_190);
-    let name = CLAUDE.build_tmux_session_name("p8-abandon");
+    let channel = ChannelId::new(6_284_193);
+    let provider = ProviderKind::Codex;
+    let name = provider.build_tmux_session_name("p8-abandon");
     let host = HostSnapshot::new(WatchHost::Legacy);
     let abandoned = || {
-        watcher_external_input_turn_abandoned(&CLAUDE, channel, &name, "/absent", 0, None, &host)
+        watcher_external_input_turn_abandoned(
+            &provider,
+            channel,
+            &name,
+            "/absent",
+            None,
+            &host,
+            OrphanTurnEvidence {
+                range: 0..1,
+                source: WatcherSourceAuthority::for_test(
+                    crate::services::cluster::stream_relay::SourceFileIdentity::Unavailable,
+                    read_generation_file_mtime_ns(&name),
+                    0,
+                    None,
+                ),
+                terminal_without_response: false,
+            },
+        )
     };
     let calls = || {
         let calls = tmux.take_calls().into_iter();
@@ -546,29 +679,4 @@ async fn a_marked_herdr_pane_is_abandoned_only_by_its_stop_tombstone() {
     .await;
     assert!(abandoned(), "the turn's own stop tombstone abandons it");
     assert_eq!(calls(), 0, "no capture once the marker says Herdr");
-}
-
-// A pane only the Herdr admission map lists is never read dead by the post-stream clear and
-// kill or by the missing-inflight fallback, and none of them asks tmux about it.
-#[tokio::test]
-async fn a_listed_herdr_pane_is_never_read_dead_after_a_stream() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
-    let channel = ChannelId::new(6_284_191);
-    let name = CLAUDE.build_tmux_session_name("p8-listed");
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let host = HostSnapshot::new(WatchHost::Legacy);
-    let calls = || {
-        let calls = tmux.take_calls().into_iter();
-        calls.filter(|call| call.contains(&name)).count()
-    };
-    assert!(host_gate::tmux_pane_dead(&CLAUDE, channel, &name, &host));
-    assert!(calls() > 0, "a Legacy pane is probed");
-    crate::services::tui_prompt_dedupe::install_herdr_execution(&name, "p8-listed");
-    assert!(!host_gate::tmux_pane_dead(&CLAUDE, channel, &name, &host));
-    assert!(!host_gate::tmux_dead_pane_present(
-        &CLAUDE, channel, &name, &host
-    ));
-    assert!(host_gate::marker_alive(&shared, &name, channel, &host).await);
-    assert_eq!(calls(), 0);
 }

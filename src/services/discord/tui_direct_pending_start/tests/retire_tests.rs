@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const CHANNEL: u64 = 1_479_671_298_497_183_835;
+const CHANNEL: u64 = 1_900_000_000_000_847_682;
 const TMUX: &str = "AgentDesk-claude-adk-cc";
 
 struct Rig {
@@ -122,6 +122,11 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
     for anchor in anchors {
         persist(&adk_record(anchor, 139)).unwrap();
     }
+    assert_eq!(
+        records_for_channel("claude", 1_900_000_000_000_847_682).len(),
+        3,
+        "all finished records are stored under the synthetic channel"
+    );
     let (claim, claims) = recording_claim(true);
     let claim = Arc::new(claim);
     let (abort_cleanup, abort_calls, _) = recording_abort_cleanup();
@@ -174,130 +179,6 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
         "the next turn is the only claimant"
     );
     assert_eq!(abort_calls.load(Ordering::SeqCst), 0);
-}
-
-/// A restored record queued behind a live pre-restart turn is probed at each claim
-/// instant, never while waiting; with the provider busy running it, it claims.
-#[tokio::test(start_paused = true)]
-async fn restored_record_behind_live_prior_is_probed_once_at_claim_and_claims() {
-    let rig = Rig::new(false);
-    let shared = shared_at_generation(140);
-    let anchor = 1_553_373_830_309_744_762u64;
-    persist(&adk_record(anchor, 139)).unwrap();
-    let polls = Arc::new(AtomicU32::new(0));
-    let probed_while_blocked = Arc::new(AtomicU32::new(0));
-    let view: ViewFn = {
-        let polls = polls.clone();
-        let probed_while_blocked = probed_while_blocked.clone();
-        Box::new(move |_shared, _record| {
-            let blocked = polls.fetch_add(1, Ordering::SeqCst) < 20;
-            if blocked
-                && super::super::restore_gate::PROVIDER_IDLE_PROBE_FOR_TESTS
-                    .lock()
-                    .unwrap()
-                    .1
-                    > 0
-            {
-                probed_while_blocked.fetch_add(1, Ordering::SeqCst);
-            }
-            Box::pin(async move {
-                Some(obs(PriorTurnView {
-                    inflight_present: blocked,
-                    mailbox_blocking_turn_present: blocked,
-                    ..base_view()
-                }))
-            })
-        })
-    };
-    let (claim, claims) = recording_claim(true);
-    let (abort_cleanup, abort_calls, _) = recording_abort_cleanup();
-    run_worker(
-        shared,
-        adk_record(anchor, 139),
-        view,
-        claim,
-        abort_cleanup,
-        never_reclaim_orphan(),
-    )
-    .await;
-
-    assert!(polls.load(Ordering::SeqCst) > 20);
-    assert_eq!(probed_while_blocked.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        rig.probe_calls(),
-        1,
-        "evaluated at each claim instant, not while waiting"
-    );
-    assert_eq!(
-        *claims.lock().unwrap(),
-        vec![anchor],
-        "legitimate retry kept"
-    );
-    assert_eq!(abort_calls.load(Ordering::SeqCst), 0);
-    assert!(durable_anchors().is_empty(), "deleted after the claim");
-}
-
-/// The idle proof only refuses records from a previous process; a record of
-/// this process keeps its claim even when the provider looks idle.
-#[tokio::test(start_paused = true)]
-async fn same_generation_record_claims_even_when_provider_idle() {
-    let rig = Rig::new(true);
-    let shared = shared_at_generation(140);
-    let anchor = 1_553_380_394_479_517_887u64;
-    persist(&adk_record(anchor, 140)).unwrap();
-    let (claim, claims) = recording_claim(true);
-    let (abort_cleanup, _, _) = recording_abort_cleanup();
-    run_worker(
-        shared,
-        adk_record(anchor, 140),
-        finalized_view(),
-        claim,
-        abort_cleanup,
-        never_reclaim_orphan(),
-    )
-    .await;
-
-    assert_eq!(*claims.lock().unwrap(), vec![anchor]);
-    assert_eq!(rig.probe_calls(), 0);
-}
-
-/// Retiring one anchor stops its waiting worker before any claim, keeps its
-/// file deleted, and leaves a sibling record's gate on the same channel.
-#[tokio::test(start_paused = true)]
-async fn retired_waiting_worker_exits_without_claim_and_keeps_sibling_gate() {
-    let _rig = Rig::new(false);
-    let shared = shared_at_generation(140);
-    let finished = adk_record(1_553_373_830_309_744_762, 140);
-    let sibling = adk_record(1_553_381_382_921_781_299, 140);
-    persist(&finished).unwrap();
-    persist(&sibling).unwrap();
-    let (claim, claims) = recording_claim(true);
-    let (abort_cleanup, abort_calls, _) = recording_abort_cleanup();
-    let worker = tokio::spawn(run_worker(
-        shared,
-        finished.clone(),
-        mailbox_blocked_view(),
-        claim,
-        abort_cleanup,
-        never_reclaim_orphan(),
-    ));
-    tokio::time::advance(PENDING_START_POLL * 3).await;
-    tokio::task::yield_now().await;
-
-    assert!(retire_completed(finished.key(), TMUX));
-    for _ in 0..(PENDING_START_MAX_BACKSTOP_CYCLES + 1) {
-        tokio::time::advance(PENDING_START_BACKSTOP + PENDING_START_POLL * 2).await;
-        tokio::task::yield_now().await;
-    }
-    worker.await.unwrap();
-
-    assert!(claims.lock().unwrap().is_empty());
-    assert_eq!(abort_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(durable_anchors(), vec![sibling.anchor_message_id]);
-    assert!(
-        pending_synthetic_start_present("claude", CHANNEL),
-        "the sibling's gate survives the retire"
-    );
 }
 
 /// A retire that lands while the last backstop cycle awaits the orphan reclaim

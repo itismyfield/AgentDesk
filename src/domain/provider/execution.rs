@@ -3,7 +3,6 @@ use super::ProviderCapabilities;
 /// Wire-format dialect used by providers whose CLI emits line-delimited JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamJsonDialectId {
-    Grok,
     Agy,
 }
 
@@ -11,7 +10,6 @@ impl StreamJsonDialectId {
     #[cfg(any(test, feature = "test-support"))]
     pub const fn provider_id(self) -> &'static str {
         match self {
-            Self::Grok => "grok",
             Self::Agy => "antigravity",
         }
     }
@@ -21,8 +19,6 @@ impl StreamJsonDialectId {
 pub enum ProviderExecutionAdapter {
     Claude,
     Codex,
-    OpenCode,
-    Qwen,
     StreamJsonCli(StreamJsonDialectId),
 }
 
@@ -31,8 +27,6 @@ impl ProviderExecutionAdapter {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::OpenCode => "opencode_http",
-            Self::Qwen => "managed_tmux_wrapper",
             Self::StreamJsonCli(_) => "stream_json_cli",
         }
     }
@@ -42,8 +36,6 @@ impl ProviderExecutionAdapter {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::OpenCode => "opencode",
-            Self::Qwen => "qwen",
             Self::StreamJsonCli(dialect) => dialect.provider_id(),
         }
     }
@@ -62,24 +54,6 @@ impl ProviderExecutionAdapter {
                 supports_resume: true,
                 supports_tool_stream: true,
             },
-            Self::OpenCode => ProviderCapabilities {
-                binary_name: "opencode",
-                supports_structured_output: true,
-                supports_resume: false,
-                supports_tool_stream: true,
-            },
-            Self::Qwen => ProviderCapabilities {
-                binary_name: "qwen",
-                supports_structured_output: true,
-                supports_resume: true,
-                supports_tool_stream: true,
-            },
-            Self::StreamJsonCli(StreamJsonDialectId::Grok) => ProviderCapabilities {
-                binary_name: "grok",
-                supports_structured_output: false,
-                supports_resume: true,
-                supports_tool_stream: true,
-            },
             Self::StreamJsonCli(StreamJsonDialectId::Agy) => ProviderCapabilities {
                 binary_name: "agy",
                 supports_structured_output: false,
@@ -94,8 +68,6 @@ impl ProviderExecutionAdapter {
 pub enum ProviderCompactionAdapter {
     ClaudeEnvironment,
     CodexCli,
-    OpenCodeDisabled,
-    QwenDisabled,
     StreamJsonDisabled(StreamJsonDialectId),
 }
 
@@ -105,8 +77,6 @@ impl ProviderCompactionAdapter {
         match self {
             Self::ClaudeEnvironment => "claude",
             Self::CodexCli => "codex",
-            Self::OpenCodeDisabled => "opencode",
-            Self::QwenDisabled => "qwen",
             Self::StreamJsonDisabled(dialect) => dialect.provider_id(),
         }
     }
@@ -116,8 +86,6 @@ impl ProviderCompactionAdapter {
 pub enum ProviderReadinessAdapter {
     Claude,
     Codex,
-    OpenCode,
-    Qwen,
     GenericBanner(StreamJsonDialectId),
 }
 
@@ -127,8 +95,6 @@ impl ProviderReadinessAdapter {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::OpenCode => "opencode",
-            Self::Qwen => "qwen",
             Self::GenericBanner(dialect) => dialect.provider_id(),
         }
     }
@@ -138,8 +104,6 @@ impl ProviderReadinessAdapter {
 pub enum LegacyDispatchKind {
     Claude,
     Codex,
-    OpenCode,
-    Qwen,
     StreamJsonCli(StreamJsonDialectId),
     Unsupported(String),
 }

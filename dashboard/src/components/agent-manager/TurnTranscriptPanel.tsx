@@ -167,7 +167,7 @@ function ToneTile({ tone, size = 18 }: { tone: TranscriptTone; size?: 18 | 22 })
   );
 }
 
-const PROVIDER_CODE: Record<string, string> = { claude: "CL", codex: "CX", gemini: "GM", qwen: "QW", opencode: "OC", copilot: "CP", antigravity: "AG" };
+const PROVIDER_CODE: Record<string, string> = { claude: "CL", codex: "CX", gemini: "GM", copilot: "CP", antigravity: "AG" };
 
 function ProviderTile({ provider }: { provider: string | null }) {
   const key = (provider ?? "").toLowerCase().replace(/[^a-z]/g, "");

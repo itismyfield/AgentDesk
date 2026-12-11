@@ -2,16 +2,19 @@
 
 use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FixSafety {
-    ReadOnly,
-    SafeLocalRepair,
-    SafeIdleTmuxRepair,
-    ExplicitRestartRequired,
-    ExplicitDbRepairRequired,
-    NotFixable,
-}
+enum_labels!(
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum FixSafety {
+        ReadOnly => "read_only",
+        SafeLocalRepair => "safe_local_repair",
+        SafeIdleTmuxRepair => "safe_idle_tmux_repair",
+        ExplicitRestartRequired => "explicit_restart_required",
+        ExplicitDbRepairRequired => "explicit_db_repair_required",
+        NotFixable => "not_fixable",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 impl FixSafety {
     pub fn from_wire(value: &str) -> Option<Self> {
@@ -34,17 +37,6 @@ impl FixSafety {
             Self::ExplicitRestartRequired => 3,
             Self::ExplicitDbRepairRequired => 4,
             Self::NotFixable => 5,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "read_only",
-            Self::SafeLocalRepair => "safe_local_repair",
-            Self::SafeIdleTmuxRepair => "safe_idle_tmux_repair",
-            Self::ExplicitRestartRequired => "explicit_restart_required",
-            Self::ExplicitDbRepairRequired => "explicit_db_repair_required",
-            Self::NotFixable => "not_fixable",
         }
     }
 }

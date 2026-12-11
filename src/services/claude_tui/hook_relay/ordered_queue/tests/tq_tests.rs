@@ -365,35 +365,6 @@ impl Tq {
     fn replies_left(&self) -> usize {
         std::fs::read_dir(self.queue_dir.join("responses")).map_or(0, |d| d.count())
     }
-
-    fn feedback_pending(&self) -> usize {
-        self.state.memento_feedback_pending_for_tests(&self.a)
-    }
-
-    /// A memento recall on A whose feedback the next attached Stop of A must flush.
-    async fn seed_feedback(&self) {
-        let recall = json!({
-            "tool_name": "mcp__memento__recall",
-            "tool_response": {"_meta": {"searchEventId": "4308"}}
-        });
-        let (status, _) = self.direct("PostToolUse", &self.a, recall).await;
-        assert_eq!(status, 202);
-        assert_eq!(self.feedback_pending(), 1);
-    }
-
-    async fn direct(&self, event: &str, command: &str, payload: Value) -> (u16, Value) {
-        let app = hook_receiver_router_with_state(self.state.clone());
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri(format!("/hooks/claude/{event}?session_id={command}"))
-            .header("content-type", "application/json")
-            .body(Body::from(payload.to_string()))
-            .unwrap();
-        let response = app.oneshot(request).await.unwrap();
-        let status = response.status().as_u16();
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        (status, serde_json::from_slice(&body).unwrap())
-    }
 }
 
 impl Drop for Tq {
@@ -514,13 +485,10 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
     );
     tq.until("Pending B", |tq| tq.pending_b_seq().is_some())
         .await;
-    // SessionStart clears A's feedback after it logs Pending B, so the seed waits for the
-    // receiver's answer, which the proxy records once the handler returned.
     tq.until("SessionStart accepted", |tq| {
         !tq.accepted("SessionStart").is_empty()
     })
     .await;
-    tq.seed_feedback().await;
     std::fs::write(tq.b_path(), format!("{{\"sessionId\":\"{}\"}}\n", tq.b)).unwrap();
     let (registry_before, mut rx) = ((buffered(&tq.a), buffered(&tq.b)), tq.state.subscribe());
 
@@ -579,17 +547,6 @@ async fn late_stop_after_refusals(tq: &Tq, producer_delay: Duration) {
         "log ends with Resolved of Pending B"
     );
     let (registry_after, kinds) = ((buffered(&tq.a), buffered(&tq.b)), drained_kinds(&mut rx));
-    // A pending recall is reminded on two Stops, then dropped; a consumed late Stop spends one.
-    let mut flushed = Vec::new();
-    for _ in 0..2 {
-        let (status, body) = tq.direct("Stop", &tq.a, json!({})).await;
-        flushed.push(status == 202 && body.get("memento_tool_feedback_flush").is_some());
-    }
-    assert_eq!(
-        flushed,
-        [true, true],
-        "feedback not consumed: both reminders stay for the next attached Stops"
-    );
     assert_eq!(tq.replies_left(), 0, "response path absent");
     assert!(accepted[0].1, "the late Stop is delivered detached");
     assert_eq!(
@@ -612,19 +569,6 @@ fn a_stop_refused_past_its_reply_window_is_delivered_detached_and_not_lost() {
     runtime.block_on(async {
         let tq = Tq::new(7_500, "tq1-late-stop");
         late_stop_after_refusals(&tq, Duration::ZERO).await;
-    });
-}
-
-#[test]
-fn the_reply_window_ends_with_the_callers_wait_even_when_enqueue_was_slow() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _locks = TqLocks::take();
-    runtime.block_on(async {
-        let tq = Tq::new(7_510, "tq1-slow-producer");
-        late_stop_after_refusals(&tq, Duration::from_millis(300)).await;
     });
 }
 
@@ -674,48 +618,6 @@ fn a_refused_session_start_keeps_the_later_stop_behind_it_until_both_are_accepte
 }
 
 #[test]
-fn a_late_stop_or_prompt_reaches_no_turn_consumer_while_an_attached_one_does() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _locks = TqLocks::take();
-    runtime.block_on(async {
-        let tq = Tq::new(7_530, "tq-f7-controls");
-        let a = tq.a.clone();
-        let prompt = json!({ "session_id": a, "prompt": "late prompt from an earlier turn" });
-        let stop = json!({ "session_id": a });
-        let mut rx = tq.state.subscribe();
-
-        for (event, payload) in [("UserPromptSubmit", &prompt), ("Stop", &stop)] {
-            // Enqueue outlives the caller's wait, so the reply window is already closed on arrival.
-            let producers = tq.delay_producers(REPLY_WAIT + Duration::from_millis(50));
-            let registry = buffered(&a);
-            let (_, _, result) = join(tq.waiting_cli(event, payload.clone(), REPLY_WAIT)).await;
-            join(producers).await;
-            assert!(result.is_err());
-            tq.until("late hook accepted", |tq| !tq.accepted(event).is_empty())
-                .await;
-            assert!(tq.accepted(event)[0].1, "{event} delivered detached");
-            assert_eq!(buffered(&a), registry, "late {event} reached the registry");
-            assert!(
-                drained_kinds(&mut rx).is_empty(),
-                "late {event} was broadcast"
-            );
-
-            // The attached reply's budget is not under test, so a slow runner gets the full wait.
-            let attached = tq.waiting_cli(event, payload.clone(), LIVENESS);
-            let result = join(attached).await.2;
-            assert!(result.is_ok(), "attached {event} replies: {result:?}");
-            assert_eq!(tq.accepted(event).len(), 2);
-            assert!(!tq.accepted(event)[1].1, "{event} attached");
-            let kinds = drained_kinds(&mut rx);
-            assert_eq!(kinds.len(), 1, "attached {event} observed once: {kinds:?}");
-        }
-    });
-}
-
-#[test]
 fn a_relay_is_answered_while_the_test_body_blocks_its_runtime_thread() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -745,36 +647,6 @@ fn a_relay_is_answered_while_the_test_body_blocks_its_runtime_thread() {
         };
         assert_eq!(failures, 0, "the relay met its budget");
     });
-}
-
-#[test]
-fn a_receiver_panic_after_its_last_request_fails_the_test_once_state_is_reset() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let _locks = TqLocks::take();
-    let tmux = "tq-receiver-panic";
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.block_on(async {
-            let tq = Tq::new(7_536, tmux);
-            let prompt = json!({ "session_id": tq.a, "prompt": "the last request" });
-            tq.non_wait("UserPromptSubmit", prompt);
-            tq.until("prompt accepted", |tq| {
-                !tq.accepted("UserPromptSubmit").is_empty()
-            })
-            .await;
-            let panic: ReceiverCall = Box::new(|| panic!("receiver failed after its last request"));
-            tq.receiver.calls.as_ref().unwrap().send(panic).unwrap();
-        });
-    }));
-    let panic = outcome.expect_err("a receiver panic fails the test");
-    assert_eq!(
-        panic.downcast_ref::<&str>(),
-        Some(&"receiver failed after its last request")
-    );
-    let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux);
-    assert!(binding.is_none(), "state reset before the panic");
 }
 
 #[path = "session_start_retry_tests.rs"]

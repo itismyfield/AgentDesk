@@ -19,6 +19,14 @@ const WAIT: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 45_000
 type Target = (HerdrTarget, String, String);
 
 async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, String> {
+    target_at(shared, channel, None).await
+}
+
+pub(super) async fn target_at(
+    shared: &SharedData,
+    channel: ChannelId,
+    endpoint: Option<(&str, &str)>,
+) -> Result<Target, String> {
     shared
         .check_settings_owner(&ProviderKind::Claude, channel)
         .await
@@ -59,6 +67,14 @@ async fn target(shared: &SharedData, channel: ChannelId) -> Result<Target, Strin
         || owner.logical_key != logical
     {
         return Err("채널 소유 Bound pane 불일치".into());
+    }
+    if let Some((key, node)) = endpoint
+        && (owner.owner_node != node
+            || record.location.as_ref().is_none_or(|location| {
+                location.endpoint_config_key != key || location.execution_node != node
+            }))
+    {
+        return Err("채널의 현재 pane endpoint 불일치".into());
     }
     let role = shared
         .dispatch

@@ -4,7 +4,7 @@
 //! of the existing, heavier `observability` module. The existing module writes
 //! structured events into SQLite/Postgres; this module maintains a pure
 //! in-memory atomic counter table for O(1) hot-path updates and cheap
-//! snapshotting by the `/api/analytics/observability` endpoint.
+//! in-process snapshotting.
 //!
 //! Design goals:
 //! - Hot-path writes must be lock-free (DashMap + AtomicU64).
@@ -36,21 +36,15 @@ impl CounterKey {
     }
 }
 
-/// Closed reason categories for permanently unrecoverable relay emissions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RelayPermanentLossReason {
-    DriftStateTtlExpired,
-    DeadPane,
-}
-
-impl RelayPermanentLossReason {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::DriftStateTtlExpired => "drift_state_ttl_expired",
-            Self::DeadPane => "dead_pane",
-        }
+enum_labels!(
+    /// Closed reason categories for permanently unrecoverable relay emissions.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RelayPermanentLossReason {
+        DriftStateTtlExpired => "drift_state_ttl_expired",
+        DeadPane => "dead_pane",
     }
-}
+    pub const fn as_str(self) -> &'static str
+);
 
 /// Atomic counters per `(channel_id, provider)`. All fields use `AtomicU64`.
 #[derive(Debug, Default)]

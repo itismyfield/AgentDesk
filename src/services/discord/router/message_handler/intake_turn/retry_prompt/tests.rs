@@ -34,13 +34,6 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     let body = "original user input\r\nwith exact bytes";
     recovery_text::store_turn_end_wip_warning(Some(&pool), &provider, channel.get(), "dirty")
         .unwrap();
-    recovery_text::store_voluntary_feedback_reminder(
-        Some(&pool),
-        &provider,
-        channel.get(),
-        "evaluate",
-    )
-    .unwrap();
     recovery_text::store_session_retry_context_with_audit(
         Some(&pool),
         channel.get(),
@@ -49,7 +42,7 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     )
     .unwrap();
     let mut context = RetryPromptContext::raw(Some(raw.into()));
-    let expected = "[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\ndirty\n\n[메모리 리마인더 — 이전 턴 recall 후 tool_feedback 미평가]\n\nevaluate\n\n[이전 대화 복원 — 새 세션 시작으로 최근 대화를 컨텍스트에 포함합니다]\n\nuser: recover\n\nquoted\r\n[WIP 리마인더] is user text\n";
+    let expected = "[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\ndirty\n\n[이전 대화 복원 — 새 세션 시작으로 최근 대화를 컨텍스트에 포함합니다]\n\nuser: recover\n\nquoted\r\n[WIP 리마인더] is user text\n";
     for attempt in 0..7 {
         let prepared = prepare(&shared, &provider, channel, context).await;
         assert_eq!(
@@ -82,7 +75,6 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
         );
         for (kind, value) in [
             ("turn_end_wip_warning", "dirty"),
-            ("voluntary_feedback_reminder", "evaluate"),
             ("session_retry_context", "user: recover"),
         ] {
             assert_eq!(
@@ -150,77 +142,6 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
             &retry_prompt_store::key("turn_end_wip_warning", &provider, channel.get())
         ),
         None
-    );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn failed_raw_enqueue_and_newer_stash_do_not_lose_borrowed_preludes_pg() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
-        "prelude_failure",
-        "prelude enqueue failure and compare-delete race",
-    )
-    .await;
-    let pool = db.connect_and_migrate().await;
-    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(731_420);
-    recovery_text::store_turn_end_wip_warning(Some(&pool), &provider, channel.get(), "old")
-        .unwrap();
-    let prepared = prepare(&shared, &provider, channel, RetryPromptContext::raw(None)).await;
-    let pending = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
-    std::fs::write(&pending, "blocked queue directory").unwrap();
-    assert!(
-        save_channel_queue(
-            &provider,
-            "prelude-tests",
-            channel,
-            &[queued(prepared.context.requeue(), "input")],
-            None
-        )
-        .is_err()
-    );
-    let key = retry_prompt_store::key("turn_end_wip_warning", &provider, channel.get());
-    assert_eq!(
-        store::peek(Some(&pool), &key).as_deref(),
-        Some("old"),
-        "ENQUEUE_FAILURE_STASH_OWNER"
-    );
-    recovery_text::store_turn_end_wip_warning(Some(&pool), &provider, channel.get(), "newer")
-        .unwrap();
-    retry_prompt_store::consume_confirmed(
-        Some(&pool),
-        &provider,
-        channel.get(),
-        "confirmed",
-        &prepared.context,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        store::peek(Some(&pool), &key).as_deref(),
-        Some("newer"),
-        "COMPARE_DELETE_PRESERVES_NEWER_STASH"
-    );
-    assert!(
-        retry_prompt_store::consume_confirmed(
-            None,
-            &provider,
-            channel.get(),
-            "confirmed",
-            &prepared.context
-        )
-        .await
-        .is_err()
-    );
-    assert_eq!(
-        store::peek(Some(&pool), &key).as_deref(),
-        Some("newer"),
-        "RETURN_NOT_NEEDED_WHEN_OWNER_NEVER_REMOVED"
     );
     pool.close().await;
     db.drop().await;

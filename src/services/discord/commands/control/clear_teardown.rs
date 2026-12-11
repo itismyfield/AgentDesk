@@ -8,9 +8,11 @@ use poise::serenity_prelude as serenity;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::SharedData;
-use super::super::super::turn_bridge::stop_active_turn_with_outcome;
 use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
-use crate::db::session_transcripts;
+use crate::db::session_transcripts::{
+    PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
+    record_recent_context_boundary,
+};
 use crate::services::provider::{CancelToken, ProviderKind};
 
 #[cfg(unix)]
@@ -28,18 +30,23 @@ pub(super) mod resume_fence;
 pub(super) async fn write_boundary(
     shared: &SharedData,
     channel_id: serenity::ChannelId,
+    previous: Result<Option<PreviousProviderSession>, String>,
     report: &mut ClearReport,
 ) {
     let Some(pool) = shared.pg_pool.as_ref() else {
         report.fail("pg_boundary", "postgres pool unavailable");
         return;
     };
-    let key = channel_id.get().to_string();
-    let key = key.as_str();
-    let write = move || async move {
-        let tx = session_transcripts::begin_channel_clear_boundary_tx(pool).await?;
-        session_transcripts::finish_channel_clear_boundary_tx(tx, key).await
+    let previous_session = previous.unwrap_or_else(|error| {
+        report.note_previous_session_error(&error);
+        None
+    });
+    let context = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session,
     };
+    let channel_key = channel_id.get().to_string();
+    let write = || record_recent_context_boundary(Some(pool), &channel_key, &context);
     report.attempt("pg_boundary", write).await;
 }
 
@@ -77,7 +84,14 @@ pub(super) async fn end_session(
     if decision.tmux_refusal().is_some() {
         drop(transition.take());
         clear_epoch.wait_idle().await;
-        match end_herdr(shared, session_key, &mut transition, report).await {
+        match end_herdr(
+            shared,
+            (channel_id.get(), session_key),
+            &mut transition,
+            report,
+        )
+        .await
+        {
             // A channel's own Herdr endpoint with a legacy row ends its managed session as before.
             HerdrEnd::NoExecution if herdr => {}
             // Held: a legacy row or none does not confirm tmux either, so nothing is ended.
@@ -168,7 +182,7 @@ enum HerdrEnd {
 #[cfg(unix)]
 async fn end_herdr(
     shared: &Arc<SharedData>,
-    session_key: Option<&str>,
+    (channel, session_key): (u64, Option<&str>),
     transition: &mut Option<OwnedMutexGuard<()>>,
     report: &mut ClearReport,
 ) -> HerdrEnd {
@@ -179,6 +193,7 @@ async fn end_herdr(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
     };
+    use crate::services::codex_tui::execution_end::herdr as codex_end;
     let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), session_key) else {
         tracing::warn!("herdr clear has no pool or session key to end its execution with");
         report.end_unconfirmed = true;
@@ -191,6 +206,9 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
+                if let Err(reason) = codex_end::clear_retired(channel, &record) {
+                    report.fail("codex_retirement_capture", &reason);
+                }
                 drop(transition.take());
                 let cleared = clear_retired_selector_pg(pool, id, &record).await;
                 note_retired_selector(cleared, report);
@@ -221,16 +239,26 @@ async fn end_herdr(
     }
     .after_retire(move |exclusion| async move {
         if let Some(record) = exclusion.execution() {
-            let _ =
-                answer.send(clear_retired_selector_pg(&selector_pool, session_id, record).await);
+            let channel = exclusion.channel().get();
+            let end = if record.state == HostedState::Retired {
+                codex_end::clear_retired(channel, record)
+            } else {
+                codex_end::record_clear(channel, record)
+            };
+            let cleared = clear_retired_selector_pg(&selector_pool, session_id, record).await;
+            let _ = answer.send((cleared, end));
         }
         drop(exclusion);
         TerminationResult::Retired
-    });
+    })
+    .for_clear();
     drop(transition.take());
     let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
-    if let Ok(cleared) = forgotten.await {
+    if let Ok((cleared, end)) = forgotten.await {
         note_retired_selector(cleared, report);
+        if let Err(reason) = end {
+            report.fail("codex_retirement_capture", &reason);
+        }
     }
     if result == TerminationResult::Retired {
         // A retired execution's reply then names what its cleanup left behind, not a fresh session.
@@ -260,17 +288,31 @@ pub(super) fn note_retired_selector(
     false
 }
 
-/// Uses the canonical stop ordering; a host refusal leaves the released turn unconfirmed.
+/// Stops a released turn. Herdr execution cleanup is reported by the clear's session teardown.
 pub(super) async fn stop_released_turn(
     provider: &ProviderKind,
     token: Option<Arc<CancelToken>>,
     clear_source: &str,
 ) -> bool {
+    use super::super::super::turn_bridge::tmux_runtime::{
+        stop_active_turn_on, stop_host::StopTarget,
+    };
     let Some(token) = token else {
         return true;
     };
+    let target = StopTarget::for_token(&token);
+    // Herdr markers exist only on unix hosts; elsewhere no Herdr turn can be refused.
+    #[cfg(unix)]
+    let herdr = {
+        use super::super::super::turn_bridge::tmux_runtime::{
+            herdr_marked, stop_host::StopRefusal,
+        };
+        matches!(&target, StopTarget::Refused { name, refusal: StopRefusal::Marker }
+            if herdr_marked(name))
+    };
+    #[cfg(not(unix))]
+    let herdr = false;
     let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
-    let stop = stop_active_turn_with_outcome(provider, &token, policy, clear_source).await;
-    // Only a legacy settlement says the stop reached the turn's host.
-    stop.may_clear_inflight()
+    let stop = stop_active_turn_on(&target, provider, &token, policy, clear_source).await;
+    herdr || stop.may_clear_inflight()
 }

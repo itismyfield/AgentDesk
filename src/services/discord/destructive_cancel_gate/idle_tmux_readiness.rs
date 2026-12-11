@@ -49,6 +49,10 @@ pub fn idle_tmux_repair_ready_for_input_with_pane_probe(
     pane_ready_for_input: impl Fn(&str, &ProviderKind) -> bool,
 ) -> bool {
     let Some(state) = load_inflight_state(provider, channel_id) else {
+        // A Claude pane cannot establish readiness without a turn to match.
+        if matches!(provider, ProviderKind::Claude) {
+            return false;
+        }
         return pane_ready_for_input(tmux_session, provider);
     };
     idle_tmux_repair_snapshot_ready_for_input(

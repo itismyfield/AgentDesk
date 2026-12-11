@@ -48,6 +48,15 @@ pub(crate) fn verify_source_detail(
     context: &BindingContext,
     source: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
 ) -> Result<std::path::PathBuf, SourceFailure> {
+    verify_source_for(context, source, Some("shadow"))
+}
+
+#[cfg(unix)]
+pub(crate) fn verify_source_for(
+    context: &BindingContext,
+    source: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
+    fresh_policy: Option<&str>,
+) -> Result<std::path::PathBuf, SourceFailure> {
     use crate::services::codex_tui::session::source_observation::{
         CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,
     };
@@ -99,7 +108,7 @@ pub(crate) fn verify_source_detail(
         {
             Ok(canonical_root)
         }
-        "fresh" => match fresh_source_evidence(context, &verified) {
+        "fresh" => match fresh_source_evidence(context, &verified, fresh_policy) {
             Ok(Some(())) => Ok(canonical_root),
             Ok(None) => Err(SourceFailure::Pending(
                 "fresh source evidence pending".into(),
@@ -115,7 +124,7 @@ pub(crate) fn fresh_source_matches(
     context: &BindingContext,
     source: &VerifiedCodexHookSource,
 ) -> Option<bool> {
-    match fresh_source_evidence(context, source) {
+    match fresh_source_evidence(context, source, Some("shadow")) {
         Ok(evidence) => evidence.map(|()| true),
         Err(_) => Some(false),
     }
@@ -124,13 +133,16 @@ pub(crate) fn fresh_source_matches(
 fn fresh_source_evidence(
     context: &BindingContext,
     source: &VerifiedCodexHookSource,
+    policy: Option<&str>,
 ) -> Result<Option<()>, String> {
     if context.launch_mode != "fresh" || context.expected_native_session_id.is_some() {
         return Err("source is not a fresh execution".into());
     }
-    let policy = context.source_policy.as_deref().unwrap_or("absent");
-    if policy != "shadow" {
-        return Err(format!("fresh policy {policy} outside shadow contract"));
+    let actual_policy = context.source_policy.as_deref();
+    if actual_policy != policy {
+        let actual = actual_policy.unwrap_or("absent");
+        let contract = policy.unwrap_or("Herdr");
+        return Err(format!("fresh policy {actual} outside {contract} contract"));
     }
     if !source
         .created_at

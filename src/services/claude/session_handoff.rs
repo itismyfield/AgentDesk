@@ -3,13 +3,13 @@
 
 pub mod pinned_tmux;
 
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::services::claude_tui::host_input::InputRun;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::tui_o::shadow::SourceId;
+use crate::services::tui_o::shadow::capture::file_identity;
 
 /// How long an `/exit` sent to an empty composer may take to end its provider.
 pub(crate) const EXIT_WAIT: Duration = Duration::from_secs(20);
@@ -139,12 +139,15 @@ pub fn transcript_file(
         home,
     )?;
     match std::fs::metadata(&path) {
-        Ok(meta) => Ok(Some(SourceId {
-            session_id: session_id.to_owned(),
-            path,
-            dev: meta.dev(),
-            ino: meta.ino(),
-        })),
+        Ok(meta) => {
+            let (dev, ino) = file_identity(&meta);
+            Ok(Some(SourceId {
+                session_id: session_id.to_owned(),
+                path,
+                dev,
+                ino,
+            }))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("resume transcript {}: {error}", path.display())),
     }
@@ -153,29 +156,48 @@ pub fn transcript_file(
 /// Whether the channel's O writer would continue a stored cursor on `source`'s file, as its own
 /// bind names it, rather than read it anew; a store that cannot be read answers nothing.
 pub fn o_reads(channel: u64, source: &SourceId) -> Result<bool, String> {
+    resume_offset(channel, source).map(|offset| offset.is_some())
+}
+
+pub(super) fn resume_offset(channel: u64, source: &SourceId) -> Result<Option<u64>, String> {
     let root = crate::config::runtime_root().ok_or("no runtime root")?;
     let Some(store) = crate::services::tui_o::store::OStore::existing(&root) else {
-        return Ok(false);
+        return Ok(None);
     };
     let path = source.path.display();
     let cursors =
         (store.peek_cursors(channel)).map_err(|error| format!("O cursors of {path}: {error:?}"))?;
-    crate::services::tui_o::writer::claude_cursor_continues(&cursors, source)
+    crate::services::tui_o::writer::claude_resume_offset(&cursors, source)
         .map_err(|error| format!("O cursor of {path}: {error}"))
+}
+
+pub(super) struct ResumedStartClock<'a> {
+    pub(super) now: &'a dyn Fn() -> Instant,
+    pub(super) sleep: &'a dyn Fn(Duration),
+}
+
+impl Default for ResumedStartClock<'_> {
+    fn default() -> Self {
+        Self {
+            now: &Instant::now,
+            sleep: &std::thread::sleep,
+        }
+    }
 }
 
 /// Waits for execution `nonce`'s own resumed start of `session_id`, before any prompt; another
 /// start, a cancel or [`START_WAIT`] passing ends the wait as an error.
-pub(crate) fn await_resumed_start(
+pub(super) fn await_resumed_start(
     starts: &mut tokio::sync::broadcast::Receiver<
         crate::services::claude_tui::hook_server::HookEvent,
     >,
     session_id: &str,
     nonce: &str,
     cancel: Option<&crate::services::provider::CancelToken>,
+    clock: ResumedStartClock<'_>,
 ) -> Result<(), String> {
     use tokio::sync::broadcast::error::TryRecvError;
-    let deadline = Instant::now() + START_WAIT;
+    let deadline = (clock.now)() + START_WAIT;
     loop {
         match starts.try_recv() {
             Ok(event) if resumed_start(&event, session_id, nonce) => return Ok(()),
@@ -183,10 +205,10 @@ pub(crate) fn await_resumed_start(
             Err(TryRecvError::Closed) => return Err("resumed start: hook events closed".into()),
             Err(TryRecvError::Empty) => {}
         }
-        if crate::services::provider::cancel_requested(cancel) || Instant::now() >= deadline {
+        if crate::services::provider::cancel_requested(cancel) || (clock.now)() >= deadline {
             return Err(format!("no resumed start of {session_id} by {nonce}"));
         }
-        std::thread::sleep(EXIT_POLL);
+        (clock.sleep)(EXIT_POLL);
     }
 }
 

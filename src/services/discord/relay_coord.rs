@@ -8,6 +8,14 @@ use poise::serenity_prelude::ChannelId;
 use super::inflight::{InflightTurnState, RelayOwnerKind};
 use crate::services::engine_runtime::relay_state::coord::RelayState;
 
+#[cfg(unix)]
+pub struct SettledTerminal {
+    pub session: String,
+    pub file: (u64, u64),
+    pub epoch: (i64, u64),
+    pub range: (u64, u64),
+}
+
 /// Per-channel coordination for watcher-to-Discord relay emission.
 ///
 /// Shared across watcher-handle replacements, this serializes overlapping
@@ -16,6 +24,8 @@ use crate::services::engine_runtime::relay_state::coord::RelayState;
 /// `InflightTurnState::last_watcher_relayed_offset`.
 pub struct TmuxRelayCoord {
     relay: RelayState,
+    #[cfg(unix)]
+    pub settled_terminal: std::sync::Mutex<Option<SettledTerminal>>,
     /// Cooperative replacement custody stays with the Discord wrapper.
     #[cfg(unix)]
     pub(in crate::services::discord) cancel_handoffs:
@@ -30,6 +40,8 @@ impl TmuxRelayCoord {
         let relay = RelayState::new(channel_id, relay_slot);
         Self {
             relay,
+            #[cfg(unix)]
+            settled_terminal: Default::default(),
             #[cfg(unix)]
             cancel_handoffs,
         }

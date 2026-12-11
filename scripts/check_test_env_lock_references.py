@@ -175,24 +175,44 @@ def calls(path: Path, text: str) -> list[str]:
 def canonical_owners(sources: dict[Path, str]) -> set[str]:
     config = sources[Path("src/config.rs")]
     env = sources[Path("src/config/test_env.rs")]
-    acquire = block(config, r"\bmod\s+test_env_lock\b")
+    test_support_gate = f"#[cfg(any(test,feature={TEST_SUPPORT_FEATURE}))]"
+    config_items, env_items = compact(config), compact(env)
+    if any(test_support_gate + item not in config_items for item in (
+        "pubmodtest_env;", "pubusetest_env::{shared_test_env_lock,test_env_lock};",
+    )):
+        raise ValueError("test_env must have a gated module mount and gated re-export of both lock paths")
+    if any(test_support_gate + item not in env_items for item in (
+        "pubfnshared_test_env_lock(", "pubmodtest_env_lock{",
+    )):
+        raise ValueError("test_env must contain the test-only declarations for the shared lock")
+    if function(env, "shared_test_env_lock") != (
+        "crate::db::postgres::assert_test_lifecycle_lock_not_held_before_env_lock();"
+        "staticLOCK:std::sync::OnceLock<std::sync::Mutex<()>>=std::sync::OnceLock::new();"
+        "LOCK.get_or_init(||std::sync::Mutex::new(()))"
+    ):
+        raise ValueError("shared_test_env_lock must return the canonical mutex after checking lock order")
+    acquire = block(env, r"\bmod\s+test_env_lock\b")
+    acquisition = function(acquire, "acquire_shared_test_env_lock")
+    if not acquisition.startswith("letmutex=super::shared_test_env_lock();") or not re.search(
+        r"letlock=crate::test_support::lock_holder::ENV_LOCK\.hold\(\|\|mutex\.lock\(\)"
+        r"\.unwrap_or_else\(\|(\w+)\|\1\.into_inner\(\)\)\);SharedTestEnvLockGuard\{_lock:lock\}$",
+        acquisition,
+    ):
+        raise ValueError("acquire_shared_test_env_lock must retain the canonical mutex guard")
     setter = block(env, r"\bimpl\s+TestEnvVarGuard\b")
     checks = [
-        (function(config, "shared_test_env_lock"), "LOCK.get_or_init(||std::sync::Mutex::new(()))"),
-        (function(acquire, "acquire_shared_test_env_lock"), "letmutex=super::shared_test_env_lock();"),
-        (function(acquire, "acquire_shared_test_env_lock"), "mutex.lock()"),
-        (function(setter, "set_path"), "letlock=super::test_env_lock::acquire_shared_test_env_lock();"),
+        (function(setter, "set_path"), "letlock=test_env_lock::acquire_shared_test_env_lock();"),
         (function(setter, "set_path"), "_lock:Some(lock)"),
         (function(env, "set_agentdesk_root_for_test"), f"TestEnvVarGuard::set_path({ROOT},path)"),
-        (compact(config), "usetest_env::{TestEnvVarGuard,TestRuntimeRootGuard,set_agentdesk_root_for_test}"),
+        (config_items, "usetest_env::{TestEnvVarGuard,TestRuntimeRootGuard,set_agentdesk_root_for_test}"),
     ]
     declaration = f"#[path={SUPPORT_PATH}]pubmodtest_support;"
-    test_gates = ("#[cfg(test)]", f"#[cfg(any(test,feature={TEST_SUPPORT_FEATURE}))]")
+    test_gates = ("#[cfg(test)]", test_support_gate)
     orchestrator = compact(sources[Path("src/services/turn_orchestrator.rs")])
     if not any(gate + declaration in orchestrator for gate in test_gates):
         raise ValueError("test_support must use the reviewed test-only module source")
     if ROUTINE_EXECUTOR in sources:
-        fixture_mount = f"{test_gates[1]}pubmodtest_support;"
+        fixture_mount = f"{test_support_gate}pubmodtest_support;"
         if fixture_mount not in compact(sources[ROUTINE_EXECUTOR]):
             raise ValueError("routine executor fixtures must use the test-support gate")
     support = sources[SUPPORT_SOURCE]
@@ -208,9 +228,9 @@ def canonical_owners(sources: dict[Path, str]) -> set[str]:
         raise ValueError("lock_test_env must return the verified wrapper guard")
     if not all(expected in actual for actual, expected in checks):
         raise ValueError("canonical owner/turn_orchestrator forwarding contract changed")
-    owners = {f"{CONFIG}::shared_test_env_lock", f"{CONFIG}::test_env_lock::acquire_shared_test_env_lock",
-              f"{SUPPORT}::lock_test_env", f"{SUPPORT}::TEST_ENV_LOCK::lock"}
+    owners = {f"{SUPPORT}::lock_test_env", f"{SUPPORT}::TEST_ENV_LOCK::lock"}
     for prefix in (CONFIG, f"{CONFIG}::test_env"):
+        owners.update((f"{prefix}::shared_test_env_lock", f"{prefix}::test_env_lock::acquire_shared_test_env_lock"))
         owners.update((f"{prefix}::TestEnvVarGuard::set_path", f"{prefix}::set_agentdesk_root_for_test"))
     runtime = block(env, r"\bimpl\s+TestRuntimeRootGuard\b")
     if "letenv=set_agentdesk_root_for_test(root.path());" not in function(runtime, "new") or "_env:env" not in function(runtime, "new"):

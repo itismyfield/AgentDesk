@@ -12,7 +12,7 @@ pub struct DecisionGateConfig {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Features {
-    pub issue_duplicate: FeaturePolicy,
+    pub api: FeaturePolicy,
     pub host_assignment: FeaturePolicy,
     pub routine_precheck: FeaturePolicy,
 }
@@ -47,7 +47,7 @@ impl Default for DecisionGateConfig {
 impl Default for Features {
     fn default() -> Self {
         Self {
-            issue_duplicate: FeaturePolicy {
+            api: FeaturePolicy {
                 enabled: true,
                 deadline_ms: 5000,
             },
@@ -86,15 +86,13 @@ impl<'de> Deserialize<'de> for Features {
         #[derive(Default, Deserialize)]
         #[serde(default)]
         struct Overrides {
-            issue_duplicate: FeatureOverrides,
+            api: FeatureOverrides,
             host_assignment: FeatureOverrides,
             routine_precheck: FeatureOverrides,
         }
         let overrides = Overrides::deserialize(deserializer)?;
         let mut features = Self::default();
-        overrides
-            .issue_duplicate
-            .apply(&mut features.issue_duplicate);
+        overrides.api.apply(&mut features.api);
         overrides
             .host_assignment
             .apply(&mut features.host_assignment);
@@ -108,7 +106,7 @@ impl<'de> Deserialize<'de> for Features {
 impl DecisionGateConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
         for deadline in [
-            self.features.issue_duplicate.deadline_ms,
+            self.features.api.deadline_ms,
             self.features.host_assignment.deadline_ms,
             self.features.routine_precheck.deadline_ms,
         ] {

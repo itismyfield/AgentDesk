@@ -24,6 +24,8 @@ pub(super) fn isolated(test: &str) -> bool {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
         .env(CHILD, test)
+        // current_thread polls the debug B dispatch chain (intake 716K + turn bridge ~650K) on libtest's 2 MiB thread.
+        .env("RUST_MIN_STACK", "8388608")
         .env(
             crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
             "[]",
@@ -244,12 +246,12 @@ impl Fixture {
         config.agents[0].channels = Default::default();
         config.agents[0].channels.insert(
             provider.as_str(),
-            crate::config::AgentChannel::Detailed(crate::config::AgentChannelConfig {
+            crate::config::AgentChannel::Detailed(Box::new(crate::config::AgentChannelConfig {
                 id: Some(id.to_string()),
                 name: Some(primary_name.clone()),
                 runtime: Some("tui".into()),
                 ..Default::default()
-            }),
+            })),
         );
         let mut foreign_agent = config.agents[0].clone();
         foreign_agent.id = "a2-foreign".into();
@@ -257,12 +259,12 @@ impl Fixture {
         foreign_agent.channels = Default::default();
         foreign_agent.channels.insert(
             "codex",
-            crate::config::AgentChannel::Detailed(crate::config::AgentChannelConfig {
+            crate::config::AgentChannel::Detailed(Box::new(crate::config::AgentChannelConfig {
                 id: Some(foreign_channel.to_string()),
                 name: Some(foreign_basis),
                 runtime: Some("tui".into()),
                 ..Default::default()
-            }),
+            })),
         );
         config.agents.push(foreign_agent);
         crate::config_live_reload::install(config.clone());

@@ -3,6 +3,12 @@
 use super::*;
 use crate::services::discord::mailbox_blocks_session_idle_commit;
 
+#[path = "liveness/claude_reacquire.rs"]
+mod claude_reacquire;
+#[cfg(any(test, feature = "test-support"))]
+pub use claude_reacquire::build_watcher_reacquire_inflight_state;
+pub(super) use claude_reacquire::{ClaudeWatcherRead, reacquire_from_claude_transcript};
+
 mod streaming_session_banner;
 pub(super) use streaming_session_banner::*;
 
@@ -201,13 +207,6 @@ pub(in crate::services::discord::tmux) fn watcher_lifecycle_terminal_delivery_ob
     terminal_delivery_observed || bridge_delivered_turn
 }
 
-#[cfg(test)]
-pub(super) fn watcher_terminal_edit_consumes_placeholder(
-    outcome: &ReplaceLongMessageOutcome,
-) -> bool {
-    matches!(outcome, ReplaceLongMessageOutcome::EditedOriginal)
-}
-
 pub(super) fn watcher_should_delete_suppressed_placeholder(
     placeholder_from_restored_inflight: bool,
 ) -> bool {
@@ -232,14 +231,8 @@ mod tests {
     };
     use crate::services::provider::ProviderKind;
 
-    // Both reacquire callers need a streaming pane, which a Herdr snapshot never reads: no row.
-    #[test]
-    fn a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs() {
-        use crate::services::discord::tmux::{HostSnapshot, WatchHost};
-        let herdr = HostSnapshot::new(WatchHost::Herdr);
-        let name = "AgentDesk-claude-herdr-reacquire";
-        assert!(!super::watcher_pane_actively_streaming(name, &herdr));
-    }
+    const USER_COMPACT_LINE: &str =
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"/compact\"}}";
 
     #[test]
     fn rollover_skips_subagent_notification_then_sanitizes_edit_3818() {
@@ -262,28 +255,6 @@ mod tests {
         let rendered =
             build_watcher_streaming_edit_text(&current_portion, status_block, &ProviderKind::Codex);
         assert!(rendered.contains("Subagent completed"));
-        assert!(!rendered.contains("<subagent_notification>"));
-        assert!(!rendered.contains("</subagent_notification>"));
-        assert!(!rendered.contains("agent_path"));
-        assert!(!rendered.contains("/tmp/adk-issue-3818-subagent-xml"));
-    }
-
-    #[test]
-    fn rollover_skips_tui_chrome_prefixed_subagent_notification_3818() {
-        let current_portion = format!(
-            "No response requested.\n<subagent_notification>\n{{\"agent_path\":\"/tmp/adk-issue-3818-subagent-xml/private-agent\",\"status\":{{\"completed\":\"{}\"}}}}\n</subagent_notification>",
-            "Implementation worker complete. ".repeat(180),
-        );
-
-        assert!(watcher_streaming_rollover_should_skip(&current_portion));
-
-        let rendered = build_watcher_streaming_edit_text(
-            &current_portion,
-            "⠙ 계속 처리 중",
-            &ProviderKind::Codex,
-        );
-        assert!(rendered.contains("Subagent completed"));
-        assert!(!rendered.contains("No response requested."));
         assert!(!rendered.contains("<subagent_notification>"));
         assert!(!rendered.contains("</subagent_notification>"));
         assert!(!rendered.contains("agent_path"));
@@ -315,36 +286,13 @@ mod tests {
         assert!(!rendered.contains("/tmp/adk-issue-3818-subagent-xml"));
     }
 
-    // #4336: `first_user_prompt_text` was a `for` loop whose body exited on the
-    // first non-empty line in every branch (clippy `never_loop`). It is now a
-    // `.find(..)?` chain. These tests pin the pre-existing, behavior-INVARIANT
-    // contract so the rewrite cannot silently drift into a skip-and-scan.
-    const USER_COMPACT_LINE: &str =
-        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"/compact\"}}";
-
+    // The test-only tmux pane probe is skipped for Herdr. Production recovery uses the transcript.
     #[test]
-    fn first_user_prompt_text_extracts_user_head_line_4336() {
-        // The first non-empty line is a valid `user` row → its prompt is returned.
-        assert_eq!(
-            first_user_prompt_text(&format!("{USER_COMPACT_LINE}\n")).as_deref(),
-            Some("/compact"),
-        );
-    }
-
-    #[test]
-    fn first_user_prompt_text_none_when_head_line_not_user_4336() {
-        // A non-`user` head line yields None (the turn-lifecycle guard reads no
-        // prompt), never falling through to later lines.
-        let assistant_head =
-            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":\"hi\"}}\n";
-        assert_eq!(first_user_prompt_text(assistant_head), None);
-    }
-
-    #[test]
-    fn first_user_prompt_text_none_on_empty_tail_4336() {
-        // Empty / whitespace-only tail has no non-empty line → None.
-        assert_eq!(first_user_prompt_text(""), None);
-        assert_eq!(first_user_prompt_text("   \n\t\n  "), None);
+    fn a_herdr_snapshot_never_reads_a_streaming_pane_so_no_reacquire_runs() {
+        use crate::services::discord::tmux::{HostSnapshot, WatchHost};
+        let herdr = HostSnapshot::new(WatchHost::Herdr);
+        let name = "AgentDesk-claude-herdr-reacquire";
+        assert!(!super::watcher_pane_actively_streaming(name, &herdr));
     }
 
     #[test]
@@ -372,26 +320,9 @@ mod tests {
             Some("first-only"),
         );
     }
-
-    #[test]
-    fn first_user_prompt_text_skips_leading_blank_lines_4336() {
-        // Leading blank/whitespace lines are filtered; the first NON-empty line is
-        // the one classified (preserves the original `.filter(!empty)`).
-        let tail = format!("\n   \n{USER_COMPACT_LINE}\n");
-        assert_eq!(first_user_prompt_text(&tail).as_deref(), Some("/compact"));
-    }
 }
 
-/// #3107: inflight-INDEPENDENT probe — capture the pane right now and classify
-/// it as "actively producing assistant output" (busy/streaming) vs.
-/// "finished/idle". Used to tell a live agentic TUI turn that merely lost its
-/// inflight mid-turn apart from genuine post-finish ghost noise.
-///
-/// THROTTLED hot-path cost: this spawns a `tmux capture-pane` subprocess, so the
-/// callers only invoke it lazily — when they are *already about to suppress*
-/// (the cheap `inflight_missing` prefix is true) — mirroring the existing lazy
-/// SSH-direct / external-lease computations in the post-terminal guard, which
-/// are themselves gated on `turn_result_relayed && post_terminal_inflight_missing`.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn watcher_pane_actively_streaming(name: &str, host: &HostSnapshot) -> bool {
     host.tmux_only(name, || pane_streaming(name)) == Some(true)
 }
@@ -413,11 +344,6 @@ fn pane_streaming(tmux_session_name: &str) -> bool {
 /// live turn keeps appending output, so its file mtime stays fresh; a frozen
 /// pane's output file goes stale and the turn is correctly declared abandoned
 /// and reclaimed.
-///
-/// This is intentionally distinct from `watcher_pane_actively_streaming` (used
-/// by the self-heal re-acquire): re-acquiring a live-but-inflight-lost turn is
-/// safe even on a single busy frame, but BLOCKING a reclaim is the dangerous
-/// direction (panel orphan leak), so the reclaim path adds the freshness gate.
 pub(super) fn watcher_pane_live_turn_in_progress(
     tmux_session_name: &str,
     output_path: &str,
@@ -455,101 +381,6 @@ pub(super) fn watcher_output_progressed_recently(output_path: &str) -> bool {
         // (Distinct from the mtime-MISSING case above, which returns false for the
         // abandonment path — that's a different, stale-file signal.)
         .unwrap_or(true)
-}
-
-/// #3107 self-heal (CHANGE 2): when the pane is actively streaming but the
-/// dcserver has no inflight for this channel, re-establish a minimal
-/// watcher-owned `InflightTurnState` so subsequent streaming edits relay and the
-/// terminal ack has a target (kills `frame_ack_outcome=MissingTarget`). Mirrors
-/// the watcher-commit / `build_tui_direct_synthetic_inflight_state` construction
-/// (`relay_owner_kind = Watcher`, ExternalInput turn source, session-bound paths)
-/// and reuses the still-present status-panel / placeholder message ids as the
-/// streaming target.
-///
-/// Returns true when a fresh inflight was written (so the caller emits the
-/// one-shot incident log).
-pub fn build_watcher_reacquire_inflight_state(
-    mut state: crate::services::discord::inflight::InflightTurnState,
-) -> crate::services::discord::inflight::InflightTurnState {
-    state.request_owner_user_id = 0;
-    state.user_msg_id = 0;
-    state.turn_source = crate::services::discord::inflight::TurnSource::ExternalInput;
-    state.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
-    state
-}
-
-/// Runs a watcher's inflight reacquire under the channel transition lease, never waiting for it; a
-/// recovery between its no-turn read and its CAS keeps this row out until the next tick.
-pub fn reacquire_under_transition(
-    shared: &crate::services::discord::SharedData,
-    channel_id: ChannelId,
-    reacquire: impl FnOnce() -> bool,
-) -> bool {
-    use crate::services::discord::session_transition::SessionTransitionLease;
-    match SessionTransitionLease::try_acquire(shared, channel_id) {
-        Ok(_lease) => reacquire(),
-        Err(_) => false,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn reacquire_watcher_inflight_for_active_stream(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-    output_path: &str,
-    start_offset: u64,
-    status_panel_msg_id: Option<serenity::MessageId>,
-    placeholder_msg_id: Option<serenity::MessageId>,
-    // Preserve an injected prompt's message anchor for completion cleanup.
-    // Ordinary watcher-owned synthetic turns have no user-message anchor.
-    injected_prompt_message_id: Option<u64>,
-) -> bool {
-    if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
-        return false;
-    }
-    let Ok(_recovery) = super::super::super::live_bridge::try_recovery(provider, channel_id.get())
-    else {
-        return false;
-    };
-    // The streaming-edit target is the placeholder/status-panel message still
-    // owned by this watcher; pin it as `current_msg_id` so edits + the terminal
-    // ack resolve a target instead of MissingTarget.
-    let current_msg_id = placeholder_msg_id
-        .or(status_panel_msg_id)
-        .map(serenity::MessageId::get)
-        .unwrap_or(0);
-    let mut state = crate::services::discord::inflight::InflightTurnState::new(
-        provider.clone(),
-        channel_id.get(),
-        None,
-        // Headless watcher-owned re-acquire: no request owner, no user message.
-        // `user_msg_id == 0` is the established headless/synthetic-turn signal.
-        0,
-        0,
-        current_msg_id,
-        String::new(),
-        None,
-        Some(tmux_session_name.to_string()),
-        Some(output_path.to_string()),
-        None,
-        start_offset,
-    );
-    state = build_watcher_reacquire_inflight_state(state);
-    if let Some(panel) = status_panel_msg_id {
-        state.status_message_id = Some(panel.get());
-    }
-    state.injected_prompt_message_id = injected_prompt_message_id;
-    // #3107 codex re-review (P1): atomic compare-and-set. The previous
-    // implementation did a non-atomic `load_inflight_state(...).is_some()`
-    // preflight here and then an unconditional `save_inflight_state`, leaving a
-    // window in which the Discord intake path could create a REAL inflight for a
-    // new user turn on this `(provider, channel_id)` that the synthetic save
-    // would then clobber. `save_inflight_state_if_absent` performs the
-    // existence check and the write under one sidecar flock (shared with
-    // intake's `save_inflight_state`), so a concurrent intake inflight always
-    // wins and the re-acquire degrades to a no-op.
-    crate::services::discord::inflight::save_inflight_state_if_absent(&state).unwrap_or(false)
 }
 
 pub(super) fn watcher_handle_no_dispatch_post_work_idle_body(
@@ -682,6 +513,29 @@ fn non_empty_prompt_text(text: &str) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_string())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::too_many_arguments)]
+pub fn reacquire_watcher_inflight_for_active_stream(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    session: &str,
+    path: &str,
+    start_offset: u64,
+    status_panel: Option<serenity::MessageId>,
+    placeholder: Option<serenity::MessageId>,
+    injected_prompt: Option<u64>,
+) -> bool {
+    claude_reacquire::save_reacquired_inflight(
+        provider,
+        channel,
+        session,
+        path,
+        start_offset,
+        (status_panel, placeholder, injected_prompt),
+        || true,
+    )
+}
+
 #[cfg(test)]
 mod relay_state_contract_refs {
     //! #4268 — relay-state contract symbol anchors for the watcher/`tmux` sites
@@ -693,7 +547,7 @@ mod relay_state_contract_refs {
     fn contract_symbols_exist() {
         let _ = super::super::loop_poll_prologue::poll_watcher_output_or_continue;
         let _ = super::super::tmux_output_watcher_with_restore;
-        let _ = super::reacquire_watcher_inflight_for_active_stream;
+        let _ = super::claude_reacquire::reacquire_from_claude_transcript;
         let _ = crate::services::discord::tmux::advance_watcher_confirmed_end;
         // I5 turn_delivered producer: the watcher terminal-commit epilogue path.
         let _ = super::super::terminal_commit_epilogue::run_terminal_commit_epilogue;

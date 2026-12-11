@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Iterable
 
 try:
+    from ci.rust_test_sources import workspace_lib_roots
     from rust_lex import StripState, strip_line
     from rust_production import _production_text
 except ModuleNotFoundError:
+    from scripts.ci.rust_test_sources import workspace_lib_roots
     from scripts.rust_lex import StripState, strip_line
     from scripts.rust_production import _production_text
 
@@ -203,16 +205,23 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
     del allowlist
     from ..common import production_rust_files
 
+    workspace_roots = {
+        root for _, root in workspace_lib_roots(common.REPO_ROOT).values()
+    }
+    # A library root declared by a workspace member can already be under src/.
+    sources = set(production_rust_files()) | workspace_roots
+
     findings: list[Finding] = _removed_alias_findings()
-    for path in production_rust_files():
+    for path in sorted(sources):
         rel = rel_posix(path)
-        if not rel.endswith(".rs") or _is_assembly_file(rel):
+        if _is_assembly_file(rel) or common.is_test_rs(path):
             continue
         # Unreadable sources raise instead of reading as zero references.
         if not PREFILTER.search(path.read_text(encoding="utf-8")):
             continue
         text = _production_text(path)
-        for offset, reference in _server_reference_offsets(text, is_root=rel in ROOT_FILES):
+        is_root = rel in ROOT_FILES or path in workspace_roots
+        for offset, reference in _server_reference_offsets(text, is_root=is_root):
             findings.append(
                 Finding(
                     rule=BACKFLOW_RULE,

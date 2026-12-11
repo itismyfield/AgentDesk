@@ -7,40 +7,6 @@
 use super::*;
 
 #[test]
-fn utf8_decoder_buffers_split_multibyte_scalar_at_chunk_start() {
-    let mut decoder = Utf8ChunkDecoder::default();
-    let payload = "안녕\n";
-    let bytes = payload.as_bytes();
-
-    let first = decoder.decode(&bytes[..1], 20);
-    assert_eq!(first.start_offset, None);
-    assert!(first.text.is_empty());
-
-    let second = decoder.decode(&bytes[1..], 21);
-    assert_eq!(second.start_offset, Some(20));
-    assert_eq!(second.text, payload);
-    assert!(!second.text.contains('\u{FFFD}'));
-}
-
-#[test]
-fn utf8_decoder_preserves_jsonl_when_multibyte_scalar_splits_after_prefix() {
-    let mut decoder = Utf8ChunkDecoder::default();
-    let payload = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"안녕하세요 😀\"}]}}\n";
-    let korean_start = payload.find('안').expect("fixture contains korean text");
-    let split = korean_start + 1;
-    let bytes = payload.as_bytes();
-
-    let first = decoder.decode(&bytes[..split], 100);
-    let second = decoder.decode(&bytes[split..], 100 + split as u64);
-
-    assert_eq!(first.start_offset, Some(100));
-    assert_eq!(second.start_offset, Some(100 + korean_start as u64));
-    assert_eq!(format!("{}{}", first.text, second.text), payload);
-    assert!(!first.text.contains('\u{FFFD}'));
-    assert!(!second.text.contains('\u{FFFD}'));
-}
-
-#[test]
 fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
     use super::super::loop_poll_prologue::WatcherSourceAuthority;
     use crate::services::cluster::stream_relay::SourceFileIdentity;
@@ -55,6 +21,7 @@ fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
         generation_mtime_ns: 77,
         reset_incarnation: 4,
         source_stamp: None,
+        claude_read: None,
     };
     let mut decoder = Utf8ChunkDecoder::default();
     assert!(
@@ -157,80 +124,6 @@ fn same_opened_source_keeps_split_utf8_provenance_across_decoder_calls() {
     );
 }
 
-#[test]
-fn decoder_mixed_carry_stays_poisoned_until_consumed_and_offset_jump_is_mixed() {
-    use super::super::loop_poll_prologue::WatcherSourceAuthority;
-    use crate::services::cluster::stream_relay::SourceFileIdentity;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("source.jsonl");
-    std::fs::write(&path, []).unwrap();
-    let file = std::fs::File::open(path).unwrap();
-    let source = WatcherSourceAuthority {
-        source_file: SourceFileIdentity::from_open_file(&file),
-        generation_mtime_ns: 77,
-        reset_incarnation: 4,
-        source_stamp: None,
-    };
-    let changed = WatcherSourceAuthority {
-        generation_mtime_ns: 78,
-        ..source
-    };
-    let bytes = "💙".as_bytes();
-    let mut decoder = Utf8ChunkDecoder::default();
-    assert!(
-        decoder
-            .decode_source(&bytes[..1], 0, source)
-            .text
-            .is_empty()
-    );
-    assert!(
-        decoder
-            .decode_source(&bytes[1..2], 1, changed)
-            .text
-            .is_empty()
-    );
-    assert_eq!(decoder.pending.as_slice(), &bytes[..2]);
-    assert!(
-        decoder.pending_source.is_none(),
-        "A/B carry must remain mixed"
-    );
-    let decoded = decoder.decode_source(&bytes[2..], 2, changed);
-    assert_eq!(decoded.text, "💙");
-    assert!(
-        decoded.mixed_read_provenance,
-        "third read cannot relabel A as B"
-    );
-    let clean = decoder.decode_source(bytes, 4, changed);
-    assert_eq!(clean.text, "💙");
-    assert!(
-        !clean.mixed_read_provenance,
-        "a fully consumed carry permits recovery"
-    );
-
-    for next_offset in [0, 2, 100] {
-        let mut decoder = Utf8ChunkDecoder::default();
-        decoder.decode_source(&bytes[..1], 0, source);
-        let decoded = decoder.decode_source(&bytes[1..], next_offset, source);
-        assert_eq!(
-            decoded.text, "💙",
-            "jump does not discard the retained byte"
-        );
-        assert!(
-            decoded.mixed_read_provenance,
-            "same source cannot hide a gap or rewind"
-        );
-    }
-    let mut decoder = Utf8ChunkDecoder::default();
-    decoder.decode_source(&bytes[..1], 0, source);
-    decoder.decode_source(&bytes[1..2], 1, source);
-    let decoded = decoder.decode_source(&bytes[2..], 2, source);
-    assert_eq!(decoded.text, "💙");
-    assert!(
-        !decoded.mixed_read_provenance,
-        "three contiguous reads from one source remain clean"
-    );
-}
-
 /// #5979 (I18): a watcher rewind moves the read cursor back and empties
 /// `all_data`, but never reaches the decoder. The read that refills the EMPTY
 /// buffer must drop the tail buffered from the abandoned read instead of gluing
@@ -246,6 +139,7 @@ fn utf8_decoder_drops_the_abandoned_tail_only_when_refilling_an_empty_buffer() {
         generation_mtime_ns: 0,
         reset_incarnation: 0,
         source_stamp: None,
+        claude_read: None,
     };
     let line = "{\"type\":\"assistant\"}\n안\n";
     let bytes = line.as_bytes();

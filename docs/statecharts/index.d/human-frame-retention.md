@@ -1,0 +1,2 @@
+key: human-frame-retention
+| `human-frame-retention` injected-frame retention and channel views (#8471) | `6dd98b294f` | RetentionCurrent (no prune, one file revision) and RetentionAgeOnly (time-only cap) are expected RED | 3 cfg: settled evidence is pruned once its transcript is gone or idle 7 days with no live reader; another channel's write keeps this channel's view. See [report](human-frame-retention/frame-retention.report.md). |

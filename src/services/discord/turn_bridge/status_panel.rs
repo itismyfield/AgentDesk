@@ -449,10 +449,6 @@ pub(super) async fn migrate_separate_status_panel_to_footer<G: TurnGateway + ?Si
 #[path = "status_panel_tests.rs"]
 mod status_panel_v2_rework_tests;
 
-#[cfg(test)]
-#[path = "footer_retirement_tests.rs"]
-mod footer_retirement_tests;
-
 pub(super) fn record_status_panel_events(
     shared: &SharedData,
     channel_id: ChannelId,

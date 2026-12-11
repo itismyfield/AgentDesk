@@ -78,6 +78,7 @@ pub(super) fn answer(state: &mut ChannelMailboxState, channel_id: ChannelId, req
     let finish = episode_identity::FinishIfMatches {
         expected_actor: None,
         preserve_queue: false,
+        commit: None,
         expected_user_message_id: release.anchor,
         active_started_before: Some(release.started_before),
         turn_nonce_guard: episode_identity::TurnNonceGuard::exact(Some(release.nonce)),

@@ -23,6 +23,7 @@ use std::os::unix::fs::PermissionsExt;
 mod dead_bound;
 #[path = "provider_dispatch_herdr_http_start_tests.rs"]
 mod http_start;
+pub(in crate::services::discord::router::message_handler) use http_start::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
 mod missing_input;
 
@@ -142,6 +143,7 @@ struct Intake {
     shared: Arc<SharedData>,
     mailbox: ChannelMailboxHandle,
     runtime: tokio::runtime::Runtime,
+    writer_runtime: Option<tokio::runtime::Runtime>,
     hosts: Vec<ManagedWriterHandle>,
     alarms: Alarms,
     posts: Arc<Posts>,
@@ -270,35 +272,11 @@ fn assert_idle_source(
 }
 
 impl Intake {
-    fn new(fx: &Fixture, started: &Started) -> Self {
-        Self::with_engine(fx, started, None)
-    }
-
-    fn with_engine(
-        fx: &Fixture,
-        started: &Started,
-        engine: Option<crate::engine::PolicyEngine>,
-    ) -> Self {
-        assert_eq!(
-            started.hook(
-                fx,
-                "Stop",
-                &json!({"session_id":started.session,"transcript_path":started.path}),
-            ),
-            202,
-            "the first native terminal's authentic Stop verifies the completed registration"
-        );
-        Self::with_launch(
-            fx,
-            started,
-            ExpectedPin::Verified,
-            Arc::default(),
-            (false, None),
-            engine,
-        )
-    }
-
     fn new_thread(fx: &Fixture, started: &Started, parent: u64) -> Self {
+        Self::thread(fx, started, parent, true)
+    }
+
+    fn thread(fx: &Fixture, started: &Started, parent: u64, cache_name: bool) -> Self {
         assert_eq!(
             started.hook(
                 fx,
@@ -312,8 +290,8 @@ impl Intake {
             started,
             ExpectedPin::Verified,
             Arc::default(),
-            (false, Some(parent)),
-            None,
+            (false, Some((parent, cache_name))),
+            (None, None),
         )
     }
 
@@ -327,7 +305,14 @@ impl Intake {
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
     ) -> Self {
-        Self::with_launch(fx, started, expected, output_gate, (false, None), None)
+        Self::with_launch(
+            fx,
+            started,
+            expected,
+            output_gate,
+            (false, None),
+            (None, None),
+        )
     }
 
     fn with_launch(
@@ -335,8 +320,11 @@ impl Intake {
         started: &Started,
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
-        (launch, thread_parent): (bool, Option<u64>),
-        engine: Option<crate::engine::PolicyEngine>,
+        (launch, thread): (bool, Option<(u64, bool)>),
+        (engine, writer_runtime): (
+            Option<crate::engine::PolicyEngine>,
+            Option<tokio::runtime::Runtime>,
+        ),
     ) -> Self {
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
@@ -368,6 +356,8 @@ impl Intake {
         std::fs::write(&started.path, records.join("\n") + "\n").unwrap();
         let live_guard = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
         let label = fx.logical().strip_prefix("AgentDesk-claude-").unwrap();
+        let thread_parent = thread.map(|(parent, _)| parent);
+        let cached_name = thread.is_none_or(|(_, cached)| cached);
         let configured_channel = thread_parent.unwrap_or(CHANNEL);
         let configured_name = thread_parent.map_or(label, |_| THREAD_PARENT_NAME);
         let provider_default = if thread_parent.is_some() {
@@ -378,7 +368,8 @@ impl Intake {
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {}, "providers": {"claude": {"runtime": provider_default}},
             "agents": [{"id": "busy-entry", "name": "Busy entry", "provider": "claude",
-                "channels": {"claude": {"id": configured_channel.to_string(), "name": configured_name, "runtime": "tui"}}}],
+                "channels": {"claude": {"id": configured_channel.to_string(), "name": configured_name,
+                    "runtime": "tui", "workspace": (!cached_name).then(|| fx.cwd.path())}}}],
             "cluster": {"instance_id": NODE}, "runtime": {"herdr_turn_enabled": true},
             "session_hosts": {"herdr": {
                 "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
@@ -395,9 +386,14 @@ impl Intake {
             std::ffi::OsStr::new("disabled"),
         );
         let tmux = fx.cwd.path().join("tmux");
+        let missing = if cached_name {
+            "fixture has no tmux host"
+        } else {
+            "can't find session: fixture"
+        };
         std::fs::write(
             &tmux,
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/i8114-tmux.calls\"\necho 'fixture has no tmux host' >&2\nexit 1\n",
+            format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/i8114-tmux.calls\"\necho \"{missing}\" >&2\nexit 1\n"),
         )
         .unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -444,7 +440,7 @@ impl Intake {
             .build()
             .unwrap();
         let boot_guard = test_override::force_boot(boot);
-        let (shared, mailbox, hosts, server, api, alarms, posts, mock) = runtime.block_on(async {
+        let (shared, parts, server, api, alarms, posts, mock, canonical_key) = runtime.block_on(async {
             let api = discord::admin_host_guard::tests::Recorder::start().await;
             let mock = discord_mock::DiscordMockState::new();
             mock.allow_channel(CHANNEL);
@@ -487,21 +483,25 @@ impl Intake {
                 .set("busy-entry-token".into())
                 .unwrap();
             let channel = ChannelId::new(CHANNEL);
-            discord::host_defer_gate::tests::map_channel(&shared, channel, label).await;
-            {
+            let canonical_key = if cached_name {
+                discord::host_defer_gate::tests::map_channel(&shared, channel, label).await;
                 let mut core = shared.core.lock().await;
                 let session = core.sessions.get_mut(&channel).unwrap();
                 session.current_path = Some(fx.cwd.path().display().to_string());
                 session.session_id = Some(started.session.clone());
-            }
-            let canonical_key = discord::adk_session::build_adk_session_key(
-                &shared, channel, &ProviderKind::Claude, None,
-            ).await.expect("the mapped channel has its actual session key");
-            let changed = sqlx::query(
-                "UPDATE sessions SET session_key=$1 WHERE provider='claude' AND channel_id=$2 AND discord_token_hash=$3",
-            ).bind(&canonical_key).bind(CHANNEL.to_string()).bind(TOKEN)
-                .execute(&fx.pool).await.unwrap();
-            assert_eq!(changed.rows_affected(), 1, "the canonical key names the launched fixture row");
+                drop(core);
+                let key = discord::adk_session::build_adk_session_key(
+                    &shared, channel, &ProviderKind::Claude, None,
+                ).await.expect("the mapped channel has its actual session key");
+                let changed = sqlx::query(
+                    "UPDATE sessions SET session_key=$1 WHERE provider='claude' AND channel_id=$2 AND discord_token_hash=$3",
+                ).bind(&key).bind(CHANNEL.to_string()).bind(TOKEN)
+                    .execute(&fx.pool).await.unwrap();
+                assert_eq!(changed.rows_affected(), 1, "the canonical key names the launched fixture row");
+                key
+            } else {
+                session_key(&fx.owner)
+            };
             let source = source_id_for(&started.session, &started.path).unwrap();
             let io = TestHost::new([(CHANNEL, source)]);
             *io.legacy.lock().unwrap() = Some(Arc::new(DeliveredLegacy {
@@ -522,45 +522,51 @@ impl Intake {
                 gate: gate.clone(),
                 readiness: host::process_readiness(),
             };
-            let hosts = http_start::start_writer(parts, output_gate);
-            assert_eq!(hosts.len(), 1, "the fixture starts a real O writer");
-            gate.acquired();
-            tokio::time::timeout(LIMIT, async {
-                while !host::channel_accepts(CHANNEL) {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "the O writer resumes its source: {:?}",
-                    alarms.0.lock().unwrap()
-                )
-            });
-            assert_eq!(discord::adk_session::turn_session_key(&shared, channel, &ProviderKind::Claude).await,
-                Some(canonical_key.clone()));
-            let host = crate::services::turn_host::for_turn(Some(&fx.pool), &ProviderKind::Claude,
-                CHANNEL, Some(&canonical_key)).await;
-            assert!(matches!(host, crate::services::turn_host::TurnHost::Herdr(ref plan)
+            (shared, parts, server, api, alarms, posts, mock, canonical_key)
+        });
+        let hosts = writer_runtime
+            .as_ref()
+            .unwrap_or(&runtime)
+            .block_on(ready_writer(parts, output_gate, &alarms));
+        let mailbox = runtime.block_on(async {
+            let channel = ChannelId::new(CHANNEL);
+            assert_eq!(
+                discord::adk_session::turn_session_key(&shared, channel, &ProviderKind::Claude)
+                    .await,
+                cached_name.then(|| canonical_key.clone())
+            );
+            let host = crate::services::turn_host::for_turn(
+                Some(&fx.pool),
+                &ProviderKind::Claude,
+                CHANNEL,
+                Some(&canonical_key),
+            )
+            .await;
+            assert!(
+                matches!(host, crate::services::turn_host::TurnHost::Herdr(ref plan)
                 if plan.row.as_ref().is_some_and(|row| matches!(&row.record,
                     HostedRecord::Known(record) if record.state == HostedState::Bound
                         && record.owner.logical_key == fx.logical()))),
-                "the real turn judge resolves the canonical row as the same Bound Herdr pane");
+                "the real turn judge resolves the canonical row as the same Bound Herdr pane"
+            );
             match expected {
                 ExpectedPin::Verified => assert_idle_source(fx, started, &shared, &host),
-                ExpectedPin::Registered => assert_registered_source_unverified(fx, started, &shared, &host),
+                ExpectedPin::Registered => {
+                    assert_registered_source_unverified(fx, started, &shared, &host)
+                }
             }
             let mailbox = shared.mailbox(channel);
             let pending =
                 discord::queue_persistence_context(&shared, &ProviderKind::Claude, channel);
             mailbox.v2_ensure_channel(&pending, channel).await.unwrap();
             assert_eq!(mailbox.has_active_turn().await, Ok(false));
-            (shared, mailbox, hosts, server, api, alarms, posts, mock)
+            mailbox
         });
         Self {
             shared,
             mailbox,
             runtime,
+            writer_runtime,
             hosts,
             server,
             alarms,
@@ -665,25 +671,19 @@ impl Drop for Intake {
                 actor.mark_completion_cleanup();
                 actor.cancelled.store(true, Ordering::SeqCst);
             }
-            use crate::services::discord::queue_io::input_owner::held_watch;
-            held_watch::arm(
-                CHANNEL,
-                Box::new(|| crate::services::claude_tui::busy_inject::Screen::Gone),
-            );
-            let (_, ended) = held_watch::watch_observed(source_retry_drive(self), MESSAGE);
-            let ended = tokio::time::timeout(LIMIT, ended).await.unwrap().unwrap();
-            assert_eq!(
-                ended.verdict,
-                held_watch::Verdict::End,
-                "the fixture ends its global channel watch before dropping its runtime"
-            );
-            for handle in hosts {
-                tokio::time::timeout(LIMIT, handle.stop_and_join())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            }
         });
+        self.writer_runtime
+            .as_ref()
+            .unwrap_or(&self.runtime)
+            .block_on(async {
+                for handle in hosts {
+                    crate::test_support::wait::await_within(handle.stop_and_join(), LIMIT)
+                        .await
+                        .unwrap();
+                }
+            });
+        let drive = source_retry_drive(self);
+        crate::services::discord::queue_io::input_owner::held_watch::discard_for_test(&drive);
         self.server.abort();
     }
 }
@@ -693,6 +693,7 @@ mod late_tests;
 
 #[path = "provider_dispatch_herdr_busy_running_tests.rs"]
 mod running_tests;
+use running_tests::ready_writer;
 
 #[test]
 fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
@@ -1054,41 +1055,36 @@ async fn wait_for_idle_turn_to_unwind(intake: &Intake) {
 }
 
 async fn idle_turn_unwound(intake: &Intake, message: u64) {
-    let mut completions =
-        crate::services::discord::turn_completion_events::subscribe_turn_completion_events(
-            &intake.shared,
-        );
     wait_for_idle_turn_to_unwind(intake).await;
     use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
-    let settlement = crate::test_support::wait::await_within(
-        async {
-            loop {
-                let history = Registry::runtime().unwrap();
-                if let Some(input) = history
-                    .native_classification_registrations()
-                    .unwrap()
-                    .into_iter()
-                    .find(|r| {
-                        r.ticket.channel_id == CHANNEL
-                            && r.ticket.key["identity"]["primary"] == message
-                    })
-                {
-                    let settlement = history
-                        .native_settlement(&input.namespace, &input.ticket)
-                        .unwrap();
-                    if settlement.cleanup_complete {
-                        break settlement;
-                    }
-                }
-                completions
-                    .recv()
-                    .await
-                    .expect("native completion bus remains open");
+    // A cleanup acknowledgment after the row and actor are gone need not emit a completion.
+    let settlement = crate::test_support::wait::poll_within(
+        async || {
+            let history = Registry::runtime().unwrap();
+            let input = history
+                .native_classification_registrations()
+                .unwrap()
+                .into_iter()
+                .find(|r| {
+                    r.ticket.channel_id == CHANNEL && r.ticket.key["identity"]["primary"] == message
+                })
+                .ok_or_else(|| format!("native input {message} is not registered"))?;
+            let settlement = history
+                .native_settlement(&input.namespace, &input.ticket)
+                .unwrap();
+            if settlement.cleanup_complete {
+                Ok(settlement)
+            } else {
+                Err(format!(
+                    "native cleanup for {message} is pending: {settlement:?}"
+                ))
             }
         },
-        crate::test_support::wait::WAIT_CAP,
+        LIMIT,
+        "native cleanup",
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(
         settlement.outcome.unwrap().disposition,
         Disposition::Executed
@@ -1498,11 +1494,8 @@ fn a_pinless_held_input_wakes_on_idle_proof_without_another_hook_pg() {
     drop(registry);
 }
 
-#[path = "provider_dispatch_idle_compaction_tests.rs"]
-mod idle_compaction_tests;
-
-#[path = "provider_dispatch_restart_reply_tests.rs"]
-mod restored_reply_tests;
-
 #[path = "provider_dispatch_restart_unrestorable_tests.rs"]
 mod unrestorable_tests;
+
+#[path = "provider_dispatch_idle_compaction_tests.rs"]
+mod idle_compaction_tests;

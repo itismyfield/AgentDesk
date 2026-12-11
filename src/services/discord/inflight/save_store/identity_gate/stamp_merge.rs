@@ -66,10 +66,18 @@ pub(super) fn merge_stream_response_progress(
     let (local_body, local_offset) = local;
     let (durable_body, durable_offset) = durable;
     if local == before {
-        return Some((durable_body.to_string(), durable_offset, "before_eq_local"));
+        return Some((
+            durable_body.to_string(),
+            normalize_response_sent_offset(durable_body, durable_offset),
+            "before_eq_local",
+        ));
     }
     if durable == before {
-        return Some((local_body.to_string(), local_offset, "before_eq_durable"));
+        return Some((
+            local_body.to_string(),
+            normalize_response_sent_offset(local_body, local_offset),
+            "before_eq_durable",
+        ));
     }
     merge_forward_response_progress((durable_body, durable_offset), (local_body, local_offset))
         .map(|(body, offset)| (body, offset, "prefix_merge"))

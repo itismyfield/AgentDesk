@@ -15,7 +15,7 @@ import sys
 import time
 import urllib.request
 
-from . import channel_lock, companion, inbox, publication, runner
+from . import channel_lock, companion, inbox, plan, publication, runner
 from .store import read_json
 
 
@@ -89,7 +89,10 @@ def tick(config_path, now=None):
             publication.heartbeat(state, config, now)
         return {"status": "DEFERRED_DEPLOY"}
     try:
-        seen = identity(host, detail(host["base_url"]))
+        observed = detail(host["base_url"])
+        # An Antigravity cell only takes the deployed head here; its run identity is the test instance's own.
+        seen = ({"head": observed["release_source"]["deployed_repo_head"]} if plan.agy_cell(config)
+                else identity(host, observed))
     except (OSError, ValueError, KeyError, TypeError):
         # No heartbeat: an unobservable server must surface as a stale supervisor, not a kept result.
         return {"status": "HOST_UNAVAILABLE"}

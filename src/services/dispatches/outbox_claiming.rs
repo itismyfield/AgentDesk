@@ -13,10 +13,15 @@ use crate::db::dispatches::outbox::{
     select_pending_dispatch_outbox_claim_candidates_pg,
     select_stale_dispatch_outbox_claim_owner_candidates_pg, update_dispatch_outbox_claim_owner_pg,
 };
+use crate::logging::pg_census;
 use crate::services::cluster::node_registry::CapabilityRouteDecision;
 use crate::services::dispatches::routing_constraint::{
     RoutingDispatch, RoutingEngine, RoutingEngineDecision,
 };
+
+use super::{cluster_default_required_capabilities, effective_required_capabilities};
+
+const CLAIM_PATH: &str = "dispatch_outbox.claim";
 
 pub(crate) async fn claim_pending_dispatch_outbox_batch_pg(
     pool: &PgPool,
@@ -34,6 +39,10 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
     claim_owner: &str,
     cluster_config: &crate::config::ClusterConfig,
 ) -> Vec<DispatchOutboxRow> {
+    let failure = || {
+        pg_census::record_outcome(CLAIM_PATH, "failed");
+        Vec::new()
+    };
     let lease_ttl_secs = cluster_config.lease_ttl_secs.max(1);
     let mut worker_nodes = match crate::services::cluster::node_registry::list_worker_nodes(
         pool,
@@ -55,15 +64,14 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
         .iter()
         .find(|node| node.get("instance_id").and_then(|value| value.as_str()) == Some(claim_owner))
         .cloned();
-    let routing_config = &cluster_config.dispatch_routing;
-    let cluster_default = cluster_default_required_capabilities(routing_config);
+    let cluster_default = cluster_default_required_capabilities(&cluster_config.dispatch_routing);
     let routing_engine = RoutingEngine::from_cluster_config(cluster_config);
 
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
         Err(error) => {
             tracing::warn!("[dispatch-outbox] failed to begin postgres claim transaction: {error}");
-            return Vec::new();
+            return failure();
         }
     };
 
@@ -73,26 +81,15 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
             Err(error) => {
                 tracing::warn!("[dispatch-outbox] failed to select postgres outbox rows: {error}");
                 let _ = tx.rollback().await;
-                return Vec::new();
+                return failure();
             }
         };
 
     let mut pending = Vec::new();
     for candidate in candidates {
-        let dispatch_required = candidate.required_capabilities.clone();
-        let routing_origin: &'static str =
-            if non_empty_required_capabilities(dispatch_required.as_ref()).is_some() {
-                "dispatch"
-            } else if cluster_default.is_some() {
-                "cluster_default"
-            } else {
-                "none"
-            };
-        let effective_required: Option<Value> = match routing_origin {
-            "dispatch" => dispatch_required.clone(),
-            "cluster_default" => cluster_default.clone(),
-            _ => None,
-        };
+        let dispatch_required = &candidate.required_capabilities;
+        let (effective_required, routing_origin) =
+            effective_required_capabilities(dispatch_required.as_ref(), cluster_default.as_ref());
 
         let dispatch = RoutingDispatch::new(
             candidate.dispatch_id.clone(),
@@ -153,7 +150,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                 );
                 let Ok(()) = record_routing_diagnostics_pg(&mut tx, &candidate, &diagnostics).await
                 else {
-                    return Vec::new();
+                    return failure();
                 };
                 continue;
             }
@@ -200,7 +197,7 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                 );
                 let Ok(()) = record_routing_diagnostics_pg(&mut tx, &candidate, &diagnostics).await
                 else {
-                    return Vec::new();
+                    return failure();
                 };
                 continue;
             }
@@ -216,12 +213,12 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
                         error = %error,
                         "[dispatch-outbox] failed to claim postgres outbox row; dropping the batch"
                     );
-                    return Vec::new();
+                    return failure();
                 }
             };
 
         pending.push(candidate.into_outbox_row(claim_owner.to_string(), claimed_at));
-        increment_active_dispatch_count(&mut worker_nodes, claim_owner);
+        super::increment_active_dispatch_count(&mut worker_nodes, claim_owner);
         if pending.len() >= 5 {
             break;
         }
@@ -229,9 +226,15 @@ pub(crate) async fn claim_pending_dispatch_outbox_batch_with_cluster_config_pg(
 
     if let Err(error) = tx.commit().await {
         tracing::warn!("[dispatch-outbox] failed to commit postgres outbox claims: {error}");
-        return Vec::new();
+        return failure();
     }
 
+    let outcome = if pending.is_empty() {
+        "success_empty"
+    } else {
+        "claimed_batch"
+    };
+    pg_census::record_outcome(CLAIM_PATH, outcome);
     pending.sort_by_key(|row| row.0);
     pending
 }
@@ -246,8 +249,7 @@ pub(crate) async fn reassign_stale_dispatch_outbox_claim_owners_with_cluster_con
         stale_threshold_secs as u64,
     )
     .await?;
-    let routing_config = &cluster_config.dispatch_routing;
-    let cluster_default = cluster_default_required_capabilities(routing_config);
+    let cluster_default = cluster_default_required_capabilities(&cluster_config.dispatch_routing);
     let routing_engine = RoutingEngine::from_cluster_config(cluster_config);
     let mut tx = pool
         .begin()
@@ -263,20 +265,9 @@ pub(crate) async fn reassign_stale_dispatch_outbox_claim_owners_with_cluster_con
 
     let mut reassigned = 0usize;
     for candidate in candidates {
-        let dispatch_required = candidate.required_capabilities.clone();
-        let routing_origin: &'static str =
-            if non_empty_required_capabilities(dispatch_required.as_ref()).is_some() {
-                "dispatch"
-            } else if cluster_default.is_some() {
-                "cluster_default"
-            } else {
-                "none"
-            };
-        let effective_required: Option<Value> = match routing_origin {
-            "dispatch" => dispatch_required.clone(),
-            "cluster_default" => cluster_default.clone(),
-            _ => None,
-        };
+        let dispatch_required = &candidate.required_capabilities;
+        let (effective_required, routing_origin) =
+            effective_required_capabilities(dispatch_required.as_ref(), cluster_default.as_ref());
 
         let (new_owner, routing_decision) = if let Some(required) = effective_required.as_ref() {
             let dispatch =
@@ -331,26 +322,6 @@ pub(crate) async fn reassign_stale_dispatch_outbox_claim_owners_with_cluster_con
         .await
         .map_err(|error| format!("commit stale claim-owner reassignment tx: {error}"))?;
     Ok(reassigned)
-}
-
-fn cluster_default_required_capabilities(
-    routing: &crate::config::ClusterDispatchRoutingConfig,
-) -> Option<Value> {
-    if routing.default_preferred_labels.is_empty() {
-        None
-    } else {
-        Some(serde_json::json!({
-            "preferred": { "labels": routing.default_preferred_labels.clone() }
-        }))
-    }
-}
-
-fn non_empty_required_capabilities(required: Option<&Value>) -> Option<&Value> {
-    match required {
-        None | Some(Value::Null) => None,
-        Some(Value::Object(map)) if map.is_empty() => None,
-        Some(required) => Some(required),
-    }
 }
 
 fn node_concurrency_caps_configured(cluster_config: &crate::config::ClusterConfig) -> bool {
@@ -420,23 +391,6 @@ fn routing_constraints_configured_for_unqualified_dispatch(
             .constraints
             .iter()
             .any(|name| name != crate::config::NOOP_CONSTRAINT_NAME)
-}
-
-fn increment_active_dispatch_count(worker_nodes: &mut [Value], instance_id: &str) {
-    let Some(node) = worker_nodes
-        .iter_mut()
-        .find(|node| node.get("instance_id").and_then(Value::as_str) == Some(instance_id))
-    else {
-        return;
-    };
-    let active = node
-        .get("active_dispatch_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .saturating_add(1);
-    if let Some(object) = node.as_object_mut() {
-        object.insert("active_dispatch_count".to_string(), json!(active));
-    }
 }
 
 pub(crate) fn capability_decision_for_claim_owner(

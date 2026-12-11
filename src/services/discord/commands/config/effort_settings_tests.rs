@@ -142,38 +142,69 @@ fn codex_effort_persists_and_restores_on_its_channel() {
     });
 }
 
+#[cfg(unix)]
 #[test]
-fn legacy_five_levels_restore() {
-    fixture(|shared, channel, _| {
+fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
+    use crate::services::claude::capability_probe::tests::{answer, stand_in};
+    use crate::services::discord::host_defer_gate::tests::map_channel;
+
+    fixture(|shared, channel, home| {
+        let local =
+            crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]);
+        let command = tempfile::tempdir().unwrap();
+        let cli = stand_in(command.path(), &answer(true, true, true));
+        let _bin =
+            TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli);
         runtime().block_on(async {
-            for level in ["low", "medium", "high", "xhigh", "max"] {
-                shared
-                    .settings
-                    .write()
+            let provider = ProviderKind::Claude;
+            map_channel(shared, channel, "herdr-ultra").await;
+            shared
+                .core
+                .lock()
+                .await
+                .sessions
+                .get_mut(&channel)
+                .unwrap()
+                .current_path = Some(home.display().to_string());
+            shared
+                .overrides
+                .model_overrides
+                .insert(channel, "claude-opus-4-8".into());
+            assert_eq!(
+                effort_entry_choices(shared, &provider, channel, "u").await,
+                ["ultra"]
+            );
+            let notice = super::super::tui_passthrough::effort_save_notice;
+            let saved = notice(shared, TOKEN, channel, &provider, "ultra").await;
+            assert!(
+                saved.contains("다음 Claude TUI 기동부터 적용합니다"),
+                "{saved}"
+            );
+            assert_eq!(
+                channel_effort_level(shared, &provider, channel)
                     .await
-                    .channel_effort_levels
-                    .insert(channel.to_string(), level.into());
-                assert_eq!(
-                    channel_effort_level(shared, &ProviderKind::Claude, channel)
-                        .await
-                        .as_deref(),
-                    Some(level)
-                );
-            }
-            for raw in ["ultracode", "ULTRA", "invalid"] {
-                shared
-                    .settings
-                    .write()
+                    .as_deref(),
+                Some("ultra")
+            );
+
+            std::fs::write(command.path().join("answer"), answer(true, false, false)).unwrap();
+            shared
+                .overrides
+                .model_overrides
+                .insert(channel, "claude-sonnet-4-6".into());
+            assert!(
+                effort_entry_choices(shared, &provider, channel, "u")
                     .await
-                    .channel_effort_levels
-                    .insert(channel.to_string(), raw.into());
-                assert_eq!(
-                    channel_effort_level(shared, &ProviderKind::Claude, channel).await,
-                    None,
-                    "{raw}"
-                );
-            }
-        })
+                    .is_empty()
+            );
+            assert!(
+                validate_effort_entry(shared, &provider, channel, "ultra")
+                    .await
+                    .is_err()
+            );
+        });
     });
 }
 
@@ -368,53 +399,6 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
             assert_eq!(level.map(String::as_str), Some("ultra"));
         })
     });
-}
-
-/// `/effort` restarts only a Herdr Codex TUI channel; a Herdr Claude pane takes the level in place.
-#[cfg(unix)]
-#[test]
-fn only_a_herdr_codex_tui_channel_restarts_for_effort() {
-    let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut config = crate::config::Config::default();
-    for provider in ["claude", "codex"] {
-        let hosted = crate::config::ProviderConfig {
-            tui_hosting: Some(true),
-            ..Default::default()
-        };
-        config.providers.insert(provider.into(), hosted);
-    }
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let default = crate::config::Config::default();
-            crate::services::provider_hosting::install_provider_hosting_config(&default);
-        }
-    }
-    let _restore = Restore;
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
-    let channel = serenity::ChannelId::new(821_740);
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("node-a"), &[(channel.get(), "node-a")]);
-    let _on = crate::services::turn_host::force_codex_switch_for_test(Some(true));
-    // The Claude Herdr turn is on too, so only the provider keeps a Claude pane off the restart.
-    let _claude = crate::services::turn_host::force_switch_for_test(Some(true));
-    assert!(herdr_codex(&ProviderKind::Codex, channel, true));
-    assert!(
-        !herdr_codex(&ProviderKind::Claude, channel, true),
-        "a Herdr Claude pane is never restarted for effort"
-    );
-    let elsewhere = serenity::ChannelId::new(821_741);
-    assert!(
-        !herdr_codex(&ProviderKind::Codex, elsewhere, false),
-        "a local TUI keeps the tmux path"
-    );
-    let _off = crate::services::turn_host::force_codex_switch_for_test(Some(false));
-    assert!(
-        !herdr_codex(&ProviderKind::Codex, channel, true),
-        "the Codex Herdr switch gates it"
-    );
 }
 
 /// A Codex thread's Bound pane on its Herdr parent's endpoint is not restarted for effort yet: the

@@ -11,14 +11,9 @@ import math
 import re
 
 def herdr_profile(scenario, cell):
-    if cell not in {"claude-herdr", "codex-herdr"}:
-        return None
-    issue = {"E-12": "#5340 P11", "E-18": "#5340 HTTP HostOwned follow-up (not P10-3)", "E-18-stop": "#5340 P10-3",
-             "E-54-C": "#8128 U"}.get(scenario)
-    if not issue and cell == "codex-herdr" and scenario in {
-            "E-2", "E-5", "E-8", "E-19", "E-30", "E-36", "E-51"}:
-        issue = "#5340 P10-2"
-    return {"profile": "herdr_expected_failure", "issue": issue} if issue else None
+    if cell in {"claude-herdr", "codex-herdr"} and scenario == "E-54-C":
+        return {"profile": "herdr_expected_failure", "issue": "#8128 U"}
+    return None
 
 
 def apply_herdr_result(result, profile, *, passed):
@@ -57,7 +52,6 @@ def apply_known_failing(scenario, result, run_id):
 
 
 PROFILE = "e22_headless_cumulative_republication_v1"
-CHANNEL_ID = "1509350490461180105"
 BOT_ID = "1474932782395293736"
 SETUP_BOT_ID = "1481522187197218816"
 PRE = "[E2E:E22:PRE]"
@@ -88,7 +82,13 @@ def _supported_preview(content):
     return match is not None and len((match["caption"] or "").encode("utf-8")) <= 45
 
 
-def evaluate_e22_known_gap(captures, *, run_id, cell, scenario, channel_id, bot_id, after_id):
+def captures_e22(scenario):
+    return scenario.get("id") == "E-22" and any(
+        "no_duplicate_marker_with_known_gap" in spec for spec in scenario.get("assertions", [])
+    )
+
+
+def evaluate_e22_known_gap(captures, *, run_id, cell, scenario, channel_id, expected_channel_id, bot_id, after_id):
     """Return KNOWN_GAP/#5731, bounded PENDING, FAIL, or NOT_EVALUABLE.
 
     Each capture is {pages: [{channel_id, after_id, limit, messages, observed_at}]}.
@@ -98,7 +98,8 @@ def evaluate_e22_known_gap(captures, *, run_id, cell, scenario, channel_id, bot_
     if captures is None or captures == []:
         return {"classification": "NOT_EVALUABLE", "reason": "missing_captures"}
     try:
-        _need(channel_id == CHANNEL_ID and bot_id == BOT_ID, "target_binding")
+        _need(expected_channel_id is not None and channel_id == expected_channel_id
+              and bot_id == BOT_ID, "target_binding")
         _need(cell == "claude-tui" and scenario == "E-22", "scenario_binding")
         _need(isinstance(run_id, str) and bool(run_id) and not any(c.isspace() for c in run_id), "run_binding")
         _need(isinstance(after_id, str) and after_id.isdecimal(), "cursor_binding")

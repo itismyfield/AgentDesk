@@ -8,7 +8,6 @@ import type { SkillCatalogEntry } from "../types";
 const clientMocks = vi.hoisted(() => ({
   getSkillCatalog: vi.fn<() => Promise<SkillCatalogEntry[]>>(),
   getSkillRanking: vi.fn<() => Promise<SkillRankingResponse>>(),
-  getSkillTrend: undefined as unknown as ReturnType<typeof vi.fn> | undefined,
 }));
 
 vi.mock("../api/client", () => clientMocks);
@@ -53,7 +52,6 @@ describe("SkillCatalogView", () => {
       ],
       byAgent: [],
     });
-    clientMocks.getSkillTrend = vi.fn().mockResolvedValue([]);
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -64,17 +62,14 @@ describe("SkillCatalogView", () => {
     container.remove();
   });
 
-  it("renders clean 30d KPI & ranking in ko/en", async () => {
-    const todayKey = new Date(Date.now() + 9 * 3_600_000).toISOString().slice(0, 10);
-    clientMocks.getSkillTrend = vi.fn().mockResolvedValue([{ day: todayKey, count: 9 }]);
-
+  it("renders the 30-day ranking in ko/en", async () => {
     await act(async () => {
       root.render(<SkillCatalogView tr={koTr} locale="ko-KR" roster={[]} onOpenAgent={() => {}} />);
     });
     await flush();
 
-    expect(container.querySelector('[data-testid="skills-trend"]')?.textContent).toContain("9회");
     expect(container.querySelector('[data-testid="skills-top"]')?.textContent).toContain("상위 2개 합계");
+    expect(container.querySelector('[data-testid="skills-list"]')).not.toBeNull();
 
     await act(async () => {
       root.render(<SkillCatalogView tr={enTr} locale="en-US" roster={[]} onOpenAgent={() => {}} />);
@@ -82,18 +77,5 @@ describe("SkillCatalogView", () => {
     await flush();
 
     expect(container.querySelector('[data-testid="skills-top"]')?.textContent).toContain("Top 2 sum");
-  });
-
-  it("shows the load error, not zero calls, when the trend read fails", async () => {
-    clientMocks.getSkillTrend = vi.fn().mockRejectedValue(new Error("network down"));
-    await act(async () => {
-      root.render(<SkillCatalogView tr={enTr} locale="en-US" roster={[]} onOpenAgent={() => {}} />);
-    });
-    await flush();
-
-    const trend = container.querySelector('[data-testid="skills-trend"]')!;
-    expect(trend.textContent).toContain("Could not load the calls");
-    expect(trend.textContent).not.toContain("No calls in this range");
-    expect(container.querySelector('[data-testid="skills-list"]')).not.toBeNull();
   });
 });

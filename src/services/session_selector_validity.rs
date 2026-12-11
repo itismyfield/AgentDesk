@@ -2,6 +2,13 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+mod transcript;
+pub use transcript::selected_provider_session;
+pub(crate) use transcript::{
+    claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
+    selected_provider_resume_selector_with_claude_home,
+};
+
 const RECENT_MISSING_CACHED_TRANSCRIPT_GRACE_SECS: i64 = 60;
 const SELECTOR_OBSERVATION_RETENTION_SECS: u64 = 6 * 60 * 60;
 

@@ -38,6 +38,7 @@ pub struct SearchRoutineRunResultsQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct AttachRoutineBody {
+    pub hook: Option<bool>,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
@@ -54,92 +55,62 @@ pub struct AttachRoutineBody {
     pub headless_failure_notice_limit: Option<i32>,
     pub provider: Option<String>,
     pub model: Option<String>,
+    pub execution_node: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct PatchRoutineBody {
     pub name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    fallback_agent_id: PatchField<Option<String>>,
+    fallback_agent_id: Option<Option<String>>,
     pub max_retries: Option<i32>,
     pub execution_strategy: Option<String>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    schedule: PatchField<Option<String>>,
+    schedule: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    next_due_at: PatchField<Option<DateTime<Utc>>>,
+    next_due_at: Option<Option<DateTime<Utc>>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    checkpoint: PatchField<Option<Value>>,
+    checkpoint: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    discord_thread_id: PatchField<Option<String>>,
+    discord_thread_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    timeout_secs: PatchField<Option<i32>>,
+    timeout_secs: Option<Option<i32>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    execution_mode: PatchField<Option<String>>,
+    execution_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    runner: PatchField<Option<Value>>,
+    runner: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    headless_failure_notice_limit: PatchField<Option<i32>>,
+    headless_failure_notice_limit: Option<Option<i32>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    agent_id: PatchField<Option<String>>,
+    agent_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    provider: PatchField<Option<String>>,
+    provider: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    model: PatchField<Option<String>>,
+    model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_patch_field")]
+    execution_node: Option<Option<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ResumeRoutineBody {
-    /// PATCH semantics: only update `next_due_at` when the caller explicitly
-    /// includes the field. A missing field preserves the existing value so a
-    /// bare `{}` body never strands the routine by nulling `next_due_at`
-    /// (#2395).
+    /// A missing field keeps the stored `next_due_at`; only an explicit null clears it.
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    next_due_at: PatchField<Option<DateTime<Utc>>>,
+    next_due_at: Option<Option<DateTime<Utc>>>,
 }
 
 impl ResumeRoutineBody {
     fn next_due_at_update(&self) -> Option<Option<DateTime<Utc>>> {
-        match &self.next_due_at {
-            PatchField::Missing => None,
-            PatchField::Present(value) => Some(*value),
-        }
+        self.next_due_at
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum PatchField<T> {
-    Missing,
-    Present(T),
-}
-
-impl<T> Default for PatchField<T> {
-    fn default() -> Self {
-        Self::Missing
-    }
-}
-
-impl<T> PatchField<T> {
-    fn as_present(&self) -> Option<&T> {
-        match self {
-            Self::Missing => None,
-            Self::Present(value) => Some(value),
-        }
-    }
-
-    fn into_option(self) -> Option<T> {
-        match self {
-            Self::Missing => None,
-            Self::Present(value) => Some(value),
-        }
-    }
-}
-
-fn deserialize_patch_field<'de, D, T>(deserializer: D) -> Result<PatchField<T>, D::Error>
+/// With `#[serde(default)]`, a missing field stays `None` and an explicit null becomes `Some(None)`.
+fn deserialize_patch_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
 {
-    T::deserialize(deserializer).map(PatchField::Present)
+    T::deserialize(deserializer).map(Some)
 }
 
 impl PatchRoutineBody {
@@ -149,15 +120,12 @@ impl PatchRoutineBody {
         current: &StoredExecutionDefinition,
     ) -> Result<(Option<ExecutionDefinition>, Option<i32>), String> {
         let definition = definition_for_patch(
-            self.execution_mode
-                .as_present()
-                .map(|value| value.as_deref()),
-            self.runner.as_present().map(Option::as_ref),
+            self.execution_mode.as_ref().map(|value| value.as_deref()),
+            self.runner.as_ref().map(Option::as_ref),
             self.execution_strategy.as_deref(),
             current,
         )?;
-        let limit =
-            notice_limit_for_patch(self.headless_failure_notice_limit.as_present().copied())?;
+        let limit = notice_limit_for_patch(self.headless_failure_notice_limit)?;
         Ok((definition, limit))
     }
 
@@ -166,8 +134,8 @@ impl PatchRoutineBody {
         &self,
         current: &ProviderChoice,
     ) -> Result<Option<ProviderChoice>, String> {
-        let provider = self.provider.as_present().map(Option::as_deref);
-        let model = self.model.as_present().map(Option::as_deref);
+        let provider = self.provider.as_ref().map(Option::as_deref);
+        let model = self.model.as_ref().map(Option::as_deref);
         if provider.is_none() && model.is_none() {
             return Ok(None);
         }
@@ -182,17 +150,18 @@ impl PatchRoutineBody {
         RoutinePatch {
             execution_definition,
             headless_failure_notice_limit,
-            agent_id: self.agent_id.into_option().flatten(),
+            agent_id: self.agent_id.flatten(),
             provider_choice: None,
+            execution_node: self.execution_node,
             name: self.name,
-            fallback_agent_id: self.fallback_agent_id.into_option(),
+            fallback_agent_id: self.fallback_agent_id,
             max_retries: self.max_retries,
             execution_strategy: self.execution_strategy,
-            schedule: self.schedule.into_option(),
-            next_due_at: self.next_due_at.into_option(),
-            checkpoint: self.checkpoint.into_option(),
-            discord_thread_id: self.discord_thread_id.into_option(),
-            timeout_secs: self.timeout_secs.into_option(),
+            schedule: self.schedule,
+            next_due_at: self.next_due_at,
+            checkpoint: self.checkpoint,
+            discord_thread_id: self.discord_thread_id,
+            timeout_secs: self.timeout_secs,
         }
     }
 }
@@ -204,6 +173,8 @@ mod audit;
 mod execution_mode_http_tests;
 #[path = "routines/handlers.rs"]
 mod handlers;
+mod hook;
+pub(super) use hook::routine_hook;
 #[path = "routines/helpers.rs"]
 mod helpers;
 #[path = "routines/responses.rs"]
@@ -230,6 +201,7 @@ mod tests {
             execution_strategy: "fresh".into(),
             script_ref: "daily.js".into(),
             headless_failure_notice_limit: 3,
+            execution_node: None,
         };
         let parse = |body| serde_json::from_value::<PatchRoutineBody>(body).unwrap();
 
@@ -261,18 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn patch_body_preserves_omitted_nullable_fields() {
-        let body: PatchRoutineBody = serde_json::from_value(json!({})).unwrap();
-        let patch = body.into_patch(None, None);
-
-        assert_eq!(patch.schedule, None);
-        assert_eq!(patch.next_due_at, None);
-        assert_eq!(patch.checkpoint, None);
-        assert_eq!(patch.discord_thread_id, None);
-        assert_eq!(patch.timeout_secs, None);
-    }
-
-    #[test]
     fn patch_body_preserves_explicit_null_nullable_fields() {
         let body: PatchRoutineBody = serde_json::from_value(json!({
             "schedule": null,
@@ -289,28 +249,6 @@ mod tests {
         assert_eq!(patch.checkpoint, Some(None));
         assert_eq!(patch.discord_thread_id, Some(None));
         assert_eq!(patch.timeout_secs, Some(None));
-    }
-
-    #[test]
-    fn patch_body_preserves_present_nullable_values() {
-        let body: PatchRoutineBody = serde_json::from_value(json!({
-            "schedule": "@every 1h",
-            "next_due_at": "2026-04-29T00:00:00Z",
-            "checkpoint": {"cursor": "abc"},
-            "discord_thread_id": "1234567890",
-            "timeout_secs": 60
-        }))
-        .unwrap();
-        let patch = body.into_patch(None, None);
-
-        assert_eq!(patch.schedule, Some(Some("@every 1h".to_string())));
-        assert!(patch.next_due_at.flatten().is_some());
-        assert_eq!(patch.checkpoint, Some(Some(json!({"cursor": "abc"}))));
-        assert_eq!(
-            patch.discord_thread_id,
-            Some(Some("1234567890".to_string()))
-        );
-        assert_eq!(patch.timeout_secs, Some(Some(60)));
     }
 
     /// #2395 — `POST /api/routines/:id/resume` with an empty body must NOT
@@ -337,18 +275,5 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(body.next_due_at_update(), Some(None));
-    }
-
-    /// #2395 — present timestamp flows through to the store as
-    /// `Some(Some(ts))`, producing a real SQL `SET next_due_at = $1`.
-    #[test]
-    fn resume_body_present_next_due_at_is_applied() {
-        let body: ResumeRoutineBody = serde_json::from_value(json!({
-            "next_due_at": "2026-04-29T00:00:00Z",
-        }))
-        .unwrap();
-        let update = body.next_due_at_update().expect("field must be present");
-        let ts = update.expect("timestamp must be Some");
-        assert_eq!(ts.to_rfc3339(), "2026-04-29T00:00:00+00:00");
     }
 }

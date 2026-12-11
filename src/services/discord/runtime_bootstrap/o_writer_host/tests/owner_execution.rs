@@ -12,6 +12,9 @@ use std::sync::{
 struct Discord {
     http: Arc<serenity::Http>,
     posts: Arc<Mutex<Vec<Value>>>,
+    custody_rejections: Arc<Mutex<std::collections::VecDeque<u16>>>,
+    custody_ack: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+    history_reads: Arc<AtomicUsize>,
     server: tokio::task::AbortHandle,
 }
 impl Discord {
@@ -23,22 +26,50 @@ impl Discord {
     ) -> Self {
         let posts = Arc::new(Mutex::new(Vec::new()));
         let recorded = posts.clone();
+        let custody_rejections = Arc::new(Mutex::new(std::collections::VecDeque::<u16>::new()));
+        let custody_ack = Arc::new(Mutex::new(None::<Arc<tokio::sync::Semaphore>>));
+        let history_reads = Arc::new(AtomicUsize::new(0));
+        let (rejections, ack, reads) = (
+            custody_rejections.clone(),
+            custody_ack.clone(),
+            history_reads.clone(),
+        );
         let app = axum::Router::new().fallback(axum::routing::any(move |method:axum::http::Method,uri:axum::http::Uri,body:axum::body::Bytes| {
-            let recorded=recorded.clone();let hold=hold.clone();async move {
-                if uri.path().ends_with("/users/@me") { return axum::Json(json!({"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true})); }
-                if method==axum::http::Method::GET { return axum::Json(json!([])); }
+            use axum::response::IntoResponse;
+            let (recorded, hold, rejections, ack, reads) = (recorded.clone(), hold.clone(), rejections.clone(), ack.clone(), reads.clone());
+            async move {
+                if uri.path().ends_with("/users/@me") { return axum::Json(json!({"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true})).into_response(); }
+                if method==axum::http::Method::GET {
+                    if uri.path().ends_with("/messages") {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                    }
+                    return axum::Json(json!([])).into_response();
+                }
                 assert_eq!(method,axum::http::Method::POST);
-                let payload:Value=serde_json::from_slice(&body).unwrap();recorded.lock().unwrap().push(payload.clone());
-                let first = recorded.lock().unwrap().len() == 1;
-                if first && let Some((entered, release)) = hold {
+                let payload:Value=serde_json::from_slice(&body).unwrap();
+                let custody = payload["nonce"].as_str().is_some_and(|nonce| nonce.starts_with("hold-"));
+                if custody && let Some(status) = rejections.lock().unwrap().pop_front() {
+                    return (axum::http::StatusCode::from_u16(status).unwrap(),
+                        axum::Json(json!({"message": "fixture custody POST failed", "code": 0}))).into_response();
+                }
+                let id = {
+                    let mut posts = recorded.lock().unwrap();
+                    posts.push(payload.clone());
+                    9000 + posts.len()
+                };
+                if id == 9001 && let Some((entered, release)) = hold {
                     entered.notify_one();
                     release.acquire_owned().await.unwrap().forget();
                 }
+                let custody_ack = if custody { ack.lock().unwrap().take() } else { None };
+                if let Some(release) = custody_ack {
+                    release.acquire_owned().await.unwrap().forget();
+                }
                 let channel=uri.path().split('/').nth(4).unwrap();
-                axum::Json(json!({"id":"9001","channel_id":channel,"content":payload["content"],
+                axum::Json(json!({"id":id.to_string(),"channel_id":channel,"content":payload["content"],
                     "author":{"id":"1","username":"fixture","discriminator":"0001","avatar":null,"bot":true},
                     "timestamp":"2026-10-28T00:00:00+00:00","edited_timestamp":null,"tts":false,
-                    "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0}))
+                    "mention_everyone":false,"mentions":[],"mention_roles":[],"attachments":[],"embeds":[],"pinned":false,"type":0})).into_response()
             }
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -57,6 +88,9 @@ impl Discord {
         Self {
             http,
             posts,
+            custody_rejections,
+            custody_ack,
+            history_reads,
             server: server.abort_handle(),
         }
     }

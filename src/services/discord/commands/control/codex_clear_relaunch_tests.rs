@@ -34,6 +34,7 @@ use std::time::Duration;
 pub(in crate::services::discord) const NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
 const PROMPT: &str = "canary clear before the first new input\n한글";
 const AFTER_CLEAR: &str = "first instruction after clear";
+const RESPONSE: &str = "clear relaunch completed";
 pub(in crate::services::discord) const NEW_NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c744";
 const TEST_BOT: &str = "e51-isolated-test-bot";
 
@@ -413,7 +414,7 @@ impl CanaryFixture {
         fs::write(&cli, format!(r#"#!/bin/sh
 if [ "${{1-}}" = --version ]; then echo 'codex-cli 0.157.1'; exit 0; fi
 if [ "${{1-}} ${{2-}}" = 'resume --help' ]; then echo '--dangerously-bypass-hook-trust'; exit 0; fi
-python3 - "$@" <<'PY'
+exec python3 - "$@" 2>"$0.stderr" <<'PY'
 import datetime, json, os, pathlib, sys
 context_path = pathlib.Path(os.environ['AGENTDESK_BINDING_CONTEXT'])
 context = json.loads(context_path.read_text())
@@ -427,7 +428,7 @@ rows = [
 path = pathlib.Path(context['provider_root']) / ('rollout-' + identity + '.jsonl')
 path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
 (root / 'fresh-argv.json').write_text(json.dumps(sys.argv[1:]))
-# The test polls fresh-context, so it must never be visible half-written.
+# A receipt of the CLI reading its immutable context and writing its rollout.
 fresh = root / 'fresh-context.tmp'
 fresh.write_text(str(context_path))
 os.replace(fresh, root / 'fresh-context')
@@ -465,19 +466,16 @@ PY
     }
 
     pub(in crate::services::discord) async fn wait_new_context(&self) -> BindingContext {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Ok(path) = fs::read_to_string(self.root.path().join("fresh-context")) {
-                    let context: BindingContext = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-                    if crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX)
-                        == SpawnNonceMarker::Known(context.execution_nonce.clone()) {
-                        eprintln!("E51_LAUNCH_STAMP nonce={} root={:?}", context.execution_nonce, context.provider_root);
-                        break context;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await.expect("the actual cold launch did not publish its fresh nonce")
+        let context = absent_launch_tests::auxiliary_tests::wait_context_after(
+            self,
+            &self.context.execution_nonce,
+        )
+        .await;
+        eprintln!(
+            "E51_LAUNCH_STAMP nonce={} root={:?}",
+            context.execution_nonce, context.provider_root
+        );
+        context
     }
 
     async fn publish_context(
@@ -534,37 +532,33 @@ PY
             output,
             "{}",
             json!({"type":"response_item","payload":{"type":"message","role":"assistant",
-            "content":[{"type":"output_text","text":"clear relaunch completed"}]}})
+            "content":[{"type":"output_text","text":RESPONSE}]}})
         )
         .unwrap();
         output.flush().unwrap();
         if split_tick {
             tokio::time::timeout(Duration::from_secs(20), async {
-                loop {
-                    observed.extend(api.take());
-                    let seen = observed.iter().any(|call| {
-                        let Some(body) = call.strip_prefix(&format!(
-                            "PATCH /api/v10/channels/{CANARY_CHANNEL}/messages/900001 "
-                        )) else {
-                            return false;
-                        };
-                        serde_json::from_str::<serde_json::Value>(body).unwrap()["content"]
-                            .as_str()
-                            .is_some_and(|content| relays_body(content, "clear relaunch completed"))
-                    });
-                    if seen {
-                        break;
-                    }
+                while !crate::services::discord::inflight::load_inflight_state_read_only(
+                    &ProviderKind::Codex,
+                    CANARY_CHANNEL,
+                )
+                .is_some_and(|row| {
+                    row.full_response == RESPONSE && !row.terminal_delivery_committed
+                }) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
             .await
-            .expect("split tick must observe the exact body PATCH before Done");
-            eprintln!("E51_SPLIT_TICK exact body PATCH observed before Done");
+            .expect("split tick must persist the relaunched body's text before Done");
+            observed.extend(api.take());
+            assert!(
+                observed.iter().all(|call| !call.contains(RESPONSE)),
+                "the TUI bridge must buffer the body until terminal: {observed:?}"
+            );
         }
         for row in [
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"new-clear-turn",
-                "last_agent_message":"clear relaunch completed"}}),
+                "last_agent_message":RESPONSE}}),
             json!({"type":"event_msg","payload":{"type":"composer_ready","turn_id":"new-clear-turn"}}),
         ] {
             writeln!(output, "{row}").unwrap();
@@ -663,7 +657,7 @@ async fn canary_clear_reopens_launch_without_releasing_old_source_pg() {
             (true, true, CodexSourceMode::Legacy),
         ),
     ];
-    let Some(case) = isolated_case(test, &cases) else {
+    let Some(case) = absent_launch_tests::isolated_canary_case(test, &cases) else {
         return;
     };
     let (external_inventory, without_core, mode) = case;
@@ -828,6 +822,22 @@ async fn clear_and_first_input_at_tick(
     .await
     .unwrap();
     assert_no_retirement_warning(&cleared);
+    let prior = crate::services::discord::load_channel_recent_context(
+        fixture.shared.pg_pool.as_ref(),
+        channel,
+        None,
+        false,
+        false,
+        false,
+        crate::services::discord::prompt_builder::DispatchProfile::Full,
+        None,
+        Option::<&()>::None,
+    )
+    .await
+    .unwrap();
+    let path = fixture.old_source.path.canonicalize().unwrap();
+    assert!(prior.rendered_context.contains(&format!("{path:?}")));
+    assert!(!cleared.reply().contains(path.to_str().unwrap()));
     assert!(!fixture.alive.load(Ordering::SeqCst));
     let kills = fixture
         .fake
@@ -1083,7 +1093,6 @@ fn assert_no_retirement_warning(report: &ClearReport) {
 }
 
 pub(in crate::services::discord) fn assert_one_completed_response(sent: &[String]) {
-    const RESPONSE: &str = "clear relaunch completed";
     let mut body_calls = Vec::new();
     let mut summaries = Vec::new();
     let mut posts = 0;

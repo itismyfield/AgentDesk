@@ -1,7 +1,4 @@
-//! Operand assembly for the composed relay verdict — #5942. Split out of
-//! `super` (`health/snapshot.rs`, a registered giant per
-//! `scripts/giant_file_registry.toml`, #5447) with no behavior change: same
-//! bodies, `#[cfg(unix)]` moved to the `mod` declaration.
+//! Compose the relay verdict and apply its vote to the health snapshot.
 //!
 //! The expiry these operands can produce surfaces on
 //! `DiscordHealthSnapshot::expired_relay_ledgers`, beside `degraded_reasons`
@@ -13,12 +10,150 @@
 //! entry COUNT and `unobserved_for_secs`, never at emptiness. There is no such
 //! reader in this repo yet — #5947 tracks adding one or removing the field.
 
+use poise::serenity_prelude::ChannelId;
+
 use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
-use super::super::reachability::composite::RowlessTurn;
+use super::super::e2e_cells::E2eCells;
+use super::super::reachability::composite::{
+    RelayVerdict, RelayVerdictProbe, RelayVerdictReport, RelayVerdictTier, RowlessTurn,
+    apply_relay_verdict_polarity, observe_relay_verdict,
+};
 use super::super::reachability::ledger::{ledger_file_exists, ledger_path};
-use super::super::session_enrichment::ExecutorWitness;
+use super::super::reachability::verdict::ReachabilityUnknownReason;
+use super::super::session_enrichment::{ExecutorWitness, SessionEnrichment};
+use super::super::{HealthRegistry, ProviderEntry};
+use super::HealthStatus;
+
+fn mailbox_idle(mailbox: &ChannelMailboxSnapshot) -> bool {
+    !mailbox.holds_input()
+        && mailbox.pending_user_dispatch.is_none()
+        && mailbox.cancel_token.is_none()
+        && mailbox.active_request_owner.is_none()
+        && mailbox.recovery_started_at.is_none()
+}
+
+pub(super) struct RelayPolaritySinks<'a> {
+    pub(super) degraded_reasons: &'a mut Vec<String>,
+    pub(super) expired_relay_ledgers: &'a mut Vec<String>,
+    pub(super) idle_unobserved_relays: &'a mut Vec<String>,
+    pub(super) status: &'a mut HealthStatus,
+}
+
+pub(super) struct ChannelVerdictInput<'a> {
+    pub(super) registry: &'a HealthRegistry,
+    pub(super) entry: &'a ProviderEntry,
+    pub(super) provider_kind: Option<&'a ProviderKind>,
+    pub(super) channel: ChannelId,
+    pub(super) session: &'a SessionEnrichment,
+    pub(super) mailbox: &'a ChannelMailboxSnapshot,
+    pub(super) relay_health: &'a RelayHealthSnapshot,
+    pub(super) governs: bool,
+}
+
+pub(super) struct ChannelRelayVerdict {
+    verdict: RelayVerdict,
+    governs: bool,
+    idle: bool,
+}
+
+impl ChannelRelayVerdict {
+    pub(super) fn compose(
+        input: ChannelVerdictInput<'_>,
+        e2e_cells: &mut E2eCells,
+        sinks: &mut RelayPolaritySinks<'_>,
+    ) -> Self {
+        let ChannelVerdictInput {
+            registry,
+            entry,
+            provider_kind,
+            channel,
+            session,
+            mailbox,
+            relay_health,
+            governs,
+        } = input;
+        let owner_unrecorded = session.inflight_absence_confirmed
+            && !session.attached
+            && session.tmux_session.is_none()
+            && mailbox_idle(mailbox)
+            && entry
+                .shared
+                .tmux_watchers
+                .authoritative_session_bindings(channel)
+                .is_empty();
+        let executor_witness = if owner_unrecorded {
+            ExecutorWitness::Absent
+        } else {
+            ExecutorWitness::Unwitnessed
+        };
+        // The row's output path is only a divergence operand. The verdict never tails it.
+        let operands = relay_verdict_probe_operands(
+            executor_witness,
+            relay_health,
+            registry.started_at_unix(),
+        );
+        let verdict = observe_relay_verdict(RelayVerdictProbe {
+            provider: provider_kind,
+            channel_id: channel.get(),
+            row_output_path: session
+                .inflight
+                .as_ref()
+                .and_then(|state| state.output_path.as_deref()),
+            registry_output_path: session.watcher_output_path.as_deref(),
+            pane_idle_confirmed: operands.pane_idle_confirmed,
+            rowless_turn: operands.rowless_turn,
+            placeholder_present: operands.placeholder_present,
+            executor: operands.executor,
+            now_epoch_ms: operands.now_epoch_ms,
+            process_started_at_epoch_ms: operands.process_started_at_epoch_ms,
+        });
+        let cell = e2e_cells.contains(channel);
+        if governs && cell && !verdict.permits_health() && !verdict.abstains_from_health_polarity()
+        {
+            e2e_cells.record_relay_alarm(channel, verdict.label());
+        }
+        let governs = governs && !cell;
+        if governs
+            && verdict.decided_by() == RelayVerdictTier::InBand
+            && verdict.in_band().unknown_reason() == Some(ReachabilityUnknownReason::NeverObserved)
+            && owner_unrecorded
+        {
+            sinks.idle_unobserved_relays.push(format!(
+                "relay_verdict_{}_{}_{channel}",
+                verdict.label(),
+                entry.name
+            ));
+            return Self {
+                verdict,
+                governs,
+                idle: true,
+            };
+        }
+        apply_relay_verdict_polarity(
+            governs,
+            &verdict,
+            &entry.name,
+            channel.get(),
+            sinks.degraded_reasons,
+            sinks.expired_relay_ledgers,
+            sinks.status,
+        );
+        Self {
+            verdict,
+            governs,
+            idle: false,
+        }
+    }
+
+    pub(super) fn report(&self) -> RelayVerdictReport {
+        let mut report = RelayVerdictReport::of(&self.verdict, self.governs);
+        report.health_polarity_abstained |= self.idle;
+        report
+    }
+}
 
 pub(super) struct RelayVerdictProbeOperands {
     pub(super) pane_idle_confirmed: bool,
@@ -32,11 +167,6 @@ pub(super) struct RelayVerdictProbeOperands {
     pub(super) process_started_at_epoch_ms: u64,
 }
 
-/// Preserve the reachability probe's three-valued tail evidence. A missing
-/// `unread_bytes` is not a proven drained tail for a row-backed turn; only the
-/// separately witnessed rowless case may use pane-idle as positive evidence.
-/// Do not collapse this to `unwrap_or(0) == 0`: the unmeasured-tail mutation is
-/// pinned by `call_site_withholds_the_pane_idle_witness_for_an_unmeasured_tail`.
 pub(super) fn reachability_ledger_operand_exists(provider: &ProviderKind, channel_id: u64) -> bool {
     ledger_path(provider, channel_id)
         .as_deref()
@@ -77,42 +207,7 @@ pub(super) fn o_owned_output_channels() -> std::collections::BTreeSet<u64> {
         .collect()
 }
 
-/// The detail path's execution-owner witness (#5942).
-///
-/// The two health paths intentionally do NOT share a probe — they ask
-/// different questions:
-///
-/// * AGGREGATE (`build_health_snapshot_with_options`) probes
-///   `tmux::session_presence` — "does the session exist" — because its
-///   derived `tmux_present` bool has consumers across `super` and stall
-///   recovery that #5942 does not change;
-/// * DETAIL probes `tmux::pane_liveness` — "does the session have a live
-///   pane" — matching what `tmux_session_alive` has always published.
-///
-/// Both share one property the ledger TTL relies on: a probe that could not
-/// answer yields [`ExecutorWitness::Unwitnessed`] and therefore cannot expire
-/// anything (`PaneLiveness::ProbeError` → `None`; `SessionPresence::ProbeFailed`
-/// → `Unwitnessed` in `witness_tmux_session_within`).
-///
-/// They diverge in three places, pinned by
-/// `the_two_health_paths_agree_inside_the_probe_and_diverge_on_the_wedge_the_budget_and_the_blank_name`:
-///
-/// * dead-pane wedge (session exists, only dead panes) — aggregate reads
-///   `Present` (blocks expiry), detail reads `Absent` (would expire);
-/// * shared probe budget — only the aggregate path is charged against it, so
-///   an exhausted budget withholds only the aggregate witness;
-/// * blank session name — `tmux::session_presence` rejects it as
-///   `ProbeFailed` → `Unwitnessed`; `tmux::pane_liveness` rejects it as
-///   `DeadOrAbsent` → `Some(false)` → `Absent` here.
-///
-/// The first two err safe: the aggregate path decides `/api/health`'s `ok`
-/// and there it refuses to expire. The blank-name divergence is harmless for
-/// a different reason — the detail path publishes no expiry, it only
-/// abstains from the warrant.
-///
-/// `(None, None)` is a positive absence, not a probe fault:
-/// `probe_tmux_session_alive` returns `None` without probing when there is no
-/// session name, matching the aggregate path's rule for the same situation.
+// The watcher-state endpoint still takes the execution observation used by relay recovery.
 pub(super) fn detail_executor_witness(
     tmux_session_alive: Option<bool>,
     tmux_session: Option<&str>,

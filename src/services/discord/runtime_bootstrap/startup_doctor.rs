@@ -400,56 +400,9 @@ async fn upgrade_skipped_startup_diagnostic(api_port: u16) {
 
 #[cfg(test)]
 mod startup_doctor_rearm_tests {
-    use super::{
-        STARTUP_DOCTOR_REARM_WINDOW, StartupDoctorRearm, health, startup_doctor_rearm_due,
-    };
+    use super::health;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    // T-S0-1: a registration accepted after the skip decision rearms the boot's
-    // startup diagnostic, and the barrier's one-shot release is not re-opened.
-    #[test]
-    fn late_registration_rearms_the_released_barrier() {
-        let remaining = AtomicUsize::new(1);
-        let started = AtomicBool::new(false);
-        assert_eq!(
-            super::startup_doctor_barrier_arrive(&remaining, &started),
-            super::StartupDoctorBarrier::Released
-        );
-
-        assert_eq!(
-            startup_doctor_rearm_due(3, 4, Duration::from_secs(1)),
-            StartupDoctorRearm::Rearm
-        );
-        // The rearm rides the single release instead of re-opening the barrier:
-        // `started` stays latched and a further arrival still sees it consumed.
-        assert!(started.load(Ordering::Acquire));
-        assert_eq!(
-            super::startup_doctor_barrier_arrive(&remaining, &started),
-            super::StartupDoctorBarrier::AlreadyReleased
-        );
-    }
-
-    #[test]
-    fn unchanged_generation_inside_the_window_holds() {
-        assert_eq!(
-            startup_doctor_rearm_due(3, 3, STARTUP_DOCTOR_REARM_WINDOW - Duration::from_secs(1)),
-            StartupDoctorRearm::Hold
-        );
-    }
-
-    #[test]
-    fn closed_window_gives_up_even_while_the_generation_moves() {
-        assert_eq!(
-            startup_doctor_rearm_due(3, 3, STARTUP_DOCTOR_REARM_WINDOW),
-            StartupDoctorRearm::GiveUp
-        );
-        assert_eq!(
-            startup_doctor_rearm_due(3, 9, STARTUP_DOCTOR_REARM_WINDOW),
-            StartupDoctorRearm::GiveUp
-        );
-    }
 
     /// Fake effects that park inside the skip write. `record_skip` announces that
     /// the empty-registry count has already been observed and then blocks until

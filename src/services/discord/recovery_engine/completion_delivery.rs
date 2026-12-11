@@ -6,6 +6,7 @@
 //! call sites keep their `recovery_engine::...` paths. Moved verbatim except for
 //! module-local visibility required by the new child-module boundary.
 
+use super::unadopted_answer::UnadoptedAnswer;
 use super::*;
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::{
@@ -15,7 +16,7 @@ use crate::services::turn_orchestrator::captured_ready_delivery::CapturedReadyDe
 use futures::future::BoxFuture;
 use tokio::sync::oneshot;
 
-pub(super) const RECOVERY_NEUTRAL_NOTICE: &str = "ℹ️ 이전 실행은 종료됐거나 입력 가능한 상태지만, 이전 요청의 완료 여부는 확인하지 못했습니다. 요청을 자동으로 다시 실행하지는 않았습니다.";
+pub const RECOVERY_NEUTRAL_NOTICE: &str = "ℹ️ 이전 실행은 종료됐거나 입력 가능한 상태지만, 이전 요청의 완료 여부는 확인하지 못했습니다. 요청을 자동으로 다시 실행하지는 않았습니다.";
 
 // Only the exact registered notice masks a body; a saved partial before it still counts.
 async fn registered_notice<T>(
@@ -39,6 +40,8 @@ pub(super) fn should_advance_recovery_dispatch_after_relay(relay_ok: bool) -> bo
 pub struct CapturedRecoveryDelivery {
     pub(super) outcome: RecoveryRelayOutcome,
     pub(super) pending_anchor: Option<terminal_text_idempotency::PendingRecoveryAnchor>,
+    /// Only the bodyless neutral notice was sent: the answer itself stays undelivered.
+    pub(super) body_withheld: bool,
 }
 
 /// Only this captured recovery outcome can cross into the mailbox commit command.
@@ -69,7 +72,17 @@ impl CapturedReadyDeliveryCommit {
         {
             return None;
         }
-        if matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered) {
+        let delivered = matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered);
+        let withheld = delivered && self.delivery.body_withheld;
+        if withheld {
+            // The notice ends the turn, not its answer: the row is marked for receipt settlement
+            // and never claims the body or advances its cursor.
+            let stamp = inflight::TerminalReceiptStamp {
+                outcome: crate::db::turns::TerminalOutcome::Failed,
+                confirmed_at: chrono::Utc::now(),
+            };
+            self.state.terminal_receipt.get_or_insert(stamp);
+        } else if delivered {
             self.state.terminal_delivery_committed = true;
             self.state.response_sent_offset = self.state.full_response.len();
             // The scheduled outcome is stored with the commit it settles.
@@ -90,7 +103,7 @@ impl CapturedReadyDeliveryCommit {
                 "recovery_idle_captured_response",
             ),
             inflight::GuardedSaveOutcome::Saved
-        ) && self.state.terminal_delivery_completed())
+        ) && (withheld || self.state.terminal_delivery_completed()))
         .then_some(self)
     }
 }
@@ -129,6 +142,7 @@ impl From<RecoveryRelayOutcome> for CapturedRecoveryDelivery {
         Self {
             outcome,
             pending_anchor: None,
+            body_withheld: false,
         }
     }
 }
@@ -140,11 +154,20 @@ pub(super) async fn relay_captured_recovery_terminal_notice(
     state: &super::inflight::InflightTurnState,
     text: &str,
 ) -> CapturedRecoveryDelivery {
+    let hold = UnadoptedAnswer::NeutralNotice;
+    relay_captured_recovery_text(http, shared, provider, state, text, hold).await
+}
+
+pub(super) async fn relay_captured_recovery_text(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &super::inflight::InflightTurnState,
+    text: &str,
+    hold: UnadoptedAnswer,
+) -> CapturedRecoveryDelivery {
     let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider.clone(), None);
-    relay_captured_recovery_terminal_notice_with_gateway(
-        http, shared, provider, state, text, &gateway,
-    )
-    .await
+    relay_captured(http, shared, provider, state, text, &gateway, hold).await
 }
 
 pub async fn relay_captured_recovery_terminal_notice_with_gateway(
@@ -154,6 +177,19 @@ pub async fn relay_captured_recovery_terminal_notice_with_gateway(
     state: &super::inflight::InflightTurnState,
     text: &str,
     gateway: &dyn super::super::gateway::TurnGateway,
+) -> CapturedRecoveryDelivery {
+    let hold = UnadoptedAnswer::NeutralNotice;
+    relay_captured(http, shared, provider, state, text, gateway, hold).await
+}
+
+async fn relay_captured(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &super::inflight::InflightTurnState,
+    text: &str,
+    gateway: &dyn super::super::gateway::TurnGateway,
+    hold: UnadoptedAnswer,
 ) -> CapturedRecoveryDelivery {
     if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
         return outcome.into();
@@ -169,10 +205,14 @@ pub async fn relay_captured_recovery_terminal_notice_with_gateway(
         }
         Err(_) => return RecoveryRelayOutcome::TransientFailure.into(),
     }
+    if let Some(delivery) = hold.hold(http, shared, state, text).await {
+        return delivery;
+    }
+    let pinned = state.requires_pinned_terminal_recovery();
     #[cfg(all(any(test, feature = "test-support"), unix))]
     before_claim();
     let claim = carries_body(state, text).then(|| recovery_body_claim(state, state.channel_id));
-    if !state.requires_pinned_terminal_recovery() {
+    if !pinned {
         let relay = relay_recovery_terminal_notice_with_capture(
             http, shared, provider, state, text, true, claim,
         );
@@ -281,6 +321,7 @@ async fn relay_recovery_terminal_notice_with_capture(
         pending_anchor: recovery_context
             .as_ref()
             .and_then(RecoveryDeliveryContext::pending_anchor_after_delivery),
+        body_withheld: false,
     }))
 }
 
@@ -422,7 +463,7 @@ pub(super) async fn relay_recovery_body_to_placeholder(
     }
 }
 
-/// `relay_recovery_terminal_notice` for notices that carry the recovered body.
+/// Restart recovery notice. Only non-target runtimes can relay its recovered body.
 pub(super) async fn relay_recovery_body_notice(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -437,6 +478,18 @@ pub(super) async fn relay_recovery_body_notice(
     let owned = channel_id.map_or(Ok(false), |channel_id| {
         o_owns_recovery_body(state, channel_id.get())
     });
+    if let Some(channel) = channel_id
+        && owned.is_ok()
+        && let Some(shadow) = restart_notice::confirmed_provider(provider, state)
+    {
+        #[cfg(unix)]
+        if matches!(owned, Ok(true)) {
+            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, state)
+                .await;
+        }
+        restart_notice::schedule(http, shared, state, channel, shadow, text).await;
+        return RecoveryRelayOutcome::NoticeOnly;
+    }
     let channel_id = match (owned, channel_id) {
         (Ok(true), Some(channel_id)) => channel_id,
         (Err(_), _) => return RecoveryRelayOutcome::TransientFailure,
@@ -687,6 +740,7 @@ pub(super) async fn complete_recovery_visible_turn(
             {
                 super::tmux::sniff_background_agent_pending_for_completion(
                     tmux_session_name.as_deref(),
+                    true,
                 )
                 .await
             }
@@ -743,7 +797,15 @@ where
 
     let generation = state.born_generation;
     if let Some(user_msg_id) = user_msg_id {
-        tv_done(shared, http, channel_id, user_msg_id, generation, "done").await;
+        tv_done(
+            shared,
+            http,
+            channel_id,
+            user_msg_id,
+            generation,
+            "recovery_terminal_delivery",
+        )
+        .await;
     } else if recovery_inflight_needs_anchor_lifecycle_cleanup(state) {
         // #3099: user_msg_id==0 recovery completes this turn's own injected
         // prompt anchor, not the shared slot a later turn may own.
@@ -835,7 +897,6 @@ mod no_anchored_placeholder_recovery_tests {
     //! assert the conversion helpers and the watcher-restore seed never panic
     //! and yield a sane "no placeholder, recover watcher/session" result.
     use super::inflight::{InflightTurnState, optional_message_id};
-    use super::optional_message_id as engine_optional_message_id;
     use crate::services::provider::ProviderKind;
 
     fn tui_direct_no_anchor_state() -> InflightTurnState {
@@ -875,38 +936,6 @@ mod no_anchored_placeholder_recovery_tests {
         assert!(super::recovery_inflight_needs_anchor_lifecycle_cleanup(
             &adopted
         ));
-    }
-
-    // A managed turn, or an external turn with a real anchored user message id,
-    // must NOT use the injected-anchor cleanup path.
-    #[test]
-    fn recovery_managed_or_anchored_turn_skips_anchor_cleanup() {
-        // Default turn_source (Managed) with user_msg_id == 0 is not external.
-        let managed = tui_direct_no_anchor_state();
-        assert!(!super::recovery_inflight_needs_anchor_lifecycle_cleanup(
-            &managed
-        ));
-
-        // External-input turn WITH a real anchored user message uses the normal
-        // ⏳ → ✅ block, not the anchor cleanup.
-        let mut anchored = tui_direct_no_anchor_state();
-        anchored.turn_source = super::inflight::TurnSource::ExternalInput;
-        anchored.user_msg_id = 777;
-        assert!(!super::recovery_inflight_needs_anchor_lifecycle_cleanup(
-            &anchored
-        ));
-    }
-
-    #[test]
-    fn optional_message_id_maps_zero_to_none_without_panicking() {
-        assert_eq!(optional_message_id(0), None);
-        assert_eq!(
-            optional_message_id(123),
-            Some(super::MessageId::new(123)),
-            "non-zero ids must still build a real MessageId"
-        );
-        // Reachable via the engine re-export used across the recovery loop.
-        assert_eq!(engine_optional_message_id(0), None);
     }
 
     #[test]

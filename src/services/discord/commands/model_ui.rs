@@ -2,7 +2,7 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::discord::model_catalog::{
     DEFAULT_PICKER_VALUE, ModelCatalogEntry, SOURCE_PROVIDER_DEFAULT, is_default_picker_value,
-    is_valid_discord_select_option_value, resolved_default_model, resolved_models,
+    is_valid_discord_select_option_value, known_models,
 };
 use crate::services::provider::ProviderKind;
 
@@ -14,9 +14,6 @@ pub(super) fn provider_card_color(provider: &ProviderKind) -> u32 {
     match provider {
         ProviderKind::Claude => 0xD97706,
         ProviderKind::Codex => 0x10B981,
-        ProviderKind::OpenCode => 0x8B5CF6,
-        ProviderKind::Qwen => 0x0EA5A4,
-        ProviderKind::Grok => 0x111827,
         ProviderKind::Antigravity => 0x7C3AED,
         ProviderKind::Unsupported(_) => 0x5865F2,
     }
@@ -45,15 +42,11 @@ fn effective_model_display(
     provider: &ProviderKind,
     effective_model: &str,
     effective_source: &str,
-    working_dir: Option<&str>,
+    _working_dir: Option<&str>,
 ) -> String {
     if effective_source == SOURCE_PROVIDER_DEFAULT
         && effective_model.eq_ignore_ascii_case("default")
     {
-        if let Some(resolved_default) = resolved_default_model(provider, working_dir) {
-            return display_model_value(&resolved_default);
-        }
-
         if let Some(runtime_model) = provider.default_model_behavior().runtime_model {
             return display_model_value(runtime_model);
         }
@@ -130,28 +123,20 @@ fn default_picker_option_description(
     provider: &ProviderKind,
     default_model: &str,
     default_source: &str,
-    working_dir: Option<&str>,
+    _working_dir: Option<&str>,
 ) -> String {
     match default_source {
-        SOURCE_PROVIDER_DEFAULT => {
-            if let Some(resolved_default) = resolved_default_model(provider, working_dir) {
-                return format!(
-                    "오버라이드 해제 -> {} (Qwen settings default)",
-                    display_model_value(&resolved_default)
-                );
-            }
-            match provider.default_model_behavior().runtime_model {
-                Some(model) => format!(
-                    "오버라이드 해제 -> {} ({})",
-                    display_model_value(model),
-                    provider.default_model_behavior().source_label
-                ),
-                None => format!(
-                    "오버라이드 해제 -> {}",
-                    provider.default_model_behavior().source_label
-                ),
-            }
-        }
+        SOURCE_PROVIDER_DEFAULT => match provider.default_model_behavior().runtime_model {
+            Some(model) => format!(
+                "오버라이드 해제 -> {} ({})",
+                display_model_value(model),
+                provider.default_model_behavior().source_label
+            ),
+            None => format!(
+                "오버라이드 해제 -> {}",
+                provider.default_model_behavior().source_label
+            ),
+        },
         other => format!("오버라이드 해제 -> {} ({})", default_model, other),
     }
 }
@@ -230,7 +215,7 @@ pub(super) fn build_model_picker_option_specs(
         Some(_) => override_model.filter(|value| is_valid_discord_select_option_value(value)),
         None => override_model.filter(|value| is_valid_discord_select_option_value(value)),
     };
-    let resolved_models = resolved_models(provider, working_dir);
+    let resolved_models = known_models(provider);
     let mut options = Vec::with_capacity(resolved_models.len());
     options.extend(
         capped_model_picker_explicit_entries(&resolved_models, selected_explicit_model)
@@ -310,74 +295,5 @@ mod tests {
                 .iter()
                 .any(|entry| entry.value.eq_ignore_ascii_case(selected))
         );
-    }
-
-    #[test]
-    fn invariant_model_picker_keeps_valid_unavailable_selection_with_bounded_text() {
-        let selected = "가".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT);
-        let mut options = (0..DISCORD_SELECT_MENU_OPTION_LIMIT)
-            .map(|index| ModelPickerOptionSpec {
-                value: format!("value-{index}"),
-                label: format!("label-{index}"),
-                description: format!("description-{index}"),
-                selected: false,
-            })
-            .collect::<Vec<_>>();
-
-        append_unavailable_selected_option(&mut options, Some(&selected));
-
-        assert_eq!(options.len(), DISCORD_SELECT_MENU_OPTION_LIMIT);
-        let retained = options.last().expect("selected option retained");
-        assert_eq!(retained.value, selected);
-        assert!(retained.selected);
-        assert_eq!(
-            retained.label.chars().count(),
-            DISCORD_SELECT_MENU_TEXT_LIMIT
-        );
-        assert!(options.iter().all(|option| {
-            option.label.chars().count() <= DISCORD_SELECT_MENU_TEXT_LIMIT
-                && option.description.chars().count() <= DISCORD_SELECT_MENU_TEXT_LIMIT
-        }));
-
-        let raw = "가".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT + 5);
-        let truncated = truncate_picker_text(&raw);
-
-        assert_eq!(truncated.chars().count(), DISCORD_SELECT_MENU_TEXT_LIMIT);
-        assert!(truncated.is_char_boundary(truncated.len()));
-    }
-
-    #[test]
-    fn invariant_model_picker_empty_catalog_keeps_default_before_valid_unavailable_override() {
-        let invalid = "x".repeat(DISCORD_SELECT_MENU_TEXT_LIMIT + 1);
-        let entries = vec![ModelCatalogEntry::owned(
-            invalid.clone(),
-            "Invalid catalog value".to_string(),
-            "Test catalog entry".to_string(),
-            "Model picker invariant".to_string(),
-        )];
-        assert!(capped_model_picker_explicit_entries(&entries, Some(&invalid)).is_empty());
-        for (selected, valid) in [
-            ("custom-provider/custom-model", true),
-            (invalid.as_str(), false),
-        ] {
-            let options = build_model_picker_option_specs(
-                &ProviderKind::OpenCode,
-                None,
-                Some(selected),
-                "default",
-                SOURCE_PROVIDER_DEFAULT,
-                None,
-            );
-
-            assert_eq!(options.len(), if valid { 2 } else { 1 }, "{selected}");
-            assert_eq!(options[0].value, DEFAULT_PICKER_VALUE);
-            if valid {
-                assert!(!options[0].selected);
-                assert_eq!(options[1].value, selected);
-                assert!(options[1].selected);
-            } else {
-                assert!(options.iter().all(|option| option.value != invalid));
-            }
-        }
     }
 }

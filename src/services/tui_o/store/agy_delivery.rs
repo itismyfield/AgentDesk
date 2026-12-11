@@ -43,6 +43,16 @@ pub(crate) enum Stage {
 pub(crate) enum Attempt {
     Prepared,
     HandedOff,
+    HandedOffWithHistory {
+        floor: HistoryFloor,
+        bot: NonZeroU64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum HistoryFloor {
+    Empty,
+    After(NonZeroU64),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +73,28 @@ pub(crate) struct State {
     pub footer: Option<Receipt>,
     pub attempt: Option<Attempt>,
     pub ended: Option<Stage>,
+}
+
+impl State {
+    pub(crate) fn hand_off(&mut self, floor: Option<HistoryFloor>, bot: NonZeroU64) {
+        self.attempt = Some(match floor {
+            Some(floor) => {
+                self.version = 2;
+                Attempt::HandedOffWithHistory { floor, bot }
+            }
+            None => Attempt::HandedOff,
+        });
+    }
+
+    fn valid_attempt(&self) -> bool {
+        match self.attempt {
+            Some(Attempt::HandedOffWithHistory { .. }) => {
+                self.version == 2 && self.receipts.is_empty()
+            }
+            Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
+            _ => true,
+        }
+    }
 }
 
 pub(crate) struct Journal<'a> {
@@ -103,7 +135,8 @@ impl<'a> Journal<'a> {
         let saved = durable::read_json::<State>(&path)?;
         let state = match saved {
             Some(state) => {
-                if state.version != 1
+                if !matches!(state.version, 1 | 2)
+                    || !state.valid_attempt()
                     || state.key != plan.key
                     || lease.is_some_and(|lease| state.revision != lease.revision)
                     || state.fingerprint != plan.fingerprint

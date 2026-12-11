@@ -82,6 +82,7 @@ fn test_instance_claude_herdr_default_profile_refuses_before_launch_subscription
                 force_fresh: true,
                 system_prompt: None,
                 model: None,
+                effort: None,
                 hook_endpoint: Some("http://127.0.0.1:9".into()),
                 cancel: None,
             };

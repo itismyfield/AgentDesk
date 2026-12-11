@@ -179,14 +179,7 @@ pub enum ManagedHomeValidationMode {
 impl std::error::Error for AuthProfileError {}
 
 pub fn named_profile_requires_home(provider: &ProviderKind) -> bool {
-    matches!(
-        provider,
-        ProviderKind::Claude
-            | ProviderKind::Codex
-            | ProviderKind::Qwen
-            | ProviderKind::OpenCode
-            | ProviderKind::Grok
-    )
+    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
 }
 
 pub fn home_env_for(provider: &ProviderKind, home: &Path) -> BTreeMap<String, String> {
@@ -199,16 +192,6 @@ pub fn home_env_for(provider: &ProviderKind, home: &Path) -> BTreeMap<String, St
         ProviderKind::Codex => {
             env.insert("CODEX_HOME".to_string(), home);
         }
-        ProviderKind::Qwen => {
-            env.insert("QWEN_HOME".to_string(), home);
-        }
-        ProviderKind::OpenCode => {
-            env.insert("XDG_CONFIG_HOME".to_string(), format!("{home}/xdg-config"));
-            env.insert("XDG_DATA_HOME".to_string(), format!("{home}/xdg-data"));
-        }
-        ProviderKind::Grok => {
-            env.insert("GROK_HOME".to_string(), home);
-        }
         ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {}
     }
     env
@@ -217,12 +200,7 @@ pub fn home_env_for(provider: &ProviderKind, home: &Path) -> BTreeMap<String, St
 pub fn detect_relative_paths(provider: &ProviderKind) -> &'static [&'static str] {
     match provider {
         ProviderKind::Claude => &[".credentials.json"],
-        ProviderKind::Codex | ProviderKind::Grok => &["auth.json"],
-        ProviderKind::Qwen => &["oauth_creds.json", "settings.json", ".env"],
-        ProviderKind::OpenCode => &[
-            "xdg-config/opencode/opencode.json",
-            "xdg-data/opencode/auth.json",
-        ],
+        ProviderKind::Codex => &["auth.json"],
         _ => &[],
     }
 }
@@ -302,9 +280,6 @@ pub fn provider_credential_env_keys(provider: &ProviderKind) -> &'static [&'stat
     match provider {
         ProviderKind::Claude => &["ANTHROPIC_API_KEY"],
         ProviderKind::Codex => &["OPENAI_API_KEY"],
-        ProviderKind::Grok => &["XAI_API_KEY"],
-        ProviderKind::Qwen => &["DASHSCOPE_API_KEY", "OPENAI_API_KEY"],
-        ProviderKind::OpenCode => &["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "XAI_API_KEY"],
         ProviderKind::Antigravity => &["NVIDIA_API_KEY"],
         ProviderKind::Unsupported(_) => &[],
     }
@@ -478,7 +453,7 @@ pub fn overlay_unset_keys(overlay: &ProviderAuthOverlay) -> Vec<String> {
     overlay.unset.iter().cloned().collect()
 }
 
-pub const EXTRA_ACCOUNT_PROVIDER_IDS: &[&str] = &["claude", "codex", "qwen", "opencode", "grok"];
+pub const EXTRA_ACCOUNT_PROVIDER_IDS: &[&str] = &["claude", "codex"];
 
 pub fn extra_account_login_supported(provider: &ProviderKind) -> bool {
     EXTRA_ACCOUNT_PROVIDER_IDS
@@ -490,9 +465,6 @@ pub fn default_home_display(provider: &ProviderKind) -> Option<&'static str> {
     match provider {
         ProviderKind::Claude => Some("~/.claude"),
         ProviderKind::Codex => Some("~/.codex"),
-        ProviderKind::Qwen => Some("~/.qwen"),
-        ProviderKind::Grok => Some("~/.grok"),
-        ProviderKind::OpenCode => Some("~/.local/share/opencode"),
         _ => None,
     }
 }
@@ -669,9 +641,6 @@ pub fn vendor_login_argv(provider: &ProviderKind) -> Option<&'static [&'static s
         ProviderKind::Claude => Some(&["claude", "auth", "login", "--claudeai"]),
         // Orca uses device-auth so extra login works without a loopback browser on SSH/tmux.
         ProviderKind::Codex => Some(&["codex", "login", "--device-auth"]),
-        ProviderKind::Grok => Some(&["grok", "login", "--device-auth"]),
-        ProviderKind::Qwen => Some(&["qwen"]),
-        ProviderKind::OpenCode => Some(&["opencode", "auth", "login"]),
         _ => None,
     }
 }
@@ -790,16 +759,6 @@ pub fn create_empty_profile_home_at(
             AuthProfileError::Io(format!("create profile home '{}': {error}", home.display()))
         }
     })?;
-    if matches!(provider, ProviderKind::OpenCode) {
-        for child in ["xdg-config", "xdg-data"] {
-            std::fs::create_dir_all(home.join(child)).map_err(|error| {
-                AuthProfileError::Io(format!(
-                    "create OpenCode {child} under '{}': {error}",
-                    home.display()
-                ))
-            })?;
-        }
-    }
     Ok(home)
 }
 
@@ -922,10 +881,7 @@ mod tests {
         let (dir, _) = temp_home();
         let cases = [
             (ProviderKind::Codex, "work", "CODEX_HOME"),
-            (ProviderKind::Qwen, "qwen-b", "QWEN_HOME"),
             (ProviderKind::Claude, "claude-b", "CLAUDE_CONFIG_DIR"),
-            (ProviderKind::OpenCode, "oc-alt", "XDG_CONFIG_HOME"),
-            (ProviderKind::Grok, "grok-alt", "GROK_HOME"),
         ];
         for (provider, id, home_key) in cases {
             let home = create_empty_profile_home_at(dir.path(), &provider, id).unwrap();
@@ -945,18 +901,7 @@ mod tests {
             )
             .unwrap();
             assert!(!overlay.env.contains_key("HOME"));
-            let expected_home_value = if provider == ProviderKind::OpenCode {
-                format!("{}/xdg-config", home.display())
-            } else {
-                home.display().to_string()
-            };
-            assert_eq!(overlay.env.get(home_key), Some(&expected_home_value));
-            if provider == ProviderKind::OpenCode {
-                assert_eq!(
-                    overlay.env.get("XDG_DATA_HOME"),
-                    Some(&format!("{}/xdg-data", home.display()))
-                );
-            }
+            assert_eq!(overlay.env.get(home_key), Some(&home.display().to_string()));
         }
     }
 
@@ -1036,13 +981,13 @@ mod tests {
         assert!(matches!(err, AuthProfileError::UnknownProfile(_)));
 
         let (dir, _) = temp_home();
-        let qwen_home =
-            create_empty_profile_home_at(dir.path(), &ProviderKind::Qwen, "work").unwrap();
+        let claude_home =
+            create_empty_profile_home_at(dir.path(), &ProviderKind::Claude, "work").unwrap();
         let catalog = catalog_with(
             "work",
             ProviderAuthProfileDef {
-                provider: "qwen".into(),
-                home: Some(qwen_home.display().to_string()),
+                provider: "claude".into(),
+                home: Some(claude_home.display().to_string()),
                 env: BTreeMap::new(),
             },
         );
@@ -1083,7 +1028,7 @@ mod tests {
     fn test_008_debug_redacts_env_values() {
         let mut env = BTreeMap::new();
         env.insert("CODEX_HOME".into(), "/secret/home".into());
-        env.insert("XAI_API_KEY".into(), "sk-secret".into());
+        env.insert("OPENAI_API_KEY".into(), "sk-secret".into());
         let overlay = ProviderAuthOverlay {
             profile_id: "work".into(),
             provider: ProviderKind::Codex,
@@ -1102,39 +1047,39 @@ mod tests {
     fn empty_env_value_unsets_key() {
         let (dir, _) = temp_home();
         let home =
-            create_empty_profile_home_at(dir.path(), &ProviderKind::Grok, "grok-alt").unwrap();
+            create_empty_profile_home_at(dir.path(), &ProviderKind::Codex, "codex-alt").unwrap();
         let mut extra = BTreeMap::new();
-        extra.insert("XAI_API_KEY".into(), String::new());
+        extra.insert("OPENAI_API_KEY".into(), String::new());
         let overlay = resolve_at(
             dir.path(),
-            ProviderKind::Grok,
-            Some("grok-alt"),
+            ProviderKind::Codex,
+            Some("codex-alt"),
             None,
             &catalog_with(
-                "grok-alt",
+                "codex-alt",
                 ProviderAuthProfileDef {
-                    provider: "grok".into(),
+                    provider: "codex".into(),
                     home: Some(home.display().to_string()),
                     env: extra,
                 },
             ),
         )
         .unwrap();
-        assert!(overlay.unset.contains("XAI_API_KEY"));
-        assert!(!overlay.env.contains_key("XAI_API_KEY"));
-        assert!(overlay.env.contains_key("GROK_HOME"));
+        assert!(overlay.unset.contains("OPENAI_API_KEY"));
+        assert!(!overlay.env.contains_key("OPENAI_API_KEY"));
+        assert!(overlay.env.contains_key("CODEX_HOME"));
 
         let mut unknown = BTreeMap::new();
-        unknown.insert("GROK_EXTRA".into(), "1".into());
+        unknown.insert("CODEX_EXTRA".into(), "1".into());
         let err = resolve_at(
             dir.path(),
-            ProviderKind::Grok,
-            Some("grok-alt"),
+            ProviderKind::Codex,
+            Some("codex-alt"),
             None,
             &catalog_with(
-                "grok-alt",
+                "codex-alt",
                 ProviderAuthProfileDef {
-                    provider: "grok".into(),
+                    provider: "codex".into(),
                     home: Some(home.display().to_string()),
                     env: unknown,
                 },
@@ -1338,22 +1283,6 @@ mod tests {
         assert!(claude.contains("CLAUDE_CONFIG_DIR="));
         assert!(claude.contains("auth"));
         assert!(claude.contains("--claudeai"));
-        let grok = login_script_contents(
-            &overlay_for_home(ProviderKind::Grok, "grok-alt", &home),
-            vendor_login_argv(&ProviderKind::Grok).unwrap(),
-        );
-        assert!(grok.contains("--device-auth"));
-        assert!(grok.contains("GROK_HOME="));
-    }
-
-    #[test]
-    fn opencode_empty_home_creates_xdg_children_only() {
-        let root = tempfile::tempdir().expect("profiles root");
-        let home =
-            create_empty_profile_home_at(root.path(), &ProviderKind::OpenCode, "oc-alt").unwrap();
-        assert!(home.join("xdg-config").is_dir());
-        assert!(home.join("xdg-data").is_dir());
-        assert!(!home.join("xdg-data/opencode/auth.json").exists());
     }
 
     #[test]

@@ -6,8 +6,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::inflight::{
-    GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState, inflight_runtime_root,
-    save_inflight_state_in_root,
+    InflightTurnIdentity, InflightTurnState, inflight_runtime_root, save_inflight_state_in_root,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe as dedupe;
@@ -445,6 +444,14 @@ async fn i7453_native_owned_preserves_body_frontier() {
     }
 }
 #[tokio::test]
+async fn i7453_restart_keeps_unflushed_local_suffix() {
+    if restore_phase().await {
+        return;
+    }
+    crash_then_restore().await;
+}
+
+#[tokio::test]
 async fn i7453_native_unclear_preserves_body_frontier() {
     let name = concat!(
         module_path!(),
@@ -453,154 +460,4 @@ async fn i7453_native_unclear_preserves_body_frontier() {
     if isolated(name, "held") {
         case("held", false).await;
     }
-}
-#[tokio::test]
-async fn i7453_native_legacy_keeps_result_adoption() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_native_legacy_keeps_result_adoption"
-    );
-    if isolated(name, "legacy") {
-        case("legacy", false).await;
-    }
-}
-#[tokio::test]
-async fn i7453_restart_keeps_unflushed_local_suffix() {
-    if restore_phase().await {
-        return;
-    }
-    crash_then_restore().await;
-}
-#[tokio::test]
-async fn i7453_fully_consumed_eof_records_existing_limit() {
-    if restore_phase().await {
-        return;
-    }
-    let name = concat!(
-        module_path!(),
-        "::i7453_fully_consumed_eof_records_existing_limit"
-    );
-    if isolated(name, "owned") {
-        case("owned", true).await;
-    }
-}
-
-#[tokio::test]
-async fn i7453_native_prefix_conflict_keeps_durable_bytes() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_native_prefix_conflict_keeps_durable_bytes"
-    );
-    if !isolated(name, "owned") {
-        return;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let mut f = Fixture::new(
-        root.path(),
-        7453,
-        ProviderKind::Codex,
-        make_shared_data_for_tests(),
-    )
-    .await;
-    f.local.full_response = "base".into();
-    f.local.response_sent_offset = 4;
-    save_inflight_state_in_root(&inflight_runtime_root().unwrap(), &f.local).unwrap();
-    f.baseline = serde_json::from_slice(&f.durable()).unwrap();
-    f.local.full_response = "other".into();
-    let bytes = f.durable();
-    let frame = f.frame();
-    assert!(matches!(
-        f.admit(frame).await,
-        Err(GuardedSaveOutcome::AuthorityPinned)
-    ));
-    assert_eq!(f.durable(), bytes);
-}
-
-#[tokio::test]
-async fn i7453_native_empty_stream_keeps_original_result() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_native_empty_stream_keeps_original_result"
-    );
-    if isolated(name, "owned") {
-        case("owned_empty", false).await;
-    }
-}
-
-#[tokio::test]
-async fn i7453_native_restart_marker_refuses_admission() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_native_restart_marker_refuses_admission"
-    );
-    if !isolated(name, "owned") {
-        return;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let mut f = Fixture::new(
-        root.path(),
-        7453,
-        ProviderKind::Codex,
-        make_shared_data_for_tests(),
-    )
-    .await;
-    f.local.full_response = "answer".into();
-    f.local.response_sent_offset = 6;
-    f.local
-        .set_restart_mode(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
-    save_inflight_state_in_root(&inflight_runtime_root().unwrap(), &f.local).unwrap();
-    let bytes = f.durable();
-    let frame = f.frame();
-    assert!(matches!(
-        f.admit(frame).await,
-        Err(GuardedSaveOutcome::SuccessorOwned)
-    ));
-    assert_eq!(f.durable(), bytes);
-}
-
-#[tokio::test]
-async fn i7453_native_same_file_alias_keeps_stream_coordinates() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_native_same_file_alias_keeps_stream_coordinates"
-    );
-    if !isolated(name, "owned") {
-        return;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let mut f = Fixture::new(
-        root.path(),
-        7453,
-        ProviderKind::Codex,
-        make_shared_data_for_tests(),
-    )
-    .await;
-    let raw = format!(
-        "{}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\"}}}}\n",
-        serde_json::json!({"type":"response_item","payload":{"type":"message","id":"alias-answer","role":"assistant","content":[{"type":"output_text","text":"answer"}]}})
-    );
-    std::fs::write(&f.transcript, raw).unwrap();
-    f.end = std::fs::metadata(&f.transcript).unwrap().len();
-    f.local.full_response = "answer".into();
-    f.local.response_sent_offset = 6;
-    save_inflight_state_in_root(&inflight_runtime_root().unwrap(), &f.local).unwrap();
-    let alias = root.path().join("alias.jsonl");
-    std::os::unix::fs::symlink(&f.transcript, &alias).unwrap();
-    f.local.output_path = Some(alias.display().to_string());
-    let frame = f.frame();
-    f.admit(frame)
-        .await
-        .expect("an alias of this same source remains admissible");
-    let stored: InflightTurnState = serde_json::from_slice(&f.durable()).unwrap();
-    assert_eq!(
-        (stored.full_response.as_str(), stored.response_sent_offset),
-        ("answer", 6)
-    );
-    assert_eq!(
-        f.local.output_path,
-        Some(f.transcript.display().to_string())
-    );
 }

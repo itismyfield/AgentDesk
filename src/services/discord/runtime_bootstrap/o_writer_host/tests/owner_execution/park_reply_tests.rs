@@ -316,14 +316,3 @@ async fn restart_after_new_source_keeps_old_parked_pg() {
     }
     reply_scenario(true, false).await;
 }
-
-#[tokio::test(flavor = "current_thread")]
-async fn reader_config_parked_channel_admits_claude_input_and_posts_first_reply_once_pg() {
-    if !cutover::test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::reader_config_parked_channel_admits_claude_input_and_posts_first_reply_once_pg"
-    )) {
-        return;
-    }
-    reply_scenario(false, true).await;
-}

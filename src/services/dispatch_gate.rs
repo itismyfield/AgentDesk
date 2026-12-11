@@ -78,7 +78,7 @@ pub enum PressureReasonCode {
     StaleTelemetry,
     /// Cache row is malformed / unparseable; allow (fail-open).
     MalformedTelemetry,
-    /// Provider has no rate-limit telemetry source (OpenCode/Qwen); allow.
+    /// Provider has no rate-limit telemetry source; allow.
     UnsupportedProvider,
     /// Provider utilization is structurally unknown (e.g. Gemini); allow.
     UnknownUtilization,
@@ -158,7 +158,7 @@ pub struct ProviderPressureSnapshot {
     pub pressure_buckets: Vec<PressureBucketSnapshot>,
     /// Unix-seconds timestamp the underlying cache row was fetched.
     pub fetched_at: i64,
-    /// Provider has no telemetry source (OpenCode/Qwen) — always allow.
+    /// Provider has no telemetry source — always allow.
     pub unsupported: bool,
     /// Row existed but no parseable utilization could be derived (e.g. Gemini
     /// quota-only buckets) — degrade to UnknownAllow.
@@ -389,6 +389,10 @@ pub fn snapshot_from_provider_payload(
         .get("provider")
         .and_then(Value::as_str)?
         .to_lowercase();
+    // Antigravity usage is display-only.
+    if provider == crate::domain::provider::ProviderKind::Antigravity.as_str() {
+        return None;
+    }
     let fetched_at = payload
         .get("fetched_at")
         .and_then(Value::as_i64)
@@ -960,6 +964,23 @@ mod tests {
     }
 
     // TEST-001: payload -> snapshot derivation ------------------------------
+
+    #[test]
+    fn pressure_snapshot_ignores_antigravity_usage() {
+        let now = 1_000;
+        let payloads = ["claude", "antigravity"].map(|provider| {
+            json!({
+                "provider": provider,
+                "profile_id": "default",
+                "fetched_at": now,
+                "buckets": [{"name": "5h Gemini", "limit": 100, "used": 100, "remaining": 0, "reset": 2_000}],
+            })
+        });
+        let pressure = pressure_snapshot_from_payloads(&payloads);
+
+        assert!(pressure.contains_key(&auth_profiles::account_key("claude", "default")));
+        assert!(!pressure.contains_key(&auth_profiles::account_key("antigravity", "default")));
+    }
 
     #[test]
     fn snapshot_from_claude_percent_buckets() {

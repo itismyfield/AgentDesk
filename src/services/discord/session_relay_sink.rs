@@ -39,16 +39,14 @@ use super::relay_coord::SESSION_BOUND_DISCORD_DELIVERY_ENABLED;
 pub(in crate::services::discord) use super::relay_coord::{
     session_bound_discord_delivery_enabled, session_bound_discord_relay_can_own_terminal_delivery,
 };
+#[cfg(test)]
+use routing::session_bound_terminal_delivery_route;
 use routing::{
     SessionBoundExternalInputLeaseGuard, SessionBoundTerminalDeliveryRoute,
     SessionBoundTerminalDeliveryRouteDecision, SessionRelayTraceContext, SinkDeliveryLeaseGuard,
     SinkPostHeartbeat, session_bound_should_send_new_chunks_for_placeholder,
     session_bound_terminal_delivery_route_decision_with_lease, session_relay_trace_context,
     sink_delivery_lease_coordinate,
-};
-#[cfg(test)]
-use routing::{
-    session_bound_terminal_delivery_route, session_bound_terminal_delivery_route_or_skip,
 };
 
 mod delivery_commit;
@@ -61,9 +59,9 @@ pub(in crate::services::discord) mod journal;
 mod short_controller;
 #[path = "session_relay_sink/supervision.rs"]
 mod supervision;
-pub(crate) use supervision::run_session_bound_discord_relay_supervisor;
 #[cfg(test)]
-use supervision::{LegacySessionRelayConsumer, run_idle_jsonl_relay_loop};
+use supervision::run_idle_jsonl_relay_loop;
+pub(crate) use supervision::run_session_bound_discord_relay_supervisor;
 // #3960: orphaned `SessionBoundRelay` TUI-direct reclaim (producer-liveness TOCTOU).
 mod orphan_reclaim;
 mod relay_format;
@@ -552,21 +550,15 @@ impl SessionBoundDiscordRelaySink {
                         })
                 }),
         );
-        if body_claim
-            .peek_o_owns_tui_output_for_channel()
-            .map_err(|error| {
-                RelaySinkError::Transient(format!("TUI output identity held: {error}"))
-            })?
-        {
-            self.advance_after_o_delegated_terminal(
-                &shared,
-                &provider,
-                channel_id,
-                &delivery.session_name,
-                &delivery,
-                sink_lease_guard.as_ref(),
-            );
-            return Ok(SessionRelayDeliveryOutcome::Delivered);
+        if let Some(outcome) = self.settle_o_answer(
+            &shared,
+            &provider,
+            &delivery,
+            body_claim,
+            task_card_message_id,
+            sink_lease_guard.as_ref(),
+        )? {
+            return Ok(outcome);
         }
 
         if let SessionBoundTerminalDeliveryRoute::PlaceholderEdit(msg_id) = route {

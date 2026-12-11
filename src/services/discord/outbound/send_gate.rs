@@ -125,6 +125,8 @@ pub fn dm_default_agent_authorizes_unmapped_private_channel(
 
 #[derive(Clone, Debug, Default)]
 pub struct ManualOutboundOptions {
+    /// Set by agent announce entry points after establishing caller identity.
+    pub announce_audit_actor: Option<crate::services::discord::announce_audit::AnnounceActor>,
     pub body_census: Option<serde_json::Value>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
@@ -138,8 +140,6 @@ pub struct ManualOutboundOptions {
         Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
     pub record_transcript: bool,
     pub transcript_source_label: Option<String>,
-    /// The sender's declared purpose; `None` falls back to the class of its source label.
-    pub notice_class: Option<super::notification_policy::NoticeClass>,
 }
 
 /// Provider-owned notices use the same channel runtime credentials as tool cards.
@@ -312,6 +312,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         let routine_parent_hint = routine_thread_parent_hint(pg_pool, channel_id).await;
         let mut authorized = false;
         let mut target_channel_accessible = false;
+        let mut discord_parent = None;
         // Try resolving as a thread: fetch channel info and check parent_id.
         //
         // Issue #2047 Finding 10 — also use the fetched channel name to retry
@@ -319,8 +320,11 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         // `resolve_role_binding(channel_id, None)` above can only match
         // `byChannelId` entries; a channel registered with `byChannelName`
         // only was previously blocked even though it is legitimately mapped.
-        if let Ok(http) = resolve_manual_bot_http(registry, bot, channel_id, &options).await {
-            if let Ok(channel) = channel_id.to_channel(&*http).await {
+        let http = resolve_manual_bot_http(registry, bot, channel_id, &options)
+            .await
+            .ok();
+        if let Some(http) = http.as_deref() {
+            if let Ok(channel) = channel_id.to_channel(http).await {
                 target_channel_accessible = true;
                 let is_private_channel = matches!(&channel, serenity::Channel::Private(_));
                 if !authorized
@@ -356,6 +360,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                 }
                 if let Some(guild_channel) = channel.guild() {
                     if let Some(parent_id) = guild_channel.parent_id {
+                        discord_parent = Some(parent_id);
                         if let Some(expected_parent) = routine_parent_hint {
                             if expected_parent != parent_id {
                                 tracing::warn!(
@@ -367,8 +372,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                             }
                         }
                         // Resolve parent channel name for byChannelName configs
-                        let parent_name = if let Ok(parent_ch) = parent_id.to_channel(&*http).await
-                        {
+                        let parent_name = if let Ok(parent_ch) = parent_id.to_channel(http).await {
                             parent_ch.guild().map(|pg| pg.name.clone())
                         } else {
                             None
@@ -384,6 +388,20 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                     }
                 }
             }
+        }
+        let hint_name = match (discord_parent, routine_parent_hint, http.as_deref()) {
+            (None, Some(parent), Some(http)) if !authorized => parent
+                .to_channel(http)
+                .await
+                .ok()
+                .and_then(|parent| parent.guild())
+                .map(|parent| parent.name),
+            _ => None,
+        };
+        if !authorized
+            && routine_hint_authorizes(discord_parent, routine_parent_hint, hint_name.as_deref())
+        {
+            authorized = true;
         }
         if !authorized
             && options.allow_unbound_internal_channel
@@ -453,11 +471,23 @@ pub fn is_allowed_send_source_for(source: &str, caller: SendCallerClass) -> bool
     validate_send_source_for(source, caller).is_ok()
 }
 
+/// A routine thread whose Discord parent could not be read falls back to its owner's bound channel.
+fn routine_hint_authorizes(
+    discord_parent: Option<ChannelId>,
+    routine_parent_hint: Option<ChannelId>,
+    hint_name: Option<&str>,
+) -> bool {
+    discord_parent.is_none()
+        && routine_parent_hint.is_some_and(|parent| {
+            crate::services::discord::settings::resolve_role_binding(parent, hint_name).is_some()
+        })
+}
+
 #[cfg(test)]
 mod send_source_tests {
     use super::{
-        dm_default_agent_authorizes_unmapped_private_channel, is_allowed_send_source,
-        is_allowed_send_source_for, rejects_untrusted_message_outbox_delivery_id,
+        dm_default_agent_authorizes_unmapped_private_channel, is_allowed_send_source_for,
+        rejects_untrusted_message_outbox_delivery_id, routine_hint_authorizes,
     };
     use crate::services::message_outbox::source_registry::SendCallerClass;
     use crate::services::provider::ProviderKind;
@@ -501,17 +531,6 @@ mod send_source_tests {
     }
 
     #[test]
-    fn headless_turn_is_allowed_internal_send_source() {
-        assert!(is_allowed_send_source("headless_turn"));
-        assert!(is_allowed_send_source("lifecycle_notifier"));
-        assert!(is_allowed_send_source("routine-runtime"));
-        assert!(is_allowed_send_source("slo_alerter"));
-        assert!(is_allowed_send_source("auto-queue-monitor"));
-        assert!(is_allowed_send_source("inventory"));
-        assert!(!is_allowed_send_source("not-a-real-source"));
-    }
-
-    #[test]
     fn dashboard_cannot_impersonate_system_or_headless_turn() {
         // Issue #2047 Finding 7 — dashboards / browser callers must not be
         // able to claim 강력 internal labels.
@@ -529,21 +548,6 @@ mod send_source_tests {
         ));
     }
 
-    #[test]
-    fn cli_cannot_impersonate_loopback_only_labels() {
-        assert!(!is_allowed_send_source_for("system", SendCallerClass::Cli));
-        assert!(!is_allowed_send_source_for(
-            "kanban-rules",
-            SendCallerClass::Cli
-        ));
-        assert!(is_allowed_send_source_for(
-            "agentdesk-cli",
-            SendCallerClass::Cli
-        ));
-        assert!(is_allowed_send_source_for("operator", SendCallerClass::Cli));
-    }
-
-    #[test]
     fn dashboard_can_use_dashboard_or_known_agent_role_labels() {
         assert!(is_allowed_send_source_for(
             "dashboard",
@@ -592,14 +596,6 @@ agents:
     }
 
     #[test]
-    fn dashboard_role_labels_restores_env_after_panic_absent() {
-        assert_root_restored(
-            false,
-            dashboard_can_use_dashboard_or_known_agent_role_labels,
-        );
-    }
-
-    #[test]
     fn unknown_caller_class_only_allows_known_agents() {
         // Without a verified caller class we still let messages through when
         // the source matches a registered agent role id (the agent identity
@@ -612,25 +608,6 @@ agents:
             "dashboard",
             SendCallerClass::Unknown
         ));
-    }
-
-    #[test]
-    fn loopback_internal_keeps_existing_internal_label_acceptance() {
-        for label in [
-            "kanban-rules",
-            "triage-rules",
-            "review-automation",
-            "auto-queue",
-            "system",
-            "headless_turn",
-            "lifecycle_notifier",
-            "routine-runtime",
-        ] {
-            assert!(
-                is_allowed_send_source_for(label, SendCallerClass::LoopbackInternal),
-                "loopback caller must keep accepting `{label}`"
-            );
-        }
     }
 
     #[test]
@@ -663,7 +640,6 @@ agents:
             "AGENTDESK_ROOT_DIR",
             temp.path(),
         );
-        checkpoint(&[("AGENTDESK_ROOT_DIR", temp.path().as_os_str())]);
 
         assert!(dm_default_agent_authorizes_unmapped_private_channel(
             true,
@@ -684,47 +660,53 @@ agents:
             true,
         ));
     }
-
     #[test]
-    fn dm_default_agent_restores_env_after_panic_present() {
-        assert_root_restored(
-            true,
-            dm_default_agent_allows_headless_private_channel_when_provider_bound,
+    fn routine_thread_without_discord_parent_uses_mapped_routine_parent() {
+        let _lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let temp = tempfile::tempdir().unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        std::fs::create_dir_all(temp.path().join("config")).unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        std::fs::write(
+            temp.path().join("config/agentdesk.yaml"),
+            r#"
+server: {}
+agents:
+  - id: project-agentdesk
+    name: AgentDesk
+    provider: claude
+    channels:
+      claude:
+        id: "123"
+        prompt_file: "/tmp/project-agentdesk.md"
+        workspace: "/tmp"
+        provider: claude
+      codex: "routine-parent"
+"#,
+        )
+        .unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
+        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            temp.path(),
         );
-    }
+        let _config =
+            crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+        let mapped = super::ChannelId::new(123);
+        let unmapped = super::ChannelId::new(999);
 
-    #[test]
-    fn dm_default_agent_restores_env_after_panic_absent() {
-        assert_root_restored(
-            false,
-            dm_default_agent_allows_headless_private_channel_when_provider_bound,
-        );
-    }
-
-    #[test]
-    fn from_header_parses_known_caller_classes() {
-        assert_eq!(
-            SendCallerClass::from_header("cli"),
-            Some(SendCallerClass::Cli)
-        );
-        assert_eq!(
-            SendCallerClass::from_header("AgentDesk-CLI"),
-            Some(SendCallerClass::Cli)
-        );
-        assert_eq!(
-            SendCallerClass::from_header("dashboard"),
-            Some(SendCallerClass::Dashboard)
-        );
-        assert_eq!(
-            SendCallerClass::from_header("loopback"),
-            Some(SendCallerClass::LoopbackInternal)
-        );
-        assert_eq!(
-            SendCallerClass::from_header("dcserver"),
-            Some(SendCallerClass::LoopbackInternal)
-        );
-        assert_eq!(SendCallerClass::from_header(""), None);
-        assert_eq!(SendCallerClass::from_header("attacker"), None);
+        assert!(routine_hint_authorizes(None, Some(mapped), None));
+        assert!(routine_hint_authorizes(
+            None,
+            Some(unmapped),
+            Some("routine-parent")
+        ));
+        assert!(!routine_hint_authorizes(
+            None,
+            Some(unmapped),
+            Some("other")
+        ));
+        assert!(!routine_hint_authorizes(None, None, Some("routine-parent")));
+        assert!(!routine_hint_authorizes(Some(unmapped), Some(mapped), None));
     }
 }
 

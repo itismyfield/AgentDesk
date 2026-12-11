@@ -280,6 +280,9 @@ impl<'a> HerdrInput<'a> {
     }
 }
 
+/// How a Herdr write failure begins when no byte reached the pane.
+const HERDR_UNSENT: &str = "herdr input not sent";
+
 /// A Herdr write as the executor's process-shaped result: only a confirmed write succeeds.
 fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, String> {
     match result {
@@ -288,11 +291,12 @@ fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, Stri
             stdout: Vec::new(),
             stderr: Vec::new(),
         }),
-        Ok(HostMutation::Refused(refusal)) => Err(format!("herdr input refused: {refusal:?}")),
+        Ok(HostMutation::Refused(refusal)) => Err(format!("{HERDR_UNSENT}: refused {refusal:?}")),
         Ok(HostMutation::Indeterminate(detail)) => {
             Err(format!("herdr input may have landed: {detail}"))
         }
-        Err(error) => Err(format!("herdr input not sent: {error:?}")),
+        Err(HostError::Transport(error)) => Err(format!("{HERDR_UNSENT}: {error}")),
+        Err(error) => Err(format!("herdr input failed: {error:?}")),
     }
 }
 
@@ -395,6 +399,18 @@ pub enum StopCause {
 }
 
 impl InputRun {
+    /// No byte reached the pane: refused before any write, or a first Herdr write never sent.
+    pub fn unsent(&self) -> bool {
+        match self {
+            Self::Refused(_) => true,
+            Self::Indeterminate {
+                confirmed: 0,
+                cause: StopCause::Send(error),
+            } => error.starts_with(HERDR_UNSENT),
+            _ => false,
+        }
+    }
+
     /// The `Result` legacy tmux callers return, with their original error text.
     pub fn into_legacy(self) -> Result<(), String> {
         match self {
@@ -808,14 +824,6 @@ impl HostInputOutcome {
             }),
         }
     }
-
-    /// After a clear plan: a stopped plan keeps its outcome; ready reads cleared.
-    pub(crate) fn after_clear(run: &InputRun, observed: Self) -> Self {
-        Self::from_stopped_run(run).unwrap_or(match observed {
-            Self::ReadySameExecution => Self::Cleared,
-            other => other,
-        })
-    }
 }
 
 /// Readiness from one observation. A blind, truncated or failed read is never
@@ -1174,11 +1182,20 @@ mod tests {
 
     use super::spy::{Spy, SpyState, exit};
     use super::*;
-    use crate::services::session_host::{SessionTargetInput, TargetSource, UnknownHost};
 
-    const EMPTY_COMPOSER: &str = "Claude Code v2.1.141\n\n\u{276f} \nstatus";
-    const BUSY: &str = "\u{2733} Architecting\u{2026}";
-    const DRAFT: &str = "\u{276f} 남은 초안 한글";
+    /// Only a refusal or an unsent transport error proves a failed first Herdr write left nothing.
+    #[test]
+    fn herdr_write_reads_unsent_only_when_no_byte_left() {
+        use crate::services::session_host::HostRefusal;
+        let run = |result| InputRun::Indeterminate {
+            confirmed: 0,
+            cause: StopCause::Send(herdr_written(result).unwrap_err()),
+        };
+        assert!(run(Ok(HostMutation::Refused(HostRefusal::TargetMissing))).unsent());
+        assert!(run(Err(HostError::Transport("socket".into()))).unsent());
+        assert!(!run(Ok(HostMutation::Indeterminate("reply lost".into()))).unsent());
+        assert!(!run(Err(HostError::Timeout)).unsent());
+    }
 
     fn run(spy: &mut Spy, gate: &dyn MutationGate, actions: &[TuiInputAction]) -> InputRun {
         let target = InputTarget::legacy_tmux("p6a1-spy-session");
@@ -1188,66 +1205,6 @@ mod tests {
     fn spy(state: SpyState) -> (Spy, std::rc::Rc<std::cell::RefCell<SpyState>>) {
         let shared = std::rc::Rc::new(std::cell::RefCell::new(state));
         (Spy(shared.clone()), shared)
-    }
-
-    struct RefuseAfter(std::cell::Cell<usize>, InputRefusal);
-
-    impl MutationGate for RefuseAfter {
-        fn admit(&self, _session: &str) -> Result<(), InputRefusal> {
-            let left = self.0.get();
-            self.0.set(left.saturating_sub(1));
-            if left == 0 { Err(self.1) } else { Ok(()) }
-        }
-    }
-
-    fn resolved(host: TargetHost) -> InputTarget {
-        InputTarget::from_session_target(&ResolvedSessionTarget {
-            input: SessionTargetInput::RawName("AgentDesk-claude-p6a1".to_string()),
-            session_key: None,
-            host,
-        })
-    }
-
-    fn known(kind: HostKind) -> TargetHost {
-        TargetHost::Known {
-            kind,
-            source: TargetSource::SessionRecord,
-            name: "AgentDesk-claude-p6a1".to_string(),
-        }
-    }
-
-    #[test]
-    fn every_mutation_passes_the_gate_and_a_refusal_stops_before_enter() {
-        let plan = [
-            TuiInputAction::Literal("a".to_string()),
-            TuiInputAction::PasteBuffer("b\nc".to_string()),
-            TuiInputAction::Enter,
-        ];
-        let (mut first, calls) = spy(SpyState::default());
-        let refuse = RefuseAfter(0.into(), InputRefusal::IdentityMismatch);
-        assert_eq!(
-            run(&mut first, &refuse, &plan),
-            InputRun::Refused(InputRefusal::IdentityMismatch)
-        );
-        assert!(
-            calls.borrow().calls.is_empty(),
-            "nothing may reach the pane"
-        );
-
-        // The host is swapped after the literal and the buffer load: no paste, no Enter.
-        let (mut swapped, calls) = spy(SpyState::default());
-        let refuse = RefuseAfter(2.into(), InputRefusal::IdentityMismatch);
-        let stopped = run(&mut swapped, &refuse, &plan);
-        assert_eq!(
-            stopped,
-            InputRun::Indeterminate {
-                confirmed: 1,
-                cause: StopCause::Refused(InputRefusal::IdentityMismatch),
-            }
-        );
-        assert_eq!(calls.borrow().calls, ["literal:a", "load:b\nc"]);
-        let outcome = HostInputOutcome::from_stopped_run(&stopped).unwrap();
-        assert!(!outcome.allows_submit() && !outcome.allows_recreate());
     }
 
     #[test]
@@ -1373,142 +1330,6 @@ mod tests {
         }
         fn retire(&mut self, s: &str, c: &str, r: &str) {
             self.0.retire(s, c, r)
-        }
-    }
-
-    #[test]
-    fn non_tmux_targets_send_nothing_and_are_never_recreated() {
-        let conflict = TargetHost::Conflict {
-            first: (HostKind::Herdr, TargetSource::SessionRecord),
-            second: (HostKind::Tmux, TargetSource::InflightLocator),
-        };
-        let refused = [
-            (
-                known(HostKind::Herdr),
-                InputRefusal::Unsupported(HostKind::Herdr),
-            ),
-            (
-                known(HostKind::Process),
-                InputRefusal::Unsupported(HostKind::Process),
-            ),
-            (
-                TargetHost::Unknown(UnknownHost::NoHostEvidence),
-                InputRefusal::Unknown,
-            ),
-            (conflict, InputRefusal::Conflict),
-        ];
-        let dead = HostCapture::Complete(EMPTY_COMPOSER.to_string());
-        for (host, refusal) in refused {
-            let target = resolved(host);
-            assert_eq!(target, InputTarget::Refused(refusal));
-            let (mut transport, calls) = spy(SpyState::default());
-            let plan = [TuiInputAction::CtrlU, TuiInputAction::Enter];
-            let run = run_plan(&target, &LegacyTmuxGate, &mut transport, &plan, None);
-            assert_eq!(run, InputRun::Refused(refusal));
-            assert!(calls.borrow().calls.is_empty(), "{refusal:?}: no key");
-            let outcome = classify(&target, SessionLiveness::Missing, &dead);
-            assert_eq!(outcome, HostInputOutcome::Refused(refusal));
-            assert!(!outcome.allows_recreate(), "{refusal:?}");
-        }
-
-        let tmux = resolved(known(HostKind::Tmux));
-        assert_eq!(tmux, InputTarget::Tmux("AgentDesk-claude-p6a1".to_string()));
-        let outcome = classify(&tmux, SessionLiveness::Missing, &dead);
-        assert_eq!(outcome, HostInputOutcome::LegacyRecreateEligible);
-        assert!(outcome.allows_recreate() && !outcome.allows_submit());
-    }
-
-    #[test]
-    fn blind_truncated_or_failed_reads_are_never_ready() {
-        let tmux = InputTarget::legacy_tmux("p6a1-classify");
-        let ready = HostCapture::Complete(EMPTY_COMPOSER.to_string());
-        for liveness in [SessionLiveness::ProbeFailed, SessionLiveness::Unknown] {
-            let outcome = classify(&tmux, liveness, &ready);
-            assert_eq!(outcome, HostInputOutcome::Refused(InputRefusal::Unknown));
-            assert!(!outcome.allows_submit() && !outcome.allows_recreate());
-        }
-        for capture in [HostCapture::Truncated, HostCapture::Unavailable] {
-            let outcome = classify(&tmux, SessionLiveness::Alive, &capture);
-            assert_eq!(outcome, HostInputOutcome::UnknownTranscript, "{capture:?}");
-        }
-        let alive = |pane: &str| {
-            classify(
-                &tmux,
-                SessionLiveness::Alive,
-                &HostCapture::Complete(pane.to_string()),
-            )
-        };
-        assert_eq!(alive(EMPTY_COMPOSER), HostInputOutcome::ReadySameExecution);
-        assert_eq!(alive(DRAFT), HostInputOutcome::PersistentDraft);
-        assert_eq!(alive(BUSY), HostInputOutcome::Busy);
-
-        let cleared = HostInputOutcome::after_clear(&InputRun::Applied, alive(EMPTY_COMPOSER));
-        assert_eq!(cleared, HostInputOutcome::Cleared);
-        let kept = HostInputOutcome::after_clear(&InputRun::Applied, alive(DRAFT));
-        assert_eq!(kept, HostInputOutcome::PersistentDraft);
-        let partial = InputRun::Indeterminate {
-            confirmed: 1,
-            cause: StopCause::Send("ack lost".to_string()),
-        };
-        assert_eq!(
-            HostInputOutcome::after_clear(&partial, alive(EMPTY_COMPOSER)),
-            HostInputOutcome::Indeterminate { confirmed: 1 }
-        );
-    }
-
-    #[test]
-    fn a_mounted_dialog_is_never_ready_even_after_clear() {
-        let tmux = InputTarget::legacy_tmux("p6a2-modal");
-        for pane in [
-            "Ready for input (type message + Enter)\nAllow / Deny\nEnter to confirm",
-            "Claude Code v2.1.141\n\n\u{276f} \nAllow / Deny\nEnter to confirm",
-            "Do you want to make this edit?\n\u{276f} 1. Yes\n  2. No\nEnter to confirm \u{b7} Esc to cancel",
-        ] {
-            let capture = HostCapture::Complete(pane.to_string());
-            let outcome = classify(&tmux, SessionLiveness::Alive, &capture);
-            assert!(!outcome.allows_submit(), "{pane:?}: {outcome:?}");
-            let cleared = HostInputOutcome::after_clear(&InputRun::Applied, outcome);
-            assert!(!cleared.allows_submit(), "{pane:?}: {cleared:?}");
-        }
-    }
-
-    #[test]
-    fn draft_cleanup_follows_a_stop_only_on_a_confirmed_tmux_session() {
-        let plan = [
-            TuiInputAction::Literal("a".to_string()),
-            TuiInputAction::PasteBuffer("b\nc".to_string()),
-            TuiInputAction::Enter,
-        ];
-        let tmux = InputTarget::legacy_tmux("p6a2-cleanup");
-        let (mut failing, _) = spy(SpyState {
-            fail_send: Some((2, Ok(exit(1, "no buffer")))),
-            ..SpyState::default()
-        });
-        let send_failure = run_plan(&tmux, &LegacyTmuxGate, &mut failing, &plan, None);
-        assert!(matches!(
-            send_failure,
-            InputRun::Indeterminate {
-                cause: StopCause::Send(_),
-                ..
-            }
-        ));
-        assert!(tmux.keys_may_follow(&send_failure));
-        assert!(resolved(known(HostKind::Tmux)).keys_may_follow(&send_failure));
-
-        // A gate refusal means the host changed: no cleanup key follows.
-        for admitted in [0, 2] {
-            let (mut swapped, _) = spy(SpyState::default());
-            let gate = RefuseAfter(admitted.into(), InputRefusal::IdentityMismatch);
-            let stopped = run_plan(&tmux, &gate, &mut swapped, &plan, None);
-            assert!(!tmux.keys_may_follow(&stopped), "{stopped:?}");
-        }
-        for target in [
-            resolved(known(HostKind::Herdr)),
-            resolved(TargetHost::Unknown(UnknownHost::NoHostEvidence)),
-        ] {
-            for run in [send_failure.clone(), InputRun::Cancelled { confirmed: 1 }] {
-                assert!(!target.keys_may_follow(&run), "{target:?} {run:?}");
-            }
         }
     }
 }

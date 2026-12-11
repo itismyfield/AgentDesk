@@ -380,7 +380,7 @@
     {
       "path": "src/services/discord/router/message_handler/watchdog.rs",
       "lint": "too_many_arguments",
-      "count": 2
+      "count": 1
     },
     {
       "path": "src/services/discord/router/response_format.rs",
@@ -431,11 +431,6 @@
       "path": "src/services/discord/session_relay_sink/tests.rs",
       "lint": "too_many_arguments",
       "count": 1
-    },
-    {
-      "path": "src/services/discord/standby_relay.rs",
-      "lint": "too_many_arguments",
-      "count": 2
     },
     {
       "path": "src/services/discord/task_notification_delivery/mod.rs",
@@ -560,7 +555,7 @@
     {
       "path": "src/services/discord/tmux_watcher/two_message_panel.rs",
       "lint": "too_many_arguments",
-      "count": 2
+      "count": 1
     },
     {
       "path": "src/services/discord/tui_direct_abort_marker/drain.rs",
@@ -743,11 +738,6 @@
       "count": 3
     },
     {
-      "path": "src/services/opencode.rs",
-      "lint": "too_many_arguments",
-      "count": 4
-    },
-    {
       "path": "src/services/pipeline_routes.rs",
       "lint": "too_many_arguments",
       "count": 3
@@ -761,16 +751,6 @@
       "path": "src/services/provider/output_reader.rs",
       "lint": "too_many_arguments",
       "count": 1
-    },
-    {
-      "path": "src/services/qwen.rs",
-      "lint": "too_many_arguments",
-      "count": 3
-    },
-    {
-      "path": "src/services/qwen_tmux_wrapper.rs",
-      "lint": "too_many_arguments",
-      "count": 2
     },
     {
       "path": "src/services/review_decision/accept.rs",

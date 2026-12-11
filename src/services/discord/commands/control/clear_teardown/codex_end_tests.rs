@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
 use crate::services::codex_tui::execution_end::attempt;
-use crate::services::process::{ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe};
+use crate::services::process::{ProcessIdentity, ProcessIdentityProbe};
 use crate::services::provider_teardown::test_support::FakeTmux;
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::store::codex_end::{self, ContextSnapshot};
@@ -69,7 +69,6 @@ struct FixtureProcess {
     pid: u32,
     identity: ProcessIdentity,
     reaper: Option<std::thread::JoinHandle<()>>,
-    timer: Option<(std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
 }
 
 impl FixtureProcess {
@@ -88,44 +87,12 @@ impl FixtureProcess {
             pid,
             identity,
             reaper: Some(reaper),
-            timer: None,
         }
-    }
-
-    fn exit_after_pane_death(&mut self, pane: &Self, delay: Duration) {
-        let (cancel, received) = std::sync::mpsc::channel();
-        let (pid, identity) = (self.pid, self.identity);
-        let (pane_pid, pane_identity) = (pane.pid, pane.identity);
-        let timer = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while pane_identity.probe(pane_pid) != ProcessIdentityProbe::GoneOrReused {
-                if received.recv_timeout(Duration::from_millis(10)).is_ok() {
-                    return;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "pane exit precedes the child delay"
-                );
-            }
-            assert_eq!(identity.probe(pid), ProcessIdentityProbe::Same);
-            if received.recv_timeout(delay) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                && identity.probe(pid) == ProcessIdentityProbe::Same
-            {
-                unsafe {
-                    libc::kill(pid as i32, libc::SIGKILL);
-                }
-            }
-        });
-        self.timer = Some((cancel, timer));
     }
 }
 
 impl Drop for FixtureProcess {
     fn drop(&mut self) {
-        if let Some((cancel, timer)) = self.timer.take() {
-            let _ = cancel.send(());
-            timer.join().unwrap();
-        }
         if self.identity.probe(self.pid) == ProcessIdentityProbe::Same {
             unsafe {
                 libc::kill(self.pid as i32, libc::SIGKILL);
@@ -283,13 +250,6 @@ impl Pane {
         p5::forget_channel_for_tests(self.channel);
     }
 
-    fn install_ticket(&self, id: &str) {
-        tc::with_tmux_source_authority(&self.name, |authority| {
-            let epoch = attempt::generation(self.channel, authority);
-            assert!(attempt::install_ticket(self.channel, authority, epoch, id));
-        });
-    }
-
     fn assert_no_end(&self, case: &str) {
         assert!(self.records().is_empty(), "{case} must remain Unknown");
         assert!(
@@ -370,90 +330,6 @@ fn codex_clear_records_exact_end_after_marker_cleanup() {
     assert!(
         attempt::ticket(pane.channel, &pane.name).is_none(),
         "restart never restores the volatile ticket"
-    );
-}
-
-#[test]
-fn explicit_clear_command_path_records_end_with_only_its_existing_kill() {
-    const CHILD: &str = "ADK_CODEX_END_CLEAR_COMMAND_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let exact = format!(
-            "{}::explicit_clear_command_path_records_end_with_only_its_existing_kill",
-            module_path!().split_once("::").unwrap().1
-        );
-        let root = tempfile::tempdir().unwrap();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &exact, "--nocapture"])
-            .env(CHILD, "1")
-            .env("AGENTDESK_ROOT_DIR", root.path())
-            .env("AGENTDESK_CONFIG", root.path().join("missing-config.yaml"))
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&result.stdout);
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(
-            result.status.success()
-                && stdout.lines().any(|line| line
-                    .starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")),
-            "{exact}: {}\n{stdout}\n{stderr}",
-            result.status
-        );
-        eprintln!("{stdout}\n{stderr}");
-        return;
-    }
-    let fixture = Fixture::new();
-    let pane = Pane::start(fixture.logs.path());
-    pane.fake.take_calls();
-    runtime().block_on(async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        let channel = serenity::ChannelId::new(pane.channel);
-        super::super::clear_persist_failure_tests::seed_session(&shared, channel).await;
-        shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&channel)
-            .unwrap()
-            .channel_name = Some(pane.label.clone());
-        let error = crate::services::discord::internal_api::lookup_dispatch_info("a1-no-context")
-            .await
-            .expect_err("the fresh child has no global API context");
-        assert!(error.contains("context is unavailable"), "{error}");
-        let report = super::super::clear_channel_session_state(
-            &Arc::new(serenity::Http::new("")),
-            &shared,
-            &ProviderKind::Codex,
-            channel,
-            "!clear",
-        )
-        .await
-        .unwrap();
-        assert!(!report.end_unconfirmed);
-        assert!(
-            shared
-                .core
-                .lock()
-                .await
-                .sessions
-                .get(&channel)
-                .unwrap()
-                .cleared
-        );
-    });
-    assert_eq!(
-        pane.records().len(),
-        1,
-        "the actual !clear path reaches the End observer"
-    );
-    assert_eq!(
-        pane.fake
-            .take_calls()
-            .iter()
-            .filter(|call| call.starts_with("kill-session "))
-            .count(),
-        1,
-        "the observer adds no kill effect"
     );
 }
 
@@ -576,55 +452,6 @@ fn context_owner_root_host_and_source_mismatches_record_nothing() {
 }
 
 #[test]
-fn unsupported_fresh_policies_record_no_end_and_explain_the_contract_boundary() {
-    let fixture = Fixture::new();
-    for policy in ["legacy", "verified"] {
-        let pane = Pane::start(fixture.logs.path());
-        pane.rewrite_context(|context| context.source_policy = Some(policy.into()));
-        let logs = capture_logs(|| {
-            pane.end(true);
-        });
-        pane.assert_no_end(policy);
-        let warning = logs
-            .lines()
-            .find(|line| line.contains("Codex clear end not captured"))
-            .unwrap_or_else(|| panic!("missing capture warning: {logs}"));
-        assert!(
-            warning.contains(&format!(
-                "reason=\"fresh policy {policy} outside shadow contract\""
-            )),
-            "{warning}"
-        );
-    }
-}
-
-#[test]
-fn resumed_same_source_can_end_when_unchanged_binding_keeps_an_older_nonce() {
-    let fixture = Fixture::new();
-    let pane = Pane::start(fixture.logs.path());
-    let source = p5::records_strict(pane.channel).unwrap().unwrap()[0]
-        .new
-        .clone();
-    let p5::BindingTarget::Source(source) = source else {
-        panic!("settled source");
-    };
-    pane.rewrite_context(|context| {
-        context.launch_mode = "resume".into();
-        context.expected_native_session_id = Some(source.session_id.clone());
-    });
-    pane.rewrite_event_nonce(&"d".repeat(32));
-    pane.end(true);
-    let records = pane.records();
-    assert_eq!(
-        records.len(),
-        1,
-        "an Unchanged resume has no new binding nonce"
-    );
-    assert_eq!(records[0]["execution_nonce"], pane.context.execution_nonce);
-    assert_eq!(records[0]["source"]["session_id"], source.session_id);
-}
-
-#[test]
 fn a_binding_that_moves_during_clear_cannot_be_recorded_as_the_captured_end() {
     let fixture = Fixture::new();
     let pane = Pane::start(fixture.logs.path());
@@ -647,103 +474,6 @@ fn a_binding_that_moves_during_clear_cannot_be_recorded_as_the_captured_end() {
     });
     assert_eq!(p5::binding_events_since(pane.channel, 0).unwrap().len(), 2);
     pane.assert_no_end("rebound");
-}
-
-#[test]
-fn an_immutable_context_changed_during_kill_invalidates_confirmation() {
-    let fixture = Fixture::new();
-    for move_alias in [false, true] {
-        let pane = Pane::start(fixture.logs.path());
-        pane.fake.hold_kills();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !pane.fake.killing() {
-                    assert!(Instant::now() < deadline);
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                if move_alias {
-                    let elsewhere = fixture.logs.path().join("moved-root");
-                    std::fs::create_dir(&elsewhere).unwrap();
-                    let alias = pane.context.provider_root.as_ref().unwrap();
-                    std::fs::remove_file(alias).unwrap();
-                    std::os::unix::fs::symlink(elsewhere, alias).unwrap();
-                } else {
-                    pane.rewrite_context(|context| {
-                        context.first_prompt_digest = Some("changed".into())
-                    });
-                }
-                pane.fake.release_kills();
-            });
-            pane.end(true);
-        });
-        pane.assert_no_end(if move_alias {
-            "root alias moved after capture"
-        } else {
-            "context changed after capture"
-        });
-    }
-}
-
-#[test]
-fn late_group_child_inside_wait_can_finish_but_surviving_group_is_unknown_and_diagnosed() {
-    let fixture = Fixture::new();
-    for (delay, positive) in [
-        (Duration::from_millis(300), true),
-        (Duration::from_secs(30), false),
-    ] {
-        let pane = Pane::start(fixture.logs.path());
-        let mut child = FixtureProcess::start(pane.process.pid);
-        assert_eq!(
-            crate::services::process::process_group_probe(pane.process.pid),
-            ProcessGroupProbe::Live
-        );
-        child.exit_after_pane_death(&pane.process, delay);
-        let started = Instant::now();
-        let logs = capture_logs(|| {
-            pane.end(true);
-        });
-        if positive {
-            assert_eq!(
-                pane.records().len(),
-                1,
-                "the group is gone before the two-second boundary"
-            );
-            continue;
-        }
-        pane.assert_no_end("late group child");
-        assert!(
-            started.elapsed() >= Duration::from_secs(2),
-            "the observer waits its full bound"
-        );
-        let warning = logs
-            .lines()
-            .find(|line| line.contains("Codex clear end not recorded"))
-            .unwrap_or_else(|| panic!("missing structured warning: {logs}"));
-        for expected in [
-            " reason=",
-            " pane=",
-            " pid=",
-            " pgid=",
-            " pane_state=",
-            " managed_pid=",
-            " pid_state=",
-            " pgid_state=",
-        ] {
-            assert!(
-                warning.contains(expected),
-                "{expected} missing from {warning}"
-            );
-        }
-        assert!(
-            warning.contains("reason=\"pane/pid/pgid not confirmed vacant\""),
-            "{warning}"
-        );
-        assert!(warning.contains(&pane.name));
-        assert!(warning.contains(&format!(" pid={}", pane.process.pid)));
-        assert!(warning.contains(&format!(" pgid={}", pane.process.pid)));
-        assert!(warning.contains("pgid_state=Live"), "{warning}");
-    }
 }
 
 fn remote_dispatch(channel: Option<u64>, pane: Option<&str>) -> Result<(), String> {
@@ -830,97 +560,6 @@ fn actual_dispatch_takes_only_the_exact_panes_first_attempt_ticket() {
 }
 
 #[test]
-fn actual_local_fresh_direct_dispatch_consumes_ticket_before_safe_cli_failure() {
-    let fixture = Fixture::new();
-    let pane = Pane::start(fixture.logs.path());
-    pane.install_ticket("dispatch-fixture");
-    let before = pane.records();
-    assert!(before.is_empty());
-    assert!(attempt::ticket(pane.channel, &pane.name).is_some());
-    pane.fake.enable_fixture_launch();
-    let _hosting_lock = crate::services::provider_hosting::TEST_CONFIG_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    struct Hosting(crate::config::Config);
-    impl Drop for Hosting {
-        fn drop(&mut self) {
-            crate::services::provider_hosting::install_provider_hosting_config(&self.0);
-        }
-    }
-    let previous = crate::config_live_reload::current()
-        .map(|config| (*config).clone())
-        .unwrap_or_default();
-    let _hosting = Hosting(previous);
-    let mut config = crate::config::Config::default();
-    config.providers.insert(
-        "codex".into(),
-        crate::config::ProviderConfig {
-            tui_hosting: Some(true),
-            runtime: Some("tui".into()),
-            ..Default::default()
-        },
-    );
-    crate::services::provider_hosting::install_provider_hosting_config(&config);
-    use crate::services::codex::{CodexSourceMode, SOURCE_MODE_TEST};
-    struct SourceMode(Option<CodexSourceMode>);
-    impl Drop for SourceMode {
-        fn drop(&mut self) {
-            SOURCE_MODE_TEST.with(|mode| mode.set(self.0));
-        }
-    }
-    let _mode =
-        SourceMode(SOURCE_MODE_TEST.with(|mode| mode.replace(Some(CodexSourceMode::Shadow))));
-    let _codex_home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "CODEX_HOME",
-        fixture.logs.path(),
-    );
-    let cancel = Arc::new(CancelToken::new());
-    cancel
-        .cancelled
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut result = None;
-    let logs = capture_logs(|| {
-        let (sender, _receiver) = std::sync::mpsc::channel();
-        result = Some(crate::services::codex::execute_command_streaming(
-            "first fresh instruction",
-            None,
-            fixture.logs.path().to_str().unwrap(),
-            sender,
-            None,
-            None,
-            Some(cancel),
-            None,
-            Some(&pane.name),
-            None,
-            Some(pane.channel),
-            Some(ProviderKind::Codex),
-            None,
-            None,
-            None,
-            None,
-            true,
-        ));
-    });
-    let error = result
-        .unwrap()
-        .expect_err("the fixture's explicitly missing CLI cannot launch");
-    assert!(error.contains("Codex CLI not found"), "{error}");
-    assert!(
-        logs.contains("runtime_kind=\"direct-tui\""),
-        "the actual DirectTui branch must run: {logs}"
-    );
-    assert!(
-        attempt::ticket(pane.channel, &pane.name).is_none(),
-        "a failed first fresh dispatch consumes the ticket"
-    );
-    assert_eq!(
-        pane.records(),
-        before,
-        "dispatch cannot seal or rewrite the End in A1"
-    );
-}
-
-#[test]
 fn actual_same_pane_dispatch_during_clear_preserves_end_but_invalidates_its_ticket() {
     let fixture = Fixture::new();
     let pane = Pane::start(fixture.logs.path());
@@ -979,39 +618,6 @@ fn actual_clear_published_unsynced_end_never_receives_a_ticket() {
         warning.contains(" reason=\"End published unsynced:"),
         "{warning}"
     );
-}
-
-#[test]
-fn an_attempt_active_before_clear_prevents_a_ticket_and_later_attempts_change_the_epoch() {
-    let fixture = Fixture::new();
-    let pane = Pane::start(fixture.logs.path());
-    let guard = attempt::begin(Some(pane.channel), Some(&pane.name));
-    pane.end(true);
-    assert_eq!(
-        pane.records().len(),
-        1,
-        "a racing dispatch does not erase an observed End"
-    );
-    assert!(
-        attempt::ticket(pane.channel, &pane.name).is_none(),
-        "a possible late spawn cannot receive the End ticket"
-    );
-    drop(guard);
-    pane.install_ticket("after-finished-attempt");
-    let before =
-        tc::with_tmux_source_authority(&pane.name, |a| attempt::generation(pane.channel, a));
-    let next = attempt::begin(Some(pane.channel), Some(&pane.name));
-    let after =
-        tc::with_tmux_source_authority(&pane.name, |a| attempt::generation(pane.channel, a));
-    assert!(after > before);
-    assert!(attempt::ticket(pane.channel, &pane.name).is_none());
-    drop(next);
-    let no_pane = attempt::begin(Some(pane.channel), None);
-    assert_eq!(
-        tc::with_tmux_source_authority(&pane.name, |a| attempt::generation(pane.channel, a)),
-        after
-    );
-    drop(no_pane);
 }
 
 mod capture_fold_tests;

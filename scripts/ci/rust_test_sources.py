@@ -26,7 +26,6 @@ import subprocess
 import sys
 import tomllib
 
-
 TEST_ATTRS = {("test",), ("tokio", "test"), ("async_std", "test"), ("actix_rt", "test")}
 # Rust `target_os` value per supported CI platform.
 PLATFORMS = {"linux": "linux", "macos": "macos", "windows": "windows"}
@@ -43,7 +42,6 @@ BOUNDED_CALLS = {"timeout", "timeout_at", "join_within", "recv_within", "await_w
 UNBOUNDED_WAITS = {"join": "thread join", "recv": "channel recv"}
 WAIT_HELPER = "src/test_support/wait.rs"
 WAIT_ALLOWLIST = "scripts/ci/test_wait_allowlist.txt"
-RELOCATIONS = "scripts/ci/rust_test_relocations.txt"
 # sha256 of the approved first allowlist (sorted rows, one per line): a base without the file accepts only it.
 INITIAL_ALLOWLIST_SHA256 = "e4dc90257fd137fc9c276e2385d5288073dd9b1350fb187e9657d26f60e7c09d"
 WAIT_CALL = re.compile(r"\b(?:join|recv)\b")
@@ -794,17 +792,11 @@ def _declarations(repo_root, libraries, same_binary=False):
 
 def explicit_relocations(head_root):
     """RELOCATIONS rows as ((binary, file, ID) before, (binary, file, ID) after)."""
-    path = head_root / RELOCATIONS
-    rows = []
-    for number, line in enumerate(path.read_text("utf-8").splitlines() if path.is_file() else (), 1):
-        words = line.split("#", 1)[0].split()
-        if words and len(words) != 6:
-            raise ValueError(f"{RELOCATIONS}:{number}: expected 6 fields, found {len(words)}")
-        if words:
-            rows.append((tuple(words[:3]), tuple(words[3:])))
-    if len({before[0::2] for before, _ in rows}) != len(rows) or len({after[0::2] for _, after in rows}) != len(rows):
-        raise ValueError(f"{RELOCATIONS}: a test ID appears in more than one row")
-    return rows
+    if __package__:
+        from .rust_test_relocations import read_relocations
+    else:
+        from rust_test_relocations import read_relocations
+    return read_relocations(head_root)
 
 
 def _explicit_moves(head_root, base_libs, head_libs):
@@ -867,16 +859,17 @@ def _ignored_on(conditions, target_os, features):
     return True if True in verdicts else (None if None in verdicts else False)
 
 
-def _cfg_requires_test_text(expression, strict=False):
-    """`rust_cfg.cfg_requires_test` for a cfg predicate's source text, comments ignored; the script may run from any cwd."""
+def _rust_cfg():
     try:
-        from rust_cfg import cfg_requires_test
-        from rust_lex import COMMENT, blank_segments
+        import rust_cfg
     except ModuleNotFoundError:
         sys.path.append(str(Path(__file__).resolve().parents[1]))
-        from rust_cfg import cfg_requires_test
-        from rust_lex import COMMENT, blank_segments
-    return cfg_requires_test(blank_segments(expression, {COMMENT})[0], strict=strict)
+        import rust_cfg
+    return rust_cfg
+
+
+def _cfg_requires_test_text(expression, strict=False):
+    return _rust_cfg().cfg_requires_test(expression, strict=strict)
 
 
 def _cfg_text(text, predicate):
@@ -977,23 +970,23 @@ def _macro_end(tokens, opener):
 
 
 def wait_allowlist(repo_root):
-    """(entries, problems) of the unbounded-wait allowlist: one repo path per line, `#` comments without issue numbers."""
-    path = repo_root / WAIT_ALLOWLIST
-    entries, problems = [], []
-    if not path.is_file():
-        return entries, problems
-    for number, line in enumerate(path.read_text("utf-8").splitlines(), 1):
-        text = line.strip()
-        if not text:
-            continue
-        if text.startswith("#"):
-            if re.search(r"#\d+", text):
-                problems.append(f"{WAIT_ALLOWLIST}:{number} comment names an issue number")
-            continue
-        if text in entries:
-            problems.append(f"{WAIT_ALLOWLIST}:{number} duplicate entry {text}")
-        entries.append(text)
-    return entries, problems
+    """({path: file holding its row}, problems) of the unbounded-wait allowlist list and per-row files."""
+    return _wait_allow_entries().read_tree(repo_root)
+
+
+def parse_wait_allowlist(contents):
+    """(every row in order, duplicates kept, and problems) of the legacy list text; the list merge driver pairs
+    the rows with its data lines and reports the duplicate problem itself."""
+    return _wait_allow_entries().parse_list(contents)
+
+
+def _wait_allow_entries():
+    try:
+        import wait_allow_entries
+    except ModuleNotFoundError:
+        sys.path.append(str(Path(__file__).resolve().parent))
+        import wait_allow_entries
+    return wait_allow_entries
 
 
 def unbounded_wait_files(repo_root, inventory):
@@ -1004,12 +997,11 @@ def unbounded_wait_files(repo_root, inventory):
         if "fixtures" not in path.relative_to(root).parts:
             files[path.resolve()] = None
     violations = {}
-    for path in sorted(files):
+    for path, chains in sorted(files.items()):
         rel = path.relative_to(root).as_posix()
         if rel == WAIT_HELPER:
             continue
-        chains = files[path]
-        whole = chains is None or all(any(_cfg_requires_test_text(cfg) for cfg in chain) for chain in chains)
+        whole = chains is None or _rust_cfg().file_is_test_only(chains)
         raw = path.read_text("utf-8")
         if not WAIT_CALL.search(raw):
             continue
@@ -1024,7 +1016,7 @@ def test_wait_findings(repo_root, inventory, violations=None):
     if violations is None:
         violations = unbounded_wait_files(repo_root, inventory)
     allowed, found = wait_allowlist(repo_root)
-    found += [f"unbounded wait allowlist: {rel} has no unbounded wait left; remove from {WAIT_ALLOWLIST}"
+    found += [f"unbounded wait allowlist: {rel} has no unbounded wait left; remove from {allowed[rel]}"
               for rel in allowed if rel not in violations]
     for rel, hits in sorted(violations.items()):
         if rel in allowed:
@@ -1035,14 +1027,8 @@ def test_wait_findings(repo_root, inventory, violations=None):
 
 
 def base_allowlist(repo_root, rev):
-    """Allowlist paths at git `rev`; None when the file does not exist there (its first introduction)."""
-    result = subprocess.run(["git", "-C", str(repo_root), "show", f"{rev}:{WAIT_ALLOWLIST}"],
-                            capture_output=True, text=True, check=False)
-    if result.returncode:
-        if "does not exist in" in result.stderr or "exists on disk, but not in" in result.stderr:
-            return None
-        raise ValueError(result.stderr.strip() or f"git show {rev}:{WAIT_ALLOWLIST} failed")
-    return {line.strip() for line in result.stdout.splitlines() if line.strip() and not line.startswith("#")}
+    """Allowlist paths at git `rev`; None when it has neither the list nor its per-row files (first introduction)."""
+    return _wait_allow_entries().read_rev(repo_root, rev)
 
 
 def allowlist_digest(entries):

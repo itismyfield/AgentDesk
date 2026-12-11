@@ -29,8 +29,7 @@ fn test_instance_projection_never_trusts_an_unadmitted_input_block() {
         "opencode":{"warm_server_count":1,"warm_servers":[{"pid":42,"port":1234}]}
     }));
     assert!(body.get("test_instance").is_none());
-    assert_eq!(body["opencode"]["warm_server_count"], 1);
-    assert!(body["opencode"].get("warm_servers").is_none());
+    assert!(body.get("opencode").is_none());
     assert!(!body.to_string().contains("synthetic-secret"));
 }
 

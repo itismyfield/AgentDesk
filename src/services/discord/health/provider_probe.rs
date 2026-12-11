@@ -5,6 +5,7 @@ use std::time::Duration;
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 
+use super::e2e_cells::E2eCells;
 use super::{HealthStatus, ProviderEntry, ProviderRuntimeRole};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
@@ -74,6 +75,7 @@ struct ProviderHealthClassification {
 pub(super) fn probe_provider(
     entry: &ProviderEntry,
     observations: &HashMap<ChannelId, Result<ChannelMailboxSnapshot, MailboxObservationFailure>>,
+    e2e_cells: &mut E2eCells,
 ) -> ProviderProbe {
     let session_count = entry
         .shared
@@ -132,7 +134,7 @@ pub(super) fn probe_provider(
         .lock()
         .ok()
         .and_then(|g| g.clone());
-    let gateway_channels = tui_output_gateway(&entry.name, entry.role);
+    let gateway_channels = tui_output_gateway(&entry.name, entry.role, e2e_cells);
 
     let mut classification = classify_provider(
         &entry.name,
@@ -265,7 +267,11 @@ fn classify_provider(
 }
 
 /// Writer channels this entry's role leaves to the gateway; `None` when the boot list is unknown.
-fn tui_output_gateway(provider_name: &str, role: ProviderRuntimeRole) -> Option<usize> {
+fn tui_output_gateway(
+    provider_name: &str,
+    role: ProviderRuntimeRole,
+    e2e_cells: &mut E2eCells,
+) -> Option<usize> {
     use crate::services::tui_o::channel_policy::BootChannels;
     use crate::services::tui_o::topology::{self, HostRole};
     let role = match role {
@@ -274,11 +280,17 @@ fn tui_output_gateway(provider_name: &str, role: ProviderRuntimeRole) -> Option<
         ProviderRuntimeRole::Worker => HostRole::Runner,
     };
     let channels =
-        |boot: Option<&BootChannels>| topology::gateway_only_channels(provider_name, role, boot);
+        |boot: Option<&BootChannels>| topology::gateway_only_channel_ids(provider_name, role, boot);
     #[cfg(test)]
-    return crate::services::tui_o::cutover::test_override::with_channels(channels);
+    let gateway_only = crate::services::tui_o::cutover::test_override::with_channels(channels)?;
     #[cfg(not(test))]
-    channels(crate::services::tui_o::channel_policy::boot())
+    let gateway_only = channels(crate::services::tui_o::channel_policy::boot())?;
+    Some(
+        gateway_only
+            .into_iter()
+            .filter(|id| !e2e_cells.record_gateway_only(*id))
+            .count(),
+    )
 }
 
 /// Whether an unfinished reconcile has outlived its boot-relative deadline and

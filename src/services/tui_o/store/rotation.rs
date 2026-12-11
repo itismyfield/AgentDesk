@@ -174,6 +174,18 @@ pub struct Rotation {
     /// Devices linked by a prefix-verified rekey, indexed by the installed source key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) devices: BTreeMap<String, Vec<u64>>,
+    /// Presence records the warning; a settled prefix also permits skipping replay.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) missing_parked: BTreeMap<String, Option<SettledParkedPrefix>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SettledParkedPrefix {
+    pub(crate) through: u64,
+    pub(crate) prefix_hash: String,
+    pub(crate) bind_seq: u64,
+    pub(crate) owed_from: u64,
+    pub(crate) captured_any: bool,
 }
 
 impl Rotation {
@@ -505,24 +517,37 @@ impl OStore {
         Ok(durable::replace(&path, &bytes)?)
     }
 
-    /// The channel's stored cursors, read without opening the channel; an unreadable cursor is an
-    /// error, never an absent one.
+    /// The channel's cursors read without opening it, an init source without a file at its delivery
+    /// start as opening recovers it; an unreadable cursor is an error, never an absent one.
     pub fn peek_cursors(&self, channel: u64) -> Result<Vec<super::spool::Cursor>, StoreError> {
         let dir = self.channel_dir(channel);
         let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
             return Ok(Vec::new());
         };
-        let dir = dir.join(super::CURSOR_DIR);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        let mut cursors = Vec::new();
+        let entries = match std::fs::read_dir(dir.join(super::CURSOR_DIR)) {
+            Ok(entries) => Some(entries),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let mut cursors = Vec::new();
-        for entry in entries {
+        for entry in entries.into_iter().flatten() {
             let entry = entry?.path();
             if entry.extension().is_some_and(|ext| ext == "json") {
                 cursors.extend(durable::read_json::<super::spool::Cursor>(&entry)?);
+            }
+        }
+        let init = self.read_init(channel)?;
+        for source in init.map_or_else(Vec::new, |init| init.sources) {
+            let key = source_key(&source.source_id);
+            let stored = |cursor: &super::spool::Cursor| source_key(&cursor.source) == key;
+            if !cursors.iter().any(stored) {
+                cursors.push(super::spool::Cursor {
+                    source: source.source_id,
+                    captured_through: source.delivery_start,
+                    prefix_hash: source.prefix_hash,
+                    retired: false,
+                    transition_cleanup: None,
+                });
             }
         }
         Ok(cursors)

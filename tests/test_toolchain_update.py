@@ -75,7 +75,6 @@ class FakeRunner(update.Runner):
             ("npm", "install"),
             ("brew", "upgrade"),
             ("claude", "update"),
-            ("opencode", "upgrade"),
             ("rustup", "update"),
         } or command[:3] == ("uv", "tool", "install"):
             return update.CommandResult(0, "updated\n", "")
@@ -145,7 +144,6 @@ class InventoryAndDraftTests(unittest.TestCase):
                 "jq",
                 "ripgrep",
                 "postgresql-17",
-                "opencode",
                 "memento-mcp",
                 "brave-search-mcp",
                 "sidecar-launcher",
@@ -159,7 +157,6 @@ class InventoryAndDraftTests(unittest.TestCase):
                 "uv-tool",
                 "rustup",
                 "homebrew",
-                "installer",
                 "remote-service",
                 "npx-always-latest",
                 "manual",
@@ -189,7 +186,6 @@ class InventoryAndDraftTests(unittest.TestCase):
             ("brew", "upgrade"),
             ("rustup", "update"),
             ("claude", "update"),
-            ("opencode", "upgrade"),
         }
         self.assertFalse(
             any(call[:2] in mutating_prefixes or call[:3] == ("uv", "tool", "install") for call in runner.calls),
@@ -220,7 +216,6 @@ class InventoryAndDraftTests(unittest.TestCase):
         path = plist["EnvironmentVariables"]["PATH"].split(":")
         self.assertEqual(path[0], "__HOME__/.local/bin")
         self.assertIn("__HOME__/.cargo/bin", path)
-        self.assertIn("__HOME__/.opencode/bin", path)
         self.assertIn("__HOME__/bin", path)
 
 
@@ -244,26 +239,6 @@ class ApprovalAndApplyTests(unittest.TestCase):
                     runner=runner,
                 )
         self.assertNotIn(("npm", "install", "-g", "@openai/codex@1.1.0"), runner.calls)
-
-    def test_installer_hygiene_requires_per_tool_approval(self) -> None:
-        runner = FakeRunner()
-        with tempfile.TemporaryDirectory() as temp:
-            markdown, draft, _ = update.write_draft(
-                [check_for("opencode", tier="hygiene", method="installer")], Path(temp)
-            )
-            self.assertIn(
-                "per-tool approval also required: native/self-updater/rustup/npm mutation",
-                markdown.read_text(encoding="utf-8"),
-            )
-            with self.assertRaises(update.ApprovalError):
-                update.apply_draft(
-                    draft,
-                    requested_tools=[],
-                    apply_hygiene=True,
-                    safe_window_confirmation=update.SAFE_WINDOW_CONFIRMATION,
-                    runner=runner,
-                )
-        self.assertNotIn(("opencode", "upgrade"), runner.calls)
 
     def test_rustup_hygiene_requires_approval_and_disables_self_update(self) -> None:
         runner = FakeRunner()

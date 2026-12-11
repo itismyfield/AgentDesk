@@ -5,7 +5,7 @@ Counterexamples were replayed against that code; dispositions are below. Recheck
 implementation on base `3cbd2b04f9`: `LaunchRefused` now ends the turn, as the launch's refusal does in
 code, instead of holding and arming the front (see "Implementation check").
 
-The Codex canary channel (`codex_tui::canary`, channel 1509350778043895902) runs on Herdr. Its hosted row
+The Codex canary channel (`codex_tui::canary::CANARY_CHANNEL`) runs on Herdr. Its hosted row
 is Retired, its spawn nonce marker is gone, and the binding log still ends its codex ownership records with
 a tmux-era `verified` context. Herdr launches write no ownership record (`source_policy` None), so that pin
 is permanent.
@@ -83,7 +83,7 @@ Design and DesignLive reach 1,783 and 2,117 states, over the 500-state chart bud
 
 Boot reaches first_drain, the writer stays blocked by the old pin, the input is held forever. Replay:
 `actor.rs:357-361` resumes only while `sources_allowed()`; with `owed_delivery_ready` false that is
-`deliver.rs:140-148`; `verified_panes` adds the canary pane (`codex_policy.rs:330-342`); `disposition` with an
+`deliver.rs:140-148`; `verified_panes` adds the canary pane (`codex_policy.rs`); `disposition` with an
 absent marker returns VerifiedUnavailable from the durable pin (`:42-58`). Placement holds the input
 (`intake_route/input.rs:97-112`, `fresh_evidence_missing`). Confirmed against the live log.
 
@@ -93,7 +93,7 @@ A: placement passes, the turn host refuses on the retired hold (OWriterNotReady 
 `start_failure.rs:16-25`), the front stays; cleanup then releases the hold, but old Retired cleanup wakes no
 owner (`herdr_reader.rs:271-322`, test `rr_wake_old_retired_rows_at_boot_do_not_wake_owner_pg`). B: the first
 drive holds the front before the actor registers (`owner_input.rs:173-191`); registering a blocked actor is not
-a ready edge (`host.rs:893-907` wakes on `ready && !was_ready`). A V2 owner front is not re-driven by time
+a ready edge (`host.rs` wakes on `ready && !was_ready`). A V2 owner front is not re-driven by time
 (`drive.rs:96-123`). Confirmed.
 
 ## Design1Listing: the retired nonce's listing refuses forever

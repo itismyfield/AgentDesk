@@ -13,6 +13,7 @@ use super::inject::{self, InjectMode, test_hook};
 use super::{HumanInputRequest, deliver_human_input};
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::claude_tui::busy_inject;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::test_support::LogSink;
@@ -231,22 +232,6 @@ impl InjectPane {
         let mut row = load(&provider, self.channel).expect("seeded row");
         (row.turn_source, row.user_msg_id) = (source, message);
         crate::services::discord::inflight::save_inflight_state(&row).expect("reseated row");
-    }
-
-    /// Rewrites the channel's row without its start offset, so it names no single turn.
-    pub(crate) fn unname_turn(&self) {
-        let provider = ProviderKind::Claude;
-        let load = crate::services::discord::inflight::load_inflight_state_read_only;
-        let mut row = load(&provider, self.channel).expect("seeded row");
-        row.turn_start_offset = None;
-        crate::services::discord::inflight::save_inflight_state(&row).expect("unnamed row");
-    }
-
-    /// The seeded row's `(started_at, turn_start_offset)`.
-    pub(crate) fn row_start(&self) -> (String, Option<u64>) {
-        let load = crate::services::discord::inflight::load_inflight_state_read_only;
-        let row = load(&ProviderKind::Claude, self.channel).expect("seeded row");
-        (row.started_at, row.turn_start_offset)
     }
 
     /// The hidden attempt id from the tmux buffer name; it is absent from visible input.
@@ -607,6 +592,7 @@ async fn discord_attempt(
     ch: u64,
     message: MessageId,
     text: &str,
+    timing: &'static busy_inject::Timing,
 ) -> inject::InjectAttempt {
     let provider = ProviderKind::Claude;
     let claim_source = crate::services::discord::inject_disposition::claim_source;
@@ -629,7 +615,7 @@ async fn discord_attempt(
         guard,
         name: "Ann".into(),
     };
-    inject::attempt(shared, &request, origin).await
+    inject::attempt_with_timing(shared, &request, origin, timing).await
 }
 
 /// `(result, keys, received, disposition, alerts, queued)` after one paste of `text` whose first
@@ -640,6 +626,7 @@ async fn ignored_enter_case(
     message: MessageId,
     text: &str,
     ignored: &str,
+    timing: &'static busy_inject::Timing,
 ) -> (
     inject::InjectAttempt,
     String,
@@ -652,7 +639,7 @@ async fn ignored_enter_case(
     let disposition = crate::services::discord::inject_disposition::terminal;
     pane.set("drop.Enter", ignored);
     let before = submissions(pane).len();
-    let result = discord_attempt(shared, pane.channel, message, text).await;
+    let result = discord_attempt(shared, pane.channel, message, text, timing).await;
     let buffer = pane.read("buffer").unwrap();
     // Only rows written during this attempt count, so an earlier equal body cannot pass for it.
     let received = submissions(pane)[before..].contains(&buffer);
@@ -677,30 +664,32 @@ fn submissions(pane: &InjectPane) -> Vec<String> {
         .collect()
 }
 
-/// A TUI that ignores the first Enter of a folded paste takes it on one more Enter; one that
-/// ignores both leaves the Discord message Unconfirmed with an alert, never Observed or resent.
+/// A folded paste is confirmed by its transcript row. An ignored Enter leaves it unconfirmed
+/// with an alert and no second Enter.
 #[tokio::test(flavor = "current_thread")]
-async fn an_ignored_enter_is_finished_once_and_an_unreceived_paste_stays_unconfirmed_pg() {
+async fn an_ignored_enter_leaves_an_unreceived_paste_unconfirmed_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
-    let (once, always) = (7_510_001, 7_510_002);
+    let (received, ignored) = (7_510_001, 7_510_002);
     let registry = HealthRegistry::new();
-    let shared = register_inject_runtime(&registry, &[once, always], Some(pool)).await;
+    let shared = register_inject_runtime(&registry, &[received, ignored], Some(pool)).await;
     let mut observed = Vec::new();
-    for (ch, ignored) in [(once, "1"), (always, "2")] {
+    for (ch, ignored) in [(received, "0"), (ignored, "1")] {
         let mut pane = InjectPane::new(ch, "external");
         pane.stash("", false);
         pane.set("fold", "");
         let message = MessageId::new(ch + 100);
         let text = "첫 줄\n둘째 줄\n셋째 줄";
-        observed.push(ignored_enter_case(&shared, &pane, message, text, ignored).await);
+        observed.push(
+            ignored_enter_case(&shared, &pane, message, text, ignored, &busy_inject::TIMING).await,
+        );
     }
-    assert_eq!(observed, expected_ignored_enters("paste+Enter+Enter"));
+    assert_eq!(observed, expected_receipt_outcomes("paste+Enter"));
 }
 
-/// The two outcomes an ignored-Enter pair must end in, with `keys` applied for the second input.
-fn expected_ignored_enters(
+/// The outcomes for a matching receipt and for receipt expiry.
+fn expected_receipt_outcomes(
     keys: &str,
 ) -> [(
     inject::InjectAttempt,
@@ -736,9 +725,14 @@ fn expected_ignored_enters(
 }
 
 /// No earlier input's row (a frame extending B's, alone or behind a draft, or B's own body) is B's
-/// receipt: B takes its finishing Enter, or stays Unconfirmed without one.
+/// receipt: only B's own successful Enter produces a matching row.
 #[tokio::test(flavor = "current_thread")]
 async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
+    const TIMING: busy_inject::Timing = busy_inject::Timing {
+        confirm_window: std::time::Duration::from_millis(750),
+        confirm_poll: std::time::Duration::from_millis(20),
+        ..busy_inject::TIMING
+    };
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
@@ -756,12 +750,13 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
     let mut expected = Vec::new();
     let mut channel = channels.iter();
     for (case, earlier, draft, drains) in cases {
-        for ignored in ["1", "2"] {
+        for ignored in ["0", "1"] {
             let ch = *channel.next().unwrap();
             let mut pane = InjectPane::new(ch, "external");
             pane.stash(draft, false);
             pane.set("fold", "");
-            let first = discord_attempt(&shared, ch, MessageId::new(ch * 10), earlier).await;
+            let first =
+                discord_attempt(&shared, ch, MessageId::new(ch * 10), earlier, &TIMING).await;
             assert_eq!(
                 first,
                 inject::InjectAttempt::Injected { turn_id: None },
@@ -786,11 +781,11 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
                 pane.set("human.before-Enter", &land);
             }
             let message = MessageId::new(ch * 10 + 1);
-            let result = ignored_enter_case(&shared, &pane, message, body, ignored).await;
+            let result = ignored_enter_case(&shared, &pane, message, body, ignored, &TIMING).await;
             observed.push((case, result));
         }
-        let keys = "paste+Enter+paste+Enter+Enter";
-        expected.extend(expected_ignored_enters(keys).map(|outcome| (case, outcome)));
+        let keys = "paste+Enter+paste+Enter";
+        expected.extend(expected_receipt_outcomes(keys).map(|outcome| (case, outcome)));
     }
     assert_eq!(observed, expected);
 }

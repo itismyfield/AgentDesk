@@ -17,6 +17,7 @@ use super::{
 };
 use crate::domain::memory::ResolvedMemorySettings;
 use crate::runtime_layout;
+use crate::utils::format::normalize_whitespace;
 
 const MEMENTO_PROTOCOL_VERSION: &str = "2025-11-25";
 const MEMENTO_CONTEXT_FULL_TOKEN_BUDGET: u64 = 1_000;
@@ -30,7 +31,7 @@ pub(crate) use anchor::load_session_anchor_prompt;
 pub use anchor::load_session_anchor_prompt;
 pub use anchor::{SessionAnchorRequest, load_session_anchor_snapshot};
 #[path = "memento_endpoint.rs"]
-mod endpoint;
+pub(super) mod endpoint;
 #[cfg(all(test, unix))]
 #[path = "memento_instance_tests.rs"]
 pub(super) mod instance_tests;
@@ -77,24 +78,6 @@ pub async fn with_memento_test_endpoint<T>(
             run,
         )
         .await
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl MementoBackend {
-    /// Resolves the workspace under a fixture runtime config with no workspace override.
-    pub fn resolve_workspace_for_test(
-        &self,
-        role_id: &str,
-        channel_id: u64,
-        channel_name: Option<&str>,
-    ) -> String {
-        let config = MementoRuntimeConfig {
-            endpoint: "fixture".into(),
-            access_key: "fixture".into(),
-            workspace_override: None,
-        };
-        self.resolve_workspace(role_id, channel_id, channel_name, &config)
-    }
 }
 
 struct ToolCallResult {
@@ -521,10 +504,6 @@ fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResul
             .unwrap_or_default(),
         payload: parsed,
     })
-}
-
-fn normalize_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn insert_optional_arg(args: &mut Map<String, Value>, key: &str, value: Option<String>) {

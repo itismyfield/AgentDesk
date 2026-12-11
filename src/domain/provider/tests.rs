@@ -8,9 +8,6 @@ fn provider_kind_value_contract() {
     let known = [
         (ProviderKind::Claude, "claude", "provider_claude"),
         (ProviderKind::Codex, "codex", "provider_codex"),
-        (ProviderKind::OpenCode, "opencode", "provider_opencode"),
-        (ProviderKind::Qwen, "qwen", "provider_qwen"),
-        (ProviderKind::Grok, "grok", "provider_grok"),
         (
             ProviderKind::Antigravity,
             "antigravity",
@@ -33,9 +30,6 @@ fn provider_catalog_names_aliases_and_cli_order_contract() {
     let expected = [
         ("claude", "claude (Anthropic)", &[][..]),
         ("codex", "codex (OpenAI)", &[][..]),
-        ("opencode", "opencode (OpenCode)", &[][..]),
-        ("qwen", "qwen (Alibaba)", &[][..]),
-        ("grok", "grok (xAI)", &[][..]),
         ("antigravity", "antigravity (agy)", &["agy"][..]),
     ];
     let actual = provider_catalog()
@@ -48,30 +42,9 @@ fn provider_catalog_names_aliases_and_cli_order_contract() {
 #[test]
 fn provider_counterpart_order_contract() {
     let expected = [
-        (
-            "claude",
-            ["codex", "antigravity", "grok", "opencode", "qwen"],
-        ),
-        (
-            "codex",
-            ["claude", "antigravity", "grok", "opencode", "qwen"],
-        ),
-        (
-            "opencode",
-            ["codex", "antigravity", "claude", "grok", "qwen"],
-        ),
-        (
-            "qwen",
-            ["codex", "antigravity", "claude", "grok", "opencode"],
-        ),
-        (
-            "grok",
-            ["codex", "antigravity", "claude", "opencode", "qwen"],
-        ),
-        (
-            "antigravity",
-            ["codex", "claude", "grok", "opencode", "qwen"],
-        ),
+        ("claude", ["codex", "antigravity"]),
+        ("codex", ["claude", "antigravity"]),
+        ("antigravity", ["codex", "claude"]),
     ];
     for (id, counterparts) in expected {
         assert_eq!(derived_counterpart_ids(id), counterparts, "{id}");
@@ -94,37 +67,19 @@ fn provider_kind_catalog_helpers_preserve_known_alias_and_unknown_contract() {
             ProviderKind::Claude,
             "Claude",
             "claude (Anthropic)",
-            ["codex", "antigravity", "grok", "opencode", "qwen"],
+            ["codex", "antigravity"],
         ),
         (
             ProviderKind::Codex,
             "Codex",
             "codex (OpenAI)",
-            ["claude", "antigravity", "grok", "opencode", "qwen"],
-        ),
-        (
-            ProviderKind::OpenCode,
-            "OpenCode",
-            "opencode (OpenCode)",
-            ["codex", "antigravity", "claude", "grok", "qwen"],
-        ),
-        (
-            ProviderKind::Qwen,
-            "Qwen Code",
-            "qwen (Alibaba)",
-            ["codex", "antigravity", "claude", "grok", "opencode"],
-        ),
-        (
-            ProviderKind::Grok,
-            "Grok",
-            "grok (xAI)",
-            ["codex", "antigravity", "claude", "opencode", "qwen"],
+            ["claude", "antigravity"],
         ),
         (
             ProviderKind::Antigravity,
             "Antigravity",
             "antigravity (agy)",
-            ["codex", "claude", "grok", "opencode", "qwen"],
+            ["codex", "claude"],
         ),
     ];
     assert_eq!(
@@ -159,17 +114,21 @@ fn provider_kind_catalog_helpers_preserve_known_alias_and_unknown_contract() {
         Some(ProviderKind::Antigravity)
     );
     assert_eq!(
-        ProviderKind::Grok.stream_json_dialect(),
-        Some(super::StreamJsonDialectId::Grok)
-    );
-    assert_eq!(
         ProviderKind::Antigravity.stream_json_dialect(),
         Some(super::StreamJsonDialectId::Agy)
     );
     assert_eq!(ProviderKind::Claude.stream_json_dialect(), None);
-    assert_eq!(ProviderKind::provider_for_cli_init_index(6), None);
+    assert_eq!(ProviderKind::provider_for_cli_init_index(3), None);
     assert_eq!(ProviderKind::provider_for_cli_init_index(usize::MAX), None);
-    for raw in ["", " Future-CLI ", "claude-extra", "gemini"] {
+    for raw in [
+        "",
+        " Future-CLI ",
+        "claude-extra",
+        "gemini",
+        "grok",
+        "opencode",
+        "qwen",
+    ] {
         assert_eq!(ProviderKind::from_str(raw), None);
         let unknown = ProviderKind::Unsupported(raw.trim().to_string());
         assert_eq!(ProviderKind::from_str_or_unsupported(raw), unknown);

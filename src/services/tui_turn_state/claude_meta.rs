@@ -1,5 +1,5 @@
-//! Claude's standard transcript walk, read past `Unknown` session markers only to a running tool;
-//! a busy writer's walk also reaches a prompt or tool result still owed a reply.
+//! Claude's standard transcript walk can reach a completed reply or running tool beneath session
+//! markers. A busy writer's walk also reaches a prompt or tool result still owed a reply.
 use super::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -7,7 +7,7 @@ use std::sync::Mutex;
 /// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
 /// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
 pub(super) fn observe(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path, decides) else {
+    let Some((window, open, _)) = window(path, decides) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
@@ -22,7 +22,8 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
     if matches!(
         state,
         TuiTurnState::Unknown | TuiTurnState::Streaming | TuiTurnState::UserSubmitted
-    ) && completed_tail(&window)
+    ) && !open
+        && completed_reply_at_tail(path, &window, false)
     {
         return TuiTurnState::Idle;
     }
@@ -30,7 +31,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
         return state;
     }
     match walk(&window, past_marker_envelope, past_marker_partial) {
-        TuiTurnState::Streaming => TuiTurnState::Streaming,
+        state if state.is_busy() => state,
         _ => TuiTurnState::Unknown,
     }
 }
@@ -40,7 +41,10 @@ const MAX_DECIDING_TAIL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The recent records with proven closed compactions taken out, and whether one is
 /// still open, read further back while nothing decides; `None` when nothing in reach does.
-fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTailWindow, bool)> {
+fn window(
+    path: &Path,
+    decides: fn(&JsonlTailWindow) -> bool,
+) -> Option<(JsonlTailWindow, bool, bool)> {
     tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |mut window| {
         window.lines.retain(|line| !line.trim().is_empty());
         let records: Vec<Value> = window
@@ -56,7 +60,7 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
                 .iter()
                 .find(|row| {
                     boundary(row)
-                        || row["type"] == "user"
+                        || (row["type"] == "user" && !claude_sidechain_record(row))
                         || claude_envelope_turn_state(row)
                             .is_some_and(|state| state != TuiTurnState::Unknown)
                 })
@@ -86,14 +90,16 @@ fn window(path: &Path, decides: fn(&JsonlTailWindow) -> bool) -> Option<(JsonlTa
                 return Some(None);
             }
         }
+        let compacted = scan.floor > 0 || closed.iter().any(|skip| *skip);
         let mut rows = closed.into_iter().enumerate();
         window
             .lines
             .retain(|_| rows.next().is_none_or(|(i, skip)| !skip && i >= scan.floor));
+        super::completion_scan::claude_classifier_stopped(&window)?;
         let settled =
             torn || scan.open || scan.floor > 0 || window.window_covers_file || decides(&window);
         (settled && window.lines.is_empty() == records.is_empty())
-            .then_some(Some((window, scan.open)))
+            .then_some(Some((window, scan.open, compacted)))
     })
     .flatten()
 }
@@ -118,21 +124,86 @@ fn decides_running(window: &JsonlTailWindow) -> bool {
     state != TuiTurnState::Unknown
 }
 
-fn completed_tail(window: &JsonlTailWindow) -> bool {
+fn completed_reply_at_tail(path: &Path, window: &JsonlTailWindow, require_close: bool) -> bool {
+    completed_tail(window, require_close).unwrap_or_else(|| {
+        tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |wider| {
+            completed_tail(&wider, require_close)
+        })
+        .unwrap_or(false)
+    })
+}
+
+/// `None` asks for more bytes when the cut tail contains only metadata.
+fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool> {
     let mut metadata = false;
-    for line in window.lines.iter().rev() {
+    let mut closed = false;
+    let mut close_confirmed = false;
+    let mut native = None;
+    for line in window
+        .lines
+        .iter()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+    {
         let Ok(record) = serde_json::from_str::<Value>(line) else {
-            return false;
+            return Some(false);
         };
-        if completed_reply(&record) {
-            return metadata;
+        if claude_sidechain_record(&record) {
+            continue;
         }
-        if !idle_metadata(&record) {
-            return false;
+        if let Some(id) = record["sessionId"]
+            .as_str()
+            .or_else(|| record["session_id"].as_str())
+        {
+            if native.as_deref().is_some_and(|seen| seen != id) {
+                return Some(false);
+            }
+            native.get_or_insert_with(|| id.to_owned());
+        }
+        if completed_reply(&record) {
+            return Some(metadata && (close_confirmed || (!require_close && !closed)));
+        }
+        // Claude can write its stop summary and duration between the finished reply
+        // and the session markers. Require the reply itself across those markers.
+        let closing = reply_close_metadata(&record);
+        if !closing && !idle_metadata(&record) {
+            if !opens_turn(&record) {
+                note_unlisted(&record);
+            }
+            return Some(false);
         }
         metadata = true;
+        closed |= closing;
+        close_confirmed |= measured_turn_duration(&record) || quiet_stop_summary(&record).is_some();
     }
-    false
+    window.window_covers_file.then_some(false)
+}
+
+pub(crate) fn measured_turn_duration(record: &Value) -> bool {
+    record["type"] == "system"
+        && record["subtype"] == "turn_duration"
+        && record["durationMs"].as_u64().is_some()
+}
+
+pub(crate) fn quiet_stop_summary(record: &Value) -> Option<&str> {
+    let empty = |key: &str| record[key].as_array().is_some_and(Vec::is_empty);
+    (record["type"] == "system"
+        && record["subtype"] == "stop_hook_summary"
+        && record["preventedContinuation"] == false
+        && empty("hookErrors")
+        && (record["hookAdditionalContext"].is_null() || empty("hookAdditionalContext"))
+        && (record["stopReason"].is_null() || record["stopReason"] == ""))
+        .then(|| record["toolUseID"].as_str())
+        .flatten()
+        .filter(|id| !id.is_empty())
+}
+
+fn reply_close_metadata(record: &Value) -> bool {
+    record["type"] == "system"
+        && matches!(
+            record["subtype"].as_str(),
+            Some("stop_hook_summary" | "turn_duration")
+        )
 }
 
 #[derive(Default)]
@@ -206,7 +277,9 @@ pub(crate) enum IdleCompaction {
 }
 
 fn boundary(record: &Value) -> bool {
-    record["type"] == "system" && record["subtype"] == "compact_boundary"
+    !claude_sidechain_record(record)
+        && record["type"] == "system"
+        && record["subtype"] == "compact_boundary"
 }
 
 fn user_text(record: &Value) -> &str {
@@ -250,6 +323,9 @@ impl IdleCompaction {
 
     pub(crate) fn step(&mut self, record: &Value) -> CompactionStep {
         use CompactionStep as Step;
+        if claude_sidechain_record(record) {
+            return Step::Outside;
+        }
         let text = user_text(record);
         match self {
             Self::Outside | Self::Quiet { .. } if boundary(record) => {
@@ -311,6 +387,9 @@ impl IdleCompaction {
 }
 
 fn opens_turn(record: &Value) -> bool {
+    if claude_sidechain_record(record) {
+        return false;
+    }
     match record["type"].as_str() {
         Some(
             "assistant" | "progress" | "result" | "permission-mode" | "api-request"
@@ -383,6 +462,8 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
             | "pr-link"
             | "frame-link"
             | "repl-mode"
+            | "api-request-route"
+            | "data-flow-incomplete"
             | "data-flow-records"
             | "derived-from",
         ) => true,
@@ -430,9 +511,10 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
 }
 
 /// For a writer that adds input to a running turn: past the markers Claude writes after each
-/// prompt, a typed prompt or tool result is also still running. Never a new Idle.
+/// prompt, a typed prompt or tool result is also still running. A reply with closing evidence
+/// can prove Idle through the markers.
 pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    let Some((window, open)) = window(path, decides_running) else {
+    let Some((window, open, compacted)) = window(path, decides_running) else {
         return TuiTurnState::Unknown;
     };
     let state = match walk(
@@ -445,6 +527,11 @@ pub(super) fn observe_running(path: &Path) -> TuiTurnState {
     };
     if state != TuiTurnState::Unknown {
         return state;
+    }
+    // Completion before a compaction is still usable by the readiness proof with a live
+    // composer check. The busy writer cannot delegate on that historical reply alone.
+    if !open && !compacted && completed_reply_at_tail(path, &window, true) {
+        return TuiTurnState::Idle;
     }
     match walk(&window, past_marker_running, past_marker_partial) {
         state if state.is_busy() => state,
@@ -475,6 +562,9 @@ fn walk(
     classify: fn(&Value) -> Option<TuiTurnState>,
     classify_partial: fn(&str) -> Option<TuiTurnState>,
 ) -> TuiTurnState {
+    if super::completion_scan::claude_classifier_stopped(window) == Some(true) {
+        return TuiTurnState::Idle;
+    }
     observe_jsonl_window_turn_state(
         window,
         classify,
@@ -484,10 +574,158 @@ fn walk(
     )
 }
 
-/// Skips the markers; any other decisive record ends the walk as Unknown unless it requests a tool.
+pub(crate) fn recent_background_activity(path: &Path, session: &str) -> bool {
+    let mut initial_window = true;
+    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
+        if std::mem::take(&mut initial_window)
+            && window.lines.iter().rev().any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|record| {
+                    claude_sidechain_record(&record)
+                        || record["toolUseResult"]["status"] == "async_launched"
+                })
+            })
+        {
+            return Some(true);
+        }
+        monitor_launched_in_parent(&window, session)
+    })
+    .unwrap_or(false)
+}
+
+fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> Option<bool> {
+    let mut closing_tail = true;
+    let mut launches = BTreeSet::new();
+    for line in window
+        .lines
+        .iter()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+    {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            return Some(false);
+        };
+        if claude_sidechain_record(&record) {
+            continue;
+        }
+        let native = record["sessionId"]
+            .as_str()
+            .or_else(|| record["session_id"].as_str());
+        if native.is_some_and(|id| id != session) {
+            return Some(false);
+        }
+        if reply_close_metadata(&record) || record["type"] == "result" {
+            if !closing_tail {
+                return Some(false);
+            }
+            continue;
+        }
+        let content = record.pointer("/message/content").and_then(Value::as_array);
+        match record["type"].as_str() {
+            Some("assistant") => {
+                if completed_reply(&record) && !closing_tail {
+                    return Some(false);
+                }
+                closing_tail = false;
+                if native == Some(session)
+                    && content.into_iter().flatten().any(|block| {
+                        block["type"] == "tool_use"
+                            && block["name"] == "Monitor"
+                            && block["id"].as_str().is_some_and(|id| launches.contains(id))
+                    })
+                {
+                    return Some(true);
+                }
+            }
+            Some("user") => {
+                let Some(blocks) = content.filter(|blocks| {
+                    !blocks.is_empty() && blocks.iter().all(|block| block["type"] == "tool_result")
+                }) else {
+                    return Some(false);
+                };
+                closing_tail = false;
+                if native == Some(session)
+                    && let [result] = blocks.as_slice()
+                    && let Some(id) = monitor_launch_id(&record["toolUseResult"], result)
+                {
+                    launches.insert(id.to_owned());
+                }
+            }
+            Some("system")
+                if matches!(
+                    record["subtype"].as_str(),
+                    Some("compact_boundary" | "init" | "scheduled_task_fire")
+                ) =>
+            {
+                return Some(false);
+            }
+            _ => {}
+        }
+    }
+    window.window_covers_file.then_some(false)
+}
+
+fn monitor_launch_id<'a>(launch: &Value, result: &'a Value) -> Option<&'a str> {
+    if result["is_error"].as_bool().unwrap_or(false)
+        || launch["taskId"].as_str().is_none_or(str::is_empty)
+        || launch["timeoutMs"].as_u64().is_none()
+        || launch["persistent"].as_bool().is_none()
+    {
+        return None;
+    }
+    result["tool_use_id"].as_str().filter(|id| !id.is_empty())
+}
+
+fn native_notification(record: &Value) -> bool {
+    record["type"] == "user"
+        && record["isMeta"] == true
+        && record["origin"]["kind"] == "task-notification"
+}
+
+/// A root notification prompt owns the current turn until a terminal or a new prompt.
+pub fn native_notification_turn_open(path: &Path) -> bool {
+    if crate::services::claude::herdr_unanswered_stop::settled_end(path).is_some() {
+        return false;
+    }
+    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
+        for record in window
+            .lines
+            .iter()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        {
+            if claude_sidechain_record(&record) {
+                continue;
+            }
+            if completed_reply(&record)
+                || claude_envelope_turn_state(&record) == Some(TuiTurnState::Idle)
+            {
+                return Some(false);
+            }
+            if native_notification(&record) {
+                return Some(true);
+            }
+            if record["type"] == "user"
+                && record["isMeta"] != true
+                && !record
+                    .pointer("/message/content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
+            {
+                return Some(false);
+            }
+        }
+        window.window_covers_file.then_some(false)
+    })
+    .unwrap_or(false)
+}
+
+/// Skips session markers without hiding a tool request or an autonomous native prompt.
 fn past_marker_envelope(json: &Value) -> Option<TuiTurnState> {
     match claude_envelope_turn_state(json)? {
         TuiTurnState::Unknown => None,
+        TuiTurnState::UserSubmitted if native_notification(json) => {
+            Some(TuiTurnState::UserSubmitted)
+        }
         TuiTurnState::Streaming if requests_tool(json) => Some(TuiTurnState::Streaming),
         _ => Some(TuiTurnState::Unknown),
     }

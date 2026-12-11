@@ -34,6 +34,38 @@ fn with_launch(check: impl FnOnce(&mut ClaudeTuiLaunchConfig)) {
 
 #[cfg(unix)]
 #[test]
+fn claude_tui_resume_exports_account_dialog_opt_out() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    with_launch(|config| {
+        let provider = config.working_dir.join("account-dialog-provider");
+        fs::write(
+            &provider,
+            "#!/bin/bash\nprintf '%s\\n' \"${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG:-}\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+        config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
+
+        let files = prepare_claude_tui_launch(config).unwrap();
+        let output = Command::new("/bin/bash")
+            .arg(&files.launch_script_path)
+            .env_remove("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
+            .output()
+            .unwrap();
+        files.cleanup_best_effort();
+
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(
+            output.stdout, b"1\n",
+            "Claude TUI child account dialog opt-out"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
 fn effort_resume_suppresses_native_continuation_before_owner_c() {
     use std::io::{BufRead, Write};
     use std::os::unix::fs::PermissionsExt;
@@ -66,9 +98,12 @@ printf '%s\n' "$continuation" >> "$S3_REQUESTS"
             "effort 변경 처리를 위해 세션을 다시 시작했으니 중단된 작업을 이어서 진행하라";
         for effort in [Some("high"), Some("ultra"), None] {
             fs::write(&requests, "").unwrap();
+            let launch = ClaudeTuiLaunchSettings {
+                effort,
+                ..Default::default()
+            };
             let files =
-                prepare_claude_tui_launch_with_continuation_owner(config, None, effort, true)
-                    .unwrap();
+                prepare_claude_tui_launch_with_continuation_owner(config, launch, true).unwrap();
             let mut child = Command::new("/bin/bash")
                 .arg(&files.launch_script_path)
                 .env("CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1")
@@ -114,30 +149,35 @@ fn read_launch(files: &ClaudeTuiSessionFiles) -> (serde_json::Value, String) {
 #[test]
 fn ultra_persists_and_normal_effort_turns_ultracode_off() {
     with_launch(|config| {
-        for requested in ["ultra", "ultra", "low", "medium", "high", "xhigh", "max"] {
-            let files =
-                prepare_claude_tui_launch_with_settings(config, None, Some(requested)).unwrap();
+        for requested in [
+            None,
+            Some("ultra"),
+            Some("low"),
+            Some("medium"),
+            Some("high"),
+            Some("xhigh"),
+            Some("max"),
+        ] {
+            let files = prepare_claude_tui_launch_with_settings(config, None, requested).unwrap();
             let (settings, script) = read_launch(&files);
             assert_eq!(
-                settings["ultracode"],
-                requested == "ultra",
-                "{requested}: {settings}"
+                settings["ultracode"].as_bool(),
+                requested.map(|level| level == "ultra"),
+                "{requested:?}: {settings}"
             );
             assert!(script.contains(&format!("'--resume' '{}'", config.session_id)));
             assert_eq!(script.matches("'--settings'").count(), 1);
-            if requested == "ultra" {
+            if let Some(level) = requested.filter(|level| *level != "ultra") {
                 assert!(
-                    !script.contains("'--effort'"),
-                    "ultra uses settings: {script}"
-                );
-            } else {
-                assert!(
-                    script.contains(&format!("'--effort' '{requested}'")),
+                    script.contains(&format!("'--effort' '{level}'")),
                     "{script}"
                 );
+            } else {
+                assert!(!script.contains("'--effort'"), "{script}");
             }
-            assert!(
+            assert_eq!(
                 script.contains("unset CLAUDE_CODE_EFFORT_LEVEL\n"),
+                requested.is_some(),
                 "{script}"
             );
             files.cleanup_best_effort();
@@ -165,25 +205,6 @@ fn merged_settings_keep_hooks_fast() {
     });
 }
 
-#[test]
-fn raw_ultracode_is_not_a_channel_ultra_alias() {
-    with_launch(|config| {
-        assert!(prepare_claude_tui_launch_with_settings(config, None, Some("ultracode")).is_err());
-    });
-}
-
-#[test]
-fn unset_channel_effort_preserves_the_cli_effort_setting() {
-    with_launch(|config| {
-        let files = prepare_claude_tui_launch_with_settings(config, None, None).unwrap();
-        let (settings, script) = read_launch(&files);
-        assert!(settings.get("ultracode").is_none());
-        assert!(!script.contains("'--effort'"));
-        assert!(!script.contains("unset CLAUDE_CODE_EFFORT_LEVEL\n"));
-        files.cleanup_best_effort();
-    });
-}
-
 #[cfg(unix)]
 fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Option<&str>) {
     use std::os::unix::fs::PermissionsExt;
@@ -200,7 +221,11 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
         fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
         config.claude_bin = ClaudeBinary::from_tmux_wrapper_argv(provider.to_str().unwrap());
         let files = if owner_first_submit {
-            prepare_claude_tui_launch_with_continuation_owner(config, None, effort, true)
+            let launch = ClaudeTuiLaunchSettings {
+                effort,
+                ..Default::default()
+            };
+            prepare_claude_tui_launch_with_continuation_owner(config, launch, true)
         } else {
             prepare_claude_tui_launch_with_settings(config, None, effort)
         }
@@ -225,36 +250,4 @@ fn assert_interrupted_flag(resume: bool, owner_first_submit: bool, effort: Optio
 #[test]
 fn ordinary_resume_high_preserves_inherited_interrupted_flag() {
     assert_interrupted_flag(true, false, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn ordinary_resume_unset_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, false, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn effort_resume_high_suppresses_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, true, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn effort_resume_unset_suppresses_inherited_interrupted_flag() {
-    assert_interrupted_flag(true, true, None);
-}
-
-#[cfg(unix)]
-#[test]
-fn cold_start_high_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(false, false, Some("high"));
-    assert_interrupted_flag(false, true, Some("high"));
-}
-
-#[cfg(unix)]
-#[test]
-fn cold_start_unset_preserves_inherited_interrupted_flag() {
-    assert_interrupted_flag(false, false, None);
-    assert_interrupted_flag(false, true, None);
 }

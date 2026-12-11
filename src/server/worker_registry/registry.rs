@@ -107,7 +107,7 @@ impl SupervisedWorkerRegistry {
         match spec.id {
             ServerWorkerId::GithubSync => {
                 let sync_interval = self.config.github.sync_interval_minutes;
-                if sync_interval <= 0 {
+                if sync_interval == 0 {
                     self.log_skip(spec, "github.sync_interval_minutes <= 0");
                     return Ok(None);
                 }
@@ -118,7 +118,8 @@ impl SupervisedWorkerRegistry {
                 self.register_leader_tokio(spec, move || {
                     let sync_pg_pool = sync_pg_pool.clone();
                     async move {
-                        super::super::github_sync_loop(sync_pg_pool, sync_interval).await;
+                        super::super::github_sync::github_sync_loop(sync_pg_pool, sync_interval)
+                            .await;
                     }
                 });
                 Ok(None)
@@ -128,7 +129,7 @@ impl SupervisedWorkerRegistry {
                     self.log_skip(spec, "postgres pool unavailable");
                     return Ok(None);
                 };
-                let tick_config = self.config.clone();
+                let tick_config = Arc::new(self.config.clone());
                 let tick_cluster_runtime = self.cluster_runtime.clone();
                 let shutdown = self.shutdown.clone();
                 // #5142 D-4: hand the tick loop the health registry so the
@@ -172,12 +173,13 @@ impl SupervisedWorkerRegistry {
                             crate::services::discord::health::slot_row_host_refusal,
                         ) {
                             Ok(tick_engine) => {
-                                rt.block_on(super::super::policy_tick_loop(
+                                rt.block_on(super::super::policy_tick::policy_tick_loop(
                                     tick_engine,
                                     Some(tick_pg_pool.clone()),
                                     Some(tick_cluster_runtime.clone()),
                                     Some(shutdown.clone()),
                                     tick_health_registry.clone(),
+                                    tick_config.clone(),
                                 ));
                             }
                             Err(error) => {
@@ -274,33 +276,6 @@ impl SupervisedWorkerRegistry {
                             smsg_health_registry,
                         )
                         .await;
-                    }
-                });
-                Ok(None)
-            }
-            ServerWorkerId::KakaoCalendar => {
-                // Parse errors still need lease recovery after a restart. The
-                // worker uses an empty claim allowlist when configuration is invalid.
-                if self.config.cluster.enabled
-                    || matches!(
-                        crate::services::kakao::account::calendar_enabled(),
-                        Ok(false)
-                    )
-                {
-                    self.log_skip(
-                        spec,
-                        "calendar disabled or unsupported multi-node credential boundary",
-                    );
-                    return Ok(None);
-                }
-                let Some(pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                self.register_leader_tokio(spec, move || {
-                    let pool = pool.clone();
-                    async move {
-                        crate::services::calendar_sync::calendar_loop(pool).await;
                     }
                 });
                 Ok(None)
@@ -439,16 +414,21 @@ impl SupervisedWorkerRegistry {
                 };
                 let routines_config = self.config.routines.clone();
                 let routine_health_registry = self.health_registry.clone();
+                let instance_id = self.cluster_runtime.instance_id().to_owned();
+                let lease_ttl_secs = self.config.cluster.lease_ttl_secs;
                 self.register_leader_tokio(spec, move || {
                     let routine_pg_pool = routine_pg_pool.clone();
                     let routine_health_registry = routine_health_registry.clone();
                     let routines_config = routines_config.clone();
+                    let instance_id = instance_id.clone();
                     async move {
-                        super::super::routine_runtime_loop(
+                        super::super::routine_runtime::routine_runtime_loop(
                             routine_pg_pool,
                             routine_health_registry,
                             routines_config,
                             tick_secs,
+                            &instance_id,
+                            lease_ttl_secs,
                         )
                         .await;
                     }
@@ -528,10 +508,19 @@ impl SupervisedWorkerRegistry {
                 break;
             }
             let _epoch = LeaderOnlyWorkerEpoch::start(spec);
-            let future = make_future();
-            tokio::pin!(future);
             tokio::select! {
-                _ = &mut future => {
+                _ = async {
+                    let future = async { make_future().await };
+                    tokio::pin!(future);
+                    // A worker can wake before the leadership-loss poll does.
+                    std::future::poll_fn(|cx| {
+                        if cluster_runtime.is_leader() {
+                            future.as_mut().poll(cx)
+                        } else {
+                            std::task::Poll::Pending
+                        }
+                    }).await;
+                } => {
                     tracing::warn!(
                         worker = spec.name,
                         target = spec.target,

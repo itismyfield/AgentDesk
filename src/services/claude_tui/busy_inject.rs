@@ -6,7 +6,7 @@
 mod epoch;
 mod ownership;
 pub use ownership::{
-    ComposerOwner, composer_owner, composer_owner_in_session, draft_sighting,
+    ComposerOwner, composer_owner, composer_owner_in_session, composer_unreadable, draft_sighting,
     draft_sighting_in_session,
 };
 mod receipt;
@@ -15,8 +15,6 @@ mod submit;
 pub(crate) use submit::inject;
 #[cfg(unix)]
 pub use submit::inject_owned;
-#[cfg(all(test, unix))]
-use submit::{inject_gated, inject_listed};
 pub use submit::{inject_report, inject_report_any_turn};
 
 #[derive(Clone, Copy)]
@@ -54,8 +52,6 @@ pub use receipt::exact as exact_receipt;
 pub(crate) use receipt::pasted_inner;
 #[cfg(test)]
 mod receipt_interleave_tests;
-#[cfg(all(test, unix))]
-mod receipt_scope_tests;
 pub(in crate::services::claude_tui) mod screen;
 #[cfg(test)]
 mod screen_identity_tests;
@@ -89,8 +85,6 @@ pub enum Veto {
     NotBusy,
     TranscriptUnavailable,
     LoadFailed,
-    /// The owned entry could not read the screen, so it cannot tell whether Enter submits.
-    ScreenUnread,
     /// The pane is in copy mode, where Enter copies instead of submitting.
     CopyMode,
 }
@@ -124,8 +118,6 @@ pub struct Report {
 struct Sent {
     offset: u64,
     text: String,
-    /// C-s parked a person's draft that Claude hands back on submit.
-    parked: bool,
 }
 
 impl Report {
@@ -144,10 +136,8 @@ pub enum Receipt {
     Observed,
     /// The frame was submitted together with other composer text.
     Contaminated,
-    /// Nothing within both windows; `resent` tells whether the one finishing Enter went.
-    Missing {
-        resent: bool,
-    },
+    /// Nothing within the receipt window.
+    Missing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,12 +185,6 @@ pub use crate::services::tui_input::human_frame::plain_inject as frame;
 
 fn marker(nonce: &str) -> String {
     format!(" · {nonce}]")
-}
-
-/// Whether a complete transcript record after `offset` carries the nonce as human input.
-#[cfg(all(test, unix))]
-pub(crate) fn transcript_carries(path: &Path, offset: u64, nonce: &str) -> bool {
-    transcript_submission(path, offset, nonce, None).is_some()
 }
 
 pub(super) fn transcript_submission(
@@ -395,15 +379,20 @@ impl Pane {
     }
 
     pub(crate) fn capture(&self) -> Option<String> {
-        self.ok(&[
-            "capture-pane",
-            "-p",
-            "-e",
-            "-t",
-            &self.target,
-            "-S",
-            CAPTURE_SCROLLBACK,
-        ])
+        self.capture_window(Some(CAPTURE_SCROLLBACK))
+    }
+
+    #[cfg(unix)]
+    pub fn capture_visible(&self) -> Option<String> {
+        self.capture_window(None)
+    }
+
+    fn capture_window(&self, scrollback: Option<&str>) -> Option<String> {
+        let mut args = vec!["capture-pane", "-p", "-e", "-t", self.target()];
+        if let Some(scrollback) = scrollback {
+            args.extend(["-S", scrollback]);
+        }
+        self.ok(&args)
     }
 }
 
@@ -411,13 +400,17 @@ pub fn modal(capture: &str) -> bool {
     screen::modal(capture)
 }
 
-#[cfg(unix)]
-pub(crate) use screen::HeldRead;
-
-#[cfg(unix)]
-pub(crate) fn held_read(capture: &str) -> HeldRead {
-    screen::held_read(capture)
+/// An empty composer with no stash, read without the footer.
+pub fn empty_without_stash(capture: &str) -> bool {
+    screen::empty_without_stash(capture)
 }
+
+/// The composer's whole text when it reads without loss, for matching a recorded frame.
+pub fn typed_body(capture: &str) -> Option<String> {
+    screen::typed_body(capture)
+}
+
+pub(crate) use screen::interrupt_footer;
 
 /// One read of a held pane by the owned entry's own screen check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,6 +419,8 @@ pub enum Screen {
     Ready,
     /// The screen still refuses keys.
     Blocked,
+    /// The pane's active turn was verified and a start must wait for its end.
+    ActiveTurn,
     /// tmux reports the pane dead or its session missing.
     Gone,
     /// A read failed; it proves neither a submit nor the pane's end.
@@ -469,16 +464,8 @@ fn before_paste_by(pane: &Pane, park: Park, screen_proven: bool) -> Result<Seen,
     {
         return Err(Veto::PaneUnavailable);
     }
-    let Some(capture) = pane.capture() else {
-        return match screen_proven {
-            true => Err(Veto::ScreenUnread),
-            false => Ok(Seen {
-                park: false,
-                unproven: false,
-            }),
-        };
-    };
-    if modal(&capture) {
+    let capture = pane.capture();
+    if capture.as_deref().is_some_and(modal) {
         return Err(Veto::Modal);
     }
     if screen_proven {
@@ -489,15 +476,15 @@ fn before_paste_by(pane: &Pane, park: Park, screen_proven: bool) -> Result<Seen,
             pane.target(),
             "#{pane_in_mode}",
         ];
-        // Only a read `0` proves Enter submits; an unread mode is held like an unread screen.
-        match pane.ok(&at).map(|mode| mode.trim().to_string()).as_deref() {
-            Some("0") => {}
-            Some("1") => return Err(Veto::CopyMode),
-            _ => return Err(Veto::ScreenUnread),
+        if pane.ok(&at).is_some_and(|mode| mode.trim() == "1") {
+            return Err(Veto::CopyMode);
         }
     }
-    let park = park.is_some_and(|park| park(&capture));
-    let unproven = screen_proven && !park && ownership::draft_unproven(&capture);
+    let park = park
+        .zip(capture.as_deref())
+        .is_some_and(|(park, capture)| park(capture));
+    let unproven =
+        screen_proven && !park && capture.as_deref().is_none_or(ownership::draft_unproven);
     Ok(Seen { park, unproven })
 }
 
@@ -593,7 +580,6 @@ fn inject_locked(
             sent: (outcome == Outcome::Injected).then(|| Sent {
                 offset,
                 text: text.to_string(),
-                parked: park,
             }),
             draft_unproven: unproven && !matches!(outcome, Outcome::NotSent(_)),
         };
@@ -643,91 +629,34 @@ pub fn collect_receipt(request: &Request<'_>, report: &Report, timing: &Timing) 
         });
 }
 
-/// The transcript's answer to a sent paste: one window, at most one finishing Enter under the
-/// composer lock, one more window. The waits hold no lock; `None` when nothing was sent.
-pub fn confirm(
-    pane: &Pane,
-    request: &Request<'_>,
-    report: &Report,
-    timing: &Timing,
-) -> Option<Receipt> {
+/// Checks the transcript once for a sent paste, within the receipt window.
+pub fn confirm(request: &Request<'_>, report: &Report, timing: &Timing) -> Option<Receipt> {
     let sent = report.sent.as_ref()?;
-    let receipt = (
+    let evidence = (
         request.transcript,
         sent.offset,
         request.nonce,
         sent.text.as_str(),
     );
-    let wait = || match await_receipt(
-        receipt,
-        Instant::now() + timing.confirm_window,
-        timing.confirm_poll,
-    ) {
-        Ok(()) => Some(Receipt::Observed),
-        Err(ReceiptError::ContaminatedSubmit) => Some(Receipt::Contaminated),
-        Err(ReceiptError::NotObserved) => None,
-    };
-    if let Some(receipt) = wait() {
-        return Some(receipt);
-    }
-    let started = Instant::now();
-    let resent = at_offsets(
-        timing.lock_retries,
-        || started.elapsed(),
-        std::thread::sleep,
-        || {
-            super::composer_lock::try_with_composer_mutation_lock(request.session, || {
-                finish_submit(pane, request, sent)
-            })
+    Some(
+        match await_receipt(
+            evidence,
+            Instant::now() + timing.confirm_window,
+            timing.confirm_poll,
+        ) {
+            Ok(()) => Receipt::Observed,
+            Err(ReceiptError::ContaminatedSubmit) => Receipt::Contaminated,
+            Err(ReceiptError::NotObserved) => {
+                tracing::warn!(
+                    nonce = %request.nonce,
+                    tmux_session = %request.session,
+                    window_ms = timing.confirm_window.as_millis() as u64,
+                    "Claude injection not received in the transcript"
+                );
+                Receipt::Missing
+            }
         },
     )
-    .unwrap_or(false);
-    if let Some(receipt) = wait() {
-        return Some(receipt);
-    }
-    tracing::warn!(
-        nonce = %request.nonce,
-        tmux_session = %request.session,
-        window_ms = timing.confirm_window.as_millis() as u64,
-        resent,
-        "Claude injection not received in the transcript"
-    );
-    Some(Receipt::Missing { resent })
-}
-
-/// An Enter on our own paste still shown is the same submission finished, not a resend: no
-/// content is pasted again. A parked draft is never risked, since a late first Enter restores it.
-fn finish_submit(pane: &Pane, request: &Request<'_>, sent: &Sent) -> bool {
-    if sent.parked {
-        return false;
-    }
-    let Some(capture) = pane.capture() else {
-        return false;
-    };
-    // Read after the capture, so a receipt that landed meanwhile keeps the Enter off.
-    let received = transcript_submission(
-        request.transcript,
-        sent.offset,
-        request.nonce,
-        Some(&sent.text),
-    );
-    let own = crate::services::tui_input::actor::gate::own_draft(
-        crate::services::tui_o::shadow::ShadowProvider::Claude,
-        &capture,
-        &sent.text,
-        true,
-    );
-    if received.is_some() || !own {
-        return false;
-    }
-    let applied = stash::enter(pane);
-    tracing::info!(
-        nonce = %request.nonce,
-        tmux_session = %request.session,
-        applied,
-        "Claude injection unreceived; Enter sent once more on its own paste"
-    );
-    applied
 }
 
 /// Polls the transcript after `offset` until `deadline` for the submission carrying `nonce`:

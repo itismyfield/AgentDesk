@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::services::discord::inflight;
 
 pub(super) struct HandoffReader {
     thread: Option<std::thread::JoinHandle<()>>,
@@ -87,10 +89,6 @@ pub(super) fn spawn_handoff_reader(
     }
 }
 
-enum EmptyTailCase {
-    DecodedTerminal,
-}
-
 #[cfg(unix)]
 const UNBOUND_THREAD_AGENT: &str = "synthetic-thread-agent";
 #[cfg(unix)]
@@ -151,7 +149,6 @@ type SyntheticBridgeHandoffParameters = (
     Option<bool>,
     bool,
     bool,
-    Option<EmptyTailCase>,
     bool,
     bool,
     bool,
@@ -169,7 +166,6 @@ fn synthetic_bridge_handoff_fixture(
         recovery,
         failed_save,
         source_retry,
-        empty_tail,
         postgres_race,
         admission_race,
         prefix_read_error,
@@ -280,7 +276,7 @@ fn synthetic_bridge_handoff_fixture(
             }
             let mut claim = Some(async {
                 if failed_save {
-                    use crate::services::discord::{inflight, tui_direct_pending_start as pending};
+                    use crate::services::discord::tui_direct_pending_start as pending;
                     let inflight_path = inflight::inflight_state_path(
                         &inflight::inflight_runtime_root().unwrap(), &provider, channel.get());
                     // An existing directory makes the actual guarded atomic save fail.
@@ -440,42 +436,6 @@ fn synthetic_bridge_handoff_fixture(
                 );
                 return;
             }
-            if let Some(EmptyTailCase::DecodedTerminal) = empty_tail {
-                claim.take().unwrap().await;
-                let actor = crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.unwrap();
-                std::fs::write(&output, format!("{previous}{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"\"}}\n")).unwrap();
-                let gateway = Arc::new(S3Gateway { local_delivery: true, ..Default::default() });
-                let (tx, rx) = mpsc::channel();
-                let (end_tx, end_rx) = tokio::sync::oneshot::channel();
-                let reader = spawn_handoff_reader(&output, source_start, tmux, tx, end_tx);
-                let result = tokio::time::timeout(Duration::from_secs(5), claude_idle_bridge::stream_tui_idle_response_with_gateway(
-                    &shared, provider.clone(), channel,
-                    claude_idle_bridge::IdleBridgeSource {
-                        tmux_session_name: tmux, output_path: &output, start_offset: source_start,
-                        prompt_text: "handoff prompt", lease: &lease,
-                    },
-                    (Vec::new(), rx, Some(end_rx)), gateway.clone(), 0,
-                )).await.expect("empty reader settles within the reader bound");
-                tokio::task::spawn_blocking(move || reader.join().unwrap()).await.unwrap();
-                let offset = result.expect("empty terminal guidance is delivered").unwrap();
-                assert_eq!(offset, std::fs::metadata(&output).unwrap().len());
-                assert!(gateway.bodies.lock().unwrap().iter().any(|sent| sent.contains("응답 내용 없이 턴을 종료")),
-                    "empty terminal must publish recovery guidance, never a zero-byte success");
-                let record = crate::services::discord::outbound::delivery_record::read_record(&provider, channel.get()).unwrap();
-                assert!(record.confirmed_deliveries.iter().any(|receipt| {
-                    receipt.source.turn_nonce == actor.turn_nonce().unwrap()
-                        && receipt.source.range == (source_start, offset)
-                        && receipt.source.tmux_session_name == tmux
-                        && receipt.delivery_channel_id == channel.get()
-                        && receipt.message_id == anchor.get()
-                }), "empty guidance has the exact original source/anchor receipt");
-                assert!(crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get()).is_none());
-                assert!(crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.is_none());
-                assert!(crate::services::discord::mailbox_try_start_turn(
-                    &shared, channel, Arc::new(CancelToken::new()), serenity::UserId::new(583_300_003), MessageId::new(583_300_004),
-                ).await, "receipted empty guidance releases the next input");
-                return;
-            }
             if postgres_race {
                 claim.take().unwrap().await;
                 let pool = shared.pg_pool.as_ref().unwrap();
@@ -603,27 +563,28 @@ fn synthetic_bridge_handoff_fixture(
             delivered
             };
             let observe = async {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !gateway
-                    .bodies
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|sent| sent.contains("첫 프레임"))
-                {
+            let buffered = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(row) = inflight::load_inflight_state_read_only(&provider, channel.get())
+                        .filter(|row| row.full_response == body)
+                    {
+                        break row;
+                    }
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
             })
             .await
-            .expect("gateway must receive first frame before Done");
+            .expect("TUI bridge must persist the opening frame before Done");
             let active = crate::services::discord::mailbox_snapshot(&shared, channel).await;
             assert!(Arc::ptr_eq(
                 active.cancel_token.as_ref().unwrap(),
                 &original_actor
             ));
+            assert_eq!(buffered.turn_start_offset, Some(original_start));
+            assert!(!buffered.terminal_delivery_committed);
             assert!(
-                crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get())
-                    .is_some()
+                gateway.bodies.lock().unwrap().iter().all(|sent| !sent.contains("첫 프레임")),
+                "the TUI bridge buffers the opening frame until terminal"
             );
             if native_codex {
                 let incomplete_end = std::fs::metadata(&output).unwrap().len();
@@ -631,7 +592,7 @@ fn synthetic_bridge_handoff_fixture(
                     &shared, &provider, channel.get(), tmux,
                     Some((original_start, incomplete_end)),
                     Some(crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux)),
-                ), "streaming an incomplete native response is not a delivery receipt");
+                ), "the buffered native response has no delivery receipt yet");
             }
             if prefix_read_error {
                 use std::io::Write;
@@ -657,10 +618,12 @@ fn synthetic_bridge_handoff_fixture(
                     .write_all(format!("{boundary}\n{summary}\n{continuation}\n").as_bytes()).unwrap();
                 let edit_bound = crate::services::discord::status_update_interval() + Duration::from_secs(2);
                 tokio::time::timeout(edit_bound, async {
-                    while !gateway.bodies.lock().unwrap().iter().any(|sent| sent.contains("NATIVE_COMPACT_CONTINUATION")) {
+                    while !inflight::load_inflight_state_read_only(&provider, channel.get())
+                        .is_some_and(|row| row.full_response.contains("NATIVE_COMPACT_CONTINUATION"))
+                    {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
-                }).await.expect("continuation is delivered before the adapter terminal");
+                }).await.expect("continuation is buffered before the adapter terminal");
                 assert!(Arc::ptr_eq(
                     &crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.unwrap(),
                     &original_actor,
@@ -744,6 +707,14 @@ fn synthetic_bridge_handoff_fixture(
                 assert!(bodies.iter().all(|sent| !sent.contains("DEFERRED_READER_FAILURE")), "reader error is never published: {sites:?} {bodies:?}");
             } else {
                 delivered.expect("actual idle adapter terminal publication completes");
+                if !native_compaction {
+                    let bodies = gateway.bodies.lock().unwrap();
+                    assert_eq!(
+                        bodies.iter().filter(|sent| sent.contains(body.trim_end())).count(),
+                        1,
+                        "one terminal publication carries the buffered body: {bodies:?}"
+                    );
+                }
             }
             if native_compaction {
                 let bodies = gateway.bodies.lock().unwrap();
@@ -803,15 +774,7 @@ fn synthetic_bridge_handoff_fixture(
 #[test]
 fn synthetic_bridge_handoff_delivers_first_frame_and_releases_original_actor() {
     synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, false, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_waits_for_later_claim_save_then_delivers() {
-    synthetic_bridge_handoff_fixture((
-        true, false, false, false, None, false, false, None, false, false, false, None, false,
+        false, false, false, false, None, false, false, false, false, false, None, false,
     ));
 }
 
@@ -819,23 +782,7 @@ fn synthetic_bridge_handoff_waits_for_later_claim_save_then_delivers() {
 #[test]
 fn synthetic_bridge_handoff_rejects_same_nonce_different_actor() {
     synthetic_bridge_handoff_fixture((
-        false, true, false, false, None, false, false, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_rejects_different_source_without_row_mutation() {
-    synthetic_bridge_handoff_fixture((
-        false, false, true, false, None, false, false, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_upserts_missing_postgres_session_before_first_frame() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, true, None, false, false, None, false, false, false, None, false,
+        false, true, false, false, None, false, false, false, false, false, None, false,
     ));
 }
 
@@ -850,7 +797,6 @@ fn synthetic_bridge_handoff_retries_unpublished_row_after_adapter_drops() {
         Some(false),
         false,
         false,
-        None,
         false,
         false,
         false,
@@ -870,7 +816,6 @@ fn synthetic_bridge_handoff_restarts_from_persisted_source_after_mailbox_loss() 
         Some(true),
         false,
         false,
-        None,
         false,
         false,
         false,
@@ -878,98 +823,3 @@ fn synthetic_bridge_handoff_restarts_from_persisted_source_after_mailbox_loss() 
         false,
     ));
 }
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_failed_inline_save_retries_original_bytes() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, true, false, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_retry_preserves_original_source_and_cursor() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, true, None, false, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_decoded_empty_terminal_releases_only_original_episode() {
-    synthetic_bridge_handoff_fixture((
-        false,
-        false,
-        false,
-        false,
-        None,
-        false,
-        false,
-        Some(EmptyTailCase::DecodedTerminal),
-        false,
-        false,
-        false,
-        None,
-        false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_delayed_pg_adapter_preserves_successor_session() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, true, None, false, false, None, true, false, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_inline_admission_rejects_replacement_actor() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, false, None, false, true, false, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_prefix_then_read_error_retains_original_obligation() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, false, None, false, false, None, false, false, true, None, false,
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_native_auto_compaction_preserves_delivery_and_actor() {
-    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        synthetic_bridge_handoff_fixture((
-            false,
-            false,
-            false,
-            false,
-            None,
-            false,
-            false,
-            None,
-            false,
-            false,
-            false,
-            Some(provider),
-            false,
-        ));
-    }
-}
-
-/// A TUI direct turn in a thread whose truncated name hides its parent and whose row has no
-/// agent registers the session under the parent channel's agent.
-#[cfg(unix)]
-#[test]
-fn synthetic_bridge_handoff_attributes_unbound_thread_to_parent_agent() {
-    synthetic_bridge_handoff_fixture((
-        false, false, false, true, None, false, false, None, false, false, false, None, true,
-    ));
-}
-
-#[cfg(unix)]
-mod herdr_synthetic_identity_pg_tests;

@@ -133,17 +133,23 @@ impl Proof {
     }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, None)
+    evidence(session, path, None, false)
+}
+
+/// A turn of the current source ended, including a hard terminal followed by session metadata.
+#[cfg(unix)]
+pub fn observe_terminal_completion(session: &str, path: &Path) -> bool {
+    evidence(session, Some(path), None, true).is_some()
 }
 /// Herdr only: current evidence, else a pane that outlived the daemon restart idling on its
 /// last hard terminal.
 pub fn observe_restored(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, Some(ProofOrigin::RestoredHard))
+    evidence(session, path, Some(ProofOrigin::RestoredHard), false)
         .or_else(|| observe_restored_reply(session, path))
 }
 /// Only a pinned reply of this launch; never the composer's historical hard-terminal proof.
 pub fn observe_restored_reply(session: &str, path: Option<&Path>) -> Option<Proof> {
-    evidence(session, path, Some(ProofOrigin::RestoredReply))
+    evidence(session, path, Some(ProofOrigin::RestoredReply), false)
         .filter(|proof| proof.origin == ProofOrigin::RestoredReply)
 }
 /// The shared observer stops at a `permission-mode`; a session-state block after a hard
@@ -164,7 +170,12 @@ fn launched_before_run(nonce: &str) -> bool {
     crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", nonce)
         .is_ok_and(|ctx| ctx.created_at < *STARTED)
 }
-fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> Option<Proof> {
+fn evidence(
+    session: &str,
+    path: Option<&Path>,
+    origin: Option<ProofOrigin>,
+    terminal_only: bool,
+) -> Option<Proof> {
     let restart_ok = origin == Some(ProofOrigin::RestoredHard);
     let source = Source::current(session, path)?;
     let clear = clear::current(&source)?;
@@ -313,7 +324,14 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                 && compact::completion::read(&source.path, &done.floor, &source.native, true)
                     .is_some()
         });
-    let settled = compact_ready
+    // A stop that ended its turn unanswered leaves no terminal; it settles only that turn's fence.
+    let stopped = native_idle
+        && blocked.is_none()
+        && entry.compact_ticket.is_none()
+        && crate::services::claude::herdr_unanswered_stop::settled_end(&source.path)
+            .is_some_and(|end| entry.pending.is_none_or(|(floor, _)| floor < end));
+    let settled = stopped
+        || (!terminal_only && compact_ready)
         || (native_idle
             && entry.compact_ticket.is_none()
             && match &tail {
@@ -336,10 +354,11 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
                         || (tail.end == End::Summary
                             && final_stop.is_some_and(|floor| tail.activity <= floor));
                     (terminal && after_clear && recovered && after_pending && after_continuation)
-                        || (entry.start_open() && tail.empty && blocked.is_none())
+                        || (!terminal_only && entry.start_open() && tail.empty && blocked.is_none())
                 }
                 None => {
-                    entry.start_open()
+                    !terminal_only
+                        && entry.start_open()
                         && entry.file.is_none()
                         && matches!(source.path.try_exists(), Ok(false))
                 }
@@ -348,6 +367,9 @@ fn evidence(session: &str, path: Option<&Path>, origin: Option<ProofOrigin>) -> 
             && entry.resumed.is_none_or(|(floor, _)| {
                 tail.as_ref().is_none_or(|tail| tail.activity > floor)
             });
+    if terminal_only && !settled {
+        return None;
+    }
     // A resumed session idles at its composer whatever its old history ends with.
     let resumed = !settled
         && entry.compact_ticket.is_none()
@@ -406,6 +428,7 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         &proof.source.session,
         Some(&proof.source.path),
         Some(proof.origin),
+        false,
     )?;
     if current.source != proof.source
         || current.origin != proof.origin
@@ -531,7 +554,7 @@ impl Reservation {
         }
     }
 }
-pub(crate) use wait::prepare;
+pub(crate) use wait::{Stopped, prepare};
 
 /// Both root output blocking and feedback continuation use this same fence before replying.
 pub fn note_hook(
@@ -772,6 +795,27 @@ pub fn note_hook(
     changed(&mut state);
 }
 
+/// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
+/// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
+pub fn settle_unanswered_stop(path: &Path, end: u64) {
+    let canonical = std::fs::canonicalize(path).ok();
+    let same = |other: &Path| {
+        other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
+    };
+    let mut state = ledger();
+    let mut moved = false;
+    for (source, entry) in &mut state.entries {
+        if entry.pending.is_some_and(|(floor, _)| floor <= end) && same(&source.path) {
+            entry.pending = None;
+            entry.revision += 1;
+            moved = true;
+        }
+    }
+    if moved {
+        changed(&mut state);
+    }
+}
+
 /// A complete empty input box is draft evidence even when the status footer is clipped.
 pub fn empty_draft(capture: &str) -> bool {
     matches!(
@@ -780,56 +824,67 @@ pub fn empty_draft(capture: &str) -> bool {
     )
 }
 pub fn watch_draft(session: &str, path: Option<&Path>) {
-    watch(session, path, true);
-}
-// Current source evidence survives a UI modal; retry only after its focus is released.
-pub(crate) fn watch_modal(session: &str, path: Option<&Path>) {
-    #[cfg(unix)]
-    {
-        let session = session.to_owned();
-        let path = path.map(Path::to_path_buf);
-        super::owner_input::record_preparation_watch(Box::new(move || {
-            if observe(&session, path.as_deref()).is_some()
-                && super::host_input::observe_draft(&session)
-                    .as_deref()
-                    .is_some_and(|capture| !idle::focus_modal(capture))
-            {
-                super::busy_inject::Screen::Ready
-            } else {
-                super::busy_inject::Screen::Unknown
-            }
-        }));
-    }
-    #[cfg(not(unix))]
-    let _ = (session, path);
+    watch(session, path, true, None);
 }
 pub fn watch_current(session: &str, path: Option<&Path>) {
-    watch(session, path, false);
+    watch(session, path, false, None);
 }
-fn watch(session: &str, path: Option<&Path>, draft_required: bool) {
+#[cfg(unix)]
+pub(crate) fn watch_confirmed_turn(
+    session: &str,
+    path: Option<&Path>,
+    turn: watched::ConfirmedTurn,
+) {
+    watch(session, path, false, Some(turn));
+}
+fn watch(
+    session: &str,
+    path: Option<&Path>,
+    draft_required: bool,
+    turn: Option<watched::ConfirmedTurn>,
+) {
     #[cfg(unix)]
     {
         let session = session.to_owned();
         let path = path.map(Path::to_path_buf);
         super::owner_input::record_preparation_watch(Box::new(move || {
-            if observe(&session, path.as_deref()).is_some()
+            use super::busy_inject::Screen;
+            let path = path.as_deref();
+            if turn
+                .as_ref()
+                .is_some_and(|turn| !turn.current(&session, path))
+            {
+                return Screen::Gone;
+            }
+            if let Some(proof) = observe(&session, path)
                 && super::host_input::observe_draft(&session)
                     .as_deref()
-                    .is_some_and(|capture| {
+                    .is_none_or(|capture| {
+                        use super::busy_inject::{ComposerOwner, composer_owner_in_session};
                         !idle::focus_modal(capture)
-                            && (empty_draft(capture)
-                                || (!draft_required
-                                    && super::busy_inject::screen::parkable(capture)))
+                            && (!draft_required
+                                || matches!(
+                                    composer_owner_in_session(&session, capture),
+                                    ComposerOwner::Empty | ComposerOwner::Unread
+                                ))
                     })
+                && turn
+                    .as_ref()
+                    .is_none_or(|turn| turn.idle_current(&proof) && turn.current(&session, path))
             {
-                super::busy_inject::Screen::Ready
+                Screen::Ready
+            } else if turn
+                .as_ref()
+                .is_some_and(|turn| turn.active_current(&session, path))
+            {
+                Screen::ActiveTurn
             } else {
-                super::busy_inject::Screen::Unknown
+                Screen::Unknown
             }
         }));
     }
     #[cfg(not(unix))]
-    let _ = (session, path, draft_required);
+    let _ = (session, path, draft_required, turn);
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

@@ -23,6 +23,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # shellcheck source=_defaults.sh
 . "$SCRIPT_DIR/_defaults.sh"
+. "$SCRIPT_DIR/lib/deploy_runtime_guide.sh"
 
 AD_HOME="${AGENTDESK_HOME:-$HOME/.adk/release}"
 BIN_DIR="$AD_HOME/bin"
@@ -518,6 +519,8 @@ if [ -d "$PROJECT_DIR/routines" ]; then
   rsync -a --delete "$PROJECT_DIR/routines/" "$AD_HOME/routines/"
   ok "Routines: $AD_HOME/routines/"
 fi
+
+_install_runtime_guide "$PROJECT_DIR" "$AD_HOME" || fail "Could not install the runtime guide"
 
 if [ -d "$PROJECT_DIR/skills" ]; then
   mkdir -p "$AD_HOME/skills"

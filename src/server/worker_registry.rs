@@ -68,7 +68,6 @@ enum ServerWorkerId {
     MessageOutbox,
     DelegationResultCards,
     ScheduledMessages,
-    KakaoCalendar,
     DispatchOutbox,
     DmReplyRetry,
     WsBatchFlusher,
@@ -195,7 +194,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -300,21 +299,6 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
         execution_scope: WorkerExecutionScope::LeaderOnly,
         health_owner: "scheduled_messages/scheduled_message_deliveries row state and tracing logs",
         notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff; lease-based delivery claims keep firing at-most-once per slot",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::KakaoCalendar,
-        name: "kakao_calendar_loop",
-        kind: WorkerKind::TokioTask,
-        target: "services::calendar_sync::calendar_loop",
-        responsibility: "Apply managed calendar intent to independently consenting Kakao accounts",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 46,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "kakao_calendar_operations status, revision and redacted error codes",
-        notes: "Opt-in single-node credential owner; interrupted dispatch requires reconciliation",
     },
     WorkerSpec {
         id: ServerWorkerId::DispatchOutbox,
@@ -541,6 +525,13 @@ mod leader_takeover_tests {
 
     #[tokio::test]
     async fn worker_profile_starts_local_workers_without_spawning_leader_waiters() {
+        fn assert_sync_signature<F>(_: fn(Arc<sqlx::PgPool>, u64) -> F)
+        where
+            F: std::future::Future<Output = ()> + Send + 'static,
+        {
+        }
+        assert_sync_signature(super::super::github_sync::github_sync_loop);
+
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;
@@ -785,17 +776,25 @@ mod leader_takeover_tests {
         let shutdown = Arc::new(AtomicBool::new(false));
         let runtime = ClusterRuntime::for_test_with_leader(leader_active.clone());
         let spawn_count = Arc::new(AtomicUsize::new(0));
+        let tick = Arc::new(tokio::sync::Notify::new());
+        let tick_count = Arc::new(AtomicUsize::new(0));
         let spec = leader_only_spec_for_test();
 
         let supervisor_count = spawn_count.clone();
+        let worker_tick = tick.clone();
+        let worker_tick_count = tick_count.clone();
         let supervisor = tokio::spawn(SupervisedWorkerRegistry::supervise_leader_tokio_worker(
             spec,
             runtime,
             shutdown.clone(),
             move || {
                 let counter = supervisor_count.clone();
+                let tick = worker_tick.clone();
+                let tick_count = worker_tick_count.clone();
                 async move {
                     counter.fetch_add(1, Ordering::Release);
+                    tick.notified().await;
+                    tick_count.fetch_add(1, Ordering::Release);
                     // Park so the supervisor only re-spawns on a leader flip,
                     // not because the worker future returned on its own.
                     std::future::pending::<()>().await;
@@ -822,6 +821,13 @@ mod leader_takeover_tests {
 
         // Lose leadership → supervisor self-fences the worker.
         leader_active.store(false, Ordering::Release);
+        tick.notify_one();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            tick_count.load(Ordering::Acquire),
+            0,
+            "a worker woken after fencing cannot start a tick before the supervisor sees the loss"
+        );
         tokio::time::advance(Duration::from_secs(2)).await;
         tokio::task::yield_now().await;
         assert_eq!(LEADER_ONLY_WORKER_ACTIVE_COUNT.load(Ordering::Acquire), 0);

@@ -1,5 +1,6 @@
 """Resource-only sampler behavior with Linux counter fixtures on any POSIX host."""
 import base64
+import contextlib
 import hashlib
 import http.server
 import io
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -17,6 +19,10 @@ import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci/runner-memory.sh"
 MIB = 1048576
+
+
+def fake_time(monotonic, sleep):
+    return SimpleNamespace(**{**vars(time), "monotonic": monotonic, "sleep": sleep})
 
 
 class RunnerMemoryTests(unittest.TestCase):
@@ -72,6 +78,23 @@ class RunnerMemoryTests(unittest.TestCase):
         if (self.root / "runner-memory/metadata.json").exists():
             self.run_probe("finish")
 
+    def run_inline(self, *arguments, clock=time):
+        body = SCRIPT.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+             mock.patch.object(sys, "argv", ["-", str(SCRIPT), *arguments]), \
+             mock.patch.dict(sys.modules, {"time": clock}):
+            exec(compile(body, str(SCRIPT), "exec"), {})
+
+    def finish_after_sampler_stops(self):
+        guard = time.monotonic() + 30
+
+        def wait(seconds):
+            self.assertLess(time.monotonic(), guard, "sampler did not stop")
+            time.sleep(seconds)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.run_inline("finish", clock=fake_time(lambda: 0.0, wait))
+
     def summary(self):
         return json.loads((self.root / "runner-memory/summary.json").read_text())
 
@@ -87,7 +110,7 @@ class RunnerMemoryTests(unittest.TestCase):
         self.memory(available=60, swap_free=16)
         self.run_probe("begin", "just lint")
         self.run_probe("end")
-        self.run_probe("finish")
+        self.finish_after_sampler_stops()
         data = self.summary()
         self.assertEqual(data["status"], "complete")
         build = data["phases"]["Archive, list, compare and plan"]
@@ -157,7 +180,7 @@ class RunnerMemoryTests(unittest.TestCase):
         self.assertFalse((state / "export.log").exists())
         claims = base64.urlsafe_b64encode(b'{"scp": "Actions.Other Actions.Results:run-1:job-2"}').decode().rstrip("=")
         token = f"header.{claims}.signature"
-        self.env.update(RUNNER_MEMORY_EXPORT_MINUTES="0 0.02 0.04", RUNNER_MEMORY_EXPORT_NAME="runner-memory-job-3-attempt-1",
+        self.env.update(RUNNER_MEMORY_EXPORT_MINUTES="0 0.00001 0.00002", RUNNER_MEMORY_EXPORT_NAME="runner-memory-job-3-attempt-1",
                         ACTIONS_RESULTS_URL=origin + "/results/", ACTIONS_RUNTIME_TOKEN=token, no_proxy="*")
         self.run_probe("begin", "build")
         self.assertTrue(finalized.acquire(timeout=20) and finalized.acquire(timeout=20))
@@ -165,7 +188,7 @@ class RunnerMemoryTests(unittest.TestCase):
         prefix = "POST /twirp/github.actions.results.api.v1.ArtifactService/"
         self.assertEqual((create_call, blob_call, final_call), (prefix + "CreateArtifact", "PUT /blob?sig=signed", prefix + "FinalizeArtifact"))
         self.assertEqual((create_auth, blob_auth, final_auth), ("Bearer " + token, None, "Bearer " + token))
-        ids = {"workflow_run_backend_id": "run-1", "workflow_job_run_backend_id": "job-2", "name": "runner-memory-job-3-attempt-1-at-0.02m"}
+        ids = {"workflow_run_backend_id": "run-1", "workflow_job_run_backend_id": "job-2", "name": "runner-memory-job-3-attempt-1-at-1e-05m"}
         created = json.loads(create)
         self.assertRegex(created.pop("expires_at"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(created, {**ids, "version": 4})
@@ -177,7 +200,7 @@ class RunnerMemoryTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(requests[4][2])) as archive:
             results = archive.read("export.log").decode()
         self.assertRegex(results, r"failed runner-memory-job-3-attempt-1-at-0m \(HTTPError 500\) scheduled=0 elapsed=\d+\.\d host_used=16\.0 swap_used=4\.0\n")
-        self.assertRegex(results, r"exported runner-memory-job-3-attempt-1-at-0\.02m scheduled=0\.02 elapsed=\d+\.\d host_used=16\.0 swap_used=4\.0\n")
+        self.assertRegex(results, r"exported runner-memory-job-3-attempt-1-at-1e-05m scheduled=1e-05 elapsed=\d+\.\d host_used=16\.0 swap_used=4\.0\n")
         self.assertFalse((state / "stop").exists())
         self.assertNotIn(token, "".join(path.read_text() for path in state.iterdir() if path.is_file()))
 
@@ -185,7 +208,7 @@ class RunnerMemoryTests(unittest.TestCase):
         self.env["RUNNER_MEMORY_INTERVAL_SECONDS"] = "60"
         # Captured pipes must close under the subprocess watchdog, before a full sample interval.
         self.run_probe("start")
-        self.run_probe("finish")
+        self.finish_after_sampler_stops()
         self.assertEqual(self.summary()["sampler_status"], "stopped")
         done = json.loads((self.root / "runner-memory/done.json").read_text())
         self.assertEqual(done["status"], "stopped")
@@ -233,7 +256,7 @@ class RunnerMemoryTests(unittest.TestCase):
 
     def test_missing_rustc_cmdline_keeps_both_counters_and_comm(self):
         self.run_probe("start")
-        self.run_probe("finish")
+        self.finish_after_sampler_stops()
         row = self.samples()[0]
         self.assertEqual(row["largest_rss_bytes"], 4 * MIB)
         self.assertEqual(row["largest_hwm_bytes"], 6 * MIB)
@@ -243,8 +266,11 @@ class RunnerMemoryTests(unittest.TestCase):
 
     def test_finish_accepts_old_sample_rows_without_process_details(self):
         self.run_probe("start")
-        self.run_probe("finish")
+        self.finish_after_sampler_stops()
         expected = self.summary()
+        # Old rows name no process, so their phases carry no per-phase process.
+        for phase in expected["phases"].values():
+            phase.pop("largest_hwm_process")
         rows = self.samples()
         for row in rows:
             row.pop("largest_rss_process", None)
@@ -269,12 +295,7 @@ class RunnerMemoryTests(unittest.TestCase):
                 self.memory(available=60)
                 (state / "stop").touch()
 
-        clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
-        body = SCRIPT.read_text().split("<<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
-        with mock.patch.dict(os.environ, self.env, clear=True), \
-             mock.patch.object(sys, "argv", ["-", str(SCRIPT), "_sample"]), \
-             mock.patch.dict(sys.modules, {"time": clock}):
-            exec(compile(body, str(SCRIPT), "exec"), {})
+        self.run_inline("_sample", clock=fake_time(lambda: elapsed, advance))
 
         self.run_probe("end")
         self.run_probe("finish")

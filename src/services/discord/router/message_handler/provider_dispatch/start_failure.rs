@@ -5,7 +5,7 @@ use crate::services::claude::herdr_turn::retry_probe::CauseRead;
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::inflight::row_removed;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
-use crate::services::discord::queue_io::input_owner::held_watch;
+use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem, RetryWaitCause};
 
 #[derive(Clone, Copy, serde::Serialize)]
@@ -293,7 +293,11 @@ impl Failure {
                         return Err("failure row does not name the producer episode".into());
                     }
                 }
-                if opaque && owner.handoff_start_failed(&self.front, self.number, pin.clone())? {
+                if opaque
+                    && owner.handoff_start_failed(&self.front, self.number, pin.clone(), || {
+                        claude_handoff::retry_now_ms(channel)
+                    })?
+                {
                     return Ok(Some(false));
                 }
                 owner.start_failed(&self.front, self.number, &self.members, pin, kind, &detail)
@@ -376,7 +380,7 @@ impl Failure {
                         true
                     };
                     if wake {
-                        match crate::services::discord::queue_io::input_owner::claude_handoff::retry_start(&shared, channel).await {
+                        match claude_handoff::retry_start(&shared, channel).await {
                             Ok(true) => return,
                             Ok(false) => (),
                             Err(error) => {

@@ -335,7 +335,7 @@ async fn postgres_stale_completion_cannot_claim_a_restarted_takeover() {
         .unwrap();
     first
         .transition(CHANNEL, |runtime| {
-            Ok(runtime.try_restore_owner(CHANNEL, &ProviderKind::Grok, true, false))
+            Ok(runtime.try_restore_owner(CHANNEL, &ProviderKind::Antigravity, true, false))
         })
         .await
         .unwrap()
@@ -420,7 +420,7 @@ async fn postgres_wal_frontier_rejects_same_generation_stale_progress() {
 async fn postgres_mailbox_admission_serializes_takeover_before_a_state_row_exists() {
     use crate::services::agent_recovery::admission::admit_on;
     let (db, pool, first) = fixture().await;
-    let guard = admit_on(&first, CHANNEL, &ProviderKind::Grok, None, None)
+    let guard = admit_on(&first, CHANNEL, &ProviderKind::Antigravity, None, None)
         .await
         .unwrap();
     let second = runtime(&pool);
@@ -444,7 +444,7 @@ async fn postgres_mailbox_admission_serializes_takeover_before_a_state_row_exist
         .unwrap()
         .unwrap();
     assert!(
-        admit_on(&first, CHANNEL, &ProviderKind::Grok, None, None)
+        admit_on(&first, CHANNEL, &ProviderKind::Antigravity, None, None)
             .await
             .is_err()
     );
@@ -471,7 +471,7 @@ async fn postgres_pending_launch_and_restore_require_the_exact_internal_lease() 
         admit_on(
             &coordinator,
             CHANNEL,
-            &ProviderKind::Grok,
+            &ProviderKind::Antigravity,
             None,
             Some(&fallback)
         )
@@ -534,7 +534,7 @@ async fn postgres_pending_launch_and_restore_require_the_exact_internal_lease() 
     );
     coordinator
         .transition(CHANNEL, |runtime| {
-            Ok(runtime.try_restore_owner(CHANNEL, &ProviderKind::Grok, true, false))
+            Ok(runtime.try_restore_owner(CHANNEL, &ProviderKind::Antigravity, true, false))
         })
         .await
         .unwrap()
@@ -545,9 +545,15 @@ async fn postgres_pending_launch_and_restore_require_the_exact_internal_lease() 
         ChannelRecoveryStatus::RestorePending
     );
     assert!(
-        admit_on(&coordinator, CHANNEL, &ProviderKind::Grok, None, None)
-            .await
-            .is_err()
+        admit_on(
+            &coordinator,
+            CHANNEL,
+            &ProviderKind::Antigravity,
+            None,
+            None
+        )
+        .await
+        .is_err()
     );
     assert!(
         admit_on(
@@ -564,7 +570,7 @@ async fn postgres_pending_launch_and_restore_require_the_exact_internal_lease() 
         admit_on(
             &coordinator,
             CHANNEL,
-            &ProviderKind::Grok,
+            &ProviderKind::Antigravity,
             Some("claude"),
             Some(&owner),
         )
@@ -580,9 +586,15 @@ async fn postgres_pending_launch_and_restore_require_the_exact_internal_lease() 
         ChannelRecoveryStatus::Restored
     );
     drop(
-        admit_on(&coordinator, CHANNEL, &ProviderKind::Grok, None, None)
-            .await
-            .unwrap(),
+        admit_on(
+            &coordinator,
+            CHANNEL,
+            &ProviderKind::Antigravity,
+            None,
+            None,
+        )
+        .await
+        .unwrap(),
     );
     pool.close().await;
     db.drop().await;
@@ -623,7 +635,7 @@ async fn postgres_restart_and_catalog_removal_preserve_the_frozen_recovery_fence
         Some(ProviderKind::Codex)
     );
     assert!(
-        admit_on(&restarted, CHANNEL, &ProviderKind::Grok, None, None)
+        admit_on(&restarted, CHANNEL, &ProviderKind::Antigravity, None, None)
             .await
             .is_err()
     );

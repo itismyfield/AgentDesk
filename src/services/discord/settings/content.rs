@@ -7,13 +7,33 @@ use std::sync::{Mutex, OnceLock};
 struct RolePromptCacheEntry {
     modified: Option<SystemTime>,
     len: u64,
-    content: String,
+    content: LoadedPrompt,
 }
 
 static ROLE_PROMPT_CACHE: OnceLock<Mutex<HashMap<PathBuf, RolePromptCacheEntry>>> = OnceLock::new();
 
+const TRUNCATION_MARKER: &str = "\n[... truncated]";
+
+#[derive(Clone, Debug)]
+pub(in crate::services::discord) struct LoadedPrompt {
+    pub text: String,
+    pub truncated: bool,
+}
+
+fn cap_prompt(mut text: String, path: &Path, max_chars: usize) -> LoadedPrompt {
+    let truncated = text.chars().nth(max_chars).is_some();
+    if truncated {
+        let limit = max_chars - TRUNCATION_MARKER.len();
+        let (end, _) = text.char_indices().nth(limit).expect("over-budget prompt");
+        text.truncate(end);
+        text.push_str(TRUNCATION_MARKER);
+        tracing::warn!(path = %path.display(), max_chars, "prompt exceeded character budget");
+    }
+    LoadedPrompt { text, truncated }
+}
+
 impl RoleBinding {
-    pub(in crate::services::discord) fn inspection_prompt(&self) -> Option<String> {
+    pub(in crate::services::discord) fn inspection_prompt(&self) -> Option<LoadedPrompt> {
         let (path, _) = resolve_role_prompt_path(Path::new(&self.prompt_file))?;
         read_role_prompt(&path)
     }
@@ -24,6 +44,12 @@ impl RoleBinding {
 }
 
 pub fn load_role_prompt(binding: &RoleBinding) -> Option<String> {
+    load_role_prompt_with_status(binding).map(|prompt| prompt.text)
+}
+
+pub(in crate::services::discord) fn load_role_prompt_with_status(
+    binding: &RoleBinding,
+) -> Option<LoadedPrompt> {
     let prompt_path = Path::new(&binding.prompt_file);
     let (resolved_path, metadata) = resolve_role_prompt_path(prompt_path)?;
     let modified = metadata.modified().ok();
@@ -61,19 +87,13 @@ pub fn read_canon_prompt(
     let content = if layer == "shared_agent_rules" {
         read_shared_prompt_for_profile(&path, provider)?
     } else {
-        read_role_prompt(&path)?
+        read_role_prompt(&path)?.text
     };
     Some((content, metadata.modified().ok()))
 }
 
-fn read_role_prompt(path: &Path) -> Option<String> {
-    Some(
-        fs::read_to_string(path)
-            .ok()?
-            .chars()
-            .take(12_000)
-            .collect(),
-    )
+fn read_role_prompt(path: &Path) -> Option<LoadedPrompt> {
+    Some(cap_prompt(fs::read_to_string(path).ok()?, path, 12_000))
 }
 
 fn resolve_role_prompt_path(prompt_path: &Path) -> Option<(PathBuf, fs::Metadata)> {
@@ -129,7 +149,10 @@ mod role_prompt_cache_tests {
         let mut binding = binding(&path);
         binding.role_id = format!("inspection-{}", root.path().display());
         assert_eq!(
-            binding.inspection_prompt().as_deref(),
+            binding
+                .inspection_prompt()
+                .as_ref()
+                .map(|prompt| prompt.text.as_str()),
             Some("uncached role content")
         );
         assert!(
@@ -198,6 +221,13 @@ mod role_prompt_cache_tests {
 ///
 /// Files without any markers behave exactly like before (whole content kept).
 pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
+    load_shared_prompt_with_bindings(profile, std::convert::identity).map(|prompt| prompt.text)
+}
+
+pub(in crate::services::discord) fn load_shared_prompt_with_bindings(
+    profile: &str,
+    render_section: impl Fn(String) -> String,
+) -> Option<LoadedPrompt> {
     let path_str = agentdesk_config::load_shared_prompt_path().or_else(|| {
         if org_schema::org_schema_exists() {
             org_schema::load_shared_prompt_path()
@@ -206,28 +236,43 @@ pub fn load_shared_prompt_for_profile(profile: &str) -> Option<String> {
         }
     })?;
 
-    read_shared_prompt_for_profile(Path::new(&path_str), profile)
+    read_profile_prompt(Path::new(&path_str), profile, 12_000, render_section)
 }
 
 fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> {
+    read_profile_prompt(path, profile, 12_000, std::convert::identity).map(|prompt| prompt.text)
+}
+
+pub(in crate::services::discord) fn read_profile_prompt(
+    path: &Path,
+    profile: &str,
+    max_chars: usize,
+    render_section: impl Fn(String) -> String,
+) -> Option<LoadedPrompt> {
     let raw = fs::read_to_string(path).ok()?;
-    let sections = matching_profile_sections(&raw, profile);
-    const MAX_CHARS: usize = 12_000;
-    let (filtered, truncated) = join_complete_sections_with_limit(&sections, MAX_CHARS);
+    let sections: Vec<_> = matching_profile_sections(&raw, profile)
+        .into_iter()
+        .map(render_section)
+        .collect();
+    let (mut text, truncated) = join_complete_sections_with_limit(&sections, max_chars);
     if truncated {
+        if text.chars().count() + TRUNCATION_MARKER.len() > max_chars {
+            (text, _) = join_complete_sections_with_limit(
+                &sections,
+                max_chars.saturating_sub(TRUNCATION_MARKER.len()),
+            );
+        }
         tracing::warn!(
             target: "agentdesk.shared_prompt",
             path = %path.display(),
             profile,
-            max_chars = MAX_CHARS,
-            kept_chars = filtered.chars().count(),
-            "shared prompt exceeded character budget; truncated at a complete section boundary"
+            max_chars,
+            kept_chars = text.chars().count(),
+            "profile prompt exceeded character budget; truncated at a complete section boundary"
         );
+        text.push_str(TRUNCATION_MARKER);
     }
-    if filtered.trim().is_empty() {
-        return None;
-    }
-    Some(filtered)
+    (!text.trim().is_empty()).then_some(LoadedPrompt { text, truncated })
 }
 
 #[derive(Debug)]
@@ -492,18 +537,15 @@ mod shared_prompt_profile_tests {
 }
 
 pub fn load_review_tuning_guidance() -> Option<String> {
+    load_review_tuning_guidance_with_status().map(|prompt| prompt.text)
+}
+
+pub(in crate::services::discord) fn load_review_tuning_guidance_with_status() -> Option<LoadedPrompt>
+{
     let root = runtime_store::agentdesk_root()?;
     let path = root.join("runtime").join("review-tuning-guidance.txt");
-    let content = fs::read_to_string(path).ok()?;
-    if content.trim().is_empty() {
-        return None;
-    }
-    const MAX_CHARS: usize = 2_000;
-    if content.chars().count() <= MAX_CHARS {
-        Some(content)
-    } else {
-        Some(content.chars().take(MAX_CHARS).collect())
-    }
+    let text = fs::read_to_string(&path).ok()?;
+    (!text.trim().is_empty()).then(|| cap_prompt(text, &path, 2_000))
 }
 
 /// Cache peer guidance by role and the installed config snapshot.
@@ -574,6 +616,41 @@ pub fn render_peer_agent_guidance(current_role_id: &str) -> Option<String> {
     render_peer_agent_guidance_with_cache(current_role_id, true)
 }
 
+pub(in crate::services::discord) fn render_secretary_delegation(
+    channel_id: ChannelId,
+    current_role_id: Option<&str>,
+) -> Option<String> {
+    // Resolve channel membership and peers from the same live config.
+    let config = crate::config::snapshot()?;
+    if !config
+        .discord
+        .secretary_channels
+        .iter()
+        .any(|id| id.trim().parse::<u64>().ok() == Some(channel_id.get()))
+    {
+        return None;
+    }
+
+    let mut lines = vec![
+        "[Secretary Delegation]".to_string(),
+        "Answer simple questions and requests within your own role directly. For work that needs another specialist, choose the best fit using the agents' roles and keywords, even when the user leaves the recipient unspecified. Delegate without asking the user to select or approve the recipient. If there is no clear fit with a handoff mailbox, handle the request directly within your role.".to_string(),
+        r#"To delegate, call `POST /api/agents/{id}/handoff` with the selected agent ID in the path. Send JSON such as `{"from_agent_id": "<your agent ID>", "prompt": "<task and necessary context>", "channel_kind": "cc", "delegation": true}`."#.to_string(),
+        "Use the target's configured handoff mailbox (`cc` for Claude or `cdx` for Codex). Include the requested result and relevant constraints in `prompt`. The server handles delegation cards. Report a failed handoff to the user.".to_string(),
+    ];
+    if let Some(role_id) = current_role_id {
+        lines.push(format!("Use `{role_id}` as `from_agent_id`."));
+    }
+    let mut peers = agentdesk_config::peer_agents_from_config(&config);
+    peers.retain(|agent| Some(agent.role_id.as_str()) != current_role_id);
+    if peers.is_empty() {
+        lines.push("No peer agents are listed.".to_string());
+    } else {
+        lines.push("Available peer agents:".to_string());
+        append_peer_agent_list(&mut lines, peers, true);
+    }
+    Some(lines.join("\n"))
+}
+
 fn render_peer_agent_guidance_with_cache(current_role_id: &str, memoize: bool) -> Option<String> {
     // Reuse a rendering only while its captured config is still installed.
     let fingerprint = current_peer_source_fingerprint();
@@ -620,21 +697,7 @@ fn render_peer_agent_guidance_with_cache(current_role_id: &str, memoize: bool) -
         String::new(),
         "Available peer agents:".to_string(),
     ];
-
-    for peer in peers {
-        let keywords = if peer.keywords.is_empty() {
-            String::new()
-        } else {
-            let short = peer.keywords.iter().take(4).cloned().collect::<Vec<_>>();
-            format!(" — best for: {}", short.join(", "))
-        };
-        let label = if peer.identity_label.is_empty() {
-            peer.role_id.clone()
-        } else {
-            peer.identity_label.clone()
-        };
-        lines.push(format!("- {} ({}){}", label, peer.display_name, keywords));
-    }
+    append_peer_agent_list(&mut lines, peers, false);
 
     let rendered = lines.join("\n");
     // A new snapshot invalidates all role renderings.
@@ -651,6 +714,28 @@ fn render_peer_agent_guidance_with_cache(current_role_id: &str, memoize: bool) -
             .insert(current_role_id.to_string(), Some(rendered.clone()));
     }
     Some(rendered)
+}
+
+fn append_peer_agent_list(lines: &mut Vec<String>, peers: Vec<PeerAgentInfo>, include_ids: bool) {
+    for peer in peers {
+        let keywords = if peer.keywords.is_empty() {
+            String::new()
+        } else {
+            let short = peer.keywords.iter().take(4).cloned().collect::<Vec<_>>();
+            format!(" — best for: {}", short.join(", "))
+        };
+        let label = if peer.identity_label.is_empty() {
+            peer.role_id.clone()
+        } else {
+            peer.identity_label.clone()
+        };
+        let id = if include_ids {
+            format!(" [id: {}]", peer.role_id)
+        } else {
+            String::new()
+        };
+        lines.push(format!("- {label} ({}){id}{keywords}", peer.display_name));
+    }
 }
 
 pub fn channel_upload_dir(channel_id: ChannelId) -> Option<std::path::PathBuf> {

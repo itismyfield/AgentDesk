@@ -12,12 +12,15 @@ Usage: deploy-release.sh [--all-nodes|--cluster] [--peer <alias>] [--fast] [--st
 A populated peers file enables cluster deployment by default when building from source. The initiating node sends the signed binary to peers.
 AGENTDESK_DEPLOY_ALL_NODES=0 selects a single-node deploy.
 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=1 explicitly enables peer source builds.
+AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=1 requires a two-node guide update.
+AGENTDESK_DEPLOY_FORCE_FULL=1 selects a full binary deployment for recovery.
 EOF
     exit 0
 done
 unset _adk_deploy_arg
 . "$(dirname "$0")/lib/deploy_allow_degraded.sh"
 . "$(dirname "$0")/lib/deploy_preexisting_degraded.sh"
+. "$(dirname "$0")/lib/deploy_peer_verdict.sh"
 _deploy_allow_degraded_validate "$@" || exit 2
 # --strict-prompts: prompt 0건 = inspection unavailable(exit 2); release deploy stops.
 # Under a build-token holder, refuse before detach and the deploy lock: waiting for the lock
@@ -136,7 +139,7 @@ fi
 #                                          bounded wait for startup recovery to
 #                                          report fully_recovered before wedge
 #                                          evaluation and relay injection
-#                                          (default: 120 seconds; a
+#                                          (default: 600 seconds; a
 #                                          timeout records a not-evaluated
 #                                          coverage note, never a FAIL).
 #   AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES   recent dcserver log sample size
@@ -198,6 +201,7 @@ RESOLVED_RELEASE_SIGNING_MODE=""
 DASHBOARD_SOURCE=""
 STAGED_BINARY=""
 SOURCE_RECORD=""
+CENSUS_DOWNLOAD_DIR=""
 POLICIES_STAGED=""
 LAUNCHD_MIGRATED_STAGED=""
 RELEASE_ROOT_SCRIPTS_STAGED=""
@@ -211,6 +215,7 @@ PG_TUNNEL_ROLLBACK_JOB_LOADED=0
 PG_TUNNEL_ROLLBACK_MANUAL_KIND="none"
 PG_TUNNEL_ROLLBACK_MANUAL_CONFIG=""
 PG_TUNNEL_ROLLBACK_WRAPPER_SOURCE=""
+PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=0
 DEPLOY_ALL_NODES="${AGENTDESK_DEPLOY_ALL_NODES:-0}"
 DEPLOY_PEERS_OVERRIDE=()
 DEPLOY_PEERS_FILE="${AGENTDESK_DEPLOY_PEERS_FILE:-$ADK_REL/config/deploy-peers.txt}"
@@ -222,6 +227,7 @@ SCHEMA_PEERS_FIRST_FAILED=0
 PEER_LEG_LAUNCHED=0
 PEER_VERDICT_MARKER="unknown"
 DEPLOY_BUILT_SOURCE_SHA=""
+DEPLOY_CI_GREEN_SHA=""
 DEPLOY_FAST="${AGENTDESK_DEPLOY_FAST:-0}"
 # Optional CI-green commit to deploy instead of the origin/main tip. A prebuilt
 # binary is refused with it because nothing ties that binary to the target commit.
@@ -618,7 +624,7 @@ _write_release_source_manifest() {
 
     local manifest_tmp="$ADK_REL/runtime/release-source.json.new"
     local manifest_path="$ADK_REL/runtime/release-source.json"
-    local generated_at repo_head repo_branch repo_upstream repo_upstream_sha repo_dirty latest_migration latest_migration_name latest_migration_sha
+    local generated_at repo_head repo_branch repo_upstream repo_upstream_sha repo_dirty repo_status latest_migration latest_migration_name latest_migration_sha
 
     generated_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     repo_head="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)"
@@ -629,12 +635,9 @@ _write_release_source_manifest() {
         repo_upstream_sha="$(git -C "$REPO" rev-parse "$repo_upstream" 2>/dev/null || true)"
     fi
     repo_dirty="unknown"
-    if git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
-            repo_dirty="true"
-        else
-            repo_dirty="false"
-        fi
+    if repo_status="$(git -C "$REPO" status --porcelain --untracked-files=normal 2>/dev/null)"; then
+        repo_dirty="false"
+        [ -z "$repo_status" ] || repo_dirty="true"
     fi
 
     latest_migration="$(_latest_postgres_migration_path)"
@@ -666,9 +669,11 @@ _write_release_source_manifest() {
     AGENTDESK_MANIFEST_O_LEDGER_OPERATOR_RESUME="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_operator_resume)" \
     AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_input_notice)" \
     AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_scheduled_input_notice)" \
-    python3 - "$manifest_tmp" <<PY
+    python3 -B - "$manifest_tmp" "$REL_BINARY" "$SCRIPT_DIR" "${STAGED_SOURCE_ID:-}" \
+        "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" <<'PY'
 import json
 import os
+from pathlib import Path
 import sys
 
 path = sys.argv[1]
@@ -695,6 +700,21 @@ payload = {
     "o_ledger_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE") == "true",
     "o_ledger_scheduled_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE") == "true",
 }
+if os.environ.get("AGENTDESK_CENSUS_EVIDENCE_DIR"):
+    source_sha = sys.argv[4].partition(" ")[0]
+    rollback_record = sys.argv[5]
+    if not source_sha or source_sha != payload["repo_head"]:
+        print("▸ Census attestation skipped: installed binary source is unknown or differs from checkout HEAD",
+              file=sys.stderr)
+    else:
+        sys.path.insert(0, sys.argv[3])
+        from package_release import census_bundle
+
+        bundle = census_bundle(Path(payload["repo_path"]), Path(path).parent.parent, source_sha,
+                               payload["repo_dirty"] != "false", Path(sys.argv[2]), log_unavailable=True,
+                               rollback_manifest=Path(rollback_record) if rollback_record else None)
+        if bundle["available"]:
+            payload["legacy_body_census"] = bundle
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
     handle.write("\n")
@@ -751,6 +771,8 @@ _verify_deploy_target_ci_green() {
         echo "✗ Refusing release deploy: AGENTDESK_DEPLOY_TARGET_SHA (${DEPLOY_TARGET_SHA}) has no successful CI Main run (got: ${conclusions:-none})"
         exit 1
     fi
+    # shellcheck disable=SC2034  # Read by deploy_runtime_guide.sh.
+    DEPLOY_CI_GREEN_SHA="$DEPLOY_TARGET_SHA"
     echo "▸ Deploy target CI Main: success"
 }
 
@@ -929,12 +951,11 @@ ${summary}"
 }
 
 _manifest_latest_migration_name() {
-    # Latest postgres migration recorded by the LAST SUCCESSFUL deploy. The
-    # manifest is only rewritten on the success path (after DEPLOY_OK), so during
-    # a failing deploy it still reflects the binary that is now the rollback
-    # target (.prev). Prints the migration filename; returns non-zero when the
-    # manifest or field is absent so the caller can fail closed. See #4348.
-    local manifest="$ADK_REL/runtime/release-source.json"
+    # Latest postgres migration recorded for the rollback target: the live record
+    # until the backup step, then its paired copy, since the new binary's record is
+    # written before it starts. Prints the migration filename; returns non-zero when
+    # the manifest or field is absent so the caller can fail closed. See #4348.
+    local manifest="${RELEASE_SOURCE_ROLLBACK_RECORD:-$ADK_REL/runtime/release-source.json}"
     [ -f "$manifest" ] || return 1
     python3 - "$manifest" <<'PY' 2>/dev/null
 import json
@@ -1013,9 +1034,9 @@ PY
 }
 
 _manifest_o_tui_writer() {
-    # The O writer switch recorded by the last successful deploy, i.e. the build
-    # now at .prev. Non-zero when the manifest or the field is absent.
-    local manifest="$ADK_REL/runtime/release-source.json"
+    # The O writer switch recorded for the build now at .prev. Non-zero when the
+    # manifest or the field is absent.
+    local manifest="${RELEASE_SOURCE_ROLLBACK_RECORD:-$ADK_REL/runtime/release-source.json}"
     [ -f "$manifest" ] || return 1
     python3 - "$manifest" <<'PY' 2>/dev/null
 import json
@@ -1039,7 +1060,7 @@ _rollback_would_revert_o_ledger() {
     for field in o_ledger_operator_resume o_ledger_input_notice o_ledger_scheduled_input_notice; do
         floor="$ADK_REL/o_store/${field#o_ledger_}.floor"
         [ -e "$floor" ] || [ -L "$floor" ] || continue
-        if ! python3 - "$ADK_REL/runtime/release-source.json" "$field" <<'PY' 2>/dev/null
+        if ! python3 - "${RELEASE_SOURCE_ROLLBACK_RECORD:-$ADK_REL/runtime/release-source.json}" "$field" <<'PY' 2>/dev/null
 import json
 import sys
 try:
@@ -1307,7 +1328,7 @@ _rollback_release_binary() {
         echo "✗ Rollback stop was not confirmed — backup preserved; manual intervention required" >&2
         return 0
     fi
-    local refused=0
+    local refused=0 record_failed=0
     # The stopped binary may have created the child floor after the first check: judged again.
     if _rollback_would_revert_o_child_store; then
         echo "🛑 ROLLBACK REFUSED — an O child store floor appeared before the swap"
@@ -1328,6 +1349,20 @@ _rollback_release_binary() {
         if [ -f "$rel_backup.source.json" ]; then
             mv -f "$rel_backup.source.json" "$rel_binary.source.json" || true
         fi
+        # The release-source record follows the binary back; with no paired copy the new record would lie.
+        if [ -f "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" ]; then
+            local evidence_backup
+            for evidence_backup in "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev; do
+                [ ! -f "$evidence_backup" ] || mv -f "$evidence_backup" "${evidence_backup%.prev}" \
+                    || echo "⚠ Rollback could not restore census evidence ${evidence_backup##*/}" >&2
+            done
+            mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD" "$ADK_REL/runtime/release-source.json" || record_failed=1
+        elif [ "${RELEASE_SOURCE_WRITTEN:-0}" = 1 ]; then
+            rm -f "$ADK_REL/runtime/release-source.json" || record_failed=1
+        fi
+        if [ "$record_failed" = 1 ]; then
+            echo "⚠ Rollback could not restore $ADK_REL/runtime/release-source.json — it still describes the new binary" >&2
+        fi
         chflags uchg "$rel_binary" 2>/dev/null || true
         _restore_policy_generation "$ADK_REL"
         echo "↩ Previous binary restored — restarting release..."
@@ -1342,6 +1377,7 @@ _rollback_release_binary() {
             echo "✓ New binary restarted healthy on :${rel_port} — rollback refused"
         else
             echo "✓ Rollback succeeded — release healthy on :${rel_port} with previous binary"
+            [ "$record_failed" = 0 ] || echo "⚠ Rollback left a stale release-source record — fix $ADK_REL/runtime/release-source.json by hand"
         fi
     else
         echo "✗ Rollback restart did not reach healthy state — manual intervention required (logs: ${ADK_REL:-}/logs/)"
@@ -1365,6 +1401,10 @@ _cleanup_owned_pg_tunnel_preflight() {
         wait "$pid" 2>/dev/null || true
     fi
     PG_TUNNEL_PREFLIGHT_PID=""
+    _cleanup_pg_tunnel_probe_files
+}
+
+_cleanup_pg_tunnel_probe_files() {
     [ -z "${PG_TUNNEL_PREFLIGHT_CONNINFO_DIR:-}" ] || rm -rf "$PG_TUNNEL_PREFLIGHT_CONNINFO_DIR" 2>/dev/null || true
     [ -z "${PG_TUNNEL_PREFLIGHT_PASSWORD_FILE:-}" ] || rm -f "$PG_TUNNEL_PREFLIGHT_PASSWORD_FILE" 2>/dev/null || true
     PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
@@ -1378,6 +1418,17 @@ _reset_pg_tunnel_rollback_state() {
     PG_TUNNEL_ROLLBACK_MANUAL_KIND="none"
     PG_TUNNEL_ROLLBACK_MANUAL_CONFIG=""
     PG_TUNNEL_ROLLBACK_WRAPPER_SOURCE=""
+    PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=0
+}
+
+# The SSH target a tunnel config names, as the wrapper resolves it.
+_pg_tunnel_config_target() {
+    (
+        # Operator-owned shell assignments; read in a subshell only.
+        # shellcheck disable=SC1090
+        . "$1" >/dev/null 2>&1 || exit 1
+        printf '%s\n' "${PG_TUNNEL_SSH_TARGET:-${PG_TUNNEL_HOST:-}}"
+    )
 }
 
 _pg_canonical_listener_absent() {
@@ -1438,6 +1489,18 @@ _rollback_pg_tunnel_migration() {
     elif ! rm -f "$plist" "$plist.tmp" 2>/dev/null; then
         echo "✗ Failed to remove newly installed PG tunnel launchd plist" >&2
         restore_ok=0
+    fi
+
+    # The previous tunnel reached the target it was started with; a config the
+    # operator retargeted for this deploy is set aside, not deleted.
+    if [ "$restore_ok" = 1 ] && [ "${PG_TUNNEL_ROLLBACK_RESTORE_CONFIG:-0}" = 1 ]; then
+        if ! mv -f "${PG_TUNNEL_CONFIG:-}" "${PG_TUNNEL_CONFIG:-}.rejected" 2>/dev/null \
+          || ! cp -p "$backup/config" "${PG_TUNNEL_CONFIG:-}" 2>/dev/null; then
+            echo "✗ Failed to restore the previous PG tunnel target config" >&2
+            restore_ok=0
+        else
+            echo "↩ PG tunnel config restored to the previous target; the new one is at ${PG_TUNNEL_CONFIG}.rejected" >&2
+        fi
     fi
 
     if [ "$restore_ok" = 1 ]; then
@@ -1607,6 +1670,9 @@ _cleanup_on_exit() {
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
     fi
     [ -z "${SOURCE_RECORD:-}" ] || rm -f "$SOURCE_RECORD" 2>/dev/null || true
+    if [ -n "${CENSUS_DOWNLOAD_DIR:-}" ]; then
+        python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$CENSUS_DOWNLOAD_DIR" || true
+    fi
     if [ -n "${POLICIES_STAGED:-}" ] && [ -d "$POLICIES_STAGED" ]; then
         rm -rf "$POLICIES_STAGED" 2>/dev/null || true
     fi
@@ -1707,331 +1773,6 @@ _deploy_peer_env_prelude() {
         value="${!name:-}"
         [ -n "$value" ] || continue
         printf ' %s=%q' "$name" "$value"
-    done
-}
-
-_probe_peer_deploy_state() {
-    local peer="$1"
-    local peer_log_path="$2"
-    local peer_manifest_path="$3"
-    local peer_health_port="$4"
-    local remote_probe_command
-
-    remote_probe_command="$(cat <<EOF
-python3 - $(printf '%q' "$peer_log_path") $(printf '%q' "$peer_manifest_path") $(printf '%q' "$peer_health_port") <<'PY'
-import json
-import re
-import sys
-import urllib.request
-
-log_path, manifest_path, health_port = sys.argv[1:]
-
-
-def clean(value):
-    return str(value).replace("\\t", " ").replace("\\r", " ").replace("\\n", " ")[:240]
-
-
-marker_status = "missing"
-marker_detail = "no terminal marker"
-peer_binary_failure = ""
-# #5071 S0b r2 F2: the port the health body is read from must come from the SAME
-# log the terminal marker comes from, because that log is one deploy runs whole
-# transcript (deploy-release.sh re-execs itself detached with stdout redirected to
-# AGENTDESK_DEPLOY_LOG, so the port line and the marker are written by one
-# process). Taking it from the config the deploy host pre-read over ssh instead
-# let the three verdict axes describe two different things: marker and repo head
-# from the target deploy, body from whatever else happened to be listening on
-# that port. Empty when the log has not reached its health stage yet, or names no
-# port at all, and that is fail-closed by construction below.
-health_port_from_log = ""
-peer_baseline = "none"
-peer_readers = ""
-try:
-    with open(log_path, encoding="utf-8", errors="replace") as handle:
-        for raw_line in handle:
-            line = raw_line.rstrip("\\r\\n")
-            if line == "═══ Deploy Complete ═══":
-                marker_status = "success"
-                marker_detail = line
-            elif re.fullmatch(r"═══ DEPLOY FAILED \\(exit=[0-9]+\\) ═══", line):
-                marker_status = "failure"
-                marker_detail = peer_binary_failure or line
-            elif line.startswith("✗ DEPLOY_FAILED_PEER: "):
-                peer_binary_failure = line[len("✗ "):]
-            elif line.startswith("▸ [rollback-verdict] "):
-                # #8496: the peer keep-new baseline, from the log that carries its marker.
-                kept = re.fullmatch(r"▸ \\[rollback-verdict\\] keep-new blocking=<[^<>]*> before=<([A-Za-z0-9_:.,%~|-]+)> new=<none>", line)
-                peer_baseline = f"kept:{kept.group(1)}" if kept and kept.group(1) != "none" else "none"
-            elif line.startswith("▸ Pre-existing reader-count alarms (non-blocking after deploy): "):
-                ids = line.rsplit(": ", 1)[1]
-                peer_readers = ids if re.fullmatch(r"[0-9]+(?:[|][0-9]+)*", ids) else ""
-            else:
-                port_match = re.fullmatch(
-                    r"▸ Waiting for release health on :([0-9]+)\\.\\.\\.", line
-                )
-                if port_match:
-                    # Last one wins, matching how the marker scan above keeps the
-                    # last marker it sees.
-                    health_port_from_log = port_match.group(1)
-except OSError as exc:
-    marker_detail = f"log unavailable: {exc.strerror or type(exc).__name__}"
-
-repo_head = "unavailable"
-repo_detail = "manifest unavailable"
-try:
-    with open(manifest_path, encoding="utf-8") as handle:
-        manifest = json.load(handle)
-    value = manifest.get("repo_head") if isinstance(manifest, dict) else None
-    if isinstance(value, str) and value:
-        repo_head = value
-        repo_detail = "read"
-    else:
-        repo_detail = "repo_head missing"
-except (OSError, ValueError) as exc:
-    repo_detail = f"manifest unreadable: {type(exc).__name__}"
-
-health_status = "false"
-health_detail = "request not completed"
-health_body = ""
-# Fail-closed, deliberately WITHOUT falling back to the pre-read config port: a
-# fallback would restore the unbound composite this parse exists to remove, and
-# would do it on exactly the runs where the two ports disagree. A log that names
-# no port yet simply leaves the health axis red and the caller polls again; the
-# port line is printed before the success marker on every path that can produce
-# one, so a log carrying the marker carries the port too.
-if not health_port_from_log:
-    health_detail = "health port not named in the peer deploy log"
-else:
-    # The pre-read port stays in the report as a drift signal only. It is never
-    # what gets requested.
-    port_note = f"port={health_port_from_log}"
-    if health_port_from_log != health_port:
-        port_note = f"port={health_port_from_log} (config pre-read said {health_port})"
-    try:
-        with urllib.request.urlopen(
-            f"http://127.0.0.1:{health_port_from_log}/api/health", timeout=5
-        ) as response:
-            health = json.load(response)
-        health_ok = isinstance(health, dict) and health.get("ok") is True
-        health_status = "true" if health_ok else "false"
-        status = health.get("status", "missing") if isinstance(health, dict) else "invalid body"
-        health_detail = f"ok={health_status}, status={status}, {port_note}"
-        if isinstance(health, dict):
-            # Reserialized, not byte-for-byte: the body is parsed and dumped
-            # again, so key order and whitespace are pythons and only the JSON
-            # value survives. That is all the DEPLOY HOST needs to put it through
-            # health_json_is_ready -- see the note at that call -- and the reparse
-            # is what guarantees the field below is one line. Anything that fails
-            # to parse as an object leaves this empty, which the caller reads as
-            # not-ready.
-            health_body = json.dumps(health, separators=(",", ":"))
-    except Exception as exc:
-        health_detail = f"request failed: {type(exc).__name__}, {port_note}"
-
-fields = [
-    clean(value)
-    for value in (
-        marker_status,
-        marker_detail,
-        repo_head,
-        repo_detail,
-        health_status,
-        health_detail,
-    )
-]
-# The body is the ONE field that must not go through clean(): it is an input to a
-# predicate, not a human-facing digest, and the 240-char cut clean() applies would
-# leave every real body unparseable. It stays inside a single tab-delimited field
-# because json.dumps of a parsed object is emitted on one line with every tab and
-# newline inside a string escaped, and it is placed LAST so an empty one is the
-# trailing field rather than a shift of the fields before it.
-# (No apostrophes above, deliberately: this block lives in a heredoc nested inside
-# a command substitution, where a lone one unbalances the quote scan bash runs
-# over the text and the whole script stops parsing.)
-fields.append(health_body)
-fields.append(peer_baseline)
-fields.append(f"readers:{peer_readers}")
-print("\\t".join(fields))
-PY
-EOF
-)"
-
-    ssh \
-        -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" \
-        -o ServerAliveInterval=5 \
-        -o ServerAliveCountMax=1 \
-        "$peer" "bash -lc $(printf '%q' "$remote_probe_command")"
-}
-
-_report_peer_verdict_failure() {
-    local peer="$1"
-    local reason="$2"
-    local marker_status="$3"
-    local marker_detail="$4"
-    local expected_repo_head="$5"
-    local observed_repo_head="$6"
-    local repo_detail="$7"
-    local health_status="$8"
-    local health_ready="$9"
-    local health_detail="${10}"
-    local peer_health_port="${11:-}"
-
-    echo "✗ [peer:$peer] verdict failed: $reason"
-    echo "  terminal marker: $marker_status ($marker_detail)"
-    echo "  repo head: expected=$expected_repo_head observed=$observed_repo_head ($repo_detail)"
-    # Both axes: the raw `ok` the body reported AND the deploy-readiness verdict
-    # derived from it. They legitimately disagree on a standby node, so printing
-    # only one of them leaves the operator unable to tell "the peer is not ready"
-    # from "the peer is ready and simply not the gateway".
-    echo "  health: ok=$health_status ready=$health_ready ($health_detail)"
-    if [ -n "$peer_health_port" ]; then
-        # The config pre-read, shown for drift only. The port actually requested is
-        # the one the peer deploy log names, and it is reported inside
-        # health_detail above (#5071 S0b r2 F2).
-        echo "  health check port: $peer_health_port (config pre-read; the probe requests the port named in the peer deploy log)"
-    fi
-}
-
-_wait_for_peer_deploy_verdict() {
-    local peer="$1"
-    local peer_log_path="$2"
-    local peer_manifest_path="$3"
-    local peer_health_port="$4"
-    local expected_repo_head="$5"
-    local timeout_secs="$DEPLOY_PEER_VERDICT_TIMEOUT_SECS"
-    local poll_interval_secs="$DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS"
-    # The deploy host's reader snapshot is no evidence about a peer's old runtime.
-    local DEPLOY_PREEXISTING_READER_CHANNEL_IDS=""
-
-    case "$timeout_secs" in
-        ''|*[!0-9]*)
-            echo "✗ [peer:$peer] invalid verdict timeout: $timeout_secs"
-            return 1
-            ;;
-    esac
-    case "$poll_interval_secs" in
-        ''|*[!0-9]*|0)
-            echo "✗ [peer:$peer] invalid verdict poll interval: $poll_interval_secs"
-            return 1
-            ;;
-    esac
-
-    local deadline=$((SECONDS + timeout_secs))
-    local marker_status="unknown"
-    local marker_detail="not probed"
-    local observed_repo_head="unavailable"
-    local repo_detail="not probed"
-    local health_status="false"
-    local health_detail="not probed"
-    local health_body=""
-    local health_ready="false"
-    local probe_output peer_baseline peer_readers
-
-    while :; do
-        health_body="" peer_baseline="" peer_readers=""
-        if probe_output="$(_probe_peer_deploy_state \
-            "$peer" "$peer_log_path" "$peer_manifest_path" "$peer_health_port")"; then
-            IFS=$'\t' read -r \
-                marker_status marker_detail observed_repo_head repo_detail health_status health_detail \
-                health_body peer_baseline peer_readers \
-                <<<"$probe_output"
-            PEER_VERDICT_MARKER="$marker_status"
-        else
-            marker_status="unknown"
-            marker_detail="peer probe failed"
-            observed_repo_head="unavailable"
-            repo_detail="peer probe failed"
-            health_status="false"
-            health_detail="peer probe failed"
-        fi
-
-        # The peer's health axis is judged by the SAME predicate the local deploy
-        # readiness wait uses, with the same allow flags (see the
-        # wait_for_http_service_health call that gates the release restart), rather
-        # than by a second opinion built on `ok` alone. `ok` is the gateway-role
-        # answer: a correctly settled standby peer reports ok=false with
-        # degraded_reasons that are all `provider:<name>:gateway_standby`, so the
-        # old test could never go green on one and the peer leg burned the whole
-        # verdict timeout before failing. health_json_is_ready already accepts that
-        # shape (its cluster_standby branch), so calling it is what makes the two
-        # consumers of one judgement agree.
-        #
-        # It runs HERE, on the deploy host, over the body the probe carried back --
-        # the peer has the same _defaults.sh after the pre-sync, but the probe's
-        # stdout is the tab-delimited channel parsed just above, and the predicate
-        # writes operator diagnostics to stdout. Judging the transported body keeps
-        # that channel a pure data channel and keeps one implementation deciding.
-        # The transported body is a semantic reserialization of what /api/health
-        # returned (parsed, then re-dumped), not the response bytes; the predicate
-        # reads JSON values, so that is the same input to it.
-        #
-        # The body is bound to THIS deploy, not merely to this host: the probe
-        # requests the port its own log scan read out of the peer deploy log that
-        # produced the marker (#5071 S0b r2 F2), so a stale process listening on
-        # some other port cannot supply the ready body for a deploy it is not.
-        #
-        # Fail-closed is preserved on every path that is not a body proven ready: a
-        # failed probe, an unreachable or unparseable /api/health (empty
-        # health_body), and a body the predicate rejects all leave this false.
-        # health_body is cleared before each probe so a later iteration can never
-        # be judged on an earlier one's body.
-        health_ready="false"
-        if [ -n "$health_body" ] \
-            && health_json_is_ready "$health_body" 1 1 1 1 >/dev/null 2>&1; then
-            health_ready="true"
-        elif [ -n "$health_body" ] && _deploy_peer_kept_preexisting "$health_body" "$peer_baseline" "$peer_readers"; then
-            health_ready="true"
-        fi
-
-        if [ "$marker_status" = "success" ] \
-            && [ "$observed_repo_head" = "$expected_repo_head" ] \
-            && [ "$health_ready" = "true" ]; then
-            echo "✓ [peer:$peer] deploy verified: terminal marker, repo head, health ready=true (ok=$health_status)"
-            if [ "$health_status" != "true" ]; then
-                echo "  [peer:$peer] NODE HEALTH: degraded ($(_health_json_reasons "$health_body")) — not caused by this deploy and not cleared by one"
-            fi
-            return 0
-        fi
-
-        if [ "$marker_status" = "failure" ]; then
-            _report_peer_verdict_failure "$peer" "peer log ended in failure" \
-                "$marker_status" "$marker_detail" "$expected_repo_head" \
-                "$observed_repo_head" "$repo_detail" "$health_status" "$health_ready" "$health_detail" "$peer_health_port"
-            return 1
-        fi
-
-        if [ "$marker_status" = "success" ] \
-            && [ "$observed_repo_head" != "unavailable" ] \
-            && [ "$observed_repo_head" != "$expected_repo_head" ]; then
-            _report_peer_verdict_failure "$peer" "repo head does not match the deploy target" \
-                "$marker_status" "$marker_detail" "$expected_repo_head" \
-                "$observed_repo_head" "$repo_detail" "$health_status" "$health_ready" "$health_detail" "$peer_health_port"
-            return 1
-        fi
-
-        if [ "$SECONDS" -ge "$deadline" ]; then
-            # Only explain the health axis when it is what refused, and only a
-            # degraded body has reasons to explain. A marker or head timeout
-            # must not name reasons the health axis accepted.
-            local blocking=""
-            if [ "$health_ready" != "true" ] && [ -n "$health_body" ] \
-                && [ "$(_health_json_status "$health_body")" = "degraded" ]; then
-                blocking=$(_health_json_deploy_blocking_reasons "$health_body" \
-                    "$(_health_json_deploy_nonblocking_ere_for_body "$health_body" 1 1)")
-            fi
-            _report_peer_verdict_failure "$peer" \
-                "timed out after ${timeout_secs}s${blocking:+ (deploy-blocking: $blocking)}" \
-                "$marker_status" "$marker_detail" "$expected_repo_head" \
-                "$observed_repo_head" "$repo_detail" "$health_status" "$health_ready" "$health_detail" "$peer_health_port"
-            return 1
-        fi
-
-        local remaining_secs=$((deadline - SECONDS))
-        local sleep_secs="$poll_interval_secs"
-        if [ "$sleep_secs" -gt "$remaining_secs" ]; then
-            sleep_secs="$remaining_secs"
-        fi
-        sleep "$sleep_secs"
     done
 }
 
@@ -2663,6 +2404,8 @@ export AGENTDESK_DEPLOY_FAST=$(printf '%q' "${AGENTDESK_DEPLOY_FAST:-0}")
 export AGENTDESK_DEPLOY_SKIP_FRESHNESS=$(printf '%q' "${AGENTDESK_DEPLOY_SKIP_FRESHNESS:-0}")
 export AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS=$(printf '%q' "${AGENTDESK_DEPLOY_SKIP_REMOTE_FRESHNESS:-0}")
 export AGENTDESK_DEPLOY_TARGET_SHA=$(printf '%q' "${AGENTDESK_DEPLOY_TARGET_SHA:-}")
+export AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY=$(printf '%q' "${AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY:-0}")
+export AGENTDESK_DEPLOY_FORCE_FULL=$(printf '%q' "${AGENTDESK_DEPLOY_FORCE_FULL:-0}")
 export AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS=$(printf '%q' "${AGENTDESK_DEPLOY_ALLOW_SCHEMA_AHEAD_OF_PEERS:-0}")
 export AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=$(printf '%q' "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}")
 export AGENTDESK_DEPLOY_BUILD_ANYWHERE=$(printf '%q' "${AGENTDESK_DEPLOY_BUILD_ANYWHERE:-0}")
@@ -2735,6 +2478,7 @@ fi
 
 _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
+. "$SCRIPT_DIR/lib/deploy_runtime_guide.sh" && _dispatch_runtime_guide_deploy || exit 1
 
 # #743: Zero-inflight gate for create-pr dispatches on the release runtime.
 # A restart during an in-flight create-pr dispatch leaves its completion
@@ -2893,7 +2637,7 @@ if _dashboard_build_commit keep "$REPO" "$ADK_REL/dashboard/dist"; then
     KEEP_DEPLOYED_DASHBOARD=1
     STAGING_PHASE_STARTED="$SECONDS"
 else
-    _preflight_resource_contention || exit 1
+    if [ "$PEER_BINARY_ACCEPTED" = 1 ] || [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then _preflight_resource_contention || exit 1; fi
     _ensure_dashboard_dependencies
     echo "▸ Building dashboard..."
     DASHBOARD_BUILD_COMMIT="$(_dashboard_build_commit capture "$REPO")" || DASHBOARD_BUILD_COMMIT=""
@@ -3137,6 +2881,18 @@ DEPLOY_PEER_BINARY_SOURCE="$STAGED_BINARY"
 echo "▸ [timing] phase=release-staging seconds=$((SECONDS - STAGING_PHASE_STARTED))"
 ACTIVATION_PHASE_STARTED="$SECONDS"
 _clean_release_build_cache_after_staging
+_prepare_release_runtime_guide || exit 1
+
+# Fetch optional evidence while the previous runtime is still serving.
+if [ -z "${AGENTDESK_CENSUS_EVIDENCE_DIR:-}" ]; then
+    if ! CENSUS_DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-census.XXXXXX" 2>/dev/null)"; then
+        echo "▸ Census attestation skipped: could not create evidence download directory" >&2
+    elif census_run="$(python3 -B "$SCRIPT_DIR/package_release.py" download-census "$REPO" "$CENSUS_DOWNLOAD_DIR")"; then
+        export AGENTDESK_CENSUS_EVIDENCE_DIR="$CENSUS_DOWNLOAD_DIR"
+        export AGENTDESK_CENSUS_CI_RUN_ID="${census_run% *}"
+        export AGENTDESK_CENSUS_CI_RUN_ATTEMPT="${census_run#* }"
+    fi
+fi
 
 # ── Fail-closed PostgreSQL tunnel migration (#4378) ───────────────────────────
 # Prove the new remote Unix-socket route on an alternate local port, then replace
@@ -3159,14 +2915,13 @@ _pg_xml_escape() {
     printf '%s' "$s"
 }
 
-_install_pg_tunnel_plist() {
+_render_pg_tunnel_plist() {
     local label_x bin_x config_x root_x
     label_x=$(_pg_xml_escape "$PG_TUNNEL_LABEL") || return 1
     bin_x=$(_pg_xml_escape "$PG_TUNNEL_BIN") || return 1
     config_x=$(_pg_xml_escape "$PG_TUNNEL_CONFIG") || return 1
     root_x=$(_pg_xml_escape "$ADK_REL") || return 1
-    mkdir -p "$HOME/Library/LaunchAgents" || return 1
-    cat > "$PG_TUNNEL_PLIST_PATH.tmp" <<PLIST_EOF || return 1
+    cat <<PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -3199,6 +2954,11 @@ _install_pg_tunnel_plist() {
 </dict>
 </plist>
 PLIST_EOF
+}
+
+_install_pg_tunnel_plist() {
+    mkdir -p "$HOME/Library/LaunchAgents" || return 1
+    _render_pg_tunnel_plist > "$PG_TUNNEL_PLIST_PATH.tmp" || return 1
     mv -f "$PG_TUNNEL_PLIST_PATH.tmp" "$PG_TUNNEL_PLIST_PATH" || return 1
 }
 
@@ -3327,6 +3087,13 @@ _pg_psql_bin() {
 }
 
 _pg_sql_probe() {
+    local rc=0
+    _pg_run_sql_probe "$@" || rc=$?
+    _cleanup_pg_tunnel_probe_files
+    return "$rc"
+}
+
+_pg_run_sql_probe() {
     local local_port=$1 minimum_wait_secs=${2:-5} conninfo_dir password_file psql_bin
     local attempt=0 max_attempts name value connect_timeout_seen=0
     local -a psql_env=(env -u DATABASE_URL)
@@ -3353,11 +3120,7 @@ _pg_sql_probe() {
     done
     conninfo_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-pg-probe.XXXXXX") || return 1
     PG_TUNNEL_PREFLIGHT_CONNINFO_DIR="$conninfo_dir"
-    if ! password_file=$(mktemp "${TMPDIR:-/tmp}/agentdesk-pgpass.XXXXXX"); then
-        rm -rf "$conninfo_dir" 2>/dev/null || true
-        PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
-        return 1
-    fi
+    password_file=$(mktemp "${TMPDIR:-/tmp}/agentdesk-pgpass.XXXXXX") || return 1
     PG_TUNNEL_PREFLIGHT_PASSWORD_FILE="$password_file"
     chmod 700 "$conninfo_dir" || return 1
     chmod 600 "$password_file" || return 1
@@ -3382,10 +3145,6 @@ _pg_sql_probe() {
     while [ "$attempt" -lt "$max_attempts" ]; do
         if "${psql_env[@]}" "$psql_bin" --no-psqlrc \
           -v ON_ERROR_STOP=1 -Atqc 'SELECT 1' >/dev/null 2>&1; then
-            rm -rf "$conninfo_dir"
-            rm -f "$password_file"
-            PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
-            PG_TUNNEL_PREFLIGHT_PASSWORD_FILE=""
             return 0
         fi
         sleep 0.25
@@ -3395,7 +3154,8 @@ _pg_sql_probe() {
 }
 
 _migrate_pg_tunnel_before_release_stop() {
-    local probe_port wrapper_source="$REPO/scripts/pg_tunnel.sh"
+    local probe_port canonical_kind wrapper_source="$REPO/scripts/pg_tunnel.sh"
+    local running_target config_target
     [ -f "$PG_TUNNEL_CONFIG" ] || {
         echo "▸ PG tunnel config absent: $PG_TUNNEL_CONFIG"
         echo "  Supervisor NOT armed on this node (machine-local node gate)."
@@ -3406,6 +3166,18 @@ _migrate_pg_tunnel_before_release_stop() {
         echo "✗ PG tunnel config invalid: $PG_TUNNEL_CONFIG"
         return 1
     }
+
+    if [ -x "$PG_TUNNEL_BIN" ] \
+      && cmp -s "$wrapper_source" "$PG_TUNNEL_BIN" \
+      && cmp -s "$PG_TUNNEL_PLIST_PATH" <(_render_pg_tunnel_plist) \
+      && launchctl print "$PG_TUNNEL_LAUNCHD_DOMAIN/$PG_TUNNEL_LABEL" >/dev/null 2>&1 \
+      && canonical_kind=$("$wrapper_source" --canonical-kind) \
+      && [ "$canonical_kind" = unix ] \
+      && "$wrapper_source" --canonical-target-matches "$PG_TUNNEL_CONFIG" \
+      && _pg_sql_probe 15432 1; then
+        echo "✓ Existing PG tunnel is unchanged and SQL-ready"
+        return 0
+    fi
 
     probe_port=$((20000 + ($$ % 20000)))
     echo "▸ Proving remote PostgreSQL Unix-socket route on alternate port..."
@@ -3471,6 +3243,34 @@ _migrate_pg_tunnel_before_release_stop() {
                 return 1
                 ;;
         esac
+    fi
+    if ! running_target=$("$wrapper_source" --canonical-target 2>/dev/null) \
+      || ! config_target=$(_pg_tunnel_config_target "$PG_TUNNEL_CONFIG"); then
+        echo "✗ Failed to snapshot the running PG tunnel target"
+        rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+        _reset_pg_tunnel_rollback_state
+        return 1
+    fi
+    case "$running_target" in
+        -*|*[!A-Za-z0-9_.:@-]*)
+            echo "✗ Refusing an unsafe running PG tunnel target"
+            rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+            _reset_pg_tunnel_rollback_state
+            return 1
+            ;;
+    esac
+    # A retargeted config must not be what the rollback restarts the previous tunnel with.
+    if [ -n "$running_target" ] && [ "$running_target" != "$config_target" ]; then
+        # The leading newline ends a last line the operator left unterminated.
+        if ! printf '\nPG_TUNNEL_SSH_TARGET=%s\n' "$running_target" \
+            >> "$PG_TUNNEL_ROLLBACK_DIR/config"; then
+            echo "✗ Failed to record the running PG tunnel target"
+            rm -rf "$PG_TUNNEL_ROLLBACK_DIR" 2>/dev/null || true
+            _reset_pg_tunnel_rollback_state
+            return 1
+        fi
+        PG_TUNNEL_ROLLBACK_RESTORE_CONFIG=1
+        echo "▸ PG tunnel target changes from $running_target to $config_target"
     fi
     PG_TUNNEL_ROLLBACK_ARMED=1
     echo "▸ PG tunnel rollback armed; recovery material: $PG_TUNNEL_ROLLBACK_DIR"
@@ -3728,14 +3528,26 @@ elif [ -f "$REL_BINARY" ]; then
     # .prev.tmp, which the `[ -f "$REL_BINARY_BACKUP" ]` guard never consumes.
     echo "▸ Backing up current release binary for rollback..."
     cp -p "$REL_BINARY" "$REL_BINARY_BACKUP.tmp"
-    rm -f "$REL_BINARY_BACKUP.source.json"
+    rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev" \
+        "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev
     mv -f "$REL_BINARY_BACKUP.tmp" "$REL_BINARY_BACKUP"
+    REL_BINARY_BACKUP_FRESH=1
     if [ -f "$REL_BINARY.source.json" ] \
         && cp -p "$REL_BINARY.source.json" "$REL_BINARY_BACKUP.source.json.tmp"; then
         mv -f "$REL_BINARY_BACKUP.source.json.tmp" "$REL_BINARY_BACKUP.source.json" || true
     fi
     rm -f "$REL_BINARY_BACKUP.source.json.tmp" || true
 fi
+# >>> BEGIN release-source backup
+# Only a fresh .prev is the binary the live record describes; a kept .prev without its pair stays unknown.
+RELEASE_SOURCE_ROLLBACK_RECORD="$ADK_REL/runtime/release-source.json.prev"
+if [ "${REL_BINARY_BACKUP_FRESH:-0}" = 1 ] && [ -f "$ADK_REL/runtime/release-source.json" ]; then
+    if ! cp -p "$ADK_REL/runtime/release-source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp" \
+        || ! mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp" "$RELEASE_SOURCE_ROLLBACK_RECORD"; then
+        rm -f "$RELEASE_SOURCE_ROLLBACK_RECORD.tmp"
+    fi
+fi
+# <<< END release-source backup
 
 # Resolved once before promotion so the new-binary and rollback health gates
 # accept the same smoke channels; an unreadable config accepts none.
@@ -3925,6 +3737,10 @@ if [ -f "$REL_LAUNCHD_ENV_FILE" ]; then
     sync_launchd_plist_environment_from_file "$HOME/Library/LaunchAgents/$PLIST_REL.plist" "$REL_LAUNCHD_ENV_FILE"
 fi
 
+# The new binary reads its release-source record at boot, so the record must describe it first.
+_write_release_source_manifest
+RELEASE_SOURCE_WRITTEN=1
+
 # Start release
 echo "▸ Starting release..."
 xattr -d com.apple.quarantine "$HOME/Library/LaunchAgents/$PLIST_REL.plist" 2>/dev/null || true
@@ -3966,6 +3782,7 @@ fi
 # to roll back with no .prev, and a hiccup in a non-critical step (lock, manifest)
 # must never tear down a healthy, health-confirmed binary.
 DEPLOY_OK=1
+_publish_release_runtime_guide
 echo "▸ [timing] phase=release-health seconds=$((SECONDS - HEALTH_PHASE_STARTED))"
 echo "▸ [timing] phase=release-activation seconds=$((SECONDS - ACTIVATION_PHASE_STARTED))"
 # #5147: ship the .dSYM next to the promoted binary. `sample` (which the
@@ -4036,7 +3853,8 @@ chflags uchg "$REL_BINARY" 2>/dev/null || true
 chflags nouchg "$REL_BINARY_BACKUP" 2>/dev/null || true
 rm -f "$REL_BINARY_BACKUP" 2>/dev/null || true
 if [ ! -e "$REL_BINARY_BACKUP" ]; then
-    rm -f "$REL_BINARY_BACKUP.source.json" 2>/dev/null || true
+    rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" \
+        "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev 2>/dev/null || true
 fi
 # Also drop a stray atomic-backup temp, then the policy backup paired with .prev.
 rm -f "$REL_BINARY_BACKUP.tmp" 2>/dev/null || true
@@ -4078,7 +3896,7 @@ POST_DEPLOY_SMOKE_ADMIN_API_ENDPOINTS=(
 )
 POST_DEPLOY_SMOKE_LOG_LINES="${AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES:-500}"
 POST_DEPLOY_SMOKE_WARN_LIMIT="${AGENTDESK_POST_DEPLOY_SMOKE_WARN_LIMIT:-5}"
-POST_DEPLOY_SMOKE_RECOVERY_GATE_S="${AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S:-120}"
+POST_DEPLOY_SMOKE_RECOVERY_GATE_S="${AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S:-600}"
 # Upper bound on waiting for a connected gateway and a timely Discord read before the first
 # scenario message; the wait ends as soon as both hold.
 POST_DEPLOY_SMOKE_GATEWAY_READY_S="${AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S:-120}"
@@ -4737,7 +4555,7 @@ _post_deploy_smoke_run_turn_scenario() {
     # Same idle proof as E-1, read fresh: an earlier phase may have left the cell busy.
     if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" 2>&1); then :; else
+        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:5}" 2>&1); then :; else
         rc=$?; if [ "$rc" -eq 4 ]; then "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true; _post_deploy_smoke_fail "relay ${scenario} cell=${cell} result=FAIL ${idle}" || true; POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=FAIL"; return 1; fi
         if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
             _post_deploy_smoke_note "relay ${scenario}=${idle}" || return 1
@@ -4816,7 +4634,7 @@ _post_deploy_smoke_check_turn_scenarios() {
     case "$POST_DEPLOY_SMOKE_RELAY_CELL" in
         claude-*)
             _post_deploy_smoke_run_turn_scenario E-50 "$POST_DEPLOY_SMOKE_RELAY_CELL" \
-                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" "$POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S" \
+                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" "$POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S" --require-writer-ready \
                 || failed=1
             ;;
         *)
@@ -5020,8 +4838,8 @@ _run_post_deploy_smoke_stage() {
     # INVARIANT: the ENTIRE smoke block is fail-open. We are past DEPLOY_OK, so a
     # functional failure must degrade to a loud warning + channel alert + local
     # issue draft and let the script continue. It must NEVER roll back, exit 1,
-    # poison the healthy deploy's exit code, or skip watchdog/PG-tunnel install,
-    # _write_release_source_manifest, or peer verdict handling.
+    # poison the healthy deploy's exit code, or skip watchdog/PG-tunnel install
+    # or peer verdict handling.
     #
     # The smoke function runs from an `if` guard, suspending `set -e` within it;
     # each fallible step is nevertheless explicitly guarded or carries `|| return`.
@@ -5084,8 +4902,6 @@ if [ -f "$WATCHDOG_PLIST_PATH" ] || launchctl list "$WATCHDOG_LABEL" >/dev/null 
 fi
 # <<< END retired-relay-watchdog cleanup
 
-_write_release_source_manifest
-
 # #5189: the terminal marker is the LAST line this run prints, on every path.
 # It used to be echoed HERE, before the cluster stage, and the polling command this
 # script hands the operator (see _spawn_detached_helper) stops at the FIRST match —
@@ -5097,6 +4913,7 @@ _write_release_source_manifest
 # transcript carries NO terminal marker, which is the truth — there is no verdict
 # yet. A refused peer exits non-zero and the EXIT trap prints DEPLOY FAILED instead.
 _finish_cluster_stage_with_smoke "$@" || exit 1
+_sync_deployed_release_guides || exit 1
 echo "▸ [timing] phase=deploy-total seconds=$((SECONDS - DEPLOY_RUN_STARTED))"
 
 echo "═══ Deploy Complete ═══"

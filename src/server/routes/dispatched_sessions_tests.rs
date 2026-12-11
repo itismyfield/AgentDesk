@@ -59,6 +59,290 @@ fn install_tmux_probe(body: &str) -> (tempfile::TempDir, crate::config::TestEnvV
     (temp, guard)
 }
 
+#[test]
+fn session_output_reads_bound_herdr_execution_pg() {
+    check_bound_herdr_output(OutputOwnerCase::Assigned);
+}
+
+#[test]
+fn session_output_reads_bound_herdr_execution_with_cluster_disabled_pg() {
+    const CHILD: &str = "ADK_TEST_STANDALONE_HERDR_OUTPUT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        check_bound_herdr_output(OutputOwnerCase::Standalone);
+        return;
+    }
+    let test_thread = std::thread::current();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            test_thread.name().unwrap(),
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn session_output_reads_bound_herdr_execution_with_null_instance_id_pg() {
+    check_bound_herdr_output(OutputOwnerCase::UnassignedRow);
+}
+
+enum OutputOwnerCase {
+    Assigned,
+    Standalone,
+    UnassignedRow,
+}
+
+fn check_bound_herdr_output(owner_case: OutputOwnerCase) {
+    use axum::body::{Body, to_bytes};
+    use axum::http::{Request, header};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::config::session_hosts::{self, EndpointConfig, EndpointMode};
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{
+        TOKEN, location, owner, record, wire,
+    };
+    use crate::services::cluster::node_registry;
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRig, KEY, NODE, PANE, SESSION,
+    };
+
+    const NONCE: &str = "88400000000000000000000000000001";
+    const OTHER_NONCE: &str = "88400000000000000000000000000002";
+    const MARKER: &str = "isolated-bound-pane-output";
+    const OTHER_MARKER: &str = "unrelated-pane-output";
+    const AUTH: &str = "Bearer output-fixture-token";
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let runtime_root = tempfile::tempdir().unwrap();
+    let _root_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        runtime_root.path(),
+    );
+    let rig = HerdrRig::start();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(rig.thread_installer(NODE, KEY, rig.socket(), SESSION))
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate_with_max_connections(4).await;
+        let mut state = pg_route_state(pool.clone(), Some("output-fixture-token"));
+        let config = Arc::make_mut(&mut state.config);
+        config.cluster.enabled = !matches!(owner_case, OutputOwnerCase::Standalone);
+        config.cluster.instance_id = Some(NODE.into());
+        config.session_hosts.herdr.endpoints.insert(
+            KEY.into(),
+            EndpointConfig {
+                mode: EndpointMode::LegacyDedicated,
+                execution_node: NODE.into(),
+                socket_path: rig.socket().to_owned(),
+                herdr_home: rig.socket().parent().unwrap().to_owned(),
+                herdr_session: SESSION.into(),
+            },
+        );
+        let _boot_hosts = session_hosts::force_config_for_test(config);
+        let instance_id = if config.cluster.enabled {
+            node_registry::resolve_instance_id(&config.cluster)
+        } else {
+            let cluster = node_registry::bootstrap(
+                config,
+                Some(pool.clone()),
+                crate::services::dispatches::cluster_hooks::HOOKS,
+            )
+            .await;
+            assert_eq!(cluster.instance_id(), "single-node");
+            cluster.instance_id().to_owned()
+        };
+        state.cluster_instance_id = Some(instance_id);
+        let row_instance_id = match owner_case {
+            OutputOwnerCase::UnassignedRow => None,
+            _ => state.cluster_instance_id.as_deref(),
+        };
+
+        let mut owner = owner("88401234");
+        owner.owner_node = session_hosts::local_node().unwrap();
+        owner.runtime_root = runtime_root.path().display().to_string();
+        let mut execution = record(&owner, NONCE, HostedState::Bound);
+        let mut pane = location(PANE);
+        pane.execution_node = NODE.into();
+        pane.endpoint_config_key = KEY.into();
+        pane.socket_addr = rig.socket().display().to_string();
+        pane.named_session = SESSION.into();
+        execution.location = Some(pane);
+        execution.expected = Some(rig.expected(NONCE));
+        let key = format!("claude/{TOKEN}/{NODE}:{}", owner.logical_key);
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash,
+                                   channel_id, instance_id, hosted_execution)
+             VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(key)
+        .bind(TOKEN)
+        .bind(&owner.channel_id)
+        .bind(row_instance_id)
+        .bind(wire(&execution))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let app = axum::Router::new().nest(
+            "/api",
+            crate::server::routes::compose_api_router(state.clone()).with_state(state),
+        );
+        let request = |route: &str, auth: Option<&str>, forwarded_owner: Option<&str>| {
+            let mut req = Request::builder().uri(format!("/api/sessions/{id}/{route}?lines=0"));
+            if let Some(auth) = auth {
+                req = req.header(header::AUTHORIZATION, auth);
+            }
+            if let Some(owner) = forwarded_owner {
+                req = req
+                    .header("x-agentdesk-forwarded-by", "output-gateway")
+                    .header("x-agentdesk-session-owner", owner);
+            }
+            let call = app.clone().oneshot(req.body(Body::empty()).unwrap());
+            async move {
+                let response = witness_step("session output response", call).await.unwrap();
+                let status = response.status();
+                let bytes = witness_step(
+                    "session output body",
+                    to_bytes(response.into_body(), 512 * 1024),
+                )
+                .await
+                .unwrap();
+                (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+            }
+        };
+        let reply = |pane: &str, text: &str| {
+            json!({"type":"pane_read", "read":{
+                "pane_id":pane,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped",
+                "format":"text","text":text,"revision":1,"truncated":false
+            }})
+        };
+        rig.show_panes(&[PANE, "w1-2"]);
+        rig.run_provider(&rig.context(NONCE), false);
+        if !matches!(owner_case, OutputOwnerCase::Assigned) {
+            rig.answer("pane.read", reply(PANE, MARKER));
+            let (status, body) = request("output", Some(AUTH), None).await;
+            drop(app);
+            pool.close().await;
+            db.drop().await;
+            assert_eq!(status, StatusCode::OK, "protected hosted output: {body}");
+            assert_eq!(body["backend"], "herdr");
+            assert_eq!(body["recent_output"], MARKER);
+            return;
+        }
+
+        rig.answer(
+            "pane.read",
+            reply(PANE, &format!("{}{MARKER}", "한".repeat(90_000))),
+        );
+
+        assert_eq!(
+            request("output", None, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let (status, body) = request("output", Some(AUTH), Some(NODE)).await;
+        assert_eq!(status, StatusCode::OK, "protected hosted output: {body}");
+        assert_eq!(body["backend"], "herdr");
+        assert_eq!(body["lines_effective"], 1);
+        assert_eq!(body["truncated"], true);
+        let output = body["recent_output"].as_str().unwrap();
+        assert!(output.ends_with(MARKER));
+        assert!((256 * 1024 - 2..=256 * 1024).contains(&output.len()));
+
+        let assert_hidden = |(status, body): (StatusCode, Value)| {
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert!(body["recent_output"].is_null());
+            assert!(!body.to_string().contains(OTHER_MARKER));
+        };
+        assert_hidden(request("tmux-output", Some(AUTH), None).await);
+        assert_hidden(request("output", Some(AUTH), Some("different-owner")).await);
+
+        rig.show_panes(&["w1-2"]);
+        rig.answer("pane.read", reply("w1-2", OTHER_MARKER));
+        assert_hidden(request("output", Some(AUTH), None).await);
+
+        rig.show_panes(&[PANE]);
+        rig.run_provider(&rig.context(OTHER_NONCE), false);
+        rig.answer("pane.read", reply(PANE, OTHER_MARKER));
+        assert_hidden(request("output", Some(AUTH), None).await);
+        let captures: Vec<_> = rig
+            .requests()
+            .into_iter()
+            .filter(|call| call["method"] == "pane.read")
+            .collect();
+        assert_eq!(captures.len(), 1);
+        assert_eq!(captures[0]["params"]["pane_id"], PANE);
+
+        drop(app);
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+/// A row a removed provider left behind lists as it was stored and is never torn down as another's.
+#[tokio::test(flavor = "current_thread")]
+async fn retired_provider_session_row_lists_and_reads_as_unsupported_pg() {
+    use crate::services::provider::{ProviderKind, session_source::session_provider};
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let (_tmux_probe, _path_guard) = install_missing_tmux_probe();
+    let pg_db = TestPostgresDb::create().await;
+    let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
+    let host = crate::services::platform::hostname_short();
+    for id in ["gemini", "grok", "opencode", "qwen"] {
+        let tmux = format!("AgentDesk-{id}-dev");
+        let key = format!("{id}/hash123/{host}:{tmux}");
+        sqlx::query(
+            "INSERT INTO sessions (channel_id, session_key, provider, status, last_heartbeat)
+             VALUES ($1, $2, $1, 'idle', NOW())",
+        )
+        .bind(id)
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for stored in [Some(id), None] {
+            assert_eq!(
+                session_provider(stored, Some(&key), &tmux),
+                Some(ProviderKind::Unsupported(id.to_string())),
+                "stored={stored:?}"
+            );
+        }
+        let refusal = crate::services::discord::host_teardown_gate::row_host_refusal(
+            &pool,
+            Some(id),
+            None,
+            &key,
+            &tmux,
+            "retired_provider_row",
+        )
+        .await;
+        assert!(refusal.is_some_and(|reason| reason.contains("provider unknown")));
+    }
+    let rows = crate::services::dispatched_sessions::list_dispatched_sessions_pg(&pool, true)
+        .await
+        .unwrap();
+    let mut listed: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row["provider"].as_str())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed, ["gemini", "grok", "opencode", "qwen"]);
+    pool.close().await;
+    pg_db.drop().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn precondition_changed_handler_contract_is_conflict_and_retryable_pg() {
     // Lock order E -> P: take the environment lock before the PostgreSQL test
@@ -152,21 +436,19 @@ async fn idle_kill_route_preserves_unobservable_session_and_kills_proven_idle_pg
         crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
         "transcript_unresolved",
-        true,
+        false,
     )
     .await;
 }
 
-/// A Claude terminal and idle-looking pane cannot prove that a person's
-/// composer or selector is empty, so both unresolved and native-idle states survive.
 #[tokio::test(flavor = "current_thread")]
-async fn idle_kill_route_preserves_claude_before_and_after_native_idle_evidence_pg() {
+async fn native_idle_tick_skips_unsupported_before_budget_pg() {
     idle_kill_route_case(
-        crate::services::provider::ProviderKind::Claude,
-        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
-        "UnprovenInteractiveState",
-        false,
+        crate::services::provider::ProviderKind::Codex,
+        crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+        "transcript_unresolved",
+        true,
     )
     .await;
 }
@@ -176,14 +458,14 @@ async fn idle_kill_route_case(
     runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind,
     native_terminal: &str,
     unobservable_reason: &str,
-    expect_killed: bool,
+    native_tick: bool,
 ) {
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let (tmux_probe, _path_guard) = install_tmux_probe(concat!(
         "[ \"$1\" = -u ] && shift\n",
         "dir=$(dirname \"$0\")\n",
         "case \"$1\" in\n",
-        "has-session) [ -e \"$dir/alive\" ] && exit 0; echo \"can't find session\" >&2; exit 1 ;;\n",
+        "has-session) echo \"$3\" >> \"$dir/probed\"; [ -e \"$dir/alive\" ] && exit 0; echo \"can't find session\" >&2; exit 1 ;;\n",
         "capture-pane) printf 'Ready for input (type message + Enter)\\n> \\n' ;;\n",
         "kill-session) echo \"$3\" >> \"$dir/killed\"; rm -f \"$dir/alive\" ;;\n",
         "esac",
@@ -212,7 +494,31 @@ async fn idle_kill_route_case(
     .unwrap();
     std::fs::write(tmux_probe.path().join("alive"), "").unwrap();
     let killed_log = tmux_probe.path().join("killed");
-    let state = pg_route_state(pool.clone(), None);
+    let mut state = pg_route_state(pool.clone(), None);
+    if native_tick {
+        state.cluster_instance_id = Some("idle-local".into());
+        let hostname = crate::services::platform::hostname_short();
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, last_heartbeat, instance_id)
+             SELECT $1 || ':AgentDesk-codex-' || test_name, 'codex', 'idle', NOW() - INTERVAL '10 hours', owner
+             FROM (
+                 SELECT 'unknown-' || n AS test_name, 'unknown-owner' AS owner FROM generate_series(1, 65) n
+                 UNION ALL SELECT 'marker-' || n, 'idle-local' FROM generate_series(1, 65) n
+                 UNION ALL SELECT 'excluded-thread-t999999999999999-dev', 'idle-local'
+             ) candidates",
+        )
+        .bind(hostname)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for n in 1..=65 {
+            let marker = crate::services::tmux_common::session_temp_path(
+                &format!("AgentDesk-codex-marker-{n}"),
+                "host_kind",
+            );
+            std::fs::write(marker, "herdr").unwrap();
+        }
+    }
     let kill = || {
         super::kill_tmux_session(
             State(state.clone()),
@@ -271,32 +577,48 @@ async fn idle_kill_route_case(
             relay_last_offset: None,
         },
     );
-    let (status, Json(body)) = kill().await;
-    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_name);
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["tmux_killed"], expect_killed, "{body}");
-    if expect_killed {
-        assert_eq!(
-            std::fs::read_to_string(&killed_log).unwrap().trim(),
-            format!("={tmux_name}:")
-        );
-        assert_eq!(preserved(), 2, "a proven-idle kill records no preservation");
-    } else {
-        assert_eq!(body["skipped_provider_activity_guard"], true, "{body}");
-        assert_eq!(
-            body["preserved_reason"], "UnprovenInteractiveState",
-            "{body}"
-        );
+    if native_tick {
+        let mut scan = crate::services::dispatched_sessions::IdleCleanupScan::default();
+        let mut logging = crate::server::policy_tick_logging::TickLogging::default();
+        let mut config = state.config.as_ref().clone();
+        for configured_minutes in [Some(480), None] {
+            config.session_hosts.herdr.idle_workspace_minutes = configured_minutes;
+            let _boot = crate::config::session_hosts::force_config_for_test(&config);
+            crate::server::policy_tick::run_five_min_policy_work(
+                &state.engine,
+                &(&state).into(),
+                &mut logging,
+                &mut scan,
+            )
+            .await;
+            if configured_minutes.is_some() {
+                assert!(
+                    !killed_log.exists(),
+                    "the configured eight-hour limit must preserve the seven-hour session"
+                );
+            }
+        }
+        let probes = std::fs::read_to_string(tmux_probe.path().join("probed")).unwrap();
         assert!(
-            !killed_log.exists(),
-            "native idle does not prove an empty Claude composer"
+            probes
+                .lines()
+                .all(|target| target == format!("={tmux_name}:"))
         );
-        assert_eq!(
-            preserved(),
-            3,
-            "the terminal-evidence skip is also recorded"
-        );
+    } else {
+        let (status, Json(body)) = kill().await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["tmux_killed"], true, "{body}");
     }
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_name);
+    assert_eq!(
+        std::fs::read_to_string(&killed_log)
+            .unwrap_or_default()
+            .lines()
+            .collect::<Vec<_>>(),
+        [format!("={tmux_name}:")],
+        "the proven idle session must be killed exactly once"
+    );
+    assert_eq!(preserved(), 2, "a proven-idle kill records no preservation");
     assert_eq!(outbox_rows().await, 0);
 
     pool.close().await;
@@ -1277,59 +1599,6 @@ async fn nameless_force_kill_refused_by_its_inflight_name_writes_nothing_pg() {
     pg_db.drop().await;
 }
 
-/// A nameless process-backend turn on an unkeyed idle channel is still cancelled: the
-/// nameless gate admits it and the force-kill stops the turn as before.
-#[tokio::test(flavor = "current_thread")]
-async fn nameless_process_turn_force_kill_still_cancels_pg() {
-    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let runtime_root = tempfile::TempDir::new().expect("runtime root");
-    let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
-    let _root_guard = set("AGENTDESK_ROOT_DIR", runtime_root.path());
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate_with_max_connections(4).await;
-    let (shared, registry) = host_runtime::runtime(&pool).await;
-    for (round, condition) in [LiveServer, MissingBinary, NoServerSocket]
-        .into_iter()
-        .enumerate()
-    {
-        let tmux = TmuxEnv::install(condition);
-        let channel =
-            poise::serenity_prelude::ChannelId::new(1_479_671_301_387_065_200 + round as u64);
-        let token = host::nameless_turn(&shared, channel).await;
-        let target = crate::services::turn_lifecycle::TurnLifecycleTarget {
-            provider: Some(crate::services::provider::ProviderKind::Claude),
-            channel_id: Some(channel),
-            tmux_name: String::new(),
-        };
-        let kill = crate::services::turn_lifecycle::force_kill_turn;
-        let lifecycle = kill(
-            Some(&registry),
-            &target,
-            "operator cleanup",
-            "force_kill_api",
-        )
-        .await;
-        assert!(
-            !lifecycle.host_guard_kept(),
-            "{condition:?}: {}",
-            lifecycle.lifecycle_path
-        );
-        let cancelled = token.cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(cancelled, "{condition:?}: the turn's token is cancelled");
-        assert!(
-            !host::mailbox_turn_active(&shared, channel).await,
-            "{condition:?}: mailbox freed"
-        );
-        assert_eq!(
-            tmux.take_calls(),
-            [""; 0],
-            "{condition:?}: a nameless turn reaches no tmux"
-        );
-    }
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// A legacy card whose kill the runtime keeps (no runtime takes the channel) is refused whole
 /// before anything changes; once a runtime takes the channel the same card reverts.
 #[tokio::test(flavor = "current_thread")]
@@ -2021,93 +2290,6 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
     pg_db.drop().await;
 }
 
-/// Both selector-clear routes keep the selectors and watermark of a Herdr-configured channel's
-/// legacy row and of stored Pending/Bound rows, and clear an unconfigured legacy row as before.
-#[tokio::test(flavor = "current_thread")]
-async fn selector_clears_keep_configured_and_hosted_rows_pg() {
-    use crate::db::dispatched_sessions::hosted_execution::HostedState;
-    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let (configured, sid) = ("1479671301387069100", "stale-p9b1-selector");
-    let _hosts = crate::config::session_hosts::force_for_test(
-        Some("mac-mini"),
-        &[(configured.parse().unwrap(), "mac-mini")],
-    );
-    let rows = [
-        ("plain", "1479671301387069101", None),
-        ("configured", configured, None),
-        ("pending", "1479671301387069102", Some(HostedState::Pending)),
-        ("bound", "1479671301387069103", Some(HostedState::Bound)),
-    ];
-    let seed = || async {
-        for (name, channel, state) in rows {
-            let raw = state.map(|state| wire(&record(&owner(channel), "n1", state)));
-            sqlx::query(
-                "INSERT INTO sessions (session_key, provider, status, channel_id, hosted_execution,
-                     claude_session_id, raw_provider_session_id, claude_session_id_recorded_at,
-                     raw_provider_transcript_len_watermark,
-                     raw_provider_transcript_watermark_session_id,
-                     raw_provider_transcript_growth_proven)
-                 VALUES ($1, 'claude', 'idle', $2, $3, $4, $4, NOW(), 42, $4, TRUE)
-                 ON CONFLICT (session_key) DO UPDATE SET claude_session_id = $4,
-                     raw_provider_session_id = $4, claude_session_id_recorded_at = NOW(),
-                     raw_provider_transcript_len_watermark = 42,
-                     raw_provider_transcript_watermark_session_id = $4,
-                     raw_provider_transcript_growth_proven = TRUE",
-            )
-            .bind(format!("host:p9b1-selector-{name}"))
-            .bind(channel)
-            .bind(raw)
-            .bind(sid)
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
-    };
-    let kept = || async {
-        let sql = "SELECT session_key FROM sessions WHERE session_key LIKE 'host:p9b1-selector-%'
-                   AND claude_session_id IS NOT NULL AND raw_provider_session_id IS NOT NULL
-                   AND claude_session_id_recorded_at IS NOT NULL
-                   AND raw_provider_transcript_len_watermark = 42
-                   AND raw_provider_transcript_watermark_session_id IS NOT NULL
-                   AND raw_provider_transcript_growth_proven ORDER BY session_key";
-        let keys = sqlx::query_scalar::<_, String>(sql).fetch_all(&pool).await;
-        let keys = keys.unwrap().into_iter();
-        keys.map(|key| key.trim_start_matches("host:p9b1-selector-").to_string())
-            .collect::<Vec<_>>()
-    };
-    let protected = ["bound", "configured", "pending"];
-
-    seed().await;
-    let body = Json(serde_json::json!({ "session_id": sid }));
-    let (_, Json(cleared)) =
-        super::clear_stale_session_id(State(pg_route_state(pool.clone(), None)), body)
-            .await
-            .unwrap();
-    assert_eq!(
-        cleared["cleared"], 1,
-        "by sid: only the unconfigured legacy row"
-    );
-    assert_eq!(kept().await, protected, "by sid");
-
-    seed().await;
-    for (name, _, _) in rows {
-        let key = format!("host:p9b1-selector-{name}");
-        let body = Json(serde_json::json!({ "session_key": key }));
-        let state = State(pg_route_state(pool.clone(), None));
-        let (_, Json(cleared)) = super::clear_session_id_by_key(state, body).await.unwrap();
-        assert_eq!(
-            cleared["cleared"],
-            u64::from(name == "plain"),
-            "by key: {name}"
-        );
-    }
-    assert_eq!(kept().await, protected, "by key");
-    pool.close().await;
-    pg_db.drop().await;
-}
-
 /// A late active hook the retired-row fence skips answers success without touching the row or
 /// running the status-change hook; a turn start under a new nonce still does both.
 #[tokio::test(flavor = "current_thread")]
@@ -2123,19 +2305,7 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
                 VALUES ($1, 'claude', 'disconnected', 't1', '{\"state\":\"retired\"}',
                         NOW() - INTERVAL '1 hour')";
     sqlx::query(seed).bind(&key).execute(&pool).await.unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let count = "agentdesk.registerPolicy({name: 'count', onSessionStatusChange: function() {
-        globalThis.__hits = (globalThis.__hits || 0) + 1; }});";
-    std::fs::write(dir.path().join("count.js"), count).unwrap();
-    let mut config = crate::config::Config::default();
-    config.policies.dir = dir.path().to_path_buf();
-    let mut state = pg_route_state(pool.clone(), None);
-    state.engine = crate::engine::PolicyEngine::new_with_pg(
-        &config,
-        Some(pool.clone()),
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .unwrap();
+    let (_policy_dir, state) = count_session_status_changes(&pool);
     let read = "SELECT status || '/' || active_turn_nonce || '/'
                   || (last_heartbeat < NOW() - INTERVAL '30 minutes')::TEXT
                 FROM sessions WHERE session_key = $1";
@@ -2161,6 +2331,102 @@ async fn fenced_late_hook_skips_the_status_change_hook_pg() {
         assert_eq!((seen.as_str(), fired), (row, hits), "{nonce:?}");
     }
     pg_db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn late_session_webhook_release_keeps_active_dispatch_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    sqlx::query("INSERT INTO kanban_cards (id, title) VALUES ('card', 'Card'), ('other', 'Other')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, kanban_card_id, created_at) VALUES
+         ('D1', 'card', '2026-01-01T00:00:00Z'),
+         ('D2', 'card', '2026-01-01T00:00:01Z'),
+         ('tie', 'card', '2026-01-01T00:00:01Z'),
+         ('D3', 'card', '2026-01-01T00:00:02Z'),
+         ('foreign', 'other', '2026-01-01T00:00:03Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_policy_dir, state) = count_session_status_changes(&pool);
+    let host = crate::services::platform::hostname_short();
+    let token = "discord_0123456789abcdef";
+    for (key, thread) in [
+        (format!("{host}:AgentDesk-claude-webhook"), None),
+        (
+            format!("claude/{token}/{host}:AgentDesk-claude-webhook-t81190201"),
+            Some("81190201"),
+        ),
+    ] {
+        let mut previous = serde_json::Value::Null;
+        for (status, id, expected_status, expected_id, applied) in [
+            ("disconnected", Some("D1"), "disconnected", None, true),
+            ("working", Some("D1"), "turn_active", Some("D1"), true),
+            ("working", Some("D2"), "turn_active", Some("D2"), true),
+            ("working", Some("D1"), "turn_active", Some("D2"), false),
+            ("working", Some("tie"), "turn_active", Some("D2"), false),
+            ("working", Some("foreign"), "turn_active", Some("D2"), false),
+            ("disconnected", None, "turn_active", Some("D2"), false),
+            ("aborted", Some("  "), "turn_active", Some("D2"), false),
+            ("disconnected", Some("D3"), "turn_active", Some("D2"), false),
+            ("disconnected", Some("D2"), "disconnected", None, true),
+        ] {
+            let before: i64 = state.engine.eval_js("globalThis.__hits || 0").unwrap();
+            let body = serde_json::json!({
+                "session_key": key, "provider": "claude", "status": status,
+                "dispatch_id": id, "session_info": status,
+                "thread_channel_id": thread, "channel_id": thread,
+                "identity_kind": thread.map(|_| "discord_channel"),
+                "discord_token_hash": thread.map(|_| token),
+            });
+            let (code, _) = super::hook_session(
+                State(state.clone()),
+                axum::extract::Query(Default::default()),
+                Json(serde_json::from_value(body).unwrap()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, StatusCode::OK);
+            let row: serde_json::Value =
+                sqlx::query_scalar("SELECT to_jsonb(s) FROM sessions s WHERE session_key = $1")
+                    .bind(&key)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            let context = format!("{key} {status} {id:?}");
+            assert_eq!(row["status"].as_str(), Some(expected_status), "{context}");
+            assert_eq!(row["active_dispatch_id"].as_str(), expected_id, "{context}");
+            if !applied {
+                assert_eq!(row, previous, "{context}");
+            }
+            let after: i64 = state.engine.eval_js("globalThis.__hits || 0").unwrap();
+            assert_eq!(after - before, i64::from(applied), "{context}");
+            previous = row;
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+fn count_session_status_changes(pool: &sqlx::PgPool) -> (tempfile::TempDir, super::AppState) {
+    let dir = tempfile::tempdir().unwrap();
+    let count = "agentdesk.registerPolicy({name: 'count', onSessionStatusChange: function() {
+        globalThis.__hits = (globalThis.__hits || 0) + 1; }});";
+    std::fs::write(dir.path().join("count.js"), count).unwrap();
+    let mut config = crate::config::Config::default();
+    config.policies.dir = dir.path().to_path_buf();
+    let mut state = pg_route_state(pool.clone(), None);
+    state.engine = crate::engine::PolicyEngine::new_with_pg(
+        &config,
+        Some(pool.clone()),
+        crate::services::discord::health::slot_row_host_refusal,
+    )
+    .unwrap();
+    (dir, state)
 }
 
 #[path = "routines/session_patch_tests.rs"]

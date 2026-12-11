@@ -86,6 +86,7 @@ pub(super) struct Takeover<'a, I: HostIo> {
     pub(super) judge: fn(&SourceId) -> Verdict,
     pub(super) origin: InitOrigin,
     pub(super) protected_parent: Option<u64>,
+    pub(super) first_successor: Option<&'a super::claude::first_successor::Proof>,
 }
 
 /// Waits for a rollout bound after the baseline that holds no output yet and commits it; false
@@ -111,6 +112,7 @@ pub(super) async fn activate<I: HostIo>(
         judge: prefix::judge,
         origin: InitOrigin::LateCodexTakeover,
         protected_parent: None,
+        first_successor: None,
     };
     let mut admission_changes = candidate.first_changes();
     let (mut baseline, mut logged) = (None, None);
@@ -480,6 +482,13 @@ impl<I: HostIo> Takeover<'_, I> {
             debts
                 .recheck(&events, self.candidate)
                 .map_err(Taken::Retry)?;
+        }
+        if let Some(proof) = self.first_successor
+            && !proof.still_holds(self.store, self.candidate, self.channel, &events, sends)
+        {
+            return Err(Taken::Skip(
+                "the first Claude successor no longer has a proven output-free predecessor".into(),
+            ));
         }
         if checked.admission.as_ref().is_some_and(|proof| {
             !events

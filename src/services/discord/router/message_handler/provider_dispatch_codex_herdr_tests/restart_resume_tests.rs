@@ -106,6 +106,10 @@ fn resumed_pending_after_boot_reads_only_seed_reply_pg() {
         Ok(()),
         "Resume must bind instead of waiting for Startup"
     );
+    assert!(messages.iter().any(|message| matches!(
+        message,
+        StreamMessage::ProviderProcessResumed { session_id } if session_id == &id
+    )));
     assert_eq!(texts(&messages), ["NEW_SEED_REPLY"]);
     assert_eq!(fx.row(), Some(HostedState::Bound));
     assert_eq!(

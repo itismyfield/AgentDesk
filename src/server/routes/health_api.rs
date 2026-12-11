@@ -2,7 +2,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::{ConnectInfo, Path, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use poise::serenity_prelude::ChannelId;
@@ -19,6 +19,9 @@ use crate::services::{disk_monitor, health_diagnostics};
 use super::AppState;
 
 mod db_collection;
+mod discord_control;
+use discord_control::discord_control_endpoints_allowed;
+pub use discord_control::send_to_agent_handler;
 #[cfg(test)]
 mod db_deadline_tests;
 #[cfg(test)]
@@ -140,37 +143,6 @@ fn provider_deferred_hooks_backlog_recovered(
                 .as_str()
                 .is_some_and(crate::cli::doctor::startup::is_provider_deferred_hooks_backlog_reason)
         })
-}
-
-fn bearer_token_matches(config: &crate::config::Config, headers: &HeaderMap) -> bool {
-    let Some(expected_token) = config.server.auth_token.as_deref() else {
-        return false;
-    };
-    if expected_token.is_empty() {
-        return false;
-    }
-
-    let Some(supplied) = headers
-        .get(AUTHORIZATION)
-        .and_then(|header| header.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-    else {
-        return false;
-    };
-
-    crate::utils::auth::constant_time_token_eq(expected_token, supplied)
-}
-
-fn discord_control_endpoints_allowed(
-    config: &crate::config::Config,
-    peer_addr: Option<SocketAddr>,
-    headers: &HeaderMap,
-) -> bool {
-    if peer_addr.is_some_and(|addr| addr.ip().is_loopback()) {
-        return true;
-    }
-
-    bearer_token_matches(config, headers)
 }
 
 fn discord_send_caller_class(peer_addr: SocketAddr, headers: &HeaderMap) -> SendCallerClass {
@@ -316,54 +288,6 @@ fn registry_purge_decision(purge_requested: bool, repair_status: &str) -> Regist
     } else {
         RegistryPurgeDecision::Skip("repair_not_fully_applied")
     }
-}
-
-/// Build the `opencode` warm-pool diagnostics block: counts only, plus the redacted
-/// per-server array when `detailed`. `None` (field omitted) when no resident server exists.
-fn opencode_warm_pool_json(detailed: bool) -> Option<serde_json::Value> {
-    let snapshots = crate::services::opencode::warm_server_snapshots();
-    if snapshots.is_empty() {
-        return None;
-    }
-    let count = snapshots.len() as u64;
-    let active_sessions: u64 = snapshots.iter().map(|s| s.active_sessions as u64).sum();
-    let suspicious_count = snapshots
-        .iter()
-        .filter(|s| s.suspicious_active_leak)
-        .count() as u64;
-    let mut block = serde_json::json!({
-        "warm_server_count": count,
-        "warm_server_active_sessions": active_sessions,
-        "warm_server_suspicious_count": suspicious_count,
-    });
-    if detailed {
-        block["warm_servers"] =
-            serde_json::to_value(&snapshots).unwrap_or_else(|_| serde_json::json!([]));
-    }
-    Some(block)
-}
-
-/// `degraded_reasons` for the resident warm pool, distinct from the fresh-serve / MCP
-/// doctor checks.
-fn opencode_warm_pool_degraded_reasons() -> Vec<serde_json::Value> {
-    let snapshots = crate::services::opencode::warm_server_snapshots();
-    let mut reasons = Vec::new();
-    let suspicious = snapshots
-        .iter()
-        .filter(|s| s.suspicious_active_leak)
-        .count();
-    if suspicious > 0 {
-        reasons.push(serde_json::json!(format!(
-            "opencode_warm_server:suspicious_active_leak:{suspicious}"
-        )));
-    }
-    let stopped = snapshots.iter().filter(|s| !s.running).count();
-    if stopped > 0 {
-        reasons.push(serde_json::json!(format!(
-            "opencode_warm_server:stopped_resident:{stopped}"
-        )));
-    }
-    reasons
 }
 
 /// Fold worker recovery reasons into health for both `health_response` branches. Flapping
@@ -1107,47 +1031,6 @@ pub async fn rebind_inflight_handler(
 
     let body_str = String::from_utf8_lossy(&body);
     let (status_str, response_body) = health::handle_rebind_inflight(registry, &body_str).await;
-    let status = parse_status_code(status_str);
-    let json: serde_json::Value =
-        serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));
-    (status, Json(json)).into_response()
-}
-
-/// POST /api/discord/send-to-agent — role_id-based agent routing.
-///
-/// Auth and `ConnectInfo` requirements as for `send_handler`.
-pub async fn send_to_agent_handler(
-    State(state): State<AppState>,
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), &headers) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
-    }
-
-    let Some(registry) = state.health_registry.as_deref() else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
-    };
-
-    let body_str = String::from_utf8_lossy(&body);
-    let (status_str, response_body) =
-        crate::services::discord::outbound::send_to_agent::handle_send_to_agent(
-            registry,
-            state.pg_pool_ref(),
-            &body_str,
-        )
-        .await;
     let status = parse_status_code(status_str);
     let json: serde_json::Value =
         serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));

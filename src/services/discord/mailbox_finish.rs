@@ -4,7 +4,7 @@ use serenity::ChannelId;
 use std::sync::Arc;
 
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::registry_purge::{MailboxRefusal, retry_while_closed};
+use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ClearChannelResult, FinishTurnResult, HydratePendingQueueResult,
     TokenFinish,
@@ -407,6 +407,7 @@ async fn settle_clear(
             return nothing;
         }
     };
+    super::queue_io::clear_discarded_early(shared, channel_id, &result.discarded_message_ids).await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if result.persistence.failed.contains(&"native_input") {
         return result;
@@ -420,12 +421,10 @@ async fn settle_clear(
     result
 }
 
-/// Hands accepted work back to the channel's actor, replaying it while a purge-closed one refuses.
-/// A refusal that outlasts the retries is an error, not an empty merge counted as duplicates.
 pub async fn restitution<Fut>(
     shared: &SharedData,
     channel_id: ChannelId,
-    op: impl FnMut(ChannelMailboxHandle) -> Fut,
+    op: impl FnOnce(ChannelMailboxHandle) -> Fut,
 ) -> HydratePendingQueueResult
 where
     Fut: std::future::Future<Output = Result<HydratePendingQueueResult, MailboxRefusal>>,
@@ -435,26 +434,21 @@ where
         .unwrap_or_else(legacy_restitution_refusal)
 }
 
-/// Retry closed actors before returning a typed refusal, retaining the actor's response.
 pub async fn try_restitution<Fut>(
     shared: &SharedData,
     channel_id: ChannelId,
-    op: impl FnMut(ChannelMailboxHandle) -> Fut,
+    op: impl FnOnce(ChannelMailboxHandle) -> Fut,
 ) -> Result<HydratePendingQueueResult, MailboxRefusal>
 where
     Fut: std::future::Future<Output = Result<HydratePendingQueueResult, MailboxRefusal>>,
 {
-    match retry_while_closed(channel_id, || Some(shared.mailbox(channel_id)), op).await {
-        Some((_, result)) => result,
-        None => Err(MailboxRefusal::Unreachable),
-    }
+    shared.mailboxes.with_current_mailbox(channel_id, op).await
 }
 
-/// Preserve legacy defaults and the exhausted-Closed error for existing callers.
 pub fn legacy_restitution_refusal(refusal: MailboxRefusal) -> HydratePendingQueueResult {
     match refusal {
         MailboxRefusal::Closed => HydratePendingQueueResult {
-            persistence_error: Some("mailbox still purge-closed after retries".to_string()),
+            persistence_error: Some("mailbox refused restitution after purge".to_string()),
             ..Default::default()
         },
         MailboxRefusal::Unreachable => HydratePendingQueueResult::default(),

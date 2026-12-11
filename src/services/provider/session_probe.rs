@@ -229,7 +229,6 @@ fn observe_host_liveness(session: HostSessionRef<'_>) -> SessionLiveness {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionProbeRefusal {
     /// The provider keeps its legacy tmux alias only.
-    LegacyTmuxOnly(ProviderKind),
     /// No bool probe exists for this host; the caller defers instead of
     /// assuming death.
     Unobservable(Option<HostKind>),
@@ -244,9 +243,6 @@ impl SessionProbe {
         provider: ProviderKind,
         runtime_kind: Option<RuntimeHandoffKind>,
     ) -> Result<Self, SessionProbeRefusal> {
-        if provider == ProviderKind::Qwen && !matches!(target, SessionProbeTarget::Tmux(_)) {
-            return Err(SessionProbeRefusal::LegacyTmuxOnly(provider));
-        }
         match target {
             SessionProbeTarget::Tmux(name) => {
                 let legacy = Self::tmux_with_runtime(name.clone(), provider, runtime_kind);
@@ -422,23 +418,5 @@ mod tests {
             poll(HostLiveness::DeadOrAbsent),
             crate::services::provider::ReadOutputResult::SessionDied { .. }
         ));
-    }
-
-    #[test]
-    fn qwen_common_probe_keeps_the_legacy_tmux_alias_only() {
-        let refused = [
-            resolved_herdr("session-probe-qwen"),
-            SessionProbeTarget::Unknown,
-            SessionProbeTarget::Process("session-probe-qwen".to_string()),
-        ];
-        for target in refused {
-            let result = SessionProbe::for_target(&target, ProviderKind::Qwen, None).err();
-            assert_eq!(
-                result,
-                Some(SessionProbeRefusal::LegacyTmuxOnly(ProviderKind::Qwen)),
-                "{target:?}"
-            );
-        }
-        assert!(SessionProbe::for_target(&tmux(""), ProviderKind::Qwen, None).is_ok());
     }
 }

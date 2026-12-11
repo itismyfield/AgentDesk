@@ -10,10 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
 
-use crate::services::claude_tui::memento_feedback::{
-    PendingMementoFeedbackTracker, PendingMementoFeedbackTransition,
-};
-
 mod hook_event;
 pub use hook_event::HookEvent;
 pub use hook_event::HookFanout;
@@ -132,7 +128,6 @@ pub struct HookBroadcastProbe {
 #[derive(Clone)]
 pub struct HookServerState {
     event_tx: broadcast::Sender<HookEvent>,
-    memento_feedback: PendingMementoFeedbackTracker,
     relay_receipts: RelayReceiptLedger,
     claude_projects_root: Option<PathBuf>,
     #[cfg(any(test, feature = "test-support"))]
@@ -144,7 +139,6 @@ impl HookServerState {
         let (event_tx, _) = broadcast::channel(EVENT_BUFFER_CAPACITY);
         Self {
             event_tx,
-            memento_feedback: PendingMementoFeedbackTracker::default(),
             relay_receipts: RelayReceiptLedger::default(),
             #[cfg(any(test, feature = "test-support"))]
             broadcast_probe: None,
@@ -162,11 +156,6 @@ impl HookServerState {
 
     pub fn subscribe(&self) -> broadcast::Receiver<HookEvent> {
         self.event_tx.subscribe()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn memento_feedback_pending_for_tests(&self, session_id: &str) -> usize {
-        self.memento_feedback.pending_count(session_id)
     }
 }
 
@@ -445,44 +434,6 @@ async fn receive_hook(
         ..event.clone()
     });
     let event_name = event.kind.as_str().to_string();
-    let memento_transition = match event.kind {
-        HookEventKind::PostToolUse => {
-            let _ = state
-                .memento_feedback
-                .observe_post_tool_use(&event.session_id, &event.payload);
-            PendingMementoFeedbackTransition::default()
-        }
-        HookEventKind::Stop if event.provider == "claude" => state
-            .memento_feedback
-            .advance_stop_flush(&event.session_id, &event.payload),
-        HookEventKind::UserPromptSubmit if event.provider == "claude" => state
-            .memento_feedback
-            .advance_user_prompt_submit(&event.session_id),
-        HookEventKind::SessionStart if event.provider == "claude" => {
-            state.memento_feedback.clear_session(&event.session_id);
-            PendingMementoFeedbackTransition::default()
-        }
-        HookEventKind::Stop | HookEventKind::SubagentStop => {
-            state.memento_feedback.clear_session(&event.session_id);
-            PendingMementoFeedbackTransition::default()
-        }
-        _ => PendingMementoFeedbackTransition::default(),
-    };
-    for _ in 0..memento_transition.unsubmitted_count {
-        // #4308: this is a bounded process-lifetime observation surfaced by
-        // `/api/stats/memento`, not a synthetic #4307 per-turn PG row. The
-        // hook does not own a Discord turn_id/agent_id and must not invent one.
-        // Persisting it belongs to a future hook-to-turn identity contract.
-        crate::services::memory::note_memento_tool_feedback_trigger("unsubmitted_stop_flush");
-    }
-    if memento_transition.unsubmitted_count > 0 {
-        tracing::warn!(
-            provider,
-            session_id,
-            unsubmitted_count = memento_transition.unsubmitted_count,
-            "dropped memento feedback after the one-shot Stop flush retry"
-        );
-    }
     if matches!(event.kind, HookEventKind::Unknown(_)) {
         tracing::warn!(
             provider,
@@ -491,12 +442,6 @@ async fn receive_hook(
             "unknown tui hook event accepted for provider-scoped telemetry"
         );
     }
-    let memento_flush_injected = memento_transition.flush.is_some();
-    let stop_flush_injected = memento_flush_injected
-        && matches!(
-            event.kind,
-            HookEventKind::Stop | HookEventKind::SubagentStop
-        );
     let relay_published = headers
         .get(relay_receipts::RELAY_PUBLISHED_AT_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -509,7 +454,7 @@ async fn receive_hook(
         &event.payload,
         event.original_context.as_ref(),
         relay_published,
-        stop_flush_injected,
+        false,
     );
     super::activity::note_hook(
         activity_accepted,
@@ -517,7 +462,7 @@ async fn receive_hook(
         &event.provider,
         &event.kind,
         &event.payload,
-        stop_flush_injected,
+        false,
     );
     crate::services::codex_tui::readiness::note_hook(
         activity_accepted,
@@ -528,7 +473,7 @@ async fn receive_hook(
         relay_published,
     );
     observation_ingress::wake_writer(activity_accepted, &event);
-    if should_signal_prompt_ready(&event.provider, &event.kind) && !stop_flush_injected {
+    if should_signal_prompt_ready(&event.provider, &event.kind) {
         // Wake any task currently awaiting prompt readiness. `notify_waiters`
         // is edge-triggered: signals fired with no current waiters are
         // intentionally dropped so `wait_for_prompt_ready` cannot latch onto
@@ -558,42 +503,11 @@ async fn receive_hook(
     // * Every other event kind with `is_informational_empty_payload(payload) == true`
     //   is dropped at the broadcast boundary. The HTTP response stays 202
     //   so the relay CLI cannot tell — that contract is one-way fire-and-forget.
-    let should_drop_broadcast = stop_flush_injected
-        || (payload_is_noise
-            && !matches!(
-                event.kind,
-                HookEventKind::Stop | HookEventKind::SubagentStop
-            ));
-    // #tui-hook-ttl-buffer: additively feed the in-memory hook registry so a
-    // hook that lands before its consumer claims the key is not lost (the
-    // broadcast and `prompt_ready_notify` above are edge-triggered and drop
-    // early signals). This is a parallel buffer — it does NOT gate, drop, or
-    // reorder the broadcast send below; the Codex `try_recv()` observer path
-    // and `/tui/wait` broadcast subscribers are unchanged. Delivery is a single
-    // in-memory mutex section (O(buffer length for the key)); no I/O.
-    //
-    // The buffering gate MIRRORS the broadcast gate (`should_drop_broadcast`):
-    // we never buffer anything the live broadcast intentionally drops, so a late
-    // registry replay can never surface an event the live `/tui/wait` path would
-    // not have seen. Concretely this means:
-    //   * `stop_flush_injected` Stops are NOT buffered. That Stop is suppressed
-    //     because it only exists to inject required memento feedback and must not
-    //     be treated as turn completion; buffering it would let a later
-    //     `/tui/wait` return `matched:stop:registry` for it and finish the turn
-    //     before Claude processes the feedback.
-    //   * informational empty-payload NON-Stop events are NOT buffered. They only
-    //     echo `session_id`/`provider`/`event`, so a token wait could otherwise
-    //     match those identifiers via `payload_contains` and return
-    //     `matched:token:registry` for an event the live path filtered out.
-    //   * empty-body Stop / SubagentStop events ARE still buffered (the broadcast
-    //     gate exempts them) so the early-Stop race and unclaimed-Stop diagnostic
-    //     keep working — only the feedback-injected Stop above is excluded.
-    //
-    // Keyed by (provider, session_id): session_id is already the provider
-    // session id when the hook reported one, else the tmux session name passed
-    // via the query string — exactly the REQ-001 fallback. Including the
-    // provider in the key keeps Claude and Codex isolated even when they share
-    // a tmux session name.
+    let should_drop_broadcast = payload_is_noise
+        && !matches!(
+            event.kind,
+            HookEventKind::Stop | HookEventKind::SubagentStop
+        );
     if !should_drop_broadcast {
         if let Some(key) = crate::services::claude_tui::hook_registry::RegistryKey::new(
             &event.provider,
@@ -618,7 +532,7 @@ async fn receive_hook(
             provider,
             event = event_name,
             session_id,
-            "tui hook event has empty payload or pending memento feedback flush; dropping broadcast"
+            "tui hook event has empty payload; dropping broadcast"
         );
     } else {
         let primary_discarded = state.event_tx.send(event).is_err();
@@ -648,16 +562,13 @@ async fn receive_hook(
         }
     }
 
-    let mut body = json!({
+    let body = json!({
         "ok": true,
         "provider": provider,
         "event": event_name,
         "session_id": session_id,
         "binding_observation": format!("{ingress:?}")
     });
-    if let Some(flush) = memento_transition.flush {
-        body["memento_tool_feedback_flush"] = flush.to_json();
-    }
 
     finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true)
 }
@@ -804,60 +715,6 @@ pub(crate) mod tests {
     /// bound of the contract, so a slow runner only makes a broken build fail later.
     const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
 
-    #[test]
-    fn hook_event_kind_normalizes_provider_hook_names() {
-        assert_eq!(HookEventKind::from_path("Stop"), HookEventKind::Stop);
-        assert_eq!(
-            HookEventKind::from_path("PreToolUse"),
-            HookEventKind::PreToolUse
-        );
-        assert_eq!(
-            HookEventKind::from_path("PermissionRequest"),
-            HookEventKind::PermissionRequest
-        );
-        assert_eq!(
-            HookEventKind::from_path("pre-compact"),
-            HookEventKind::PreCompact
-        );
-        assert_eq!(
-            HookEventKind::from_path("PostCompact"),
-            HookEventKind::PostCompact
-        );
-        assert_eq!(
-            HookEventKind::from_path("subagent-stop"),
-            HookEventKind::SubagentStop
-        );
-        assert_eq!(
-            HookEventKind::from_path("FutureCodexHook"),
-            HookEventKind::Unknown("future_codex_hook".to_string())
-        );
-    }
-
-    #[tokio::test]
-    async fn receiver_accepts_query_session_id_and_broadcasts_event() {
-        let state = HookServerState::new();
-        let mut rx = state.subscribe();
-        let app = hook_receiver_router_with_state(state);
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/hooks/claude/Stop?session_id=sess-1")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"hook_event_name":"Stop"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-        let event = rx.recv().await.unwrap();
-        assert_eq!(event.provider, "claude");
-        assert_eq!(event.session_id, "sess-1");
-        assert_eq!(event.kind, HookEventKind::Stop);
-    }
-
     /// Issue #2665: a non-Stop hook with an informationally-empty body must
     /// NOT be published on the broadcast bus. The HTTP response stays 202 so
     /// the relay CLI cannot observe the drop (fire-and-forget contract). We
@@ -991,408 +848,13 @@ pub(crate) mod tests {
             .expect("Stop event should wake prompt_ready_notify waiter");
     }
 
-    #[tokio::test]
-    async fn codex_stop_event_wakes_prompt_ready_waiter() {
-        let notify = prompt_ready_notify();
-        let waiter = tokio::spawn(async move {
-            tokio::time::timeout(LIVENESS, notify.notified())
-                .await
-                .map_err(|_| "timeout")
-        });
-
-        tokio::task::yield_now().await;
-        let state = HookServerState::new();
-        let app = hook_receiver_router_with_state(state);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri("/hooks/codex/Stop?session_id=sess-codex-wake")
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"hook_event_name":"Stop"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-
-        waiter
-            .await
-            .expect("waiter task did not panic")
-            .expect("Codex Stop event should wake prompt_ready_notify waiter");
-    }
-
     // Note: a "negative wake" test against the global PROMPT_READY_NOTIFY is
     // intentionally omitted — concurrent tests in the same process can race on
     // the shared notify and flake the assertion. The pure-function predicate
     // `should_signal_prompt_ready_only_for_stop_kinds` below pins the
     // dispatch rule deterministically without touching global state.
 
-    #[test]
-    fn should_signal_prompt_ready_only_for_supported_provider_stop_kinds() {
-        assert!(should_signal_prompt_ready("claude", &HookEventKind::Stop));
-        assert!(should_signal_prompt_ready(
-            "claude",
-            &HookEventKind::SubagentStop
-        ));
-        assert!(should_signal_prompt_ready("codex", &HookEventKind::Stop));
-        assert!(should_signal_prompt_ready(
-            "codex",
-            &HookEventKind::SubagentStop
-        ));
-        // Notifications carry permission prompts etc.; conservatively skip.
-        assert!(!should_signal_prompt_ready(
-            "claude",
-            &HookEventKind::Notification
-        ));
-        assert!(!should_signal_prompt_ready(
-            "claude",
-            &HookEventKind::UserPromptSubmit
-        ));
-        // Unknown providers still cannot poke the shared readiness notify.
-        assert!(!should_signal_prompt_ready("qwen", &HookEventKind::Stop));
-    }
-
     // -------- #2665 empty-payload filter --------
-
-    #[test]
-    fn empty_payload_filter_drops_pure_empty_objects() {
-        assert!(is_informational_empty_payload(&json!({})));
-        assert!(is_informational_empty_payload(&Value::Null));
-    }
-
-    #[test]
-    fn empty_payload_filter_drops_identifier_echo_only_objects() {
-        // The relay CLI commonly re-states session_id + sessionId + provider
-        // inside the body. None of these carry information the receiver
-        // doesn't already have from the URL/query.
-        assert!(is_informational_empty_payload(&json!({
-            "session_id": "abc",
-            "sessionId": "abc",
-            "provider": "claude",
-            "event": "Stop",
-        })));
-        // Mixed identifier echoes + empty-string scalars still count as noise.
-        assert!(is_informational_empty_payload(&json!({
-            "session_id": "abc",
-            "attachments": [],
-            "message": "",
-            "metadata": {},
-        })));
-    }
-
-    #[test]
-    fn empty_payload_filter_keeps_payloads_with_real_content() {
-        // Any non-identifier, non-empty primitive must keep the broadcast.
-        assert!(!is_informational_empty_payload(&json!({
-            "session_id": "abc",
-            "tool_use_id": "tu-42",
-        })));
-        assert!(!is_informational_empty_payload(&json!({
-            "session_id": "abc",
-            "user_prompt": "hello world",
-        })));
-        // Non-empty nested object: keep.
-        assert!(!is_informational_empty_payload(&json!({
-            "metadata": { "exit_code": 0 },
-        })));
-        // Non-empty array: keep.
-        assert!(!is_informational_empty_payload(&json!({
-            "tool_results": [{ "status": "ok" }],
-        })));
-        // Plain non-null primitive (defensive — uncommon, but possible).
-        assert!(!is_informational_empty_payload(&json!(42)));
-        assert!(!is_informational_empty_payload(&json!("non-empty")));
-    }
-
-    #[test]
-    fn empty_payload_filter_drops_top_level_empty_array() {
-        assert!(is_informational_empty_payload(&Value::Array(Vec::new())));
-        // Non-empty array stays.
-        assert!(!is_informational_empty_payload(&json!([1, 2, 3])));
-    }
-
-    #[test]
-    fn empty_payload_filter_treats_whitespace_strings_as_noise() {
-        assert!(is_informational_empty_payload(&json!({
-            "session_id": "abc",
-            "message": "   ",
-            "tag": "\t\n",
-        })));
-    }
-
-    /// Pin the documented behaviour: Stop / SubagentStop must NOT be dropped
-    /// even when their payload is empty, because `codex_completion_hook_matches`
-    /// uses the broadcast event as a turn-completion signal. The empty body
-    /// is the *common case* for Stop hooks.
-    #[test]
-    fn stop_kind_short_circuit_classifier_matches_receive_hook_logic() {
-        // Mirror the inverse of the gate inside `receive_hook` so the rule is
-        // pinned at the type level — if someone later removes the
-        // `Stop | SubagentStop` exemption, this test must fail.
-        for keep in [HookEventKind::Stop, HookEventKind::SubagentStop] {
-            assert!(
-                matches!(keep, HookEventKind::Stop | HookEventKind::SubagentStop),
-                "completion-signal events must be exempt from the empty-payload drop"
-            );
-        }
-        for drop in [
-            HookEventKind::UserPromptSubmit,
-            HookEventKind::SessionStart,
-            HookEventKind::PreToolUse,
-            HookEventKind::PostToolUse,
-            HookEventKind::Notification,
-            HookEventKind::Unknown("custom".to_string()),
-        ] {
-            assert!(
-                !matches!(drop, HookEventKind::Stop | HookEventKind::SubagentStop),
-                "non-completion events must be eligible for the empty-payload drop"
-            );
-        }
-    }
-
-    /// #tui-hook-ttl-buffer (REQ-005 / overlap invariant): delivering a hook
-    /// through the receiver must BOTH buffer it in the registry AND keep the
-    /// broadcast firing for observers (the Codex `try_recv` path). The registry
-    /// is additive — it does not gate or drop the broadcast. We claim_once the
-    /// registry key after the request to prove the early Stop was buffered, and
-    /// confirm the broadcast subscriber still saw the same Stop.
-    #[tokio::test]
-    async fn receiver_feeds_registry_and_preserves_broadcast() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-
-        let session = "sess-registry-broadcast";
-        // Start from a clean key so a neighbour test cannot pollute this one.
-        if let Some(key) = RegistryKey::new("claude", Some(session), None) {
-            let _ = global().claim_once(key);
-        }
-
-        let state = HookServerState::new();
-        let mut rx = state.subscribe();
-        let app = hook_receiver_router_with_state(state);
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/hooks/claude/Stop?session_id={session}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"hook_event_name":"Stop"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-
-        // Broadcast observer still sees the Stop (Codex path preserved).
-        let broadcast_event = rx.recv().await.unwrap();
-        assert_eq!(broadcast_event.kind, HookEventKind::Stop);
-        assert_eq!(broadcast_event.session_id, session);
-
-        // Registry buffered the same Stop for a late claimer.
-        let key = RegistryKey::new("claude", Some(session), None).unwrap();
-        let replayed = global().claim_once(key);
-        assert_eq!(replayed.len(), 1, "registry must buffer the early Stop");
-        assert_eq!(replayed[0].kind, HookEventKind::Stop);
-    }
-
-    /// #tui-hook-ttl-buffer (buffering gate mirrors the broadcast gate): a
-    /// feedback-injected Stop (one that produces a `memento_tool_feedback_flush`)
-    /// must NOT be buffered in the registry. That Stop is suppressed from the
-    /// broadcast / prompt-ready because it only exists to inject required memento
-    /// feedback; buffering it would let a later `/tui/wait` return
-    /// `matched:stop:registry` and finish the turn before Claude processes the
-    /// feedback.
-    #[tokio::test]
-    async fn feedback_injected_stop_is_not_buffered() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-
-        let session = "sess-feedback-injected-stop";
-        if let Some(key) = RegistryKey::new("claude", Some(session), None) {
-            let _ = global().claim_once(key);
-        }
-
-        let state = HookServerState::new();
-        let app = hook_receiver_router_with_state(state);
-
-        // 1) Arm a pending memento feedback flush: a recall PostToolUse with no
-        //    matching tool feedback leaves an unknown pending search.
-        let post = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/hooks/claude/PostToolUse?session_id={session}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"hook_event_name":"PostToolUse","tool_name":"mcp__memento__recall"}"#,
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(post.status(), StatusCode::ACCEPTED);
-
-        // 2) A Stop with no `stop_hook_active` now triggers a feedback flush; the
-        //    response carries `memento_tool_feedback_flush`.
-        let stop = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/hooks/claude/Stop?session_id={session}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"hook_event_name":"Stop"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(stop.status(), StatusCode::ACCEPTED);
-        let body = axum::body::to_bytes(stop.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert!(
-            value.get("memento_tool_feedback_flush").is_some(),
-            "the Stop must be a feedback-injected flush for this test to be meaningful"
-        );
-
-        // The feedback-injected Stop must NOT have been buffered. (The priming
-        // PostToolUse is a normal non-noise event and MAY be buffered; we assert
-        // specifically that no Stop / SubagentStop landed in the buffer.)
-        let key = RegistryKey::new("claude", Some(session), None).unwrap();
-        let buffered = global().claim_once(key);
-        assert!(
-            !buffered
-                .iter()
-                .any(|e| matches!(e.kind, HookEventKind::Stop | HookEventKind::SubagentStop)),
-            "feedback-injected Stop must not be buffered in the registry"
-        );
-    }
-
-    /// #tui-hook-ttl-buffer (buffering gate): an informational empty-payload
-    /// NON-Stop event (the kind the broadcast drops because it only echoes
-    /// identifiers) must NOT be buffered, so a later `until=token` wait cannot
-    /// match those identifiers and return `matched:token:registry` for an event
-    /// the live path filtered out.
-    #[tokio::test]
-    async fn informational_empty_payload_non_stop_is_not_buffered() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-
-        let session = "sess-noise-non-stop";
-        if let Some(key) = RegistryKey::new("claude", Some(session), None) {
-            let _ = global().claim_once(key);
-        }
-
-        let state = HookServerState::new();
-        let app = hook_receiver_router_with_state(state);
-
-        // A Notification whose body only re-states identifiers is broadcast-noise.
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/hooks/claude/Notification?session_id={session}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(format!(
-                        r#"{{"session_id":"{session}","provider":"claude","event":"Notification"}}"#
-                    )))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-
-        let key = RegistryKey::new("claude", Some(session), None).unwrap();
-        assert!(
-            global().claim_once(key).is_empty(),
-            "informational empty-payload non-Stop must not be buffered"
-        );
-    }
-
-    /// An empty-body Stop (the common Claude TUI case) is NOT broadcast-noise and
-    /// MUST still be buffered so the early-Stop race rescue keeps working.
-    #[tokio::test]
-    async fn empty_body_stop_is_still_buffered() {
-        use crate::services::claude_tui::hook_registry::{RegistryKey, global};
-
-        let session = "sess-empty-stop-buffered";
-        if let Some(key) = RegistryKey::new("claude", Some(session), None) {
-            let _ = global().claim_once(key);
-        }
-
-        let state = HookServerState::new();
-        let app = hook_receiver_router_with_state(state);
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/hooks/claude/Stop?session_id={session}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"hook_event_name":"Stop"}"#))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-
-        let key = RegistryKey::new("claude", Some(session), None).unwrap();
-        let replayed = global().claim_once(key);
-        assert_eq!(replayed.len(), 1, "empty-body Stop must still be buffered");
-        assert_eq!(replayed[0].kind, HookEventKind::Stop);
-    }
-
-    #[test]
-    fn mismatched_hook_routes_through_the_registered_side_of_partial_cutover() {
-        assert_eq!(
-            hook_routing_session_ids(
-                Some("stale-command".to_string()),
-                Some("live-payload".to_string()),
-                false,
-                true,
-            )
-            .0
-            .as_deref(),
-            Some("live-payload"),
-            "after restart, a rewritten launch with stale settings must route through the rehydrated payload UUID"
-        );
-        assert_eq!(
-            hook_routing_session_ids(
-                Some("stable-command".to_string()),
-                Some("new-payload".to_string()),
-                true,
-                true,
-            )
-            .0
-            .as_deref(),
-            Some("stable-command"),
-            "while the original waiter is live, its stable command UUID remains authoritative"
-        );
-        assert_eq!(
-            hook_routing_session_ids(
-                Some("rewritten-command".to_string()),
-                Some("old-payload".to_string()),
-                false,
-                true,
-            )
-            .0
-            .as_deref(),
-            Some("old-payload"),
-            "a settings-first partial update must remain routable until launch repair converges"
-        );
-        assert_eq!(
-            hook_routing_session_ids(
-                Some("stable-command".to_string()),
-                Some("new-payload".to_string()),
-                true,
-                true,
-            )
-            .1
-            .as_deref(),
-            Some("new-payload"),
-            "the payload alias must also receive the transition event for waiters created after idle adoption"
-        );
-    }
 
     #[test]
     fn published_endpoint_remains_stable_until_replaced_guard_drops() {

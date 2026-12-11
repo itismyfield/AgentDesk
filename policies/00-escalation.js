@@ -72,47 +72,13 @@ function escalateToManualIntervention(cardId, reason, options) {
   }
 
   agentdesk.log.warn("[manual-intervention] Card " + cardId + " requires manual decision: " + reason);
-  if (!opts.skipEscalate) {
-    escalate(cardId, reason);
-  }
+  escalate(cardId, reason);
 }
 
-function getConfiguredChannelTarget(configKey, purpose) {
-  var ch = agentdesk.config.get(configKey);
-  if (!ch) {
-    agentdesk.log.warn("[notify] No " + configKey + " configured, skipping " + purpose);
-    return null;
-  }
-  return "channel:" + ch;
-}
-
-// #5716: agentdesk.message.queue never throws — it returns {ok:true,id} or
-// {error:"..."} (src/engine/ops/message_ops.rs message_queue_raw). Callers that
-// ignore it report a delivery that never happened, so enqueue failure must
-// surface as false here.
-function queuedOk(result) {
-  return !!(result && result.ok === true);
-}
-
-// #5993: the human-alert channel is retired. The message itself goes to the
-// policy log at WARN, so callers keep their signal without a Discord target.
-// Returns true: the WARN reached the only human-alert surface left, so a create-PR handoff falling
-// back here settles instead of being re-swept; only a failed deadlock-channel enqueue is false.
+// Keep the human-alert signal in the policy log.
 function notifyHumanAlert(message, source) {
   agentdesk.log.warn("[human-alert] (" + (source || "system") + ") " + message);
   return true;
-}
-
-function getDeadlockManagerChannel() {
-  return getConfiguredChannelTarget("deadlock_manager_channel_id", "deadlock alert");
-}
-
-function notifyDeadlockManager(message, source) {
-  var target = getDeadlockManagerChannel();
-  if (target) {
-    return queuedOk(agentdesk.message.queue(target, message, "announce", source || "system"));
-  }
-  return notifyHumanAlert(message, source || "system");
 }
 
 function loopGuardNowIso() {
@@ -286,7 +252,7 @@ function flushEscalations() {
 
 // #3335: this file is a shared helper library (evaluated first via the 00-
 // prefix so escalate()/flushEscalations()/escalateToManualIntervention() are
-// globals for timeouts/ci-recovery/kanban-rules/review-automation). Register
+// globals for timeouts/ci-recovery/kanban-rules). Register
 // a hook-less policy so the loader stops logging a load failure at every boot.
 agentdesk.registerPolicy({
   name: "escalation-helpers",

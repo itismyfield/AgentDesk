@@ -16,7 +16,7 @@ O·Unknown 도달 채널에서 startup reclaim(E1)과 orphan drain(E2)이 어떤
 | `Active`, `ExtentOf` | `delete_ownership.rs:50-60`(extent_for), `:76-93`(delete_permitted) |
 | `CheckHead` / `CheckIf` / `CheckTail` | `delete_ownership.rs:115-133` / `:135-151` / `:154-183` |
 | `E1Plan` | `startup_reclaim.rs:116-177`(스캔 계획), `:280-349`(정리), 마지막 판정 `:312-321` |
-| `E2Snap` | `status_panel_orphan_store.rs:851`(접힌 첫 읽기, `inflight.rs:893`), `:890`(기존 판정), 마지막 판정 `:893-903` |
+| `E2Snap` | `status_panel_orphan_store.rs`의 `drain_with`(접힌 첫 읽기 `load_inflight_state`, 기존 판정, 삭제 직전 마지막 판정) |
 | `GateRelease`(E4E5, 바꾸지 않음) | `placeholder_controller/queued_card_gate.rs:113-165` |
 | `Publish` 인계 쌍 | PS→IF, PS→RA, IF→BN(`turn_bridge/followup_requeue/attempt.rs:16-28`), BN→IF(`intake_turn/placeholder_handoff.rs:48`), IF→QCm(`intake_turn/race_loss.rs:411-413`), QCm→IF, QCm→QCd, IF→AM, IF→TM |
 | `Restart` | TM·RA 소실, QCm은 QCd에서 다시 읽음 |

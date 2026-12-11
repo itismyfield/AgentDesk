@@ -151,3 +151,18 @@ fn a_corrupt_record_does_not_hide_a_valid_end() {
     assert_eq!(read_durable(root.path(), good.channel).unwrap(), [good]);
     assert_eq!(fs::read(corrupt).unwrap(), bytes);
 }
+
+#[test]
+fn failed_first_write_can_be_retried_without_an_end_or_duplicate() {
+    let root = tempfile::tempdir().unwrap();
+    let witness = witness(root.path(), "end");
+    let failure = fault::plant(root.path(), Step::Write, io::ErrorKind::StorageFull, None);
+    assert!(append(root.path(), &witness).is_err());
+    assert!(read(root.path(), witness.channel).unwrap().is_empty());
+    drop(failure);
+    assert_eq!(append(root.path(), &witness), Ok(Appended::Durable));
+    assert_eq!(
+        read_durable(root.path(), witness.channel).unwrap(),
+        [witness]
+    );
+}

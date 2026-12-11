@@ -6,8 +6,8 @@ use axum::{
 use super::super::{
     ApiRouter, AppState, auto_queue, cluster, cron_api, dispatched_sessions, dispatches, docs,
     e2e_control, health_api, maintenance, message_outbox, messages, pipeline,
-    prompt_manifest_retention, protected_api_domain, provider_cli_api, queue_api, routines,
-    scheduled_messages, skills_api,
+    prompt_manifest_retention, protected_api_domain, provider_cli_api, public_api_domain,
+    queue_api, routines, scheduled_messages, skills_api,
 };
 
 // Category: dispatches, queue, and ops
@@ -277,6 +277,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             ),
         state.clone(),
     );
+    let router = router.merge(public_api_domain(Router::new().route(
+        "/routines/{id}/hook/{token}",
+        post(routines::routine_hook).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+    )));
     // Keep this branch below the ordinary route chain so disabled boots expose no
     // method router or body extractor for any /e2e/discord path.
     if crate::services::discord::e2e_control::enabled() {
