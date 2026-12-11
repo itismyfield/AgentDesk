@@ -545,7 +545,6 @@ fn a_supersession_from_another_generation_is_refused() {
 #[cfg(unix)]
 mod store {
     use std::sync::Arc;
-    use std::time::Duration;
 
     use super::*;
     use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
@@ -553,6 +552,7 @@ mod store {
         Gate, Plan, Watch,
     };
     use crate::services::discord::runtime_store::rename_fault::Armed;
+    use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 
     fn owned_root() -> (tempfile::TempDir, OwnedRuntimeRoot, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -660,7 +660,7 @@ mod store {
         );
         let epoch = store.settlement().epoch();
         let late = store.apply(epoch, on("a", Command::MarkKeyed)).unwrap();
-        assert!(gate.wait_entered(Duration::from_secs(30)));
+        assert!(gate.wait_entered(WAIT_CAP));
 
         let closing = std::thread::spawn(move || drop(store));
         assert!(matches!(
@@ -668,7 +668,7 @@ mod store {
             Err(StoreError::PredecessorLive)
         ));
         gate.release();
-        closing.join().unwrap();
+        join_within(closing, WAIT_CAP);
         drop(watch);
 
         let successor = open(&root, Budget::default()).unwrap();
