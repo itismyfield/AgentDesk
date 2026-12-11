@@ -222,6 +222,18 @@ async fn thread_launch_decision_table_pg() {
             "{entry} before any cached judgement"
         );
 
+        if entry == "ProbeFailed" {
+            let observation =
+                turn_host::for_observation(Some(&pool), &provider, channel, Some(&key));
+            let turn = turn_host::for_turn(Some(&pool), &provider, channel, Some(&key));
+            assert!(matches!(observation.await, turn_host::TurnHost::Tmux));
+            assert!(matches!(turn.await, turn_host::TurnHost::Tmux));
+            assert_eq!(
+                facts.judge(&provider),
+                ThreadLaunch::Hold(HoldReason::Execution("tmux probe failed".into())),
+            );
+        }
+
         if entry == "NewThread" {
             assert_eq!(
                 classify(facts.judge_with_fresh_policy(&ProviderKind::Codex, true)),
