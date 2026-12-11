@@ -435,3 +435,113 @@ async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_
     pool.close().await;
     fixture.drop().await;
 }
+
+#[tokio::test]
+async fn postgres_campaign_patch_refuses_blocked_without_wait_or_due_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        "/campaigns",
+        Some(document(false)),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let due = "2999-01-01T00:00:00Z";
+    let wait = json!({"kind": "node", "ref": "second"});
+    for body in [
+        json!({"expected_revision": 1, "status": "blocked"}),
+        json!({"expected_revision": 1, "status": "blocked", "wait": wait}),
+        json!({"expected_revision": 1, "status": "blocked", "due_at": due}),
+    ] {
+        let (status, refused) = patch(&app, "first", body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("node first blocked requires wait and due_at"),
+            "{refused}"
+        );
+    }
+    for wait in [
+        json!({"kind": "node", "ref": "first"}),
+        json!({"kind": "node", "ref": "absent"}),
+        json!({"kind": "deploy", "ref": "not-a-sha"}),
+        json!({"kind": "decision", "ref": "decision-1"}),
+        json!({"kind": "time", "ref": "tomorrow"}),
+        json!({"kind": "issue", "ref": "owner/repo#1"}),
+        json!({"kind": "human", "ref": "two\nlines"}),
+    ] {
+        let body =
+            json!({"expected_revision": 1, "status": "blocked", "wait": wait, "due_at": due});
+        assert_eq!(
+            patch(&app, "first", body).await.0,
+            StatusCode::BAD_REQUEST,
+            "{wait}"
+        );
+    }
+    let (status, saved) = patch(
+        &app,
+        "first",
+        json!({"expected_revision": 1, "status": "blocked", "due_at": due,
+               "wait": {"kind": "issue", "ref": "http://github.com/Owner/Repo/issues/7/"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let node = &saved["campaign"]["nodes"][0];
+    assert_eq!(
+        node["wait"],
+        json!({"kind": "issue", "ref": "https://github.com/Owner/Repo/issues/7"})
+    );
+    assert_eq!(node["due_at"], due);
+    let (status, saved) = patch(
+        &app,
+        "first",
+        json!({"expected_revision": 2, "status": "running"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let node = &saved["campaign"]["nodes"][0];
+    assert_eq!(node["wait"], Value::Null, "leaving blocked clears the wait");
+    assert_eq!(node["due_at"], due);
+
+    let checks = json!([{"kind": "ci", "cmd": "gh run view --exit-status", "due_h": 2},
+                        {"kind": "log", "cmd": "grep relay-ok dcserver.log", "due_h": 24}]);
+    for body in [
+        json!({"expected_revision": 3, "phase": "deploy_check"}),
+        json!({"expected_revision": 3, "phase": "deploy_check", "head_sha": "abc1234"}),
+        json!({"expected_revision": 3, "phase": "deploy_check", "checks": checks}),
+        json!({"expected_revision": 3, "head_sha": "abc1234",
+               "checks": [{"kind": "ci", "cmd": "gh run view", "due_h": 0}]}),
+    ] {
+        assert_eq!(
+            patch(&app, "first", body.clone()).await.0,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
+    }
+    let before = chrono::Utc::now();
+    let (status, saved) = patch(
+        &app,
+        "first",
+        json!({"expected_revision": 3, "phase": "deploy_check", "head_sha": "abc1234",
+               "checks": checks, "due_at": null}),
+    )
+    .await;
+    let after = chrono::Utc::now();
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let node = &saved["campaign"]["nodes"][0];
+    assert_eq!(node["checks"], checks);
+    let filled: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(node["due_at"].clone()).expect("server fills due_at");
+    let window = chrono::Duration::hours(24);
+    assert!(
+        before + window - chrono::Duration::seconds(1) <= filled && filled <= after + window,
+        "{filled}"
+    );
+    pool.close().await;
+    fixture.drop().await;
+}

@@ -187,6 +187,12 @@ fn node(id: &str, status: &str, stage: &str, issue: Option<i64>) -> Value {
            "issue_url": issue.map(issue_url)})
 }
 
+fn blocked(mut node: Value) -> Value {
+    node["wait"] = json!({"kind": "human", "ref": "operator merges the window"});
+    node["due_at"] = json!("2999-01-01T00:00:00Z");
+    node
+}
+
 async fn seed(pool: &sqlx::PgPool, id: &str, status: &str, nodes: Vec<Value>) -> Campaign {
     let input: CampaignInput = serde_json::from_value(json!({
         "title": id, "status": status, "round": 1, "nodes": nodes
@@ -258,7 +264,7 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
         vec![
             node("listed-pr", "pending", "implement", Some(1)),
             node("listed-manual", "running", "review", Some(2)),
-            node("window-pr", "blocked", "merge", Some(3)),
+            blocked(node("window-pr", "blocked", "merge", Some(3))),
             node("window-manual", "failed", "fix", Some(4)),
             node("unconfirmed", "pending", "implement", Some(5)),
             node("unlinked", "pending", "implement", None),
@@ -536,6 +542,30 @@ async fn postgres_post_merge_hold_keeps_a_node_open_when_its_issue_closes_pg() {
         "inactive campaigns are not touched"
     );
     assert_eq!(paused_after.nodes[0].input.status, NodeStatus::Pending);
+
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_deploy_check_node_stays_open_when_its_issue_closes_pg() {
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut checking = node("checking", "running", "merged", Some(31));
+    checking["phase"] = json!("deploy_check");
+    checking["head_sha"] = json!("abc1234");
+    checking["checks"] = json!([{"kind": "log", "cmd": "grep relay-ok dcserver.log", "due_h": 24}]);
+    let seeded = seed(&pool, "checking", "active", vec![checking]).await;
+    let github = ScriptedGitHub::new([closed(31, "COMPLETED", at(0), pr_closer(931), 0)]);
+    sync(&pool, &[listed(31, "CLOSED", Some(at(0)), &[931])], &github).await;
+
+    let after = campaigns::get(&pool, "checking").await.unwrap();
+    assert_eq!(
+        after.revision, seeded.revision,
+        "a deploy_check node is not written"
+    );
+    assert_eq!(after.nodes[0].input.status, NodeStatus::Running);
+    assert!(after.nodes[0].auto_closed_from.is_none());
 
     pool.close().await;
     fixture.drop().await;

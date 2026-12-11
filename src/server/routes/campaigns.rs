@@ -326,6 +326,7 @@ async fn saved_with_handoff(state: &AppState, pool: &sqlx::PgPool, campaign: Cam
 #[cfg(test)]
 mod tests {
     mod patch_tests;
+    mod stale_tests;
 
     use super::*;
     use axum::{
@@ -761,7 +762,15 @@ mod tests {
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(pool.clone());
-        let node = |id: &str, status: &str, stage: &str| json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1});
+        let node = |id: &str, status: &str, stage: &str| {
+            let mut node =
+                json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1});
+            if status == "blocked" {
+                node["wait"] = json!({"kind": "human", "ref": "approver decides"});
+                node["due_at"] = json!("2999-01-01T00:00:00Z");
+            }
+            node
+        };
         let mut current = node("current", "running", "리뷰 → 착지 승인 대기 -> → ");
         current["title"] = json!("Ready for landing");
         current["assignee"] = json!("worker");
