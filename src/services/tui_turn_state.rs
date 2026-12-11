@@ -571,12 +571,19 @@ fn claude_user_envelope_is_interrupt_marker(json: &Value) -> bool {
         .any(|marker| text == *marker)
 }
 
+fn claude_api_error_record(json: &Value) -> bool {
+    json.get("type").and_then(Value::as_str) == Some("assistant")
+        && json.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true)
+        && !claude_sidechain_record(json)
+}
+
 fn claude_envelope_turn_state(json: &Value) -> Option<TuiTurnState> {
     if claude_sidechain_record(json) {
         return None;
     }
     match json.get("type").and_then(Value::as_str)? {
         "result" => Some(TuiTurnState::Idle),
+        "assistant" if claude_api_error_record(json) => Some(TuiTurnState::Idle),
         "assistant" => Some(TuiTurnState::Streaming),
         // #3221: a turn aborted via a session-preserving interrupt leaves a
         // trailing `[Request interrupted by user]` user envelope as the newest

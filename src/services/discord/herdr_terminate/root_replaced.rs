@@ -581,10 +581,14 @@ async fn cleanup(
     let nonce = record.execution_nonce.clone();
     let outcome = tokio::task::spawn_blocking(move || retired_hold::release(&nonce)).await;
     let result = match outcome {
-        Ok(RetiredHoldOutcome::Durable) => match settle_captured(shared, provider, None, None).await {
-            TerminationResult::Retired => Recovery::Retired,
-            other => Recovery::RetiredCleanupPending(format!("empty turn settlement: {other:?}")),
-        },
+        Ok(RetiredHoldOutcome::Durable) => {
+            match settle_captured(shared, provider, None, None).await {
+                TerminationResult::Retired => Recovery::Retired,
+                other => {
+                    Recovery::RetiredCleanupPending(format!("empty turn settlement: {other:?}"))
+                }
+            }
+        }
         other => Recovery::RetiredCleanupPending(format!("hold release: {other:?}")),
     };
     report(row, result)

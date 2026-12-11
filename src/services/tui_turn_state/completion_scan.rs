@@ -293,6 +293,7 @@ pub fn envelope_is_turn_end_terminator(provider: &ProviderKind, json: &Value) ->
         ProviderKind::Codex => type_str == "turn.completed",
         ProviderKind::Claude => match type_str {
             "result" => true,
+            "assistant" => claude_api_error_record(json),
             // #3221: an interrupt marker is a genuine turn boundary too.
             "user" => claude_user_envelope_is_interrupt_marker(json),
             "system" => matches!(
