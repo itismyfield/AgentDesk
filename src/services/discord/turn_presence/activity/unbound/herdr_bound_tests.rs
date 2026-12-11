@@ -257,7 +257,7 @@ async fn tick(rig: &Rig) -> crate::services::discord::turn_presence::activity::O
 }
 
 /// The disconnected Legacy row a restart leaves for `name` on the rig's channel.
-async fn seed_legacy(rig: &Rig, name: &str) -> String {
+async fn seed_legacy(rig: &Rig, name: &str, canonical: bool) -> String {
     let (provider, id) = (ProviderKind::Claude, rig.channel.get());
     let key = adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
     let channel = id.to_string();
@@ -281,7 +281,7 @@ async fn seed_legacy(rig: &Rig, name: &str) -> String {
             turn_start_nonce: None,
             dispatched_origin: false,
         },
-        Some(CanonicalSessionIdentity {
+        canonical.then_some(CanonicalSessionIdentity {
             kind: SessionIdentityKind::DiscordChannel,
             discord_token_hash: &rig.shared.token_hash,
             channel_id: &channel,
@@ -331,11 +331,12 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
     let provider = ProviderKind::Claude;
     let mut results = Vec::new();
     let rows = [
-        (71_340_300, true, false),
-        (71_340_301, false, false),
-        (71_340_302, false, true),
+        (71_340_300, true, false, false),
+        (71_340_301, false, false, false),
+        (71_340_302, false, true, false),
+        (71_340_303, false, true, true),
     ];
-    for (id, legacy, thread) in rows {
+    for (id, legacy, thread, routine) in rows {
         let rig = Rig::new_on(
             crate::services::discord::make_shared_data_for_tests_with_storage,
             id,
@@ -348,9 +349,12 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
         rig.history(&name);
         let parent = if thread { id + 1_000 } else { id };
         let rest = if legacy {
-            seed_legacy(&rig, &name).await;
+            seed_legacy(&rig, &name, true).await;
             None
         } else {
+            if routine {
+                seed_legacy(&rig, &name, false).await;
+            }
             unname(&rig, parent);
             ended_markers(&name);
             Some(thread_rest(id, parent).await)
@@ -385,6 +389,7 @@ async fn restarted_channel_with_only_ended_session_evidence_drains_without_notic
             ((true, false, false), drained, settled),
             ((false, false, false), drained, settled),
             ((false, true, true), drained, settled),
+            ((false, true, true), drained, settled),
         ]
     );
 }
@@ -398,7 +403,7 @@ async fn restarted_legacy_row_turning_active_in_pg_alone_is_read_next_tick_pg() 
     let name = rig.name();
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     rig.history(&name);
-    let key = seed_legacy(&rig, &name).await;
+    let key = seed_legacy(&rig, &name, true).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(rig.channel.get());
     let boot = tick(&rig).await;
     assert_eq!((boot.activity, boot.reason), (Activity::Idle, "no_session"));
