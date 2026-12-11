@@ -171,9 +171,9 @@ impl Registry {
                 Ok(())
             },
             |snapshot, ()| {
-                let current = settlement_mut(snapshot, namespace, &ticket.key)?;
-                let first = !current.cleanup_complete;
-                current.cleanup_complete = true;
+                let first = with_settlement(snapshot, namespace, &ticket.key, |current| {
+                    !std::mem::replace(&mut current.cleanup_complete, true)
+                })?;
                 snapshot.version = 3;
                 Ok(first)
             },
@@ -366,13 +366,14 @@ impl Registry {
                 Ok((control_intent, outcome))
             },
             |state, (control_intent, outcome)| {
-                let native = settlement_mut(state, namespace, &ticket.key)?;
-                if let Some(control_intent) = control_intent {
-                    native.extra.insert("control_intent".into(), control_intent);
-                }
-                if let Some(outcome) = outcome {
-                    native.outcome = Some(outcome);
-                }
+                with_settlement(state, namespace, &ticket.key, |native| {
+                    if let Some(control_intent) = control_intent {
+                        native.extra.insert("control_intent".into(), control_intent);
+                    }
+                    if let Some(outcome) = outcome {
+                        native.outcome = Some(outcome);
+                    }
+                })?;
                 state.version = 3;
                 Ok(())
             },
@@ -482,23 +483,40 @@ fn check_not_sent(state: &Snapshot, namespace: &str, ticket: &Ticket) -> Result<
 }
 
 fn mark_not_sent(state: &mut Snapshot, namespace: &str, ticket: &Ticket) -> Result<(), String> {
-    let key = &ticket.key;
-    let mark = |registration: Option<&mut Registration>| -> Result<(), String> {
-        (registration.and_then(|r| r.native_settlement.as_mut()))
-            .ok_or("native control registration missing")?
-            .extra
-            .insert("not_sent".into(), Value::Bool(true));
-        Ok(())
-    };
-    if let Some(at) = state.live.find(namespace, key) {
-        mark(Some(&mut state.live.item_mut(at).registration))?;
-    } else if let Some(at) = state.planned.find(namespace, key) {
-        mark(Some(&mut *state.planned.item_mut(at)))?;
-    } else {
-        let at =
-            (state.passive.find(namespace, key)).ok_or("native control registration missing")?;
-        mark(state.passive.item_mut(at).registration.as_mut())?;
-    }
+    with_settlement(state, namespace, &ticket.key, |native| {
+        native.extra.insert("not_sent".into(), Value::Bool(true));
+    })?;
     state.version = 3;
     Ok(())
+}
+
+fn with_settlement<T>(
+    state: &mut Snapshot,
+    namespace: &str,
+    key: &Value,
+    apply: impl FnOnce(&mut Settlement) -> T,
+) -> Result<T, String> {
+    let missing = "native control registration missing";
+    if let Some(at) = state.live.find(namespace, key) {
+        let mut bound = state.live.item_mut(at);
+        return Ok(apply(
+            bound
+                .registration
+                .native_settlement
+                .as_mut()
+                .ok_or(missing)?,
+        ));
+    }
+    if let Some(at) = state.planned.find(namespace, key) {
+        let mut registration = state.planned.item_mut(at);
+        return Ok(apply(
+            registration.native_settlement.as_mut().ok_or(missing)?,
+        ));
+    }
+    let at = state.passive.find(namespace, key).ok_or(missing)?;
+    let mut passive = state.passive.item_mut(at);
+    let registration = passive.registration.as_mut().ok_or(missing)?;
+    Ok(apply(
+        registration.native_settlement.as_mut().ok_or(missing)?,
+    ))
 }
