@@ -123,7 +123,6 @@ pub async fn run_postlude_for_owner(
         provider_failure: output.provider_failure,
         api_friction_reports: Vec::new(),
         cancelled,
-        restart_followup_pending: None,
         bridge_skip_holder_owns_inflight: output.bridge_skip_holder_owns_inflight,
         completion_guard,
         inflight_guard,
