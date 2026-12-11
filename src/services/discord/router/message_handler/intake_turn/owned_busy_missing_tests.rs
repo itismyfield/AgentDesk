@@ -4,6 +4,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedObservation, HostedOwner, HostedState, SourceRef,
 };
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::turn_host::HerdrTurnPlan;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
@@ -19,7 +20,7 @@ async fn a_confirmed_missing_working_pane_ends_its_watch_without_dropping_the_fr
     let _registry = rig.registry_on_this_thread();
     rig.run_provider(&rig.context(nonce), false);
     rig.show_panes(&[PANE]);
-    let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
+    let marker = session_host::session_temp_path(logical, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
     let owner = HostedOwner {

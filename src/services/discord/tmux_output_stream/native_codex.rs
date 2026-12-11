@@ -188,7 +188,7 @@ mod test_support {
     use super::*;
     #[cfg(any(test, feature = "test-support"))]
     pub fn codex_native_read_for_tests(tmux: &str, path: &str) -> Result<(), String> {
-        let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        let generation_path = crate::services::session_host::session_temp_path(tmux, "generation");
         std::fs::write(generation_path, "1").map_err(|error| error.to_string())?;
         let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
         let identity =

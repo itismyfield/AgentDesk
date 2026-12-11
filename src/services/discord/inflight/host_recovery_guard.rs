@@ -10,11 +10,11 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
-    AutomaticEffect, ClearedHostSession, HostKind, HostLiveness, HostWitness,
+    self, AutomaticEffect, ClearedHostSession, HostKind, HostLiveness, HostWitness,
     SessionTargetEvidence, SessionTargetEvidenceSource, SessionTargetInput, StateChange,
     TargetHost, clear_legacy_session, resolve_session_target, session_record_witness,
 };
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
 mod log_state;
 
@@ -225,9 +225,11 @@ pub(in crate::services::discord) fn mirror_host_for_lookup(
             kind: HostKind::Herdr,
             ..
         }
-        | TargetHost::Unknown(crate::services::session_host::UnknownHost::MissingTarget(
-            HostKind::Herdr,
-        )) if !unrecognized_marker => Some(HostKind::Herdr),
+        | TargetHost::Unknown(session_host::UnknownHost::MissingTarget(HostKind::Herdr))
+            if !unrecognized_marker =>
+        {
+            Some(HostKind::Herdr)
+        }
         _ => None,
     }
 }
