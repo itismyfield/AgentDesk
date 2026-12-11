@@ -78,7 +78,7 @@ pub struct UnitDeriver {
     channel: u64,
     provider: ShadowProvider,
     seals: SealRegistry,
-    cards: Option<ToolCardRun>,
+    pub(super) cards: Option<ToolCardRun>,
     summary: Option<TurnSummaryRun>,
     committed_tool_results: Option<HashSet<String>>,
     output_origin:
@@ -124,6 +124,16 @@ impl UnitDeriver {
     /// Delivery actors opt in; identity and fork-boundary scratch derivation stays unchanged.
     pub fn with_tool_cards(mut self, inputs: ToolCardInputs) -> Self {
         self.cards = Some(ToolCardRun::new(inputs));
+        self
+    }
+
+    pub(super) fn restore_tool_cards(
+        mut self,
+        ledger: &crate::services::tui_o::store::ledger::LedgerState,
+    ) -> Self {
+        if let Some(cards) = &mut self.cards {
+            cards.restore(ledger);
+        }
         self
     }
 
@@ -291,8 +301,9 @@ impl UnitDeriver {
         if let Some(summary) = &mut self.summary {
             summary.observe(&value);
         }
+        let mut out = Vec::new();
         let mut tools = if let Some(cards) = &mut self.cards {
-            cards.observe(&value);
+            out.extend(cards.observe(&value));
             cards.tools(self.provider, &value).into_iter()
         } else {
             Vec::new().into_iter()
@@ -305,7 +316,7 @@ impl UnitDeriver {
                 }
             }
         }
-        let mut out = self.classifier_notice(&value, identity_version);
+        out.extend(self.classifier_notice(&value, identity_version));
         let track_uploads = self.committed_tool_results.is_some()
             && self.source.as_ref().is_some_and(|source| {
                 self.provider != ShadowProvider::Claude
@@ -510,11 +521,12 @@ impl UnitDeriver {
         !self.seals.unsealed().is_empty()
     }
 
-    /// Projection buffers must be empty before a fresh-incarnation rebuild drops this deriver.
+    pub(super) fn tool_card_debt(&self) -> usize {
+        self.cards.as_ref().map_or(0, ToolCardRun::projection_debt)
+    }
+
     pub(super) fn has_pending_projection_probe(&self) -> bool {
-        self.cards
-            .as_ref()
-            .is_some_and(|run| run.has_pending_projection_probe())
+        self.tool_card_debt() > 0
             || self
                 .summary
                 .as_ref()
@@ -522,9 +534,7 @@ impl UnitDeriver {
     }
 
     pub(super) fn has_pending_parked_projection(&self, path: &std::path::Path) -> bool {
-        self.cards
-            .as_ref()
-            .is_some_and(|run| run.has_pending_projection_probe())
+        self.tool_card_debt() > 0
             || self
                 .summary
                 .as_ref()
@@ -594,10 +604,7 @@ impl UnitDeriver {
             }
             out.push(Derived::Excluded { unit_key, reason });
             if let Some(cards) = &mut self.cards {
-                out.extend(match failed {
-                    Some(failed) => cards.result(&id, failed),
-                    None => cards.result_unknown(&id),
-                });
+                cards.resolve(&id, failed);
             }
             return out;
         }

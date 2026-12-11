@@ -515,7 +515,7 @@ mod o_recovery_cut_tests {
                 agent_id: None,
                 fallback_agent_id: None,
                 max_retries: None,
-                script_ref: "fixture".into(),
+                script_ref: Some("fixture".into()),
                 name: "fixture".into(),
                 status: None,
                 execution_strategy: "fresh".into(),
