@@ -521,9 +521,8 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
 
 #[cfg(unix)]
 fn replay_pending(env: &Env, channel: u64) -> crate::services::tui_o::store::ChannelStore {
-    let row = tui_direct(env, channel, false);
-    let path = PathBuf::from(row.output_path.unwrap());
-    seed_replay_store(env, channel, &path, false).0
+    let path = PathBuf::from(tui_direct(env, channel, false).output_path.unwrap());
+    seed_replay_store(env, channel, &path, &["first", "second"]).0
 }
 
 #[cfg(unix)]
@@ -531,7 +530,7 @@ fn seed_replay_store(
     env: &Env,
     channel: u64,
     path: &Path,
-    prior: bool,
+    ids: &[&str],
 ) -> (crate::services::tui_o::store::ChannelStore, (u64, u64), u64) {
     use crate::services::tui_o::shadow::{
         CaptureBatch, CapturedRecord, ShadowProvider, SourceId, capture,
@@ -545,7 +544,8 @@ fn seed_replay_store(
     let mut pieces = Vec::new();
     let mut records = Vec::new();
     let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
-    let mut push_line = |id: &str, record_piece: bool| -> u64 {
+    let mut turn_offset = 0;
+    for &id in ids {
         let line = serde_json::to_vec(&serde_json::json!({
             "type": "assistant", "apiBlockIndex": 0,
             "message": {"id": id, "content": [{"type": "text", "text": id}]}
@@ -554,20 +554,20 @@ fn seed_replay_store(
         let start = bytes.len() as u64;
         bytes.extend_from_slice(&line);
         bytes.push(b'\n');
-        let end = bytes.len() as u64;
-        let record = CapturedRecord { start, end, line };
-        if record_piece {
+        let record = CapturedRecord {
+            start,
+            end: bytes.len() as u64,
+            line,
+        };
+        if id == "prior" {
+            turn_offset = record.end;
+        } else {
             let Some(Derived::Piece(piece)) = deriver.derive(&record).pop() else {
                 panic!("expected a TUI O body piece");
             };
             pieces.push(piece);
         }
         records.push(record);
-        end
-    };
-    let turn_offset = if prior { push_line("prior", false) } else { 0 };
-    for id in ["first", "second"] {
-        push_line(id, true);
     }
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, &bytes).unwrap();
@@ -649,38 +649,38 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
 
     let (env, db, pool) = harness("managed turn herdr turn start replay")
         .await
-        .expect("mandatory PostgreSQL fixture");
+        .unwrap();
     let runtime = env.dir().parent().unwrap().to_path_buf();
     let (posted, partial, no_slice) = (871, 881, 891);
     for channel in [posted, partial, no_slice] {
         let exec = format!("exec-{channel}");
         native_attempt(&runtime, channel, &exec, NativeOutcome::Executed);
         let mut state = row(channel, None);
-        state.output_path = None;
-        state.turn_start_offset = None;
+        (state.output_path, state.turn_start_offset) = (None, None);
         state.hosted_execution_nonce = Some(exec.clone());
         if channel != no_slice {
             let path = runtime.join(format!("{channel}.jsonl"));
-            let (mut writer, file, offset) = seed_replay_store(&env, channel, &path, true);
+            let (mut writer, file, offset) =
+                seed_replay_store(&env, channel, &path, &["prior", "first", "second"]);
             assert!(offset > 0);
             if channel == posted {
-                writer
-                    .append_ledger(LedgerEntry::Posted {
-                        serial: 1,
-                        msg_id: 102,
-                        confirmation: None,
-                    })
-                    .unwrap();
+                let posted = LedgerEntry::Posted {
+                    serial: 1,
+                    msg_id: 102,
+                    confirmation: None,
+                };
+                writer.append_ledger(posted).unwrap();
             }
+            let start = HerdrTurnStart {
+                execution_nonce: exec,
+                source: path,
+                file: Some(file),
+                offset,
+                submitted_at: None,
+            };
             state.herdr_turn_start = Some(PersistedHerdrTurnStart {
                 turn_nonce: state.turn_nonce.clone().unwrap(),
-                start: HerdrTurnStart {
-                    execution_nonce: exec,
-                    source: path,
-                    file: Some(file),
-                    offset,
-                    submitted_at: None,
-                },
+                start,
             });
         }
         env.seed(&state, 0);
@@ -694,11 +694,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
 
     let mut targets: Vec<_> = notices.iter().map(|row| row.0.as_str()).collect();
     targets.sort_unstable();
-    assert_eq!(enqueued, 2);
-    assert_eq!(
-        targets,
-        [format!("channel:{partial}"), format!("channel:{no_slice}")]
-    );
+    assert_eq!((enqueued, targets), (2, vec!["channel:881", "channel:891"]));
     assert!(notices.iter().all(|row| {
         row.5.lines().next() == Some("⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.")
     }));
