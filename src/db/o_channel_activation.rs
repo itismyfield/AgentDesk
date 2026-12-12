@@ -158,7 +158,13 @@ mod postgres_tests {
         .expect("seed intake row"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
     }
 
-    async fn session(pool: &PgPool, key: &str, channel: &str, instance: &str, status: &str) {
+    async fn session<'e>(
+        executor: impl sqlx::Executor<'e, Database = Postgres>,
+        key: &str,
+        channel: &str,
+        instance: &str,
+        status: &str,
+    ) {
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, channel_id, instance_id)
              VALUES ($1, 'claude', $2, $3, $4)",
@@ -167,7 +173,7 @@ mod postgres_tests {
         .bind(status)
         .bind(channel)
         .bind(instance)
-        .execute(pool)
+        .execute(executor)
         .await
         .expect("seed session row"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
     }
@@ -179,7 +185,8 @@ mod postgres_tests {
     }
 
     #[tokio::test]
-    async fn activation_rows_count_only_open_intake_and_foreign_live_sessions_of_the_channel_pg() {
+    async fn activation_rows_count_only_open_intake_and_foreign_live_sessions_of_the_channel_pg()
+    -> Result<(), sqlx::Error> {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         intake(&pool, "7", "done", "done").await;
@@ -197,7 +204,17 @@ mod postgres_tests {
             foreign_sessions: 1,
         };
         assert_eq!(rows(&pool, "7").await, expected);
+
+        let mut transaction = pool.begin().await?;
+        session(&mut *transaction, "extra", "7", "worker", "idle").await;
+        assert_eq!(
+            count_foreign_sessions(&mut *transaction, "7", "gateway").await?,
+            2
+        );
+        transaction.rollback().await?;
+        assert_eq!(rows(&pool, "7").await, expected);
         pool.close().await;
         pg_db.drop().await;
+        Ok(())
     }
 }
