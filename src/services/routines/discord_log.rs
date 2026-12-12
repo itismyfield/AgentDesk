@@ -1590,4 +1590,60 @@ mod tests {
         let cp = serde_json::json!({});
         assert_eq!(checkpoint_state_summary(&cp), "비어 있음");
     }
+
+    struct AgentBindingSelects(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AgentBindingSelects {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = String::new();
+            event.record(
+                &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    fields.push_str(&format!("{value:?}"));
+                },
+            );
+            if event.metadata().target() == "sqlx::query" && fields.contains("discord_channel_cdx")
+            {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn primary_channel_log_target_reads_agent_bindings_once_pg() {
+        use tracing::instrument::WithSubscriber as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cdx)
+             VALUES ('log-agent', 'log agent', 'codex', '6552001', '6552002')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+        let selects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        crate::logging::test_capture::pin_callsite_interest();
+
+        let target = logger
+            .resolve_routine_log_target(None, None, None, Some("log-agent"), None)
+            .with_subscriber(
+                tracing_subscriber::registry().with(AgentBindingSelects(selects.clone())),
+            )
+            .await;
+        pool.close().await;
+        db.drop().await;
+
+        let target = target.unwrap().unwrap();
+        assert_eq!(
+            (target.target.as_str(), target.bot.as_str()),
+            ("channel:6552002", "codex")
+        );
+        assert_eq!(selects.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 }
