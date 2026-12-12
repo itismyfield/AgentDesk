@@ -424,7 +424,7 @@ def discover_inventory(repo_root: Path, files: list[Path]) -> dict[str, list[str
     inventory: dict[str, list[str]] = {}
     for path in files:
         raw = path.read_text("utf-8", errors="replace")
-        if "Mutex" not in raw:
+        if "Mutex" not in raw or "static" not in raw or "<" not in raw:
             continue
         text = _mask_non_code(raw, _lex_rust_tokens(raw))
         rel = str(path.relative_to(repo_root))
