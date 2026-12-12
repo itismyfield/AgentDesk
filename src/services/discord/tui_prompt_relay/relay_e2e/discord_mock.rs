@@ -61,6 +61,7 @@ pub(in crate::services::discord) struct DiscordMockState {
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
     pub(super) hold_edit: HeldEdit,
+    pub(in crate::services::discord) unconfirmed_edit: HeldEdit,
     pub(super) edit_held: Arc<Notify>,
     pub(super) release_held_edit: Arc<Notify>,
     pub(in crate::services::discord) unhandled: Arc<Mutex<Vec<String>>>,
@@ -110,6 +111,7 @@ impl DiscordMockState {
             note_held: Arc::new(Notify::new()),
             release_held_note: Arc::new(Notify::new()),
             hold_edit: Arc::new(Mutex::new(None)),
+            unconfirmed_edit: Arc::default(),
             edit_held: Arc::new(Notify::new()),
             release_held_edit: Arc::new(Notify::new()),
             unhandled: Arc::new(Mutex::new(Vec::new())),
@@ -633,6 +635,13 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .entry(id)
             .or_default()
             .1 = edited;
+        let mut unconfirmed = state.unconfirmed_edit.lock().unwrap();
+        if unconfirmed
+            .take_if(|(target, text)| *target == id && text.as_str() == content)
+            .is_some()
+        {
+            return StatusCode::OK.into_response();
+        }
         return Json(discord_message_json(id, content)).into_response();
     }
     if method == Method::POST

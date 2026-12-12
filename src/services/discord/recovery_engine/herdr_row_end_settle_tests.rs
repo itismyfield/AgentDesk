@@ -367,6 +367,57 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
     );
 }
 
+#[test]
+fn neutral_notice_does_not_post_after_unconfirmed_edit_pg() {
+    use crate::services::discord::outbound::{completed_turn_ledger, delivery_record};
+
+    const CHANNEL: u64 = 1_479_671_399_000_129;
+    let path = concat!(
+        module_path!(),
+        "::neutral_notice_does_not_post_after_unconfirmed_edit_pg"
+    );
+    in_child(
+        path,
+        CHANNEL,
+        ProviderKind::Claude,
+        Owner::O,
+        |rig| async move {
+            let run = Run::start(
+                &rig,
+                Setup {
+                    provider: ProviderKind::Claude,
+                    channel: CHANNEL,
+                    routed: true,
+                },
+            )
+            .await;
+            append(&run.source, &terminal(&run.provider, &run.row));
+            replace_source(&run.source);
+            rig.restore_shell();
+            let card = run.row.current_msg_id;
+            run.mock.seed_message(card, SPINNER);
+            *run.mock.unconfirmed_edit.lock().unwrap() = Some((card, NEUTRAL_NOTICE.into()));
+            let (taken, _reset) = run.sentinel().await;
+            run.pass().await;
+
+            assert!(run.mock.unconfirmed_edit.lock().unwrap().is_none());
+            assert_eq!(
+                run.mock.post_count(CHANNEL, NEUTRAL_NOTICE),
+                0,
+                "unexpected neutral POST"
+            );
+            assert_eq!(run.texts(), [NEUTRAL_NOTICE]);
+            assert!(delivery_record::read_record(&run.provider, CHANNEL).is_none());
+            assert!(completed_turn_ledger::settled_user_msg_ids(&run.provider, CHANNEL).is_empty());
+            let kept = run.durable().expect("the unconfirmed turn stays pending");
+            assert_eq!(kept.turn_nonce, run.row.turn_nonce);
+            assert!(!kept.terminal_delivery_committed && kept.terminal_receipt.is_none());
+            assert!(taken.lock().unwrap().is_empty());
+            run.close().await;
+        },
+    );
+}
+
 const REST: u64 = 1_479_671_399_000_126;
 
 /// A restarted Herdr row holds every new start on its channel: Discord intake's queue guard reads
