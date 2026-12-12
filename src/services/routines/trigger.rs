@@ -1,15 +1,16 @@
 use std::{
-    io::ErrorKind,
     path::{Component, Path},
-    process::{Command, Output, Stdio},
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::command_runner::isolated_command;
 use super::loader::LoadedRoutineScript;
-use crate::services::process::{configure_child_process_group, wait_with_bounded_output_timeout};
+use crate::services::process::{
+    GroupOutput, GroupStop, capture_group_output, configure_child_process_group,
+};
 use crate::utils::format::safe_prefix;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -20,17 +21,18 @@ pub(super) fn run_check(script: &LoadedRoutineScript) -> (Value, Option<String>)
     let mut hash = None;
     let mut trigger = match check_output(script) {
         Ok(output) => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let truncated =
-                output.stdout.len() > CHECK_OUTPUT_LIMIT || stdout.len() > CHECK_OUTPUT_LIMIT;
+            let stdout = String::from_utf8_lossy(&output.stdout.bytes);
+            let truncated = output.capture_incomplete
+                || output.stdout.dropped() > 0
+                || stdout.len() > CHECK_OUTPUT_LIMIT;
             if !truncated && matches!(output.status.code(), Some(0 | 2)) {
-                hash = Some(format!("{:x}", Sha256::digest(&output.stdout)));
+                hash = Some(format!("{:x}", Sha256::digest(&output.stdout.bytes)));
             }
             json!({
                 "status": "exited", "exitCode": output.status.code(),
                 "stdout": safe_prefix(&stdout, CHECK_OUTPUT_LIMIT),
                 "stdoutTruncated": truncated,
-                "stderr": safe_prefix(&String::from_utf8_lossy(&output.stderr), 1024),
+                "stderr": safe_prefix(&String::from_utf8_lossy(&output.stderr.bytes), 1024),
             })
         }
         Err(error) => {
@@ -50,7 +52,7 @@ pub(super) fn run_check(script: &LoadedRoutineScript) -> (Value, Option<String>)
     (trigger, hash)
 }
 
-fn check_output(script: &LoadedRoutineScript) -> Result<Output, &'static str> {
+fn check_output(script: &LoadedRoutineScript) -> Result<GroupOutput, &'static str> {
     let entrypoint = script.metadata["check"]["entrypoint"]
         .as_str()
         .ok_or("entrypoint_invalid")?;
@@ -77,30 +79,61 @@ fn check_output(script: &LoadedRoutineScript) -> Result<Output, &'static str> {
     if !metadata.is_file() || !executable {
         return Err("not_executable");
     }
-    let mut command = Command::new(path);
-    command
-        .current_dir(root)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(home) = std::env::var_os("HOME") {
-        command.env("HOME", home);
-    }
+    let mut command = isolated_command(&path, &root);
     configure_child_process_group(&mut command);
     let child = command.spawn().map_err(|_| "spawn_failed")?;
-    wait_with_bounded_output_timeout(
-        child,
-        CHECK_TIMEOUT,
-        "routine check",
-        CHECK_OUTPUT_LIMIT + 1,
-    )
-    .map_err(|error| {
-        if error.kind() == ErrorKind::TimedOut {
-            "timeout"
-        } else {
-            "wait_failed"
+    match capture_group_output(child, CHECK_TIMEOUT, CHECK_OUTPUT_LIMIT, || false) {
+        Ok(output) if output.stop == GroupStop::TimedOut => Err("timeout"),
+        Ok(output) => Ok(output),
+        Err(_) => Err("wait_failed"),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    use super::run_check;
+    use crate::services::routines::RoutineScriptLoader;
+
+    #[test]
+    fn check_returns_within_the_drain_window_when_a_descendant_holds_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("check.js");
+        std::fs::write(
+            &script,
+            r#"agentdesk.routines.register({
+                 name: "check",
+                 metadata: { check: { entrypoint: "check.sh" } },
+                 tick() { return { action: "complete" }; }
+               });"#,
+        )
+        .unwrap();
+        let check = dir.path().join("check.sh");
+        std::fs::write(
+            &check,
+            "#!/bin/sh\npython3 -c 'import os, time; os.setsid(); open(\"escaped\", \"w\").write(str(os.getpid())); time.sleep(60)' &\nwhile [ ! -s escaped ]; do sleep 0.05; done\necho ready\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let loader = RoutineScriptLoader::new().unwrap();
+        loader.load_script(dir.path(), &script).unwrap();
+        let loaded = loader.get_script("check.js").unwrap().unwrap();
+
+        let started = Instant::now();
+        let (result, hash) = run_check(&loaded);
+        let elapsed = started.elapsed();
+        if let Ok(pid) = std::fs::read_to_string(dir.path().join("escaped")) {
+            unsafe {
+                libc::kill(-pid.trim().parse::<i32>().unwrap(), libc::SIGKILL);
+            }
         }
-    })
+
+        assert_eq!(result["status"], "exited", "{result}");
+        assert_eq!(result["stdout"], "ready\n");
+        assert_eq!(result["stdoutTruncated"], true);
+        assert!(hash.is_none());
+        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    }
 }

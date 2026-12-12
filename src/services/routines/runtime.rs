@@ -61,6 +61,14 @@ pub async fn run_due_tick<'a>(
     let mut outcomes = Vec::with_capacity(claimed.len());
     for run in claimed {
         run_diagnostics::started(store, &run, RunEntryPath::Scheduled, options.instance_id).await;
+        let run = match claimed::detach_command_run(store, run).await {
+            Ok(Some(run)) => run,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(error = %error, "routine due run failed before outcome capture");
+                continue;
+            }
+        };
         match execute_claimed_script_run(
             store,
             loader,
@@ -432,7 +440,7 @@ async fn load_tick_agent_context(
     }))
 }
 
-fn pre_provider_fresh_context_guaranteed() -> bool {
+pub(super) fn pre_provider_fresh_context_guaranteed() -> bool {
     false
 }
 
@@ -574,7 +582,11 @@ async fn close_action(
             last_result,
             next_due_at,
         } => {
-            let refusal = if agent_executor.is_none() {
+            let refusal = if store.run_execution_mode(&claimed.run_id).await?.as_deref()
+                == Some("script")
+            {
+                Some("agent_action_forbidden")
+            } else if agent_executor.is_none() {
                 Some("RoutineAction.agent requires RoutineAgentExecutor")
             } else if dm_user_id.is_some() && store.run_forbids_dm_override(&claimed.run_id).await?
             {
