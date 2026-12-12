@@ -847,6 +847,13 @@ async fn first_thread_answer(order: FirstTurnOrder) {
     if !matches!(order, FirstTurnOrder::RestoreFirst) {
         assert_eq!(reserved_adoption(CH), Adoption::Deferred);
     }
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        std::fs::write(session_host::session_temp_path(TMUX, "spawn_nonce"), "").unwrap();
+        assert_eq!(
+            cutover::BodyClaim::tmux(CH, Some(TMUX)).peek(),
+            Err(cutover::IdentityError::ChildDeliveryHeld)
+        );
+    }
     let row = &mut driver.inflight;
     row.runtime_kind = Some(ClaudeTui);
     row.output_path = Some(path.display().to_string());
@@ -886,6 +893,11 @@ async fn first_thread_answer(order: FirstTurnOrder) {
     assert_eq!(f.init(), [(source_id_for(SESSION, path).unwrap(), 0)]);
     assert_eq!(f.body_posts(), [DRIVER_BODY]);
     assert_eq!(driver.completed_publications(), 0);
+    assert!(inflight::load_inflight_state(&ProviderKind::Claude, CH).is_none());
+    let mut next = driver.inflight.clone();
+    next.user_msg_id += 1;
+    next.turn_nonce = Some("next-input".into());
+    inflight::save_inflight_state_create_new(&next).unwrap();
     f.stop_host().await;
     evict_dead_tmux_mirror(TMUX);
     p5::set_test_root(None);
