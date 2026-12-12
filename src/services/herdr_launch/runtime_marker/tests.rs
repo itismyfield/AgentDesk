@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
 use crate::services::platform::binary_resolver::runtime_command;
+use crate::services::session_host;
 
 const NONCE: &str = "11111111111111111111111111111111";
 
@@ -36,7 +37,7 @@ impl Rig {
         rig
     }
     fn path(&self, ext: &str) -> PathBuf {
-        tc::session_temp_path(&self.owner.logical_key, ext).into()
+        session_host::session_temp_path(&self.owner.logical_key, ext).into()
     }
     fn write(&self, ext: &str, value: &str) {
         std::fs::write(self.path(ext), value).unwrap();
@@ -54,7 +55,7 @@ impl Rig {
 #[tokio::test]
 async fn i8069_retired_cleans_only_runtime_hint_and_both_locations() {
     let rig = Rig::new();
-    let legacy = PathBuf::from(tc::legacy_tmp_session_path(
+    let legacy = PathBuf::from(session_host::legacy_tmp_session_path(
         &rig.owner.logical_key,
         tc::TMUX_RUNTIME_KIND_TEMP_EXT,
     ));
@@ -101,11 +102,11 @@ async fn i8069_successor_publication_wins_before_old_cleanup_source_lock() {
         release.clone(),
     );
     let publisher = std::thread::spawn(move || {
-        tc::with_tmux_source_authority(&logical, |_| {
+        session_host::with_tmux_source_authority(&logical, |_| {
             started.wait();
             finish.wait();
             std::fs::write(
-                tc::session_temp_path(&logical, "spawn_nonce"),
+                session_host::session_temp_path(&logical, "spawn_nonce"),
                 "successor-nonce",
             )
             .unwrap();
@@ -148,7 +149,7 @@ async fn i8069_foreign_host_runtime_and_unreadable_marker_are_preserved() {
 #[tokio::test]
 async fn i8069_foreign_legacy_fallback_keeps_canonical_runtime_too() {
     let rig = Rig::new();
-    let legacy = PathBuf::from(tc::legacy_tmp_session_path(
+    let legacy = PathBuf::from(session_host::legacy_tmp_session_path(
         &rig.owner.logical_key,
         tc::TMUX_RUNTIME_KIND_TEMP_EXT,
     ));

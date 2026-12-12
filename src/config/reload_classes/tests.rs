@@ -76,22 +76,6 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
             "decision_gate.features.api",
             fields_of::<decision_gate::FeaturePolicy>(),
         ),
-        (
-            "decision_gate.features.issue_duplicate",
-            fields_of::<decision_gate::FeaturePolicy>(),
-        ),
-        (
-            "decision_gate.features.host_assignment",
-            fields_of::<decision_gate::FeaturePolicy>(),
-        ),
-        (
-            "decision_gate.features.routine_precheck",
-            fields_of::<decision_gate::FeaturePolicy>(),
-        ),
-        (
-            "decision_gate.repositories.*",
-            fields_of::<decision_gate::Repository>(),
-        ),
         ("discord", fields_of::<DiscordConfig>()),
         ("discord.bots.*", fields_of::<BotConfig>()),
         ("discord.bots.*.auth", fields_of::<DiscordBotAuthConfig>()),

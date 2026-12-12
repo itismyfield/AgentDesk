@@ -101,35 +101,8 @@ fn observation(capture: Option<&str>, exit: bool) -> ControlFlow<bool> {
     }
 }
 
-/// A dialog open at the bottom of the pane, a permission prompt among them: a question, at least
-/// two numbered choices from `1.`, then its `Esc to cancel` footer with no composer below it.
 pub fn dialog_open(pane: &str) -> bool {
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(pane);
-    let lines: Vec<&str> = (plain.lines().map(str::trim))
-        .filter(|line| !line.is_empty())
-        .collect();
-    let footer = lines
-        .iter()
-        .rposition(|line| line.to_ascii_lowercase().contains("esc to cancel"));
-    let Some(footer) = footer.filter(|at| lines.len() - at <= 2) else {
-        return false;
-    };
-    let above = &lines[footer.saturating_sub(12)..footer];
-    let Some(question) = above.iter().rposition(|line| line.ends_with('?')) else {
-        return false;
-    };
-    // The numbers each choice line opens with, a `❯` cursor aside.
-    let numbers: Vec<&str> = (above[question + 1..].iter())
-        .filter_map(|line| {
-            let line = line.trim_start_matches('\u{276f}').trim_start();
-            let (number, rest) = line.split_once(". ")?;
-            (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) && !rest.is_empty())
-                .then_some(number)
-        })
-        .collect();
-    numbers.len() >= 2
-        && numbers[0] == "1"
-        && !(lines[footer + 1..].iter()).any(|line| line.starts_with('\u{276f}'))
+    crate::services::claude_tui::dialog::dialog_kind(pane).is_some()
 }
 
 /// The capture precedes the gated paste; it never clears a draft or confirms a dialog. Only the
@@ -184,7 +157,7 @@ pub(crate) fn when_idle(
             Err(WaitStop::Cancelled) => return InputRun::Cancelled { confirmed: 0 },
             Err(WaitStop::TimedOut) => (),
         }
-        match watched.expired(|| None) {
+        match watched.expired() {
             Expiry::Requiet => budget = budget.min(readiness::WINDOW),
             Expiry::Unproven(end @ readiness::Unproven::Refused) if !pre_key_hold => {
                 let cause = readiness::WaitCause::OwnTurn;
@@ -202,8 +175,11 @@ pub(crate) fn when_idle(
         }
     };
     // A box-less or broken screen after a settled stop passes; a read draft still holds.
+    let modal = pane
+        .as_deref()
+        .is_some_and(|pane| modal_open(session, path, pane));
     if let Some(pane) = pane.filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
-        if modal_open(&pane) {
+        if modal {
             reservation.not_sent();
             let cause = readiness::WaitCause::Modal;
             tracing::info!(session, ?cause, "herdr composer held under a dialog");
@@ -232,8 +208,8 @@ pub(crate) fn when_idle(
 }
 
 /// A dialog or an interactive modal covers the composer; no key goes under it.
-fn modal_open(pane: &str) -> bool {
-    dialog_open(pane)
+pub(super) fn modal_open(session: &str, transcript: &std::path::Path, pane: &str) -> bool {
+    crate::services::claude_tui::dialog::session_dialog_kind(session, transcript, pane).is_some()
         || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane)
 }
 

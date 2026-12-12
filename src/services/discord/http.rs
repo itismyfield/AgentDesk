@@ -1,4 +1,3 @@
-use super::outbound::notification_policy::scoped_flags;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageId};
@@ -9,7 +8,7 @@ const DISCORD_CONTENT_LIMIT_ERROR: &str =
     "Invalid Form Body (content: BASE_TYPE_MAX_LENGTH Must be 2000 or fewer in length)";
 
 pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePostError {
-    let detail = error.to_string();
+    let detail = crate::utils::redact::redact_known_secrets(&error.to_string());
     let lowered = detail.to_ascii_lowercase();
     let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
         || lowered.contains("2000 or fewer in length")
@@ -19,6 +18,16 @@ pub fn classify_discord_post_error(error: serenity::Error) -> DispatchMessagePos
     } else {
         DispatchMessagePostErrorKind::Other
     };
+    if let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = &error
+        && let Ok(status) = reqwest::StatusCode::from_u16(response.status_code.as_u16())
+    {
+        return DispatchMessagePostError::http(
+            kind,
+            status,
+            i64::try_from(response.error.code).ok(),
+            detail,
+        );
+    }
     DispatchMessagePostError::new(kind, detail)
 }
 
@@ -169,10 +178,7 @@ pub async fn dispatch_channel_message(
     super::outbound::raw_output::request(
         channel_id,
         super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(
-            http,
-            scoped_flags(channel_id.get(), message).allowed_mentions(relay_allowed_mentions()),
-        ),
+        channel_id.send_message(http, message.allowed_mentions(relay_allowed_mentions())),
     )
     .await
 }
@@ -191,7 +197,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_nonce(
     super::outbound::raw_output::request(
         channel_id,
         super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, scoped_flags(channel_id.get(), message)),
+        channel_id.send_message(http, message),
     )
     .await
 }
@@ -212,7 +218,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_reference(
     super::outbound::raw_output::request(
         channel_id,
         super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, scoped_flags(channel_id.get(), message)),
+        channel_id.send_message(http, message),
     )
     .await
     .inspect(|message| {
@@ -237,7 +243,7 @@ pub(in crate::services::discord) async fn send_channel_message_with_reference_an
     super::outbound::raw_output::request(
         channel_id,
         super::outbound::raw_output::Operation::Post,
-        channel_id.send_message(http, scoped_flags(channel_id.get(), message)),
+        channel_id.send_message(http, message),
     )
     .await
 }
@@ -334,7 +340,7 @@ pub async fn edit_channel_message(
     dispatch_channel_edit(http, channel_id, message_id, edit).await
 }
 
-async fn dispatch_channel_edit(
+pub(in crate::services::discord) async fn dispatch_channel_edit(
     http: &serenity::Http,
     channel_id: ChannelId,
     message_id: MessageId,

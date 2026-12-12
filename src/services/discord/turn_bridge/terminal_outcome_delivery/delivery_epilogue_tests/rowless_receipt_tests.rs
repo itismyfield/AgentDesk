@@ -2,6 +2,7 @@
 
 pub(crate) use super::super::rowless_receipt_test_support::{run, run_postlude};
 use super::*;
+use crate::services::session_host;
 
 #[cfg(test)]
 mod pg_tests;
@@ -50,7 +51,7 @@ fn receipt_parts(
         relay_last_offset: None,
     };
     tui_prompt_dedupe::register_tmux_runtime_binding(tmux, binding.clone());
-    let generation = crate::services::tmux_common::session_temp_path(tmux, "generation");
+    let generation = session_host::session_temp_path(tmux, "generation");
     std::fs::write(&generation, "g").unwrap();
     filetime::set_file_mtime(
         &generation,
@@ -262,8 +263,7 @@ async fn exact_receipt_rowless_terminal_uncovered_or_stale_still_publishes_5521(
             );
         }
         if case == "stale" {
-            let generation =
-                crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "generation");
+            let generation = session_host::session_temp_path(DRIVER_TMUX_SESSION, "generation");
             filetime::set_file_mtime(
                 generation,
                 filetime::FileTime::from_unix_time(1_700_552_200, 1),

@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::turn_bridge::BridgeCompletionSignal;
@@ -200,7 +201,7 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
 async fn live_case(mut body: String, tool: bool, control: &str) {
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_i7453_live",
         "O stream finalization regression",
     )
@@ -254,7 +255,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
     }
     inflight::save_inflight_state(&driver.inflight).unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "generation"),
+        session_host::session_temp_path(DRIVER_TMUX_SESSION, "generation"),
         "g",
     )
     .unwrap();
@@ -713,7 +714,7 @@ async fn unowned_long_synthetic_case() {
 
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_i7651_unowned_synth",
         "unowned long synthetic actor",
     )

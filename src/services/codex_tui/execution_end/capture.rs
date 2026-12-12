@@ -1,9 +1,11 @@
 use chrono::Utc;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::platform::tmux::{self, SessionPresence};
+use crate::services::platform::tmux;
 use crate::services::process::{ProcessIdentity, ProcessIdentityProbe};
-use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
+use crate::services::session_host::TmuxSourceAuthority;
+use crate::services::session_host::{self, SessionPresence};
+use crate::services::tmux_common as tc;
 use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
@@ -17,7 +19,7 @@ pub struct CapturedOldExecution {
 }
 
 pub fn capture(channel: u64, pane: &str) -> Result<CapturedOldExecution, String> {
-    tc::with_tmux_source_authority(pane, |authority| capture_under(channel, authority))
+    session_host::with_tmux_source_authority(pane, |authority| capture_under(channel, authority))
 }
 
 fn capture_under(
@@ -36,7 +38,7 @@ fn capture_under(
     if context.channel_id != Some(channel)
         || context.tmux_session != pane
         || context.host.as_deref() != Some(host.as_str())
-        || context.owner_runtime_root != tc::current_tmux_owner_marker()
+        || context.owner_runtime_root != session_host::current_tmux_owner_marker()
         || std::fs::read_to_string(tc::tmux_owner_path(pane))
             .ok()
             .as_deref()

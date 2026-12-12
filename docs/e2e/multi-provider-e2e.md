@@ -141,14 +141,15 @@ CronCreate live creation, Codex modern-schema production-parser/live stream,
 and Codex live tool-command coverage.
 
 `E-68` is a `claude-tui` thread scenario for #8323: a prompt typed into the
-thread's tmux pane opens a turn AgentDesk did not start, a Discord message
-arrives while its 75 s Bash call runs, and the message must be answered exactly
-once after that turn rests. It carries `known_failing: {issue, marker}`. Only an
-assertion timeout on that `wait_for_discord_text` marker reports `known_gap`
-(`KNOWN_GAP: #8323`); any other failure stays `fail` and a pass reports
-`unexpected_pass`, the cue to drop the field once the issue is fixed. Neither
-`known_gap` nor `unexpected_pass` counts toward `totals.fail`, so the run's exit
-code stays 0 for the known RED.
+thread's tmux pane opens a turn AgentDesk did not start, and a Discord message
+arrives while its 75 s Bash call runs. The Discord input need not wait for the
+session to rest, so the provider bodies for `DIRECT` and the run's `MARK` must
+each be posted exactly once in either order. Its `run_marker_counts` assertion
+runs `tui_relay.source_compare` over the exercised thread binding and this
+run's `INPUT`/`MARK` markers: `native_user_count` for `INPUT` and
+`relay_body_count` for `MARK` must each be 1. A missing or duplicated marker,
+or evidence that cannot be read, fails the run; the scenario no longer carries
+`known_failing`.
 
 `E-35` preserves the headless `E-1` and adds one normal Discord short-response
 turn. It passes only when the newly observed outbound Discord response ID has
