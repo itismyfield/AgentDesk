@@ -372,6 +372,14 @@ pub(super) async fn relay_neutral_notice(
             Err(_) => return failed().await,
         }
     }
+    let intent = row
+        .provider_kind()
+        .and_then(|provider| outcome::restart_intent(&provider, row));
+    match restart_notice::reserve(intent).await {
+        Ok(true) => {}
+        Ok(false) => return RecoveryRelayOutcome::NoticeOnly,
+        Err(()) => return RecoveryRelayOutcome::TransientFailure,
+    }
     match send_terminal_notice_http_once(http, shared, channel, text).await {
         Ok(_) => RecoveryRelayOutcome::Delivered,
         Err(_) => failed().await,

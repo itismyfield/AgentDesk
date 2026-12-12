@@ -369,24 +369,36 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
 
 #[test]
 fn neutral_notice_does_not_post_after_unconfirmed_edit_pg() {
-    use crate::services::discord::outbound::{completed_turn_ledger, delivery_record};
-
-    const CHANNEL: u64 = 1_479_671_399_000_129;
     let path = concat!(
         module_path!(),
         "::neutral_notice_does_not_post_after_unconfirmed_edit_pg"
     );
+    unconfirmed_neutral_notice(path, 1_479_671_399_000_129, false);
+}
+
+#[test]
+fn neutral_notice_unconfirmed_post_settles_on_next_pass_without_repost_pg() {
+    let path = concat!(
+        module_path!(),
+        "::neutral_notice_unconfirmed_post_settles_on_next_pass_without_repost_pg"
+    );
+    unconfirmed_neutral_notice(path, 1_479_671_399_000_130, true);
+}
+
+fn unconfirmed_neutral_notice(path: &str, channel: u64, card_gone: bool) {
+    use crate::services::discord::outbound::{completed_turn_ledger, delivery_record};
+
     in_child(
         path,
-        CHANNEL,
+        channel,
         ProviderKind::Claude,
         Owner::O,
-        |rig| async move {
+        move |rig| async move {
             let run = Run::start(
                 &rig,
                 Setup {
                     provider: ProviderKind::Claude,
-                    channel: CHANNEL,
+                    channel,
                     routed: true,
                 },
             )
@@ -396,23 +408,36 @@ fn neutral_notice_does_not_post_after_unconfirmed_edit_pg() {
             rig.restore_shell();
             let card = run.row.current_msg_id;
             run.mock.seed_message(card, SPINNER);
-            *run.mock.unconfirmed_edit.lock().unwrap() = Some((card, NEUTRAL_NOTICE.into()));
+            if card_gone {
+                let http = run.shared.serenity_http_or_token_fallback().unwrap();
+                run.channel
+                    .delete_message(&http, serenity::MessageId::new(card))
+                    .await
+                    .unwrap();
+            }
+            let target = if card_gone { channel } else { card };
+            *run.mock.unconfirmed_write.lock().unwrap() = Some((target, NEUTRAL_NOTICE.into()));
             let (taken, _reset) = run.sentinel().await;
             run.pass().await;
 
-            assert!(run.mock.unconfirmed_edit.lock().unwrap().is_none());
+            assert!(run.mock.unconfirmed_write.lock().unwrap().is_none());
             assert_eq!(
-                run.mock.post_count(CHANNEL, NEUTRAL_NOTICE),
-                0,
-                "unexpected neutral POST"
+                run.mock.post_count(channel, NEUTRAL_NOTICE),
+                usize::from(card_gone)
             );
-            assert_eq!(run.texts(), [NEUTRAL_NOTICE]);
-            assert!(delivery_record::read_record(&run.provider, CHANNEL).is_none());
-            assert!(completed_turn_ledger::settled_user_msg_ids(&run.provider, CHANNEL).is_empty());
+            assert_eq!(run.mock.delivered_texts(), [NEUTRAL_NOTICE]);
+            assert!(delivery_record::read_record(&run.provider, channel).is_none());
+            assert!(completed_turn_ledger::settled_user_msg_ids(&run.provider, channel).is_empty());
             let kept = run.durable().expect("the unconfirmed turn stays pending");
             assert_eq!(kept.turn_nonce, run.row.turn_nonce);
             assert!(!kept.terminal_delivery_committed && kept.terminal_receipt.is_none());
             assert!(taken.lock().unwrap().is_empty());
+            if card_gone {
+                run.pass().await;
+                assert_eq!(run.mock.post_count(channel, NEUTRAL_NOTICE), 1);
+                assert_ended(&run, NEUTRAL_NOTICE, &taken).await;
+                assert!(delivery_record::read_record(&run.provider, channel).is_none());
+            }
             run.close().await;
         },
     );

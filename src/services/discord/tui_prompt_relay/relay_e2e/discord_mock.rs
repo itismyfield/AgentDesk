@@ -61,7 +61,7 @@ pub(in crate::services::discord) struct DiscordMockState {
     pub(super) note_held: Arc<Notify>,
     pub(super) release_held_note: Arc<Notify>,
     pub(super) hold_edit: HeldEdit,
-    pub(in crate::services::discord) unconfirmed_edit: HeldEdit,
+    pub(in crate::services::discord) unconfirmed_write: HeldEdit,
     pub(super) edit_held: Arc<Notify>,
     pub(super) release_held_edit: Arc<Notify>,
     pub(in crate::services::discord) unhandled: Arc<Mutex<Vec<String>>>,
@@ -111,7 +111,7 @@ impl DiscordMockState {
             note_held: Arc::new(Notify::new()),
             release_held_note: Arc::new(Notify::new()),
             hold_edit: Arc::new(Mutex::new(None)),
-            unconfirmed_edit: Arc::default(),
+            unconfirmed_write: Arc::default(),
             edit_held: Arc::new(Notify::new()),
             release_held_edit: Arc::new(Notify::new()),
             unhandled: Arc::new(Mutex::new(Vec::new())),
@@ -167,6 +167,14 @@ impl DiscordMockState {
 
     pub(in crate::services::discord) fn refuse_message_writes(&self, refuse: bool) {
         self.write_refusals.lock().expect("write refusals").0 = refuse;
+    }
+
+    fn lose_response(&self, id: u64, content: &str) -> bool {
+        self.unconfirmed_write
+            .lock()
+            .unwrap()
+            .take_if(|(target, text)| *target == id && text.as_str() == content)
+            .is_some()
     }
 
     pub(in crate::services::discord) fn post_count(&self, channel: u64, text: &str) -> usize {
@@ -561,7 +569,11 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 return created;
             }
         }
-        return mint_message(&state, &payload, &content, channel_id);
+        let created = mint_message(&state, &payload, &content, channel_id);
+        if state.lose_response(channel_id, &content) {
+            return StatusCode::OK.into_response();
+        }
+        return created;
     }
 
     // `catch_up` reads this before it can reach its dedup branch; an unseeded
@@ -611,6 +623,10 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         }
         let id = path.rsplit('/').next().and_then(|tail| tail.parse().ok());
         let id = id.unwrap_or(FIRST_RESPONSE_MESSAGE_ID);
+        if state.deleted.lock().unwrap().contains(&id) {
+            let missing = json!({"message": "Unknown Message", "code": 10008});
+            return (StatusCode::NOT_FOUND, Json(missing)).into_response();
+        }
         let held = {
             let mut gate = state.hold_edit.lock().expect("held edit");
             if gate
@@ -635,11 +651,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .entry(id)
             .or_default()
             .1 = edited;
-        let mut unconfirmed = state.unconfirmed_edit.lock().unwrap();
-        if unconfirmed
-            .take_if(|(target, text)| *target == id && text.as_str() == content)
-            .is_some()
-        {
+        if state.lose_response(id, content) {
             return StatusCode::OK.into_response();
         }
         return Json(discord_message_json(id, content)).into_response();

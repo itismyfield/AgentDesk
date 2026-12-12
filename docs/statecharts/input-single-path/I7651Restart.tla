@@ -38,7 +38,7 @@ RestartInit == /\ CBSweepInit /\ boots = 0 /\ owner = "session"
         /\ \E interrupted \in (IF D11 THEN {{}} ELSE SUBSET Episodes), source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
-                 partialPosted |-> FALSE]]
+                 partialPosted |-> FALSE, postReserved |-> FALSE]]
 
 RecoverNotice(e) ==
     /\ restartNotices[e].phase = "unseen"
@@ -62,20 +62,34 @@ NeutralBegin(e) ==
              IF ~restartNotices[e].interrupted THEN "closed" ELSE IF card THEN "edit" ELSE "noCard"]
     /\ UNCHANGED <<vars, restartState>>
 
-NeutralResult(e, results) ==
-    /\ \E result \in results :
+NeutralEdit(e) ==
+    /\ restartNotices[e].phase = "edit"
+    /\ \E result \in {"acked", "gone", "unknownLanded", "unknownMissed"} :
          restartNotices' = [restartNotices EXCEPT
              ![e].phase = CASE result = "gone" -> "noCard"
                             [] result = "acked" -> "closed"
-                            [] OTHER -> "unknown",
-             ![e].copies = @ + (IF result \in {"acked", "unknownLanded"} THEN 1 ELSE 0)]
+                            [] OTHER -> "edit",
+             ![e].copies = CASE result = "gone" -> 0
+                             [] result = "unknownMissed" -> @
+                             [] OTHER -> 1]
     /\ UNCHANGED <<vars, restartState>>
 
-NeutralEdit(e) == /\ restartNotices[e].phase = "edit"
-                  /\ NeutralResult(e, {"acked", "gone", "unknownLanded", "unknownMissed"})
-NeutralPost(e) == /\ restartNotices[e].phase = "noCard"
-                  /\ NeutralResult(e, {"acked", "unknownLanded", "unknownMissed"})
-NeutralNotice(e) == NeutralBegin(e) \/ NeutralEdit(e) \/ NeutralPost(e)
+NeutralReserve(e) ==
+    /\ restartNotices[e].phase = "noCard"
+    /\ restartNotices' = [restartNotices EXCEPT
+           ![e].phase = IF restartNotices[e].postReserved THEN "unknown" ELSE "post",
+           ![e].postReserved = TRUE]
+    /\ UNCHANGED <<vars, restartState>>
+
+NeutralPost(e) ==
+    /\ restartNotices[e].phase = "post"
+    /\ \E result \in {"acked", "unknownLanded", "unknownMissed"} :
+         restartNotices' = [restartNotices EXCEPT
+             ![e].phase = IF result = "acked" THEN "closed" ELSE "noCard",
+             ![e].copies = @ + (IF result = "unknownMissed" THEN 0 ELSE 1)]
+    /\ UNCHANGED <<vars, restartState>>
+
+NeutralNotice(e) == NeutralBegin(e) \/ NeutralEdit(e) \/ NeutralReserve(e) \/ NeutralPost(e)
 
 Prepare(e) ==
     /\ restartNotices[e].phase = "owed"
@@ -118,7 +132,9 @@ Reboot ==
     /\ boots = 0
     /\ boots' = 1
     /\ restartNotices' = [e \in Episodes |->
-        IF restartNotices[e].phase = "uncertain" /\ Mut = "blindRetry"
+        IF restartNotices[e].phase = "post"
+        THEN [restartNotices[e] EXCEPT !.phase = "noCard"]
+        ELSE IF restartNotices[e].phase = "uncertain" /\ Mut = "blindRetry"
         THEN [restartNotices[e] EXCEPT !.phase = "prepared"]
         ELSE IF restartNotices[e].phase = "prepared"
              THEN [restartNotices[e] EXCEPT !.phase = "owed"]

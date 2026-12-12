@@ -73,7 +73,8 @@ impl CapturedReadyDeliveryCommit {
             return None;
         }
         let delivered = matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered);
-        let withheld = delivered && self.delivery.body_withheld;
+        let withheld = self.delivery.body_withheld
+            && (delivered || self.delivery.outcome == RecoveryRelayOutcome::NoticeOnly);
         if withheld {
             // The notice ends the turn, not its answer: the row is marked for receipt settlement
             // and never claims the body or advances its cursor.
