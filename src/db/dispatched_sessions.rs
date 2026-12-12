@@ -1978,7 +1978,7 @@ pub async fn update_session_pg(
          SET status = COALESCE($1, status),
              active_dispatch_id = CASE
                  WHEN $1 IS NOT NULL AND lower($1) IN ('disconnected', 'aborted') THEN NULL
-                 WHEN $2 IS NOT NULL THEN $2
+                 WHEN $2::text IS NOT NULL THEN $2
                  ELSE active_dispatch_id
              END,
              model = COALESCE($3, model),

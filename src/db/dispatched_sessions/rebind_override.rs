@@ -82,7 +82,7 @@ pub async fn upsert_rebind_session_override_pg(
                 thread_channel_id
              ) VALUES (
                 $1, $2, 'idle', $3, $4,
-                CASE WHEN $3 IS NOT NULL THEN NOW() ELSE NULL END, NOW(), $5
+                CASE WHEN $3::text IS NOT NULL THEN NOW() ELSE NULL END, NOW(), $5
              )",
             )
             .bind(session_key)

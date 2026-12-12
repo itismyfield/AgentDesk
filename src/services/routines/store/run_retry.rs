@@ -76,10 +76,10 @@ impl RoutineStore {
                 attempts = COALESCE(attempts, '[]'::jsonb) || jsonb_build_array(
                     jsonb_build_object(
                         'event', 'retry_scheduled',
-                        'agent_id', $6,
-                        'kind', $7,
-                        'error', $4,
-                        'next_retry_at', $2,
+                        'agent_id', $6::text,
+                        'kind', $7::text,
+                        'error', $4::text,
+                        'next_retry_at', $2::timestamptz,
                         'at', NOW()
                     )
                 ),

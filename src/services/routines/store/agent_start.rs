@@ -31,9 +31,9 @@ impl RoutineStore {
                 attempts = COALESCE(attempts, '[]'::jsonb) || jsonb_build_array(
                     jsonb_build_object(
                         'event', 'started',
-                        'agent_id', $5,
-                        'kind', $6,
-                        'turn_id', $2,
+                        'agent_id', $5::text,
+                        'kind', $6::text,
+                        'turn_id', $2::text,
                         'execution_mode', $3::jsonb ->> 'execution_mode',
                         'provider', $3::jsonb ->> 'provider',
                         'channel_id', $3::jsonb ->> 'channel_id',
@@ -127,7 +127,7 @@ impl RoutineStore {
     ) -> Result<bool> {
         let updated = sqlx::query("UPDATE routine_runs SET action='agent',turn_id=$3,result_json=$4,
             run_spec=CASE WHEN run_spec IS NULL OR jsonb_typeof(run_spec->'execution_backend')='string' THEN run_spec
-                ELSE jsonb_set(run_spec,'{execution_backend}',COALESCE(to_jsonb($4->>'execution_mode'),'null'::jsonb)) END,
+                ELSE jsonb_set(run_spec,'{execution_backend}',COALESCE(to_jsonb($4::jsonb->>'execution_mode'),'null'::jsonb)) END,
             next_retry_at=NULL,owned_tmux_session=NULL,lease_expires_at=NOW()+($5::bigint*INTERVAL '1 second'),
             attempts=COALESCE(attempts,'[]'::jsonb)||jsonb_build_array(jsonb_build_object('event','input_pending','agent_id',$4->>'agent_id','kind',$4->>'attempt_kind','turn_id',$3::text,'execution_mode',$4->'execution_mode','provider',$4->'provider','channel_id',$4->'channel_id','owner_input',$4->'owner_input','at',NOW())),updated_at=NOW()
             WHERE id=$1 AND status='running' AND turn_id IS NOT DISTINCT FROM $2

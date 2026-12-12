@@ -177,8 +177,8 @@ impl RoutineStore {
                             'event', 'closed',
                             'agent_id', COALESCE($4::jsonb ->> 'agent_id', $4::jsonb ->> 'failed_agent_id'),
                             'kind', COALESCE($4::jsonb ->> 'attempt_kind', 'primary'),
-                            'outcome', $2,
-                            'error', $5,
+                            'outcome', $2::text,
+                            'error', $5::text,
                             'at', NOW()
                         )
                     )

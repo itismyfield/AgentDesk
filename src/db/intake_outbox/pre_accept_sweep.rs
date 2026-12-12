@@ -226,7 +226,7 @@ pub(crate) async fn prepare_locked(
                             WHERE jsonb_typeof(v) <> 'string')
            AND jsonb_typeof(worker.labels) = 'array'
            AND worker.labels @> $8::JSONB
-           AND ((NOT $4 AND $5 IS NULL AND $6 IS NULL) OR ($4
+           AND ((NOT $4 AND $5::text IS NULL AND $6::bigint IS NULL) OR ($4
                 AND worker.instance_id = $5
                 AND EXISTS (
                     SELECT 1 FROM intake_session_owners owner

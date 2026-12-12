@@ -323,11 +323,11 @@ impl RoutineAgentExecutor {
                 attempts = COALESCE(attempts, '[]'::jsonb) || jsonb_build_array(
                     jsonb_build_object(
                         'event', 'deferred',
-                        'reason', $8,
-                        'agent_id', $6,
-                        'kind', $7,
-                        'error', $4,
-                        'next_retry_at', $2,
+                        'reason', $8::text,
+                        'agent_id', $6::text,
+                        'kind', $7::text,
+                        'error', $4::text,
+                        'next_retry_at', $2::timestamptz,
                         'at', NOW()
                     )
                 ),
