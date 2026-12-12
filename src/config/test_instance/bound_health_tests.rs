@@ -113,7 +113,6 @@ fn b2a_native_bound_health_child() {
     config.agents.clear();
     config.routines.enabled = false;
     config.github.sync_interval_minutes = 0;
-    config.mcp.watch_credentials = false;
     config.config_hot_reload = false;
     config.session_hosts = Default::default();
     config.database.pool_max = 1;

@@ -126,7 +126,7 @@ def run(args, config, spawn=subprocess.run):
         return refuse("CHANNEL_LEASE_MISSING")
     smoke, compare = _smoke()
     provider, channel = args.cell.split("-")[0], str(cell["channel_id"])
-    quota = provider_quota.exhausted(host["base_url"], provider)
+    quota = provider_quota.exhausted(host["base_url"], provider, channel)
     if quota:
         return refuse(f"PROVIDER_QUOTA_EXHAUSTED: {quota}")
     specs = (smoke.yaml.safe_load(path.read_text(encoding="utf-8")) for path in sorted(SCENARIOS.glob("*.yaml")))
