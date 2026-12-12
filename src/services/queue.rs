@@ -7,7 +7,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
-use crate::services::engine_runtime::health_port::{QueueCancelPort, TurnStopPort};
+use crate::services::discord::health::health_port::{QueueCancelPort, TurnStopPort};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_without_cancel_event,
@@ -360,6 +360,17 @@ impl QueueService {
         forward_context: &crate::services::session_forwarding::ForwardCallerContext,
     ) -> ServiceResult<Value> {
         {
+            #[cfg(unix)]
+            if let Some(answer) = crate::services::session_forwarding::acp_cancel::cancel(
+                forward_context,
+                headers,
+                channel_id,
+                force,
+            )
+            .await?
+            {
+                return Ok(answer);
+            }
             if let Some(response) =
                 crate::services::session_forwarding::forward_remote_cancel_if_needed(
                     forward_context,

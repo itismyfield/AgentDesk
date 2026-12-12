@@ -37,7 +37,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
 pub(crate) use crate::services::session_host::RESTORE_RESUME_NOT_OFF;
-use crate::services::session_host::{EvidenceGap, HostKind, RestoreResume, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, HostKind, RestoreResume, ServerWitness};
 use crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel;
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -70,8 +70,7 @@ fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
     relay.as_ref().map(|never| match *never {})
 }
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
-/// What Herdr gives every pane process (same set through 0.9.5); a provider that sees them may
-/// report to Herdr.
+/// What Herdr gives every pane process, with identity keys first.
 pub const HERDR_PANE_ENV: [&str; 7] = [
     "HERDR_ENV",
     "HERDR_PANE_ID",
@@ -81,6 +80,8 @@ pub const HERDR_PANE_ENV: [&str; 7] = [
     "HERDR_WORKSPACE_ID",
     "HERDR_CONFIG_PATH",
 ];
+
+pub(crate) const HERDR_PROVIDER_ENV: (&[&str], &[&str]) = HERDR_PANE_ENV.split_at(2);
 
 /// Whether a TUI launch for the channel belongs to Herdr. A configured channel never gets a tmux
 /// session, whatever its admission or O readiness; the turn host reports why it is refused.
@@ -92,6 +93,12 @@ pub fn herdr_configured_for_tui_launch(channel_id: Option<u64>) -> bool {
 /// execution a blocked writer may bootstrap.
 pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL && configured(channel)
+}
+
+/// Whether a TUI launch of `kind` for `channel` waits for its ready O writer: a Herdr Claude one,
+/// so that writer's init must come before the launch.
+pub fn launch_awaits_o_writer(channel: u64, kind: RuntimeHandoffKind) -> bool {
+    kind == RuntimeHandoffKind::ClaudeTui && herdr_configured_for_tui_launch(Some(channel))
 }
 
 /// Read from the boot `session_hosts` section, never from the live config.
@@ -201,11 +208,7 @@ pub trait HerdrLaunchHost: Send + Sync {
     fn create_permit<'a>(&'a self, _: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         Box::pin(async { Err("user-default policy source unavailable".into()) })
     }
-    fn remember_grant(
-        &self,
-        _: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
-    ) {
-    }
+    fn remember_grant(&self, _: session_host::policy::permit::LaunchAdmissionGrant) {}
     fn grants(&self) -> &dyn LaunchGrantStore {
         &policy::UNINTRODUCED
     }
@@ -375,6 +378,7 @@ pub fn o_store_for_test(
         .unwrap();
     let init = |channel| {
         Ok(Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources: Vec::new(),
@@ -448,14 +452,16 @@ pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), S
     Ok(())
 }
 
-/// Removes the Herdr pane variables on the line before the script's provider `exec`, after
+/// Removes the listed Herdr variables on the line before the script's provider `exec`, after
 /// every export; the first `exec` line, since its arguments may hold any text.
 pub fn unset_herdr_env_before_exec(script: &str) -> Result<String, String> {
+    // Herdr reporting requires the socket path, and Moshi identifies panes using HERDR_ENV and HERDR_PANE_ID.
+    let (_, unset_env) = HERDR_PROVIDER_ENV;
     let exec = script
         .find("\nexec ")
         .ok_or("launch script has no provider exec")?
         + 1;
-    let unset = format!("unset {}\n", HERDR_PANE_ENV.join(" "));
+    let unset = format!("unset {}\n", unset_env.join(" "));
     Ok(format!("{}{unset}{}", &script[..exec], &script[exec..]))
 }
 
@@ -636,8 +642,7 @@ async fn launch_as(
     let nonce = incarnation.context.execution_nonce.clone();
     // Held until this call and its create worker are both done, so no resolver judges it meanwhile.
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
-    let pending =
-        HostedExecution::pending(owner.clone(), nonce.clone(), source_ref(&owner, &nonce));
+    let pending = prepared::pending(owner.clone(), &nonce, &relay);
     let root = incarnation.context.provider_root.as_deref();
     let installed = match &preparation {
         Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),
@@ -969,7 +974,7 @@ fn herdr_incarnation(
         execution_nonce: preset_nonce.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
         tmux_session: owner.logical_key.clone(),
         channel_id,
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: stable_host_identity(),
         expected_native_session_id: expected_native_session_id.map(str::to_owned),
         launch_mode: if resume { "resume" } else { "fresh" }.to_owned(),
@@ -998,7 +1003,7 @@ fn source_ref(owner: &HostedOwner, nonce: &str) -> SourceRef {
 
 /// Written where session cleanup reads `.host_kind`, and only after Pending committed.
 fn record_herdr_host_marker(logical_key: &str) -> Result<(), String> {
-    let path = crate::services::tmux_common::session_temp_path(logical_key, HOST_KIND_TEMP_EXT);
+    let path = session_host::session_temp_path(logical_key, HOST_KIND_TEMP_EXT);
     std::fs::write(&path, HostKind::Herdr.as_str()).map_err(|error| format!("{path}: {error}"))
 }
 

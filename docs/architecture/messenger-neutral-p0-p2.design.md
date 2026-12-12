@@ -252,7 +252,7 @@ splitter는 기존 fence/semantic boundary 순서를 유지한 채 limit/units �
 | `src/services/discord/session_relay_sink/tests.rs` | 263, 3858, 3862, 3864, 3868 |
 | `src/services/discord/single_message_panel.rs` | 12, 108, 112, 119, 120, 138, 159, 172, 177, 178, 184, 192, 193, 194, 380, 381, 386, 391 |
 | `src/services/discord/single_message_panel_tests.rs` | 1, 40, 349, 394, 433, 508, 514, 521, 523, 538, 556, 573, 579, 593, 598, 599, 698, 710, 711, 713, 714, 2206 |
-| `src/services/discord/standby_relay.rs` | 1462, 1470, 1738, 1742, 1744, 1748 |
+| `src/services/discord/standby_relay.rs` (삭제됨) | 1462, 1470, 1738, 1742, 1744, 1748 |
 | `src/services/discord/task_notification_delivery/tests.rs` | 2245, 2354, 3249 |
 | `src/services/discord/tmux_placeholder_suppression/mod.rs` | 8, 70, 74, 76, 77, 78, 84, 85, 86, 92, 93, 1312, 1332, 1333 |
 | `src/services/discord/tmux_placeholder_suppression/ops.rs` | 415 |
@@ -302,17 +302,17 @@ splitter는 기존 fence/semantic boundary 순서를 유지한 채 limit/units �
 
 아래 P0 6개/P1 2개/P2 9개, **총 17개, 순증 +1,720~3,040** 추정이다. C1/C2 분할로 구형 5/2/9·16조각 추정은 대체됐다. private impl·test-only 지원 타입 폐쇄가 예상 파일/크기를 넘으면 다시 분할한다. 엔진 물리 이동·P3·CUT는 합계 밖이다.
 
-표에서 ER은 `src/services/engine_runtime/mod.rs`, L은 `scripts/audit_maintainability/layers.toml`이다. '값 추출'은 값과 private 순수 impl을 아래에 닫고 상위 IO wrapper는 목적별 연산으로 연결하는 뜻이다. 층 승인은 PR별 파일이며 삭제된 committed baseline을 생성하지 않는다.
+표에서 ER은 `src/services/discord/health/state.rs`, L은 `scripts/audit_maintainability/layers.toml`이다. '값 추출'은 값과 private 순수 impl을 아래에 닫고 상위 IO wrapper는 목적별 연산으로 연결하는 뜻이다. 층 승인은 PR별 파일이며 삭제된 committed baseline을 생성하지 않는다.
 
 C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·relay mutation runner/contract·PR path filter와 두 Python fixture를 포함한다. fixed mutation 7개와 judge/guard 이름을 유지하며 canonical owner 경로만 맞춘다. durable-frontier 감사기는 lower raw atomic owner 2개와 upper delegate 2개를 고정하고 generation·atomic 참조의 인자 위치를 검사한다. C1 조각 상한은 이 동기화를 포함해 23파일이다.
 
 | 조각 | 소유 파일/군(§5.1의 정확한 caller 배분 포함) | prod 예상 / 순증 | 선행 | 논리 이동 #[path] | 중간 상태의 안전성과 대상 시험 |
 |---|---|---|---|---|---|
-| P0-A runtime 기본 | services/mod.rs, ER, src/services/engine_runtime/legacy_state.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, src/services/discord/shared_state.rs, L | 8 / +150~250 | P1-A 권장(독립 생성 가능) | 없음; 새 runtime+값 추출 | 단일 allocation/Deref, 두 constructor 동시 전환. 새 identity/Arc-ptr·pool None/Some·provider/cache 보존 시험 |
-| P0-B core/mailbox | ER, src/services/engine_runtime/legacy_state.rs, src/services/engine_runtime/session.rs, src/services/discord/mod.rs, src/services/discord/session_runtime.rs, src/services/discord/session_runtime/worktree.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | 9 / +100~180 | P0-A | 없음; 값 추출 | CoreState/DiscordSession/WorktreeInfo 값만 이전, mutex 동일. session restore/clear, mailbox registry 초기화, pending uploads 보존 |
-| P0-C1 lease/registry 순수 저장 | ER, src/services/engine_runtime/legacy_state.rs, src/services/engine_runtime/relay_state.rs와 그 lease/registry 하위 모듈, src/services/discord/tmux_watcher_registry.rs 및 fences/owner_observation/session_binding, src/services/discord/relay_health/frontier.rs, src/services/discord/delivery_lease_cell.rs와 test-only exact_lease 지원, src/services/discord/delivery_lease_key.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | ≤23 / +160~240 | P0-B | 없음; 전체 모듈 #[path] 금지 | 단일 순수 registry 객체와 같은 mutex/lease/fence. private 공개 없이 순수 impl을 이전하고 claim/remove/CAS 임계 구역 결합 유지. registry identity·delivery fence·lease 경합/rotation 시험 |
-| P0-C2 relay/mixed wrapper | ER, src/services/engine_runtime/legacy_state.rs, src/services/engine_runtime/relay_state.rs 및 순수 relay 하위 모듈, src/services/discord/relay_coord.rs, src/services/discord/relay_health/frontier.rs, src/services/discord/tmux_watcher_registry.rs의 coord 연결, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | ≤10 / +70~130 | P0-C1 리뷰 | 없음 | 순수 slot/offset 상태와 Discord custody wrapper의 경계 완성. 같은 Store/source/decoder/collector/lease/atomic Arc 및 기존 생성·잠금 순서. EOF terminal ACK 인계·새 Store 주입 RED |
-| P0-D 혼합 cluster 분리 | ER, src/services/engine_runtime/execution_state.rs, src/services/engine_runtime/legacy_state.rs, src/services/discord/shared_state.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, src/services/discord/queue_io/backstop.rs, L | ≤9 / +80~160 | P0-A | 없음; 값 추출 | override UI/restart CLI는 wrapper에, engine maps 동일 Arc. model picker isolation·reset pending·restart counter/shutdown slot·backstop wake 불변 시험 |
+| P0-A runtime 기본 | services/mod.rs, ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, src/services/discord/shared_state.rs, L | 8 / +150~250 | P1-A 권장(독립 생성 가능) | 없음; 새 runtime+값 추출 | 단일 allocation/Deref, 두 constructor 동시 전환. 새 identity/Arc-ptr·pool None/Some·provider/cache 보존 시험 |
+| P0-B core/mailbox | ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/health/state/session.rs, src/services/discord/mod.rs, src/services/discord/session_runtime.rs, src/services/discord/session_runtime/worktree.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | 9 / +100~180 | P0-A | 없음; 값 추출 | CoreState/DiscordSession/WorktreeInfo 값만 이전, mutex 동일. session restore/clear, mailbox registry 초기화, pending uploads 보존 |
+| P0-C1 lease/registry 순수 저장 | ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/health/relay_state.rs와 그 lease/registry 하위 모듈, src/services/discord/tmux_watcher_registry.rs 및 fences/owner_observation/session_binding, src/services/discord/relay_health/frontier.rs, src/services/discord/delivery_lease_cell.rs와 test-only exact_lease 지원, src/services/discord/delivery_lease_key.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | ≤23 / +160~240 | P0-B | 없음; 전체 모듈 #[path] 금지 | 단일 순수 registry 객체와 같은 mutex/lease/fence. private 공개 없이 순수 impl을 이전하고 claim/remove/CAS 임계 구역 결합 유지. registry identity·delivery fence·lease 경합/rotation 시험 |
+| P0-C2 relay/mixed wrapper | ER, src/services/discord/health/state/legacy_state.rs, src/services/discord/health/relay_state.rs 및 순수 relay 하위 모듈, src/services/discord/relay_coord.rs, src/services/discord/relay_health/frontier.rs, src/services/discord/tmux_watcher_registry.rs의 coord 연결, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, L | ≤10 / +70~130 | P0-C1 리뷰 | 없음 | 순수 slot/offset 상태와 Discord custody wrapper의 경계 완성. 같은 Store/source/decoder/collector/lease/atomic Arc 및 기존 생성·잠금 순서. EOF terminal ACK 인계·새 Store 주입 RED |
+| P0-D 혼합 cluster 분리 | ER, src/services/engine_runtime/execution_state.rs, src/services/discord/health/state/legacy_state.rs, src/services/discord/shared_state.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, src/services/discord/queue_io/backstop.rs, L | ≤9 / +80~160 | P0-A | 없음; 값 추출 | override UI/restart CLI는 wrapper에, engine maps 동일 Arc. model picker isolation·reset pending·restart counter/shutdown slot·backstop wake 불변 시험 |
 | P0-E bus와 engine borrow | src/services/engine_runtime/events.rs, ER, src/services/discord/inflight.rs(값 enum만), src/services/discord/turn_completion_events.rs, src/services/discord/mod.rs, src/services/discord/runtime_bootstrap/shared_data.rs, src/services/discord/session_transition.rs(map lookup만), src/services/discord/relay_health/frontier.rs(순수 관측만), L | ≤12 / +50~120 | P0-B/C1/C2/D | 없음 | sender/capacity·동일 signal·다음 wake 순서 유지. session_transition 4개 기존 시험, completion phase/lag·mailbox snapshot/cache 시험; wake 구현은 이동하지 않음 |
 | P1-A 중립 vocabulary | domain/mod.rs, domain/conversation.rs, src/services/discord/id_bridge.rs, src/services/discord/mod.rs, src/services/discord/outbound/message.rs | 5 / +100~160 | 없음 | 없음 | 실제 boundary 변환 caller 하나를 같은 조각에 연결. ID roundtrip, zero send rejection, arbitrary raw message, snowflake wire unchanged |
 | P1-B port 경계 적용 | domain/outbound/ids.rs(시험만), src/services/discord/id_bridge.rs, src/services/discord/outbound/message.rs, src/services/discord/outbound/result.rs, src/services/discord/outbound/serenity_reference.rs | ≤5 / +60~100 | P1-A | 없음 | 기존 SDK 타입/import 0변경. requested/returned receipt·serde string/integer fixture·u64 binding guard 시험 |
@@ -410,7 +410,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/session_relay_sink/short_controller.rs`
 - `src/services/discord/session_relay_sink/task_notification_context.rs`
 - `src/services/discord/session_relay_sink/tests.rs`
-- `src/services/discord/standby_relay.rs`
+- `src/services/discord/standby_relay.rs` (삭제됨)
 - `src/services/discord/tmux_overload_retry.rs`
 - `src/services/discord/tmux_watcher/terminal_long_chunks.rs`
 - `src/services/discord/tmux_watcher/terminal_send.rs`
@@ -516,7 +516,7 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs` | `resume:364` (366) [T] | T |
 | `src/services/discord/turn_end_summary.rs` | `post_watcher:292` (293) | S → P2-D |
 | `src/services/discord/watchers/lifecycle/liveness.rs` | `handle_tmux_watcher_observed_death:102` (104) | P → P2-E |
-| `src/services/discord/watchers/lifecycle/restore.rs` | `restore_selected_tmux_watchers:21` (22) | C2 보류 |
+| `src/services/discord/watchers/lifecycle/restore.rs` | `restore_tmux_watchers` (22) | C2 보류 |
 | `src/services/discord/watchers/lifecycle/restore_retry.rs` | `register:60` (60); `restore_tmux_watchers:83` (84); `begin_for_test:197` (199) [T] | P → P2-E |
 
 합계: **138 HTTP 인자 함수/65파일**(production token으로 prod 124, test-only 14; read failure/module error 0). S/P는 구현 시 동일 helper가 요구하는 extra capability를 재확인한다. 특히 `queue_io/auto_queue_eligibility.rs`는 thread parent read, `router/herdr_consent/startup.rs`는 recovery 위임, `health/recovery/leak_recovery_ledger.rs`는 message read를 요구하므로 순수 송신 trait만으로 처리할 수 없다. 이 경계는 '문서상 가드만 선언하고 PASS'로 처리하지 않는다.
@@ -545,10 +545,10 @@ I-set은 A~G 전환 뒤 old 이름의 잔여 재수출/상위 import만 정리�
 | P2-B | 없음 | 없음 | 없음 | 즉시 독립 착수 가능 |
 | P2-C | 없음 | `src/services/discord/turn_bridge/retry_state.rs` | 없음 | s03 rule/bridge retry 선행 후 적용 |
 | P2-D | `src/services/discord/turn_bridge/stream_tick/o_adoption_tests.rs`<br>`src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
-| P2-E | `src/services/discord/session_relay_sink/task_notification_context.rs`<br>`src/services/discord/standby_relay.rs`<br>`src/services/discord/tmux_restart_handoff.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
+| P2-E | `src/services/discord/session_relay_sink/task_notification_context.rs`<br>`src/services/discord/standby_relay.rs` (삭제됨)<br>`src/services/discord/tmux_restart_handoff.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
 | P2-F | `src/services/discord/recovery_engine/completion_delivery.rs`<br>`src/services/discord/recovery_engine/terminal_text_idempotency.rs`<br>`src/services/discord/recovery_paths/controller_cutover.rs`<br>`src/services/discord/recovery_paths/restart.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
 | P2-G | 없음 | 없음 | 없음 | 즉시 독립 착수 가능 |
-| P2-H | `src/services/discord/standby_relay.rs` | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
+| P2-H | `src/services/discord/standby_relay.rs` (삭제됨) | 없음 | 없음 | b2가 기존 행위 변경을 먼저 소유; 송신 signature 슬롯 별도 합의 |
 | P2-I | 없음 | 없음 | 없음 | 즉시 독립 착수 가능 |
 
 원설계 교집합은 12/16이었고 C를 C1/C2로 나누면 그 표의 중복 조각은 13/17이다. 이는 새 head의 전수 재측정값이 아니다. #7651 전체 완료를 기다리지 않고 실제 공유 파일만 코디네이터가 선후/소유를 정한다.

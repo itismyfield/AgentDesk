@@ -41,7 +41,7 @@ REGISTRY_PATTERN = re.compile(
 
 LIVE_FOOTER_MARKER_PATTERN = re.compile(
     r"\bbuild_(?:bridge|watcher)_single_message_panel_status_block\s*\("
-    r"|\breanchor_(?:bridge|watcher)_two_message_status_panel_below_answer\s*\("
+    r"|\breanchor_watcher_two_message_status_panel_below_answer\s*\("
 )
 
 DISCORD_WRITE_CALL_PATTERN = re.compile(
@@ -58,6 +58,17 @@ LIVE_FOOTER_WRITE_PATTERN = re.compile(
 
 FN_PATTERN = re.compile(r"\b(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(")
 CFG_TEST_MOD_PATTERN = re.compile(r"#\s*\[cfg\s*\(\s*test\s*\)\s*\]\s*mod\s+\w+\s*\{")
+
+CANDIDATE_CALL_NAMES = (
+    "completion_footer_",
+    "single_message_panel_status_block",
+    "reanchor_watcher_two_message_status_panel_below_answer",
+    "_channel_message",
+    "edit_message",
+    "send_message",
+    "send_long_message",
+    "replace_message",
+)
 
 
 def _strip_cfg_test_modules(text: str) -> str:
@@ -183,8 +194,6 @@ def _live_footer_match_allowed_for_path(
         return rel == "src/services/discord/turn_bridge/mod.rs"
     if match_text.startswith("build_watcher_single_message_panel_status_block"):
         return rel == "src/services/discord/tmux_watcher.rs"
-    if match_text.startswith("reanchor_bridge_two_message_status_panel_below_answer"):
-        return rel == "src/services/discord/turn_bridge/mod.rs"
     if match_text.startswith("reanchor_watcher_two_message_status_panel_below_answer"):
         return rel == "src/services/discord/tmux_watcher.rs"
     return False
@@ -204,7 +213,10 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         rel = rel_posix(path)
         if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
             continue
-        text = _strip_cfg_test_modules(strip_rust_comments(read_text(path)))
+        text = strip_rust_comments(read_text(path))
+        if not _has_any(text, CANDIDATE_CALL_NAMES):
+            continue
+        text = _strip_cfg_test_modules(text)
 
         for match in REGISTRY_PATTERN.finditer(text):
             line = line_of(text, match.start())

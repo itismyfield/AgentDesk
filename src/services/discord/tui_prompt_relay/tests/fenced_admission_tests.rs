@@ -1,11 +1,11 @@
 //! TUI-direct admission over a persisted row is fenced on the row's episode (I21);
 //! dormant resumption is not. Same-process scope only.
 use super::*;
-use crate::services::discord::formatting::format_for_discord_with_provider;
 use crate::services::discord::gateway::DiscordGateway;
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::recovery_engine;
 use crate::services::discord::{mailbox_snapshot, make_shared_data_for_tests};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, TuiRuntimeBinding};
 use axum::{Json, body::Bytes, http::Uri};
 use poise::serenity_prelude::UserId;
@@ -31,7 +31,7 @@ fn run<Fut: std::future::Future<Output = ()>>(body: impl FnOnce(PathBuf) -> Fut)
     let output = temp.path().join("transcript.jsonl");
     std::fs::write(&output, "{}\n".repeat(64)).unwrap();
     for tmux in [TMUX, OTHER_TMUX] {
-        let generation = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        let generation = session_host::session_temp_path(tmux, "generation");
         std::fs::write(generation, b"1").unwrap();
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -252,8 +252,8 @@ async fn answer(seen: Written, uri: Uri, body: Bytes) -> Json<Value> {
     }))
 }
 
-/// R8 residual through the production idle recovery: a released episode's own tail is
-/// written once; a committed terminal or another turn's appended body is not.
+/// R8 residual through the production idle recovery: a released episode's own unadopted TUI tail
+/// ends once with the neutral notice, never its body; a committed terminal or a successor's is not.
 #[test]
 fn released_dormant_resumption_writes_only_its_own_undelivered_tail_once() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
@@ -289,9 +289,12 @@ fn released_dormant_resumption_writes_only_its_own_undelivered_tail_once() {
                 continue;
             }
             let path = format!("/api/v10/channels/{channel}/messages/{}", msg + 100);
-            let body = format_for_discord_with_provider(&row.full_response, &ProviderKind::Claude);
-            assert!(recovered && written == [(path, body)], "{written:?}");
-            assert!(written[0].1.contains(&text) && case.row().is_none());
+            let neutral = recovery_engine::completion_delivery::RECOVERY_NEUTRAL_NOTICE;
+            assert!(
+                recovered && written == [(path, neutral.into())],
+                "{written:?}"
+            );
+            assert!(!written[0].1.contains(&text) && case.row().is_none());
             assert!(!recover(&http, &shared, &row, &output, &gateway).await);
             assert_eq!(bodies.lock().unwrap().len(), sent + 1, "written once");
         }

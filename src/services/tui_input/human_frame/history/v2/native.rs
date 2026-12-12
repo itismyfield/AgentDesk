@@ -50,11 +50,10 @@ fn scoped_registrations(
     state: &Snapshot,
     ticket: &Ticket,
     devices: &[u64],
-) -> Result<Vec<EvidenceRegistration>, String> {
+) -> Result<Vec<Shared>, String> {
     let source = ticket.source.as_ref().ok_or("native source missing")?;
-    Ok(evidence_registrations(state, true)?
-        .into_iter()
-        .filter(|r| {
+    (settlement_items(state, false))
+        .filter(|(_, _, r)| {
             r.ticket.channel_id == ticket.channel_id
                 && r.ticket.source.as_ref().is_none_or(|s| {
                     s.provider == source.provider
@@ -63,15 +62,15 @@ fn scoped_registrations(
                         && same_registered_file(s.file, source.file, devices)
                 })
         })
-        .collect())
+        .map(evidence_item)
+        .collect()
 }
 
 #[cfg(unix)]
-pub fn registrations_fingerprint(registrations: &[EvidenceRegistration]) -> Result<String, String> {
-    serde_json::to_vec(registrations)
-        .map(|bytes| blake3::hash(&bytes).to_hex().to_string())
-        .map_err(|e| e.to_string())
-}
+#[path = "native_fingerprint.rs"]
+mod fingerprint;
+#[cfg(unix)]
+pub use fingerprint::*;
 
 #[cfg(unix)]
 pub fn frame_hashes(text: &str) -> Vec<String> {
@@ -217,19 +216,12 @@ impl RestoredRecord {
 
 /// Returns no work for historical envelopes; a v3 read must succeed before any boot deletion.
 pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => boot_records_in(&raw, provider),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(error) => Err(error.to_string()),
-    }
+    reader::view(path, |s| {
+        s.map_or(Ok(vec![]), |s| boot_records_in(s, provider))
+    })?
 }
 
-/// `boot_records` over registry text the caller already read.
-pub(super) fn boot_records_in(raw: &str, provider: &str) -> Result<Vec<Value>, String> {
-    let snapshot = match migration::decode(raw)? {
-        migration::Decoded::Legacy(_) => return Ok(vec![]),
-        migration::Decoded::V2(snapshot) => snapshot,
-    };
+pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec<Value>, String> {
     let mut registrations = snapshot
         .live
         .iter()
@@ -270,13 +262,13 @@ pub(super) fn boot_records_in(raw: &str, provider: &str) -> Result<Vec<Value>, S
 }
 
 #[cfg(unix)]
-use super::read_stamp::evidence_registrations;
+use super::channel_views::{evidence_item, settlement_items};
 
 #[cfg(unix)]
 pub struct ChannelClassification {
     pub revision: u64,
     pub has_open_barrier: bool,
-    pub registrations: Vec<EvidenceRegistration>,
+    pub registrations: Vec<Shared>,
 }
 
 impl Registry {
@@ -432,54 +424,51 @@ impl Registry {
                             .map(|source| incoming.frame.bind(key, source))
                     })
                 };
-                if let Some(bound) = snapshot.live.iter_mut().find(|b| {
-                    b.registration.namespace == record.namespace && b.registration.key == *key
-                }) {
+                if let Some(at) = snapshot.live.find(&record.namespace, key) {
+                    let mut bound = snapshot.live.item_mut(at);
                     bound.registration = incoming.clone();
                     if let Some(entry) = recovered_entry() {
                         bound.entry = entry;
                     }
-                } else if let Some(planned) = snapshot
-                    .planned
-                    .iter_mut()
-                    .find(|r| r.namespace == record.namespace && r.key == *key)
-                {
-                    *planned = incoming.clone();
+                } else if let Some(at) = snapshot.planned.find(&record.namespace, key) {
+                    *snapshot.planned.item_mut(at) = incoming.clone();
                     if incoming.source.is_some() {
                         snapshot
                             .planned
                             .retain(|r| !(r.namespace == record.namespace && r.key == *key));
-                        snapshot.passive.push(Passive {
-                            registration: Some(incoming.clone()),
-                            entry: recovered_entry(),
-                            state: "retained".into(),
-                            encoded: None,
-                        });
+                        snapshot.passive.push(
+                            Passive {
+                                registration: Some(incoming.clone()),
+                                entry: recovered_entry(),
+                                state: "retained".into(),
+                                retired_at: None,
+                            }
+                            .into(),
+                        );
                     }
-                } else if let Some(passive) = snapshot.passive.iter_mut().find(|p| {
-                    p.registration
-                        .as_ref()
-                        .is_some_and(|r| r.namespace == record.namespace && r.key == *key)
-                }) {
+                } else if let Some(at) = snapshot.passive.find(&record.namespace, key) {
+                    let mut passive = snapshot.passive.item_mut(at);
                     passive.entry = recovered_entry();
                     passive.registration = Some(incoming.clone());
-                    passive.encoded = None;
                 } else {
-                    snapshot.passive.push(Passive {
-                        registration: Some(incoming.clone()),
-                        entry: recovered_entry(),
-                        state: if incoming
-                            .native_settlement
-                            .as_ref()
-                            .is_some_and(|s| s.cleanup_complete)
-                        {
-                            "settled"
-                        } else {
-                            "retained"
+                    snapshot.passive.push(
+                        Passive {
+                            registration: Some(incoming.clone()),
+                            entry: recovered_entry(),
+                            state: if incoming
+                                .native_settlement
+                                .as_ref()
+                                .is_some_and(|s| s.cleanup_complete)
+                            {
+                                "settled"
+                            } else {
+                                "retained"
+                            }
+                            .into(),
+                            retired_at: None,
                         }
                         .into(),
-                        encoded: None,
-                    });
+                    );
                 }
                 adopted.push(RestoredRecord {
                     namespace: record.namespace.clone(),
@@ -502,37 +491,43 @@ impl Registry {
 
     #[cfg(unix)]
     #[cfg(any(test, feature = "test-support"))]
-    pub fn native_evidence_registrations_for_test(
-        &self,
-    ) -> Result<Vec<EvidenceRegistration>, String> {
+    pub fn native_evidence_registrations_for_test(&self) -> Result<Vec<Shared>, String> {
         self.native_evidence_registrations()
     }
 
     #[cfg(unix)]
-    pub(crate) fn native_evidence_registrations(
-        &self,
-    ) -> Result<Vec<EvidenceRegistration>, String> {
+    pub(crate) fn native_evidence_registrations(&self) -> Result<Vec<Shared>, String> {
         self.inspect_cache(|cache| cache.evidence(false, None))
     }
 
     #[cfg(unix)]
-    pub fn native_classification_registrations(&self) -> Result<Vec<EvidenceRegistration>, String> {
+    #[track_caller]
+    pub fn native_classification_registrations(&self) -> Result<Vec<Shared>, String> {
         self.inspect_cache(|cache| cache.evidence(true, None))
     }
 
     #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_revision(&self) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.revision())
     }
 
+    /// The revision `native_classification_for_channel` reports for `channel`.
     #[cfg(unix)]
+    #[track_caller]
+    pub fn native_classification_revision_for_channel(&self, channel: u64) -> Result<u64, String> {
+        self.inspect_cache(|cache| cache.channel_revision(channel))
+    }
+
+    #[cfg(unix)]
+    #[track_caller]
     pub fn native_classification_for_channel(
         &self,
         channel: u64,
     ) -> Result<ChannelClassification, String> {
         self.inspect_cache(|cache| {
             Ok(ChannelClassification {
-                revision: cache.revision()?,
+                revision: cache.channel_revision(channel)?,
                 has_open_barrier: cache.has_open_barrier(channel)?,
                 registrations: cache.evidence(true, Some(channel))?,
             })
@@ -709,18 +704,8 @@ impl Registry {
     #[cfg(unix)]
     pub fn native_ticket(&self, namespace: &str, key: &Value) -> Result<Ticket, String> {
         self.inspect(|snapshot| {
-            let registration = snapshot
-                .live
-                .iter()
-                .map(|b| &b.registration)
-                .chain(snapshot.planned.iter())
-                .chain(
-                    snapshot
-                        .passive
-                        .iter()
-                        .filter_map(|p| p.registration.as_ref()),
-                )
-                .find(|r| r.namespace == namespace && r.key == *key)
+            let (registration, _) = snapshot
+                .locate(namespace, key)
                 .ok_or("native registration missing")?;
             let current = registration
                 .native_settlement
@@ -729,6 +714,22 @@ impl Registry {
             current.validate(registration)?;
             Ok(current.ticket.clone())
         })
+    }
+
+    #[cfg(unix)]
+    pub fn awaits_native_no_key(&self, namespace: &str, key: &Value) -> bool {
+        reader::view(&self.path, |snapshot| {
+            snapshot
+                .and_then(|snapshot| snapshot.locate(namespace, key))
+                .and_then(|(registration, _)| registration.native_settlement.as_ref())
+                .is_some_and(|settlement| {
+                    !settlement.cleanup_complete
+                        && settlement.outcome.is_none()
+                        && !settlement.not_sent()
+                        && settlement.extra.get("any_key") != Some(&Value::Bool(true))
+                })
+        })
+        .unwrap_or(true)
     }
 
     #[cfg(unix)]
@@ -762,18 +763,8 @@ impl Registry {
         ticket: &Ticket,
     ) -> Result<Settlement, String> {
         self.inspect(|snapshot| {
-            let registration = snapshot
-                .live
-                .iter()
-                .map(|b| &b.registration)
-                .chain(snapshot.planned.iter())
-                .chain(
-                    snapshot
-                        .passive
-                        .iter()
-                        .filter_map(|p| p.registration.as_ref()),
-                )
-                .find(|r| r.namespace == namespace && r.key == ticket.key)
+            let (registration, _) = snapshot
+                .locate(namespace, &ticket.key)
                 .ok_or("native registration missing")?;
             let current = registration
                 .native_settlement
@@ -812,6 +803,7 @@ impl Registry {
         })
     }
 
+    #[track_caller]
     fn native_transaction<T>(
         &self,
         namespace: &str,
@@ -821,6 +813,7 @@ impl Registry {
         self.native_transaction_checked(namespace, key, |_| Ok(()), apply)
     }
 
+    #[track_caller]
     fn native_transaction_checked<T>(
         &self,
         namespace: &str,
@@ -829,33 +822,24 @@ impl Registry {
         apply: impl FnOnce(&mut Registration) -> Result<T, String>,
     ) -> Result<T, String> {
         let (result, channel) = self.transaction_checked(check, |snapshot| {
-            let mut active = snapshot
-                .live
-                .iter_mut()
-                .map(|b| &mut b.registration)
-                .chain(snapshot.planned.iter_mut());
-            let (result, channel) = if let Some(registration) =
-                active.find(|r| r.namespace == namespace && r.key == *key)
-            {
-                let result = apply(registration)?;
-                (result, native_channel(registration))
+            let (result, channel) = if let Some(at) = snapshot.live.find(namespace, key) {
+                let mut bound = snapshot.live.item_mut(at);
+                let result = apply(&mut bound.registration)?;
+                (result, native_channel(&bound.registration))
+            } else if let Some(at) = snapshot.planned.find(namespace, key) {
+                let mut registration = snapshot.planned.item_mut(at);
+                let result = apply(&mut registration)?;
+                (result, native_channel(&registration))
             } else {
-                let passive = snapshot
-                    .passive
-                    .iter_mut()
-                    .find(|p| {
-                        p.registration
-                            .as_ref()
-                            .is_some_and(|r| r.namespace == namespace && r.key == *key)
-                    })
-                    .ok_or("native registration missing")?;
+                let at =
+                    (snapshot.passive.find(namespace, key)).ok_or("native registration missing")?;
+                let mut passive = snapshot.passive.item_mut(at);
                 let registration = passive
                     .registration
                     .as_mut()
                     .ok_or("native registration missing")?;
                 let result = apply(registration)?;
                 let channel = native_channel(registration);
-                passive.encoded = None;
                 (result, channel)
             };
             snapshot.version = 3;

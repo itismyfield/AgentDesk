@@ -2,19 +2,24 @@
 
 The root package and its member crates stay in one Cargo call, as before. Each upper test package
 (`crates/adk-upper-*`) is archived by a Cargo call of its own: its dev-dependency on the root's
-test-support feature then never unifies into the root lib-test build, and the runner-memory sampler
-sees one package's rustc per phase.
+test-support feature then never unifies into the root lib-test build. The memory sampler records
+one phase per archive when requested.
 
   archive     build and list every archive; write the merged list, the archive arguments for `plan`
               and one evidence row per Cargo call
   run-worker  run one worker config against every archive its plan names; one exit code, one JUnit
+  cold-evidence  judge a cold build from each archive row's Cargo process-tree HWM (#8588)
 """
 
+import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 import tomllib
 import xml.etree.ElementTree as ET
@@ -22,6 +27,11 @@ import xml.etree.ElementTree as ET
 ROOT_STEM = "lib-tests"
 UPPER_MANIFESTS = "crates/adk-upper-*/Cargo.toml"
 JUNIT_COUNTS = ("tests", "failures", "errors", "skipped")
+COLD_ENV = "ADK_CI_COLD_BUILD"
+HWM_LIMIT_BYTES = 10 * 1024 ** 3
+SCCACHE_NAMES = ("sccache", "sccache.exe")
+SCCACHE_STATS_TIMEOUT_SECONDS = 15
+COMPILING_LINE = re.compile(rb"^(?:\x1b\[[0-9;]*m)*\s*Compiling(?:\x1b\[[0-9;]*m)*\s")
 
 
 def archive_groups(root):
@@ -41,6 +51,103 @@ def _memory_phase(phase):
         subprocess.run(["bash", "scripts/ci/runner-memory.sh", "begin", phase], check=False)
 
 
+def build_context():
+    """Runner, jobs, profile and compiler-cache bypass the archive Cargo calls inherit."""
+    env = os.environ
+    target = Path(env.get("CARGO_TARGET_DIR") or Path.cwd() / "target")
+    return {"cold": env.get(COLD_ENV) == "1", "runner_environment": env.get("RUNNER_ENVIRONMENT"),
+            "runner_name": env.get("RUNNER_NAME"), "jobs": env.get("CARGO_BUILD_JOBS"),
+            "profile": {key: env.get(key) for key in ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG")},
+            "target_dir": str(target), "target_dir_isolated": bool(env.get("CARGO_TARGET_DIR")),
+            "target_dir_empty": not target.is_dir() or not any(target.iterdir()),
+            "rustc_wrapper": env.get("RUSTC_WRAPPER", ""),
+            "rustc_workspace_wrapper": env.get("RUSTC_WORKSPACE_WRAPPER", "")}
+
+
+def cold_bypass_errors(context):
+    """Why a cold measurement could reuse earlier compilation; empty when it cannot."""
+    checks = {"target_dir_not_isolated": context["target_dir_isolated"], "target_dir_not_empty": context["target_dir_empty"],
+              "rustc_wrapper_set": not context["rustc_wrapper"],
+              "rustc_workspace_wrapper_set": not context["rustc_workspace_wrapper"]}
+    return [error for error, passed in checks.items() if not passed]
+
+
+def _sccache_wrapper(context):
+    for key in ("rustc_wrapper", "rustc_workspace_wrapper"):
+        value = (context.get(key) or "").strip()
+        if value and Path(value.replace("\\", "/")).name.lower() in SCCACHE_NAMES:
+            return value
+    return None
+
+
+def _sccache_mode(env, *snapshots):
+    if env.get("SCCACHE_GHA_ENABLED", "").strip().lower() not in ("", "0", "false", "no"):
+        rw_mode = env.get("SCCACHE_GHA_RW_MODE", "").strip()
+        if rw_mode:
+            return rw_mode
+    for snapshot in snapshots:
+        if snapshot and snapshot.get("effective_cache_mode"):
+            return snapshot["effective_cache_mode"]
+    return None
+
+
+def _sccache_counts(stats, field):
+    bucket = stats.get(field)
+    counts = bucket.get("counts") if isinstance(bucket, dict) else None
+    if not isinstance(counts, dict):
+        return None
+    parsed = {}
+    for language, value in counts.items():
+        if not isinstance(language, str) or isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        parsed[language] = value
+    return parsed
+
+
+def _sccache_snapshot(wrapper):
+    try:
+        result = subprocess.run([wrapper, "--show-stats", "--stats-format", "json"], capture_output=True,
+                                text=True, timeout=SCCACHE_STATS_TIMEOUT_SECONDS, check=False)
+        payload = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    stats = payload.get("stats") if isinstance(payload, dict) else None
+    if not isinstance(stats, dict):
+        return None
+    hits, misses = _sccache_counts(stats, "cache_hits"), _sccache_counts(stats, "cache_misses")
+    requests = stats.get("compile_requests")
+    if hits is None or misses is None or (
+        requests is not None and (isinstance(requests, bool) or not isinstance(requests, int) or requests < 0)
+    ):
+        return None
+    effective = payload.get("effective_cache_mode")
+    effective = effective.strip() if isinstance(effective, str) and effective.strip() else None
+    return {"hits": hits, "misses": misses, "compile_requests": requests, "effective_cache_mode": effective}
+
+
+def _sccache_row(active, status, reason, cache_mode, hits=None, misses=None, hit_rate=None):
+    return {"active": active, "status": status, "reason": reason, "cache_mode": cache_mode,
+            "hits": hits, "misses": misses, "hit_rate": hit_rate}
+
+
+def _sccache_evidence(wrapper, env, before, after):
+    if not wrapper:
+        return _sccache_row(False, "unavailable", "inactive", None)
+    cache_mode = _sccache_mode(env, after, before)
+    if before is None or after is None:
+        return _sccache_row(True, "unavailable", "query_failed", cache_mode)
+    if (any(after["hits"].get(lang, 0) < count for lang, count in before["hits"].items())
+            or any(after["misses"].get(lang, 0) < count for lang, count in before["misses"].items())
+            or (before["compile_requests"] is not None and after["compile_requests"] is not None
+                and after["compile_requests"] < before["compile_requests"])):
+        return _sccache_row(True, "unavailable", "counter_reset", cache_mode)
+    hits = sum(after["hits"].values()) - sum(before["hits"].values())
+    misses = sum(after["misses"].values()) - sum(before["misses"].values())
+    total = hits + misses
+    return _sccache_row(True, "measured", None, cache_mode, hits, misses,
+                        round(hits / total, 4) if total else None)
+
+
 def merge_list(ci, merged, listing):
     if merged is None:
         return listing
@@ -53,6 +160,20 @@ def merge_list(ci, merged, listing):
     return merged
 
 
+def _cold_cargo(argv):
+    """Exit code, compiled-crate count and the largest HWM in the Cargo process tree, from wait4."""
+    cargo = subprocess.Popen(argv, stderr=subprocess.PIPE)
+    compiled = 0
+    for line in cargo.stderr:
+        sys.stderr.buffer.write(line)
+        sys.stderr.buffer.flush()
+        compiled += bool(COMPILING_LINE.match(line))
+    cargo.stderr.close()
+    _, status, usage = os.wait4(cargo.pid, 0)
+    cargo.returncode = os.waitstatus_to_exitcode(status)
+    return {"exit_code": cargo.returncode, "compiled_crates": compiled, "hwm_bytes": usage.ru_maxrss * 1024}
+
+
 def cmd_archive(ci, args):
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -62,14 +183,27 @@ def cmd_archive(ci, args):
     if os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted":
         list_env["ADK_CARGO_SLOT_HELD"] = "1"
     merged, evidence, archive_args, code = None, [], [], 0
+    context = build_context()
+    errors = cold_bypass_errors(context) if context["cold"] else []
+    if errors:
+        # A warm cache would understate the peak; record the refusal instead of a measurement.
+        evidence.append({"sha": sha, "archive": None, "build": context, "errors": errors, "exit_code": 2})
+        (out / "archives.json").write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n")
+        return 2
+    sccache_bin = _sccache_wrapper(context)
     for stem, selection in archive_groups(root):
         archive = out / f"{stem}.tar.zst"
         argv = ["cargo", "nextest", "archive", "--lib", *selection, "--archive-file", str(archive)]
+        before = _sccache_snapshot(sccache_bin) if sccache_bin else None
         _memory_phase(args.memory_phase and f"{args.memory_phase} / {stem}")
-        started = time.monotonic()
-        code = subprocess.run(argv).returncode
-        row = {"sha": sha, "archive": archive.name, "cargo_args": argv[1:], "exit_code": code,
-               "elapsed_seconds": round(time.monotonic() - started, 1)}
+        started, started_at = time.monotonic(), _now()
+        tree = _cold_cargo(argv) if context["cold"] else {"exit_code": subprocess.run(argv).returncode}
+        code = tree["exit_code"]
+        elapsed, finished_at = round(time.monotonic() - started, 1), _now()
+        after = _sccache_snapshot(sccache_bin) if sccache_bin and before is not None else None
+        row = {"sha": sha, "archive": archive.name, "build": context, "cargo_args": argv[1:], **tree,
+               "elapsed_seconds": elapsed, "build_started_at": started_at, "build_finished_at": finished_at,
+               "sccache": _sccache_evidence(sccache_bin, os.environ, before, after)}
         evidence.append(row)
         if code:
             break
@@ -81,19 +215,20 @@ def cmd_archive(ci, args):
             listing_argv += ["--extract-to", str(extract), "--extract-overwrite"]
         listing = json.loads(subprocess.run(listing_argv + ["--ignore-default-filter", "--message-format", "json"],
                                             env=list_env, stdout=subprocess.PIPE, text=True, check=True).stdout)
-        row["archive_sha256"] = ci._sha256_file(archive)
-        # A binary hash binds the build's memory sample to the archive the workers run; only an
-        # extracted binary outlives the list call.
-        row["binaries"] = [{"binary_id": suite["binary-id"], "kind": suite.get("kind"),
-                            "sha256": ci._sha256_file(path) if args.extract_to and path and Path(path).is_file() else None}
-                           for suite in listing["rust-suites"].values() for path in [suite.get("binary-path")]]
+        if context["cold"]:
+            row["archive_sha256"] = ci._sha256_file(archive)
+            row["binaries"] = [{"binary_id": suite["binary-id"], "kind": suite.get("kind"),
+                                "sha256": ci._sha256_file(path) if args.extract_to and path and Path(path).is_file() else None}
+                               for suite in listing["rust-suites"].values() for path in [suite.get("binary-path")]]
         merged = merge_list(ci, merged, listing)
         archive_args += ["--archive", str(archive)]
     _memory_phase(args.memory_phase)
     (out / "archives.json").write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n")
     if code:
         return code
-    (out / "universe.json").write_text(json.dumps(merged) + "\n")
+    with (out / "universe.json").open("w") as universe:
+        json.dump(merged, universe)
+        universe.write("\n")
     (out / "archive-args").write_text(
         "".join(f"{arg}\n" for arg in archive_args), encoding="utf-8", newline="\n"
     )
@@ -112,15 +247,48 @@ def _take_junit(extract, record, stem):
     return None
 
 
+def _stage_junit(path, staged, *, keep_root_children=False):
+    with open(path, "rb") as source:
+        events = ET.iterparse(source, events=("start", "end"))
+        _, root = next(events)
+        depth = 1
+        completed_child = None
+        for event, element in events:
+            if completed_child is not None:
+                if keep_root_children or completed_child.tag == "testsuite":
+                    ET.ElementTree(completed_child).write(staged, encoding="utf-8")
+                root.remove(completed_child)
+                completed_child = None
+            if event == "start":
+                depth += 1
+            else:
+                if depth == 2:
+                    completed_child = element
+                depth -= 1
+    return root
+
+
 def merge_junit(paths, output):
-    roots = [ET.parse(path).getroot() for path in paths]
-    first = roots[0]
-    for other in roots[1:]:
-        first.extend(other.findall("testsuite"))
-        for key in JUNIT_COUNTS:
-            if key in first.attrib or key in other.attrib:
-                first.set(key, str(int(first.get(key, 0)) + int(other.get(key, 0))))
-    ET.ElementTree(first).write(output, encoding="utf-8", xml_declaration=True)
+    paths = iter(paths)
+    output = Path(output)
+    with tempfile.TemporaryFile() as staged:
+        root = _stage_junit(next(paths), staged, keep_root_children=True)
+        for path in paths:
+            counts = _stage_junit(path, staged).attrib
+            for key in JUNIT_COUNTS:
+                if key in root.attrib or key in counts:
+                    root.set(key, str(int(root.get(key, 0)) + int(counts.get(key, 0))))
+
+        opening, closing = ET.tostring(root, encoding="utf-8", xml_declaration=True,
+                                      short_empty_elements=False).rsplit(b"</", 1)
+        staged.seek(0)
+        with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+            merged = Path(directory) / output.name
+            with merged.open("wb") as report:
+                report.write(opening)
+                shutil.copyfileobj(staged, report, length=64 * 1024)
+                report.write(b"</" + closing)
+            merged.replace(output)
 
 
 def cmd_run_worker(ci, args):
@@ -153,6 +321,50 @@ def cmd_run_worker(ci, args):
     return code
 
 
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _gib(value):
+    return "unavailable" if value is None else f"{value / 1073741824:.2f} GiB"
+
+
+def cmd_cold_evidence(ci, args):
+    """One verdict per run: every archive built and each archive row carries its process-tree HWM."""
+    archives_path = Path(args.archives)
+    rows = json.loads(archives_path.read_text()) if archives_path.is_file() else []
+    failures = [error for row in rows for error in row.get("errors", [])]
+    built = {row.get("archive"): row for row in rows}
+    archives = []
+    for stem, _ in archive_groups(Path.cwd()):
+        row = built.get(f"{stem}.tar.zst")
+        hwm = row and row.get("hwm_bytes")
+        if row is None:
+            failures.append(f"archive_evidence_missing:{stem}")
+        elif row["exit_code"]:
+            failures.append(f"build_failed:{stem}")
+        elif hwm is None:
+            failures.append(f"hwm_evidence_missing:{stem}")
+        archives.append({"archive": stem, "exit_code": row and row["exit_code"], "hwm_bytes": hwm,
+                         "reused": bool(row) and row.get("compiled_crates") == 0,
+                         "under_limit": None if hwm is None else hwm < HWM_LIMIT_BYTES})
+    first = rows[0] if rows else {}
+    verdict = {"status": "failed" if failures else "measured", "failures": failures, "sha": first.get("sha"),
+               "build": first.get("build"), "limit_bytes": HWM_LIMIT_BYTES, "archives": archives}
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
+    lines = [f"### Cold lib-test build: {verdict['status']}", ""] + [
+        f"- {a['archive']}: reused (no compile)" if a["reused"] else
+        f"- {a['archive']}: largest process HWM {_gib(a['hwm_bytes'])}" for a in archives
+    ] + [f"- failure: {failure}" for failure in failures]
+    print("\n".join(lines), flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write("\n".join(lines) + "\n")
+    return 1 if failures else 0
+
+
 def register(sub):
     archive = sub.add_parser("archive")
     archive.add_argument("--output", required=True, help="directory for the archives, universe.json and archive-args")
@@ -165,4 +377,7 @@ def register(sub):
     run.add_argument("--record", required=True)
     run.add_argument("--extract-to", required=True)
     run.add_argument("--workspace-remap", default=os.environ.get("GITHUB_WORKSPACE", "."))
-    return {"archive": cmd_archive, "run-worker": cmd_run_worker}
+    cold = sub.add_parser("cold-evidence")
+    cold.add_argument("--archives", required=True, help="archives.json written by archive")
+    cold.add_argument("--output", required=True)
+    return {"archive": cmd_archive, "run-worker": cmd_run_worker, "cold-evidence": cmd_cold_evidence}

@@ -1,6 +1,6 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::server_campaigns::command_transaction::StoreRequest;
 use crate::db::server_campaigns::*;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::campaign::definition;
 use crate::domain::campaign::definition::DefinitionInput;
 use crate::domain::campaign::model::*;
@@ -781,6 +781,25 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later
     );
 
+    let kakao_index_checks = (
+        177,
+        &[
+            "!index:kakao_calendar_operations_target",
+            "index:kakao_calendar_operations_target_id_revision_key",
+        ][..],
+    );
+    Migrator::with_migrations(
+        embedded
+            .iter()
+            .filter(|m| m.version <= kakao_index_checks.0)
+            .cloned()
+            .collect(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    assert_schema_objects(&pool, kakao_index_checks.0, kakao_index_checks.1).await;
+
     postgres::migrate(&pool).await.unwrap();
     let after = sqlx::query_as::<_, MigrationRow>(RECORDS)
         .fetch_all(&pool)
@@ -875,13 +894,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "index:delivery_journal_obligation_slot_unique",
             ],
         ),
-        (
-            177,
-            &[
-                "!index:kakao_calendar_operations_target",
-                "index:kakao_calendar_operations_target_id_revision_key",
-            ],
-        ),
+        kakao_index_checks,
         (
             178,
             &[
@@ -1067,7 +1080,37 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "constraint:audit_logs_discord_event_key_key",
             ],
         ),
+        (223, &["index:idx_intake_outbox_execution_authority"]),
+        (224, &["index:idx_sessions_legacy_identity"]),
+        (
+            225,
+            &[
+                "validated_constraint:public.auto_queue_entries:auto_queue_entries_status_check",
+                "validated_constraint:public.auto_queue_runs:auto_queue_runs_status_check",
+                "validated_constraint:public.message_outbox:message_outbox_status_check",
+                "validated_constraint:public.dispatch_outbox:dispatch_outbox_status_check",
+                "validated_constraint:public.routines:routines_status_check",
+                "validated_constraint:public.routine_runs:routine_runs_status_check",
+            ],
+        ),
+        (
+            226,
+            &[
+                "!table:kakao_calendar_operations",
+                "!table:kakao_calendar_targets",
+                "!table:kakao_calendar_requests",
+                "!table:kakao_calendar_events",
+                "!table:kakao_calendar_bindings",
+            ],
+        ),
+        (227, &["constraint:routines_script_ref_runner_check"]),
+        (228, &["!constraint:routines_command_runner_inactive_check"]),
     ];
+    for &(version, objects) in expected {
+        if version != kakao_index_checks.0 {
+            assert_schema_objects(&pool, version, objects).await;
+        }
+    }
     assert_eq!(
         expected
             .iter()
@@ -1076,41 +1119,6 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every later file needs its own schema check"
     );
-    for &(version, objects) in expected {
-        for object in objects {
-            let (kind, name) = object.split_once(':').unwrap();
-            let (kind, want) = match kind.strip_prefix('!') {
-                Some(kind) => (kind, false),
-                None => (kind, true),
-            };
-            let query = match kind {
-                "table" => "SELECT to_regclass($1) IS NOT NULL",
-                "column" => {
-                    "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=split_part($1,'.',1) AND column_name=split_part($1,'.',2))"
-                }
-                "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
-                "validated_constraint" => {
-                    "SELECT EXISTS(SELECT 1 FROM pg_constraint
-                       WHERE conrelid=to_regclass(split_part($1, ':', 1))
-                         AND conname=split_part($1, ':', 2) AND convalidated)"
-                }
-                "function" => "SELECT EXISTS(SELECT 1 FROM pg_proc WHERE proname=$1)",
-                "index" => {
-                    "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname=$1)"
-                }
-                other => panic!("unknown schema object kind {other}"),
-            };
-            let present: bool = sqlx::query_scalar(query)
-                .bind(name)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-            assert_eq!(
-                present, want,
-                "{version:04} must leave the schema as {object}"
-            );
-        }
-    }
     let legacy: (Option<String>, Option<serde_json::Value>) = sqlx::query_as(
         "SELECT routines.execution_node, routine_runs.run_spec
          FROM routines JOIN routine_runs ON routines.id = routine_runs.routine_id
@@ -1140,6 +1148,42 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     assert!(status.missing_from_resolved.is_empty());
     pool.close().await;
     fixture.drop().await;
+}
+
+async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
+    for object in objects {
+        let (kind, name) = object.split_once(':').unwrap();
+        let (kind, want) = match kind.strip_prefix('!') {
+            Some(kind) => (kind, false),
+            None => (kind, true),
+        };
+        let query = match kind {
+            "table" => "SELECT to_regclass($1) IS NOT NULL",
+            "column" => {
+                "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name=split_part($1,'.',1) AND column_name=split_part($1,'.',2))"
+            }
+            "constraint" => "SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conname=$1)",
+            "validated_constraint" => {
+                "SELECT EXISTS(SELECT 1 FROM pg_constraint
+                   WHERE conrelid=to_regclass(split_part($1, ':', 1))
+                     AND conname=split_part($1, ':', 2) AND convalidated)"
+            }
+            "function" => "SELECT EXISTS(SELECT 1 FROM pg_proc WHERE proname=$1)",
+            "index" => {
+                "SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname=$1)"
+            }
+            other => panic!("unknown schema object kind {other}"),
+        };
+        let present: bool = sqlx::query_scalar(query)
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            present, want,
+            "{version:04} must leave the schema as {object}"
+        );
+    }
 }
 
 #[tokio::test]

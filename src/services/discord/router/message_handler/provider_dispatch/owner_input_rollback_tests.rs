@@ -477,7 +477,7 @@ async fn owner_injection_matrix_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _generation =
         discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let rig = IntakeRig::prepare(
         7_676_431,
@@ -738,7 +738,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
     use crate::services::discord::inflight;
     const ORIGIN: &str = "G-restart-carried";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let rig = IntakeRig::turn_start_stored(7_340_803, pool.clone(), ORIGIN).await;
     let (shared, channel) = (rig.shared.clone(), rig.channel);

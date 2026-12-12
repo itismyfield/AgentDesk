@@ -11,6 +11,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -25,6 +26,7 @@ HEAD = "c" * 40
 HERDR = {"admission": "open", "restart_required": False, "endpoints": {"ep": {"local": True}}, "configured_channels": ["20"],
          "input_holds": 0, "reconnect": {"channels": 1, "published": 1, "withheld": 0, "unknown": 0, "pending": 0}}
 DETAIL = {"boot_incarnation": "boot-1", "status": "healthy", "fully_recovered": True, "degraded_reasons": [], "mailboxes": [],
+          "persisted_queues": {"claude": {"20": False}, "codex": {}},
           "tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": True}], "herdr": HERDR,
           "release_source": {"node_hostname": "host", "deployed_repo_head": HEAD}}
 RUNNING = {"channel": "20", "provider": "claude", "state": "bound", "input_hold": None, "pane": "provider_running",
@@ -159,10 +161,18 @@ class Usage(Fixture):
 
 class Posted:
     """Stands in for the HTTP transport under the real Discord client and records what was posted."""
-    def __init__(self):
-        self.sent = []
+    def __init__(self, rate_limits=None):
+        self.sent, self.rate_limits = [], rate_limits
 
     def __call__(self, request, timeout=None):
+        if "/api/rate-limits" in str(getattr(request, "full_url", request)):
+            if getattr(request, "full_url", "") != "http://127.0.0.1:9/api/rate-limits?channel_id=20":
+                raise OSError("missing channel")
+            if request.get_header("Origin") != "http://127.0.0.1:9":
+                raise OSError("missing origin")
+            if self.rate_limits is None:
+                raise OSError("connection refused")
+            return io.BytesIO(json.dumps(self.rate_limits).encode())
         self.sent.append(json.loads(request.data)["content"])
         return self
 
@@ -184,17 +194,21 @@ class Driver(Fixture):
 
     def drive(self, budget_left=None, lease=True, harness=None, cell="claude-herdr", answers=(), prompts=3,
               scenario="E-50", stray=None, host="herdr", herdr=None, cli=True, detail_fields=None,
-              before_final_observe=None, profile="default"):
+              before_final_observe=None, profile="default", rate_limits=None):
         """Run the driver with the real smoke preflight and a fake harness that keeps going after a refused input.
 
         `answers[i]` makes turn i 'silent' or 'huge'; `stray` is an extra prompt after the first turn; `!clear`
         moves the cell to a new session transcript. `host="tmux"` plans and observes E-50 on a tmux cell.
         """
-        calls, posted, smoke = [], Posted(), smoke_driver._smoke()[0]  # noqa: SLF001
+        calls, posted, smoke = [], Posted(rate_limits), smoke_driver._smoke()[0]  # noqa: SLF001
         discord, driver, self.writer = smoke.cell_driver.discord, smoke.cell_driver, None
         session = [self.root / "transcript.jsonl"]
         detail = {**DETAIL, "herdr": {**HERDR, **(herdr or {})}, **(detail_fields or {})}
         self.config.pop("manifest", None)
+        if scenario == "E-51":
+            cell = "codex-herdr"
+            self.config["release_host"]["cells"][cell] = self.config["release_host"]["cells"]["claude-herdr"]
+            detail["tui_o_writer_readiness"] = [{"provider": "codex", "channel_id": "20", "accepts": True}]
         if host == "tmux":
             manifest = plan.load()
             next(row for row in manifest["bundles"]["P"]["occurrences"] if row["scenario"] == "E-50").update(
@@ -203,7 +217,10 @@ class Driver(Fixture):
             self.config["manifest"], cell = str(self.root / "manifest.json"), "claude-tui"
             detail["herdr"]["configured_channels"] = []
         self.detail.return_value = detail
-        if not cli:
+        if cli:
+            write_json(self.root / "herdr-status.json",
+                       {"executions": [{**RUNNING, "provider": cell.split("-")[0]}], "other_input_holds": []})
+        else:
             (self.root / "herdr-status.json").unlink()
 
         def spawn(argv, **_kwargs):
@@ -215,8 +232,8 @@ class Driver(Fixture):
 
         def main():
             args = driver.parse_args()
-            markers = smoke.expected_markers(smoke_driver.SCENARIOS, "E-50", args.run_id)
-            row = {"id": "E-50", "run_id": args.run_id, "cell": args.cell, "channel_id": "20", "status": "pass",
+            markers = smoke.expected_markers(smoke_driver.SCENARIOS, scenario, args.run_id)
+            row = {"id": scenario, "run_id": args.run_id, "cell": args.cell, "channel_id": "20", "status": "pass",
                    "real_provider_contacted": True, "marker_counts": dict.fromkeys(markers)}
             state, client = {"row": row, "rc": 0, "rotate": False}, discord.DiscordClient(base_url="http://127.0.0.1:9")
             channel_lock.inherited()
@@ -232,8 +249,13 @@ class Driver(Fixture):
                     client.send("20", f"say {marker}")
                     row["marker_counts"][marker] = 1
                     kind = dict(enumerate(answers)).get(index)
-                    lines(session[-1], asked(marker), *([] if kind == "silent" else [
-                        claude(f"{args.run_id}-{index}", output_tokens=500 if kind == "huge" else 2, cache_read_input_tokens=500 if kind == "cached" else 3)]))
+                    turn_id = f"{args.run_id}-{index}"
+                    if scenario == "E-51":
+                        lines(session[-1], *codex_turn(turn_id, marker, [
+                            {"input_tokens": 3, "cached_input_tokens": 1, "output_tokens": 2}]))
+                    else:
+                        lines(session[-1], asked(marker), *([] if kind == "silent" else [
+                            claude(turn_id, output_tokens=500 if kind == "huge" else 2, cache_read_input_tokens=500 if kind == "cached" else 3)]))
                     if stray and index == 0:
                         client.send("20", stray)
                 except turn_gate.Stop as stop:
@@ -242,7 +264,12 @@ class Driver(Fixture):
             if args.cell.endswith("-herdr"):
                 if before_final_observe:
                     before_final_observe(detail)
-                row["herdr_observations"].append(driver.herdr.observe(driver, args))
+                try:
+                    row["herdr_observations"].append(driver.herdr.observe(driver, args))
+                except driver.assertions.AssertionError as error:
+                    row["herdr_observations"].append(error.herdr_observation)
+                    row.update(status="fail", reason=str(error))
+                    state["rc"] = 1
             (harness or (lambda _state: None))(state)
             log = self.root / "server.log"
             log.write_text(("rotated\n" if state["rotate"] else log.read_text()) + f"turn {SESSION} done\n")
@@ -295,12 +322,64 @@ class Driver(Fixture):
         for observation in row["herdr_observations"]:
             self.assertEqual(observation["readiness"]["ignored_degraded_reasons_unattributed"], [])
 
+    def test_release_cells_keep_running_with_foreign_alarms_and_queued_input(self):
+        foreign = ["tui_o:content_transform:30", "tui_o:waiting_too_long:30", FOREIGN_RETENTION,
+                   "provider:claude:pending_queue_depth:1"]
+        detail = {**degraded_detail(*foreign),
+                  "mailboxes": [{"provider": "claude", "channel_id": 30, "queue_depth": 1}],
+                  "e2e_cells": {"alarms": [{"kind": "content_transform", "channel_id": 30}]}}
+        smoke = smoke_driver._smoke()[0]
+        preflights, runs = [], []
+        for scenario in ("E-50", "E-51"):
+            report, prompts, calls = self.drive(scenario=scenario, detail_fields=detail)
+            runs.append((report["status"], len(prompts), report.get("reason")))
+            with contextlib.redirect_stdout(io.StringIO()):
+                preflights.extend(smoke.main(calls[0][2:]) for _ in range(14))
+        self.assertEqual(preflights, [0] * 28)
+        self.assertEqual(runs, [("PASS", 3, None)] * 2)
+
+    def test_foreign_degradation_after_clear_preserves_delivery_verdict(self):
+        reasons = ["tui_o:content_transform:30", "relay_verdict_degraded_codex_30",
+                   "o_stall:o_drained_turn_open:codex:30",
+                   "turn_presence_unknown:codex:other:session_identity_unresolved:current_unresolved:1:80",
+                   "turn_presence_unknown:claude:~:open_without_progress:none:1:90"]
+
+        def foreign_appears(detail):
+            detail.update(degraded_detail(*reasons), turn_presence_unknown=[
+                {"channel_id": channel, "provider": provider, "agent_id": agent, "reason": reason, "hold_leaf": leaf,
+                 "elapsed_secs": age, "unknown_since": "2026-11-20T00:00:00Z"}
+                for channel, provider, agent, reason, leaf, age in [
+                    (30, "codex", "other", "session_identity_unresolved", "current_unresolved", 80),
+                    (31, "claude", None, "open_without_progress", None, 90),
+                ]])
+
+        report, prompts, _ = self.drive(before_final_observe=foreign_appears)
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("deliveries T1=1 T2=1 AFTER_CLEAR=1", report["verdict"])
+        self.assertEqual(report["status"], "PASS", report["verdict"])
+
     def test_release_herdr_policy_refuses_target_and_unattributed_reasons(self):
         for reason in (TARGET_RETENTION, UNATTRIBUTED_RETENTION, "relay_verdict_unknown_codex_20",
+                       "tui_o:content_transform:20", "tui_o:waiting_too_long",
                        "turn_presence_unknown:codex:other:session_identity_unresolved:hosted_active_or_unknown:1:80"):
             with self.subTest(reason=reason):
                 report, prompts, _ = self.drive(detail_fields=degraded_detail(reason))
                 self.assertEqual((report["status"], prompts, report["real_provider_contacted"]), ("UNEVALUABLE", [], False))
+
+    def test_foreign_degradation_cannot_hide_target_work_or_a_target_cell_alarm(self):
+        for fields, stage in (
+            ({"mailboxes": [{"provider": "claude", "channel_id": 20, "queue_depth": 0,
+                             "agent_turn_status": "active"}]}, "busy"),
+            ({"e2e_cells": {"alarms": [{"kind": "waiting_too_long", "channel_id": 20}]}}, "detail_readiness"),
+            (degraded_detail("provider:claude:pending_queue_depth:1"), "detail_readiness"),
+            ({**degraded_detail("provider:claude:pending_queue_depth:2"), "mailboxes": [
+                {"provider": "claude", "channel_id": channel, "queue_depth": 1} for channel in (20, 30)
+            ]}, "detail_readiness"),
+        ):
+            with self.subTest(stage=stage):
+                report, prompts, _ = self.drive(detail_fields={**degraded_detail(FOREIGN_RETENTION), **fields})
+                self.assertEqual((report["status"], prompts, report.get("preflight_failure", {}).get("stage")),
+                                 ("UNEVALUABLE", [], stage))
 
     def test_release_herdr_policy_revalidates_after_initial_foreign_reason(self):
         def target_appears(detail):
@@ -402,7 +481,28 @@ class Driver(Fixture):
                 report, prompts, _ = self.drive(**options)
                 self.assertEqual((report["status"], report["reason"][:len(reason)], prompts, self.writer), ("UNEVALUABLE", reason, [], None))
                 self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
-                write_json(self.root / "herdr-status.json", {"executions": [RUNNING], "other_input_holds": []})
+
+    def test_exhausted_provider_quota_starts_no_cell_and_a_stale_or_unread_quota_does_not_block(self):
+        future = int(time.time()) + 3600
+
+        def quota(profiles, stale=False, backup=60):
+            return {"channel_profiles": {"codex": profiles}, "providers": [
+                {"provider": "codex", "profile_id": "default", "stale": stale, "buckets": [
+                    {"name": "5h", "remaining": 60, "reset": future},
+                    {"name": "7d", "remaining": 0, "reset": future}]},
+                {"provider": "codex", "profile_id": "backup", "stale": False,
+                 "buckets": [{"name": "7d", "remaining": backup, "reset": future}]}]}
+
+        report, prompts, calls = self.drive(scenario="E-51", rate_limits=quota(["default"]))
+        kst = time.strftime("%Y-%m-%dT%H:%M:%S+09:00", time.gmtime(future + 9 * 3600))
+        self.assertEqual((report["status"], report.get("reason"), prompts, calls, self.writer),
+                         ("UNEVALUABLE", f"PROVIDER_QUOTA_EXHAUSTED: codex 7d reset={kst}", [], [], None))
+        self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
+        for rate_limits in (quota(["default", "backup"]), quota(["default"], stale=True, backup=0),
+                            quota(["default", "missing"]), {"providers": quota(["default"])["providers"]}, None):
+            with self.subTest(rate_limits=rate_limits):
+                report, prompts, _ = self.drive(scenario="E-51", rate_limits=rate_limits)
+                self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
 
     def test_lost_observation_is_unevaluable_but_a_seen_or_unsent_failure_is_fail(self):
         def timeout(state, duplicate=False, reason="TimeoutError: timed out"):
@@ -446,8 +546,10 @@ class Driver(Fixture):
         report, _, _ = self.drive(harness=lambda state: timeout(state, duplicate=True), answers=["silent"], host="tmux")
         self.assertEqual((report["status"], report["tokens"]), ("FAIL", None), "a budget stop does not hide a seen duplicate")
         # Every prompt went out and the last body never came; its missing usage does not soften that.
-        report, prompts, _ = self.drive(harness=withheld, answers=[None, None, "silent"])
+        report, prompts, _ = self.drive(harness=withheld, answers=[None, None, "silent"],
+                                        detail_fields=degraded_detail("tui_o:waiting_too_long:30"))
         self.assertEqual((len(prompts), report["status"], report["tokens"]), (3, "FAIL", None))
+        self.assertIn("AFTER_CLEAR=0", report["verdict"])
 
 
 class Supervisor(Fixture):
@@ -466,16 +568,15 @@ class Supervisor(Fixture):
         self.assertEqual(release_host.tick(self.path, now=1000), {"status": "DISABLED"})
         self.assertEqual(release_host.after_deploy(self.path, "deploy-1", HEAD), {"status": "DISABLED"})
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), before, "a machine that never ran stays untouched")
-        state, pending = self.root / "state", {"schema_version": 1, "observed": {}, "events": {"e": {"status": "pending"}}}
-        write_json(state / "outbox.json", pending)
+        state = self.root / "state"
         for now in (1100, 1200):  # The second round is a run that was in flight at the switch publishing enabled again.
-            self.assertEqual(publication.heartbeat(state, {**self.config, "enabled": True}, now - 50)["outbox_pending"], 1)
+            self.assertTrue(publication.heartbeat(state, {**self.config, "enabled": True}, now - 50)["enabled"])
             release_host.tick(self.path, now=now)
             shown = consumer.view(state / "status.json", head=HEAD, now=now + 5000)
-            self.assertEqual((shown["check"]["result"], shown["monitor"]["enabled"], shown["monitor"]["pending_alerts"]), ("DISABLED", 0, 0))
+            self.assertEqual((shown["check"]["result"], shown["monitor"]["enabled"]), ("DISABLED", 0))
         release_host.tick(self.path, now=1300)
         self.assertEqual(read_json(state / "status.json", {})["heartbeat_at"], 1200, "an off status is not rewritten")
-        self.assertEqual((self.detail.call_count, read_json(state / "outbox.json", {})), (0, pending))
+        self.assertEqual(self.detail.call_count, 0)
 
     def test_core_request_is_one_per_head_and_slot_and_yields_to_a_waiting_deploy_or_fresh_result(self):
         with mock.patch.object(runner, "tick", return_value={"status": "NOT_DUE"}) as ticked:

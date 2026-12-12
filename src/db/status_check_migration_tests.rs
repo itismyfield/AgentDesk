@@ -1,9 +1,9 @@
 use crate::db::auto_queue::run_status::ACTIVATE_ELIGIBLE_RUN_STATUSES;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::auto_queue::{
     ENTRY_STATUS_DISPATCHED, ENTRY_STATUS_DONE, ENTRY_STATUS_FAILED, ENTRY_STATUS_PENDING,
     ENTRY_STATUS_SKIPPED, ENTRY_STATUS_USER_CANCELLED,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::{AssertSqlSafe, PgPool};
 
 const STATUS_CHECKS: &str = include_str!("../../migrations/postgres/0184_core_status_checks.sql");
@@ -315,6 +315,36 @@ async fn operator_acknowledge_of_failed_dispatch_outbox_rows_passes_the_status_c
         .await
         .unwrap();
     assert_eq!(status, "acknowledged");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn core_status_checks_are_validated_after_full_migration_pg() {
+    let (db, pool) = migrated_pool().await;
+    let names: Vec<String> = status_tables()
+        .iter()
+        .map(|table| format!("{}_status_check", table.name))
+        .collect();
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT conname::TEXT, convalidated FROM pg_constraint
+         WHERE connamespace = 'public'::regnamespace AND conname = ANY($1)
+         ORDER BY conname",
+    )
+    .bind(&names)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), names.len(), "every 0184 CHECK is installed");
+    let unvalidated: Vec<&str> = rows
+        .iter()
+        .filter(|(_, validated)| !validated)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert!(
+        unvalidated.is_empty(),
+        "NOT VALID 0184 CHECKs remain: {unvalidated:?}"
+    );
     pool.close().await;
     db.drop().await;
 }

@@ -20,6 +20,17 @@ impl SnapshotRead {
     pub(crate) fn v2_holds_input(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if v2.holds_input())
     }
+    pub(crate) fn holds_input(&self) -> bool {
+        match self {
+            Self::Legacy(items, meta) => {
+                !items.is_empty()
+                    || meta
+                        .as_ref()
+                        .is_some_and(|meta| meta.head_injection.is_some())
+            }
+            Self::ReadOnlyV2(v2) => v2.holds_input(),
+        }
+    }
 }
 
 impl SnapshotV2 {
@@ -67,7 +78,7 @@ impl SnapshotV2 {
         let bound = |bind: &super::v2_types::AdmissionBind| match &bind.at {
             BindAt::Queued { .. } | BindAt::Settled { .. } => false,
             BindAt::Attempt { identity, attempt } => !closed(identity, attempt),
-            BindAt::Opaque => true,
+            BindAt::Opaque => !self.closes_opaque_bind(&bind.receipt),
         };
         !self.items.is_empty()
             || self

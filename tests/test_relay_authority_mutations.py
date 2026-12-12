@@ -16,11 +16,16 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MUTATION_SCRIPT = Path("scripts/run_relay_authority_mutations.sh")
+RELAY_CHECK = Path("scripts/ci/checks.d/0480-relay-authority-fixed-mutation-gate-5071.sh")
+SOURCE_CHECK = Path("scripts/check_relay_mutation_sources.py")
+SOURCE_TEST = Path("tests/test_relay_authority_mutations.py")
+RELAY_SOURCES = (MUTATION_SCRIPT, SOURCE_TEST, Path("tests/test_relay_authority_mutation_coupling.py"),
+                 SOURCE_CHECK, Path("scripts/ci-script-checks.sh"), RELAY_CHECK)
 CONTRACT_MANIFEST = Path("scripts/relay_authority_contract_targets.json")
 TERMINAL_HANDOFF = Path("src/services/discord/session_relay_sink/terminal_handoff.rs")
 SESSION_RELAY_SINK = Path("src/services/discord/session_relay_sink.rs")
 # Both S4 fence rows live in the engine-owned registry module.
-WATCHER_FENCES = Path("src/services/engine_runtime/relay_state.rs")
+WATCHER_FENCES = Path("src/services/discord/health/relay_state.rs")
 DESTRUCTIVE_CANCEL_GATE = Path("src/services/discord/destructive_cancel_gate.rs")
 # Every file the script mutates; it backs up and hash-verifies all of them on
 # every row, so the fixture tree has to carry the whole set.
@@ -125,10 +130,7 @@ def mutation_filter_patterns() -> tuple[str, ...]:
 
 
 def setUpModule() -> None:
-    subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts/check_relay_mutation_sources.py")],
-        check=True,
-    )
+    subprocess.run([sys.executable, REPO_ROOT / SOURCE_CHECK], check=True)
 
 
 def _result_log(outcome: str = "failed") -> str:
@@ -203,35 +205,35 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 131 filtered out; fi
 class RelayAuthorityMutationScriptTests(unittest.TestCase):
     maxDiff = None
 
-    def copy_fixture(self) -> Path:
+    def copy_fixture(self, files: tuple[Path, ...] = (Path("Cargo.toml"), MUTATION_SCRIPT, *MUTATION_FILES)) -> Path:
         temp = Path(tempfile.mkdtemp(prefix="relay-authority-mutations-"))
         self.addCleanup(shutil.rmtree, temp, True)
-        for relative in (Path("Cargo.toml"), MUTATION_SCRIPT, *MUTATION_FILES):
+        for relative in files:
             destination = temp / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / relative, destination, follow_symlinks=False)
         return temp
 
     @staticmethod
-    def run_script(
-        root: Path, runner: Path, extra_env: dict[str, str] | None = None
-    ) -> subprocess.CompletedProcess[str]:
+    def _run_script(root: Path, overrides: dict[str, str]) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
-        env.pop("RELAY_AUTHORITY_MUTATION_SHARD_INDEX", None)
-        env.pop("RELAY_AUTHORITY_MUTATION_SHARD_TOTAL", None)
-        env.update(
-            RELAY_AUTHORITY_MUTATION_TEST_MODE="fixture",
-            RELAY_AUTHORITY_MUTATION_FIXTURE_RUNNER=str(runner),
-        )
-        env.update(extra_env or {})
-        return subprocess.run(
-            ["bash", str(root / MUTATION_SCRIPT)],
-            cwd=root,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
+        for key in ("SHARD_INDEX", "SHARD_TOTAL", "TEST_MODE", "FIXTURE_RUNNER"):
+            env.pop(f"RELAY_AUTHORITY_MUTATION_{key}", None)
+        return subprocess.run(["bash", root / MUTATION_SCRIPT], cwd=root, env=env | overrides,
+                              text=True, capture_output=True)
+
+    def run_script(
+        self, root: Path, runner: Path, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(RELAY_AUTHORITY_MUTATION_TEST_MODE="fixture",
+                   RELAY_AUTHORITY_MUTATION_FIXTURE_RUNNER=str(runner))
+        return self._run_script(root, env | (extra_env or {}))
+
+    def run_script_with_fake_cargo(
+        self, root: Path, cargo: Path, extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = dict(CARGO_TERM_COLOR="always", PATH=str(cargo.parent) + os.pathsep + os.getenv("PATH", ""))
+        return self._run_script(root, env | (extra_env or {}))
 
     @staticmethod
     def write_runner(root: Path, body: str) -> Path:
@@ -264,29 +266,6 @@ exit 101
         )
         cargo.chmod(0o755)
         return cargo
-
-    @staticmethod
-    def run_script_with_fake_cargo(
-        root: Path,
-        cargo: Path,
-        extra_env: dict[str, str] | None = None,
-    ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env.pop("RELAY_AUTHORITY_MUTATION_TEST_MODE", None)
-        env.pop("RELAY_AUTHORITY_MUTATION_FIXTURE_RUNNER", None)
-        env.pop("RELAY_AUTHORITY_MUTATION_SHARD_INDEX", None)
-        env.pop("RELAY_AUTHORITY_MUTATION_SHARD_TOTAL", None)
-        env["CARGO_TERM_COLOR"] = "always"
-        env["PATH"] = str(cargo.parent) + os.pathsep + env.get("PATH", "")
-        env.update(extra_env or {})
-        return subprocess.run(
-            ["bash", str(root / MUTATION_SCRIPT)],
-            cwd=root,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
 
     @staticmethod
     def write_recording_cargo(root: Path, record: Path) -> Path:
@@ -415,19 +394,38 @@ exit 101
                 self.assertNotIn("MUTATION_RESULT", output)
                 self.assertNotIn("MUTATION_SUMMARY", output)
 
-    def test_source_provenance_allows_local_edits_but_rejects_ci_drift(self) -> None:
-        root = self.copy_fixture()
-        test_path = Path("tests/test_relay_authority_mutations.py")
-        for relative in (test_path, Path("tests/test_relay_authority_mutation_coupling.py"),
-                         Path("scripts/check_relay_mutation_sources.py"),
-                         Path("scripts/ci-script-checks.sh")):
-            (root / relative).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO_ROOT / relative, root / relative)
+    def source_repository(self) -> Path:
+        root = self.copy_fixture(RELAY_SOURCES)
         for args in (("init", "-q"), ("add", "."),
                      ("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                       "-c", "core.hooksPath=/dev/null", "commit", "-qm", "fixture")):
             subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+        return root
 
+    def test_source_provenance_reads_head_once(self) -> None:
+        root = self.source_repository()
+        calls = root / "calls"
+        self.write_runner(root, 'echo "$@" >> calls\nexec "$REAL_GIT" "$@"\n').rename(root / "git")
+        env = dict(os.environ, PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+                   REAL_GIT=shutil.which("git"), GITHUB_ACTIONS="true")
+        hashes = {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in RELAY_SOURCES}
+        for rc in (0, 1):
+            with self.subTest(rc=rc):
+                if rc:
+                    (root / MUTATION_SCRIPT).write_bytes(b"edited")
+                calls.write_text("")
+                result = subprocess.run([sys.executable, SOURCE_CHECK], cwd=root, env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                for line, (path, expected) in zip(lines[:len(hashes)], hashes.items(), strict=True):
+                    actual = hashlib.sha256((root / path).read_bytes()).hexdigest()
+                    self.assertEqual(line, f"MUTATION_SOURCE path={path} sha256={actual} head_sha256={expected}")
+                invocations = calls.read_text().splitlines()
+                self.assertEqual(len(invocations), 1, invocations)
+
+    def test_source_provenance_allows_local_edits_but_rejects_ci_drift(self) -> None:
+        root = self.source_repository()
         python_shim = root / "python-shim"
         python_shim.write_text(
             f"#!{sys.executable}\nimport os, sys\n"
@@ -435,13 +433,13 @@ exit 101
             "    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
             "assert sys.argv[1:] == ['-m', 'unittest', 'tests.test_relay_authority_mutations', "
             "'tests.test_relay_authority_mutation_coupling']\n"
-            f"os.execv(sys.executable, [sys.executable, {str(root / test_path)!r}, "
+            f"os.execv(sys.executable, [sys.executable, {str(root / SOURCE_TEST)!r}, "
             "'RelayAuthorityMutationScriptTests.test_script_mode_is_executable'])\n"
         )
         python_shim.chmod(0o755)
 
         def check(verify: bool, expected_rc: int) -> subprocess.CompletedProcess[str]:
-            script = (root / "scripts/ci-script-checks.sh").read_text()
+            script = (root / RELAY_CHECK).read_text()
             # Located by title alone, so moving the check to another shard keeps this test.
             title = script.index('"Relay-authority fixed mutation gate (#5071)"')
             section = script[script.index("\n", title) + 1:].split("\nfi\n", 1)[0]
@@ -454,9 +452,7 @@ exit 101
             return result
 
         check(True, 0)
-        for relative in (MUTATION_SCRIPT, test_path, Path("tests/test_relay_authority_mutation_coupling.py"),
-                         Path("scripts/check_relay_mutation_sources.py"),
-                         Path("scripts/ci-script-checks.sh")):
+        for relative in RELAY_SOURCES:
             with self.subTest(path=relative):
                 original = (root / relative).read_bytes()
                 try:
@@ -471,7 +467,7 @@ exit 101
                     (root / relative).write_bytes(original)
                     subprocess.run(["git", "add", str(relative)], cwd=root, check=True)
         check(True, 0)
-        (root / test_path).write_text(
+        (root / SOURCE_TEST).write_text(
             "import unittest\n"
             "class RelayAuthorityMutationScriptTests(unittest.TestCase):\n"
             "    def test_script_mode_is_executable(self): pass\n"

@@ -457,6 +457,9 @@ async fn maybe_recover_completed_stale_leak(
     let ledger_identity = LeakRecoveryLedgerIdentity::new(provider, &state, start, end, &chunks);
     let mut confirmed_chunks =
         leak_recovery_confirmed_prefix_from_ledger(&ledger_identity).unwrap_or(0);
+    if leak_recovery_ledger::leak_recovery_tui_resend_cut(&state, confirmed_chunks < chunks.len()) {
+        return false;
+    }
 
     let Some(http) = owning_runtime_http_for_channel(registry, provider, channel_id).await else {
         return false;
@@ -2860,7 +2863,7 @@ mod stall_watchdog_auto_heal_tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_long_active_turn",
             "stall watchdog long-active-turn paging tests",
         )
@@ -2994,7 +2997,7 @@ mod stall_watchdog_auto_heal_tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_genuine_stall",
             "stall watchdog genuine-stall paging tests",
         )
@@ -3242,9 +3245,6 @@ mod stall_watchdog_auto_heal_tests {
             )
             .await;
 
-        // Live incumbent on the same tmux session and output path with a fresh
-        // heartbeat: the reattach apply's claim reuses it instead of spawning,
-        // which is what makes the lane answer `HandledWithoutRepair`.
         let watcher_cancel = Arc::new(AtomicBool::new(false));
         shared.tmux_watchers.insert(
             channel,
@@ -3371,13 +3371,9 @@ mod stall_watchdog_auto_heal_tests {
         .expect("the live turn's inflight row must survive the tick");
         assert_eq!(survivor.user_msg_id, user_msg.get());
         assert!(
-            survivor.readopted_from_inflight,
-            "the readoption marker proves the reattach apply really ran on this tick"
+            !survivor.readopted_from_inflight,
+            "a native TUI turn is owned without a legacy reattach"
         );
-        // The mailbox authority the destructive branch would have torn down.
-        // (The runtime `DiscordSession` is deliberately not asserted here: the
-        // reattach apply legitimately re-registers it with the adopted row's
-        // session id.)
         let mailbox = super::super::super::mailbox_snapshot(&shared, channel).await;
         assert_eq!(mailbox.active_user_message_id, Some(user_msg));
         assert!(mailbox.cancel_token.is_some());
@@ -4017,7 +4013,7 @@ mod post_cancel_drain_tests {
     }
 }
 
-/// Stale-leak recovery on a channel whose TUI body O posts: detection stays, nothing is resent.
+/// Stale-leak recovery of a typed TUI row: detection stays, nothing is resent.
 #[cfg(test)]
 mod o_stale_leak_cut_tests {
     use super::super::HealthRegistry;
@@ -4117,8 +4113,6 @@ mod o_stale_leak_cut_tests {
         if case == "pending-resend" {
             state.full_response = "leaked answer line\n".repeat(200);
         }
-        // A silent turn resends nothing, so it must leave a pending adoption as it found it.
-        state.silent_turn = case == "pending-silent";
         crate::services::discord::inflight::save_inflight_state(&state).unwrap();
         let shared = crate::services::discord::make_shared_data_for_tests();
         // A prior pass delivered every chunk (or only the first) but stopped before the offset.
@@ -4153,11 +4147,6 @@ mod o_stale_leak_cut_tests {
         let Some(check) = check else {
             return;
         };
-        if case == "pending-resend" {
-            // Its continuation POST reached only the parent's counting proxy, no content sink.
-            assert_eq!(check.adoption(), Adoption::Released);
-            return;
-        }
         check.assert_settled();
         assert_eq!(check.adoption(), Adoption::Pending, "{case}");
         // A confirm-only pass settles the turn as a delivery would; the others leave the row alone.
@@ -4172,25 +4161,17 @@ mod o_stale_leak_cut_tests {
         if let Ok(case) = std::env::var(CASE) {
             return recover(&case).await;
         }
-        assert_eq!(discord_connections("o"), 0, "O owns the channel's body");
-        assert!(
-            discord_connections("legacy") > 0,
-            "an unselected channel still tries its Legacy resend"
-        );
-        assert_eq!(discord_connections("pending-silent"), 0);
-        assert!(
-            discord_connections("pending") > 0,
-            "a failed live-message read resends nothing and keeps the adoption pending"
-        );
-        assert_eq!(
-            discord_connections("pending-confirmed"),
-            0,
-            "confirm-only pass"
-        );
-        assert!(
-            discord_connections("pending-resend") > 0,
-            "a pending adoption ends before Legacy tries its continuation resend"
-        );
+        // An unsent typed TUI row gets no EDIT or POST, selected, outside the selection or with
+        // its adoption pending; only the confirm-only pass settles it, from the chunk ledger alone.
+        for case in [
+            "o",
+            "legacy",
+            "pending",
+            "pending-resend",
+            "pending-confirmed",
+        ] {
+            assert_eq!(discord_connections(case), 0, "{case}");
+        }
     }
 }
 

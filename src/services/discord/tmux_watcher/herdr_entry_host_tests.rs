@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::services::discord::inflight::{RelayOwnerKind, TurnSource};
-use crate::services::tmux_common::session_temp_path;
+use crate::services::session_host::session_temp_path;
 
 const T0: &str = "ADK-P8-3 T0 delivered before the watcher attached";
 const S1: &str = "ADK-P8-3 S1 streamed while the row exists";
@@ -77,11 +77,11 @@ fn panel_kept(h: &Harness, panel: serenity::MessageId) -> bool {
     h.discord.lock().unwrap().visible.contains_key(&panel.get())
 }
 
-// A status tick parked at its abandonment check while the row lapses and a launch moves the
-// session to Herdr re-reads the host on resume: no capture, and the panel stays.
+// A Claude status tick preserves the panel without capturing the pane when its row lapses
+// during a move to Herdr.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_status_tick_parked_at_cleanup_rereads_the_host_before_dropping_the_panel() {
-    let test = "a_status_tick_parked_at_cleanup_rereads_the_host_before_dropping_the_panel";
+async fn a_claude_status_tick_preserves_the_panel_after_a_move_to_herdr() {
+    let test = "a_claude_status_tick_preserves_the_panel_after_a_move_to_herdr";
     if !isolated_in("herdr_entry_host_tests", test, &SEPARATE_PANEL) {
         return;
     }
@@ -91,11 +91,8 @@ async fn a_status_tick_parked_at_cleanup_rereads_the_host_before_dropping_the_pa
     let (paused, resume) = park_check_at("streaming_status_tick");
     h.append(said(S2).as_bytes());
     lapse_onto_herdr_while_parked(&h, &paused, "idle");
-    let skipped_before = Harness::logged("pane capture skipped").len();
     resume.send(()).unwrap();
-    let skipped = || Harness::logged("pane capture skipped").len() > skipped_before;
-    h.until("resumed check", |h| skipped() || !panel_kept(h, panel))
-        .await;
+    polled_since_now(&h, 1).await;
     h.settle().await;
     assert!(
         panel_kept(&h, panel),
@@ -118,13 +115,12 @@ fn tool_only() -> String {
     format!("{line}\n")
 }
 
-// The terminal preflight parked at its abandonment check while the row lapses and a launch
-// moves the session to Herdr re-reads the host on resume: no capture, no orphan cleanup and,
-// whatever the pane would read, no row re-acquired by the tool call that follows the terminal.
+// Claude terminal preflight preserves the panel without capturing the pane when the row
+// lapses during a move to Herdr. A following tool call must leave the row absent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_terminal_preflight_parked_at_cleanup_rereads_the_host_before_dropping_the_panel() {
-    let test = "a_terminal_preflight_parked_at_cleanup_rereads_the_host_before_dropping_the_panel";
-    // No status tick runs in this turn, so the preflight is the first check to read the host.
+async fn a_claude_terminal_preflight_preserves_the_panel_after_a_move_to_herdr() {
+    let test = "a_claude_terminal_preflight_preserves_the_panel_after_a_move_to_herdr";
+    // Let terminal preflight reach the abandonment check before the status tick.
     let slow_ticks = [
         SEPARATE_PANEL[0],
         ("AGENTDESK_STATUS_INTERVAL_SECS", "3600"),
@@ -157,5 +153,91 @@ async fn a_terminal_preflight_parked_at_cleanup_rereads_the_host_before_dropping
     assert_eq!(
         seen,
         [("idle", true, true, none()), ("busy", true, true, none())]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_herdr_claude_footer_waits_for_the_child_subagent_stop() {
+    use crate::services::claude_tui::{activity, hook_server::HookEventKind};
+    use crate::services::tui_prompt_dedupe::binding_context as binding;
+    use serde_json::json;
+    let test = "a_herdr_claude_footer_waits_for_the_child_subagent_stop";
+    if !isolated_in("herdr_entry_host_tests", test, &[]) {
+        return;
+    }
+    let mut h = Harness::new(BASE + 7, "").await;
+    std::fs::write(session_temp_path(&h.tmux, "host_kind"), "herdr").unwrap();
+    h.bind_claude_transcript();
+    let nonce = std::fs::read_to_string(session_temp_path(&h.tmux, "spawn_nonce")).unwrap();
+    let ctx = binding::execution_context("claude", &nonce).unwrap();
+    let now = chrono::Utc::now();
+    let child = std::path::Path::new(&h.path)
+        .with_extension("")
+        .join("subagents/agent-child-a.jsonl");
+    std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+    let working = json!({"type":"assistant","timestamp":now,"sessionId":ctx.expected_native_session_id,
+        "agentId":"child-a","isSidechain":true,"message":{"content":[{"type":"text","text":"working"}]}});
+    std::fs::write(&child, format!("{working}\n")).unwrap();
+    let rows = [
+        json!({"type":"user","uuid":"parent-turn","timestamp":now,
+            "message":{"role":"user","content":"delegate"}}),
+        json!({"type":"assistant","timestamp":now,"message":{"role":"assistant","content":
+            [{"type":"tool_use","id":"task-a","name":"Agent","input":{"description":"a"}}]}}),
+        json!({"type":"user","timestamp":now,"message":{"content":[{"type":"tool_result",
+            "tool_use_id":"task-a","content":"launched"}]},
+            "toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"child-a"}}),
+        json!({"type":"system","subtype":"turn_duration","timestamp":now}),
+    ];
+    for row in rows {
+        h.append(format!("{row}\n").as_bytes());
+    }
+    let host = HostSnapshot::read(&h.shared, &CLAUDE, h.channel, &h.tmux).await;
+    assert_eq!(host.refresh_sync(&h.tmux), WatchHost::Herdr);
+    let host = std::sync::Arc::new(host);
+    h.take_tmux_calls();
+    let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap());
+    let tmux = h.tmux.clone();
+    let pending = || {
+        let (root, tmux, host) = (root.clone(), tmux.clone(), host.clone());
+        let worker = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .on_thread_start(move || {
+                    crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&root))
+                })
+                .build()
+                .unwrap()
+                .block_on(host_gate::background_agent_pending(&host, Some(tmux)))
+        });
+        crate::test_support::wait::join_within(worker, crate::test_support::wait::WAIT_CAP)
+    };
+    let parent_done = pending();
+    let mut headers = axum::http::HeaderMap::new();
+    let envelope = binding::HookBindingEnvelope {
+        context: binding::CapturedContext::Captured(ctx.clone().into()),
+        observed: binding::ObservedHookProcess::default(),
+    };
+    headers.insert(
+        binding::BINDING_HEADER,
+        envelope.encode().unwrap().parse().unwrap(),
+    );
+    headers.insert(
+        "x-agentdesk-relay-published-at",
+        chrono::Utc::now().to_rfc3339().parse().unwrap(),
+    );
+    activity::note_hook(
+        true,
+        &headers,
+        "claude",
+        &HookEventKind::SubagentStop,
+        &json!({"session_id":ctx.expected_native_session_id,"transcript_path":h.path,
+            "hook_event_name":"SubagentStop","agent_id":"child-a","agent_transcript_path":child}),
+        false,
+    );
+    let child_done = pending();
+    assert_eq!(
+        (parent_done, child_done, h.take_tmux_calls()),
+        (true, false, Vec::<String>::new())
     );
 }

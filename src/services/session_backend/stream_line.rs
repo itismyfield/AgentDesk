@@ -38,6 +38,7 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
+    claude_prompt: Option<(String, Option<String>)>,
 }
 
 impl StreamLineState {
@@ -102,9 +103,21 @@ fn process_stream_line_with_body_policy(
         .and_then(|value| value.as_str())
         .unwrap_or("unknown");
     let claude = crate::services::provider::ProviderKind::Claude;
-    if crate::services::tui_turn_state::envelope_is_turn_end_terminator(&claude, &json) {
+    use crate::services::tui_turn_state::{TuiTurnState, envelope_is_turn_end_terminator};
+    if tui_transcript && let Some(prompt) = TuiTurnState::claude_prompt_id(&json) {
+        state.claude_prompt = Some((prompt.into(), json["sessionId"].as_str().map(str::to_owned)));
+    }
+    let classifier_stopped = state
+        .claude_prompt
+        .as_ref()
+        .is_some_and(|(prompt, session)| {
+            TuiTurnState::claude_classifier_target(&json, session.as_deref())
+                == Some(prompt.as_str())
+        });
+    if classifier_stopped || envelope_is_turn_end_terminator(&claude, &json) {
         state.turn_ended = true;
-        state.interrupted |= msg_type == "user";
+        state.interrupted |= classifier_stopped || msg_type == "user";
+        state.claude_prompt = None;
     }
 
     if msg_type == "assistant" {
@@ -280,12 +293,6 @@ pub fn emit_status_events_from_stream_json(json: &Value, sender: &Sender<StreamM
         return true;
     }
     sender.send(StreamMessage::StatusEvents { events }).is_ok()
-}
-
-pub fn parse_stream_message(json: &Value) -> Option<StreamMessage> {
-    let mut state = StreamLineState::new();
-    observe_stream_context(json, &mut state);
-    parse_stream_message_with_state(json, &state)
 }
 
 fn json_str<'a>(json: &'a Value, key: &str) -> Option<&'a str> {

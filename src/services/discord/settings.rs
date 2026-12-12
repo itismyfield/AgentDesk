@@ -34,6 +34,7 @@ pub use content::{
     render_peer_agent_guidance,
 };
 pub(in crate::services::discord) use content::{
+    load_review_tuning_guidance_with_status, load_role_prompt_with_status,
     load_shared_prompt_with_bindings, read_profile_prompt,
 };
 pub use memory::memory_settings_for_binding;
@@ -51,8 +52,8 @@ pub use crate::services::channel_roles::resolve_workspace;
 pub use validation::resolve_role_binding;
 pub use validation::{
     BotChannelRoutingGuardFailure, bot_settings_allow_channel, channel_supports_provider,
-    has_configured_channel_binding, resolve_cache_ttl_minutes, resolve_dispatch_profile,
-    validate_bot_channel_routing, validate_bot_channel_routing_with_provider_channel,
+    has_configured_channel_binding, resolve_dispatch_profile, validate_bot_channel_routing,
+    validate_bot_channel_routing_with_provider_channel,
 };
 pub use write::save_bot_settings;
 
@@ -153,17 +154,8 @@ fn resolved_config_bot_name(config: &crate::config::Config, token: &str) -> Opti
             .discord
             .bots
             .get(name)
-            .and_then(|bot| resolve_bot_token(name, bot))
+            .and_then(|bot| adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref()))
             .as_deref()
             == Some(token)
     })
-}
-
-fn resolve_bot_token(bot_name: &str, bot: &crate::config::BotConfig) -> Option<String> {
-    bot.token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| crate::credential::read_bot_token(bot_name))
 }

@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::serenity::UserId;
-#[cfg(unix)]
 use crate::services::discord::turn_end_summary::tests::{Gateway, Isolation, row};
 use crate::services::turn_summary_line::Outcome;
 
@@ -143,7 +142,6 @@ async fn bridge(
         provider_failure: case.outcome == Outcome::Failed,
         api_friction_reports: Vec::new(),
         cancelled: case.outcome == Outcome::Cancelled,
-        restart_followup_pending: None,
         bridge_skip_holder_owns_inflight: false,
         completion_guard: guard,
         inflight_guard,

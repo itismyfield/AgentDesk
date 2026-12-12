@@ -344,10 +344,10 @@ fn timed_hold_is_a_degraded_health_reason_until_it_expires() {
     assert_eq!(reason(), None);
 }
 
-use super::super::gateway_lease::self_fence_gateway;
+use super::super::gateway_lease::{SelfFenceReason, self_fence_gateway};
 use crate::services::discord::SharedData;
 use crate::services::discord::catch_up::classification_order_tests::injected_catch_up_tests as sweep;
-use crate::services::discord::catch_up::tenure_gate;
+use crate::services::discord::catch_up::tenure_gate::{self, system_sample};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::ownership::release_gateway;
 use poise::serenity_prelude as serenity;
@@ -400,7 +400,8 @@ fn armed_tenure(shared: &SharedData, provider: &ProviderKind) {
 async fn hand_back(shared: &Arc<SharedData>, provider: &ProviderKind, channel: u64) -> String {
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     release_gateway(&gate, async {}).await;
-    self_fence_gateway(shared, provider, &idle_shard_manager()).await;
+    let reason = SelfFenceReason::PreferredYield;
+    self_fence_gateway(shared, provider, &idle_shard_manager(), reason).await;
     let file = crate::services::discord::runtime_store::discord_pending_queue_root()
         .expect("queue root")
         .join(provider.as_str())
@@ -414,7 +415,7 @@ async fn hand_back(shared: &Arc<SharedData>, provider: &ProviderKind, channel: u
 #[tokio::test(flavor = "current_thread")]
 async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -427,7 +428,7 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
     let (message, queued) =
         sweep::history_sweep_for_tests(root.path(), &shared, &provider, channel).await;
     set_preferred(&pool, "online", 0, &["antigravity"]).await;
-    let asked_back = !tenure_gate::sweep_allowed(&shared, &provider).await;
+    let asked_back = !tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await;
     let persisted = hand_back(&shared, &provider, channel.get()).await;
     pool.close().await;
     fixture.drop().await;
@@ -449,7 +450,7 @@ async fn preferred_restart_crossing_heartbeat_ttl_leaves_no_catch_up_residue_pg(
 /// TTL but under T (stored offline by the GC), P waiting, an unreadable pool, a closed gate.
 #[tokio::test(flavor = "current_thread")]
 async fn fresh_tenures_settle_only_for_a_refused_or_offline_preferred_node_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -465,17 +466,18 @@ async fn fresh_tenures_settle_only_for_a_refused_or_offline_preferred_node_pg() 
         set_preferred(&pool, status, heartbeat, waiting).await;
         tenure_gate::begin(&shared, Some("tenure-preferred"));
         tenure_gate::age_for_test(&shared, age);
-        observed.push(tenure_gate::sweep_allowed(&shared, &provider).await);
+        observed.push(tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await);
     }
     set_preferred(&pool, "online", 200, &[]).await;
     armed_tenure(&shared, &provider);
-    let open = tenure_gate::sweep_allowed(&shared, &provider).await;
+    let open = tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await;
     crate::services::tui_o::ownership::gate(provider.as_str()).close();
-    observed.push(open && !tenure_gate::sweep_allowed(&shared, &provider).await);
+    observed
+        .push(open && !tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await);
     pool.close().await;
     tenure_gate::begin(&shared, Some("tenure-preferred"));
     tenure_gate::age_for_test(&shared, waited);
-    observed.push(!tenure_gate::sweep_allowed(&shared, &provider).await);
+    observed.push(!tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await);
     fixture.drop().await;
     assert_eq!(observed, [true, true, false, false, true, true]);
 }
@@ -485,7 +487,7 @@ async fn fresh_tenures_settle_only_for_a_refused_or_offline_preferred_node_pg() 
 #[tokio::test(flavor = "current_thread")]
 async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -517,7 +519,7 @@ async fn brief_tenure_self_fence_persists_no_catch_up_item_pg() {
 /// A settle answer read while PG was held does not open the tenure a restart or a closed gate left.
 #[tokio::test(flavor = "current_thread")]
 async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -532,7 +534,10 @@ async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
             .await
             .unwrap();
         let (s, p) = (shared.clone(), provider.clone());
-        let pending = tokio::spawn(async move { tenure_gate::sweep_allowed(&s, &p).await });
+        let pending =
+            tokio::spawn(
+                async move { tenure_gate::sweep_allowed_at(&s, &p, system_sample()).await },
+            );
         tokio::time::sleep(Duration::from_millis(300)).await;
         if close {
             crate::services::tui_o::ownership::gate(provider.as_str()).close();
@@ -544,7 +549,7 @@ async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
     }
     // Control: the same row settles an untouched fresh tenure.
     armed_tenure(&shared, &provider);
-    observed.push(tenure_gate::sweep_allowed(&shared, &provider).await);
+    observed.push(tenure_gate::sweep_allowed_at(&shared, &provider, system_sample()).await);
     pool.close().await;
     fixture.drop().await;
     assert_eq!(observed, [false, false, true]);

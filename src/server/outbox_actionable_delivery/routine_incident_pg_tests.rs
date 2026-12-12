@@ -3,13 +3,14 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Utc};
-use serde_json::json;
 use sqlx::PgPool;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::drain_message_outbox_batch_once;
 use crate::services::message_outbox::{self, OutboxMessage, routine_incident};
-use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
+use crate::services::routines::execution_mode::{
+    ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
+};
 use crate::services::routines::store::{NewRoutine, RoutineStore};
 
 const INCIDENT: &str = "routine_failure_incident";
@@ -36,13 +37,13 @@ async fn setup() -> (TestPostgresDb, PgPool, RoutineStore) {
 async fn incident(pool: &PgPool, store: &RoutineStore, name: &str) -> (String, String, i64) {
     let definition = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
-        runner: json!({"kind": "quickjs", "script_ref": format!("{name}.js")}),
+        runner: RunnerSpec::quickjs(&format!("{name}.js")),
     };
     let routine = NewRoutine {
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
-        script_ref: format!("{name}.js"),
+        script_ref: Some(format!("{name}.js")),
         name: name.into(),
         status: None,
         execution_strategy: "fresh".into(),
@@ -417,18 +418,27 @@ async fn a_redriven_incident_keeps_its_fence_and_its_key_reserves_the_same_row_p
         (state(&pool, row).await, retries),
         (("pending".into(), None, None), 1)
     );
-    sqlx::query(
-        "UPDATE message_outbox SET retry_count = 1000, next_attempt_at = NULL WHERE id = $1",
-    )
-    .bind(row)
-    .execute(&pool)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE message_outbox SET next_attempt_at = NULL WHERE id = $1")
+        .bind(row)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // A permission refusal fails on its first attempt and reaches the operator as a terminal failure.
+    let _events = crate::services::observability::async_test_runtime_lock();
     assert_eq!(
         drain(&pool, "403 Forbidden", "not in role map", false).await,
         posting()
     );
     assert_eq!(state(&pool, row).await, ("failed".into(), None, None));
+    assert!(
+        crate::services::observability::events::recent(usize::MAX)
+            .iter()
+            .any(
+                |event| event.payload["quality_event_type"] == "outbox_delivery_failed"
+                    && event.payload["payload"]["reason"] == "403 Forbidden: not in role map"
+                    && event.payload["payload"]["outbox_id"].as_i64() == Some(row)
+            )
+    );
     assert_eq!(
         projection(&store, &routine, &first).await.as_deref(),
         Some("delivery_failed")

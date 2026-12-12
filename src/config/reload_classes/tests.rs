@@ -73,20 +73,8 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
             fields_of::<decision_gate::Features>(),
         ),
         (
-            "decision_gate.features.issue_duplicate",
+            "decision_gate.features.api",
             fields_of::<decision_gate::FeaturePolicy>(),
-        ),
-        (
-            "decision_gate.features.host_assignment",
-            fields_of::<decision_gate::FeaturePolicy>(),
-        ),
-        (
-            "decision_gate.features.routine_precheck",
-            fields_of::<decision_gate::FeaturePolicy>(),
-        ),
-        (
-            "decision_gate.repositories.*",
-            fields_of::<decision_gate::Repository>(),
         ),
         ("discord", fields_of::<DiscordConfig>()),
         ("discord.bots.*", fields_of::<BotConfig>()),
@@ -312,6 +300,22 @@ fn routines_config_values_preserve_public_contract() {
     assert!(
         definition.ends_with("::config::routines_config::RoutinesConfig"),
         "unexpected RoutinesConfig definition: {definition}"
+    );
+}
+
+#[test]
+fn retired_cluster_leader_preference_keeps_existing_yaml_parseable() {
+    let config: Config = serde_yaml::from_str(
+        "server: {}\ncluster:\n  enabled: true\n  role: hub\n  preferred_leader: node-a\n",
+    )
+    .unwrap();
+    assert!(config.cluster.enabled);
+    assert_eq!(config.cluster.role, crate::config::ClusterRole::Hub);
+    assert!(
+        serde_yaml::to_value(&config.cluster)
+            .unwrap()
+            .get("preferred_leader")
+            .is_none()
     );
 }
 

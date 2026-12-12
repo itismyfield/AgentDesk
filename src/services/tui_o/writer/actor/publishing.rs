@@ -90,20 +90,26 @@ where
     }
     let progress = writer::progress::Publisher::new(actor.writer.channel());
     let mut sources_resumed = false;
+    let mut observed_first_drain = false;
     let mut quiescent = false;
     let mut tick = idle::Tick::new(&actor);
     let mut restart_notices = writer::restart_notice::Delivery::default();
-    let mut next = None;
+    let mut next: Option<Duration> = None;
     while !actor.writer.is_stopped() && !*stop.borrow() {
         actor.writer.retry_cycle = None;
         let wake = match next.take() {
-            Some(delay) => match tick
-                .wait(&mut actor, &owing.demand, &mut commands, &mut stop, delay)
-                .await
-            {
-                idle::Wake::Stop => break,
-                wake => wake,
-            },
+            Some(delay) => {
+                let delay = actor.card_deadline().map_or(delay, |deadline| {
+                    delay.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                });
+                match tick
+                    .wait(&mut actor, &owing.demand, &mut commands, &mut stop, delay)
+                    .await
+                {
+                    idle::Wake::Stop => break,
+                    wake => wake,
+                }
+            }
             None => idle::Wake::Timer,
         };
         if actor.writer.is_stopped() || *stop.borrow() {
@@ -140,6 +146,10 @@ where
             break;
         }
         let can_skip = quiescent
+            && actor
+                .card_deadline()
+                .is_none_or(|deadline| deadline > tokio::time::Instant::now())
+            && actor.debt_waits()
             && !restart_notices.pending()
             && !owing.demand.wanted()
             && !actor.transitions.pending()
@@ -210,6 +220,7 @@ where
                 actor.writer.stop(alarm);
             }
             actor.replay_deferred = actor.verified.is_none() && actor.sources.replayed.deferred;
+            actor.stage_tool_cards(false);
             phase.finish_resume(
                 if actor.writer.is_stopped() {
                     "stopped"
@@ -241,9 +252,16 @@ where
             actor.writer.retry_local(now).await;
             actor.refilter_after_open();
         }
+        let observe_drain = sources_resumed && !actor.owed.is_empty() && !observed_first_drain;
+        observed_first_drain |= observe_drain;
         if !actor.writer.has_local_retry() {
-            actor.deliver_owed(&progress).await;
+            actor.deliver_owed(&progress, observe_drain).await;
+        } else if observe_drain {
+            for piece in actor.owed.iter().filter_map(writer::diagnostics::piece) {
+                writer::diagnostics::drain_piece(piece, "local_retry", None);
+            }
         }
+        actor.edit_tool_cards().await;
         // A restart-cut episode's one notice goes after this poll's owed pieces.
         let notice_ready =
             sources_resumed && actor.delivery_allowed() && !actor.writer.has_local_retry();
@@ -278,6 +296,9 @@ where
         } else {
             Vec::new()
         };
+        if restart_ready && actor.stage_tool_cards(true) {
+            next = Some(Duration::ZERO);
+        }
         #[cfg(unix)]
         if let Some(port) = &_native {
             actor.sources.offer_native(port).await;
@@ -333,7 +354,7 @@ where
         // Buffered projections stay in the deriver until a new record or restart witness arrives.
         quiescent = sources_resumed
             && restart_ready
-            && position.debt == 0
+            && actor.debt_waits()
             && !position.unsealed
             && !actor.replay_deferred
             && actor.scope_hold.is_none()
@@ -351,6 +372,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             unsettled.send_replace(self.unsettled());
         }
         herdr
+    }
+
+    /// No debt, or only input notices each waiting on its retry or an unchanged dependency, so
+    /// an unchanged stamp may stand in for the poll that would re-judge them.
+    pub(super) fn debt_waits(&mut self) -> bool {
+        let notices = self.notice_debt_open();
+        let debt = self.progress().debt;
+        if debt == 0 || debt != notices {
+            return debt == 0;
+        }
+        let (cache, owners) = (
+            std::mem::take(&mut self.writer.notice_cache),
+            std::mem::take(&mut self.writer.notice_owners),
+        );
+        let waiting = cache.waiting(self.writer.store(), &owners);
+        (self.writer.notice_cache, self.writer.notice_owners) = (cache, owners);
+        waiting
     }
 
     async fn repost_if_ready(&mut self) {

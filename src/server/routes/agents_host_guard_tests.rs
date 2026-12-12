@@ -1,5 +1,6 @@
 //! HTTP diagnostics and provider-auth routes on every stored host case, through their handlers.
 
+use crate::services::session_host;
 use std::sync::Arc;
 
 use axum::Json;
@@ -75,7 +76,7 @@ async fn auth_login_routes_refuse_a_target_another_host_claims() {
     let profile = "p4c2-herdr-login";
     let session =
         crate::services::provider_auth_profile::login_tmux_session_name(&provider, profile);
-    let marker = crate::services::tmux_common::session_temp_path(&session, "host_kind");
+    let marker = session_host::session_temp_path(&session, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "herdr").unwrap();
     let home = crate::services::provider_auth_profile::extra_account_home(&provider, profile);
@@ -144,7 +145,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
         if other_host {
             // The runtime's turn moved to a session whose marker names another host.
             let moved = format!("{name}-moved");
-            let marker = crate::services::tmux_common::session_temp_path(&moved, "host_kind");
+            let marker = session_host::session_temp_path(&moved, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             token.bind_claude_tmux_session(&moved);
@@ -466,4 +467,36 @@ async fn turn_status_top_level_fields_unchanged_pg() {
     for field in ["started_at", "last_heartbeat"] {
         assert!(working[field].is_string(), "{field}: {working}");
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = ScriptedTmux::install();
+    let (db, pool) = postgres().await;
+    let provider = crate::services::provider::ProviderKind::Claude;
+    let name = provider.build_tmux_session_name("i8709-diag");
+    let agent = "i8709-diag-agent";
+    let legacy = Case::Stored(Stored::Legacy);
+    seed_turn(
+        &pool,
+        legacy,
+        (agent, &name),
+        "i8709-host",
+        1_479_671_302_387_087_090,
+    )
+    .await;
+    tmux.take_calls();
+
+    let diag = super::agent_diag(State(state(pool.clone())), Path(agent.to_string())).await;
+    let (status, Json(body)) = diag.expect("diag answers");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["session_key"],
+        format!("claude/p4c2/i8709-host:{name}")
+    );
+    assert_eq!(body["status"], "turn_active", "{body}");
+    assert!(body["tmux_relay_adoption"].is_null(), "{body}");
+    assert_eq!(tmux.take_calls(), Vec::<String>::new(), "no tmux call");
+    db.drop().await;
 }

@@ -1,6 +1,8 @@
 //! Presence retains the collector token until its final publication check.
 use super::*;
 use crate::services::claude_tui::activity::{self, Foreground, Snapshot};
+use crate::services::tui_o::shadow::SourceId;
+use std::ops::Range;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -53,19 +55,46 @@ pub(super) fn supplement(
     guard: MutexGuard<'_, Watch>,
     key: &Key,
     strict: bool,
+    fact: &crate::services::tui_o::writer::input_facts::ChannelFact,
     ask: impl FnOnce() -> Busy,
+) -> Answer {
+    let open_after = match &guard.outcome {
+        Outcome::Source { facts, .. } => facts.open_window(),
+        Outcome::Tail(reader) => reader.facts.open_window(),
+        _ => None,
+    }
+    .map(|(after, _)| after);
+    observe(watch, guard, key, strict, || {
+        let (activity, token) = turn_activity(
+            ask(),
+            key,
+            &fact.binding.source,
+            open_after.map(|open| open..fact.through),
+            false,
+        );
+        let reason = match activity {
+            Activity::Busy => "open_activity_busy",
+            Activity::Idle => "open_activity_ended",
+            Activity::Unknown => "open_without_progress",
+        };
+        (observed(activity, reason), token)
+    })
+}
+
+pub(super) fn observe(
+    watch: &Mutex<Watch>,
+    guard: MutexGuard<'_, Watch>,
+    key: &Key,
+    strict: bool,
+    ask: impl FnOnce() -> (Observed, Option<Snapshot>),
 ) -> Answer {
     let mut token = None;
     let mut answer = ask_pane(watch, guard, key, strict, || {
-        let busy = ask();
-        if busy.is_busy() {
-            token = busy.token;
-            observed(Activity::Busy, "open_activity_busy")
-        } else {
-            observed(Activity::Unknown, "open_without_progress")
-        }
+        let (answer, snapshot) = ask();
+        token = snapshot;
+        answer
     });
-    if answer.0.activity == Activity::Busy {
+    if answer.0.activity != Activity::Unknown {
         if !current(&token) {
             return at(
                 &lock(watch),
@@ -78,6 +107,37 @@ pub(super) fn supplement(
     }
     answer
 }
+pub(super) fn turn_activity(
+    mut busy: Busy,
+    key: &Key,
+    source: &SourceId,
+    range: Option<Range<u64>>,
+    released: bool,
+) -> (Activity, Option<Snapshot>) {
+    use crate::services::cluster::stream_relay::SourceFileIdentity;
+    #[cfg(unix)]
+    let file = SourceFileIdentity::Unix {
+        dev: source.dev,
+        ino: source.ino,
+    };
+    #[cfg(not(unix))]
+    let file = SourceFileIdentity::Unavailable;
+    if let (Some(snapshot), Some(range)) = (busy.token.as_mut(), range)
+        && (!released || snapshot.bind_released_turn(key.channel, &source.path, file, &range))
+    {
+        match snapshot.watcher_turn_evidence(key.channel, &source.path, file, &range) {
+            Foreground::Idle => return (Activity::Idle, busy.token),
+            Foreground::Submitted if released => return (Activity::Unknown, None),
+            _ => {}
+        }
+    }
+    if busy.is_busy() {
+        (Activity::Busy, busy.token)
+    } else {
+        (Activity::Unknown, None)
+    }
+}
+
 pub(super) fn ready(session: &str) -> bool {
     crate::services::claude_tui::readiness::observe(session, None).is_some()
 }

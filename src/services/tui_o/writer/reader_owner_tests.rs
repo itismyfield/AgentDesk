@@ -1,6 +1,7 @@
 //! Reader counting after a later execution in the same pane replaced the source's writer.
 
 use super::*;
+use crate::services::session_host;
 
 /// Hops through `ids`, gives each event the pane and execution nonce `run` names for its seq,
 /// and reads every source to its end.
@@ -144,6 +145,51 @@ async fn claude_large_retained_source_alarms_after_two_hours_only_if_old() {
     }
 }
 
+/// Replaced, fully read Claude sources quiet for days retire after a restart only once their dialogue
+/// is a week old, whether the pane still runs its last execution or the thread's session is gone.
+#[tokio::test(start_paused = true)]
+async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
+    use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
+    use chrono::TimeDelta;
+    use std::time::{Duration, SystemTime};
+
+    let reason = format!("tui_o:reader_retention_stalled:{CHANNEL}");
+    for pane in ["tmux", "ended-thread"] {
+        for (age, retires) in [(2, false), (8, true)] {
+            let (harness, ids, bindings) = fixture(MAX_READERS + 1);
+            let now = Utc::now();
+            let run = |seq: u64| (pane, format!("execution-{seq}"));
+            executions_with(&harness, &bindings, &ids, run, |i| {
+                row_at(&format!("m{i}"), "dialogue", now - TimeDelta::days(age))
+            });
+            let quiet_since = SystemTime::now() - Duration::from_secs(age as u64 * 86_400);
+            for source in &ids {
+                let file = std::fs::OpenOptions::new().append(true).open(&source.path);
+                file.unwrap().set_modified(quiet_since).unwrap();
+            }
+            let (mut sources, (mut writer, health, _), _) = restarted(&harness, bindings);
+            for _ in 0..3 {
+                tokio::time::advance(RETIRE_QUIET).await;
+                sources.tend(&mut writer).unwrap();
+            }
+            tokio::time::advance(Duration::from_secs(2 * 3600)).await;
+            sources.tend(&mut writer).unwrap();
+            let store = writer.store();
+            let (current, old) = ids.split_last().unwrap();
+            let retired: Vec<_> = old
+                .iter()
+                .map(|s| store.cursor(s).unwrap().retired)
+                .collect();
+            assert_eq!(retired, vec![retires; old.len()], "{pane}, {age} days");
+            assert!(
+                !store.cursor(current).unwrap().retired,
+                "{pane}, {age} days"
+            );
+            assert!(!active(&health).contains(&reason), "{pane}, {age} days");
+        }
+    }
+}
+
 /// A log that cannot be watched, as a failed subscription leaves it.
 struct Unwatched(Arc<FakeBindings>);
 
@@ -162,7 +208,6 @@ impl BindingEvents for Unwatched {
 #[cfg(unix)]
 #[test]
 fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
-    use crate::services::tmux_common as tc;
     use crate::services::tui_o::store::rotation::{Rotation, Successor};
     use crate::services::tui_o::writer::binding::ChannelBindingLog;
     use crate::services::tui_prompt_dedupe::binding_context::{
@@ -217,7 +262,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: pane.clone(),
             channel_id: Some(VERIFIED),
-            owner_runtime_root: tc::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -228,7 +273,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
         };
         PreparedIncarnation::create(context.clone()).unwrap();
         std::fs::write(
-            tc::session_temp_path(&pane, "spawn_nonce"),
+            session_host::session_temp_path(&pane, "spawn_nonce"),
             &context.execution_nonce,
         )
         .unwrap();
@@ -242,7 +287,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
             },
         };
         let verified = Decision::Verified(source.clone());
-        tc::with_tmux_source_authority(&pane, |_| {
+        session_host::with_tmux_source_authority(&pane, |_| {
             p5::codex::commit_claim(&context, &claim, verified, || Ok(())).unwrap()
         });
     }

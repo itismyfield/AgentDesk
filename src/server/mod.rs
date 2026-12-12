@@ -31,6 +31,7 @@ pub(crate) mod routine_services;
 mod startup_preflight;
 pub(crate) mod task_dispatch_claims;
 pub(crate) mod test_phase_runs;
+mod validation;
 mod web_surface;
 mod worker_recovery;
 mod worker_registry;
@@ -50,7 +51,7 @@ use crate::config::Config;
 use crate::engine::PolicyEngine;
 use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::engine_runtime::health_port::stale_sweep_port;
+use crate::services::discord::health::health_port::stale_sweep_port;
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MEMORY_HEALTH_FIVE_MIN_REASON: &str = "OnTick5min";
@@ -323,7 +324,6 @@ pub(crate) async fn run(
         &config,
         pg_pool.clone(),
         crate::services::dispatches::cluster_hooks::HOOKS,
-        worker_registry::wait_for_leader_workers,
     )
     .await;
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
@@ -367,7 +367,7 @@ pub(crate) async fn run(
         crate::services::session_host::idle_workspaces::spawn(
             pool,
             crate::config::session_hosts::local_node(),
-            config.session_hosts.herdr.idle_workspace_minutes,
+            crate::config::session_hosts::idle_cleanup_threshold().idle_for(),
         );
     }
     if modules.dashboard {
@@ -873,7 +873,7 @@ mod message_outbox_retry_tests {
     /// event, see the `relay_signal_alert` tests) and never becomes an outbox row.
     #[tokio::test]
     async fn relay_signal_threshold_report_enqueues_nothing_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_relay_signal_report",
             "relay signal threshold report",
         )
@@ -992,7 +992,7 @@ mod message_outbox_retry_tests {
 
     #[tokio::test]
     async fn old_owner_completion_after_stale_reclaim_is_noop_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_message_outbox_lease",
             "message outbox lease fencing tests",
         )
@@ -1063,7 +1063,7 @@ mod message_outbox_retry_tests {
     /// The real claim/drain path keeps the stall alert's provider-owned DM identity.
     #[tokio::test]
     async fn stall_alert_dm_row_drains_with_provider_bot_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_alert_outbox_drain",
             "stall alert message-outbox drain routing tests",
         )
@@ -1135,7 +1135,7 @@ mod message_outbox_retry_tests {
     /// Mutation sentinel: removing the drain loop's fence call turns this into a delivery.
     #[tokio::test]
     async fn drain_fences_superseded_circuit_row_before_delivery_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_drain_delivery_fence",
             "worker delivery fence drain integration",
         )

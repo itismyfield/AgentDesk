@@ -66,6 +66,7 @@ use crate::services::discord::session_banner::DiscordTurnSessionBanner;
 use terminal_controller_cutover::{bridge_body_claim, bridge_o_body_peek_decision};
 
 const TERMINAL_DELIVERY_LOG_TARGET: &str = module_path!();
+const ANCHORLESS_RECOVERY_NOTICE: &str = "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.";
 
 fn record_delivered_input(provider: &ProviderKind, channel: ChannelId, input: &InflightTurnState) {
     if input.user_msg_id == 0
@@ -426,7 +427,7 @@ pub async fn run_terminal_outcome_delivery(
         if auto_retry.queued()
             && current_message_anchor::turn_mode_anchorless(channel_id, current_msg_id)
         {
-            let notice = "↻ 세션 복구 중... 잠시 후 자동으로 이어갑니다.".to_string();
+            let notice = ANCHORLESS_RECOVERY_NOTICE.to_string();
             (terminal_empty_response_notice, delivery_response) = (Some(notice.clone()), notice);
         }
         // Recovery wrote `claude_tui_busy_requeue_pending` back through its state
@@ -535,7 +536,8 @@ pub async fn run_terminal_outcome_delivery(
                 inflight_state.turn_start_offset,
             );
             delivery_response = if inflight_state.routine_presentation.holds_body() {
-                banner.format_discord_body(&delivery_response)
+                let presentation = &inflight_state.routine_presentation;
+                banner.format_discord_body(presentation.final_body(&delivery_response))
             } else {
                 banner.format_and_prefix(response_sent_offset == 0, &delivery_response)
             };
@@ -585,11 +587,19 @@ pub async fn run_terminal_outcome_delivery(
                     &delivery_response,
                 );
                 let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
-                let mut pinned_handled = false;
+                let unowned_tui_answer =
+                    !(answerless || provider_failure || terminal_empty_response_notice.is_some())
+                        && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get());
+                let mut pinned_handled = unowned_tui_answer
+                    && (long
+                        || (admitted.is_some()
+                            && inflight_state.requires_pinned_terminal_recovery()));
+                preserve_inflight_for_cleanup_retry |= pinned_handled;
                 #[cfg(unix)]
-                stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
+                if !pinned_handled {
+                    stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
+                }
                 if !pinned_handled && long {
-                    let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
                     let bridge_end = tmux_last_offset.unwrap_or(0);
                     if terminal_controller_cutover::bridge_long_chunks_cutover_decision(
                         can_deliver_directly,
@@ -701,7 +711,6 @@ pub async fn run_terminal_outcome_delivery(
                     // #3089 A5/#3998 S1-f2: route structurally eligible
                     // short-replace through the controller
                     // (`terminal_controller_cutover`).
-                    let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
                     let ordered_range = tmux_last_offset.is_some_and(|e| e > bridge_start);
                     let cutover_short_replace =
                         terminal_controller_cutover::bridge_short_replace_cutover_decision(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::channel_roles::RegisteredChannelBinding;
+pub use crate::services::channel_roles::list_registered_channel_bindings;
 use crate::services::provider::ProviderRuntimeExt;
 
 pub fn channel_supports_provider(
@@ -180,34 +180,11 @@ pub fn resolve_role_binding(
         .map(|projection| projection.into())
 }
 
-/// Resolve the prompt-cache TTL bucket (#1088) for a Discord channel.
-/// Currently only `agentdesk_config` channels expose this field; other
-/// binding sources fall back to `None` (default 5m).
-pub fn resolve_cache_ttl_minutes(channel_id: ChannelId, channel_name: Option<&str>) -> Option<u32> {
-    agentdesk_config::resolve_cache_ttl_minutes(channel_id, channel_name)
-}
-
 pub fn resolve_dispatch_profile(
     channel_id: ChannelId,
     channel_name: Option<&str>,
 ) -> Option<super::super::DispatchProfile> {
     agentdesk_config::resolve_dispatch_profile(channel_id, channel_name)
-}
-
-pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
-    let mut merged = std::collections::BTreeMap::<u64, RegisteredChannelBinding>::new();
-
-    if org_schema::org_schema_exists() {
-        for binding in org_schema::list_registered_channel_bindings() {
-            merged.insert(binding.channel_id, binding);
-        }
-    }
-
-    for binding in agentdesk_config::list_registered_channel_bindings() {
-        merged.insert(binding.channel_id, binding);
-    }
-
-    merged.into_values().collect()
 }
 
 use crate::services::channel_roles::resolve_workspace;

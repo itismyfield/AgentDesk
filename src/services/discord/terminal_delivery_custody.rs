@@ -3,6 +3,9 @@
 //! Payload interpretation, receipt checks and publication remain in turn_bridge.
 
 use super::shared_state::health_ports::ChannelRuntimeLookup;
+use crate::services::session_host::{
+    current_tmux_owner_marker, legacy_tmp_session_path, persistent_sessions_dir,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -21,6 +24,7 @@ use super::{
 };
 
 const DIRECTORY: &str = "discord_terminal_delivery_custody";
+const ARCHIVE_DIRECTORY: &str = "archived";
 const BATCH_SIZE: usize = 10;
 static NEXT_ENTRY: AtomicUsize = AtomicUsize::new(0);
 
@@ -29,7 +33,7 @@ mod codex_absence {
 
     use super::*;
     use crate::services::discord::inflight::{CodexRange, InflightTurnState};
-    use crate::services::tmux_common as tc;
+
     use crate::services::tui_prompt_dedupe::{binding_events, clear_relaunch::Captured};
 
     #[derive(Deserialize)]
@@ -43,7 +47,7 @@ mod codex_absence {
     }
 
     pub(crate) fn codex_absent_launch_clear(captured: &Captured) -> bool {
-        if captured.context.owner_runtime_root != tc::current_tmux_owner_marker() {
+        if captured.context.owner_runtime_root != current_tmux_owner_marker() {
             return false;
         }
         let Ok(root) = root() else { return false };
@@ -146,8 +150,8 @@ mod codex_absence {
     }
 
     fn generation(tmux: &str) -> Option<i64> {
-        let legacy = PathBuf::from(tc::legacy_tmp_session_path(tmux, "generation"));
-        let canonical = tc::persistent_sessions_dir()?.join(legacy.file_name()?);
+        let legacy = PathBuf::from(legacy_tmp_session_path(tmux, "generation"));
+        let canonical = persistent_sessions_dir()?.join(legacy.file_name()?);
         let mut seen = None;
         for path in [canonical, legacy] {
             let meta = match fs::symlink_metadata(path) {
@@ -290,7 +294,21 @@ impl CustodyCheckpoint {
         let mut state = self.state.lock().map_err(|error| error.to_string())?;
         if matches!(result, Ok(true)) {
             self.verify_current(&state)?;
-            fs::remove_file(&self.path).map_err(|error| error.to_string())?;
+            if payload.get("archive_on_settle") == Some(&Value::Bool(true)) {
+                // Settled evidence moves out of the drained directory instead of vanishing.
+                self.persist_locked(&mut state, payload)?;
+                let archive = self.path.with_file_name(ARCHIVE_DIRECTORY);
+                fs::create_dir_all(&archive).map_err(|error| error.to_string())?;
+                let name = self
+                    .path
+                    .file_name()
+                    .ok_or("terminal custody path has no name")?;
+                fs::rename(&self.path, archive.join(name)).map_err(|error| error.to_string())?;
+                runtime_store::fsync_parent_dir(&archive.join(name))
+                    .map_err(|error| error.to_string())?;
+            } else {
+                fs::remove_file(&self.path).map_err(|error| error.to_string())?;
+            }
             runtime_store::fsync_parent_dir(&self.path).map_err(|error| error.to_string())?;
             Ok(true)
         } else {

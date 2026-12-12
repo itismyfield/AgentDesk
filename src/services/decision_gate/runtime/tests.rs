@@ -40,8 +40,7 @@ fn capture(logs: &Logs) -> impl tracing::Subscriber + use<> {
 fn request() -> DecisionRequest {
     DecisionRequest {
         scope: Scope {
-            feature: Feature::HostAssignment,
-            repository: None,
+            feature: Feature::Api,
         },
         template_version: "fixture-v1".into(),
         input_text: "Synthetic host loads".into(),
@@ -65,7 +64,10 @@ fn fixture() -> String {
 fn gate(endpoint: String, source: PolicySource) -> DecisionGate {
     let mut gate = DecisionGate::new(
         source,
-        SecretString::new("fixture-only-memory-credential".into()),
+        [
+            SecretString::new("fixture-only-memory-credential".into()),
+            None,
+        ],
     );
     gate.endpoint = endpoint;
     gate
@@ -145,7 +147,10 @@ async fn stop(server: tokio::task::JoinHandle<()>) {
 #[tokio::test]
 async fn missing_key_ten_attempts_send_zero_http_and_emit_zero_logs() {
     let (endpoint, calls, server) = server(200, fixture()).await;
-    let mut gate = DecisionGate::new(Arc::new(|| Some(DecisionGateConfig::default())), None);
+    let mut gate = DecisionGate::new(
+        Arc::new(|| Some(DecisionGateConfig::default())),
+        [None, None],
+    );
     gate.endpoint = endpoint;
     let logs = Logs::default();
     let _capture = tracing::subscriber::set_default(capture(&logs));
@@ -218,11 +223,7 @@ async fn http_answers_and_failure_classes_are_sanitized_without_retries() {
 
 #[tokio::test]
 async fn feature_deadlines_include_late_body_and_exact_boundary() {
-    for (feature, elapsed, timeout) in [
-        (Feature::HostAssignment, 2500, true),
-        (Feature::IssueDuplicate, 2500, false),
-        (Feature::RoutinePrecheck, 2000, true),
-    ] {
+    for (elapsed, timeout) in [(2500, false), (5000, true)] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/v1beta/decisions", listener.local_addr().unwrap());
         let release = Arc::new(Notify::new());
@@ -245,9 +246,7 @@ async fn feature_deadlines_include_late_body_and_exact_boundary() {
                 .await;
         });
         let gate = gate(endpoint, Arc::new(|| Some(DecisionGateConfig::default())));
-        let mut req = request();
-        req.scope.feature = feature;
-        let decision = tokio::spawn(async move { gate.decide(&req).await });
+        let decision = tokio::spawn(async move { gate.decide(&request()).await });
         await_within(ready_rx, WAIT_CAP).await.unwrap();
         tokio::time::pause();
         tokio::time::advance(Duration::from_millis(elapsed)).await;
@@ -326,11 +325,12 @@ async fn captured_memory_key_is_redacted_and_install_logs_once() {
     let (key, outcome) = key::load(
         Some(key),
         &mut command,
+        "op://AgentDesk/Gemini API/credential",
         &tokio_util::sync::CancellationToken::new(),
     )
     .await;
     assert_eq!(outcome, KeyLookupOutcome::On);
-    let gate = Arc::new(DecisionGate::new(Arc::new(|| None), key));
+    let gate = Arc::new(DecisionGate::new(Arc::new(|| None), [key, None]));
     assert!(!format!("{gate:?}").contains("fixture-only-memory-credential"));
     let logs = Logs::default();
     let _capture = tracing::subscriber::set_default(capture(&logs));
@@ -426,7 +426,7 @@ async fn client_unavailable_transport_and_invalid_header_are_safe_classes() {
         "http://127.0.0.1:1".into(),
         Arc::new(|| Some(DecisionGateConfig::default())),
     );
-    invalid.key = SecretString::new("fixture-secret\ninvalid-header".into());
+    invalid.keys[0] = SecretString::new("fixture-secret\ninvalid-header".into());
     assert_eq!(
         invalid.decide(&request()).await.result,
         DecisionResult::NoAnswer(NoAnswerReason::ClientUnavailable)
@@ -472,26 +472,18 @@ async fn shared_handle_allows_simultaneous_calls() {
 async fn disabled_scopes_and_invalid_requests_never_reach_http() {
     let (endpoint, calls, server) = server(200, fixture()).await;
     let mut config = DecisionGateConfig::default();
-    config.features.host_assignment.enabled = false;
-    let config = Arc::new(config);
-    let gate = gate(endpoint, Arc::new(move || Some((*config).clone())));
+    config.features.api.enabled = false;
+    let disabled_gate = gate(endpoint.clone(), Arc::new(move || Some(config.clone())));
     assert_eq!(
-        gate.availability(&request().scope),
+        disabled_gate.availability(&request().scope),
         Err(OffReason::FeatureDisabled)
     );
     assert_eq!(
-        gate.decide(&request()).await.result,
+        disabled_gate.decide(&request()).await.result,
         DecisionResult::Off(OffReason::FeatureDisabled)
     );
-    let mut unknown = request();
-    unknown.scope.feature = Feature::IssueDuplicate;
-    unknown.scope.repository = Some("unknown/repo".into());
-    assert_eq!(
-        gate.decide(&unknown).await.result,
-        DecisionResult::Off(OffReason::RepositoryDisabled)
-    );
+    let gate = gate(endpoint, Arc::new(|| Some(DecisionGateConfig::default())));
     let mut invalid = request();
-    invalid.scope.feature = Feature::IssueDuplicate;
     invalid.input_text.clear();
     assert_eq!(
         gate.decide(&invalid).await.result,

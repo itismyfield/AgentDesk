@@ -1,0 +1,6 @@
+campaign-execution/CampaignReview.cfg	CampaignReview	-	-
+campaign-execution/CampaignReviewBefore.cfg	CampaignReview	NoBlockingLanding	-
+campaign-execution/CampaignReviewDeltaNewContract.cfg	CampaignReview	ChangedContractGetsFull	-
+campaign-execution/CampaignReviewEmptyVerdict.cfg	CampaignReview	NoEmptyVerdict	-
+campaign-execution/CampaignReviewNoScope.cfg	CampaignReview	ScopeBeforeLanding	-
+campaign-execution/CampaignReviewNoTimeout.cfg	CampaignReview	-	SentEventuallySettles

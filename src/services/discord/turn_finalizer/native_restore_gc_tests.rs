@@ -250,6 +250,10 @@ async fn a_rolled_back_attempt_still_proves_no_key_after_a_restart() {
             .get("not_sent")
             .is_none()
     );
+    let cancelled = mailbox
+        .cancel_queued_primary_message(serenity::model::id::MessageId::new(id), persistent.clone())
+        .await;
+    assert!(cancelled.removed.is_some() && cancelled.persistence_error.is_none());
     drop((mailbox, registry));
     let boot = BootInputs::prepare_off_worker(root, 2).await.unwrap();
     assert!(

@@ -3,7 +3,7 @@
 use super::super::*;
 use crate::services::provider_teardown::test_support::{FakeTmux, cleared};
 use crate::services::session_host::test_support::{InjectedLivenessGuard, InjectedPresenceGuard};
-use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
+use crate::services::session_host::{self, HostLiveness, HostPresence, HostSessionRef};
 
 fn called(calls: &[String], command: &str) -> bool {
     calls.iter().any(|call| call.starts_with(command))
@@ -41,8 +41,7 @@ fn wrapper_turn(name: &str, clearance: Option<&TeardownClearance>) -> Result<(),
         clearance,
         None,
         None,
-        None,
-        0,
+        LaunchEffort::default(),
     )
 }
 
@@ -51,7 +50,7 @@ type Turn = fn(&str, Option<&TeardownClearance>) -> Result<(), String>;
 const ENTRIES: [(&str, Turn); 2] = [("tui", tui_turn), ("wrapper", wrapper_turn)];
 
 fn write_marker(name: &str, body: &str) -> String {
-    let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
+    let marker = session_host::session_temp_path(name, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, body).unwrap();
     marker
@@ -171,8 +170,8 @@ fn a_failed_presence_probe_never_prepares_a_fresh_session() {
     let session = HostSessionRef::tmux(NAME);
     let _presence = InjectedPresenceGuard::set(session, HostPresence::ProbeFailed);
     let _pane = InjectedLivenessGuard::set(session, HostLiveness::Live);
-    let files = ["jsonl", "prompt", "generation"]
-        .map(|ext| crate::services::tmux_common::session_temp_path(NAME, ext));
+    let files =
+        ["jsonl", "prompt", "generation"].map(|ext| session_host::session_temp_path(NAME, ext));
     for (entry, turn) in ENTRIES {
         // A file in place of the socket directory makes the socket lookup itself fail.
         for (socket_state, server) in [("present", true), ("unreadable", true), ("absent", false)] {
@@ -458,8 +457,7 @@ fn test_instance_claude_wrapper_script_executes_declared_environment_and_argv() 
                 None,
                 None,
                 None,
-                None,
-                0,
+                LaunchEffort::default(),
             );
             assert!(
                 result

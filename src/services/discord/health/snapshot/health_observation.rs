@@ -11,12 +11,9 @@ use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 use tokio::time::{Instant, timeout_at};
 
-use super::super::mailbox::MailboxHealthSnapshot;
+use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
 use super::super::redaction;
-use super::super::session_enrichment::{
-    self, ExecutorWitness, SessionEnrichment, TmuxObservationBudget,
-};
-use super::super::stall_verdict;
+use super::super::session_enrichment::{self, SessionEnrichment};
 use super::super::transcript_binding_stall as binding_stall;
 use super::super::unpaired_active_token::{
     self, RelayHealthBuildInput, build_relay_health_snapshot,
@@ -29,6 +26,7 @@ use super::{
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::pending_queue_persistence::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
 /// One provider's first mailbox reads, keyed by channel.
@@ -136,6 +134,7 @@ pub(super) fn degrade_on_read_failures(
 
 /// What one provider's channel pass reads besides the mailbox snapshots.
 pub(super) struct ChannelPass<'a> {
+    #[cfg(unix)]
     pub(super) registry: &'a HealthRegistry,
     pub(super) entry: &'a ProviderEntry,
     pub(super) provider_kind: &'a Option<ProviderKind>,
@@ -155,15 +154,16 @@ pub(super) struct Sinks<'a> {
     pub(super) relay_polarity: super::relay_probe::RelayPolaritySinks<'a>,
     pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
     pub(super) read_failures: &'a mut Vec<MailboxReadFailure>,
+    pub(super) persisted_queues: &'a mut PersistedQueues,
 }
 
 pub(super) async fn channel_entries<'s>(
     pass: ChannelPass<'_>,
     observed_mailboxes: impl Iterator<Item = (&'s ChannelId, &'s ChannelMailboxSnapshot)>,
-    tmux: &mut TmuxObservationBudget,
     sinks: Sinks<'_>,
 ) {
     let ChannelPass {
+        #[cfg(unix)]
         registry,
         entry,
         provider_kind,
@@ -181,22 +181,21 @@ pub(super) async fn channel_entries<'s>(
         mut relay_polarity,
         mailbox_entries,
         read_failures,
+        persisted_queues,
     } = sinks;
-    // Session and tmux reads keep channel order: they share one tmux budget.
+    let held = include_mailbox_details
+        .then(|| persisted_holds_input(&entry.shared.provider, &entry.shared.token_hash));
+    if let Some(held) = &held {
+        persisted_queues.insert(entry.name.clone(), held.clone());
+    }
     let mut loaded = Vec::new();
     for (channel_id, snapshot) in observed_mailboxes {
         let channel = *channel_id;
         let session = SessionEnrichment::load(&entry.shared, provider_kind.as_ref(), channel).await;
-        // #5942: one probe, charged once against the shared budget, read
-        // three-valued. `tmux_present` keeps its exact previous meaning
-        // (only `Present` is a live session), so every existing consumer of
-        // it is unchanged; what is new is that the ledger TTL below can
-        // tell "no session" from "no answer".
-        let executor_witness = session.tmux_session_witness_within(tmux).await;
-        loaded.push((channel, snapshot, session, executor_witness));
+        loaded.push((channel, snapshot, session));
     }
     // The thread-proof and reconfirm reads of every channel run together, each cut at the deadline.
-    let second = join_all(loaded.iter().map(|(channel, snapshot, session, _)| {
+    let second = join_all(loaded.iter().map(|(channel, snapshot, session)| {
         second_reads(
             entry,
             provider_kind.as_ref(),
@@ -207,7 +206,7 @@ pub(super) async fn channel_entries<'s>(
         )
     }))
     .await;
-    for ((channel, snapshot, session, executor_witness), second) in loaded.into_iter().zip(second) {
+    for ((channel, snapshot, session), second) in loaded.into_iter().zip(second) {
         let SecondReads {
             relay_thread_proof,
             unpaired_active_token_reconfirmed,
@@ -216,8 +215,6 @@ pub(super) async fn channel_entries<'s>(
         for read in unanswered {
             read_failures.push(MailboxReadFailure::new(&entry.name, channel, read));
         }
-        let tmux_present = matches!(executor_witness, ExecutorWitness::Present);
-        let desynced = session.desynced(tmux_present, session.watcher_attached);
         let mailbox_has_cancel_token = snapshot.cancel_token.is_some();
         let queue_depth = snapshot.queue_depth();
         let mailbox_active_user_msg_id =
@@ -228,7 +225,7 @@ pub(super) async fn channel_entries<'s>(
         let counterpart_channel_id = relay_thread_proof.counterpart_channel_id(channel.get());
         let active_turn =
             relay_active_turn_from_inflight(mailbox_has_cancel_token, session.inflight.as_ref());
-        let relay_health = build_relay_health_snapshot(RelayHealthBuildInput {
+        let mut relay_health = build_relay_health_snapshot(RelayHealthBuildInput {
             provider: entry.name.clone(),
             channel_id: channel.get(),
             mailbox_has_cancel_token,
@@ -242,7 +239,7 @@ pub(super) async fn channel_entries<'s>(
             watcher_attached_stale: session.watcher_attached_stale,
             watcher_owner_channel_id: session.watcher_owner_channel_id,
             tmux_session: session.tmux_session.clone(),
-            tmux_alive: session.tmux_session.as_ref().map(|_| tmux_present),
+            tmux_alive: None,
             bridge_inflight_present: session.inflight_state_present,
             bridge_current_msg_id: session.inflight_current_msg_id(),
             watcher_owns_live_relay: session.watcher_owns_live_relay(),
@@ -250,7 +247,7 @@ pub(super) async fn channel_entries<'s>(
             last_relay_offset: session.last_relay_offset,
             last_capture_offset: session.last_capture_offset,
             unread_bytes: session.unread_bytes,
-            desynced,
+            desynced: session.desynced(false, session.watcher_attached),
             thread_proof: relay_thread_proof,
             active_turn,
             last_outbound_activity_ms: last_outbound_activity_ms(
@@ -268,23 +265,15 @@ pub(super) async fn channel_entries<'s>(
                 session: &session,
                 mailbox: snapshot,
                 relay_health: &relay_health,
-                executor_witness,
                 governs: composite_governs_polarity && !o_owned_channels.contains(&channel.get()),
             },
             e2e_cells,
-            tmux,
             &mut relay_polarity,
         );
         // #5736: this gate is the PAYLOAD boundary, not the judgement one.
         // The polarity pass above now runs on both builds; while it sat
         // inside this block the public `/api/health` reported `healthy` from
         // the same registry `/api/health/detail` called `degraded`.
-        //
-        // Everything the polarity pass does NOT read stays behind the gate,
-        // so raising the judgement did not raise the evidence: the r2 review
-        // found the counterpart-coordinate lookup, the frontier provenance
-        // report and the shadow stall verdict computed on the unauthenticated
-        // path and then discarded.
         if include_mailbox_details {
             // #5071 relay-tail S1 (I-4): the counterpart's coordinate is
             // read here, where the axis is already resolved, and published
@@ -302,15 +291,31 @@ pub(super) async fn channel_entries<'s>(
                     )
                 }),
             );
-            let stall_shadow_verdict = stall_verdict::classify_health_snapshot_lossy(
-                provider_kind.as_ref(),
-                channel,
-                &session,
-                &relay_health,
-                registry.started_at_unix(),
-            );
             #[cfg(unix)]
             let reachability = relay_verdict.report();
+            // Only a legacy relay-stall candidate needs a live pane observation.
+            let can_be_desynced = session.desynced(true, session.watcher_attached);
+            if can_be_desynced
+                && !binding_stall::o_owns(channel.get())
+                && let Some(name) = relay_health.tmux_session.as_deref()
+                && crate::services::discord::host_liveness::local_tmux(
+                    name,
+                    session.inflight.as_ref(),
+                )
+                && Instant::now() < deadline
+            {
+                relay_health.tmux_alive = timeout_at(
+                    deadline,
+                    SessionEnrichment::probe_tmux_session_alive(Some(name)),
+                )
+                .await
+                .ok()
+                .flatten();
+                relay_health.desynced = session.desynced(
+                    relay_health.tmux_alive == Some(true),
+                    session.watcher_attached,
+                );
+            }
             let relay_stall_state = binding_stall::classify_relay_stall(&relay_health);
             trace_relay_health_classification(&relay_health, relay_stall_state);
             mailbox_entries.push(MailboxHealthSnapshot {
@@ -319,6 +324,10 @@ pub(super) async fn channel_entries<'s>(
                 has_cancel_token: mailbox_has_cancel_token,
                 // The owner's queue, as a cancel's `queued_remaining` counts it.
                 queue_depth: snapshot.queue_depth(),
+                queue_holds_input: queue_holds_input(
+                    held.as_ref().and_then(Option::as_ref),
+                    channel,
+                ),
                 recovery_started: snapshot.recovery_started_at.is_some(),
                 active_request_owner: snapshot.active_request_owner.map(|id| id.get()),
                 active_user_message_id: mailbox_active_user_msg_id,
@@ -328,10 +337,9 @@ pub(super) async fn channel_entries<'s>(
                 ),
                 watcher_attached: session.watcher_attached,
                 inflight_state_present: session.inflight_state_present,
-                tmux_present,
-                process_present: false, // set after every presence probe
+                tmux_present: false,
+                process_present: false,
                 active_dispatch_present: session.active_dispatch_present(),
-                stall_shadow_verdict,
                 #[cfg(unix)]
                 reachability,
                 frontier_provenance,

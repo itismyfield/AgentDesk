@@ -209,6 +209,15 @@ impl<'a> BodyClaim<'a> {
         Self { direct, ..self }
     }
 
+    /// Resolve the execution kind with the same evidence used for the ownership claim.
+    pub fn runtime_kind(self) -> Option<RuntimeHandoffKind> {
+        match self.kind {
+            KindOf::Known(kind) => kind,
+            KindOf::Tmux(session) => session_kind(self.channel_id, session),
+            KindOf::ProcessThread(_) => Some(RuntimeHandoffKind::ProcessBackend),
+        }
+    }
+
     fn judge(self, usage: Use) -> Result<BodyClaimed, IdentityError> {
         let channel_id = self.channel_id;
         let (session, process_thread) = match self.kind {
@@ -227,11 +236,7 @@ impl<'a> BodyClaim<'a> {
                 reserved: self.reserved,
                 process_thread,
             },
-            || match self.kind {
-                KindOf::Known(kind) => kind,
-                KindOf::Tmux(session) => session_kind(channel_id, session),
-                KindOf::ProcessThread(_) => Some(RuntimeHandoffKind::ProcessBackend),
-            },
+            || self.runtime_kind(),
         )
     }
 

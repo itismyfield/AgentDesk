@@ -36,6 +36,15 @@ pub(super) fn leak_recovery_unrelayed_range(
     }
 }
 
+/// O posts a typed Claude/Codex TUI row's body (its persisted `runtime_kind`, never
+/// the provider name), so W33 re-sends none of it; a ledger confirming every chunk still settles.
+pub(super) fn leak_recovery_tui_resend_cut(
+    state: &discord::inflight::InflightTurnState,
+    unconfirmed: bool,
+) -> bool {
+    unconfirmed && state.has_confirmed_tui_runtime()
+}
+
 /// #2860 - pure render: format the unrelayed tail exactly as the bridge's
 /// terminal-replace path would (strip TUI chrome, then status-panel formatting).
 /// Returns `None` when the tail strips or

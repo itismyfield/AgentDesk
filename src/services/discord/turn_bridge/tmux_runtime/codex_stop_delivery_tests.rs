@@ -27,9 +27,27 @@ fn herdr_delivery_sends_once_for_both_providers() {
 
         assert!(after_herdr_intent().now_or_never().is_some());
         assert!(before_late_stop().now_or_never().is_some());
+        // A Claude input instant is what starts the restored input cleanup after the Escape.
+        let state = case.token.herdr_interrupt_state().unwrap();
+        if matches!(case.provider, ProviderKind::Claude) {
+            use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+            let start = HerdrTurnStart {
+                execution_nonce: "claude-stop-cleanup".into(),
+                source: std::env::temp_dir().join("claude-stop-cleanup-absent.jsonl"),
+                file: None,
+                offset: 0,
+                submitted_at: Some(chrono::Utc::now()),
+            };
+            assert!(state.turn_start.set(start).is_ok());
+        }
         assert_eq!(
             runtime.block_on(case.delivery("/stop")),
             HerdrDelivery::Sent
+        );
+        // A confirmed Claude Escape is what lets the reader end a turn it met unanswered.
+        assert_eq!(
+            state.stop_sent.get().is_some(),
+            matches!(case.provider, ProviderKind::Claude)
         );
         let next = runtime.block_on(interrupt_herdr(
             case.shared.pg_pool.as_ref().unwrap(),
@@ -59,7 +77,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
     let _switch = Switch::on();
     let root = tempfile::tempdir().unwrap();
     let _log = TestBindingRoot::enter(Some(root.path()));
-    let db = runtime.block_on(crate::db::auto_queue::test_support::TestPostgresDb::create());
+    let db = runtime.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
     let pool = runtime.block_on(db.connect_and_migrate());
     for (n, provider) in [ProviderKind::Claude, ProviderKind::Codex]
         .into_iter()

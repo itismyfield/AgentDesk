@@ -17,18 +17,17 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedLookup, HostedLookupKey, HostedOwner, HostedRecord, HostedState,
     bind_pg, load_hosted_execution_pg,
 };
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::session_host::HerdrExecutionMatch;
-use crate::services::session_host::{HerdrEndpointId, HerdrExecutionReader, HerdrPaneReading};
-use crate::services::tmux_common::with_tmux_source_authority;
-use crate::services::tui_prompt_dedupe::binding_events::{
-    self, BindingEvent, BindingTarget, SourceId,
-};
+use crate::services::session_host::with_tmux_source_authority;
 use crate::services::tui_prompt_dedupe::pane_registration::{
     register_claude_pane_under_source_authority,
     register_restored_codex_pane_under_source_authority,
 };
 use crate::services::tui_prompt_dedupe::{self as dedupe, Persisted, Record, TuiRuntimeBinding};
+use crate::services::{agent_protocol::RuntimeHandoffKind, session_host::HerdrExecutionMatch};
+use crate::services::{
+    session_host::{self, HerdrEndpointId, HerdrExecutionReader, HerdrPaneReading},
+    tui_prompt_dedupe::binding_events::{self, BindingEvent, BindingTarget, SourceId},
+};
 use dedupe::withhold_herdr_execution;
 use dedupe::{admit_herdr_execution, runtime_binding_for_tmux_session_under_source_authority};
 
@@ -128,6 +127,23 @@ fn agent_agrees(agent: Option<String>, source: Option<&SourceId>) -> Option<bool
     agent.map(|agent| source.is_some_and(|source| source.session_id == agent))
 }
 
+/// Whether `logical` on Herdr channel `channel` runs the source its admitted execution last logged;
+/// that pane's relay is the Herdr path's, so a watcher missing there is not registry drift.
+pub(in crate::services::discord) fn admitted_herdr_source_is_live(
+    channel: u64,
+    logical: &str,
+) -> bool {
+    if !session_host::thread_host::runs_herdr(channel) {
+        return false;
+    }
+    let Some((nonce, true)) = dedupe::herdr_listing(logical) else {
+        return false;
+    };
+    let live = dedupe::runtime_binding_for_tmux_session(logical);
+    nonce_baseline(channel, logical, &nonce)
+        .is_some_and(|source| live.is_some_and(|live| live_is(&live, &source)))
+}
+
 /// Attaches launch `nonce`'s native session only for its own matched Pending execution; the row turns
 /// Bound once the log names this execution's source, so a cold start or old-source resume waits.
 pub(in crate::services::discord) async fn attach_launched_herdr_source(
@@ -164,7 +180,7 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
     dedupe::register_tmux_channel(logical, channel);
     // A termination that chose this execution publishes and binds nothing of it.
     let published = with_tmux_source_authority(logical, |authority| {
-        !crate::services::session_host::execution_closing(nonce)
+        !session_host::execution_closing(nonce)
             && dedupe::register_launched_tmux_runtime_binding_under_source_authority(
                 authority, binding,
             )
@@ -352,7 +368,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
     if let HostedLookup::Found(found) = &observed
         && let HostedRecord::Known(stored) = &found.record
     {
-        crate::services::session_host::restore_execution_fence(stored);
+        session_host::restore_execution_fence(stored);
     }
     admit_herdr_execution(logical, &nonce);
     HerdrSourceAttach::Published {

@@ -109,6 +109,10 @@ pub(super) fn digest(value: &impl serde::Serialize) -> String {
     hash[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+pub(super) fn original_digest(original: &PendingQueueItem) -> String {
+    digest(&canonical(original))
+}
+
 /// What the owner holds for a ticket, read without recovery or commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TicketStatus {
@@ -221,7 +225,7 @@ impl Custody {
             State::New => {}
         }
         let (next, outcome) = owner.fresh_candidate(&self.original, false)?;
-        let Some(next) = next else {
+        let Some(mut next) = next else {
             self.state = State::Done;
             return Ok(outcome);
         };
@@ -230,6 +234,15 @@ impl Custody {
             owner.snapshot.admission_sequence.saturating_add(1),
             uuid::Uuid::new_v4()
         );
+        let member = match outcome {
+            Admitted::Queued => next.items.last().map(original_digest),
+            Admitted::RetainedOpaque => Some(original_digest(&self.original)),
+            Admitted::Duplicate => None,
+        };
+        if let Some(member) = member {
+            next.unbound_admission_members
+                .insert(receipt.clone(), member);
+        }
         match owner.admit_commit(next, Some(receipt.clone())) {
             Ok(()) => {
                 self.state = State::Done;
@@ -409,10 +422,17 @@ impl Owner {
         }
         let held = binds.iter().any(|bind| match &bind.at {
             BindAt::Queued { index, item } => snapshot.queued_digest(*index).as_ref() == Some(item),
-            BindAt::Opaque => (snapshot.retained_inputs.iter()).any(|r| {
-                (matches!(r.disposition, Some(RetainedDisposition::OpaqueUnsent)) || r.input.attempt.is_none() && matches!(&r.reason, RetainedReason::Rejected { reason, .. } if reason.starts_with("start_rejected: ")))
-                    && ticket.receipt(&r.input.original) == receipt
-            }),
+            BindAt::Opaque => {
+                snapshot.unattempted_retention(&receipt).is_some()
+                    || snapshot.retained_inputs.iter().any(|r| {
+                        let legacy_unsent =
+                            matches!(r.disposition, Some(RetainedDisposition::OpaqueUnsent))
+                                || (r.input.attempt.is_none()
+                                    && matches!(&r.reason, RetainedReason::Rejected { reason, .. }
+                                if reason.starts_with("start_rejected: ")));
+                        legacy_unsent && ticket.receipt(&r.input.original) == receipt
+                    })
+            }
             _ => false,
         });
         if held {
@@ -437,7 +457,35 @@ impl Owner {
 /// its input between head and retained, and a delivery leaves a settled bind.
 impl SnapshotV2 {
     pub(super) fn queued_digest(&self, index: usize) -> Option<String> {
-        self.items.get(index).map(|item| digest(&canonical(item)))
+        self.items.get(index).map(original_digest)
+    }
+
+    pub(in super::super) fn closes_opaque_bind(&self, receipt: &str) -> bool {
+        self.unattempted_retention(receipt)
+            .is_some_and(|entry| !entry.owed_to_owner())
+    }
+
+    /// An opaque bind can recover its original only through the full admission receipt.
+    fn unattempted_retention(&self, receipt: &str) -> Option<&RetainedInput> {
+        let (name, _) = receipt.strip_prefix("tk:")?.split_once(':')?;
+        let ticket = Ticket::new(name).ok()?;
+        let mut matches = self
+            .retained_inputs
+            .iter()
+            .filter(|row| ticket.receipt(&row.input.original) == receipt);
+        let row = matches.next()?;
+        let input = &row.input;
+        (matches.next().is_none()
+            && matches!(row.reason, RetainedReason::Rejected { .. })
+            && matches!(row.disposition, Some(RetainedDisposition::KnownNotSent))
+            && input.phase == HeadPhase::Reserved
+            && input.attempt.is_none()
+            && input.legacy_attempt.is_none()
+            && input.payload.is_none()
+            && input.confirmation_deadline_ms.is_none()
+            && input.resolved_source.is_none()
+            && input.identity == sources::identity(&input.original))
+        .then_some(row)
     }
 
     /// Binds the admitted input only when it is the whole original: a partitioned admission queues
@@ -448,6 +496,8 @@ impl SnapshotV2 {
                 let index = self.items.len() - 1;
                 let item = self.queued_digest(index).expect("admitted item is queued");
                 if item != whole {
+                    self.unbound_admission_members
+                        .insert(receipt.to_owned(), item);
                     return;
                 }
                 BindAt::Queued { index, item }

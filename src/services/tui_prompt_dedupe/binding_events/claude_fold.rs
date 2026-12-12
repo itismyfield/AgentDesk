@@ -1,17 +1,17 @@
 //! The Claude sessions one pane moved through in the execution its records name. Only
 //! `Writer::apply` folds it, so a reloaded writer and the live one hold the same history.
 
+use crate::services::session_host::TmuxSourceAuthority;
 use crate::services::tui_o::shadow::{SourceId, capture::same_file};
 #[cfg(unix)]
 use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
-    path::Path,
 };
 
 use chrono::{DateTime, Utc};
@@ -54,23 +54,23 @@ impl BindingContext {
             .and_then(|store| store.read_init(channel).ok().flatten());
         !disposition.is_some_and(|init| {
             init.policy_parent == Some(parent)
-                && init.sources.iter().any(|source| {
-                    self.expected_native_session_id.as_deref()
-                        == Some(source.source_id.session_id.as_str())
+                && verified_claude_sources(channel).is_ok_and(|proofs| {
+                    proofs.iter().any(|proof| {
+                        proof.execution_nonce.as_deref() == Some(self.execution_nonce.as_str())
+                            && init.sources.iter().any(|source| {
+                                names_source(proof, &self.tmux_session, &source.source_id)
+                            })
+                    })
                 })
         })
     }
 
     /// Clear preserves the transcript. An unknown or existing file may still owe delivery.
     pub(crate) fn missing_claude_transcript(&self, native: &str, path: &std::path::Path) -> bool {
-        self.expected_native_session_id.as_deref() == Some(native)
-            && self.provider_root.as_deref().is_some_and(|root| {
-                crate::services::claude_tui::source_verify::is_top_level_transcript(
-                    root, path, native,
-                )
-            })
-            && std::fs::symlink_metadata(path)
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        self.provider_root.as_deref().is_some_and(|root| {
+            crate::services::claude_tui::source_verify::is_top_level_transcript(root, path, native)
+        }) && std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
     }
 }
 
@@ -493,21 +493,38 @@ pub struct ThreadResume {
     pub(crate) sha256: String,
 }
 
-fn thread_resume_path(channel: u64) -> io::Result<PathBuf> {
+fn thread_resume_dir() -> io::Result<PathBuf> {
     crate::config::runtime_root()
-        .map(|root| {
-            root.join("runtime/claude_thread_resumes")
-                .join(format!("{channel}.json"))
-        })
+        .map(|root| root.join("runtime/claude_thread_resumes"))
         .ok_or_else(|| io::Error::other("runtime root unavailable"))
 }
 
+fn thread_resume_path(channel: u64) -> io::Result<PathBuf> {
+    Ok(thread_resume_dir()?.join(format!("{channel}.json")))
+}
+
 pub fn read_thread_resumes(channel: u64) -> io::Result<Vec<ThreadResume>> {
-    match std::fs::read(thread_resume_path(channel)?) {
+    read_thread_resume_file(&thread_resume_path(channel)?)
+}
+
+fn read_thread_resume_file(path: &Path) -> io::Result<Vec<ThreadResume>> {
+    match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+pub(super) fn thread_resume_transcript_paths() -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for file in super::channel_files(&thread_resume_dir()?, "json")? {
+        paths.extend(
+            read_thread_resume_file(&file)?
+                .into_iter()
+                .map(|resume| resume.source.path),
+        );
+    }
+    Ok(paths)
 }
 
 #[cfg(unix)]
@@ -598,7 +615,7 @@ fn effort_ended(channel: u64, tmux: &str, source: &SourceId, cutoff: u64, hash: 
 pub(crate) fn reserve_thread_resume(
     channel: u64,
     parent: u64,
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     session_id: &str,
     (transcript, cold): (&Path, bool),
     before_new_boundary: impl FnOnce() -> io::Result<()>,

@@ -16,7 +16,7 @@ pub(super) use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::result::{DeliveryResult, FallbackUsed};
 use crate::services::discord::formatting::{build_long_message_attachment, split_message};
-use crate::services::discord::http::dispatch_channel_message;
+use crate::services::discord::http::{classify_discord_post_error, dispatch_channel_message};
 use crate::services::discord::outbound::delivery::{
     deliver_outbound as deliver_v3_outbound, first_raw_message_id,
 };
@@ -112,25 +112,23 @@ pub(super) enum ManualDeliveryOutcome {
     Failed {
         detail: String,
     },
+    Refused {
+        detail: String,
+    },
+}
+
+impl ManualDeliveryOutcome {
+    pub(super) fn failure_status(&self) -> &'static str {
+        match self {
+            Self::Refused { .. } => "422 Unprocessable Entity",
+            _ => "500 Internal Server Error",
+        }
+    }
 }
 
 #[derive(Clone)]
 pub(super) struct SerenityManualOutboundClient {
     pub(super) http: Arc<serenity::Http>,
-}
-
-fn map_serenity_post_error(error: serenity::Error) -> DispatchMessagePostError {
-    let detail = error.to_string();
-    let lowered = detail.to_ascii_lowercase();
-    let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("length")
-    {
-        DispatchMessagePostErrorKind::MessageTooLong
-    } else {
-        DispatchMessagePostErrorKind::Other
-    };
-    DispatchMessagePostError::new(kind, detail)
 }
 
 impl DiscordOutboundClient for SerenityManualOutboundClient {
@@ -155,7 +153,7 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(map_serenity_post_error)
+        .map_err(classify_discord_post_error)
     }
 
     async fn post_message_with_nonce(
@@ -184,7 +182,7 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(map_serenity_post_error)
+        .map_err(classify_discord_post_error)
     }
 
     async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
@@ -598,10 +596,12 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
             message_id: String::new(),
             delivery: Some("skipped"),
         },
-        DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::PermanentFailure { reason }
-        | DeliveryResult::ConfirmedMissing { reason } => {
+        DeliveryResult::TransientFailure { reason } => {
             ManualDeliveryOutcome::Failed { detail: reason }
+        }
+        DeliveryResult::PermanentFailure { reason }
+        | DeliveryResult::ConfirmedMissing { reason } => {
+            ManualDeliveryOutcome::Refused { detail: reason }
         }
     }
 }

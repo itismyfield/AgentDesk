@@ -182,6 +182,7 @@ mod greeting {
         store
             .begin_fixture_era(&[CHANNEL], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     channel,
                     sources: Vec::new(),
                     initial_anchor: 0,
@@ -249,7 +250,7 @@ mod greeting {
             execution_nonce: nonce.into(),
             tmux_session: owner().logical_key,
             channel_id: Some(CHANNEL),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
             host: None,
             launch_mode: "fresh".into(),
             expected_native_session_id: None,

@@ -3,6 +3,7 @@ use super::common::{
 };
 use super::*;
 use crate::config::ToolActivityDisplay::Class;
+use crate::services::session_host;
 use serde_json::json;
 
 fn sanitize_for_code_fence(raw: &str) -> String {
@@ -30,6 +31,35 @@ impl RecentPlaceholderEvent {
         }
         out
     }
+}
+
+#[test]
+fn shared_char_truncation_preserves_console_and_panel_output() {
+    use super::super::formatting::truncate_chars;
+
+    let text = "한😀글나다라";
+    for (input, limit, expected) in [
+        (text, 7, text),
+        (text, 6, text),
+        (text, 5, "한😀..."),
+        (text, 2, "..."),
+        (text, 1, "..."),
+        (text, 0, "..."),
+        ("", 0, ""),
+    ] {
+        assert_eq!(truncate_chars(input, limit).as_bytes(), expected.as_bytes());
+    }
+
+    let events = PlaceholderLiveEvents::default();
+    let channel_id = ChannelId::new(4_892_402);
+    let input = json!({"todos": [{"content": format!("한😀{}끝", "가".repeat(98))}]});
+    events.push_status_events(
+        channel_id,
+        status_events_from_tool_use("TodoWrite", &input.to_string()),
+    );
+    let panel = events.render_status_panel(channel_id, &ProviderKind::Claude, 1_700_000_000);
+    let expected = format!("한😀{}...", "가".repeat(95));
+    assert!(panel.contains(&expected), "{panel}");
 }
 
 #[test]
@@ -481,9 +511,8 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
         );
     }
 
-    // Re-accumulate within session B, then re-fire the SAME instance key + id
-    // (only unrelated field churn: tmux/recovery). The same-session slots must
-    // be retained.
+    // Re-accumulate within session B, then refresh the same instance key and
+    // provider ID with a changed legacy tmux value. The slots must be retained.
     events.push_status_events(
         channel_id,
         status_events_from_tool_use(
@@ -491,7 +520,7 @@ fn status_panel_resets_subagents_and_tasks_on_new_provider_session() {
             &json!({"subagent_type": "explorer", "description": "Session B work"}).to_string(),
         ),
     );
-    assert!(events.set_session_panel_lifecycle_event(
+    assert!(!events.set_session_panel_lifecycle_event(
         channel_id,
         Some("AgentDesk-claude-ch3087#200"),
         "session_fresh",
@@ -928,11 +957,8 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    if let Some(parent) = std::path::Path::new(&crate::services::tmux_common::session_temp_path(
-        &tmux_name,
-        "spawn_nonce",
-    ))
-    .parent()
+    if let Some(parent) =
+        std::path::Path::new(&session_host::session_temp_path(&tmux_name, "spawn_nonce")).parent()
     {
         std::fs::create_dir_all(parent).expect("runtime dir");
     }
@@ -1039,29 +1065,28 @@ fn status_panel_clears_stale_session_line_for_watcher_turn_without_lifecycle() {
     assert!(!events.clear_session_panel(channel_id));
 }
 
-/// #3983 item4 — dual-path de-dup, SINK arrives first. The session-panel snapshot
-/// is refreshed from both the bridge (sink) and the tmux watcher. Modelling the
-/// sink reaching the atomic claim first: it wins the one-shot banner and the
-/// watcher's subsequent claim (same session) observes the recorded key and skips.
+/// The sink claims the banner without a session ID before
+/// the watcher refreshes the same session with a different legacy tmux value.
 #[test]
 fn session_banner_claimed_exactly_once_sink_first() {
     let events = PlaceholderLiveEvents::default();
     let channel_id = ChannelId::new(39831);
-    assert!(events.set_session_panel_lifecycle_event(
-        channel_id,
-        Some("AgentDesk-claude-ch39831#100"),
-        "session_fresh",
-        &json!({ "provider_session_id": "session-A", "tmux_reused": false }),
-    ));
-
-    // Sink path claims first → gets the banner.
+    let refresh = |reused| {
+        events.set_session_panel_lifecycle_event(
+            channel_id,
+            None,
+            "session_fresh",
+            &json!({ "tmux_reused": reused }),
+        )
+    };
+    assert!(refresh(false));
     let sink = events.claim_session_banner_line(channel_id, &ProviderKind::Claude);
     assert!(
         sink.as_deref()
-            .is_some_and(|line| line.contains("🆕 새 세션 시작")),
-        "the first (sink) claim yields the one-shot banner"
+            .is_some_and(|line| line.contains("🆕 새 세션 시작") && !line.contains("tmux new")),
+        "unexpected sink banner: {sink:?}"
     );
-    // Watcher path claims second for the SAME session → nothing.
+    refresh(true);
     assert!(
         events
             .claim_session_banner_line(channel_id, &ProviderKind::Claude)
@@ -1111,7 +1136,7 @@ fn session_banner_reemits_once_on_new_session_boundary() {
         "a new session INSTANCE re-arms the one-shot banner"
     );
     // Field churn within session B (same instance key + provider id) → no re-post.
-    assert!(events.set_session_panel_lifecycle_event(
+    assert!(!events.set_session_panel_lifecycle_event(
         channel_id,
         Some("AgentDesk-claude-ch39833#200"),
         "session_fresh",

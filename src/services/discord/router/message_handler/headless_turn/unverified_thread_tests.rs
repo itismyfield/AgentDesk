@@ -5,6 +5,11 @@ use crate::services::platform::tmux::PaneLiveness;
 use crate::services::tmux_diagnostics::PaneLivenessOverrideGuard as Pane;
 use crate::services::tui_o::cutover::test_override::force_candidates;
 
+#[test]
+fn persistent_herdr_routine_uses_verified_thread_key_pg() {
+    crate::services::discord::router::message_handler::provider_dispatch::herdr_tests::run_persistent_thread_routine();
+}
+
 #[tokio::test]
 async fn an_api_turn_into_an_unverified_thread_starts_fresh_pg() {
     if !api_child(&format!(

@@ -11,7 +11,9 @@ use crate::services::discord::turn_finalizer::native_prepare;
 use crate::services::session_host::herdr_socket_rig_tests as herdr;
 use crate::services::session_host::model::{HostPresence, HostSessionRef};
 use crate::services::session_host::test_support::InjectedPresenceGuard;
-use crate::services::session_host::{HerdrExecutionMatch as Read, HerdrMismatch, HerdrUnknown};
+use crate::services::session_host::{
+    self, HerdrExecutionMatch as Read, HerdrMismatch, HerdrUnknown,
+};
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_input::human_frame::history::v2::native;
 use HostPresence::{Missing, Present};
@@ -133,7 +135,7 @@ impl Orphan {
     }
 
     fn mark(&self, kind: &str, value: &str) {
-        let path = crate::services::tmux_common::session_temp_path(&self.owner, kind);
+        let path = session_host::session_temp_path(&self.owner, kind);
         std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
         std::fs::write(path, value).unwrap();
     }
@@ -227,10 +229,10 @@ impl Orphan {
             self.mark("host_kind", "herdr");
         }
         let record = serde_json::from_value(hosted.unwrap()).unwrap();
-        let reader = crate::services::session_host::SocketHerdrReader::of(&record).unwrap();
+        let reader = session_host::SocketHerdrReader::of(&record).unwrap();
         assert_eq!(reconcile_hosted(&self.lookup().await, &reader), reads);
         if let Row::Gone(end) = row {
-            let target = crate::services::session_host::herdr_endpoints().target(&record);
+            let target = session_host::herdr_endpoints().target(&record);
             assert_eq!(execution_end(target.unwrap(), record).await, *end);
         }
     }
@@ -279,7 +281,7 @@ async fn on_each(
 ) {
     let guard = crate::config::TestRuntimeRootGuard::new();
     let root = guard.path().join("runtime");
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (at, (host, row, presence, marker)) in (0u64..).zip(cases) {
         let mut orphan = Orphan::new(&root, first + at, &pool);
@@ -331,7 +333,7 @@ async fn a_live_herdr_pane_between_turns_opens_the_boot_gate_and_recovery_wakes_
     use std::sync::atomic::{AtomicUsize, Ordering};
     let guard = crate::config::TestRuntimeRootGuard::new();
     let root = guard.path().join("runtime");
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut orphan = Orphan::new(&root, 850_101, &pool);
     let (token, nonce) = (orphan.token.clone(), orphan.nonce.clone());

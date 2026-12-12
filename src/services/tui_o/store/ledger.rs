@@ -31,6 +31,7 @@ mod reply_to;
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_access::{append_for_test, prepared_payloads_for_test, recover_for_test};
+pub(in crate::services::tui_o) mod tool_cards;
 pub mod tool_images;
 #[cfg(test)]
 mod tool_images_tests;
@@ -48,6 +49,9 @@ pub enum LocalRetryMark {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LedgerEntry {
+    ToolCard {
+        entry: Box<tool_cards::CardEntry>,
+    },
     InputNotice {
         entry: Box<input_notices::NoticeEntry>,
     },
@@ -76,6 +80,8 @@ pub enum LedgerEntry {
         anchor: u64,
     },
     Prepared {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_card_members: Vec<String>,
         serial: u64,
         unit_key: UnitKey,
         piece_index: u32,
@@ -92,6 +98,8 @@ pub enum LedgerEntry {
         reply_to: Option<Option<u64>>,
     },
     Posted {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_card_members: Vec<String>,
         serial: u64,
         msg_id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,6 +228,8 @@ pub enum PieceDisposition {
 thread_local! {
     /// `piece` lookups on this thread, for the retry-selection cost test.
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `UnitKey` copies made to look up a latest piece, for the hot-path lookup test.
+    static LATEST_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Replayed ledger. `anchor` moves only on Posted; the first invariant break pauses the channel.
@@ -238,6 +248,8 @@ pub struct LedgerState {
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
     latest: HashMap<(UnitKey, u32), u64>,
+    /// `latest` by key fingerprint, so a hot-path lookup copies no `UnitKey`.
+    latest_probe: HashMap<u64, u64>,
     excluded: Exclusions,
     gc: HashMap<SourceId, Vec<(u64, u64)>>,
     resolved: HashMap<SourceId, (u64, Option<Box<BoundaryEvidence>>)>,
@@ -246,6 +258,7 @@ pub struct LedgerState {
     approvals: BTreeMap<u64, ResumeApproval>,
     input_notices: input_notices::NoticeState,
     tool_images: tool_images::ImageState,
+    tool_cards: tool_cards::Cards,
 }
 
 impl LedgerState {
@@ -311,6 +324,18 @@ impl LedgerState {
         unit_key: &UnitKey,
         piece_index: u32,
     ) -> Option<(u64, &PieceRecord)> {
+        let serial = *self
+            .latest_probe
+            .get(&latest_fingerprint(unit_key, piece_index))?;
+        if let Some(piece) = self.pieces.get(&serial)
+            && piece.piece_index == piece_index
+            && piece.unit_key == *unit_key
+        {
+            return Some((serial, piece));
+        }
+        // A fingerprint collision: the exact map still answers.
+        #[cfg(any(test, feature = "test-support"))]
+        LATEST_KEY_CLONES.with(|clones| clones.set(clones.get() + 1));
         let serial = *self.latest.get(&(unit_key.clone(), piece_index))?;
         self.pieces.get(&serial).map(|piece| (serial, piece))
     }
@@ -438,6 +463,7 @@ impl LedgerState {
         posted_payload_nonblank: bool,
     ) {
         match entry {
+            LedgerEntry::ToolCard { entry } => tool_cards::apply(self, *entry),
             LedgerEntry::InputNotice { entry } => {
                 input_notices::settlement::apply(self, at, *entry);
             }
@@ -498,6 +524,7 @@ impl LedgerState {
                 }
             }
             LedgerEntry::Prepared {
+                tool_card_members,
                 serial,
                 unit_key,
                 piece_index,
@@ -508,6 +535,7 @@ impl LedgerState {
                 notice_origin,
                 reply_to,
             } => {
+                self.tool_cards.settle_membership(&unit_key);
                 if serial != self.next_serial || self.open_serial.is_some() {
                     self.violate(format!("prepared serial {serial} out of order"));
                 } else if anchor_id != self.anchor {
@@ -551,8 +579,11 @@ impl LedgerState {
                         approval.consumed_serial = Some(serial);
                     }
                 }
+                self.latest_probe
+                    .insert(latest_fingerprint(&unit_key, piece_index), serial);
                 self.latest.insert((unit_key.clone(), piece_index), serial);
                 let piece = PieceRecord {
+                    tool_card_members,
                     unit_key,
                     piece_index,
                     payload,
@@ -580,6 +611,7 @@ impl LedgerState {
                 }
                 self.posted.insert(msg_id);
                 self.resolve(serial, PieceOutcome::Posted(msg_id), at);
+                tool_cards::posted(self, serial);
             }
             LedgerEntry::Rejected { serial, status } => {
                 self.resolve(serial, PieceOutcome::Rejected(status), at)
@@ -593,6 +625,15 @@ impl LedgerState {
                 self.resolve(serial, PieceOutcome::Unresolved(reason), at)
             }
             LedgerEntry::Excluded { unit_key, reason } => {
+                if reason == "tool_card_empty" {
+                    self.tool_cards.settle_membership(&unit_key);
+                    tool_cards::excluded(self, &unit_key);
+                }
+                if reason == exclusion_reason::TOOL_CALL_CARD
+                    && self.excluded.get(&unit_key).is_none()
+                {
+                    self.tool_cards.observe_member(&unit_key);
+                }
                 self.excluded.record(
                     unit_key,
                     exclusion_reason::ExclusionReason::from_owned(reason),
@@ -641,6 +682,14 @@ impl LedgerState {
     }
 }
 
+/// Fixed-key hash of one piece's identity; the newest Prepared under it wins its slot.
+fn latest_fingerprint(unit_key: &UnitKey, piece_index: u32) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (unit_key, piece_index).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Creates the empty ledger before `init`; an existing one must still be empty then.
 pub(super) fn create_empty(path: &Path) -> Result<(), StoreError> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -669,8 +718,13 @@ pub(super) fn append_to(
 }
 
 fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
-    let entry = entry.clone();
-    let mut line = serde_json::to_vec(&LedgerLine { at, entry })?;
+    // Same JSON as `LedgerLine`, serialized by reference instead of cloning the entry.
+    #[derive(Serialize)]
+    struct LineRef<'a> {
+        at: DateTime<Utc>,
+        entry: &'a LedgerEntry,
+    }
+    let mut line = serde_json::to_vec(&LineRef { at, entry })?;
     line.push(b'\n');
     Ok(line)
 }
@@ -809,6 +863,7 @@ mod tests {
             &LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: Some(Box::new(confirmation)),
             },
         )
@@ -850,6 +905,7 @@ mod tests {
             kind,
         };
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             local_retry: None,
             notice_origin: None,
@@ -878,6 +934,7 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, 20),
@@ -898,11 +955,13 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: 20,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 Posted {
                     serial: 0,
                     msg_id: 21,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ],
@@ -911,6 +970,7 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: 9,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ],
@@ -935,12 +995,14 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: first,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, first),
             Posted {
                 serial: 1,
                 msg_id: reordered,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(2, first),
@@ -953,23 +1015,107 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: first,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 prepared(1, first),
                 Posted {
                     serial: 1,
                     msg_id: reordered,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 prepared(2, first),
                 Posted {
                     serial: 2,
                     msg_id: behind,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ]);
             assert!(state.violation().is_some(), "no violation for {behind}");
         }
+    }
+
+    /// The writer rescans every piece's exclusion and latest attempt each tick; over a
+    /// large ledger those lookups must copy no key and answer as the replayed history does.
+    #[test]
+    fn i8385_large_ledger_lookups_copy_no_key_and_match_replay() {
+        use LedgerEntry::{Excluded, NotFound, NotSent, Posted, Rejected};
+        let unit = |n: u64| UnitKey {
+            channel_id: 1 + n % 3,
+            provider: ShadowProvider::Codex,
+            native_key: format!("unit-{n}"),
+            kind: [UnitKind::Body, UnitKind::Tool][n as usize % 2],
+        };
+        let (mut entries, mut anchor) = (Vec::new(), 10);
+        let mut latest = HashMap::new();
+        let mut excluded = HashMap::new();
+        for serial in 0..6_000u64 {
+            let mut entry = prepared(serial, anchor);
+            if let LedgerEntry::Prepared { unit_key, .. } = &mut entry {
+                *unit_key = unit(serial % 4_000);
+            }
+            entries.push(entry);
+            latest.insert(unit(serial % 4_000), serial);
+            entries.push(match serial % 4 {
+                0 => {
+                    anchor += 1;
+                    Posted {
+                        serial,
+                        msg_id: anchor,
+                        tool_card_members: Vec::new(),
+                        confirmation: None,
+                    }
+                }
+                1 => Rejected {
+                    serial,
+                    status: 403,
+                },
+                2 => NotFound { serial },
+                _ => NotSent { serial },
+            });
+            if serial % 5 == 0 {
+                let reason = [exclusion_reason::TOOL_CALL_CARD, "turn_summary_open"]
+                    [serial as usize % 2]
+                    .to_owned();
+                excluded.insert(unit(serial % 4_000), reason.clone());
+                entries.push(Excluded {
+                    unit_key: unit(serial % 4_000),
+                    reason,
+                });
+            }
+        }
+        let at = Utc::now();
+        let mut state = LedgerState::starting_at(10);
+        entries
+            .iter()
+            .for_each(|entry| state.apply(at, entry.clone()));
+        assert_eq!(state.violation(), None);
+
+        LATEST_KEY_CLONES.with(|clones| clones.set(0));
+        for n in 0..4_100 {
+            let key = unit(n);
+            let serial = state.latest_piece(&key, 0).map(|(serial, piece)| {
+                assert_eq!(piece.unit_key, key);
+                serial
+            });
+            assert_eq!(serial, latest.get(&key).copied(), "{key:?}");
+            assert_eq!(state.latest_piece(&key, 1), None);
+            assert_eq!(state.excluded(&key), excluded.get(&key).map(String::as_str));
+        }
+        assert_eq!(state.blocked(), Some((4_001, 403)));
+        assert_eq!(LATEST_KEY_CLONES.with(std::cell::Cell::get), 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger");
+        let bytes: Vec<u8> = entries.iter().flat_map(|e| line(at, e).unwrap()).collect();
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            recover(&path, 10).unwrap(),
+            state,
+            "restart replay is unchanged"
+        );
     }
 
     /// A ledger file holding `entries`, and its length then.
@@ -993,6 +1139,7 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, 20),

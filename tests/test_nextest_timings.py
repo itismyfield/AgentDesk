@@ -86,6 +86,25 @@ def main_run(run_id, days_ago=0.1, event="push", branch="main", workflow="ci-mai
             "workflow": workflow, "status": "completed", "conclusion": "success"}
 
 
+def test_older_compatible_baseline_keeps_removal_failure(self):
+    """Run by BaseDiffScript with the shared CI Main artifact fixtures."""
+    head = self.head_plan(["m::b"])
+    incompatible = self.baseline(["m::a"], out="incompatible", build={
+        "--rust-version": "1.94.1", "--nextest-version": "0.9.149", "--target": "x86_64-unknown-linux-gnu",
+        "--features": "extra",
+    })
+    compatible = self.baseline(["m::a"])
+    rc, out, summary, cargo = self.run_script(head, **self.main_runs(
+        ("9", "workflow_dispatch", "completed", "success", incompatible, False),
+        ("8", "push", "in_progress", "", compatible, False),
+    ))
+    self.assertEqual(cargo.count("nextest archive"), 0, out)
+    self.assertEqual(rc, 1, out)
+    self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
+    self.assertIn(f"nextest-baseline for {self.base_sha} from run 8 (in_progress/)", summary)
+    self.assertRegex(summary, rf"base_sha={self.base_sha} run_id=8 recompiled=no elapsed=\d+s")
+
+
 class TimingsScript(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="nextest-timings-")
@@ -139,8 +158,8 @@ class TimingsScript(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertNotIn("::warning", err)
         self.assertIn("nextest timings: 7 JUnit reports from CI Main run 7", summary)
-        self.assertEqual(args[0::2], ["--timings"] * 7)
-        timings, _ = nci.load_timings(args[1::2])
+        self.assertEqual(args[0], "--timing-table")
+        timings = nci.load_timing_table(args[1])
         # Worker 1's second attempt (9s) beats its first (7s); nothing from runs 13..8 or the 8-day-old run 6.
         self.assertEqual(timings[(BIN, "m::t1")], 9.0)
         self.assertEqual({timings[(BIN, f"m::t{i}")] for i in (0, 2, 3, 4, 5)}, {7.0})
@@ -153,9 +172,43 @@ class TimingsScript(unittest.TestCase):
         rc, args, err, summary = self.run_script(state)
         self.assertEqual(rc, 0, err)
         self.assertIn("nextest timings: 12 JUnit reports from CI Main run 10", summary)
-        self.assertEqual(args[0::2], ["--timings"] * WORKERS)
+        self.assertEqual(args[0], "--timing-table")
         line, _ = self.plan(args)
         self.assertIn("timing timed, known 13, fallback 0", line)
+
+    def test_expired_worker_uses_previous_roster_and_every_attempt_without_worker_grep(self):
+        grep_log = self.dir / "worker-grep.log"
+        grep_log.touch()
+        grep = self.dir / "bin/grep"
+        grep.write_text("""#!/bin/bash
+for arg; do
+    if [[ "$arg" == *nextest-worker-* ]]; then
+        printf '%s\\n' "$arg" >> "${0%/bin/grep}/worker-grep.log"
+        break
+    fi
+done
+command -p grep "$@"
+""")
+        grep.chmod(0o755)
+
+        newest = worker_artifacts(1)
+        for name in ("nextest-worker-01-attempt-1", "nextest-worker-1-attempt-1-extra",
+                     "prefix-nextest-worker-1-attempt-1"):
+            newest[name] = newest["nextest-worker-1-attempt-1"]
+        complete = worker_artifacts(7)
+        complete.update(worker_artifacts(9, attempt="02", skip=set(range(WORKERS)) - {1}))
+        complete["nextest-worker-1-attempt-1"]["junit.xml"] = junit({"m::t1": 7, "m::first_attempt": 5})
+        rc, args, err, summary = self.run_script({
+            "runs": [main_run(8), main_run(7)], "artifacts": {"8": newest, "7": complete},
+            "expired": ["8/nextest-worker-1-attempt-1"],
+        })
+        self.assertEqual(rc, 0, err)
+        self.assertIn("nextest timings: 13 JUnit reports from CI Main run 7", summary)
+        self.assertEqual(args[0], "--timing-table")
+        timings = nci.load_timing_table(args[1])
+        self.assertEqual(timings[BIN, "m::first_attempt"], 5.0)
+        self.assertEqual(timings[BIN, "m::t1"], 9.0)
+        self.assertEqual(len(grep_log.read_text().splitlines()), 0)
 
     def test_successful_reuse_supplies_the_original_worker_timings(self):
         original = worker_artifacts(4)
@@ -167,10 +220,29 @@ class TimingsScript(unittest.TestCase):
         rc, args, err, summary = self.run_script(state)
         self.assertEqual(rc, 0, err)
         self.assertIn("12 JUnit reports from CI Main run 8", summary)
-        self.assertEqual(args[0::2], ["--timings"] * WORKERS)
-        timings, invalid = nci.load_timings(args[1::2])
-        self.assertEqual(invalid, 0)
+        self.assertEqual(args[0], "--timing-table")
+        timings = nci.load_timing_table(args[1])
         self.assertEqual([timings[BIN, f"m::t{i}"] for i in range(WORKERS)], [4.0] * WORKERS)
+
+    def test_validated_table_plans_without_the_original_junit(self):
+        artifacts = worker_artifacts(7)
+        artifacts.update(worker_artifacts(9, attempt=2, skip=set(range(1, WORKERS))))
+        artifacts["nextest-worker-3-attempt-1"]["junit.xml"] = junit({"m::slow": 1}).replace(
+            "</testsuite>", f'<testcase name="m::t3" classname="{BIN}" time="2"><flakyFailure time="15"/></testcase>'
+                            "</testsuite>")
+        rc, args, err, _ = self.run_script({"runs": [main_run(7)], "artifacts": {"7": artifacts}})
+        self.assertEqual(rc, 0, err)
+        reports = sorted((self.dir / "timings").rglob("junit.xml"))
+        self.assertEqual(len(reports), WORKERS + 1)
+        _, expected = self.plan([x for report in reports for x in ("--timings", str(report))])
+        for report in reports:
+            report.unlink()
+        _, plan = self.plan(args)
+        self.assertEqual(expected["timing"], plan["timing"])
+        self.assertEqual(expected["workers"], plan["workers"])
+        self.assertEqual(plan["timing"]["known"], WORKERS + 1)
+        self.assertEqual([[BIN, "m::slow"]], plan["workers"][0]["tests"])
+        self.assertIn([BIN, "m::t3"], plan["workers"][1]["tests"])
 
     def test_any_gap_prints_no_argument_and_warns_without_failing(self):
         def run7(**changes):

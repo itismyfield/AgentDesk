@@ -4,14 +4,14 @@ use super::*;
 
 /// Execute Claude via ProcessBackend (direct child process, no tmux).
 /// Used when tmux is not available or on Windows.
-pub fn execute_streaming_local_process(
+pub(super) fn execute_streaming_local_process(
     args: &[String],
     prompt: &str,
     working_dir: &str,
     sender: Sender<StreamMessage>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     session_name: &str,
-    (compact_percent, compact_lower_bound_tokens): (Option<u64>, u64),
+    launch_effort: LaunchEffort<'_>,
 ) -> Result<(), String> {
     use crate::services::session_backend::{ProcessBackend, SessionConfig};
 
@@ -110,12 +110,6 @@ pub fn execute_streaming_local_process(
             .unwrap_or_default(),
         &overlay,
     );
-    let auto_compact_window = launch_auto_compact_window_for_session(
-        session_name,
-        claude_model_from_args(args),
-        compact_percent,
-        compact_lower_bound_tokens,
-    );
     let config = SessionConfig {
         session_name: session_name.to_string(),
         working_dir: working_dir.to_string(),
@@ -130,8 +124,7 @@ pub fn execute_streaming_local_process(
 
     let backend = ProcessBackend::new();
     let handle = backend.create_session_with_command_env(&config, |command| {
-        // Compact-window overlay (#4591).
-        apply_auto_compact_window_to_command(command, auto_compact_window);
+        apply_headless_launch_env(command, launch_effort);
     })?;
 
     let handle = crate::services::session_backend::auth_profiles::record_launch(

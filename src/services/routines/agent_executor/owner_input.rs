@@ -140,7 +140,7 @@ impl RoutineAgentExecutor {
 
 pub(super) mod custody {
     use super::*;
-    use crate::services::engine_runtime::health_port::owner_input::{
+    use crate::services::discord::health::health_port::owner_input::{
         OwnerInput, owner_input_actor,
     };
     use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
@@ -312,8 +312,9 @@ pub(super) mod custody {
             .await
             .map_err(anyhow::Error::msg)?
         {
+            let result = merge_pending_result(run, "failed_to_start", Some(&reason), None);
             store
-                .fail_agent_run(&run.run_id, &reason, run.result_json.clone(), None)
+                .close_owner_delivery(run, raw, (&reason, result, false))
                 .await?;
             return Ok(false);
         }

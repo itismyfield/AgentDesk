@@ -864,7 +864,7 @@ fn run_with(
             busy_inject::collect_receipt(&request, &report, timing);
             return (report.outcome, None);
         }
-        let receipt = busy_inject::confirm(pane, &request, &report, timing);
+        let receipt = busy_inject::confirm(&request, &report, timing);
         (report.outcome, receipt)
     };
     // A panic may come after the paste, so it is reported like any later failure.
@@ -872,8 +872,8 @@ fn run_with(
     let alert = |detail| unconfirmed(input, session, turn_id.clone(), detail);
     let result = match outcome {
         Ok((Outcome::NotSent(veto), _)) => InjectAttempt::NotSent(veto_name(veto)),
-        // Neither window held a receipt, even after any finishing Enter; nothing is resent.
-        Ok((Outcome::Injected, Some(Receipt::Missing { .. }))) => alert("not_observed"),
+        // The receipt window expired.
+        Ok((Outcome::Injected, Some(Receipt::Missing))) => alert("not_observed"),
         Ok((Outcome::Injected, _)) => {
             tracing::info!(
                 channel_id = input.channel,

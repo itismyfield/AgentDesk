@@ -45,7 +45,7 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "check_fast_cross_os_targets",
 )
 KEPT_WHEN_COMMENT_ONLY = ("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
-                          "scripts_contracts2", "test_evidence")
+                          "scripts_contracts2", "scripts_contracts3", "test_evidence")
 KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
                           "relay_authority_mutations", "pg15_owner_proof"}
 REQUIRED_CONTEXTS = (
@@ -311,7 +311,8 @@ class GateProcessTests(unittest.TestCase):
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def run_gate(self, head: str, base: str | None = None, filters: str | None = None) -> tuple[subprocess.CompletedProcess[str], str]:
+    def run_gate(self, head: str, base: str | None = None, filters: str | None = None,
+                 extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], str]:
         out = self.root / "gh-output"
         out.write_text("", encoding="utf-8")
         env = {
@@ -322,6 +323,7 @@ class GateProcessTests(unittest.TestCase):
             "FILTER_OUTPUTS": filters if filters is not None else json.dumps(outputs(rust_or_policy=["src/lib.rs"])),
             "GITHUB_OUTPUT": str(out),
             "GITHUB_STEP_SUMMARY": str(self.root / "gh-summary"),
+            **(extra_env or {}),
         }
         result = subprocess.run(
             [sys.executable, str(self.root / "scripts/ci/comment_only_gate.py")],
@@ -385,6 +387,28 @@ class GateProcessTests(unittest.TestCase):
         self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n", result.stdout)
         self.assertIn("docs/deleted.md", result.stdout)
         self.assertIn("docs/moved.md", result.stdout)
+
+    def test_runtime_scan_reuses_each_revision_include_discovery_once(self) -> None:
+        self.write("docs/guide.md", "# guide\n")
+        self.write("src/runtime.rs", 'fn load() { std::fs::read_to_string("docs/guide.md").unwrap(); }\n')
+        fork = self.commit("runtime reader of a doc")
+        self.write("docs/other.md", "# main moved on\n")
+        base = self.commit("main changes another doc")
+        self.git("checkout", "-q", "-b", "pr", fork)
+        self.write("docs/guide.md", "# guide reworded\n")
+        head = self.commit("doc edit")
+        shim = self.root / "git-shim"
+        shim.mkdir()
+        log = self.root / "git-calls"
+        (shim / "git").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\nexec "{shutil.which("git")}" "$@"\n')
+        (shim / "git").chmod(0o755)
+        result, output = self.run_gate(head, base, json.dumps(outputs()),
+                                       {"PATH": f"{shim}{os.pathsep}{os.environ['PATH']}"})
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n", result.stdout)
+        self.assertIn("src/runtime.rs:1 runtime reader may read docs/guide.md", result.stdout)
+        discoveries = [line for line in log.read_text().splitlines() if "-F -e include" in line]
+        self.assertEqual({rev: sum(rev in line for line in discoveries) for rev in (base, fork, head)},
+                         {base: 1, fork: 1, head: 1}, discoveries)
 
     def test_docs_and_36_yaml_comments_without_rust_skip(self) -> None:
         paths = [f"tests/e2e/tui_relay/scenarios/E-{i}.yaml" for i in range(1, 37)]
@@ -821,7 +845,7 @@ CONTEXTS_OF = {
     **{job: set(REQUIRED_CONTEXTS) for job in N_JOBS},
     "lint": {"Lint", "Fast check (ubuntu-latest)"},
     "scripts": {"Script checks"}, "scripts_guards": {"Script checks"}, "scripts_census": {"Script checks"}, "scripts_contracts": {"Script checks"},
-    "scripts_contracts2": {"Script checks"},
+    "scripts_contracts2": {"Script checks"}, "scripts_contracts3": {"Script checks"},
     "dashboard": {"Dashboard (Node 22)"},
     "pg15_owner_proof": {"Fast targeted tests (ubuntu-latest)"},
     "relay_authority_mutations": {"relay-authority-contract"},

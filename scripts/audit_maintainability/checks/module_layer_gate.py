@@ -12,11 +12,11 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 from hashlib import sha256
-import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -27,8 +27,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from audit_maintainability.checks.module_layer_baseline import (  # noqa: E402
-    BASELINE, MAPPING, MEASUREMENT_INPUTS, _edges, _id, _json, _matches_prefix, baseline, load_mapping, project,
-    uncertainty_sources)
+    BASELINE, MAPPING, MEASUREMENT_INPUTS, _edges, _id, _json, _matches_prefix, baseline_from_projection, load_mapping,
+    project, uncertainty_sources)
 from audit_maintainability.checks.module_layer_ratchet import SECTIONS, _path_targets, compare  # noqa: E402
 
 APPROVALS = "scripts/audit_maintainability/layer_approvals"
@@ -44,6 +44,7 @@ MEASURING_CODE = (
     "scripts/audit_maintainability/checks/module_layers.py",
     "scripts/audit_maintainability/checks/module_layer_baseline.py",
     "scripts/audit_maintainability/checks/service_server_backflow.py",
+    "scripts/ci/rust_test_relocations.py",
     "scripts/ci/rust_test_sources.py",
     "scripts/rust_production.py",
     "scripts/rust_lex.py",
@@ -162,17 +163,24 @@ def _materialize(repo, sha, destination, paths):
     listing = _git(repo, "ls-tree", "-r", "--name-only", sha, "--", *paths).splitlines()
     if not listing or any(Path(p).name in {"agentdesk.yaml", "launchd.env"} for p in listing):
         raise GateError(f"source of {sha[:10]} is unavailable for measurement")
-    archive = _git(repo, "archive", sha, "--", *sorted({p.split("/", 1)[0] for p in listing}), binary=True)
-    with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-        for entry in source:
-            target = destination / entry.name
-            if not target.resolve().is_relative_to(destination.resolve()):
-                raise GateError("archive escapes its measurement directory")
-            if entry.isfile():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(source.extractfile(entry).read())
-            elif not entry.isdir():
-                raise GateError("measurement requires regular files")
+    roots = sorted({p.split("/", 1)[0] for p in listing})
+    with tempfile.TemporaryFile() as archive:
+        result = subprocess.run(["git", "-C", str(repo), "archive", sha, "--", *roots],
+                                stdout=archive, stderr=subprocess.PIPE)
+        if result.returncode:
+            raise GateError(f"git archive {sha[:10]} failed: {result.stderr!s:.200}")
+        archive.seek(0)
+        with tarfile.open(fileobj=archive, mode="r|") as source:
+            for entry in source:
+                target = destination / entry.name
+                if not target.resolve().is_relative_to(destination.resolve()):
+                    raise GateError("archive escapes its measurement directory")
+                if entry.isfile():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("wb") as copy:
+                        shutil.copyfileobj(source.extractfile(entry), copy)
+                elif not entry.isdir():
+                    raise GateError("measurement requires regular files")
 
 
 def _start_measurement(code, tree, mapping_text, sha, workdir, label):
@@ -529,11 +537,11 @@ def _evaluate(repo, env):
         occurrences = []
         graph = analyze(repo, occurrence_projection=occurrences)
         mapping = load_mapping(repo)
-        head = baseline(graph, mapping, head_sha, occurrences)
         projection = project(graph, mapping, occurrences)
+        head = baseline_from_projection(projection, mapping, head_sha)
         head_layers = {r["module"]: r["layer"] for r in projection["classifications"]}
         ranks = mapping.get("layers", {}) if isinstance(mapping.get("layers"), dict) else {}
-        sources = uncertainty_sources(graph, mapping, occurrences)
+        sources = uncertainty_sources(projection)
         if pending:
             base_side = _finish(*pending, "base")
             if cache is not None:

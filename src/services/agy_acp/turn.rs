@@ -1,5 +1,6 @@
 //! Maps one ACP turn onto the existing outputs: `StreamMessage`s for turn_bridge and
 //! the reserved agy spool. Nothing below turn_bridge learns that ACP produced them.
+//! Refusal mapping adapted from T3 Code (MIT), `AntigravityTurnOutcome.ts` at `dff5f4012003`.
 
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 
@@ -160,14 +161,13 @@ impl Outputs<'_> {
                 self.record_fail(SpoolFailure::Spawn);
                 return Err(message);
             }
-            Err(Failure::Rpc(error)) => (SpoolFailure::Spawn, rpc_message(&error, "prompt")),
+            Err(Failure::Rpc(error)) => {
+                (SpoolFailure::Spawn, rpc_message(&error, "session/prompt"))
+            }
+            Err(Failure::Native(message)) => (SpoolFailure::Protocol, message),
             Err(Failure::Exited) => (
                 SpoolFailure::Child,
                 "agy acp exited before the turn finished".into(),
-            ),
-            Err(Failure::Inactive) => (
-                SpoolFailure::Child,
-                "agy acp produced no activity before its deadline".into(),
             ),
             Err(Failure::Cancelled) => (SpoolFailure::Cancelled, "cancelled".into()),
         };
@@ -201,7 +201,7 @@ impl Outputs<'_> {
                 ),
             StopReason::Refusal => self.error(
                 SpoolFailure::Protocol,
-                "agy refused this request (quota or policy limit)".into(),
+                "agy refused this request: Antigravity account quota exhausted".into(),
             ),
             StopReason::Cancelled => {
                 self.error(SpoolFailure::Cancelled, "agy cancelled the turn".into())

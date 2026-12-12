@@ -1,6 +1,7 @@
 //! The admitted-kind restart terminal: which rows it takes, what each kind shows, and that each
 //! refused or unconfirmed step keeps the row.
 use super::*;
+use crate::services::session_host;
 
 const CHANNEL: u64 = 1_479_671_301_387_170_000;
 const NONCE: &str = "nonce-restart-kind";
@@ -22,7 +23,7 @@ impl Fixture {
         let env = crate::config::set_agentdesk_root_for_test(root.path());
         let provider = ProviderKind::Claude;
         let name = provider.build_tmux_session_name(&format!("restart-kind-{tag}"));
-        let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let marker = session_host::session_temp_path(&name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
         let mut row = inflight::InflightTurnState::new(
@@ -155,6 +156,94 @@ async fn an_undelivered_terminal_stays_until_a_later_boot_delivers_it() {
             .iter()
             .any(|c| c.contains(ADMITTED_ABORT_NOTICE))
     );
+}
+
+/// An un-adopted TUI Completed whose answer equals the stop notice shows only the neutral
+/// notice, never claims that answer or moves its cursor, and still settles and frees the queue.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unadopted_completed_settles_without_its_body_and_frees_the_queue() {
+    use super::herdr_row_end::owner::restarted_herdr_hold;
+    let fixture = Fixture::new("w31-completed");
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let mut row = fixture.row.clone();
+    row.tui_terminal_kind = Some(NativeTerminalKind::Completed);
+    row.full_response = ADMITTED_ABORT_NOTICE.to_string();
+    let row = fixture.persist(&row);
+    let (provider, current) = (
+        &fixture.provider,
+        super::runtime_store::process_generation(),
+    );
+    assert!(restarted_herdr_hold(provider, CHANNEL, current).is_some());
+    let discord = super::o_cut_recorder::start(CHANNEL).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let committed = Arc::new(std::sync::Mutex::new(None));
+    let seen = (committed.clone(), provider.clone());
+    type Done = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+    test_hooks::set_before_cleanup(Box::new(move || -> Done {
+        let row = inflight::load_inflight_state(&seen.1, CHANNEL);
+        *seen.0.lock().unwrap() = row;
+        Box::pin(async {})
+    }));
+    let outcome = fixture
+        .terminal(&row)
+        .settle(&discord.http, &shared, &row)
+        .await;
+    let acked = committed
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the ack is durable");
+    assert!(!acked.terminal_delivery_committed);
+    assert_eq!(acked.response_sent_offset, row.response_sent_offset);
+    let failed = crate::db::turns::TerminalOutcome::Failed;
+    assert_eq!(
+        acked.terminal_receipt.map(|stamp| stamp.outcome),
+        Some(failed)
+    );
+    let record = super::super::outbound::delivery_record::delivery_record_path(provider, CHANNEL);
+    assert!(record.is_none_or(|path| !path.exists()));
+    assert_eq!(outcome, AdmittedRestart::Settled);
+    assert!(fixture.durable().is_none());
+    assert!(restarted_herdr_hold(provider, CHANNEL, current).is_none());
+    let neutral = super::completion_delivery::RECOVERY_NEUTRAL_NOTICE.to_string();
+    assert_eq!(discord.contents(), vec![neutral]);
+}
+
+/// An Aborted whose card is gone: the stop notice's replacement post records its anchor inside
+/// the delivery commit, so the row still settles and frees the queue.
+#[tokio::test(flavor = "current_thread")]
+async fn an_aborted_whose_card_is_gone_settles_through_its_replacement_post() {
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use axum::http::Method;
+    let fixture = Fixture::new("gone-card");
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let row = fixture.persist(&fixture.row);
+    let discord = MockDiscord::start_with(Arc::new(|method: &Method, _: &str| match *method {
+        Method::PATCH => Some((
+            404,
+            serde_json::json!({"message": "Unknown Message", "code": 10008}),
+        )),
+        Method::POST => Some((
+            200,
+            message_json(900_001, CHANNEL, 1, "", "2026-10-02T00:00:00+00:00"),
+        )),
+        _ => None,
+    }))
+    .await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let outcome = fixture
+        .terminal(&row)
+        .settle(&discord.http, &shared, &row)
+        .await;
+    let posted = discord.successful_requests_for(CHANNEL);
+    assert!(
+        posted
+            .iter()
+            .any(|r| r.starts_with("POST") && r.contains(ADMITTED_ABORT_NOTICE)),
+        "{posted:?}"
+    );
+    assert_eq!(outcome, AdmittedRestart::Settled);
+    assert!(fixture.durable().is_none());
 }
 
 /// Cleanup re-reads the row under its lock: a changed nonce or a current-generation row is kept.

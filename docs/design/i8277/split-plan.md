@@ -1,5 +1,7 @@
 # #8277 대형 파일 분할 계획
 
+<!-- doc-path-refs: removed scripts/audit_maintainability_giant_baseline.toml -->
+
 기준: origin/main `881cc5c5d5` (2026-11-21). 대상은 이슈 본문의 10개 파일이다.
 동작 변경 없이 이동만 하고, 공개 경로는 부모 모듈의 재수출로 유지한다.
 

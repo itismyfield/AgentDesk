@@ -1,5 +1,4 @@
 pub(crate) mod claude_footer;
-pub mod host_marker;
 pub mod runtime_activity;
 pub mod runtime_hint_fence;
 mod session_markers;
@@ -19,144 +18,18 @@ pub use session_markers::{
     write_tmux_runtime_kind_marker_under_fence,
 };
 
-use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{LazyLock, Mutex};
 
+use crate::services::session_host::{
+    self, CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, current_tmux_owner_marker,
+    legacy_tmp_session_path, session_temp_path, with_tmux_source_authority,
+};
 use crate::services::tmux_diagnostics::clear_tmux_exit_reason;
 use crate::services::tui_input::human_frame;
-
-// Same-pane source mutations linearize here; lock order is authority -> STATE.
-static TMUX_SOURCE_AUTHORITY_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static SOURCE_AUTHORITY_CONTENTION_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub static SOURCE_AUTHORITY_CONTENDED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-struct SourceAuthorityContention(String);
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn source_authority_contention_key_for_tests(operation: impl FnOnce()) -> Option<String> {
-    SOURCE_AUTHORITY_CONTENTION_ARMED.with(|armed| armed.set(true));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation));
-    SOURCE_AUTHORITY_CONTENTION_ARMED.with(|armed| armed.set(false));
-    match result.err()?.downcast::<SourceAuthorityContention>() {
-        Ok(contention) => Some(contention.0),
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
-}
-
-pub struct TmuxSourceAuthority<'a>(&'a str, &'a str);
-
-impl<'a> TmuxSourceAuthority<'a> {
-    pub fn session(&self) -> &'a str {
-        self.0
-    }
-
-    pub fn invalidate(&self) {
-        invalidate_session_temp_source(self.1);
-    }
-
-    /// The revision [`Self::invalidate`] advances, for answers kept across holds.
-    pub fn revision(&self) -> Option<u64> {
-        crate::services::cluster::stream_relay::source_read_proof::revision(self.1)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn pin(
-        &self,
-    ) -> Option<crate::services::cluster::stream_relay::source_read_proof::SourcePin> {
-        crate::services::cluster::stream_relay::source_read_proof::SourcePin::capture(
-            self.1.to_owned(),
-        )
-    }
-}
-
-pub fn invalidate_session_temp_source(stem: &str) {
-    crate::services::cluster::stream_relay::source_read_proof::invalidate_source(stem);
-}
-
-fn source_authority_lock_for_key(key: &str) -> Arc<Mutex<()>> {
-    let mut locks = TMUX_SOURCE_AUTHORITY_LOCKS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
-        return lock;
-    }
-    locks.retain(|_, lock| lock.strong_count() != 0);
-    let lock = Arc::new(Mutex::new(()));
-    locks.insert(key.to_string(), Arc::downgrade(&lock));
-    lock
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn lock_source_authority<'a>(lock: &'a Mutex<()>, key: &str) -> std::sync::MutexGuard<'a, ()> {
-    match lock.try_lock() {
-        Ok(guard) => return guard,
-        Err(std::sync::TryLockError::Poisoned(poison)) => return poison.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            if let Some(contended) = SOURCE_AUTHORITY_CONTENDED.with_borrow_mut(Option::take) {
-                contended();
-            }
-            SOURCE_AUTHORITY_CONTENTION_ARMED.with(|armed| {
-                if armed.replace(false) {
-                    std::panic::resume_unwind(Box::new(SourceAuthorityContention(key.to_string())))
-                }
-            })
-        }
-    }
-    lock.lock().unwrap_or_else(|poison| poison.into_inner())
-}
-
-fn with_source_authority_key<R>(key: &str, operation: impl FnOnce() -> R) -> R {
-    let lock = source_authority_lock_for_key(key);
-    #[cfg(any(test, feature = "test-support"))]
-    let _guard = lock_source_authority(&lock, key);
-    #[cfg(not(any(test, feature = "test-support")))]
-    let _guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
-    operation()
-}
-
-pub fn with_session_temp_source_authority<R>(
-    session_temp_stem: &str,
-    operation: impl FnOnce() -> R,
-) -> R {
-    with_source_authority_key(session_temp_stem, operation)
-}
-
-pub fn with_tmux_source_authority<R>(
-    tmux_session_name: &str,
-    operation: impl FnOnce(&TmuxSourceAuthority<'_>) -> R,
-) -> R {
-    let key = session_temp_prefix(tmux_session_name.trim());
-    with_source_authority_key(&key, || {
-        operation(&TmuxSourceAuthority(tmux_session_name.trim(), &key))
-    })
-}
-
-pub fn try_with_tmux_source_authority<R>(
-    tmux_session_name: &str,
-    operation: impl FnOnce(&TmuxSourceAuthority<'_>) -> R,
-) -> Option<R> {
-    let key = session_temp_prefix(tmux_session_name.trim());
-    let lock = source_authority_lock_for_key(&key);
-    let _guard = match lock.try_lock() {
-        Ok(guard) => guard,
-        Err(std::sync::TryLockError::Poisoned(poison)) => poison.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return None,
-    };
-    Some(operation(&TmuxSourceAuthority(
-        tmux_session_name.trim(),
-        &key,
-    )))
-}
 
 const CLAUDE_TUI_READY_SCAN_LINES: usize = 12;
 pub const CLAUDE_TUI_READINESS_SCAN_LINES: usize = 36;
@@ -165,11 +38,6 @@ const CLAUDE_TUI_DRAFT_SCAN_LINES: usize = CLAUDE_TUI_READINESS_SCAN_LINES;
 // classifiers can veto. Keep the acceptance window inside the veto window.
 const CLAUDE_TUI_ACTIVE_SCAN_LINES: usize = CLAUDE_TUI_READINESS_SCAN_LINES;
 const _: () = assert!(CLAUDE_TUI_DRAFT_SCAN_LINES <= CLAUDE_TUI_ACTIVE_SCAN_LINES);
-/// Recent non-empty pane lines scanned for the MCP-authentication-required
-/// cold-boot banner. The warning renders just above the composer on a fresh
-/// boot, so a modest tail window captures it reliably while keeping older
-/// scrollback that merely mentions "authentication" from false-positiving.
-const CLAUDE_TUI_MCP_AUTH_SCAN_LINES: usize = 16;
 const CLAUDE_TUI_READY_BANNER: &str = "Ready for input (type message + Enter)";
 const CLAUDE_TUI_PROMPT_MARKER: &str = "\u{276f}";
 
@@ -778,48 +646,6 @@ pub fn tmux_capture_indicates_claude_tui_idle_suggestion(capture: &str) -> bool 
         .unwrap_or(false)
 }
 
-/// True for the Claude Code cold-boot banner reporting one or more MCP servers
-/// still need authentication, e.g. `⚠ 1 MCP server needs authentication · run
-/// /mcp`. The banner paints on the post-launch welcome screen (commonly when a
-/// remote SSE server failed to authenticate), which still renders normal
-/// composer chrome — so `..._ready_for_input` reads it as READY even though
-/// Claude Code silently drops every submission until `/mcp` is run. The
-/// claude_tui readiness gate uses this to refuse that false-ready and fail fast
-/// with an actionable reason instead of blind-waiting/retrying (#3889).
-pub(crate) fn tmux_capture_indicates_claude_tui_mcp_auth_required(capture: &str) -> bool {
-    let non_empty = capture
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect::<Vec<_>>();
-    let start = non_empty
-        .len()
-        .saturating_sub(CLAUDE_TUI_MCP_AUTH_SCAN_LINES);
-    non_empty[start..]
-        .iter()
-        .any(|line| line_is_mcp_auth_required_warning(line))
-}
-
-/// One pane line is the MCP-auth-needed warning only when it is Claude Code's
-/// system warning banner — **anchored to the `⚠` glyph** (`⚠ N MCP server(s)
-/// need authentication · run /mcp`) AND naming MCP + authentication + (`need` |
-/// `run /mcp`). The `⚠` anchor is load-bearing: assistant/tool transcript output
-/// (lines beginning `⏺`/`✻`, or continuation prose) can say "The MCP server needs
-/// authentication; run /mcp ..." above a perfectly ready composer, so token
-/// presence alone must NOT match — only the chrome glyph the system banner
-/// carries does (#3889 Codex review [1]).
-fn line_is_mcp_auth_required_warning(line: &str) -> bool {
-    let trimmed = trim_prompt_line(line);
-    // Anchor to the system warning banner glyph (U+26A0). `starts_with` matches
-    // regardless of a trailing emoji variation selector (`⚠️`, U+FE0F).
-    if !trimmed.starts_with('\u{26a0}') {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    lower.contains("mcp")
-        && lower.contains("authentic")
-        && (lower.contains("need") || lower.contains("run /mcp"))
-}
-
 fn tmux_recent_lines_show_claude_tui_active_work(lines_reverse_ordered: &[&str]) -> bool {
     let forward = lines_reverse_ordered
         .iter()
@@ -845,21 +671,11 @@ fn tmux_recent_forward_lines_show_claude_tui_active_work(lines: &[&str]) -> bool
 fn tmux_recent_forward_lines_show_claude_tui_active_work_without_spinner(lines: &[&str]) -> bool {
     lines.iter().any(|line| {
         let line = trim_prompt_line(line);
-        let lower = line.to_ascii_lowercase();
-        lower.contains("current work")
-            // NOTE: neither the footer context-usage bar (`🤖 Model │ ██░░ │ NN%`)
-            // nor the completed-thinking summary line (`✻ Churned for 4m 56s`) is a
-            // running signal — both render in IDLE/ready states too. #3051 keyed
-            // active-work on the `██` run, which flipped a ready prompt with >20%
-            // context usage to not-ready; the running vs. idle distinction is
-            // instead carried by the footer (`Tools: 0 done` = freshly-started, no
-            // tools yet) handled in `..._show_idle_suggestion_chrome`, plus the
-            // explicit interrupt/status chrome above.
-            || (line.starts_with('⏺')
-                && ((line.contains("Running ") && line.contains("command"))
-                    || line.contains("Searching for ")
-                    || line.contains("Reading ")
-                    || line.contains("Editing ")))
+        line.starts_with('⏺')
+            && ((line.contains("Running ") && line.contains("command"))
+                || line.contains("Searching for ")
+                || line.contains("Reading ")
+                || line.contains("Editing "))
     })
 }
 
@@ -1046,142 +862,20 @@ pub fn tmux_exact_target(session_name: &str) -> String {
     format!("={}", session_name)
 }
 
-/// Subdirectory under the runtime root where session temp files live.
-const SESSIONS_SUBDIR: &str = "runtime/sessions";
 pub const CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT: &str = "claude-tui-settings.json";
 pub const CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT: &str = "claude-tui.sh";
 pub(crate) const CODEX_TUI_HOME_TEMP_EXT: &str = "codex-tui-home";
-pub const CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT: &str = "codex-tui-rollout.json";
 pub(crate) const TMUX_DEAD_MARKER_TEMP_EXT: &str = "pane_dead";
 pub const TMUX_RUNTIME_KIND_TEMP_EXT: &str = "runtime-kind";
 pub(crate) const TMUX_CHANNEL_TEMP_EXT: &str = "channel";
 
-/// Returns the persistent AgentDesk sessions directory, if a runtime root
-/// is configured. This is the new canonical location for session temp files
-/// (jsonl, input FIFO, owner markers, prompt, etc.).
-///
-/// Returns None when `runtime_root()` is unavailable (rare; only during
-/// very early bootstrap or broken environments). Callers should fall back
-/// to `std::env::temp_dir()` in that case — see `agentdesk_temp_dir()`.
-pub fn persistent_sessions_dir() -> Option<PathBuf> {
-    crate::config::runtime_root().map(|root| root.join(SESSIONS_SUBDIR))
-}
-
 /// Prefer persistent runtime session storage, falling back to the platform temp directory.
-
-pub fn agentdesk_temp_dir() -> String {
-    match persistent_sessions_dir() {
-        Some(dir) => {
-            // Best-effort lazy create so early callers (tests, one-off tools)
-            // don't fail before the dcserver startup bootstrap runs. The
-            // startup code also calls `ensure_sessions_dir_on_startup()` so
-            // wrappers spawned after boot write into the right place.
-            let _ = ensure_sessions_dir_inner(&dir);
-            dir.display().to_string()
-        }
-        None => std::env::temp_dir().display().to_string(),
-    }
-}
-
-fn ensure_sessions_dir_inner(dir: &PathBuf) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(dir) {
-            let mut perms = meta.permissions();
-            if perms.mode() & 0o777 != 0o700 {
-                perms.set_mode(0o700);
-                let _ = std::fs::set_permissions(dir, perms);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Startup hook: create the persistent sessions directory (0o700) so that
-/// wrappers spawned after dcserver boot write into the canonical location.
-/// Idempotent; safe to call multiple times.
-pub fn ensure_sessions_dir_on_startup() -> Result<(), String> {
-    let Some(dir) = persistent_sessions_dir() else {
-        return Ok(()); // nothing to do when no runtime_root
-    };
-    ensure_sessions_dir_inner(&dir)
-        .map_err(|e| format!("Failed to create sessions dir '{}': {}", dir.display(), e))
-}
-
-fn host_temp_namespace() -> String {
-    std::env::var("HOSTNAME")
-        .ok()
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "unknown-host".to_string())
-}
-
-fn session_temp_prefix(session_name: &str) -> String {
-    let host = host_temp_namespace();
-    let mut hasher = Sha256::new();
-    hasher.update(current_tmux_owner_marker().as_bytes());
-    hasher.update(b"|");
-    hasher.update(host.as_bytes());
-    let digest = hasher.finalize();
-    let runtime_hash = format!("{:x}", digest);
-    format!(
-        "agentdesk-{}-{}-{}",
-        &runtime_hash[..12],
-        host,
-        session_name
-    )
-}
-
-/// Build a path for an AgentDesk runtime temp file in the **canonical**
-/// (persistent) location.
-///
-/// Example: `session_temp_path("mySession", "jsonl")`
-///   → `~/.adk/release/runtime/sessions/agentdesk-<runtime>-<host>-mySession.jsonl`
-pub fn session_temp_path(session_name: &str, extension: &str) -> String {
-    format!(
-        "{}/{}.{}",
-        agentdesk_temp_dir(),
-        session_temp_prefix(session_name),
-        extension
-    )
-}
 
 /// Canonical marker written by tmux pane/session hooks when a session's pane
 /// exits. Watchers treat this as an explicit "tmux died" wake-up; the legacy
 /// liveness probe remains as a hook-miss safety net.
 pub fn session_dead_marker_path(session_name: &str) -> String {
     session_temp_path(session_name, TMUX_DEAD_MARKER_TEMP_EXT)
-}
-
-/// Build a path to the *legacy* `/tmp/`-based location for a session temp
-/// file. Wrappers spawned before the migration hold open fds to these files;
-/// readers must be able to still find them during the migration window.
-pub fn legacy_tmp_session_path(session_name: &str, extension: &str) -> String {
-    format!(
-        "{}/{}.{}",
-        std::env::temp_dir().display(),
-        session_temp_prefix(session_name),
-        extension
-    )
-}
-
-/// Resolve whichever location actually holds the session temp file.
-/// Prefers the new persistent path when both exist. Returns `None` when
-/// neither location has the file. Used by read-side code (e.g. the
-/// `session_usable` check and the watcher skip-on-missing-output file)
-/// so they accept either location during the migration window.
-pub fn resolve_session_temp_path(session_name: &str, extension: &str) -> Option<String> {
-    let new_path = session_temp_path(session_name, extension);
-    if std::path::Path::new(&new_path).exists() {
-        return Some(new_path);
-    }
-    let legacy = legacy_tmp_session_path(session_name, extension);
-    if std::path::Path::new(&legacy).exists() {
-        return Some(legacy);
-    }
-    None
 }
 
 const TMUX_AUTH_PROFILE_TEMP_EXT: &str = "auth_profile";
@@ -1221,9 +915,7 @@ pub fn cleanup_session_temp_files_under_fence(
 }
 
 /// [`cleanup_session_temp_files`] for a session the host guard admitted.
-pub fn cleanup_cleared_session_temp_files(
-    session: &crate::services::session_host::ClearedHostSession,
-) {
+pub fn cleanup_cleared_session_temp_files(session: &session_host::ClearedHostSession) {
     cleanup_session_temp_files(session.name());
 }
 
@@ -1273,13 +965,6 @@ pub fn cleanup_session_temp_files_under_source_authority(
         CODEX_TUI_HOME_TEMP_EXT,
     ));
     Ok(())
-}
-
-/// Get the current AgentDesk runtime root marker for tmux session ownership.
-pub fn current_tmux_owner_marker() -> String {
-    crate::config::runtime_root()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| ".adk/release".to_string())
 }
 
 /// Path to the owner marker file for a tmux session.
@@ -2245,14 +1930,15 @@ mod rotation_gate_tests {
         let appended = b"{\"type\":\"result\",\"subtype\":\"success\"}\n".as_slice();
 
         let appending_target = target.clone();
-        let previous = set_rotation_before_rename_hook_for_tests(Some(Arc::new(move || {
-            let mut file = OpenOptions::new()
-                .append(true)
-                .open(&appending_target)
-                .expect("the wrapper's fd is still open on this inode");
-            file.write_all(b"{\"type\":\"result\",\"subtype\":\"success\"}\n")
-                .expect("append");
-        })));
+        let previous =
+            set_rotation_before_rename_hook_for_tests(Some(std::sync::Arc::new(move || {
+                let mut file = OpenOptions::new()
+                    .append(true)
+                    .open(&appending_target)
+                    .expect("the wrapper's fd is still open on this inode");
+                file.write_all(b"{\"type\":\"result\",\"subtype\":\"success\"}\n")
+                    .expect("append");
+            })));
         let rotated = truncate_jsonl_head_safe(&target, CAP, KEEP, &[len]).expect("not an error");
         set_rotation_before_rename_hook_for_tests(previous);
 
@@ -2741,113 +2427,6 @@ Claude Code v2.1.141
 }
 
 #[cfg(test)]
-mod mcp_auth_required_tests {
-    use super::*;
-
-    /// The exact fresh-boot screen from #3889: a welcome box, the
-    /// `⚠ N MCP server needs authentication · run /mcp` warning, and a composer
-    /// that paints the usual separator + bypass-permissions footer. The composer
-    /// chrome means `..._ready_for_input` reads this as READY, so the dedicated
-    /// MCP-auth detector is what keeps the readiness gate from false-submitting
-    /// into it.
-    #[test]
-    fn detects_cold_boot_mcp_auth_welcome_screen() {
-        let pane = "\
-╭─── Claude Code v2.1.195 ───────────────────────────╮
-│            Welcome back 오부장!                    │
-│   Opus 4.8 (1M context) · Claude Max               │
-│   ~/.adk/release/workspaces/ch-ad                  │
-╰────────────────────────────────────────────────────
-
- ⚠ 1 MCP server needs authentication · run /mcp
-
-────────────────────────────────────────────────────
-❯ [Pasted text #1 +59 lines]
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-
-        // The composer chrome makes the legacy readiness predicate read READY...
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(pane));
-        // ...but the MCP-auth detector flags it so the readiness gate refuses it.
-        assert!(tmux_capture_indicates_claude_tui_mcp_auth_required(pane));
-    }
-
-    /// Plural copy (`N MCP servers need authentication`) must still match.
-    #[test]
-    fn detects_plural_servers_need_authentication() {
-        let pane = "\
- ⚠ 2 MCP servers need authentication · run /mcp
-────────────────────────────────────────────────────
-❯
-  🤖 Opus(H) │ 0% │ MCP: 3 │ ⏵⏵ bypass permissions on";
-
-        assert!(tmux_capture_indicates_claude_tui_mcp_auth_required(pane));
-    }
-
-    /// A genuinely ready, empty composer with all MCP servers connected must NOT
-    /// be flagged — the footer mentions `MCP: 2` but never "authentication".
-    #[test]
-    fn ignores_normal_ready_composer_with_connected_mcp() {
-        let pane = "\
-Claude Code v2.1.195
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(pane));
-        assert!(!tmux_capture_indicates_claude_tui_mcp_auth_required(pane));
-    }
-
-    /// Prose that mentions only one of the tokens (e.g. an assistant message
-    /// talking about MCP, or about authentication generally) must not trip the
-    /// detector — all of MCP + authentication + (need | run /mcp) are required.
-    #[test]
-    fn ignores_partial_token_prose() {
-        let mcp_only = "⏺ I configured the MCP server list in settings.";
-        assert!(!tmux_capture_indicates_claude_tui_mcp_auth_required(
-            mcp_only
-        ));
-
-        let auth_only = "⏺ The API needs authentication via a bearer token.";
-        assert!(!tmux_capture_indicates_claude_tui_mcp_auth_required(
-            auth_only
-        ));
-    }
-
-    /// Codex review #3931 [1] (over-block regression): an assistant transcript
-    /// line that contains ALL the tokens (`mcp` + `authentication` + `run /mcp`)
-    /// but sits as `⏺` output above a genuinely ready composer must NOT be
-    /// classified as MCP-auth-blocked — only the system `⚠` warning banner is.
-    #[test]
-    fn ignores_assistant_prose_with_all_tokens_above_ready_composer() {
-        let pane = "\
-Claude Code v2.1.195
-⏺ The MCP server needs authentication; run /mcp to reconnect it, then retry.
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-
-        // The composer is genuinely ready...
-        assert!(tmux_capture_indicates_claude_tui_ready_for_input(pane));
-        // ...and the all-token assistant prose above it must not block it.
-        assert!(!tmux_capture_indicates_claude_tui_mcp_auth_required(pane));
-
-        // The real system banner with the same tokens IS blocked — the `⚠`
-        // chrome glyph is the only difference.
-        let banner = "\
-Claude Code v2.1.195
- ⚠ 1 MCP server needs authentication · run /mcp
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  🤖 Opus(H) │ 0% │ MCP: 2 │ ⏵⏵ bypass permissions on";
-        assert!(tmux_capture_indicates_claude_tui_mcp_auth_required(banner));
-    }
-}
-
-#[cfg(test)]
 mod sentinel_tests {
     use super::*;
 
@@ -3014,6 +2593,70 @@ mod sentinel_tests {
         );
 
         let _ = std::fs::remove_dir_all(&tdir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agentdesk_temp_dir_ensures_sessions_dir_once_per_runtime_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        let first_root = tempfile::tempdir().expect("first root");
+        let second_root = tempfile::tempdir().expect("second root");
+
+        {
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                first_root.path(),
+            );
+            let dir = PathBuf::from(session_host::agentdesk_temp_dir());
+            assert_eq!(dir, first_root.path().join("runtime/sessions"));
+            assert_eq!(mode(&dir), 0o700);
+
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for _ in 0..8 {
+                let _ = session_temp_path("issue-8385-sess", "jsonl");
+                let _ = session_host::agentdesk_temp_dir();
+            }
+            assert_eq!(
+                mode(&dir),
+                0o755,
+                "repeat path builds for the same runtime root must not redo the sessions dir ensure"
+            );
+        }
+
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            second_root.path(),
+        );
+        let dir = PathBuf::from(session_host::agentdesk_temp_dir());
+        assert_eq!(dir, second_root.path().join("runtime/sessions"));
+        assert_eq!(mode(&dir), 0o700, "a new runtime root must be ensured");
+
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(second_root.path()).unwrap().uid() == 0 {
+            return;
+        }
+        let failing_root = tempfile::tempdir().expect("failing root");
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            failing_root.path(),
+        );
+        let dir = failing_root.path().join("runtime/sessions");
+        std::fs::create_dir(failing_root.path().join("runtime")).unwrap();
+        std::os::unix::fs::symlink("/", &dir).unwrap();
+        let _ = session_host::agentdesk_temp_dir();
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = session_host::agentdesk_temp_dir();
+        assert_eq!(
+            mode(&dir),
+            0o700,
+            "a sessions dir whose permission setup failed must not count as ensured"
+        );
     }
 
     #[test]

@@ -65,6 +65,7 @@ pub struct Notice {
     channel: u64,
     kind: Option<NoticeKind>,
     input_namespaces: Vec<String>,
+    input_session: Option<String>,
     input_executed: bool,
     output_identified: bool,
     delivery: Option<TurnDelivery>,
@@ -132,7 +133,7 @@ async fn pause_before_boot_custody_retry() {
     }
 }
 
-/// Recovers undelivered notices and retires expired delivered custody when its lock is free.
+/// Recovers undelivered notices and archives expired custody when its lock is free.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn enqueue_custody_notices(
     custody: &Path,
@@ -179,15 +180,14 @@ async fn try_enqueue_custody_notices(
         }
     };
     let mut pass = Pass::default();
-    let mut retired = retention::Retired::default();
     let now = SystemTime::now();
     let mut waiting_for_pg = 0;
     let (root, mut delivered) = (custody.parent().and_then(Path::parent), None);
     for (dir, marker) in episode_markers(custody, provider) {
+        if retention::skip_expired(&dir, provider, &marker["episode"], now) {
+            continue;
+        }
         let Some(mut notice) = notice_or_warn(&dir, provider, &marker) else {
-            if marker["tui_direct"] != true {
-                retired.expire(&dir, provider, &marker["episode"], None, now);
-            }
             continue;
         };
         if let Some(root) = root {
@@ -199,19 +199,8 @@ async fn try_enqueue_custody_notices(
         };
         let (session, dir) = (notice.session.as_str(), notice.dir.display());
         match retention::terminal(pool, &notice).await {
-            Ok(Some(sent_at)) => {
-                if let Some(sent_at) = sent_at {
-                    retired.expire(
-                        &notice.dir,
-                        provider,
-                        &marker["episode"],
-                        Some(sent_at.into()),
-                        now,
-                    );
-                }
-                continue;
-            }
-            Ok(None) => {}
+            Ok(true) => continue,
+            Ok(false) => {}
             Err(error) => {
                 tracing::warn!(%session, %error, "custody delivery state unknown");
             }
@@ -242,7 +231,6 @@ async fn try_enqueue_custody_notices(
             "custody notices wait for PostgreSQL"
         );
     }
-    retired.log(provider);
     Some(pass)
 }
 
@@ -251,7 +239,9 @@ async fn needs_notice(pool: &PgPool, notice: &Notice) -> bool {
         return false;
     };
     if let NoticeKind::InputNotSent { channel, anchor } = kind {
-        if input_evidence::queue_owns_notice(notice, channel, anchor) {
+        if input_evidence::queue_owns_notice(notice, channel, anchor)
+            || input_evidence::rebound_elsewhere(channel, notice.input_session.as_deref())
+        {
             return false;
         }
         let turn_id = format!("discord:{channel}:{anchor}");
@@ -424,6 +414,7 @@ fn episode_notice(
         channel,
         kind,
         input_namespaces: evidence.input_namespaces,
+        input_session: evidence.input_session,
         input_executed: evidence.input_executed,
         output_identified: evidence.output_identified,
         replay: evidence.replay,
@@ -463,6 +454,7 @@ struct Evidence {
     restart_only: bool,
     input_not_sent: Option<TurnDelivery>,
     input_namespaces: Vec<String>,
+    input_session: Option<String>,
     input_executed: bool,
     delivery: Option<TurnDelivery>,
     replay: Option<output_replay::Slice>,
@@ -483,6 +475,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
         restart_only: true,
         input_not_sent: None,
         input_namespaces: Vec::new(),
+        input_session: None,
         input_executed: false,
         delivery: None,
         replay: None,
@@ -535,6 +528,9 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
                             {
                                 evidence.input_namespaces.push(namespace.to_owned());
                             }
+                            evidence.input_session = settlement["ticket"]["source"]["session_id"]
+                                .as_str()
+                                .map(str::to_owned);
                             evidence.input_not_sent = Some(TurnDelivery {
                                 committed: false,
                                 nonce: copied_nonce(&settlement["ticket"]["owning_episode"]),
@@ -565,6 +561,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
             evidence.delivery = delivery;
             evidence.replay = replay_row.as_ref().and_then(|row| {
                 replay
+                    .or_else(|| output_replay::Slice::from_row(row, episode, provider))
                     .or(evidence.replay.take())
                     .filter(|slice| slice.matches_row(row))
             });

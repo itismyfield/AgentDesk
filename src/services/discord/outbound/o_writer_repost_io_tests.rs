@@ -494,6 +494,7 @@ mod settle_over_http {
             let (sources, build_digest, at) = (Vec::new(), "b".to_owned(), Utc::now());
             let initial_anchor = 100;
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources,
@@ -510,6 +511,7 @@ mod settle_over_http {
             let anchor_id = recorded.ledger().anchor();
             let (unit_key, payload) = (unit(channel, serial), format!("earlier {serial}"));
             let prepared = LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
                 local_retry: None,
@@ -525,6 +527,7 @@ mod settle_over_http {
                 .append_ledger(LedgerEntry::Posted {
                     serial,
                     msg_id,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 })
                 .unwrap();
@@ -546,6 +549,7 @@ mod settle_over_http {
         let unit_key = unit(channel, 99);
         let payload = PAYLOAD.to_owned();
         let piece = Derived::Piece(PieceWork {
+            tool_card_members: Vec::new(),
             output_origin: None,
             unit_key: unit_key.clone(),
             index: 0,

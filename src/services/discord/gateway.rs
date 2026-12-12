@@ -13,7 +13,8 @@ use super::outbound::message::{
 };
 use super::outbound::policy::DiscordOutboundPolicy;
 use super::outbound::{
-    DiscordOutboundClient, post_serenity_message_with_nonce, shared_outbound_deduper,
+    DiscordOutboundClient, parse_channel_id, post_serenity_message_with_nonce,
+    shared_outbound_deduper,
 };
 use super::shared_state::{PortFuture, QueuedAdmission, QueuedRun};
 use super::turn_bridge::{auto_retry_with_history, release_retry_pending};
@@ -84,6 +85,20 @@ pub trait TurnGateway: Send + Sync {
         content: &'a str,
     ) -> GatewayFuture<'a, Result<MessageId, String>> {
         TurnGateway::send_message(self, channel_id, content)
+    }
+
+    /// Send guidance with a Discord nonce when the gateway supports it.
+    fn send_notice_with_nonce<'a>(
+        &'a self,
+        _channel_id: ChannelId,
+        _content: &'a str,
+        _nonce: &'a str,
+    ) -> GatewayFuture<'a, Result<MessageId, ClassifiedOutboundPostError>> {
+        Box::pin(async {
+            Err(ClassifiedOutboundPostError::Permanent(
+                "gateway does not support posting a notice with a nonce".into(),
+            ))
+        })
     }
 
     fn send_long_message_with_rollback<'a>(
@@ -344,7 +359,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
 
     async fn post_message_with_reference(
@@ -384,7 +399,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
 
     async fn post_message_with_nonce(
@@ -405,7 +420,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
             enforce_nonce,
         )
         .await
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
 
     async fn post_message_with_reference_and_nonce(
@@ -432,7 +447,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
             enforce_nonce,
         )
         .await
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
 
     async fn edit_message(
@@ -461,41 +476,8 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
-}
-
-fn parse_channel_id(raw: &str) -> Result<ChannelId, DispatchMessagePostError> {
-    raw.parse::<u64>().map(ChannelId::new).map_err(|error| {
-        DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            format!("invalid Discord channel id {raw}: {error}"),
-        )
-    })
-}
-
-fn dispatch_post_error(error: serenity::Error) -> DispatchMessagePostError {
-    let detail = crate::utils::redact::redact_known_secrets(&error.to_string());
-    let lowered = detail.to_ascii_lowercase();
-    let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("length")
-    {
-        DispatchMessagePostErrorKind::MessageTooLong
-    } else {
-        DispatchMessagePostErrorKind::Other
-    };
-    if let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = &error
-        && let Ok(status) = reqwest::StatusCode::from_u16(response.status_code.as_u16())
-    {
-        return DispatchMessagePostError::http(
-            kind,
-            status,
-            i64::try_from(response.error.code).ok(),
-            detail,
-        );
-    }
-    DispatchMessagePostError::new(kind, detail)
 }
 
 /// Drain non-head merged-source mappings, preserving the head and cards with surviving owners.
@@ -606,6 +588,21 @@ impl TurnGateway for DiscordGateway {
         Box::pin(async move {
             send_outbound_message(self.http.clone(), self.shared.clone(), channel_id, content).await
         })
+    }
+
+    fn send_notice_with_nonce<'a>(
+        &'a self,
+        channel_id: ChannelId,
+        content: &'a str,
+        nonce: &'a str,
+    ) -> GatewayFuture<'a, Result<MessageId, ClassifiedOutboundPostError>> {
+        Box::pin(send_outbound_message_with_nonce_classified(
+            self.http.clone(),
+            self.shared.clone(),
+            channel_id,
+            content,
+            nonce,
+        ))
     }
 
     fn send_long_message_with_rollback<'a>(

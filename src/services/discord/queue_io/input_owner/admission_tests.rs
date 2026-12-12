@@ -5,7 +5,7 @@ use super::queue_io::input_owner::drive::{self, Drive, Front, Handoff};
 use super::queue_io::input_owner::effect::{Completion, Leaf, PreparedPayload};
 use super::queue_io::input_owner::{held_watch, pump};
 use crate::config::TestRuntimeRootGuard;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind};
 use crate::services::discord::router::message_handler::{OwnerTurn, owner_drive_for_test};
 use crate::services::discord::turn_completion_events::{self, TurnCompletionPhase};
@@ -55,7 +55,11 @@ mod claude_transcript_tests {
     }
 
     fn capture(channel: u64, transcript: &TranscriptRig) -> Capture {
-        let capture = Capture::new(channel, WitnessSample::at("herdr", CLAUDE_IDLE));
+        claude_capture(channel, transcript, WitnessSample::at("herdr", CLAUDE_IDLE))
+    }
+
+    fn claude_capture(channel: u64, transcript: &TranscriptRig, sample: WitnessSample) -> Capture {
+        let capture = Capture::new(channel, sample);
         SAMPLES
             .lock()
             .unwrap()
@@ -66,6 +70,73 @@ mod claude_transcript_tests {
             path: transcript.path.clone(),
         });
         capture
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn background_task_lease_releases_only_after_foreground_ends() {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+
+        const WAITING: &str = concat!(
+            "Done\n✻ Waiting for 1 background agent to finish\n",
+            "────────────────────────────────────────────────────\n❯ \n",
+            "────────────────────────────────────────────────────\n",
+            "  🤖 Opus(H) │ 7% │ MCP: 2\n",
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+        );
+        let _root = TestRuntimeRootGuard::with_isolated_config();
+        for (channel, host) in [(84_352, "herdr"), (84_353, "tmux")] {
+            let transcript = TranscriptRig::new();
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&transcript.path)
+                .unwrap();
+            let mut append = |rows: &[serde_json::Value]| {
+                for row in rows {
+                    let mut row = row.clone();
+                    row["sessionId"] = json!(transcript.ctx.expected_native_session_id);
+                    writeln!(file, "{row}").unwrap();
+                }
+            };
+            append(&[
+                json!({"type":"user","message":{"content":"Start an agent and summarize"}}),
+                json!({"type":"assistant","message":{"content":[
+                    {"type":"tool_use","id":"task","name":"Task","input":{"run_in_background":true}}
+                ]}}),
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"task","content":"launched"}]},
+                    "toolUseResult":{"status":"async_launched","isAsync":true,"agentId":"child"}}),
+                json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read"}]}}),
+            ]);
+            let rig = Rig::open(channel, ProviderKind::Claude, None, true).await;
+            let capture =
+                claude_capture(channel, &transcript, WitnessSample::at(host, CLAUDE_IDLE));
+            rig.lease(Some(OLD_MESSAGE)).await;
+            let mut events = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
+            rig.hold().await;
+
+            step(BOUND).await;
+            rig.kept().await;
+            assert_eq!(
+                tui_turn_state::provider_tool_calls(&ProviderKind::Claude, &transcript.path),
+                ToolCalls::Open
+            );
+            append(&[
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"data"}]}}),
+                json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"Done"}]}}),
+                json!({"type":"system","subtype":"turn_duration","durationMs":1}),
+                json!({"type":"mode","mode":"default"}),
+                json!({"type":"permission-mode","mode":"default"}),
+                json!({"type":"assistant","isSidechain":true,"agentId":"child","message":{"content":[
+                    {"type":"tool_use","id":"child-tool","name":"Read"}
+                ]}}),
+            ]);
+            capture.next([WitnessSample::at(host, WAITING)]);
+            step(RETRY).await;
+            step(LOOK).await;
+            step(LOOK).await;
+            rig.accept(&mut events).await;
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -171,10 +242,10 @@ mod claude_transcript_tests {
 mod restart_notice_tests {
     use super::{
         BOUND, CLAUDE_DRAFT, CLAUDE_IDLE, CLAUDE_MODAL, Capture, FRONT_MESSAGE, INPUT, Logs,
-        OLD_MESSAGE, RETRY, Rig, WitnessSample, step, three_looks, until, until_async,
+        OLD_MESSAGE, RETRY, Rig, Transcript, WitnessSample, step, three_looks, until, until_async,
     };
     use crate::config::TestRuntimeRootGuard;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::turn_completion_events;
     use crate::services::provider::ProviderKind;
     use serenity::model::id::ChannelId;
@@ -677,7 +748,13 @@ mod restart_notice_tests {
     fn hold_bound_target_restart_waiting_notice_persistent_dedupe_pg() {
         let _root = TestRuntimeRootGuard::with_isolated_config();
         let channel = 84_342;
-        let capture = Capture::new(channel, WitnessSample::at("herdr", CLAUDE_DRAFT));
+        let capture = Capture::new(
+            channel,
+            WitnessSample {
+                transcript: Transcript::Open,
+                ..WitnessSample::at("herdr", CLAUDE_DRAFT)
+            },
+        );
         let runtime = || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -712,7 +789,7 @@ mod restart_notice_tests {
             let waiting = notice_rows(&pool, rig.channel).await;
             assert_eq!(waiting.len(), 1, "{waiting:?}");
             assert_eq!(waiting[0].1, "hold_bound.waiting");
-            assert!(waiting[0].2.contains("화면 초안"), "{waiting:?}");
+            assert!(waiting[0].2.contains("작업 중"), "{waiting:?}");
             assert!(waiting[0].3, "{waiting:?}");
             drop(rig);
             pool.close().await;
@@ -720,7 +797,10 @@ mod restart_notice_tests {
         });
         drop(first);
 
-        capture.next([WitnessSample::at("herdr", CLAUDE_MODAL)]);
+        capture.next([WitnessSample {
+            transcript: Transcript::Open,
+            ..WitnessSample::at("herdr", CLAUDE_MODAL)
+        }]);
         runtime().block_on(async {
             let pool = db.connect_and_migrate().await;
             let rig = Rig::open(channel, ProviderKind::Claude, Some(pool.clone()), false).await;
@@ -740,10 +820,10 @@ mod restart_notice_tests {
                 || async {
                     !notice_rows(&pool, rig.channel).await.is_empty()
                         && logs.read().lines().any(|line| {
-                            line.contains("input_hold_bound_waiting") && line.contains("modal")
+                            line.contains("input_hold_bound_waiting") && line.contains("running")
                         })
                 },
-                "the restarted actor did not enqueue the modal waiting notice",
+                "the restarted actor did not enqueue the running-turn waiting notice",
             )
             .await;
             assert_eq!(notice_rows(&pool, rig.channel).await, first_waiting);
@@ -786,8 +866,6 @@ const CLAUDE_IDLE: &str = "Done\n\n───────────────
 const CLAUDE_DRAFT: &str = "Done\n\n────────────────────────────────────────────────────\n❯ unsent draft\n────────────────────────────────────────────────────\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)";
 const CLAUDE_MODAL: &str = "Do you want to proceed?\n❯ 1. Yes\nEnter to confirm\n\n────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)";
 const CODEX_IDLE: &str = "\n› \n\n  90% context left\n";
-const CODEX_DRAFT: &str = "\n› unsent draft\n\n  90% context left\n";
-const CODEX_MODAL: &str = "\n› \n\n  90% context left\nq close\n";
 const CODEX_IMAGE: &str = "Fixture output\n\n  [Image #1]\n\n› \n\n  90% context left\n";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1275,21 +1353,6 @@ async fn claude_waiting(channel: u64, sample: WitnessSample, reason: &str) {
 }
 
 #[tokio::test]
-async fn hold_bound_target_draft_does_not_release_and_notices_once_pg() {
-    claude_waiting(
-        84_302,
-        WitnessSample::at("herdr", CLAUDE_DRAFT),
-        "화면 초안",
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn hold_bound_target_modal_does_not_release_and_notices_once_pg() {
-    claude_waiting(84_303, WitnessSample::at("herdr", CLAUDE_MODAL), "모달").await;
-}
-
-#[tokio::test]
 async fn hold_bound_target_running_idle_screen_open_transcript_notices_once_pg() {
     claude_waiting(
         84_304,
@@ -1303,44 +1366,35 @@ async fn hold_bound_target_running_idle_screen_open_transcript_notices_once_pg()
 }
 
 #[tokio::test(start_paused = true)]
-async fn hold_bound_target_image_draft_codex_hosts_preserve_each_screen_blocker() {
-    use crate::services::codex_tui::busy_inject::screen::{self, Composer};
-
+async fn hold_bound_target_ended_transcript_releases_with_unread_or_missing_capture() {
     let _root = TestRuntimeRootGuard::with_isolated_config();
-    let image = screen::read(CODEX_IMAGE);
-    assert_eq!(image.composer, Composer::Empty);
-    assert!(image.attachments, "image must be visible apart from text");
-    assert!(screen::delivery_veto(CODEX_IMAGE).is_none());
-    let mut number = 84_310;
-    for host in ["herdr", "tmux"] {
-        for (kind, text) in [
-            ("draft", CODEX_DRAFT),
-            ("modal", CODEX_MODAL),
-            ("image", CODEX_IMAGE),
-        ] {
-            number += 1;
-            let rig = Rig::open(number, ProviderKind::Codex, None, true).await;
-            let capture = Capture::new(number, WitnessSample::at(host, text));
-            let original = rig.lease(Some(OLD_MESSAGE)).await;
-            let mut events = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
-            rig.hold().await;
-            step(BOUND).await;
-            step(RETRY).await;
-            step(RETRY).await;
-            assert_eq!(capture.reads(), 3, "{host}/{kind}");
-            rig.kept().await;
-            assert!(
-                original.matches_episode_nonce(rig.row().unwrap().turn_nonce.as_deref()),
-                "{host}/{kind}"
-            );
-            assert!(events.try_recv().is_err(), "{host}/{kind}");
-
-            capture.next([WitnessSample::at(host, CODEX_IDLE)]);
-            step(RETRY).await;
-            three_looks().await;
-            rig.accept(&mut events).await;
-            assert_eq!(capture.reads(), 6, "{host}/{kind}");
-        }
+    let cases = [
+        (84_311, ProviderKind::Claude, "herdr", None),
+        (
+            84_312,
+            ProviderKind::Claude,
+            "tmux",
+            Some("unrecognized status"),
+        ),
+        (84_313, ProviderKind::Codex, "herdr", Some(CODEX_IMAGE)),
+        (84_314, ProviderKind::Codex, "tmux", None),
+    ];
+    for (channel, provider, host, body) in cases {
+        let rig = Rig::open(channel, provider, None, true).await;
+        let capture = Capture::new(
+            channel,
+            WitnessSample {
+                capture: body,
+                ..WitnessSample::at(host, CODEX_IDLE)
+            },
+        );
+        rig.lease(Some(OLD_MESSAGE)).await;
+        let mut events = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
+        rig.hold().await;
+        step(BOUND).await;
+        three_looks().await;
+        rig.accept(&mut events).await;
+        assert_eq!(capture.reads(), 3, "{host}");
     }
 }
 
@@ -1480,23 +1534,13 @@ fn hold_bound_target_restart_reopens_the_clock_from_zero() {
 async fn hold_bound_target_flicker_each_unknown_requires_three_new_idle_reads() {
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let idle = WitnessSample::at("tmux", CODEX_IDLE);
-    for (number, unknown) in [
-        (
-            84_330,
-            WitnessSample {
-                capture: None,
-                ..idle
-            },
-        ),
-        (
-            84_331,
-            WitnessSample {
-                transcript: Transcript::Unknown,
-                ..idle
-            },
-        ),
-        (84_332, WitnessSample::at("tmux", "composer missing")),
-    ] {
+    for (number, unknown) in [(
+        84_331,
+        WitnessSample {
+            transcript: Transcript::Unknown,
+            ..idle
+        },
+    )] {
         let rig = Rig::open(number, ProviderKind::Codex, None, true).await;
         let capture = Capture::new(number, idle);
         capture.next([idle, unknown, idle, idle, idle]);

@@ -253,7 +253,7 @@ async fn routine_receipt_survives_reset_and_starts_one_provider_turn_pg() {
             agent_id: Some(agent.into()),
             fallback_agent_id: None,
             max_retries: Some(0),
-            script_ref: "receipt.js".into(),
+            script_ref: Some("receipt.js".into()),
             name: "family-morning-briefing-with-a-label-longer-than-forty-four-bytes".into(),
             status: None,
             execution_strategy: "fresh".into(),

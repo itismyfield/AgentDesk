@@ -58,7 +58,13 @@ impl SnapshotV2 {
         self.owe(input.original.message_id, origins, outcome, at_ms);
     }
 
-    fn owe(&mut self, message_id: u64, origins: Vec<String>, outcome: TerminalOutcome, at: u64) {
+    pub(super) fn owe(
+        &mut self,
+        message_id: u64,
+        origins: Vec<String>,
+        outcome: TerminalOutcome,
+        at: u64,
+    ) {
         let owed = (self.owed_drop_receipts.iter()).any(|o| o.message_id == message_id);
         if origins.is_empty() || owed {
             return;
@@ -137,7 +143,8 @@ pub fn waiting_origin(
             let live = match b.at {
                 BindAt::Queued { index, .. } => index < len,
                 BindAt::Settled { .. } => false,
-                BindAt::Opaque | BindAt::Attempt { .. } => true,
+                BindAt::Opaque => !snapshot.closes_opaque_bind(&b.receipt),
+                BindAt::Attempt { .. } => true,
             };
             live && origins_of(b).any(|id| id == origin)
         });

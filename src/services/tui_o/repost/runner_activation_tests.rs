@@ -8,7 +8,7 @@ use sqlx::PgPool;
 
 use super::admission_tests::{BOT, CHANNEL};
 use super::repost_probe::Fake;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::repost::dispatch::{DispatchPermit, RepostWriter};
 use crate::services::tui_o::repost::io::probe::ProbeRead;
@@ -41,6 +41,7 @@ impl Writer {
             .unwrap();
         store
             .init_fixture_channel(&Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel: CHANNEL,
                 sources: Vec::new(),
@@ -69,6 +70,7 @@ impl Writer {
         let serial = self.store.ledger().next_serial();
         self.store
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
                 local_retry: None,

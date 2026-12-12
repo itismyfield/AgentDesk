@@ -8,7 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::herdr_launch::workspace_marker;
 
-pub fn spawn(pool: PgPool, node: Option<String>, minutes: Option<u64>) {
+pub fn spawn(pool: PgPool, node: Option<String>, idle_for: Duration) {
     let (Some(node), Some(root), false) = (
         node,
         crate::config::runtime_root(),
@@ -16,7 +16,6 @@ pub fn spawn(pool: PgPool, node: Option<String>, minutes: Option<u64>) {
     ) else {
         return;
     };
-    let idle_for = Duration::from_secs(minutes.unwrap_or(60).saturating_mul(60));
     let root = root.display().to_string();
     crate::services::resident_loops::spawn_resident("herdr_idle_workspaces", async move {
         loop {

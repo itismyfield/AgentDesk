@@ -177,21 +177,58 @@ pub async fn channel_key(
     let row = current_row(pool, &shared.token_hash, provider, channel)
         .await
         .ok()?;
+    Some(prefer_current(shared, provider, channel, row.as_ref(), preferred).await)
+}
+
+/// A verified thread may propose a name without a registered channel binding. Its selected
+/// locator must still be free or resolve to the current row for this exact channel identity.
+pub async fn verified_thread_key(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: u64,
+    preferred: String,
+) -> Option<String> {
+    let pool = shared.pg_pool.as_ref()?;
+    let row = current_row(pool, &shared.token_hash, provider, channel)
+        .await
+        .ok()?;
+    let key = prefer_current(shared, provider, channel, row.as_ref(), preferred).await;
+    let parsed = super::session_identity::SessionIdentity::parse(&key)?;
+    if parsed.namespaced
+        && (parsed.provider_from_key.as_deref() != Some(provider.as_str())
+            || parsed.token_hash.as_deref() != Some(shared.token_hash.as_str()))
+    {
+        return None;
+    }
+    let expected = row.filter(|(_, primary)| primary == &key);
+    let located = resolve_session_row_pg(pool, Some(&key), None, None)
+        .await
+        .ok()?;
+    (located == expected).then_some(key)
+}
+
+async fn prefer_current(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: u64,
+    row: Option<&(i64, String)>,
+    preferred: String,
+) -> String {
     let Some((id, primary)) = row else {
-        return Some(preferred);
+        return preferred;
     };
     #[cfg(unix)]
     if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         && super::host_defer_gate::configured_refusal(shared, provider, channel)
             .await
             .is_none()
-        && unix::observe_old(id, &primary, channel)
+        && unix::observe_old(*id, primary, channel)
     {
-        return Some(preferred);
+        return preferred;
     }
     #[cfg(not(unix))]
-    let _ = id;
-    Some(primary)
+    let _ = (shared, provider, channel, id);
+    primary.clone()
 }
 
 pub(super) async fn origin_deferred(

@@ -2,6 +2,7 @@
 //! cleared notice once with one warning, and leave the channel cleared for every later reader.
 #![cfg(unix)]
 
+use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -46,7 +47,7 @@ enum Fault {
     ExternalMeta,
     Publish(usize),
     Boundary(Trap),
-    StopRefused,
+    ActiveMarker(&'static str),
 }
 
 impl Fault {
@@ -56,13 +57,14 @@ impl Fault {
             Self::Boundary(Trap::First) => Some(LANDED),
             Self::MarkerRemoval { .. } | Self::Publish(_) | Self::Boundary(_) => Some(FAILED),
             Self::UnreadableSnapshot => Some(FAILED),
-            Self::StopRefused => Some(STOP),
+            Self::ActiveMarker("unknown") => Some(STOP),
+            Self::ActiveMarker(_) => None,
             Self::Clean | Self::CorruptMarker | Self::CorruptSnapshot | Self::ExternalMeta => None,
         }
     }
 }
 
-const FAULTS: [Fault; 13] = [
+const FAULTS: [Fault; 15] = [
     Fault::Clean,
     Fault::CorruptMarker,
     Fault::MarkerRemoval {
@@ -84,7 +86,9 @@ const FAULTS: [Fault; 13] = [
     Fault::Publish(2),
     Fault::Boundary(Trap::First),
     Fault::Boundary(Trap::Every),
-    Fault::StopRefused,
+    Fault::ActiveMarker("unknown"),
+    Fault::ActiveMarker("tmux"),
+    Fault::ActiveMarker("herdr"),
 ];
 
 /// An Antigravity runtime on PostgreSQL whose Discord REST calls land in a recorder.
@@ -93,7 +97,7 @@ struct Rig {
     ctx: serenity::Context,
     data: Data,
     pool: sqlx::PgPool,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     gateway: tokio::task::JoinHandle<()>,
     _root: crate::config::TestRuntimeRootGuard,
 }
@@ -184,13 +188,12 @@ impl Rig {
             assert!(mailbox.enqueue(input, self.persistence()).await.enqueued);
         }
         let mut token = None;
-        if matches!(fault, Fault::StopRefused) {
+        if let Fault::ActiveMarker(kind) = fault {
             let active = Arc::new(CancelToken::new());
-            // A tmux name whose host marker says Herdr: the stop's host is refused.
-            let name = format!("adk-clear-entry-herdr-{n}");
-            let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+            let name = format!("adk-clear-entry-{kind}-{n}");
+            let marker = session_host::session_temp_path(&name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-            std::fs::write(marker, "herdr").unwrap();
+            std::fs::write(marker, kind).unwrap();
             active.bind_unmanaged_session_name(&name);
             let owner = UserId::new(OWNER);
             let start = crate::services::discord::mailbox_try_start_turn;
@@ -222,7 +225,7 @@ impl Rig {
             }
             Fault::Publish(times) => fail_queue_saves(channel, times),
             Fault::Boundary(trap) => trap_boundary_writes(&self.pool, trap).await,
-            Fault::Clean | Fault::StopRefused => {}
+            Fault::Clean | Fault::ActiveMarker(_) => {}
         }
         (channel, token)
     }
@@ -321,7 +324,7 @@ async fn run_matrix(entry: Entry) {
         // The queued input waits; the dequeued one is starting and an active turn's is running.
         let count = match fault {
             Fault::CorruptMarker => "대기 메시지 수를 확인하지 못했어요.".to_string(),
-            Fault::StopRefused => "대기 메시지 2건을 비웠어요.".to_string(),
+            Fault::ActiveMarker(_) => "대기 메시지 2건을 비웠어요.".to_string(),
             _ => "대기 메시지 1건을 비웠어요.".to_string(),
         };
         let notice = format!("{SESSION_CLEARED_RESPONSE}\n{count}");
@@ -1460,7 +1463,7 @@ async fn discord_audit_spool_handles_corrupt_utf8_pool_timeout_and_host_alias_pg
     use std::time::{Duration, Instant};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = OWNER.to_string();
 
@@ -1614,7 +1617,7 @@ async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
     await_within(
         async {
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let admin = db.connect_and_migrate().await;
             let mut url = url::Url::parse(&db.database_url).unwrap();
             let role = url.path().trim_start_matches('/').to_owned();

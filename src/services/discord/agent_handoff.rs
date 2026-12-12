@@ -355,10 +355,9 @@ fn resolve_agent_handoff_turn_target(
         }
     };
 
-    let Some(channel_id_num) =
-        crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&channel_id)
-            .or_else(|| channel_id.parse::<u64>().ok())
-            .filter(|id| *id > 0)
+    let Some(channel_id_num) = crate::config::resolve_channel_alias(&channel_id)
+        .or_else(|| channel_id.parse::<u64>().ok())
+        .filter(|id| *id > 0)
     else {
         return Err(AgentHandoffError::internal(format!(
             "agent {to_agent_id} {} channel is invalid: {channel_id}",
@@ -528,20 +527,6 @@ fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
     }
 
     AgentHandoffError::upstream(status, body)
-}
-
-fn parse_health_status_code(status: &str) -> StatusCode {
-    match status {
-        "200 OK" => StatusCode::OK,
-        "400 Bad Request" => StatusCode::BAD_REQUEST,
-        "403 Forbidden" => StatusCode::FORBIDDEN,
-        "404 Not Found" => StatusCode::NOT_FOUND,
-        "422 Unprocessable Entity" => StatusCode::UNPROCESSABLE_ENTITY,
-        "500 Internal Server Error" => StatusCode::INTERNAL_SERVER_ERROR,
-        "502 Bad Gateway" => StatusCode::BAD_GATEWAY,
-        "503 Service Unavailable" => StatusCode::SERVICE_UNAVAILABLE,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
 }
 
 fn extract_discord_status(detail: &str) -> Option<u16> {
@@ -984,7 +969,7 @@ mod tests {
     async fn delegation_records_the_picked_channel_before_its_turn_starts_pg() {
         use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
         use crate::services::agents::delegation::{HandoffOrigin, handoff_origin};
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         seed_agent(&pool, "sec", Some("7100001"), None).await;
         seed_agent(&pool, "worker", Some("7100011"), Some("7100012")).await;

@@ -491,7 +491,7 @@ exit 0
             let channel = ChannelId::new(6_284_100 + case);
             let tmux = CLAUDE.build_tmux_session_name(&format!("i6284-harness-{case}"));
             let path = format!("{root}/transcript-{case}.jsonl");
-            let generation = crate::services::tmux_common::session_temp_path(&tmux, "generation");
+            let generation = crate::services::session_host::session_temp_path(&tmux, "generation");
             std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
             std::fs::write(&generation, "harness-generation").unwrap();
             std::fs::write(&path, seed).unwrap();
@@ -673,7 +673,7 @@ exit 0
             }))
             .unwrap();
             context::PreparedIncarnation::create(binding.clone()).unwrap();
-            let nonce = crate::services::tmux_common::session_temp_path(&self.tmux, "spawn_nonce");
+            let nonce = crate::services::session_host::session_temp_path(&self.tmux, "spawn_nonce");
             std::fs::write(nonce, &binding.execution_nonce).unwrap();
             let seed = std::fs::read_to_string(&self.path).unwrap();
             let first = json!({"type": "mode", "sessionId": native});

@@ -1,6 +1,6 @@
 //! Output-origin fixtures other custody tests share: a staged delivery whose origin is sealed.
 use super::*;
-use crate::db::{auto_queue::test_support::TestPostgresDb, intake_outbox as outbox};
+use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
 use crate::services::cluster::intake_router_hook::owner_record::{
     custody, input_start, transfer_owner_in_tx,
 };
@@ -89,14 +89,20 @@ impl FixtureDb {
 }
 
 pub async fn fixture(channel: &str) -> (FixtureDb, PgPool, Origin) {
+    fixture_for_provider(channel, "claude").await
+}
+
+pub async fn fixture_for_provider(channel: &str, provider: &str) -> (FixtureDb, PgPool, Origin) {
     let root = RuntimeRoot::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','custody','claude')")
+    sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','custody',$1)")
+        .bind(provider)
         .execute(&pool)
         .await
         .unwrap();
-    let p = payload(channel, "90001", "gateway");
+    let mut p = payload(channel, "90001", "gateway");
+    p.provider = provider.into();
     let delivery = custody::stage(
         &pool,
         custody::StageRequest {
@@ -120,7 +126,7 @@ pub async fn fixture(channel: &str) -> (FixtureDb, PgPool, Origin) {
         .unwrap()
     );
     let row =
-        outbox::claim_pending_for_target_except(&pool, "executor", "claude", "worker-token", &[])
+        outbox::claim_pending_for_target_except(&pool, "executor", provider, "worker-token", &[])
             .await
             .unwrap()
             .unwrap();

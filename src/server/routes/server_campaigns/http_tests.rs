@@ -1,12 +1,12 @@
 use super::*;
 use crate::{
-    dispatch::test_support::DispatchPostgresTestDb, domain::campaign::model::*,
+    db::dispatch_test_db::DispatchPostgresTestDb, domain::campaign::model::*,
     services::campaign_execution::control::test_support as domain,
 };
 use axum::{
     body::{Body, to_bytes},
     extract::ConnectInfo,
-    http::{Request, header},
+    http::{Request, StatusCode, header},
 };
 use std::sync::Arc;
 use tower::ServiceExt;

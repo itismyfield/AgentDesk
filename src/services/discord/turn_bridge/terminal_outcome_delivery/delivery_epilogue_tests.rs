@@ -3,6 +3,7 @@
 use super::delivery_epilogue::*;
 use super::delivery_epilogue_test_support::*;
 use super::*;
+use crate::services::session_host;
 
 use std::{
     future::Future,
@@ -172,27 +173,37 @@ async fn driver_publish_panic_unwinds_and_leaves_the_watcher_unmarked_5191() {
 
 mod rest_delivery_tests;
 
-/// A /stop on a listed channel's TUI turn drops only the Legacy placeholder: the cancelled
-/// partial body is O's, so no replace carries it, while an unlisted channel still shows it.
+/// Cancellation settles a TUI turn without publishing its partial body, regardless of adoption.
 #[tokio::test]
 async fn o_delegated_cancelled_partial_body_is_not_replaced() {
-    for delegated in [false, true] {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{
+        ClaudeTui, CodexTui, ProcessBackend,
+    };
+    use crate::services::discord::{inflight, outbound::delivery_record};
+
+    for (provider, kind, delegated) in [
+        (ProviderKind::Claude, ClaudeTui, false),
+        (ProviderKind::Codex, CodexTui, false),
+        (ProviderKind::Claude, ClaudeTui, true),
+        (ProviderKind::Codex, CodexTui, true),
+        (ProviderKind::Claude, ProcessBackend, false),
+    ] {
         let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-        driver.inflight.runtime_kind =
-            Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
-        crate::services::discord::inflight::save_inflight_state(&driver.inflight)
-            .expect("seed the TUI-kind row");
-        let listed = if delegated {
-            vec![(
-                driver.inflight.channel_id,
-                crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-            )]
-        } else {
-            Vec::new()
-        };
-        let _o = crate::services::tui_o::cutover::test_override::force_channels(&listed);
-        let (mut ctx, state) = driver.parts();
+        let channel = driver.inflight.channel_id;
+        let tui = kind != ProcessBackend;
+        driver.inflight.provider = provider.as_str().to_owned();
+        driver.inflight.runtime_kind = Some(kind);
+        if !tui {
+            driver.inflight.tmux_session_name = None;
+        }
+        inflight::save_inflight_state(&driver.inflight).expect("seed the active turn");
+        let listed = [(channel, kind)];
+        let listed = if delegated { &listed[..] } else { &[] };
+        let _o = crate::services::tui_o::cutover::test_override::force_channels(listed);
+        let (mut ctx, mut state) = driver.parts();
         ctx.cancelled = true;
+        ctx.tmux_last_offset = tui.then_some(64);
+        state.provider = provider.clone();
         let output =
             tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))
                 .await
@@ -200,8 +211,16 @@ async fn o_delegated_cancelled_partial_body_is_not_replaced() {
         let observed = driver.observations();
         let shown = driver.published_bodies.lock().unwrap().clone();
         let body_shown = shown.iter().any(|body| body.contains(DRIVER_BODY));
-        assert_eq!(body_shown, !delegated, "delegated={delegated}: {shown:?}");
-        if delegated {
+        assert_eq!(
+            body_shown, !tui,
+            "{kind:?}, delegated={delegated}: {shown:?}"
+        );
+        assert!(crate::services::provider::cancel_requested(Some(
+            &output.cancel_token
+        )));
+        assert!(output.status_panel_terminal_committed);
+        assert!(!output.preserve_inflight_for_cleanup_retry);
+        if tui {
             let writes = observed.iter().filter(|o| {
                 matches!(
                     o.call,
@@ -213,7 +232,14 @@ async fn o_delegated_cancelled_partial_body_is_not_replaced() {
                 observed.iter().any(|o| o.call == DriverCall::Delete),
                 "the Legacy placeholder is dropped; observed={observed:?}"
             );
-            assert!(!output.preserve_inflight_for_cleanup_retry);
+            assert_eq!(output.response_sent_offset, 0);
+            let record = delivery_record::read_record(&provider, channel).unwrap_or_default();
+            assert!(record.delivered_frontier.is_none() && record.confirmed_deliveries.is_empty());
+        }
+        #[cfg(unix)]
+        {
+            rowless_receipt_tests::run_postlude(&driver, output, false, true).await;
+            assert!(inflight::load_inflight_state_read_only(&provider, channel).is_none());
         }
     }
 }
@@ -237,7 +263,7 @@ async fn a_stopped_turn_on_another_host_keeps_its_inflight_row() {
         let (mut ctx, state) = driver.parts();
         ctx.cancelled = true;
         let name = format!("p6asb-epilogue-{host}");
-        let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let marker = session_host::session_temp_path(&name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(&marker);
         if host == "herdr" {

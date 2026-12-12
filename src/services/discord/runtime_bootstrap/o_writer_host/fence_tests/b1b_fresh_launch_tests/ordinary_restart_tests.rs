@@ -118,6 +118,7 @@ async fn restart_with_binding(
     let era = store
         .begin_fixture_era(&[CANARY_CHANNEL], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![InitSource {
@@ -159,6 +160,7 @@ async fn restart_with_binding(
     let mut channel = store.open_channel(&era, CANARY_CHANNEL).unwrap().unwrap();
     let anchor_id = channel.ledger().anchor();
     let prepared = |serial, local_retry| LedgerEntry::Prepared {
+        tool_card_members: Vec::new(),
         reply_to: None,
         notice_origin: None,
         serial,

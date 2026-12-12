@@ -10,6 +10,7 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
+use crate::services::channel_roles::{RegisteredChannelBinding, channels_owned_by_other_providers};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
@@ -179,8 +180,26 @@ fn insert_configured_catch_up_candidate(
 fn collect_catch_up_channel_candidates(
     dir: &Path,
     provider: &ProviderKind,
+    bindings: Vec<RegisteredChannelBinding>,
 ) -> BTreeMap<u64, CatchUpChannelCandidate> {
+    let (candidates, configured_added) =
+        collect_catch_up_channel_candidates_with_bindings(dir, provider, bindings);
+    if configured_added > 0 {
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        tracing::info!(
+            "  [{ts}] 🔍 catch-up: added {configured_added} configured channel(s) without checkpoint for recent-message scan"
+        );
+    }
+    candidates
+}
+
+fn collect_catch_up_channel_candidates_with_bindings(
+    dir: &Path,
+    provider: &ProviderKind,
+    bindings: Vec<RegisteredChannelBinding>,
+) -> (BTreeMap<u64, CatchUpChannelCandidate>, usize) {
     let mut candidates = BTreeMap::new();
+    let excluded = channels_owned_by_other_providers(&bindings, provider.as_str());
 
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -192,13 +211,15 @@ fn collect_catch_up_channel_candidates(
                 .and_then(|name| name.parse::<u64>().ok())
                 .filter(|id| *id != 0)
             {
-                insert_configured_catch_up_candidate(
-                    &mut candidates,
-                    provider,
-                    provider,
-                    channel_id,
-                    None,
-                );
+                if !excluded.contains(&channel_id) {
+                    insert_configured_catch_up_candidate(
+                        &mut candidates,
+                        provider,
+                        provider,
+                        channel_id,
+                        None,
+                    );
+                }
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
@@ -207,6 +228,9 @@ fn collect_catch_up_channel_candidates(
             let Ok(channel_id_raw) = stem.parse::<u64>() else {
                 continue;
             };
+            if excluded.contains(&channel_id_raw) {
+                continue;
+            }
             let Ok(last_id_str) = fs::read_to_string(&path) else {
                 continue;
             };
@@ -227,7 +251,7 @@ fn collect_catch_up_channel_candidates(
     }
 
     let mut configured_added = 0usize;
-    for binding in settings::list_registered_channel_bindings() {
+    for binding in bindings {
         if insert_configured_catch_up_candidate(
             &mut candidates,
             provider,
@@ -239,14 +263,7 @@ fn collect_catch_up_channel_candidates(
         }
     }
 
-    if configured_added > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🔍 catch-up: added {configured_added} configured channel(s) without checkpoint for recent-message scan"
-        );
-    }
-
-    candidates
+    (candidates, configured_added)
 }
 
 /// #1227: page size for catch-up REST fetch. Bumped from 10 → 50 because the
@@ -428,15 +445,88 @@ struct SweepContext<'a, A: CatchUpDiscordApi + ?Sized> {
     scan_instant: Instant,
     max_age: std::time::Duration,
     current_bot_user_id: Option<u64>,
+    foreign_channels: HashSet<u64>,
 }
 
+#[derive(Default)]
 struct SweepState {
+    unowned_channels: HashSet<ChannelId>,
+    // Phase two reuses retry budgets consumed in phase one.
     consumed_retry_states_this_cycle: HashMap<ChannelId, CatchUpRetryState>,
+    // An incomplete Recent scan blocks later settlement across the unread gap.
     incomplete_recent_channels: HashSet<ChannelId>,
     ttl_retired_channels: HashSet<ChannelId>,
     // Open barriers bound phase 2's durable write and every retry cursor.
     open_barriers: HashMap<ChannelId, RetainedBarrier>,
     phase1_read_through: HashMap<ChannelId, u64>,
+}
+
+fn insert_retry_candidates<A: CatchUpDiscordApi + ?Sized>(
+    deps: &CatchUpDeps<'_, A>,
+    foreign_channels: &HashSet<u64>,
+    candidates: &mut BTreeMap<u64, CatchUpChannelCandidate>,
+) {
+    let CatchUpDeps {
+        shared,
+        retry_checkpoints,
+        pending_retry_channels,
+        ..
+    } = *deps;
+    for channel_id in retry_checkpoints
+        .keys()
+        .copied()
+        .chain(pending_retry_channels.iter().copied())
+        .chain(
+            shared
+                .catch_up_retry_pending
+                .iter()
+                .filter(|entry| entry.is_exhausted_hold())
+                .map(|entry| *entry.key()),
+        )
+        .chain(
+            shared
+                .catch_up_scan_in_progress
+                .iter()
+                .filter(|slot| slot.1.is_some())
+                .map(|slot| *slot.key()),
+        )
+    {
+        if o_threads::has_foreign_owner(foreign_channels, channel_id) {
+            continue;
+        }
+        candidates
+            .entry(channel_id.get())
+            .or_insert_with(|| CatchUpChannelCandidate {
+                channel_id,
+                fallback_name: None,
+                checkpoint_path: None,
+                disk_checkpoint: None,
+            });
+    }
+}
+
+fn retire_unowned_candidate(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    candidate: &CatchUpChannelCandidate,
+    mut channel_scan: retry_state::CatchUpChannelScan<'_>,
+) {
+    channel_scan.discard_retry();
+    let channel_id = candidate.channel_id;
+    shared.last_message_ids.remove(&channel_id);
+    shared.catch_up_retry_pending.remove(&channel_id);
+    scan_progress::remove(provider, channel_id);
+    let canonical_path = runtime_store::last_message_root().map(|root| {
+        root.join(provider.as_str())
+            .join(format!("{channel_id}.txt"))
+    });
+    if let Some(path) = candidate
+        .checkpoint_path
+        .as_deref()
+        .or(canonical_path.as_deref())
+    {
+        let _ = fs::remove_file(path);
+    }
 }
 
 async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_, A>) {
@@ -477,50 +567,23 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         tracing::info!("  [{ts}] 🧹 catch-up: pruned {pruned} stale checkpoint(s) (>10min old)");
     }
 
-    let mut candidates = collect_catch_up_channel_candidates(&dir, provider);
-    for channel_id in retry_checkpoints
-        .keys()
-        .copied()
-        .chain(pending_retry_channels.iter().copied())
-        .chain(
-            shared
-                .catch_up_retry_pending
-                .iter()
-                .filter(|entry| entry.is_exhausted_hold())
-                .map(|entry| *entry.key()),
-        )
-        .chain(
-            shared
-                .catch_up_scan_in_progress
-                .iter()
-                .filter(|slot| slot.1.is_some())
-                .map(|slot| *slot.key()),
-        )
-    {
-        candidates
-            .entry(channel_id.get())
-            .or_insert_with(|| CatchUpChannelCandidate {
-                channel_id,
-                fallback_name: None,
-                checkpoint_path: None,
-                disk_checkpoint: None,
-            });
-    }
-    o_threads::collect(api, shared, provider, &mut candidates).await;
+    let bindings = settings::list_registered_channel_bindings();
+    let foreign_channels = channels_owned_by_other_providers(&bindings, provider.as_str());
+    let mut candidates = collect_catch_up_channel_candidates(&dir, provider, bindings);
+    insert_retry_candidates(&deps, &foreign_channels, &mut candidates);
+    candidates.retain(|_, candidate| {
+        if !o_threads::has_foreign_owner(&foreign_channels, candidate.channel_id) {
+            return true;
+        }
+        if let Some(scan) = try_channel_scan(shared, candidate.channel_id, None) {
+            retire_unowned_candidate(shared, provider, candidate, scan);
+        }
+        false
+    });
+    o_threads::collect(api, shared, provider, &foreign_channels, &mut candidates).await;
     if candidates.is_empty() {
         return;
     }
-
-    // #4156: phase-1 CONSUMES (removes) each channel's pending retry entry
-    // before scanning, so by the time phase-2 runs later in the same cycle the
-    // Deferred budget no longer lives in the pending map. Stash the consumed
-    // state per channel here so phase-2's re-arm can recover the accumulated
-    // budget instead of resetting it to 1 (which would leave phase-2-origin
-    // defers in an unbounded, unlogged re-arm cycle).
-    let consumed_retry_states_this_cycle: HashMap<ChannelId, CatchUpRetryState> = HashMap::new();
-    // Phase 2 must not bypass an incomplete unbounded Recent scan and persist a
-    // newer recovery across the same unknown lower gap.
-    let incomplete_recent_channels: HashSet<ChannelId> = HashSet::new();
 
     let context = SweepContext {
         deps: CatchUpDeps {
@@ -535,14 +598,9 @@ async fn run_catch_up_sweep<A: CatchUpDiscordApi + ?Sized>(deps: CatchUpDeps<'_,
         scan_instant,
         max_age,
         current_bot_user_id,
+        foreign_channels,
     };
-    let mut state = SweepState {
-        consumed_retry_states_this_cycle,
-        incomplete_recent_channels,
-        ttl_retired_channels: HashSet::new(),
-        open_barriers: HashMap::new(),
-        phase1_read_through: HashMap::new(),
-    };
+    let mut state = SweepState::default();
     phase1_sweep::run(&context, &candidates, &mut state).await;
     phase2_sweep::run(&context, &candidates, &mut state).await;
     let SweepState {
@@ -588,6 +646,8 @@ mod catch_up_recovery_tests {
         run_catch_up_sweep, should_pace_before_scan,
         take_catch_up_retry_checkpoint_after_queue_drain,
     };
+    use crate::config::snapshot_reader_support::{Fixture, isolated};
+    use crate::services::channel_roles::RegisteredChannelBinding;
     use crate::services::turn_orchestrator::{
         Intervention, InterventionMode, MAX_INTERVENTIONS_PER_CHANNEL,
     };
@@ -639,6 +699,7 @@ mod catch_up_recovery_tests {
 
         async fn resolve_runtime_channel_binding_status(
             &self,
+            _provider: &ProviderKind,
             _channel_id: ChannelId,
         ) -> RuntimeChannelBindingStatus {
             self.binding_status
@@ -811,6 +872,77 @@ mod catch_up_recovery_tests {
             catch_up_fetch_mode_for_scan(None, None),
             CatchUpFetchMode::Recent
         );
+    }
+
+    #[test]
+    fn checkpoint_owner_filter_excludes_transferred_files_and_keeps_unbound_threads() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("claude");
+        std::fs::create_dir(&dir).unwrap();
+        let bindings = [101, 102].map(|channel_id| RegisteredChannelBinding {
+            channel_id,
+            owner_provider: ProviderKind::Antigravity,
+            fallback_name: None,
+        });
+        for (txt_channel, sweep_channel) in [(101, 102), (103, 104)] {
+            std::fs::write(dir.join(format!("{txt_channel}.txt")), "9001").unwrap();
+            let sweep = serde_json::json!({
+                "version": 1, "provider": "claude", "channel_id": sweep_channel,
+                "after": 9001, "origin": "observed_frontier"
+            });
+            std::fs::write(
+                dir.join(format!("{sweep_channel}.sweep.json")),
+                sweep.to_string(),
+            )
+            .unwrap();
+        }
+
+        let (candidates, _) = super::collect_catch_up_channel_candidates_with_bindings(
+            &dir,
+            &ProviderKind::Claude,
+            bindings.into(),
+        );
+        assert_eq!(candidates[&103].disk_checkpoint, Some(9001));
+        assert!(
+            candidates.contains_key(&104),
+            "unbound sweep thread is kept"
+        );
+        assert_eq!(
+            candidates.keys().copied().collect::<Vec<_>>(),
+            [103, 104],
+            "transferred channels must be excluded for both checkpoint formats"
+        );
+    }
+
+    #[test]
+    fn checkpoint_owner_filter_skips_transferred_channels_during_bulk_save() {
+        isolated(|| {
+            let fixture = Fixture::new();
+            fixture.write(
+                "agents:\n\
+                 - {id: moved, name: Moved, provider: antigravity, channels: {antigravity: {id: '101'}}}\n\
+                 - {id: local, name: Local, provider: claude, channels: {claude: {id: '102'}}}\n",
+            );
+            let ids = HashMap::from([(101, 9001), (102, 9002), (103, 9003)]);
+            super::runtime_store::save_all_last_message_ids("claude", &ids);
+
+            let dir = fixture.root().join("runtime/last_message/claude");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("102.txt")).unwrap(),
+                "9002"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("103.txt")).unwrap(),
+                "9003"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("101.txt"))
+                    .err()
+                    .map(|error| error.kind()),
+                Some(std::io::ErrorKind::NotFound),
+                "the transferred channel checkpoint must stay absent"
+            );
+        });
     }
 
     #[test]

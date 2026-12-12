@@ -104,11 +104,33 @@ def manifest_path(
     return temporary, path
 
 
+@functools.cache
+def pr_workflow_seed() -> dict:
+    return yaml.safe_load((REPO_ROOT / contract.PR_WORKFLOW).read_text(encoding="utf-8"))
+
+
+def mutation_workflow() -> dict:
+    return copy.deepcopy(pr_workflow_seed())
+
+
 class ManifestContract(unittest.TestCase):
+    def test_both_mutation_paths_share_one_parse_and_preserve_all_shards(self) -> None:
+        pr_workflow_seed.cache_clear()
+
+        def shards():
+            job = mutation_workflow()["jobs"][contract.RELAY_AUTHORITY_MUTATIONS_JOB]
+            return job["strategy"]["matrix"]["shard"]
+
+        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            first = shards()
+            first.pop()
+            self.assertEqual(len(first), 6)
+            self.assertEqual(shards(), list(range(7)))
+        self.assertEqual(parse.call_count, 1)
+
     def test_execution_graph_cannot_skip_contract_lanes(self) -> None:
         lanes, _ = contract.load_active_lanes(REPO_ROOT / contract.DEFAULT_MANIFEST)
-        original = yaml.safe_load((REPO_ROOT / contract.PR_WORKFLOW).read_text(encoding="utf-8"))
-        judge_needs = original["jobs"][contract.JUDGE_JOB]["needs"]
+        judge_needs = pr_workflow_seed()["jobs"][contract.JUDGE_JOB]["needs"]
         mutations = [
             (contract.JUDGE_JOB, "if", None, "must always judge"),
             (contract.JUDGE_JOB, "if", "success()", "must always judge"),
@@ -126,7 +148,7 @@ class ManifestContract(unittest.TestCase):
         ]
         for job_id, key, value, message in mutations:
             with self.subTest(job=job_id, key=key, value=value), tempfile.TemporaryDirectory() as temporary:
-                payload = copy.deepcopy(original)
+                payload = mutation_workflow()
                 job = payload["jobs"][job_id]
                 if value is None:
                     job.pop(key)
@@ -177,9 +199,28 @@ class ManifestContract(unittest.TestCase):
                     with self.assertRaisesRegex(contract.ManifestError, "relay floor check on its nextest list"):
                         contract.load_active_lanes(path, root)
 
+    def test_one_check_reads_the_pr_workflow_once_and_the_next_rereads_it(self) -> None:
+        read_text = Path.read_text
+        reads: list[Path] = []
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            reads.append(path)
+            return read_text(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workflow = root / contract.PR_WORKFLOW
+            copy_gate_inputs(root)
+            with mock.patch.object(Path, "read_text", counting_read_text):
+                rc, output = check_manifest(root)
+            self.assertEqual((rc, reads.count(workflow)), (0, 1), output)
+            drop_filter_judge({}, root)
+            rc, output = check_manifest(root)
+            self.assertEqual(rc, 2, output)
+            self.assertIn("mutation path filter must select every mutated and judging file", output)
+
     def test_mutation_matrix_and_shard_environment_cannot_drop_rows(self) -> None:
         lanes, _ = contract.load_active_lanes(REPO_ROOT / contract.DEFAULT_MANIFEST)
-        original = yaml.safe_load((REPO_ROOT / contract.PR_WORKFLOW).read_text(encoding="utf-8"))
         mutations = [
             ("strategy", {"fail-fast": False, "matrix": {"shard": [0, 1, 2]}}),
             ("strategy", {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 5]}}),
@@ -189,7 +230,7 @@ class ManifestContract(unittest.TestCase):
         ]
         for key, value in mutations:
             with self.subTest(key=key, value=value), tempfile.TemporaryDirectory() as temporary:
-                payload = copy.deepcopy(original)
+                payload = mutation_workflow()
                 payload["jobs"][contract.RELAY_AUTHORITY_MUTATIONS_JOB][key] = value
                 root = Path(temporary)
                 workflow = root / contract.PR_WORKFLOW
@@ -205,6 +246,7 @@ class ManifestContract(unittest.TestCase):
         )
         self.assertEqual([lane.name for lane in lanes], [
             "t1-sink-terminal-handoff",
+            "t1-delivery-journal",
             "t4-single-actor-recovery-decision",
             "t5-s4-missing-row-cohort-lifecycle",
             "t5-s4-same-authority-watcher-epoch",
@@ -449,35 +491,42 @@ def drop_filter_judge(payload: dict, root: Path) -> None:
     replace_once(root / contract.PR_WORKFLOW, "              - 'src/services/discord/relay_recovery/tests.rs'\n", "")
 
 
+@functools.cache
+def real_test_ids() -> frozenset[str]:
+    return frozenset(contract.lib_test_ids(REPO_ROOT))
+
+
+def copy_gate_inputs(root: Path, mutate=None) -> None:
+    payload = json.loads((REPO_ROOT / contract.DEFAULT_MANIFEST).read_text(encoding="utf-8"))
+    copied = {contract.DEFAULT_MANIFEST.as_posix(), contract.CONDITION3_MUTATION_SCRIPT.as_posix(),
+              contract.PR_WORKFLOW.as_posix()}
+    copied |= {item["path"] for item in payload["authority_surface"]}
+    copied |= {row["judge"] for row in payload["condition3_mutations"]}
+    for relative in copied:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / relative, root / relative)
+    if mutate is not None:
+        mutate(payload, root)
+    (root / contract.DEFAULT_MANIFEST).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def check_manifest(root: Path) -> tuple[int, str]:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
+            mock.patch.object(contract, "lib_test_ids", return_value=real_test_ids()):
+        rc = contract.main(["--repo-root", str(root), "--check-manifest"])
+    return rc, stdout.getvalue() + stderr.getvalue()
+
+
 class AuthoritySurfaceContract(unittest.TestCase):
     """Drive `--check-manifest` over a copy of the real manifest, script, workflow and sources,
     so every declaration is graded against the files the gate actually reads."""
 
     def check(self, mutate=None) -> tuple[int, str]:
-        payload = json.loads((REPO_ROOT / contract.DEFAULT_MANIFEST).read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            copied = {contract.DEFAULT_MANIFEST.as_posix(), contract.CONDITION3_MUTATION_SCRIPT.as_posix(),
-                      contract.PR_WORKFLOW.as_posix()}
-            copied |= {item["path"] for item in payload["authority_surface"]}
-            copied |= {row["judge"] for row in payload["condition3_mutations"]}
-            for relative in copied:
-                (root / relative).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(REPO_ROOT / relative, root / relative)
-            if mutate is not None:
-                mutate(payload, root)
-            (root / contract.DEFAULT_MANIFEST).write_text(json.dumps(payload), encoding="utf-8")
-            stdout, stderr = io.StringIO(), io.StringIO()
-            # The copy holds only the declared files, so entry tests resolve against this tree's sources.
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
-                    mock.patch.object(contract, "lib_test_ids", return_value=self.real_test_ids()):
-                rc = contract.main(["--repo-root", str(root), "--check-manifest"])
-        return rc, stdout.getvalue() + stderr.getvalue()
-
-    @staticmethod
-    @functools.cache
-    def real_test_ids() -> frozenset[str]:
-        return frozenset(contract.lib_test_ids(REPO_ROOT))
+            copy_gate_inputs(root, mutate)
+            return check_manifest(root)
 
     def test_entry_tests_resolve_only_to_lib_tests_the_linux_build_compiles(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -518,6 +567,31 @@ class AuthoritySurfaceContract(unittest.TestCase):
             self.assertEqual(contract.lane_source_failures(
                 [lane("--package=adk-upper-x", "moved::"), lane("kept::")], root), [])
 
+    def test_static_floor_stops_reading_ids_once_met_and_reads_all_when_short(self) -> None:
+        class Listing:
+            def __init__(self, names: list[str]) -> None:
+                self.names, self.visited = names, 0
+
+            def __iter__(self):
+                for name in self.names:
+                    self.visited += 1
+                    yield name
+
+        def failures(minimum: int, names: list[str]) -> tuple[list[str], int]:
+            listing = Listing(names)
+            lane = contract.Lane("floor", "T1", "fixture", ("cargo", "test", "--lib", "fixture::a", "fixture::b"), minimum)
+            with mock.patch.object(contract, "compiled_tests", return_value=listing):
+                return contract.lane_source_failures([lane], Path(".")), listing.visited
+
+        ids = ["other::x", "fixture::a::one", "fixture::b::two", "fixture::a::three", "other::y"]
+        self.assertEqual(failures(2, ids), ([], 3))
+        self.assertEqual(failures(4, ids), (
+            ["lane floor (cargo test --lib fixture::a fixture::b): selected 3 below declared minimum 4"], 5))
+        self.assertEqual(failures(1, ["other::x", "other::y"]), ([
+            "lane floor (cargo test --lib fixture::a fixture::b): selected 0 tests",
+            "lane floor (cargo test --lib fixture::a fixture::b): selected 0 below declared minimum 1",
+        ], 2))
+
     def test_checked_in_surface_passes_the_declaration_check(self) -> None:
         rc, output = self.check()
         self.assertEqual(rc, 0, output)
@@ -529,7 +603,7 @@ class AuthoritySurfaceContract(unittest.TestCase):
             ("new mutation row not declared", add_undeclared_row, "declare every condition3 mutation row"),
             ("new file in the script array only", add_script_only_file, "MUTATION_FILES must equal"),
             ("new active lane not declared", add_undeclared_lane, "does not declare active lanes ['new-lane']"),
-            ("mutation row declaration deleted", drop_entry("src/services/engine_runtime/relay_state.rs"),
+            ("mutation row declaration deleted", drop_entry("src/services/discord/health/relay_state.rs"),
              "declare every condition3 mutation row"),
             ("named target declaration deleted", drop_entry("src/services/discord/relay_recovery.rs"),
              "does not declare active lanes ['t4-single-actor-recovery-decision']"),

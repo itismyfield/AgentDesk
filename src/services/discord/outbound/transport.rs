@@ -13,12 +13,28 @@ use serenity::{ChannelId, MessageId};
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 
+use crate::domain::conversation::ConversationId;
 use crate::domain::outbound::intent::OutboundIntent;
 use crate::domain::outbound::port::{
     DiscordOutboundClient, DispatchMessagePostError, DispatchMessagePostErrorKind, OutboundDelivery,
 };
 use crate::domain::outbound::result::DeliveryResult;
 use crate::services::discord::SharedData;
+use crate::services::discord::id_bridge::discord_channel_from_conversation;
+
+pub(in crate::services::discord) fn parse_channel_id(
+    raw: &str,
+) -> Result<ChannelId, DispatchMessagePostError> {
+    let key = raw.parse::<u64>().map_err(|error| {
+        DispatchMessagePostError::new(
+            DispatchMessagePostErrorKind::Other,
+            format!("invalid Discord channel id {raw}: {error}"),
+        )
+    })?;
+    discord_channel_from_conversation(ConversationId::new(key)).map_err(|error| {
+        DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error.to_string())
+    })
+}
 
 pub async fn post_serenity_message_with_nonce(
     http: &Arc<serenity::Http>,
@@ -29,7 +45,7 @@ pub async fn post_serenity_message_with_nonce(
     nonce: &str,
     enforce_nonce: bool,
 ) -> Result<String, serenity::Error> {
-    let mut message = super::notification_policy::scoped_message(channel_id.get())
+    let mut message = serenity::CreateMessage::new()
         .content(content)
         .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
         .enforce_nonce(enforce_nonce)
@@ -318,7 +334,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
         super::raw_output::request_for_channel(
             target_channel,
             super::raw_output::Operation::Post,
-            crate::services::dispatches::discord_delivery::post_raw_message_once(
+            adk_runtime::services::discord_http::raw_message::post_raw_message_once(
                 &self.client,
                 &self.token,
                 &self.discord_api_base,
@@ -346,7 +362,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
         super::raw_output::request_for_channel(
             target_channel,
             super::raw_output::Operation::Edit,
-            crate::services::dispatches::discord_delivery::edit_raw_message_once(
+            adk_runtime::services::discord_http::raw_message::edit_raw_message_once(
                 &self.client,
                 &self.token,
                 &self.discord_api_base,
@@ -359,7 +375,7 @@ impl DiscordOutboundClient for HttpOutboundClient {
     }
 
     async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
-        let url = crate::services::dispatches::discord_delivery::discord_api_url(
+        let url = adk_runtime::services::discord_http::discord_api_url(
             &self.discord_api_base,
             "/users/@me/channels",
         );

@@ -2,6 +2,7 @@
 # Samples memory and peak process names; the workflow keeps observation failures separate from build results.
 exec python3 - "$0" "$@" <<'PY'
 import base64
+from collections import defaultdict
 import contextlib
 import datetime
 import fcntl
@@ -126,15 +127,14 @@ def snapshot():
     for parent in (scope, *scope.parents):
         if not parent.is_relative_to(CGROUP):
             break
-        limit = read_number(parent / "memory.max")
-        if limit is not None:
-            limits.append(limit)
-        else:
-            try:
-                if (parent / "memory.max").read_text().strip() == "max":
-                    limit_state = "unlimited"
-            except OSError:
-                pass
+        try:
+            limit = (parent / "memory.max").read_text().strip()
+        except OSError:
+            continue
+        if limit.isdigit():
+            limits.append(int(limit))
+        elif limit == "max":
+            limit_state = "unlimited"
     values["cgroup_limit_bytes"] = min(limits) if limits else None
     values["cgroup_limit_state"] = "finite" if limits else limit_state
     if limit_state == "unavailable" and not limits:
@@ -270,40 +270,47 @@ def finish():
         if (STATE / "done.json").exists():
             sampler_status = json.loads((STATE / "done.json").read_text())["status"]
     with locked():
-        rows = []
-        if (STATE / "samples.jsonl").exists():
-            rows = [json.loads(line) for line in (STATE / "samples.jsonl").read_text().splitlines()]
+        samples, errors, cgroup_limit, unlimited = 0, set(), None, False
+        phases = defaultdict(lambda: {"samples": 0, "max": dict.fromkeys(METRICS)})
+        path = STATE / "samples.jsonl"
+        if path.exists():
+            with path.open() as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    samples += 1
+                    errors.update(row["errors"])
+                    limit = row.get("cgroup_limit_bytes")
+                    if limit is not None and (cgroup_limit is None or limit < cgroup_limit):
+                        cgroup_limit = limit
+                    unlimited |= row.get("cgroup_limit_state") == "unlimited"
+                    phase = phases[row["phase"]]
+                    phase["samples"] += 1
+                    peak = phase["max"]
+                    for key in METRICS:
+                        value = row.get(key)
+                        if value is not None and (peak[key] is None or value > peak[key]):
+                            peak[key] = value
+                    if "largest_hwm_process" in row and row.get("largest_hwm_bytes") == peak["largest_hwm_bytes"]:
+                        phase["largest_hwm_process"] = row["largest_hwm_process"]
         metadata = json.loads((STATE / "metadata.json").read_text()) if started else {}
         scope = {key: metadata.get(key, value) for key, value in runner_scope().items()}
-        errors = sorted({error for row in rows for error in row["errors"]})
-        phases = {}
-        for row in rows:
-            phase = phases.setdefault(row["phase"], {"samples": 0, "max": dict.fromkeys(METRICS)})
-            phase["samples"] += 1
-            for key in METRICS:
-                value = row.get(key)
-                if value is not None:
-                    previous = phase["max"][key]
-                    phase["max"][key] = value if previous is None else max(previous, value)
-            # Each package's archive Cargo call is a phase of its own, so this names its rustc.
-            if "largest_hwm_process" in row and row.get("largest_hwm_bytes") == phase["max"]["largest_hwm_bytes"]:
-                phase["largest_hwm_process"] = row["largest_hwm_process"]
+        errors = sorted(errors)
         def maximum(key):
-            available = [row[key] for row in rows if row.get(key) is not None]
-            return max(available) if available else None
+            values = (phase["max"][key] for phase in phases.values())
+            return max((value for value in values if value is not None), default=None)
         summary = {
             **scope,
-            "status": "unavailable" if not rows else ("partial" if errors or sampler_status != "stopped" else "complete"),
-            "sampler_status": sampler_status, "samples": len(rows), "errors": errors,
+            "status": "unavailable" if not samples else ("partial" if errors or sampler_status != "stopped" else "complete"),
+            "sampler_status": sampler_status, "samples": samples, "errors": errors,
             "interval_seconds": metadata.get("interval_seconds"), "cpu_count": metadata.get("cpu_count"),
             "host_total_bytes": maximum("host_total_bytes"),
-            "cgroup_limit_bytes": min((row["cgroup_limit_bytes"] for row in rows if row.get("cgroup_limit_bytes") is not None), default=None),
-            "cgroup_limit_state": "finite" if any(row.get("cgroup_limit_bytes") is not None for row in rows) else ("unlimited" if any(row.get("cgroup_limit_state") == "unlimited" for row in rows) else "unavailable"),
+            "cgroup_limit_bytes": cgroup_limit,
+            "cgroup_limit_state": "finite" if cgroup_limit is not None else ("unlimited" if unlimited else "unavailable"),
             "lifetime_cgroup_peak_bytes": maximum("cgroup_peak_bytes"), "phases": phases,
         }
         write_json(STATE / "summary.json", summary)
     limit = "unlimited" if summary["cgroup_limit_state"] == "unlimited" else mib(summary["cgroup_limit_bytes"]) + " MiB"
-    lines = ["### Runner memory observation", "", f"Status: {summary['status']}; sampler: {sampler_status}; samples: {len(rows)}.",
+    lines = ["### Runner memory observation", "", f"Status: {summary['status']}; sampler: {sampler_status}; samples: {samples}.",
              f"Runner environment: {scope['runner_environment'] or 'unavailable'}."
              + (" Counters can include activity from other workloads on this shared host." if scope["shared_host"] else ""),
              f"Interval: {summary['interval_seconds']} s; CPUs: {summary['cpu_count']}; host RAM: {mib(summary['host_total_bytes'])} MiB; cgroup limit: {limit}.",
@@ -324,7 +331,7 @@ def finish():
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as stream:
             stream.write(report)
-    print(f"runner memory: {summary['status']} ({len(rows)} samples; {sampler_status})")
+    print(f"runner memory: {summary['status']} ({samples} samples; {sampler_status})")
 
 
 def main():

@@ -1,4 +1,4 @@
-//! Terminal evidence retains its original record and never withdraws a prepared send.
+//! Settled evidence keeps only its record digest and never withdraws a prepared send.
 use super::super::LedgerState;
 use super::super::exclusion_reason::{
     ExclusionReason, INPUT_NOTICE_LEGACY_IMPORTED, INPUT_NOTICE_SOURCE,
@@ -60,13 +60,35 @@ pub(crate) fn policy_proven(prompt: &str) -> bool {
         || text.starts_with("/loop ")
 }
 
+impl LedgerState {
+    pub(crate) fn input_notice_settled(&self, key: &UnitKey) -> bool {
+        self.excluded(key).is_some()
+            || self.latest_piece(key, 0).is_some_and(|(_, piece)| {
+                use super::super::{LocalRetryMark, PieceOutcome};
+                match piece.outcome {
+                    Some(
+                        PieceOutcome::Posted(_)
+                        | PieceOutcome::NotSent
+                        | PieceOutcome::Ambiguous(_)
+                        | PieceOutcome::Unresolved(_),
+                    ) => true,
+                    Some(PieceOutcome::NotFound) => {
+                        piece.local_retry != Some(LocalRetryMark::Budget)
+                            || piece.outcome_at.is_none()
+                    }
+                    None | Some(PieceOutcome::Rejected(_)) => false,
+                }
+            })
+    }
+}
+
 impl NoticeState {
     pub(crate) fn revision(&self, id: &RecordId) -> u64 {
         self.evidence.get(id).map_or(0, |e| {
             u64::from(e.has_prompt())
                 | (u64::from(e.prompt_sha256.is_some()) << 1)
                 | (u64::from(e.unit_key.is_some()) << 2)
-                | (u64::from(e.payload.is_some()) << 3)
+                | (u64::from(e.has_payload()) << 3)
                 | (u64::from(e.origin.is_some()) << 4)
                 | (u64::from(self.unresolved.contains_key(id)) << 5)
         })
@@ -89,12 +111,10 @@ impl NoticeState {
         evidence: &RetainedNoticeEvidence,
     ) -> bool {
         self.settled.contains_key(id)
-            || evidence.unit_key.as_ref().is_some_and(|key| {
-                ledger.excluded(key).is_some()
-                    || ledger.latest_piece(key, 0).is_some_and(|(_, piece)| {
-                        matches!(piece.outcome, Some(super::super::PieceOutcome::Posted(_)))
-                    })
-            })
+            || evidence
+                .unit_key
+                .as_ref()
+                .is_some_and(|key| ledger.input_notice_settled(key))
     }
 
     pub(super) fn settle(
@@ -107,6 +127,12 @@ impl NoticeState {
             .evidence
             .get(&id)
             .ok_or("settled notice has no evidence")?;
+        if let Some(kept) = self.settled.get(&id) {
+            if *kept != settlement {
+                return Err("settled notice disposition changed".into());
+            }
+            return Ok(evidence.unit_key.clone());
+        }
         let prompt = evidence.prompt()?.ok_or("settled notice has no prompt")?;
         let digest = hex::encode(Sha256::digest(prompt.as_bytes()));
         match &settlement.proof {
@@ -140,15 +166,12 @@ impl NoticeState {
                 }
             }
         }
-        if self
-            .settled
-            .get(&id)
-            .is_some_and(|kept| *kept != settlement)
-        {
-            return Err("settled notice disposition changed".into());
+        let key = evidence.unit_key.clone();
+        if let Some(evidence) = self.evidence.get_mut(&id) {
+            evidence.release();
         }
-        self.settled.entry(id).or_insert(settlement);
-        Ok(evidence.unit_key.clone())
+        self.settled.insert(id, settlement);
+        Ok(key)
     }
 }
 

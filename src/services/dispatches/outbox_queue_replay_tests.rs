@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -276,4 +276,45 @@ async fn replay_hold_unreadable_batch_gate_fails_closed_without_spending_retry_b
     assert_eq!(preserved, (2, "pending".into(), "preserved output".into()));
     pool.close().await;
     fixture.drop().await;
+}
+
+#[test]
+fn dispatch_result_uses_one_character_limit() {
+    use crate::services::dispatches::outbox_route::format_dispatch_message;
+
+    for (commit, expected) in [
+        ("가나다라마바사아자차😀카", "가나다라마바사아자차😀카"),
+        ("가나다라마바사아자차😀카타", "가나다라마바사아자차😀…"),
+    ] {
+        let result = serde_json::json!({"verdict": "pass", "reviewed_commit": commit});
+        let message = format_dispatch_message(
+            "review-result",
+            "Review result",
+            None,
+            None,
+            Some("review-decision"),
+            Some(&result.to_string()),
+        );
+        let (header, body) = message.split_once("\n\n").expect("result header and body");
+        assert!(
+            header.contains(&format!("\n대상: commit={expected}\n")),
+            "{header}"
+        );
+        assert!(
+            body.contains(&format!(" 대상: commit={expected}. ")),
+            "{body}"
+        );
+    }
+
+    let definitions = [
+        include_str!("result_header.rs"),
+        include_str!("outbox_route.rs"),
+    ]
+    .iter()
+    .map(|source| source.matches("fn truncate_chars(").count())
+    .sum::<usize>();
+    assert_eq!(
+        definitions, 1,
+        "dispatch must share one truncate_chars definition"
+    );
 }

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 mod agy_cell;
+pub(crate) mod claude_slot;
 pub mod environment;
 pub mod lifecycle;
 
@@ -102,7 +103,7 @@ pub fn initialize() -> Result<(), String> {
             let env_path = |key| {
                 std::env::var_os(key)
                     .map(PathBuf::from)
-                    .ok_or_else(rejected)
+                    .ok_or_else(|| rejected("initialize.environment"))
             };
             let instance = load_instance_declaration(
                 &env_path(MARKER)?,
@@ -121,7 +122,7 @@ pub fn initialize() -> Result<(), String> {
 pub fn current() -> Result<Option<&'static TestInstance>, String> {
     match INSTANCE.get() {
         Some(result) => result.as_ref().map(Some).map_err(Clone::clone),
-        None if requested() => Err(rejected()),
+        None if requested() => Err(rejected("current.uninitialized")),
         None => Ok(None),
     }
 }
@@ -139,8 +140,10 @@ pub(crate) fn configure_reentry_command(command: &mut Command) -> Result<(), Str
     Ok(())
 }
 
-fn rejected() -> String {
-    "test instance host declaration rejected".to_string()
+fn rejected(check: &'static str) -> String {
+    const MESSAGE: &str = "test instance host declaration rejected";
+    tracing::warn!(check, "{MESSAGE}");
+    MESSAGE.to_owned()
 }
 
 fn checked_path(path: &Path) -> Result<(), String> {
@@ -152,7 +155,7 @@ fn checked_path(path: &Path) -> Result<(), String> {
             )
         })
     {
-        return Err(rejected());
+        return Err(rejected("checked_path.syntax"));
     }
     let parts: Vec<_> = path.components().collect();
     if parts.windows(2).any(|pair| {
@@ -165,14 +168,16 @@ fn checked_path(path: &Path) -> Result<(), String> {
                 .to_string_lossy()
                 .eq_ignore_ascii_case("release")
     }) {
-        return Err(rejected());
+        return Err(rejected("checked_path.release"));
     }
     for ancestor in path.ancestors() {
         match std::fs::symlink_metadata(ancestor) {
-            Ok(meta) if meta.file_type().is_symlink() => return Err(rejected()),
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(rejected("checked_path.symlink"));
+            }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(rejected()),
+            Err(_) => return Err(rejected("checked_path.metadata")),
         }
     }
     Ok(())
@@ -180,10 +185,14 @@ fn checked_path(path: &Path) -> Result<(), String> {
 
 fn read_json(path: &Path) -> Result<Value, String> {
     checked_path(path)?;
-    if !std::fs::metadata(path).map_err(|_| rejected())?.is_file() {
-        return Err(rejected());
+    if !std::fs::metadata(path)
+        .map_err(|_| rejected("read_json.metadata"))?
+        .is_file()
+    {
+        return Err(rejected("read_json.file_type"));
     }
-    serde_json::from_slice(&std::fs::read(path).map_err(|_| rejected())?).map_err(|_| rejected())
+    serde_json::from_slice(&std::fs::read(path).map_err(|_| rejected("read_json.read"))?)
+        .map_err(|_| rejected("read_json.parse"))
 }
 
 fn load_instance_declaration(
@@ -192,12 +201,12 @@ fn load_instance_declaration(
     config_path: &Path,
 ) -> Result<TestInstance, String> {
     checked_path(root)?;
-    if std::fs::canonicalize(root).map_err(|_| rejected())? != root
+    if std::fs::canonicalize(root).map_err(|_| rejected("declaration.root_canonical"))? != root
         || path != root.join("manifest.json")
         || config_path.parent() != Some(crate::runtime_layout::config_dir(root).as_path())
         || config_path.file_name() != Some(std::ffi::OsStr::new("agentdesk.yaml"))
     {
-        return Err(rejected());
+        return Err(rejected("declaration.root_layout"));
     }
     let manifest = read_json(path)?;
     let keys = [
@@ -227,19 +236,29 @@ fn load_instance_declaration(
         .as_object()
         .is_none_or(|hosts| hosts.len() != 2)
     {
-        return Err(rejected());
+        return Err(rejected("declaration.schema"));
     }
-    let id = manifest["instance_id"].as_str().ok_or_else(rejected)?;
-    let head = manifest["head"].as_str().ok_or_else(rejected)?;
-    let worktree = Path::new(manifest["worktree"].as_str().ok_or_else(rejected)?);
+    let id = manifest["instance_id"]
+        .as_str()
+        .ok_or_else(|| rejected("declaration.instance_id"))?;
+    let head = manifest["head"]
+        .as_str()
+        .ok_or_else(|| rejected("declaration.head"))?;
+    let worktree = Path::new(
+        manifest["worktree"]
+            .as_str()
+            .ok_or_else(|| rejected("declaration.worktree"))?,
+    );
     checked_path(worktree)?;
     if head.len() != 40
         || !head
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        || std::fs::canonicalize(worktree).map_err(|_| rejected())? != worktree
+        || std::fs::canonicalize(worktree)
+            .map_err(|_| rejected("declaration.worktree_canonical"))?
+            != worktree
     {
-        return Err(rejected());
+        return Err(rejected("declaration.worktree_identity"));
     }
     if !uuid::Uuid::parse_str(id).is_ok_and(|id_value| id_value.hyphenated().to_string() == id)
         || root.file_name() != Some(std::ffi::OsStr::new(id))
@@ -250,12 +269,12 @@ fn load_instance_declaration(
         || manifest["live_ready"] != false
         || manifest["status"] != "DECLARED"
     {
-        return Err(rejected());
+        return Err(rejected("declaration.identity"));
     }
-    let tmux: TmuxHost =
-        serde_json::from_value(manifest["hosts"]["tmux"].clone()).map_err(|_| rejected())?;
-    let herdr: HerdrHost =
-        serde_json::from_value(manifest["hosts"]["herdr"].clone()).map_err(|_| rejected())?;
+    let tmux: TmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
+        .map_err(|_| rejected("declaration.tmux"))?;
+    let herdr: HerdrHost = serde_json::from_value(manifest["hosts"]["herdr"].clone())
+        .map_err(|_| rejected("declaration.herdr"))?;
     if tmux.socket != root.join("runtime/tmux/socket")
         || tmux.tmpdir != root.join("runtime/tmux")
         || tmux.prefix != format!("AdkTest-{id}")
@@ -264,7 +283,7 @@ fn load_instance_declaration(
         || herdr.session != format!("adk-test-{id}")
         || herdr.endpoint_key != format!("test-{id}")
     {
-        return Err(rejected());
+        return Err(rejected("declaration.host_layout"));
     }
     for target in [&tmux.socket, &tmux.tmpdir, &herdr.socket, &herdr.home] {
         checked_path(target)?;
@@ -285,7 +304,13 @@ fn load_instance_declaration(
         "preferred_node_seed_required",
         "hosts",
     ] {
-        receipt.insert(key.into(), manifest.get(key).ok_or_else(rejected)?.clone());
+        receipt.insert(
+            key.into(),
+            manifest
+                .get(key)
+                .ok_or_else(|| rejected("declaration.receipt_field"))?
+                .clone(),
+        );
     }
     for key in ["claude_login", "agy_login"] {
         if let Some(login) = manifest.get(key) {
@@ -295,7 +320,10 @@ fn load_instance_declaration(
     for key in ["features", "bots", "channels"] {
         receipt.insert(
             key.into(),
-            manifest["profile"].get(key).ok_or_else(rejected)?.clone(),
+            manifest["profile"]
+                .get(key)
+                .ok_or_else(|| rejected("declaration.profile_field"))?
+                .clone(),
         );
     }
     let config = read_json(config_path)?;
@@ -303,7 +331,7 @@ fn load_instance_declaration(
         || config["cluster"]["instance_id"] != id
         || config["cluster"]["gateway_preferred_instance_id"] != id
     {
-        return Err(rejected());
+        return Err(rejected("declaration.receipt"));
     }
     Ok(TestInstance {
         root: root.into(),
@@ -333,7 +361,7 @@ impl TestInstance {
                 || declaration["instance_id"] != self.instance_id
                 || declaration["root"] != self.root.to_string_lossy().as_ref()
             {
-                return Err(rejected());
+                return Err(rejected("verify_run_declaration.identity"));
             }
         }
         Ok(())
@@ -370,7 +398,10 @@ pub(crate) fn validate_tmux_target(target: &str) -> io::Result<()> {
                 .chars()
                 .all(|ch| ch.is_alphanumeric() || ch == '-' || ch == '_'))
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, rejected()));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            rejected("validate_tmux_target.namespace"),
+        ));
     }
     Ok(())
 }
@@ -490,11 +521,12 @@ mod owner {
     fn read(instance: &TestInstance, directory: &PrivateDirectory) -> Result<OwnerReceipt, String> {
         let bytes = directory
             .read(FILE)
-            .map_err(|_| rejected())?
-            .ok_or_else(rejected)?;
-        let receipt: OwnerReceipt = serde_json::from_slice(&bytes).map_err(|_| rejected())?;
+            .map_err(|_| rejected("herdr_owner.read"))?
+            .ok_or_else(|| rejected("herdr_owner.missing"))?;
+        let receipt: OwnerReceipt =
+            serde_json::from_slice(&bytes).map_err(|_| rejected("herdr_owner.parse"))?;
         if !receipt.valid(instance) {
-            return Err(rejected());
+            return Err(rejected("herdr_owner.receipt"));
         }
         Ok(receipt)
     }
@@ -504,11 +536,11 @@ mod owner {
             return Ok(None);
         };
         if socket != instance.herdr.socket {
-            return Err(rejected());
+            return Err(rejected("owned_herdr.socket"));
         }
         checked_path(socket)?;
-        let directory =
-            PrivateDirectory::open(&instance.root.join("runtime")).map_err(|_| rejected())?;
+        let directory = PrivateDirectory::open(&instance.root.join("runtime"))
+            .map_err(|_| rejected("owned_herdr.runtime"))?;
         read(instance, &directory).map(Some)
     }
 
@@ -519,7 +551,7 @@ mod owner {
         let (logical, nonce) = label
             .split_once('#')
             .map_or((label, None), |(l, n)| (l, Some(n)));
-        validate_tmux_target(logical).map_err(|_| rejected())?;
+        validate_tmux_target(logical).map_err(|_| rejected("herdr_create.label"))?;
         if nonce.is_some_and(|nonce| {
             nonce.len() != 32
                 || !nonce
@@ -527,11 +559,14 @@ mod owner {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         }) || !cwd.starts_with(&instance.root)
         {
-            return Err(rejected());
+            return Err(rejected("herdr_create.scope"));
         }
         checked_path(cwd)?;
-        if !cwd.is_dir() || std::fs::canonicalize(cwd).map_err(|_| rejected())? != cwd {
-            return Err(rejected());
+        if !cwd.is_dir()
+            || std::fs::canonicalize(cwd).map_err(|_| rejected("herdr_create.cwd_canonical"))?
+                != cwd
+        {
+            return Err(rejected("herdr_create.cwd"));
         }
         Ok(())
     }
@@ -558,14 +593,16 @@ mod owner {
             || endpoint.socket_addr != instance.herdr.socket.to_string_lossy()
             || endpoint.herdr_session != instance.herdr.session
         {
-            return Err(rejected());
+            return Err(rejected("begin_herdr_create.endpoint"));
         }
-        let directory =
-            PrivateDirectory::open(&instance.root.join("runtime")).map_err(|_| rejected())?;
-        let lock = directory.lock("herdr-owner.lock").map_err(|_| rejected())?;
+        let directory = PrivateDirectory::open(&instance.root.join("runtime"))
+            .map_err(|_| rejected("begin_herdr_create.runtime"))?;
+        let lock = directory
+            .lock("herdr-owner.lock")
+            .map_err(|_| rejected("begin_herdr_create.lock"))?;
         let baseline = read(instance, &directory)?;
         if !baseline.matches_witness(witness) {
-            return Err(rejected());
+            return Err(rejected("begin_herdr_create.peer"));
         }
         Ok(Some(OwnedCreateGuard {
             instance,
@@ -590,16 +627,17 @@ mod owner {
                     .any(|pane| pane.workspace_id == workspace_id || pane.pane_id == pane_id)
                 || read(self.instance, &self.directory)? != self.baseline
             {
-                return Err(rejected());
+                return Err(rejected("record_created.ownership"));
             }
             self.baseline.workspaces.push(OwnedPane {
                 workspace_id: workspace_id.into(),
                 pane_id: pane_id.into(),
             });
-            let bytes = serde_json::to_vec(&self.baseline).map_err(|_| rejected())?;
+            let bytes = serde_json::to_vec(&self.baseline)
+                .map_err(|_| rejected("record_created.encode"))?;
             self.directory
                 .write_atomic(FILE, &bytes)
-                .map_err(|_| rejected())
+                .map_err(|_| rejected("record_created.write"))
         }
     }
 }

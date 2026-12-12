@@ -3,43 +3,23 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::herdr::contract::{self, HerdrTransport, ServerWitness, Witnessed};
+#[cfg(unix)]
+use super::herdr::contract::ServerWitness;
+use super::herdr::contract::{self, HerdrTransport, Witnessed};
 use super::herdr::model::{
     ControlPlane, ENDPOINT_MISSING, HerdrCall, HerdrEndpoint, HerdrObservation, HerdrRequest,
 };
-use super::herdr::observe::{self, RESTORE_RESUME_NOT_OFF, RestoreResume, RestoreUnverified};
+use super::herdr::observe::{self, RestoreUnverified};
 use super::model::{
     HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef,
 };
 use super::traits::InteractiveSessionHost;
 
-/// Herdr pane host over an injected transport. It exists only with a
-/// validated endpoint; nothing in production constructs one yet.
 pub struct HerdrHost<T: HerdrTransport> {
     endpoint: HerdrEndpoint,
     transport: T,
     next_id: AtomicU64,
-    /// E7 reading, taken afresh before every input.
-    read_restore: fn(&T, &HerdrEndpoint) -> RestoreResume,
-}
-
-/// Paste end marker; a body holding it would close the paste early.
-const PASTE_END: &str = "\x1b[201~";
-const PASTE_START: &str = "\x1b[200~";
-
-/// The executor's tmux key names mapped to Herdr's; anything else is never sent.
-fn herdr_key_name(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "Enter" => "enter",
-        "Escape" => "esc",
-        "C-u" => "ctrl+u",
-        "C-e" => "ctrl+e",
-        "Left" => "left",
-        "Right" => "right",
-        "BSpace" => "backspace",
-        _ => return None,
-    })
 }
 
 /// Herdr writes the typed Enter key as a carriage return.
@@ -66,11 +46,12 @@ fn pane_id(session: HostSessionRef<'_>) -> Result<&str, HostError> {
     Ok(session.name)
 }
 
-fn refused(op: &'static str) -> Result<HostMutation, HostError> {
-    Ok(HostMutation::Refused(HostRefusal::Unsupported {
-        kind: HostKind::Herdr,
-        op,
-    }))
+const INPUT_GATED: &str = "herdr_input_goes_through_its_mutation_gate";
+
+fn gated() -> Result<HostMutation, HostError> {
+    Ok(HostMutation::Refused(HostRefusal::Precondition(
+        INPUT_GATED.to_string(),
+    )))
 }
 
 impl<T: HerdrTransport> HerdrHost<T> {
@@ -84,18 +65,6 @@ impl<T: HerdrTransport> HerdrHost<T> {
             endpoint,
             transport,
             next_id: AtomicU64::new(1),
-            read_restore: observe::read_restore_resume,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_restore_reader(
-        self,
-        read_restore: fn(&T, &HerdrEndpoint) -> RestoreResume,
-    ) -> Self {
-        Self {
-            read_restore,
-            ..self
         }
     }
 
@@ -112,102 +81,6 @@ impl<T: HerdrTransport> HerdrHost<T> {
         let call = self.next_call(request);
         let (outcome, witness) = self.transport.call(&call);
         (call, outcome, witness)
-    }
-
-    /// E7 before any input: only a fresh read of resume-on-restore off admits it, and only
-    /// to the server that reading named, so a replaced server gets nothing.
-    fn restore_off(&self) -> Result<ServerWitness, HostMutation> {
-        (self.read_restore)(&self.transport, &self.endpoint)
-            .admitted_witness()
-            .ok_or_else(|| {
-                HostMutation::Refused(HostRefusal::Precondition(
-                    RESTORE_RESUME_NOT_OFF.to_string(),
-                ))
-            })
-    }
-
-    /// One mutation, after E7, to the server E7 named; `request` is checked first.
-    /// Content passes the owner fence first; a refused write sends nothing.
-    fn mutate_content(&self, pane: &str, request: HerdrRequest) -> Result<HostMutation, HostError> {
-        let mut sent = None;
-        let physical = format!("{}#{pane}", self.endpoint.socket_path().display());
-        let fence = crate::services::tui_input::writer_lease::content("herdr", &physical, || {
-            sent = Some(self.mutate(pane, request));
-            Ok(())
-        });
-        match (fence, sent) {
-            (Ok(()), Some(sent)) => sent,
-            _ => Ok(HostMutation::Refused(HostRefusal::Precondition(
-                "owner_content_fence".to_string(),
-            ))),
-        }
-    }
-
-    fn mutate(&self, pane: &str, request: HerdrRequest) -> Result<HostMutation, HostError> {
-        let witness = match self.restore_off() {
-            Ok(witness) => witness,
-            Err(refusal) => return Ok(refusal),
-        };
-        let call = self.next_call(request);
-        let outcome = self.transport.call_with_witness(&call, &witness);
-        contract::mutation_result(&call, outcome, pane)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn send_paste_for_test(
-        &self,
-        session: HostSessionRef<'_>,
-        text: &str,
-    ) -> Result<HostMutation, HostError> {
-        self.send_paste(session, text)
-    }
-
-    /// Prompt text as one bracketed paste, as tmux `paste-buffer -p` delivers it; Herdr
-    /// does not bracket `send_text` itself. A body holding the end marker is refused.
-    pub(crate) fn send_paste(
-        &self,
-        session: HostSessionRef<'_>,
-        text: &str,
-    ) -> Result<HostMutation, HostError> {
-        let pane = pane_id(session)?;
-        if text.contains(PASTE_END) {
-            return Ok(HostMutation::Refused(HostRefusal::Precondition(
-                "paste_end_marker_in_text".to_string(),
-            )));
-        }
-        let text = format!("{PASTE_START}{text}{PASTE_END}");
-        let pane_id = pane.to_string();
-        self.mutate_content(pane, HerdrRequest::PaneSendText { pane_id, text })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn send_line_for_test(
-        &self,
-        session: HostSessionRef<'_>,
-        text: &str,
-    ) -> Result<HostMutation, HostError> {
-        self.send_line(session, text)
-    }
-
-    /// One line and Enter in a single input, so the text never lands without its Enter.
-    /// Herdr brackets the text as a paste when the pane's program turned bracketed paste on.
-    pub(crate) fn send_line(
-        &self,
-        session: HostSessionRef<'_>,
-        text: &str,
-    ) -> Result<HostMutation, HostError> {
-        let pane = pane_id(session)?;
-        if text.is_empty() || text.chars().any(char::is_control) {
-            return Ok(HostMutation::Refused(HostRefusal::Precondition(
-                "line_not_single".to_string(),
-            )));
-        }
-        let request = HerdrRequest::PaneSendInput {
-            pane_id: pane.to_string(),
-            text: text.to_string(),
-            keys: vec!["enter".to_string()],
-        };
-        self.mutate_content(pane, request)
     }
 
     fn exchange<R>(
@@ -252,13 +125,12 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         HostKind::Herdr
     }
 
-    // Supported operations, not admission: no production path selects Herdr.
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities {
             idle_cleanup: false,
-            send_text: true,
-            send_keys: true,
-            interrupt: true,
+            send_text: false,
+            send_keys: false,
+            interrupt: false,
             capture_screen: true,
             current_working_dir: true,
             execution_pid: true,
@@ -266,8 +138,56 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         }
     }
 
+    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
+        self.observe_pane(session).0.presence()
+    }
+
+    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
+        self.observe(session).liveness()
+    }
+
+    fn send_text(&self, _: HostSessionRef<'_>, _: &str) -> Result<HostMutation, HostError> {
+        gated()
+    }
+
+    fn send_keys(&self, _: HostSessionRef<'_>, _: &[&str]) -> Result<HostMutation, HostError> {
+        gated()
+    }
+
+    fn interrupt(&self, _: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
+        gated()
+    }
+
+    fn capture_screen(
+        &self,
+        session: HostSessionRef<'_>,
+        scroll_back: i32,
+    ) -> Result<String, HostError> {
+        let request = |pane_id: String| contract::capture_request(&pane_id, scroll_back);
+        self.exchange(session, request, contract::capture_result)
+    }
+
+    fn current_working_dir(
+        &self,
+        session: HostSessionRef<'_>,
+    ) -> Result<Option<PathBuf>, HostError> {
+        let request = |pane_id| HerdrRequest::PaneGet { pane_id };
+        self.exchange(session, request, contract::working_dir_result)
+    }
+
+    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
+        let request = |pane_id| HerdrRequest::PaneProcessInfo { pane_id };
+        self.exchange(session, request, contract::execution_pid_result)
+    }
     #[cfg(unix)]
-    fn sweep_idle_workspaces(&self, request: &super::IdleWorkspaceSweep<'_>) {
+    fn verify_stale_turn_execution(&self, target: &super::HerdrTarget) -> bool {
+        target.execution_alive()
+    }
+}
+
+#[cfg(unix)]
+impl<T: HerdrTransport> HerdrHost<T> {
+    pub(super) fn sweep_idle_workspaces(&self, request: &super::IdleWorkspaceSweep<'_>) {
         use super::herdr_gate::residue::{close_workspace_on, snapshot_on};
 
         if request.dispatch_in_flight || request.witness.socket != self.endpoint.socket_path() {
@@ -309,79 +229,6 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         }
     }
 
-    fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
-        self.observe_pane(session).0.presence()
-    }
-
-    fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
-        self.observe(session).liveness()
-    }
-
-    fn send_text(
-        &self,
-        session: HostSessionRef<'_>,
-        text: &str,
-    ) -> Result<HostMutation, HostError> {
-        let pane = pane_id(session)?;
-        let request = HerdrRequest::PaneSendText {
-            pane_id: pane.to_string(),
-            text: text.to_string(),
-        };
-        self.mutate_content(pane, request)
-    }
-
-    /// Every key is mapped before any I/O; one unknown key sends none of them.
-    fn send_keys(
-        &self,
-        session: HostSessionRef<'_>,
-        keys: &[&str],
-    ) -> Result<HostMutation, HostError> {
-        let pane = pane_id(session)?;
-        let mapped: Option<Vec<String>> = keys
-            .iter()
-            .map(|key| herdr_key_name(key).map(str::to_string))
-            .collect();
-        let Some(keys) = mapped.filter(|keys| !keys.is_empty()) else {
-            return refused("send_keys");
-        };
-        let pane_id = pane.to_string();
-        self.mutate(pane, HerdrRequest::PaneSendKeys { pane_id, keys })
-    }
-
-    fn interrupt(&self, session: HostSessionRef<'_>) -> Result<HostMutation, HostError> {
-        let pane = pane_id(session)?;
-        let request = HerdrRequest::PaneSendKeys {
-            pane_id: pane.to_string(),
-            keys: vec!["ctrl+c".to_string()],
-        };
-        self.mutate(pane, request)
-    }
-
-    fn capture_screen(
-        &self,
-        session: HostSessionRef<'_>,
-        scroll_back: i32,
-    ) -> Result<String, HostError> {
-        let request = |pane_id: String| contract::capture_request(&pane_id, scroll_back);
-        self.exchange(session, request, contract::capture_result)
-    }
-
-    fn current_working_dir(
-        &self,
-        session: HostSessionRef<'_>,
-    ) -> Result<Option<PathBuf>, HostError> {
-        let request = |pane_id| HerdrRequest::PaneGet { pane_id };
-        self.exchange(session, request, contract::working_dir_result)
-    }
-
-    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        let request = |pane_id| HerdrRequest::PaneProcessInfo { pane_id };
-        self.exchange(session, request, contract::execution_pid_result)
-    }
-}
-
-#[cfg(unix)]
-impl<T: HerdrTransport> HerdrHost<T> {
     fn idle_pane_terminal(
         &self,
         pane: &str,

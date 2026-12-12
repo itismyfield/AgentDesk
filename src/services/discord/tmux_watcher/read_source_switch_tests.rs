@@ -9,7 +9,7 @@ use crate::services::discord::inflight::{self, InflightTurnState, RelayOwnerKind
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::test_support::InjectedLivenessGuard;
-use crate::services::session_host::{HostLiveness, HostSessionRef};
+use crate::services::session_host::{self, HostLiveness, HostSessionRef};
 use poise::serenity_prelude::{ChannelId, Http};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64};
 use std::sync::{Arc, Mutex};
@@ -174,7 +174,7 @@ fn crossed_rebind_relay_reaches_discord_once_below_the_old_watermark() {
             uuid::Uuid::new_v4().simple()
         );
         let _live = InjectedLivenessGuard::set(HostSessionRef::tmux(&tmux), HostLiveness::Live);
-        let generation = crate::services::tmux_common::session_temp_path(&tmux, "generation");
+        let generation = session_host::session_temp_path(&tmux, "generation");
         std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
         std::fs::write(&generation, b"switch-7120").unwrap();
         crate::services::tmux_common::write_tmux_runtime_kind_marker(
@@ -187,7 +187,7 @@ fn crossed_rebind_relay_reaches_discord_once_below_the_old_watermark() {
         std::fs::create_dir_all(&sessions).unwrap();
         let rollout = sessions.join(format!("rollout-{session_id}.jsonl"));
         std::fs::write(&rollout, crossed_rollout()).unwrap();
-        let relay = crate::services::tmux_common::session_temp_path(&tmux, "jsonl");
+        let relay = session_host::session_temp_path(&tmux, "jsonl");
         let stale = rollout_line(serde_json::json!({"type":"assistant",
             "message":{"content":[{"type":"text", "text":"stale-relay-".repeat(64)}]}}));
         std::fs::write(&relay, &stale).unwrap();
@@ -198,7 +198,7 @@ fn crossed_rebind_relay_reaches_discord_once_below_the_old_watermark() {
             Some("switch-7120-cdx".into()),
             9,
             712_301,
-            712_302,
+            712_301, // Placeholderless managed turn, anchored to its prompt.
             "current turn".into(),
             Some(session_id.clone()),
             Some(tmux.clone()),

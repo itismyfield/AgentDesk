@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::SharedData;
-use crate::services::engine_runtime::health_port::{SlotResetOutcome, SlotResetVerdict};
+use crate::services::discord::health::health_port::{SlotResetOutcome, SlotResetVerdict};
 use crate::services::provider::ProviderKind;
 
 pub(crate) use super::host_defer_gate::{configured_refusal, host_decision_of};
@@ -33,6 +33,33 @@ pub(super) async fn channel_refusal(
         .then(|| {
             format!("`{tmux_name}`의 호스트가 legacy tmux로 확인되지 않아요 (Herdr·미확인·충돌)")
         })
+}
+
+/// The stored execution's pane presence for a session [`channel_refusal`] keeps off its tmux
+/// name, read through the endpoint that owns it; `None` when no execution or endpoint answers.
+pub(super) async fn stored_presence(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel_id: u64,
+    tmux_name: &str,
+) -> Option<crate::services::session_host::model::HostPresence> {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+    let hashes = [shared.token_hash.clone()];
+    let derive = super::host_key_derivation::derive_hosted_lookup;
+    let lookup = derive(
+        shared.pg_pool.as_ref()?,
+        &hashes,
+        provider,
+        channel_id,
+        tmux_name,
+    );
+    let HostedLookup::Found(row) = lookup.await else {
+        return None;
+    };
+    let HostedRecord::Known(record) = row.record else {
+        return None;
+    };
+    crate::services::session_host::herdr_endpoints().execution_presence(&record)
 }
 
 /// A managed reset's outcome; a refusal is never read as a channel with nothing to reset.
@@ -296,8 +323,7 @@ impl ManagedResetVerdict {
     }
 }
 
-/// Why a stale or orphan turn may not release its mailbox and counters: its session, named by
-/// the watcher, the inflight row or the channel in that order, is not a confirmed legacy one.
+/// Guard for the legacy stale/orphan cleanup branches. Hosted settlement requires its own proof.
 pub(super) async fn turn_release_refusal(
     shared: &SharedData,
     provider: &ProviderKind,

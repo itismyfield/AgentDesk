@@ -2,7 +2,6 @@ use super::super::super::inflight::InflightTurnState;
 
 pub(super) async fn build_session_details(
     tmux_name: Option<&str>,
-    pane_alive: bool,
     cached_cwd: Option<&str>,
     cached_session_id: Option<&str>,
     raw_session_id: Option<&str>,
@@ -16,22 +15,6 @@ pub(super) async fn build_session_details(
         .or(raw_session_id)
         .or(cached_session_id)
         .unwrap_or("없음");
-    let cwd = cached_cwd.map(str::to_owned);
-    #[cfg(unix)]
-    let cwd = if pane_alive && let Some(name) = tmux_name {
-        let name = name.to_owned();
-        let live_cwd = tokio::task::spawn_blocking(move || {
-            crate::services::tmux_diagnostics::tmux_session_pane_cwd(&name)
-        })
-        .await
-        .ok()
-        .flatten();
-        live_cwd.or(cwd)
-    } else {
-        cwd
-    };
-    #[cfg(not(unix))]
-    let _ = pane_alive;
     let transcript = binding
         .as_ref()
         .map(|binding| binding.output_path.clone())
@@ -50,7 +33,7 @@ pub(super) async fn build_session_details(
     };
     let mut text = format!(
         "- cwd: `{}`\n- session_id: `{session_id}`\n- transcript: `{transcript_state}`",
-        cwd.as_deref().unwrap_or("없음"),
+        cached_cwd.unwrap_or("없음"),
     );
     if let Some(path) = transcript {
         text.push_str(&format!("\n- transcript_path: `{path}`"));

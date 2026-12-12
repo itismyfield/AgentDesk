@@ -17,6 +17,7 @@ import sys
 
 from . import budget, channel_lock, plan, release_host, runner, summary, turn_gate, usage
 from .store import write_json
+from .. import provider_quota
 from ..tui_relay import preflight_evidence
 
 REPO = Path(__file__).resolve().parents[3]
@@ -30,7 +31,7 @@ GATED_STEPS = {"send_discord_prompt", "wait_for_discord_text", "wait_for_raw_dis
                "relay_author", "timeout_s"}
 # Only the shared release's two core Herdr cells opt in to proven foreign reasons.
 RELEASE_HERDR_CELLS = {("default", "E-50", "claude-herdr"), ("default", "E-51", "codex-herdr")}
-RELEASE_HERDR_REASONS = ("turn_presence_unknown:*", "tui_o:reader_retention_stalled:*", "relay_verdict_unknown_*")
+RELEASE_HERDR_REASONS = ("turn_presence_unknown:*", "tui_o:*", "relay_verdict_*", "o_stall:*", "provider:*")
 
 
 def _smoke():
@@ -125,6 +126,9 @@ def run(args, config, spawn=subprocess.run):
         return refuse("CHANNEL_LEASE_MISSING")
     smoke, compare = _smoke()
     provider, channel = args.cell.split("-")[0], str(cell["channel_id"])
+    quota = provider_quota.exhausted(host["base_url"], provider, channel)
+    if quota:
+        return refuse(f"PROVIDER_QUOTA_EXHAUSTED: {quota}")
     specs = (smoke.yaml.safe_load(path.read_text(encoding="utf-8")) for path in sorted(SCENARIOS.glob("*.yaml")))
     spec = next((data for data in specs if isinstance(data, dict) and str(data.get("id")) == args.scenario), {})
     steps = [step for step in spec.get("steps") or [] if isinstance(step, dict)]

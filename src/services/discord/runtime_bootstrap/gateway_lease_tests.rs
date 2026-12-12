@@ -3,8 +3,8 @@
 //! Split out of `gateway_lease.rs` (#4356): the file crossed the 700-LoC
 //! namespace cap once these gained coverage of self-id resolution.
 
-use super::create_gateway_self_fence_restart_request;
 use super::*;
+use super::{SelfFenceReason, create_gateway_self_fence_restart_request};
 use crate::services::cluster::readiness::ScopedExecutionProbe;
 use crate::services::provider::ProviderKind;
 use serde_json::json;
@@ -45,7 +45,7 @@ async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
     use sqlx::Connection;
 
     let (_root, _live, _paths) = snapshot_root();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let token = "discord_7465737467617465";
     let key = discord_gateway_lock_id(token);
@@ -199,12 +199,19 @@ async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
 
 #[test]
 fn gateway_self_fence_publishes_process_restart_marker() {
+    // A fresh marker logs exactly one success line; a second attempt does not.
+    let (_capture, reader) = observability_capture();
     let root = tempfile::tempdir().expect("restart marker root");
     let nonce = "gateway-self-fence-test";
-    assert!(
-        create_gateway_self_fence_restart_request(root.path(), &ProviderKind::Codex, nonce)
-            .expect("publish gateway self-fence request")
-    );
+    let (codex, reason) = (&ProviderKind::Codex, SelfFenceReason::LeaseHeld);
+    let publish = |n| create_gateway_self_fence_restart_request(root.path(), codex, n, reason);
+    assert!(publish(nonce).expect("publish gateway self-fence request"));
+    assert!(!publish("gateway-self-fence-second").expect("existing marker is valid"));
+    let logs = observability_logs(reader);
+    let published = "restart_pending published reason=gateway_lease_held provider=codex \
+                     nonce=gateway-self-fence-test";
+    assert_eq!(logs.matches(published).count(), 1, "{logs}");
+    assert_eq!(logs.matches("restart_pending published").count(), 1);
     let marker = std::fs::read_to_string(root.path().join("restart_pending"))
         .expect("read canonical restart marker");
     assert!(marker.lines().any(|line| line == format!("nonce={nonce}")));
@@ -365,7 +372,7 @@ mod gateway_admission {
     #[tokio::test]
     async fn unavailable_execution_skips_startup_acquisition_before_advertising_pg() {
         let (root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         publish_capable_peer(&pool, TOKEN).await;
         let _readiness = ScopedExecutionProbe::install(&[("claude", false)]);
@@ -426,7 +433,6 @@ mod gateway_admission {
                     &config,
                     Some(pool),
                     crate::services::dispatches::cluster_hooks::HOOKS,
-                    || Box::pin(async {}),
                 ));
                 assert_eq!(node.instance_id(), "book");
                 runtime.shutdown_background();
@@ -466,7 +472,7 @@ mod gateway_admission {
 
         let (root, _live, _paths) = snapshot_root();
         cluster_config(root.path(), Some("book"));
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         {
             let _ready = ScopedExecutionProbe::install(&[("claude", true)]);
@@ -508,7 +514,7 @@ mod gateway_admission {
     async fn standby_retry_acquires_only_after_execution_becomes_available_pg() {
         let (root, _live, _paths) = snapshot_root();
         cluster_config(root.path(), Some("book"));
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let diagnostics = Diagnostics::default();
         let mut breaker = observability_breaker();
@@ -589,7 +595,7 @@ async fn gateway_snapshot_preferred_waiter_uses_live_lease_ttl_pg() {
     disk.cluster.lease_ttl_secs = 1;
     crate::config::save_to_path(&root.path().join("config.yaml"), &disk).unwrap();
     crate::config_live_reload::install(live);
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('snapshot-preferred','online',NOW()-INTERVAL '10 seconds',$1)")
         .bind(json!({"discord_gateway":{"waiting_providers":["claude"]}}))
@@ -618,7 +624,7 @@ async fn execution_owner_rows(pool: &sqlx::PgPool, channel: u64) -> Vec<serde_js
 async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     use crate::services::tui_o::ownership::execution;
     let root = crate::config::TestRuntimeRootGuard::new();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let channel = 5_100_800_001;
     execution::tests::admission(&pool, "claude", channel, "fenced-node").await;
@@ -656,26 +662,10 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     shared
         .bot_connected
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let http = Arc::new(serenity::Http::new("unused-token"));
-    let (shard_manager, _) =
-        serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
-            data: Arc::new(serenity::prelude::RwLock::new(
-                serenity::prelude::TypeMap::new(),
-            )),
-            event_handlers: vec![],
-            raw_event_handlers: vec![],
-            framework: Arc::new(std::sync::OnceLock::new()),
-            shard_index: 0,
-            shard_init: 0,
-            shard_total: 1,
-            ws_url: Arc::new(tokio::sync::Mutex::new("ws://127.0.0.1:1".into())),
-            cache: Arc::new(serenity::Cache::new()),
-            http,
-            intents: serenity::GatewayIntents::empty(),
-            presence: None,
-        });
+    let shard_manager = test_shard_manager();
 
-    self_fence_gateway(&shared, &ProviderKind::Claude, &shard_manager).await;
+    let reason = SelfFenceReason::LeaseHeld;
+    self_fence_gateway(&shared, &ProviderKind::Claude, &shard_manager, reason).await;
 
     assert!(
         !shared
@@ -706,6 +696,128 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     );
     pool.close().await;
     fixture.drop().await;
+}
+
+/// A peer that takes the lease after our lease socket dropped must fence this node even
+/// while every local pool connection is busy.
+#[tokio::test(flavor = "current_thread")]
+async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
+    use crate::db::postgres::AdvisoryLockLease;
+    use crate::test_support::wait::poll_within;
+    use std::time::Duration;
+
+    const TOKEN: &str = "discord_7465737467617465";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let direct = fixture.connect_and_migrate().await;
+    let options = direct.connect_options();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(60))
+        .connect_with((*options).clone())
+        .await
+        .unwrap();
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared
+        .bot_connected
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let upstream = (options.get_host().to_owned(), options.get_port());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_options = (*options)
+        .clone()
+        .host("127.0.0.1")
+        .port(listener.local_addr().unwrap().port())
+        .ssl_mode(sqlx::postgres::PgSslMode::Disable);
+    let (disconnect, cut) = tokio::sync::oneshot::channel::<()>();
+    let proxy = tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut pg = tokio::net::TcpStream::connect((upstream.0.as_str(), upstream.1))
+            .await
+            .unwrap();
+        tokio::select! {
+            _ = cut => {},
+            _ = tokio::io::copy_bidirectional(&mut client, &mut pg) => {},
+        }
+    });
+    let proxy_pool = sqlx::postgres::PgPoolOptions::new().connect_lazy_with(proxy_options);
+    let provider = ProviderKind::Claude;
+    let lease = try_acquire_discord_gateway_lease(&proxy_pool, TOKEN, &provider)
+        .await
+        .unwrap()
+        .expect("the local node starts as the holder");
+    let task = run_bot_spawn_gateway_lease_keepalive(
+        lease,
+        &shared,
+        &provider,
+        TOKEN.to_owned(),
+        test_shard_manager(),
+        observability_breaker(),
+    );
+    tokio::task::yield_now().await;
+
+    let _busy = pool.acquire().await.unwrap();
+    disconnect.send(()).unwrap();
+    proxy.await.unwrap();
+    let lock_id = discord_gateway_lock_id(TOKEN);
+    let peer = poll_within(
+        async || {
+            AdvisoryLockLease::try_acquire(&direct, lock_id, "peer gateway")
+                .await?
+                .ok_or_else(|| "old backend still holds the lease".to_string())
+        },
+        Duration::from_secs(10),
+        "peer acquires after the old backend ends",
+    )
+    .await
+    .unwrap();
+
+    tokio::time::pause();
+    tokio::time::advance(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL).await;
+    tokio::time::resume();
+    poll_within(
+        async || {
+            task.is_finished()
+                .then_some(())
+                .ok_or_else(|| "keepalive still serving the gateway".to_string())
+        },
+        Duration::from_secs(10),
+        "the saturated node self-fences",
+    )
+    .await
+    .unwrap();
+    assert!(
+        !shared
+            .bot_connected
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    drop(peer);
+    drop(_busy);
+    pool.close().await;
+    direct.close().await;
+    fixture.drop().await;
+}
+
+fn test_shard_manager() -> Arc<serenity::gateway::ShardManager> {
+    let http = Arc::new(serenity::Http::new("unused-token"));
+    serenity::gateway::ShardManager::new(serenity::gateway::ShardManagerOptions {
+        data: Arc::new(serenity::prelude::RwLock::new(
+            serenity::prelude::TypeMap::new(),
+        )),
+        event_handlers: vec![],
+        raw_event_handlers: vec![],
+        framework: Arc::new(std::sync::OnceLock::new()),
+        shard_index: 0,
+        shard_init: 0,
+        shard_total: 1,
+        ws_url: Arc::new(tokio::sync::Mutex::new("ws://127.0.0.1:1".into())),
+        cache: Arc::new(serenity::Cache::new()),
+        http,
+        intents: serenity::GatewayIntents::empty(),
+        presence: None,
+    })
+    .0
 }
 
 mod preferred_holder {
@@ -768,7 +880,7 @@ mod preferred_holder {
     #[tokio::test]
     async fn preferred_holder_at_boot_enters_standby_before_first_poll_pg() {
         let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let shared = advertise_home(&pool, 90).await;
         let held = hold(&pool, TOKEN, "home", HOME_PID).await;
@@ -790,7 +902,7 @@ mod preferred_holder {
     #[tokio::test]
     async fn preferred_holder_taking_lease_during_grace_ends_wait_pg() {
         let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let shared = advertise_home(&pool, 90).await;
         let (_capture, reader) = observability_capture();
@@ -825,7 +937,7 @@ mod preferred_holder {
     #[tokio::test]
     async fn preferred_holder_must_match_key_and_current_process_pg() {
         let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let shared = advertise_home(&pool, 1).await;
         let other_key = hold(&pool, "discord_000000000000ffff", "home", HOME_PID).await;
@@ -849,7 +961,7 @@ mod preferred_holder {
     #[tokio::test]
     async fn preferred_holder_error_keeps_yielding_pg() {
         let (_root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let shared = advertise_home(&pool, 1).await;
         sqlx::query("UPDATE worker_nodes SET process_id = NULL WHERE instance_id = 'home'")
@@ -882,7 +994,7 @@ mod preferred_holder {
         use sqlx::Connection;
 
         let (root, _live, _paths) = snapshot_root();
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         // Only the holder query reads mode. Diagnostics can still read the lock snapshot.
         sqlx::raw_sql(
@@ -945,6 +1057,7 @@ mod preferred_holder {
                 root.path(),
                 &ProviderKind::Claude,
                 "test-restart",
+                SelfFenceReason::LeaseHeld,
             )
         };
         let started = tokio::time::Instant::now();

@@ -115,6 +115,7 @@ async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
     for (serial, unit_key, anchor_id) in [(0, body.unit_key.clone(), 100), (1, image_key, 1000)] {
         store
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 serial,
                 unit_key,
                 piece_index: 0,
@@ -131,6 +132,7 @@ async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
                 .append_ledger(LedgerEntry::Posted {
                     serial,
                     msg_id: 1000,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 })
                 .unwrap();
@@ -143,4 +145,45 @@ async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
         verified.collector.log.work.is_empty(),
         "there is no permit for the body on restart"
     );
+}
+
+/// A restart log that starts with a backlog-sized queue, as a large replay leaves it.
+fn restarted(verified: &mut Verified, channel: u64) -> Collector {
+    let bindings = Bindings::on(channel);
+    bindings.bind(None, &verified.a, BindingCause::Startup);
+    let mut collector = Collector {
+        sources: Sources::new(channel, ShadowProvider::Codex, bindings),
+        deriver: UnitDeriver::new(channel, ShadowProvider::Codex),
+        log: OwedLog::new(channel, ShadowProvider::Codex),
+    };
+    collector.log.work.reserve(4096);
+    let (deriver, log) = (&mut collector.deriver, &mut collector.log);
+    kept(
+        collector.sources.resume(&mut verified.writer, deriver, log),
+        "resume",
+    );
+    collector
+}
+
+#[tokio::test(start_paused = true)]
+async fn verified_replay_releases_drained_work_capacity() {
+    let channel = 584_691;
+    let mut verified = Verified::new(channel, true);
+    let _old = verified.turn(1, &["old"], true).unwrap();
+    verified.read();
+    verified.deliver().await;
+    let _fresh = verified.turn(2, &["fresh"], true).unwrap();
+    verified.read();
+    verified.collector = restarted(&mut verified, channel);
+    assert_eq!(verified.queued(), ["fresh"], "posted work was replayed");
+    verified.deliver().await;
+    assert_eq!(verified.port.posts(), ["old", "fresh"]);
+    let work = &verified.collector.log.work;
+    assert!(work.is_empty() && work.capacity() <= KEEP_WORK_CAPACITY);
+    verified.collector = restarted(&mut verified, channel);
+    let work = &verified.collector.log.work;
+    assert!(work.is_empty(), "acked work was replayed");
+    assert!(work.capacity() <= KEEP_WORK_CAPACITY, "{}", work.capacity());
+    verified.deliver().await;
+    assert_eq!(verified.port.posts(), ["old", "fresh"]);
 }

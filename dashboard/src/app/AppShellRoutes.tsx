@@ -1,4 +1,3 @@
-import { lazy } from "react";
 import { Navigate, Route, Routes } from "react-router";
 
 import type { Agent, CompanySettings, DashboardStats, DispatchedSession } from "../types";
@@ -6,6 +5,7 @@ import type { Notification } from "../components/NotificationCenter";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 import { APP_ROUTES, DEFAULT_ROUTE_PATH, LEGACY_ROUTE_REDIRECTS } from "./routes";
 import HomePageView from "../components/home/HomePageView";
+import { lazyRoute } from "./staleChunkReload";
 
 export interface AppShellRoutesContext {
   agents: Agent[];
@@ -29,13 +29,13 @@ export interface AppShellRoutesContext {
   refreshAgents: () => void;
 }
 
-const StatsPageView = lazy(() => import("../components/StatsPageView"));
-const RoutinesPageView = lazy(() => import("../components/RoutinesPageView"));
-const CampaignsPanel = lazy(() => import("../components/campaigns/CampaignsPanel"));
-const AgentManagerView = lazy(() => import("../components/AgentManagerView"));
-const SettingsView = lazy(() => import("../components/SettingsView"));
-const AuditPageView = lazy(() => import("../components/audit/AuditPageView"));
-const ReleaseNotesPage = lazy(() => import("../components/release-notes/ReleaseNotesPage"));
+const StatsPageView = lazyRoute(() => import("../components/StatsPageView"));
+const RoutinesPageView = lazyRoute(() => import("../components/RoutinesPageView"));
+const CampaignsPanel = lazyRoute(() => import("../components/campaigns/CampaignsPanel"));
+const AgentManagerView = lazyRoute(() => import("../components/AgentManagerView"));
+const SettingsView = lazyRoute(() => import("../components/SettingsView"));
+const AuditPageView = lazyRoute(() => import("../components/audit/AuditPageView"));
+const ReleaseNotesPage = lazyRoute(() => import("../components/release-notes/ReleaseNotesPage"));
 
 export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) {
   const {

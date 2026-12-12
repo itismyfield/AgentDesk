@@ -1,7 +1,7 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::db::relay_dead_letter::{self as dlq, RelayDeadLetterRecord};
+use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::{Connection, PgConnection};
 
 fn runtime_options() -> PgPoolOptions {
@@ -45,6 +45,15 @@ async fn marker_count(observer: &mut PgConnection) -> i64 {
         .fetch_one(observer)
         .await
         .unwrap()
+}
+
+async fn rollback_count(observer: &mut PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT xact_rollback FROM pg_stat_database WHERE datname = current_database()",
+    )
+    .fetch_one(observer)
+    .await
+    .unwrap()
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -206,6 +215,7 @@ async fn returned_connection_disposition_pg() {
         .finish();
     let _subscriber = tracing::subscriber::set_default(subscriber);
     for state in ["I", "T", "E", "stall"] {
+        let rollbacks_before = rollback_count(&mut observer).await;
         let proxy = PgWireProxy::start(&db.database_url, Duration::ZERO).await;
         let pool = super::pool_return::with_return_cleanup(
             PgPoolOptions::new()
@@ -238,7 +248,7 @@ async fn returned_connection_disposition_pg() {
                     connection.ping().await.unwrap();
                 }
             }
-            "stall" => proxy.stall("BEGIN; ROLLBACK;"),
+            "stall" => proxy.stall("pool return state"),
             _ => {}
         }
         writer.0.lock().unwrap().clear();
@@ -270,7 +280,17 @@ async fn returned_connection_disposition_pg() {
             assert_ne!(before, after, "{state}: unsafe connection is discarded");
         }
         match state {
-            "I" => assert!(!logs.contains("WARN"), "idle return must be quiet: {logs}"),
+            "I" => {
+                assert!(!logs.contains("WARN"), "idle return must be quiet: {logs}");
+                sqlx::raw_sql("SELECT pg_stat_force_next_flush()")
+                    .execute(&mut *connection)
+                    .await
+                    .unwrap();
+                connection.ping().await.unwrap();
+                let rollbacks = rollback_count(&mut observer).await - rollbacks_before;
+                eprintln!("idle_return_xact_rollback_delta={rollbacks}");
+                assert_eq!(rollbacks, 0, "idle return must not roll back a transaction");
+            }
             "T" => {
                 assert_eq!(
                     logs.matches("open transaction; rolled back").count(),
@@ -311,5 +331,35 @@ async fn returned_connection_disposition_pg() {
         pool.close().await;
     }
     observer.close().await.unwrap();
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migrate_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut holder = PgConnection::connect(&db.database_url).await.unwrap();
+    sqlx::raw_sql("BEGIN; LOCK TABLE _sqlx_migrations IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let error = crate::test_support::wait::await_within(
+        migrate(&pool),
+        crate::test_support::wait::WAIT_CAP,
+    )
+    .await
+    .expect_err("migrate must give up behind a held table lock");
+    assert!(error.starts_with("run postgres migrations: "), "{error}");
+    assert!(error.contains("lock timeout"), "{error}");
+    let lock_timeout: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        lock_timeout, "0",
+        "migration session settings leaked into the pool"
+    );
+    holder.close().await.unwrap();
+    pool.close().await;
     db.drop().await;
 }

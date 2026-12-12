@@ -36,7 +36,9 @@ async fn run_backstop_finalize(
     };
     if !generic_backstop_allowed(entry) {
         // Native settlement alone ends this turn; name the stuck entry once instead of every tick.
-        if !std::mem::replace(&mut entry.native_backstop_warned, true) {
+        if !entry.watcher_backstop_deadline_pulled
+            && !std::mem::replace(&mut entry.native_backstop_warned, true)
+        {
             tracing::warn!(
                 channel_id = ledger_key.channel_id.get(),
                 user_msg_id = ledger_key.user_msg_id,
@@ -101,6 +103,40 @@ async fn run_backstop_finalize(
         entry.terminal_deadline = None;
         entry.watcher_backstop_deadline = None;
     }
+}
+
+/// A proven-terminal turn whose native settlement stalled releases only its custody actor's lease.
+#[cfg(unix)]
+fn release_stalled(
+    shared: &Arc<SharedData>,
+    entry: &LedgerEntry,
+    turn_key: TurnKey,
+    provider: &ProviderKind,
+) {
+    let mut actors = entry
+        .native_inputs
+        .values()
+        .map(|input| input.actor.clone());
+    let Some(Some(actor)) = actors.next() else {
+        return;
+    };
+    if actors.any(|other| !other.is_some_and(|other| Arc::ptr_eq(&other, &actor)))
+        || !watcher_backstop_turn_is_terminal(shared, turn_key, provider, false)
+    {
+        return;
+    }
+    let (shared, provider) = (shared.clone(), provider.clone());
+    tokio::spawn(async move {
+        let release = operator_release::release_stalled_native;
+        let result = release(&shared, &provider, turn_key, &actor).await;
+        tracing::info!(
+            channel_id = turn_key.channel_id.get(),
+            user_msg_id = turn_key.user_msg_id,
+            result = ?result.map(|response| response["status"].clone()),
+            event = "native_stall_release",
+            "stalled native turn lease release"
+        );
+    });
 }
 
 /// Consume identity-guarded finalize misses without ever converting a stale
@@ -316,15 +352,16 @@ pub async fn reconcile(
         entry.watcher_backstop_terminal_streak =
             entry.watcher_backstop_terminal_streak.saturating_add(1);
         if entry.watcher_backstop_terminal_streak == WATCHER_BACKSTOP_TERMINAL_STREAK {
-            entry.watcher_backstop_deadline = Some(now + GATE_BACKSTOP);
+            let generic = generic_backstop_allowed(entry);
+            entry.watcher_backstop_deadline = Some(if generic { now + GATE_BACKSTOP } else { now });
             entry.watcher_backstop_deadline_pulled = true;
             tracing::warn!(
                 channel_id = channel_id.get(),
                 provider = %provider.as_str(),
                 streak = entry.watcher_backstop_terminal_streak,
+                native_reoffer = !generic,
                 "#3277: watcher-owned turn is provably terminal but no terminal was ever \
-                 submitted — pulling the far-backstop deadline in (finalize after a final \
-                 at-deadline liveness re-check)"
+                 submitted — pulling the far-backstop deadline in"
             );
         }
     }
@@ -351,6 +388,37 @@ pub async fn reconcile(
         .collect();
 
     for (ledger_key, turn_key, provider, pulled) in watcher_due {
+        #[cfg(unix)]
+        if pulled
+            && let Some(entry) = ledger
+                .get_mut(&ledger_key)
+                .filter(|e| !generic_backstop_allowed(e))
+        {
+            const REOFFERS: u8 = 3;
+            // Once pulled, the streak counts reoffers after the terminal confirmations.
+            let attempts = entry
+                .watcher_backstop_terminal_streak
+                .saturating_sub(WATCHER_BACKSTOP_TERMINAL_STREAK);
+            if attempts < REOFFERS {
+                entry.watcher_backstop_terminal_streak += 1;
+                entry.watcher_backstop_deadline = Some(now + Duration::from_secs(1));
+                TurnFinalizer::reoffer_native(ledger_key.channel_id.get());
+            } else {
+                let retries = attempts - REOFFERS;
+                if retries == 0 {
+                    tracing::warn!(channel_id = ledger_key.channel_id.get(), user_msg_id = ledger_key.user_msg_id,
+                        generation = ledger_key.generation, attempts, reason = %TurnFinalizer::native_hold_reason(ledger_key),
+                        event = "native_settlement_stalled", "native settlement stalled");
+                }
+                // A refused or contended release retries; the cap stays under the probe horizon.
+                let backoff = Duration::from_secs(1 << retries.min(3)).min(GATE_BACKSTOP);
+                entry.watcher_backstop_terminal_streak =
+                    entry.watcher_backstop_terminal_streak.saturating_add(1);
+                entry.watcher_backstop_deadline = Some(now + backoff);
+                release_stalled(shared, entry, turn_key, &provider);
+            }
+            continue;
+        }
         // Liveness re-check: NEVER finalize a paused-live / still-busy turn at
         // the deadline; a still-live one EXTENDS its backstop a full horizon.
         // A fast-path-PULLED deadline stays STRICT (codex r1) so a transiently

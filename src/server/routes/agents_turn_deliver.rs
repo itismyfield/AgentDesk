@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+use super::agents_turn_target::target_error as failure;
 use super::agents_turn_target::{AgentTurnTarget, resolve_agent_turn_target};
 use super::auth::HumanInputCaller;
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
@@ -98,10 +99,6 @@ async fn observed_execution(
     #[cfg(all(test, unix))]
     super::imessage_input_notice_tests::record_delivery_for_test(&result);
     result
-}
-
-fn failure(status: StatusCode, error: &str) -> RouteResponse {
-    (status, Json(json!({"ok": false, "error": error})))
 }
 
 fn bad_request(error: &str) -> RouteResponse {
@@ -319,7 +316,7 @@ async fn preflight_delivery(
     }
 }
 
-async fn deliver_without_origin(
+pub(super) async fn deliver_without_origin(
     registry: &HealthRegistry,
     thread: Option<&ThreadTurnRuntime>,
     request: HumanInputRequest,
@@ -530,7 +527,7 @@ mod tests {
     pub(super) async fn assert_busy_tui_delivery_audit() {
         use adk_discord::services::discord::adk_session::build_namespaced_session_key;
 
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::discord::health::{InjectPane, queue_texts, register_inject_runtime};
         use crate::services::provider::ProviderKind;
 

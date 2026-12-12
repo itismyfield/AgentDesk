@@ -17,7 +17,7 @@ impl Files {
 }
 
 impl Snapshot {
-    fn historical_scope(&self, candidates: &Candidates) -> Scope {
+    fn historical_scope(&self, candidates: &Candidates, absent: Scope) -> Scope {
         if !registered_tui(&self.config, self.registration, &self.provider) {
             return Scope::Hold("historical_scope_unresolved");
         }
@@ -70,14 +70,29 @@ impl Snapshot {
                 return Scope::Hold("owner_unresolved");
             }
         }
-        Scope::HistoricalInventory
+        absent
     }
 
     pub fn scope(&self, shared: &SharedData) -> HostScope {
         let candidates = self.files.candidates.as_ref().ok();
         let name = candidates.and_then(|c| c.current.as_deref());
+        if self
+            .ownership
+            .as_ref()
+            .is_some_and(|owners| owners.routine_thread_running())
+        {
+            return HostScope {
+                channel: self.channel.get(),
+                provider: self.provider.clone(),
+                name: name.unwrap_or_default().into(),
+                result: Scope::Hold("routine_running"),
+            };
+        }
         let historical = match (&self.exact, &self.canonical) {
-            (HostedLookup::Missing, HostedLookup::Missing) => self.files.historical_binding_name(),
+            (HostedLookup::Missing, HostedLookup::Missing) => self
+                .files
+                .historical_binding_name()
+                .map(|name| (name, Scope::HistoricalInventory)),
             (HostedLookup::Found(row), HostedLookup::Found(_))
                 if self.exact == self.canonical
                     && row.record == HostedRecord::Legacy
@@ -91,15 +106,16 @@ impl Snapshot {
                             .is_ok_and(|target| target.disconnected(row.session_id(), name))
                     })
                 })
+                .map(|name| (name, Scope::HerdrHistorical))
             }
             _ => None,
         };
-        if let (Some(name), Some(candidates)) = (historical, candidates) {
+        if let (Some((name, absent)), Some(candidates)) = (historical, candidates) {
             return HostScope {
                 channel: self.channel.get(),
                 provider: self.provider.clone(),
                 name: name.into(),
-                result: self.historical_scope(candidates),
+                result: self.historical_scope(candidates, absent),
             };
         }
         let hold = |reason| HostScope {
@@ -171,6 +187,7 @@ impl Snapshot {
         };
         host_scope(HostReads {
             channel: self.channel.get(),
+            registration: self.registration,
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,

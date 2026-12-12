@@ -17,7 +17,6 @@ pub struct Watched {
     started: Option<DateTime<Utc>>,
     /// Windows this wait opened after its transcript moved.
     windows: u8,
-    /// Whether an older execution's missing source settles; only the Herdr first input opts in.
     settle_lost: bool,
 }
 pub fn watched(session: &str, path: Option<&Path>) -> Watched {
@@ -142,8 +141,6 @@ pub enum WaitCause {
     Pending,
     /// Our compact control is open or awaits its completion.
     Compact,
-    /// The moved transcript's windows ended on a screen that may show a turn.
-    Screen,
     /// A dialog, such as a permission prompt, covers the composer until it is dismissed.
     Modal,
     /// The Herdr first input's unproven wait saw the session's own turn; its end proves the source.
@@ -151,14 +148,12 @@ pub enum WaitCause {
 }
 
 impl Watched {
-    /// An older execution's missing source ends retained instead of held.
     pub(crate) fn settling_lost_source(mut self) -> Self {
         self.settle_lost = true;
         self
     }
 
-    /// `pane` is read only to settle a wait whose transcript moved: its screen must show no turn.
-    pub(crate) fn expired(&mut self, pane: impl FnOnce() -> Option<String>) -> Expiry {
+    pub(crate) fn expired(&mut self) -> Expiry {
         let Some((source, stamp)) = &self.seen else {
             // For an opted-in caller, an execution older than this run has nothing in flight to
             // publish a source: retained with its resend ask instead of held for good.
@@ -237,6 +232,8 @@ impl Watched {
                     ))
                 })
         });
+        let fenced =
+            fenced || self.settle_lost && tail.as_ref().is_some_and(evidence::Tail::continuing);
         let open = open_cause(state.entries.get(source));
         drop(state);
         if let Some(cause) = fenced.then_some(WaitCause::Fenced).or(open) {
@@ -258,11 +255,7 @@ impl Watched {
             }
             return Expiry::Requiet;
         }
-        // A quiet window, or every window spent: the transcript shows no turn, so the screen decides.
-        match pane().is_some_and(|capture| super::idle::shows_no_turn(&capture)) {
-            true => Expiry::Unproven(Unproven::Refused),
-            false => Expiry::Waits(WaitCause::Screen),
-        }
+        Expiry::Unproven(Unproven::Refused)
     }
 }
 

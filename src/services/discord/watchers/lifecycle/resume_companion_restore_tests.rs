@@ -1,6 +1,7 @@
 //! The public boot restore must really reserve and start the proven Codex watcher.
 
 use crate::services::discord::dl_tmux_watcher_test_host::watcher_install_fixture as install_http;
+use crate::services::discord::inflight;
 use crate::services::discord::router::message_handler::codex_resume_companion_queue_tests::{
     Fixture, ID,
 };
@@ -12,6 +13,7 @@ use crate::services::discord::tmux::{ReaderStartObservation, restore_tmux_watche
 use crate::services::discord::turn_presence::activity::Activity;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::ProviderRuntimeExt;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe as dedupe;
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
@@ -564,9 +566,9 @@ fn rehydrated_fallback_commit_refuses_a_marker_lost_after_scan() {
         .expect("the scan admits the marked binding");
         let binding = dedupe::runtime_binding_for_tmux_session(&fixture.session);
         let published = dedupe::runtime_binding_recorded_at_for_tests(&fixture.session);
-        std::fs::remove_file(crate::services::tmux_common::session_temp_path(
+        std::fs::remove_file(session_host::session_temp_path(
             &fixture.session,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ))
         .unwrap();
         let claims = std::cell::Cell::new(0);
@@ -861,7 +863,7 @@ impl LegacyQueued {
         (memory.intervention_queue.len(), durable.len())
     }
 
-    /// Observe the streaming edit before completing the turn, so both delivery phases run.
+    /// Let the bridge persist the body on a separate tick before completing the turn.
     async fn answer(&self, discord: &MockDiscord, trace: impl Fn() -> String) {
         let mut native = std::fs::OpenOptions::new()
             .append(true)
@@ -870,12 +872,21 @@ impl LegacyQueued {
         let rows = queued_turn_rows();
         let (complete, streaming) = rows.split_last().unwrap();
         std::io::Write::write_all(&mut native, streaming.concat().as_bytes()).unwrap();
+        let channel = self.install.channel.get();
         wait_for(
-            "the streaming answer reaches Discord",
-            || answer_count(discord.requests_for(self.install.channel.get())) > 0,
+            "the queued answer is buffered before completion",
+            || {
+                inflight::load_inflight_state_read_only(&ProviderKind::Codex, channel).is_some_and(
+                    |row| {
+                        row.full_response.contains(QUEUED_ANSWER)
+                            && !row.terminal_delivery_committed
+                    },
+                )
+            },
             trace,
         )
         .await;
+        assert_eq!(answer_count(discord.requests_for(channel)), 0);
         std::io::Write::write_all(&mut native, complete.as_bytes()).unwrap();
     }
 

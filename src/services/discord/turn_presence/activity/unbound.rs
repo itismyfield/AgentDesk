@@ -11,11 +11,11 @@ use crate::services::discord::inflight::{InflightTurnState, marker_witness, with
 use crate::services::platform::tmux::session_inventory::Inventory;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
+use crate::services::session_host::HostKindMarker;
 use crate::services::session_host::{
     HostKind, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource, SessionTargetInput,
     TargetHost, resolve_session_target, session_record_witness,
 };
-use crate::services::tmux_common::host_marker::HostKindMarker;
 use crate::services::tui_o::{
     shadow::ShadowProvider,
     writer::binding::{BindingEvent, BindingEvents, BindingRecord},
@@ -42,6 +42,8 @@ pub struct Candidates {
     pub names: Vec<Candidate>,
     pub conflict: bool,
     pub inflight: bool,
+    /// Every tmux name this channel's binding log ever named, earlier bindings included.
+    pub bound_history: Vec<String>,
 }
 
 pub fn observe_candidates(
@@ -147,6 +149,7 @@ fn unbound_candidates(
         names,
         conflict,
         inflight: row.is_some(),
+        bound_history: events.iter().map(|e| e.tmux_session.clone()).collect(),
     })
 }
 
@@ -155,6 +158,8 @@ pub enum Scope {
     LocalInventory,
     LocalNameless,
     HistoricalInventory,
+    /// A Herdr channel's disconnected Legacy history: only its own candidates can be its tmux.
+    HerdrHistorical,
     HerdrFirstCreate,
     HerdrRetired,
     Hold(&'static str),
@@ -167,6 +172,7 @@ pub struct HostScope {
 }
 struct HostReads<'a> {
     channel: u64,
+    registration: u64,
     provider: &'a ProviderKind,
     token_hash: &'a str,
     name: &'a str,
@@ -263,26 +269,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     {
         return hold("witness_unrecognized");
     }
-    let bindings: Vec<_> = reads
-        .config
-        .agents
-        .iter()
-        .flat_map(|a| a.channels.iter())
-        .filter(|(_, b)| {
-            b.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(reads.channel)
-        })
-        .collect();
-    if bindings.is_empty()
-        || bindings.iter().any(|(provider, binding)| {
-            let provider = binding
-                .provider()
-                .unwrap_or_else(|| (*provider).into())
-                .trim()
-                .to_ascii_lowercase();
-            provider != reads.provider.as_str()
-                || !channel_effective_tui_request(reads.config, binding, &provider)
-        })
-    {
+    if !registered_tui(reads.config, reads.registration, reads.provider) {
         return hold("host_unsupported");
     }
     let quiet = row.is_none()
@@ -398,6 +385,7 @@ pub enum Absence {
     LocalInventory,
     HerdrFirstCreate,
     HerdrRetired,
+    HerdrHistorical,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -430,11 +418,13 @@ pub fn decide_unbound(
             .current
             .as_ref()
             .is_some_and(|name| name != &scope.name)
-        || (matches!(scope.result, Scope::HistoricalInventory)
-            && !candidates
-                .names
-                .iter()
-                .any(|candidate| candidate.name == scope.name))
+        || (matches!(
+            scope.result,
+            Scope::HistoricalInventory | Scope::HerdrHistorical
+        ) && !candidates
+            .names
+            .iter()
+            .any(|candidate| candidate.name == scope.name))
     {
         return Verdict::Hold("scope_mismatch");
     }
@@ -456,6 +446,7 @@ pub fn decide_unbound(
         Scope::Hold(reason) => return Verdict::Hold(reason),
         Scope::HerdrFirstCreate => Some(Absence::HerdrFirstCreate),
         Scope::HerdrRetired => Some(Absence::HerdrRetired),
+        Scope::HerdrHistorical => Some(Absence::HerdrHistorical),
         Scope::LocalInventory | Scope::LocalNameless | Scope::HistoricalInventory => None,
     };
     let names = match inventory {
@@ -466,8 +457,11 @@ pub fn decide_unbound(
                 matches!(c.origin, Origin::Binding(_) | Origin::Inflight)
                     || owners.get(&c.name).is_some_and(Option::is_some)
             });
+            // A Legacy history may still run its own candidate in tmux; only a listing shows it gone.
             return match (hosted, trace) {
-                (Some(absence), false) => Verdict::Absent(absence),
+                (Some(absence), false) if absence != Absence::HerdrHistorical => {
+                    Verdict::Absent(absence)
+                }
                 _ => Verdict::Hold("probe_failed"),
             };
         }
@@ -477,6 +471,14 @@ pub fn decide_unbound(
             || owners.get(name) == Some(&Some(candidates.channel))
     }) {
         return Verdict::Hold("watcher_unbound");
+    }
+    // A Legacy history may still run the tmux an earlier binding of this channel named.
+    if hosted == Some(Absence::HerdrHistorical)
+        && names
+            .iter()
+            .any(|name| candidates.bound_history.contains(name))
+    {
+        return Verdict::Hold("owner_unresolved");
     }
     if let Some(absence) = hosted {
         return Verdict::Absent(absence);
@@ -601,6 +603,7 @@ mod tests;
 
 mod binding_metadata;
 pub mod cross_runtime_owners;
+pub mod exact_bound;
 pub(super) mod herdr_bound;
 pub(super) mod hold_leaf;
 pub mod live;

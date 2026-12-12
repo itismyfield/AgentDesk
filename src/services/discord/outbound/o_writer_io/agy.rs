@@ -1,9 +1,12 @@
 use std::num::NonZeroU64;
-use std::sync::Arc;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
+use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::agy_delivery::{Evidence, Piece, Post, Transport, hash};
-use serenity::{ChannelId, CreateEmbed, CreateEmbedFooter, CreateMessage, GetMessages, Nonce};
+use serenity::{
+    Channel, ChannelId, ChannelType, CreateEmbed, CreateEmbedFooter, CreateMessage, GetMessages,
+    Nonce, Permissions, UserId,
+};
 
 #[derive(Clone)]
 pub(super) struct Correlation {
@@ -33,19 +36,26 @@ impl Transport for GatewayPort {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
-        let mut port = Self::new(Arc::clone(&self.http), self.bot_id);
-        port.agy_correlation = Some(Correlation {
-            token: piece.correlation.clone(),
-            payload_hash: piece.payload_hash,
-        });
-        use super::super::notification_policy::{NoticeClass, scoped};
-        let class = match piece.payload == crate::services::tui_o::writer::agy_delivery::DONE_FOOTER
+        if self
+            .owner
+            .as_ref()
+            .is_some_and(|scope| scope.provider != ProviderKind::Antigravity.as_str())
+            || piece.payload_hash != hash(&piece.payload)
         {
-            true => NoticeClass::Progress,
-            false => NoticeClass::Answer,
+            return Post::NotSent("agy output scope or payload hash changed".into());
+        }
+        let port = Self {
+            agy_correlation: Some(Correlation {
+                token: piece.correlation.clone(),
+                payload_hash: piece.payload_hash,
+            }),
+            reply_to: None,
+            ..self.clone()
         };
-        let post = DiscordPort::post(&port, channel, piece.payload.clone());
-        match scoped(class, post).await {
+        match port
+            .post_origin(channel, piece.payload.clone(), piece.output_origin.clone())
+            .await
+        {
             PostOutcome::Created(message) => {
                 NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
             }
@@ -84,6 +94,43 @@ impl Transport for GatewayPort {
             })
             .collect())
     }
+
+    async fn check_history_access(&self, channel: u64) -> Result<(), String> {
+        let http = &*self.http;
+        let mut channel = match http
+            .get_channel(ChannelId::new(channel))
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            Channel::Private(_) => return Ok(()),
+            Channel::Guild(channel) => channel,
+            _ => return Err("agy history permission is unknown for this channel".into()),
+        };
+        if matches!(
+            channel.kind,
+            ChannelType::NewsThread | ChannelType::PublicThread | ChannelType::PrivateThread
+        ) {
+            let parent = channel.parent_id.ok_or("agy thread has no parent")?;
+            channel = http
+                .get_channel(parent)
+                .await
+                .map_err(|error| error.to_string())?
+                .guild()
+                .ok_or("agy thread parent is not a guild channel")?;
+        }
+        let (guild, member) = tokio::try_join!(
+            http.get_guild(channel.guild_id),
+            http.get_member(channel.guild_id, UserId::new(self.bot_id)),
+        )
+        .map_err(|error| error.to_string())?;
+        if !guild
+            .user_permissions_in(&channel, &member)
+            .contains(Permissions::VIEW_CHANNEL | Permissions::READ_MESSAGE_HISTORY)
+        {
+            return Err("agy empty history lacks read permission".into());
+        }
+        Ok(())
+    }
 }
 
 fn correlation(message: &serenity::Message) -> Option<&str> {
@@ -103,7 +150,10 @@ pub mod projection {
     use super::serenity::ChannelId;
     use crate::services::discord::{self, SharedData, inflight};
     use crate::services::provider::ProviderKind;
-    use crate::services::tui_o::writer::agy_delivery::{Effect, Projection, TurnLease};
+    use crate::services::tui_o::writer::agy_delivery::{
+        Effect, Projection, QueueEvidence, TurnLease,
+    };
+    use crate::services::turn_orchestrator::QueuePersistenceContext;
 
     /// SharedData as the dormant agy delivery projection; a local wrapper because the trait lives in the runtime crate.
     pub struct AgyProjection(pub(crate) Arc<SharedData>);
@@ -170,16 +220,27 @@ pub mod projection {
                         .note_mailbox_released(key, shared.clone());
                     Ok(())
                 }
-                Effect::WakeQueue => {
-                    discord::schedule_deferred_idle_queue_kickoff(
-                        shared.clone(),
-                        provider,
-                        channel,
-                        "agy_done",
-                    );
-                    Ok(())
-                }
             }
+        }
+
+        async fn wake_queue(&self, lease: TurnLease) -> Result<QueueEvidence, String> {
+            let shared = &self.0;
+            let provider = ProviderKind::Antigravity;
+            if shared.provider != provider {
+                return Err("agy queue projection is outside its provider".into());
+            }
+            let channel = ChannelId::from(lease.key.destination);
+            discord::schedule_deferred_idle_queue_kickoff(
+                shared.clone(),
+                provider.clone(),
+                channel,
+                "agy_done",
+            );
+            let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+            shared
+                .mailbox(channel)
+                .agy_queue_evidence(persistence)
+                .await
         }
     }
 }
@@ -193,6 +254,7 @@ mod tests {
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::services::tui_o::writer::agy_delivery::{Effect, Projection, TurnLease};
     use poise::serenity_prelude::{MessageId, UserId};
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
     #[tokio::test]

@@ -52,7 +52,7 @@ async fn start_meets(id: u64, case: Read) {
     use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
     const ORIGIN: &str = "G-native-read";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let rig = IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await;
     let key = discord::adk_session::build_adk_session_key(

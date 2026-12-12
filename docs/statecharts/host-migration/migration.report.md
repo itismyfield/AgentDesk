@@ -116,3 +116,43 @@ cd docs/statecharts/host-migration
 ```
 
 The view hides only the end-state step `Done`.
+
+## 미러의 부팅 승인 (#8681)
+
+`HostMigrationMirror.cfg`는 기존 승인과 후보의 투영이 다르고, 대상 채널에 Herdr 실행 행이 있는 경우를 검사한다. 일치하는 원격 `Bound` 실행의 첫 매핑, 로컬 실행, 로컬 노드 변경·미확인, 위치 네 필드 각각의 불일치, 위치 미확인, `Pending`, 기존 매핑의 실행 소스 변경, 미해결 hold를 각각 부팅과 읽기 전용 경로에 넣었다. 모델은 승인 파일을 읽을 수 있고, 행과 hold를 조회할 수 있으며, 요청한 저장이 성공하는 경우를 다룬다. 파일 쓰기 실패와 재시도, 프로바이더 기동과 입력 처리는 이 모델의 범위 밖이다.
+
+TLC는 72개 상태를 검사했다. `MirrorKeepsExecution`은 실행 소유자·pane·세션 ID를 보존한다. `MirrorRejectsUnsafe`는 불일치나 hold가 있는 후보와 읽기 전용 진입점에서 이전 승인 및 적용값을 유지하고 쓰기 횟수가 0임을 확인한다. `MirrorBootApprovesMatch`는 일치하는 후보를 부팅에서 한 번 저장하고 적용하는지 검사한다. 교착 상태는 없었다. 차트는 완료 상태의 자기 전이(`MirrorDone`)를 생략한다.
+
+```mermaid
+stateDiagram-v2
+  state "기존 Herdr 실행에 대한 새 매핑" as candidate
+  state "후보를 저장하고 적용함" as approved
+  state "거절하고 기존 승인을 적용함" as refused
+  state "기존 승인을 읽고 승인 대기 상태를 유지함" as observed
+  [*] --> candidate
+  candidate --> approved: 부팅에서 같은 원격 Bound 실행을 확인하고 hold가 없음
+  candidate --> refused: 부팅에서 실행 또는 hold가 승인을 막음
+  candidate --> observed: CLI 또는 doctor에서 조회함
+```
+
+| 모델 초기화와 전이 | 코드 좌표와 효과 |
+|---|---|
+| `MirrorInit` | `src/bootstrap.rs:105`에서 후보를 만들고 `src/config/session_hosts/migration.rs:298`, `:328`, `:330`에서 기존 승인과 비교한다. |
+| `ApproveMirror` | `src/config/session_hosts/migration.rs:234`에서 위치를 비교하고 `:253`에서 같은 노드의 첫 원격 매핑을 판정한다. `:376`, `:396`에서 hold를 확인한 뒤 `:405`, `:412`에서 후보만 저장하고 선택한다. `src/config/session_hosts/approval_store.rs:143`의 쓰기 대상은 승인 스냅숏이다. |
+| `RefuseMirror` | `src/config/session_hosts/migration.rs:228`, `:231`, `:253`, `:266`에서 행 또는 실행 소스가 승인을 막는다. `:391`, `:396`, `:401`에서 행과 hold의 차단 사유를 모아 저장 전에 반환한다. |
+| `ObserveMirror` | `src/config/session_hosts/migration.rs:336`, `:349`에서 이전 승인을 선택하고 읽기 전용 요청에 승인 대기 진단을 돌려준다. |
+| `MirrorDone` | `src/config/session_hosts/migration.rs:349`, `:401`, `:412`의 반환 뒤 종료 상태를 표현하는 모델 전이다. |
+
+| 운영 진입점 | 승인 투영을 선택하는 경로 |
+|---|---|
+| `dcserver` 정상 부팅 | `src/cli/dcserver.rs:1175` → `src/bootstrap.rs:123`, `:106`, `:86` → `select` 쓰기 허용, PG 행 및 consent hold 조회 → `src/bootstrap.rs:73` 적용 |
+| `runserver` 정상 부팅 | `src/launch.rs:52`, `:89` → `src/bootstrap.rs:106`, `:86` → `dcserver`와 같은 쓰기 허용 경로 |
+| `herdr status`, `herdr retire` | `src/cli/herdr.rs:137`, `:104` → `select` 읽기 전용 → `:112`에서 관측용 투영 설치. `retire`의 실행 행 처리는 별도로 `:140`에서 시작한다. |
+| `herdr terminate`, `herdr probe-user-default` | `src/cli/herdr.rs:63`, `:67`에서 각각 서버 API와 서버 소켓 검사로 분기한다. 프로세스의 승인 투영을 이 경로에서 새로 선택하는 일은 없다. |
+| `doctor`, `doctor --fix` | `src/cli/doctor/orchestrator.rs:1244`, `:1237` → `src/cli/doctor/orchestrator/managed_herdr_config.rs:80`, `:52` → `:30`에서 설치된 투영 사용. 설치된 투영이 없으면 `:36`에서 `select` 읽기 전용 호출. |
+| `config audit` | `src/services/discord_config_audit.rs:155`에서 TUI 호스트 정책 유효성을 확인한다. 승인 투영 선택은 정상 부팅에 맡긴다. |
+
+```sh
+cd docs/statecharts/host-migration
+~/.codex/skills/statechart/scripts/statechart HostMigration.tla --config HostMigrationMirror.cfg --view migration.view.mjs --out "$(mktemp -d /tmp/sc-host-mirror.XXXXXX)"
+```

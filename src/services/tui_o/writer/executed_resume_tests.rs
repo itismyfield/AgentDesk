@@ -7,7 +7,7 @@ use crate::services::claude_tui::hook_server::{
 };
 use crate::services::codex_tui::tail_launch::{BEFORE_RESUME_PROOF, SELECTION_FOR_TESTS};
 use crate::services::provider::CancelToken;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::{InitSource, Initialized, OStore, StoreConfig};
 use crate::services::tui_o::writer::actor;
@@ -148,14 +148,16 @@ impl Cold {
     }
 
     fn temp(&self, ext: &str) -> PathBuf {
-        PathBuf::from(tc::session_temp_path(self.tmux, ext))
+        PathBuf::from(session_host::session_temp_path(self.tmux, ext))
     }
 
     /// No artifact of this execution's ownership may exist after a refused launch.
     fn assert_no_explicit_proof(&self, log: &[u8], stage: &str) {
         assert!(!self.temp("spawn_nonce").exists(), "{stage}: spawn nonce");
         assert!(
-            !self.temp(tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT).exists(),
+            !self
+                .temp(session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT)
+                .exists(),
             "{stage}: owned rollout marker"
         );
         assert!(
@@ -225,6 +227,7 @@ async fn deliver(
     store
         .begin_fixture_era(&[cold.channel], Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![InitSource {
@@ -406,7 +409,7 @@ async fn cold_resume_case(mode: Mode) {
             assert_eq!(binding.session_id.as_deref(), Some(ID));
             assert_eq!(Path::new(&binding.output_path), proof.source.path);
             let marker: serde_json::Value = serde_json::from_slice(
-                &fs::read(cold.temp(tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT)).unwrap(),
+                &fs::read(cold.temp(session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT)).unwrap(),
             )
             .unwrap();
             assert_eq!(marker["rollout_path"].as_str(), proof.source.path.to_str());
@@ -491,7 +494,7 @@ async fn resume_companion_live_era_advances_past_exact_terminals_and_restarts_wi
     f.context.expected_native_session_id = Some(ID.into());
     PreparedIncarnation::create(f.context.clone()).unwrap();
     fs::write(
-        tc::session_temp_path(&f.context.tmux_session, "spawn_nonce"),
+        session_host::session_temp_path(&f.context.tmux_session, "spawn_nonce"),
         &f.context.execution_nonce,
     )
     .unwrap();
@@ -503,6 +506,7 @@ async fn resume_companion_live_era_advances_past_exact_terminals_and_restarts_wi
     store
         .begin_fixture_era(&[channel], Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: Vec::new(),

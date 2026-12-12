@@ -58,35 +58,6 @@ pub struct SeedBodySource {
     pub(in crate::services::discord) generation_mtime_ns: i64,
 }
 
-impl RestoredWatcherTurn {
-    /// The row's `turn_start_offset` stays the turn identity; the body range starts where the
-    /// producer read, and is unknown without that start, its file or a session generation.
-    pub(in crate::services::discord) fn read_by_producer(
-        mut self,
-        read: Option<crate::services::agent_protocol::TurnReadSource>,
-        end: u64,
-        tmux_session_name: &str,
-    ) -> Self {
-        self.body_source = read.and_then(|read| {
-            let crate::services::cluster::stream_relay::SourceFileIdentity::Unix { dev, ino } =
-                read.file
-            else {
-                return None;
-            };
-            let generation_mtime_ns =
-                super::super::outbound::delivery_record::current_generation_mtime_ns(
-                    tmux_session_name,
-                );
-            (read.start < end && generation_mtime_ns != 0).then_some(SeedBodySource {
-                range: (read.start, end),
-                file: (dev, ino),
-                generation_mtime_ns,
-            })
-        });
-        self
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct WatcherStreamSeed {
     pub(super) placeholder_msg_id: Option<MessageId>,
@@ -188,7 +159,13 @@ pub fn restored_watcher_turn_from_inflight(
 pub(super) fn watcher_stream_seed(restored_turn: Option<RestoredWatcherTurn>) -> WatcherStreamSeed {
     match restored_turn {
         Some(restored) => WatcherStreamSeed {
-            placeholder_msg_id: Some(restored.current_msg_id),
+            // Placeholderless managed turns keep the prompt ID in current_msg_id.
+            placeholder_msg_id: Some(restored.current_msg_id).filter(|message_id| {
+                restored
+                    .turn_identity
+                    .as_ref()
+                    .is_none_or(|identity| identity.user_msg_id != message_id.get())
+            }),
             status_panel_msg_id: restored.status_message_id,
             response_sent_offset: restored.response_sent_offset,
             full_response: restored.full_response,

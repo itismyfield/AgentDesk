@@ -369,6 +369,7 @@ def _idle_mailbox(channel_id: str = "42", provider: str = "codex") -> dict:
         "agent_turn_status": "idle",
         "has_cancel_token": False,
         "queue_depth": 0,
+        "queue_holds_input": False,
         "recovery_started": False,
         "active_user_message_id": None,
         "inflight_state_present": False,
@@ -1065,10 +1066,33 @@ class PostScenarioIdle(unittest.TestCase):
         evidence = result["mailbox_idle_evidence"]
         self.assertEqual(evidence["agent_turn_status"], "idle")
         self.assertEqual(evidence["queue_depth"], 0)
+        self.assertIs(evidence["queue_holds_input"], False)
         self.assertFalse(evidence["has_cancel_token"])
         self.assertFalse(evidence["inflight_state_present"])
         self.assertIsNone(evidence["active_user_message_id"])
         self.assertIsNone(evidence["relay_health"]["pending_discord_callback_msg_id"])
+
+    @patch("run_tui_relay.time.sleep")
+    def test_post_scenario_idle_uses_product_queue_verdict(self, _sleep):
+        with tempfile.TemporaryDirectory() as root:
+            runtime_root = Path(root)
+            pending = runtime_root / "discord_pending_queue" / "claude" / "fixture" / "42.json"
+            pending.parent.mkdir(parents=True)
+            pending.write_text('{"version": 2, "items": [{"message_id": 1}]}')
+            for verdict, error in ((False, None), (True, assertions.AssertionError),
+                                   (None, driver.HarnessEvidenceError)):
+                with self.subTest(verdict=verdict), patch.object(driver.time, "monotonic", side_effect=(0, 0, 1)):
+                    mailbox = {**_idle_mailbox("42", provider="claude"), "queue_holds_input": verdict}
+                    payloads = {"/api/health/detail": [(200, _health_detail(mailbox))]}
+                    with patch("run_tui_relay.urllib.request.urlopen", _fake_urlopen_for(payloads)):
+                        args = dict(base_url="http://agentdesk.test", channel_id="42", cell="claude-tui",
+                                    runtime_root=runtime_root, timeout_s=0.01, poll_interval_s=0)
+                        if error is None:
+                            self.assertEqual(driver.assert_cell_idle(**args)["status"], "idle")
+                        else:
+                            with self.assertRaisesRegex(error, "queue_holds_input") as raised:
+                                driver.assert_cell_idle(**args)
+                            self.assertIs(type(raised.exception), error)
 
     def test_claude_tui_idle_draft_guard_detects_stuck_prompt(self):
         pane = "\n".join(
@@ -3795,7 +3819,7 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
         self.assertNotIn("running E-NEXT", output)
         with patch.object(driver.lease, "acquire", side_effect=RuntimeError("inert lease setup failure")):
             rc, report, _ = self.main_result(self.scenario("E-SELECTED"))
-        self.assertEqual((rc, [row["id"] for row in report["scenarios"]]), (1, ["E-35"]))
+        self.assertEqual((rc, [row["id"] for row in report["scenarios"]]), (1, ["E-SELECTED"]))
         self.assertEqual(report["totals"]["unevaluable"], 1)
         self.assert_unevaluable(report["scenarios"][0])
         self.client.send_control.assert_not_called()
@@ -3977,8 +4001,8 @@ class HarnessOutcomeContract(_OutcomeFixture, unittest.TestCase):
                     self.client.send.assert_not_called()
                     self.client.send_prompt.assert_not_called()
 
-    def test_queue_absence_and_read_errors_reach_classified_first_guard(self):
-        provider = Path(self.args.queue_runtime_root) / driver.RUNTIME_QUEUE_DIRS[0][1] / "claude"
+    def test_placeholder_absence_and_read_errors_reach_classified_first_guard(self):
+        provider = Path(self.args.queue_runtime_root) / "discord_queued_placeholders" / "claude"
         target = provider / "token/99.json"
         target.parent.mkdir(parents=True)
         original_stat, original_iter, original_read = Path.stat, Path.iterdir, Path.read_text

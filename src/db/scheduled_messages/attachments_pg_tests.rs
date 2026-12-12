@@ -7,7 +7,7 @@ const DEFINITION_COLUMNS: &str = definition_columns_for_test();
 
 #[tokio::test]
 async fn postgres_image_attachment_partial_triplets_are_rejected() {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_smsg_image_partial",
         "scheduled image partial triplets",
     )
@@ -51,34 +51,10 @@ async fn postgres_image_attachment_partial_triplets_are_rejected() {
     pg_db.drop().await;
 }
 
-#[test]
-fn image_create_json_preserves_optional_contract() {
-    for value in [
-        json!(null),
-        json!({}),
-        json!({"filename":"picture.png","data":"AAAA"}),
-    ] {
-        let parsed = serde_json::from_value::<crate::server::routes::scheduled_messages::CreateScheduledMessageBody>(json!({
-            "content":"unchanged text", "scheduledAt":"2030-01-01T00:00:00Z", "imageAttachment":value
-        })).expect("image parsing defers validation to the API");
-        assert_eq!(parsed.image_attachment, (!value.is_null()).then_some(value));
-    }
-    serde_json::from_value::<
-        crate::server::routes::scheduled_messages::CreateScheduledMessageBody,
-    >(json!({
-        "content": "unchanged text", "scheduledAt": "2030-01-01T00:00:00Z",
-        "unrelatedFutureField": true
-    }))
-    .expect("text-only create JSON keeps accepting an absent image and unrelated unknown fields");
-}
-
 async fn image_test_pool(
     prefix: &str,
-) -> (
-    crate::dispatch::test_support::DispatchPostgresTestDb,
-    PgPool,
-) {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+) -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         prefix,
         "scheduled image storage",
     )

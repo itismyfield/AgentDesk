@@ -10,7 +10,9 @@ pub use plan::{DONE_FOOTER, Piece, Plan, hash};
 
 use crate::services::tui_o::ownership::OwnershipGate;
 pub use crate::services::tui_o::store::agy_delivery::TurnLease;
-use crate::services::tui_o::store::agy_delivery::{Attempt, Journal, Receipt, Stage, State};
+use crate::services::tui_o::store::agy_delivery::{
+    Attempt, HistoryFloor, Journal, Receipt, Stage, State,
+};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub(crate) enum Progress {
 pub(crate) enum Error {
     Authority,
     Store(StoreError),
+    Unconfirmed(String),
 }
 
 impl From<StoreError> for Error {
@@ -54,23 +57,33 @@ pub trait Transport {
         channel: u64,
         before: Option<NonZeroU64>,
     ) -> impl Future<Output = Result<Vec<Evidence>, String>> + Send;
+    /// Discord can return an empty page when the bot lacks history permission.
+    fn check_history_access(&self, channel: u64)
+    -> impl Future<Output = Result<(), String>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     ClearInflight,
     ReleaseLease,
-    WakeQueue,
 }
 
-/// Idempotent against the supplied full turn key and lease revision. A missing projection
-/// counts as settled only after checking identity. Queue wakes may be coalesced or replayed.
+pub enum QueueEvidence {
+    CheckedEmpty,
+    DurableHandoff,
+}
+
 pub trait Projection {
     fn apply(
         &self,
         lease: TurnLease,
         effect: Effect,
     ) -> impl Future<Output = Result<(), String>> + Send;
+
+    fn wake_queue(
+        &self,
+        lease: TurnLease,
+    ) -> impl Future<Output = Result<QueueEvidence, String>> + Send;
 }
 
 pub(crate) struct Replay<'a> {
@@ -157,6 +170,7 @@ impl<'a> Replay<'a> {
                 "agy delivery bot differs from saved receipts".into(),
             ));
         }
+        let lease = self.lease;
         match state.ended {
             None => {
                 let index = state.receipts.len();
@@ -173,16 +187,29 @@ impl<'a> Replay<'a> {
                     .await
             }
             Some(Stage::Inflight) => {
-                self.project(projection, Effect::ClearInflight, Stage::Release)
-                    .await
+                self.project(
+                    async { projection.apply(lease, Effect::ClearInflight).await },
+                    Stage::Release,
+                )
+                .await
             }
             Some(Stage::Release) => {
-                self.project(projection, Effect::ReleaseLease, Stage::Queue)
-                    .await
+                self.project(
+                    async { projection.apply(lease, Effect::ReleaseLease).await },
+                    Stage::Queue,
+                )
+                .await
             }
             Some(Stage::Queue) => {
-                self.project(projection, Effect::WakeQueue, Stage::Complete)
-                    .await
+                self.project(
+                    async {
+                        match projection.wake_queue(lease).await? {
+                            QueueEvidence::CheckedEmpty | QueueEvidence::DurableHandoff => Ok(()),
+                        }
+                    },
+                    Stage::Complete,
+                )
+                .await
             }
             Some(Stage::Complete) => Ok(Progress::Complete),
         }
@@ -204,17 +231,21 @@ impl<'a> Replay<'a> {
         let message = match self.journal.state().attempt {
             None => return self.commit(|state| state.attempt = Some(Attempt::Prepared)),
             Some(Attempt::Prepared) => {
+                let floor = if self.journal.state().receipts.is_empty() {
+                    match history_floor(port, channel).await {
+                        Ok(floor) => Some(floor),
+                        Err(reason) => return Ok(Progress::Held(reason)),
+                    }
+                } else {
+                    None
+                };
                 let gate = self.gate;
                 let epoch = self.epoch;
                 let post = guarded(
                     gate,
                     epoch,
                     async { port.post(channel, piece).await },
-                    || {
-                        Ok(self
-                            .journal
-                            .commit(|state| state.attempt = Some(Attempt::HandedOff))?)
-                    },
+                    || Ok(self.journal.commit(|state| state.hand_off(floor, bot))?),
                 );
                 let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
                     .await
@@ -230,10 +261,13 @@ impl<'a> Replay<'a> {
                     }
                 }
             }
-            Some(Attempt::HandedOff) => match self.confirm(port, piece, bot).await {
-                Ok(id) => id,
-                Err(reason) => return Ok(Progress::Held(reason)),
-            },
+            Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. }) => {
+                match self.confirm(port, piece, bot).await {
+                    Ok(id) => id,
+                    Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
+                    Err(error) => return Err(error),
+                }
+            }
         };
         let state = self.journal.state();
         if state
@@ -262,56 +296,90 @@ impl<'a> Replay<'a> {
         port: &impl Transport,
         piece: &Piece,
         bot: NonZeroU64,
-    ) -> Result<NonZeroU64, String> {
+    ) -> Result<NonZeroU64, Error> {
         let channel = self.plan.key.destination.get();
-        let after = self
-            .journal
-            .state()
-            .receipts
-            .last()
-            .map_or(self.plan.key.id.get(), |receipt| receipt.message.get());
+        let state = self.journal.state();
+        let (from, anchored) = match state.attempt {
+            Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
+                if saved != bot {
+                    return Err(Error::Unconfirmed(
+                        "agy delivery bot differs from saved attempt".into(),
+                    ));
+                }
+                let from = match floor {
+                    HistoryFloor::Empty => 0,
+                    HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
+                };
+                (from, true)
+            }
+            _ => (
+                state
+                    .receipts
+                    .last()
+                    .map_or(self.plan.key.id.get().saturating_add(1), |receipt| {
+                        snowflake_millisecond_start(receipt.message.get())
+                    }),
+                false,
+            ),
+        };
         let mut before = None;
         let mut candidate = None;
-        for _ in 0..super::confirm::MAX_PAGES {
-            let page = super::confirm::bounded(port.history_before(channel, before)).await?;
-            for evidence in page.iter().filter(|evidence| evidence.id.get() > after) {
-                if evidence.channel == channel
-                    && evidence.bot == bot.get()
-                    && evidence.correlation.as_deref() == Some(piece.correlation.as_str())
-                    && (hash(&evidence.content) != piece.payload_hash
-                        || candidate.replace(evidence.id).is_some())
+        loop {
+            let page = guarded(
+                self.gate,
+                self.epoch,
+                super::confirm::bounded(port.history_before(channel, before)),
+                || Ok(()),
+            )
+            .await?
+            .map_err(Error::Unconfirmed)?;
+            if let Some(before) = before
+                && page.iter().any(|evidence| evidence.id >= before)
+            {
+                return Err(Error::Unconfirmed("agy history did not advance".into()));
+            }
+            for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
+                if evidence.channel != channel
+                    || evidence.bot != bot.get()
+                    || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
                 {
-                    return Err("agy receipt correlation conflict".into());
+                    continue;
                 }
+                if hash(&evidence.content) != piece.payload_hash
+                    || candidate.is_some_and(|id| id != evidence.id)
+                {
+                    return Err(Error::Unconfirmed(
+                        "agy receipt correlation conflict".into(),
+                    ));
+                }
+                candidate = Some(evidence.id);
             }
             let oldest = page.iter().map(|evidence| evidence.id).min();
-            if page.len() < super::confirm::HISTORY_PAGE
-                || oldest.is_some_and(|id| id.get() <= after)
+            if page.len() < super::confirm::HISTORY_PAGE || oldest.is_some_and(|id| id.get() < from)
             {
-                return candidate.ok_or_else(|| "agy POST remains unconfirmed".into());
+                if anchored && page.is_empty() && candidate.is_some() {
+                    guarded(
+                        self.gate,
+                        self.epoch,
+                        super::confirm::bounded(port.check_history_access(channel)),
+                        || Ok(()),
+                    )
+                    .await?
+                    .map_err(Error::Unconfirmed)?;
+                }
+                return candidate
+                    .ok_or_else(|| Error::Unconfirmed("agy POST remains unconfirmed".into()));
             }
-            before = Some(
-                oldest
-                    .filter(|&oldest| before.is_none_or(|before| oldest < before))
-                    .ok_or("agy history did not advance")?,
-            );
+            before = oldest;
         }
-        Err("agy confirmation history exceeded page limit".into())
     }
 
     async fn project(
         &mut self,
-        target: &impl Projection,
-        effect: Effect,
+        projection: impl Future<Output = Result<(), String>>,
         next: Stage,
     ) -> Result<Progress, Error> {
-        let result = guarded(
-            self.gate,
-            self.epoch,
-            async { target.apply(self.lease, effect).await },
-            || Ok(()),
-        )
-        .await?;
+        let result = guarded(self.gate, self.epoch, projection, || Ok(())).await?;
         match result {
             Ok(()) => self.commit(|state| state.ended = Some(next)),
             Err(reason) => Ok(Progress::Held(reason)),
@@ -325,6 +393,22 @@ impl<'a> Replay<'a> {
             .ok_or(Error::Authority)??;
         Ok(Progress::More)
     }
+}
+
+fn snowflake_millisecond_start(id: u64) -> u64 {
+    id >> 22 << 22
+}
+
+async fn history_floor(port: &impl Transport, channel: u64) -> Result<HistoryFloor, String> {
+    let page = super::confirm::bounded(port.history_before(channel, None)).await?;
+    if page.iter().any(|evidence| evidence.channel != channel) {
+        return Err("agy history differs from destination".into());
+    }
+    if let Some(latest) = page.iter().map(|evidence| evidence.id).max() {
+        return Ok(HistoryFloor::After(latest));
+    }
+    super::confirm::bounded(port.check_history_access(channel)).await?;
+    Ok(HistoryFloor::Empty)
 }
 
 async fn guarded<T>(

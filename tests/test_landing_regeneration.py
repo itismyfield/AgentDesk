@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from functools import partial
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,7 +186,8 @@ p.write_text(json.dumps(data)+'\\n')
         for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())
         for name in ("list_merge.py", "list_merge_guard.py", "merge_candidate.py", "nextest_removal.py",
-                     "rust_test_sources.py", "source_guard_rows.py", "statecharts_tlc.py"):
+                     "rust_test_sources.py", "rust_test_relocations.py", "source_guard_rows.py", "statecharts_tlc.py",
+                     "wait_allow_entries.py"):
             path = f"scripts/ci/{name}"
             self.write(path, (ROOT / path).read_text())
 
@@ -232,7 +235,7 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
     def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
-        name = "docs/statecharts/expected.tsv"
+        name = "scripts/ci/test_wait_allowlist.txt"
         header, pattern = FORMATS[name]
         rows = {key: pattern.format(key=key, value="base") for key in "abcd"}
         self.write(name, header + rows["b"] + rows["c"])
@@ -263,6 +266,63 @@ p.write_text(json.dumps(data)+'\\n')
                 self.assertIn(f"+++ b/{name}\n", diff.read_text())
                 self.assertIn("-" + rows["b"], diff.read_text())
         self.assertEqual(self.git("show", f":{name}").stdout, tampered)
+
+    def test_a_row_removed_before_its_move_to_an_entry_file_drops_the_file(self) -> None:
+        listed, entry = "scripts/ci/test_wait_allowlist.txt", "scripts/ci/test_wait_allowlist.d/src__a.rs.txt"
+        self.write(listed, "src/a.rs\nsrc/b.rs\n")
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS, listed)
+        self.git("commit", "-m", "canonical base")
+        self.git("branch", "theirs")
+        self.git("switch", "-c", "ours")
+        self.write(listed, "src/b.rs\n")
+        self.write(entry, "src/a.rs\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "move a into its own file")
+        self.git("switch", "theirs")
+        self.write(listed, "src/b.rs\n")
+        self.git("commit", "-am", "a waits with a cap now")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+        self.run_regen()
+        self.assertFalse((self.root / entry).exists())
+        self.assertEqual(self.git("ls-files", "--", entry).stdout, "")
+        self.git("commit", "-m", "canonical merge")
+        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
+        self.write(entry, "src/a.rs\n")
+        self.git("add", entry)
+        self.git("commit", "--amend", "-m", "merge that keeps the dropped row")
+        # Each check deletes the file from the worktree; HEAD still has it, so later checks must keep failing.
+        for pr_head in (False, False, True):
+            self.assertEqual(self.run_regen(expected=1, check=True, pr_head=pr_head)["status"], "DRIFT")
+        # An empty file kept in HEAD is drift too, not equal to the absent one.
+        self.write(entry, "")
+        self.git("add", entry)
+        self.git("commit", "--amend", "-m", "merge that keeps an empty dropped row file")
+        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+
+    def test_a_pending_merge_that_already_removed_an_entry_file_regenerates_twice(self) -> None:
+        listed, entry = "scripts/ci/test_wait_allowlist.txt", "scripts/ci/test_wait_allowlist.d/src__a.rs.txt"
+        self.write(listed, "src/b.rs\n")
+        self.write(entry, "src/a.rs\n")
+        self.run_regen()
+        self.git("add", ".")
+        self.git("commit", "-m", "canonical base with a moved row")
+        self.git("branch", "theirs")
+        self.git("switch", "-c", "ours")
+        self.write("docs/architecture/layers.md", "ours layers\n")
+        self.git("commit", "-am", "unrelated")
+        self.git("switch", "theirs")
+        self.git("rm", "-q", entry)
+        self.git("commit", "-m", "a waits with a cap now")
+        self.git("switch", "ours")
+        self.git("merge", "--no-commit", "theirs")
+        for _ in range(2):
+            self.run_regen()
+            self.assertFalse((self.root / entry).exists())
+            self.assertEqual(self.git("ls-files", "--", entry).stdout, "")
+        self.git("commit", "-m", "canonical merge")
+        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
 
     def test_landing_preserves_reviewed_pins_after_protected_body_changes(self) -> None:
         from scripts import check_legacy_supervision_census as census
@@ -422,6 +482,21 @@ p.write_text(json.dumps(data)+'\\n')
         missing = self.run_regen(expected=1, check=True)
         self.assertEqual(missing["head_missing_outputs"], [name])
 
+    def test_pr_head_check_accepts_stale_generated_docs_but_fails_on_generator_error(self) -> None:
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS)
+        self.git("commit", "-qm", "current generated outputs")
+        self.write("docs/generated/route-inventory.md", "stale\n")
+        architecture = self.root / "ARCHITECTURE.md"
+        architecture.write_text(architecture.read_text().replace("canonical", "stale", 1))
+        self.git("commit", "-qam", "stale generated docs only")
+        self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
+        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+        self.write("scripts/generate_cli_reference.py", "raise SystemExit(9)\n")
+        report = self.run_regen(expected=2, check=True, pr_head=True)
+        self.assertEqual(report["status"], "CHECK_FAIL")
+        self.assertIn("exit status 9", report["error"])
+
     def test_landing_rejects_successful_writer_without_feature_map_output(self) -> None:
         self.run_regen()
         self.git("add", "ARCHITECTURE.md", "docs")
@@ -437,6 +512,12 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(report["status"], "CHECK_FAIL")
         self.assertIn("exit status 9", report["error"])
         self.assertFalse((self.root / "artifacts/1/head.diff").exists())
+
+    def test_a_failed_regeneration_does_not_restore_an_absent_output_as_empty(self) -> None:
+        self.write("scripts/generate_env_reference.py", "raise SystemExit(9)\n")
+        (self.root / "docs/generated/env-reference.md").unlink()
+        self.run_regen(expected=2)
+        self.assertFalse((self.root / "docs/generated/env-reference.md").exists())
 
     def test_check_rejects_drift_against_head_even_after_prior_refresh(self) -> None:
         self.run_regen()
@@ -517,6 +598,41 @@ p.write_text(json.dumps(data)+'\\n')
         p.write_text("from pathlib import Path\nPath('docs/generated/README.md').write_text('oops')\n")
         self.run_regen(expected=2)
 
+    def test_large_tracked_file_is_hashed_in_chunks_and_tail_write_fails(self) -> None:
+        data = bytes(range(256)) * 8192 + b"x"
+        tracked = self.root / "large.bin"
+        tracked.write_bytes(data)
+        self.write("scripts/generate_cli_reference.py",
+                   "with open('large.bin', 'r+b') as f:\n    f.seek(-1, 2)\n    f.write(b'y')\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "track large binary and tail-writing generator")
+        original_open = Path.open
+
+        def bounded_open(path, *args, **kwargs):
+            stream = original_open(path, *args, **kwargs)
+            if path == tracked:
+                read, readinto = stream.read, stream.readinto
+
+                def bounded_read(size=-1):
+                    self.assertTrue(0 < size < len(data), f"whole-file read: {size}")
+                    return read(size)
+
+                def bounded_readinto(buffer):
+                    self.assertLess(len(buffer), len(data))
+                    return readinto(buffer)
+
+                stream.read = bounded_read
+                stream.readinto = bounded_readinto
+            return stream
+
+        artifact = self.root / "artifacts"
+        with patch.object(Path, "open", new=bounded_open):
+            hashes = REGEN.outside_hashes(self.root, REGEN.OUTPUTS)
+            self.assertEqual(hashes[tracked.name], hashlib.sha256(data).hexdigest())
+            self.assertEqual(REGEN.regenerate(self.root, artifact, check=True, pr_head=True), 2)
+        report = json.loads((artifact / "manifest.json").read_text())
+        self.assertEqual(report["error"], "generator changed an unowned tracked path")
+
 
 class LandingRequiredCI(unittest.TestCase):
     def setUp(self) -> None:
@@ -542,7 +658,7 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'
                       '"$PYTHON" -m unittest -v tests.test_landing_regeneration\nfi',
-                      (ROOT / "scripts/ci-script-checks.sh").read_text())
+                      registry_text(ROOT))
 
     def test_head_check_recovers_expired_runner_temp_and_cleans_up_on_reuse(self) -> None:
         with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw:

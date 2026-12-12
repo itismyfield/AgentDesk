@@ -26,10 +26,10 @@ fn row(user_msg_id: u64, turn_start_offset: u64) -> InflightTurnState {
 }
 
 async fn create_pool() -> (
-    crate::dispatch::test_support::DispatchPostgresTestDb,
+    crate::db::dispatch_test_db::DispatchPostgresTestDb,
     sqlx::PgPool,
 ) {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_path_b_dispatch_5707",
         "watcher path b dispatch attribution",
     )
@@ -163,6 +163,120 @@ async fn a_pinned_record_never_borrows_a_later_thread_dispatch_pg() {
     );
     assert!(called.load(Ordering::SeqCst));
 
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_codex_tool_offsets_persist_pg() {
+    use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
+    use crate::services::discord::tmux::{WatcherToolState, process_watcher_lines_for_turn};
+    use serde_json::json;
+    let (db, pool) = create_pool().await;
+    let line = |timestamp: &str, kind: &str, payload: serde_json::Value| {
+        format!(
+            "{}\n",
+            json!({"timestamp": timestamp, "type": kind, "payload": payload})
+        )
+    };
+    let run = |turn: &str, call: &str, at: [&str; 4]| {
+        [
+            line(
+                at[0],
+                "event_msg",
+                json!({"type": "task_started", "turn_id": turn}),
+            ),
+            line(
+                at[1],
+                "response_item",
+                json!({"type": "function_call", "name": "shell",
+                "arguments": "{\"command\":[\"ls\"]}", "call_id": call}),
+            ),
+            line(
+                at[2],
+                "response_item",
+                json!({"type": "function_call_output",
+                "call_id": call, "output": "ok"}),
+            ),
+            line(
+                at[3],
+                "event_msg",
+                json!({"type": "task_complete", "turn_id": turn,
+                "last_agent_message": format!("{turn} done")}),
+            ),
+        ]
+        .concat()
+    };
+    let previous = run(
+        "turn-old",
+        "call-old",
+        [
+            "2026-12-12T00:00:00.000Z",
+            "2026-12-12T00:00:00.100Z",
+            "2026-12-12T00:00:00.200Z",
+            "2026-12-12T00:00:00.300Z",
+        ],
+    );
+    let current = run(
+        "turn-new",
+        "call-new",
+        [
+            "2026-12-12T00:01:00.000Z",
+            "2026-12-12T00:01:02.345Z",
+            "2026-12-12T00:01:03.000Z",
+            "2026-12-12T00:01:04.000Z",
+        ],
+    );
+    let start = previous.len() as u64;
+    let mut buffer = format!("{previous}{current}");
+    let mut state = crate::services::session_backend::StreamLineState::new();
+    let mut response = String::new();
+    let mut tools = WatcherToolState::new();
+    tools.set_provider(&ProviderKind::Codex);
+    let prefix = RolloutRecordDecoder::from_reader(std::io::empty()).unwrap();
+    tools.restore_native_codex(prefix, &mut response);
+    let outcome = process_watcher_lines_for_turn(
+        &mut buffer,
+        &mut state,
+        &mut response,
+        &mut tools,
+        Some(0),
+        Some(start),
+    );
+    assert!(outcome.found_result);
+    let turn = row(1_420_000_000_000_000_031, start);
+    PathBRecord::select(None, Some(&turn), TMUX, start + current.len() as u64)
+        .unwrap()
+        .persist_transcript(
+            PathBTranscript {
+                pool: Some(&pool),
+                channel_id: ChannelId::new(CHANNEL),
+                provider: &ProviderKind::Codex,
+                agent_id: None,
+                assistant_message: &response,
+                events: &tools.transcript_events,
+                channel_effects: crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+                completion_range: ("", 0),
+                settle_pin: None,
+                native_held: (false, false),
+                herdr_held: false,
+            },
+            || async { None },
+        )
+        .await;
+    let events: String =
+        sqlx::query_scalar("SELECT events_json::text FROM session_transcripts WHERE turn_id = $1")
+            .bind(format!("discord:{CHANNEL}:{}", turn.user_msg_id))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let events: Vec<serde_json::Value> = serde_json::from_str(&events).unwrap();
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "tool_use")
+        .map(|event| (event["span_id"].clone(), event["offset_ms"].clone()))
+        .collect();
+    assert_eq!(calls, vec![(json!("call-new"), json!(2345))]);
     pool.close().await;
     db.drop().await;
 }
@@ -316,4 +430,27 @@ async fn path_b_checks_native_custody_on_the_pin_and_late_rows_separately_pg() {
     }
     pool.close().await;
     db.drop().await;
+}
+
+/// Recovery and watcher share one elapsed-time parser; pin its contract.
+#[test]
+fn inflight_duration_ms_contract_8705() {
+    let past = (chrono::Local::now() - chrono::Duration::seconds(5))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let future = (chrono::Local::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let padded = format!("  {past}\n");
+    assert!(
+        matches!(inflight_duration_ms(Some(&padded)), Some(ms) if (4_000..60_000).contains(&ms))
+    );
+    for (input, want) in [
+        (None, None),
+        (Some("   "), None),
+        (Some("2026-13-40 99:00:00"), None),
+        (Some(future.as_str()), Some(0)),
+    ] {
+        assert_eq!(inflight_duration_ms(input), want, "{input:?}");
+    }
 }

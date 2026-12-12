@@ -61,7 +61,8 @@ Init == /\ lease = "P" /\ pRt = "serving" /\ nRt = "standby" /\ nLost = FALSE
 PWillServe == pRt \notin {"dead", "refused"}
 PHandled(m) == pSt[m] = "completed" \/ (pSt[m] = "running" /\ PWillServe)
 NHolds == nRt \in {"prov", "settled"}
-NActive == NHolds /\ lease = "N"
+\* While nLost the admission gate is Unknown, even if N's previous backend still holds the lock.
+NActive == NHolds /\ lease = "N" /\ ~nLost
 Catch(o) == o \in {"cprov", "cset"}
 
 \* ---- preferred node P ----
@@ -111,7 +112,7 @@ NAcquire == /\ nRt = "standby" /\ lease = "free" /\ pRt # "waiting"
 \* D1: T passed (tenure age or P's heartbeat age) and P is not asking for the gateway. P that
 \* cannot ask again settles here; a P still restarting settles only when its boot outlasts T.
 \* "r3" also settles a P whose restart outlasted the 30 s heartbeat TTL (offline at once).
-NSettle == /\ Gate /\ nRt = "prov" /\ lease = "N" /\ pRt # "waiting"
+NSettle == /\ Gate /\ nRt = "prov" /\ lease = "N" /\ ~nLost /\ pRt # "waiting"
            /\ CASE Mode = "r1" -> pRt = "dead"
                 [] Mode = "r3" -> pRt \in {"dead", "refused", "down", "booting"}
                 [] OTHER -> pRt \in {"dead", "refused"} \/ (SlowBoot /\ pRt \in {"down", "booting"})
@@ -149,9 +150,16 @@ NYield == /\ NActive /\ pRt = "waiting"
           /\ nQ' = Fenced /\ bResidue' = (bResidue \/ Residue)
           /\ UNCHANGED <<pRt, posted, pSt, nOrig, nRun, stale, bRequeue, bDup, bRerun,
                          bLiveDup, bRevDup, pRestarts, nFaults, lr, bDrop>>
-\* Keepalive failure: the lock is gone, the gateway stays up (gateway_lease.rs:832-846).
-NLose == /\ NActive /\ nFaults < 1 /\ lease' = "free" /\ nLost' = TRUE /\ nFaults' = nFaults + 1
-         /\ UNCHANGED <<pRt, nRt, posted, pSt, nQ, nOrig, nRun, stale, flags, pRestarts, lr, bDrop>>
+\* Keepalive failure is a client-side socket EOF: admission goes Unknown and the gateway stays
+\* up, while N's previous backend keeps the lock until PostgreSQL sees the close
+\* (run_bot_spawn_gateway_lease_keepalive, ping failure).
+NLose == /\ NActive /\ nFaults < 1 /\ nLost' = TRUE /\ nFaults' = nFaults + 1
+         /\ UNCHANGED <<lease, pRt, nRt, posted, pSt, nQ, nOrig, nRun, stale, flags, pRestarts, lr, bDrop>>
+\* PostgreSQL ends the previous backend (upstream close or idle expiry) and frees the lock;
+\* meanwhile a reacquire sees that backend as the holder and retries.
+NBackendEnd == /\ nLost /\ lease = "N" /\ lease' = "free"
+               /\ UNCHANGED <<pRt, nRt, nLost, posted, pSt, nQ, nOrig, nRun, stale, flags, pRestarts,
+                              nFaults, lr, bDrop>>
 \* Re-acquired on a fresh connection: D1 restarts the provisional clock (gateway_lease.rs:868-876).
 NReacquire == /\ nLost /\ lease = "free" /\ lease' = "N" /\ nLost' = FALSE
               /\ nRt' = IF Gate THEN "prov" ELSE nRt
@@ -184,14 +192,14 @@ D5Archive(m) == /\ Mode = "r3" /\ ~NHolds /\ nQ[m] = "disk"
 
 Next == \/ PRestart \/ PDie \/ PReturn \/ PUp \/ PAdvertise \/ PRefuse \/ PAcquire
         \/ (\E m \in Msgs : PWork(m) \/ PDone(m) \/ NCatchUp(m) \/ NExec(m))
-        \/ Post \/ NAcquire \/ NSettle \/ NYield \/ NLose \/ NReacquire \/ NTaken \/ NCrash
+        \/ Post \/ NAcquire \/ NSettle \/ NYield \/ NLose \/ NBackendEnd \/ NReacquire \/ NTaken \/ NCrash
         \/ LeaselessRetry \/ (\E m \in Msgs : D5Archive(m))
 
 Spec == Init /\ [][Next]_vars
         /\ WF_vars(PUp) /\ WF_vars(PAdvertise) /\ SF_vars(PAcquire)
         /\ (\A m \in Msgs : WF_vars(PWork(m)) /\ WF_vars(PDone(m)))
         /\ WF_vars(NAcquire) /\ WF_vars(NSettle) /\ WF_vars(NYield)
-        /\ WF_vars(NReacquire) /\ WF_vars(NTaken)
+        /\ WF_vars(NBackendEnd) /\ WF_vars(NReacquire) /\ WF_vars(NTaken)
         /\ (\A m \in Msgs : WF_vars(NCatchUp(m)) /\ WF_vars(NExec(m)))
 
 \* ---- rules (issue scope) ----

@@ -2,36 +2,15 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::services::session_host::TmuxHost;
+use crate::services::session_host::{self, TmuxHost};
 use crate::utils::format::safe_prefix;
 
 fn tmux_exit_reason_path(tmux_session_name: &str) -> String {
-    crate::services::tmux_common::session_temp_path(tmux_session_name, "exit_reason")
+    session_host::session_temp_path(tmux_session_name, "exit_reason")
 }
 
 pub fn tmux_session_exists(tmux_session_name: &str) -> bool {
     TmuxHost.legacy_has_session(tmux_session_name)
-}
-
-/// Async-safe exact session-existence probe for request/reaper paths.
-///
-/// `tmux_session_exists` invokes the tmux CLI and is therefore blocking. Keep
-/// it off Tokio workers and bound the join so a wedged tmux server cannot
-/// wedge Discord intake. A timeout or join failure is treated conservatively
-/// as "present": stale-busy recovery must never release a turn unless absence
-/// was positively observed.
-#[cfg(test)]
-pub async fn probe_tmux_session_exists(tmux_session_name: &str) -> bool {
-    let name = tmux_session_name.to_string();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(move || {
-            crate::services::session_host::legacy_collapse::tmux_present_bool(&name)
-        }),
-    )
-    .await
-    .unwrap_or(Ok(true))
-    .unwrap_or(true)
 }
 
 pub fn tmux_session_has_live_pane(tmux_session_name: &str) -> bool {
@@ -54,8 +33,8 @@ pub fn set_pane_liveness_override_for_tests(
     tmux_session_name: &str,
     liveness: Option<crate::services::platform::tmux::PaneLiveness>,
 ) {
-    crate::services::session_host::test_support::inject_liveness(
-        crate::services::session_host::HostSessionRef::tmux(tmux_session_name),
+    session_host::test_support::inject_liveness(
+        session_host::HostSessionRef::tmux(tmux_session_name),
         liveness.map(Into::into),
     );
 }
@@ -361,9 +340,8 @@ mod tests {
 
     #[test]
     fn probe_tmux_session_exists_truth_table() {
-        use crate::services::platform::tmux::SessionPresence;
-        use crate::services::session_host::HostPresence;
         use crate::services::session_host::legacy_collapse::probe_failed_to_missing;
+        use crate::services::{session_host::HostPresence, session_host::SessionPresence};
         for (presence, exists) in [
             (SessionPresence::Present, true),
             (SessionPresence::Missing, false),
@@ -373,18 +351,9 @@ mod tests {
                 probe_failed_to_missing(HostPresence::from(presence)),
                 exists
             );
-            assert_eq!(presence == SessionPresence::Present, exists);
         }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("runtime");
         for blank in ["", "  "] {
-            assert!(!runtime.block_on(super::probe_tmux_session_exists(blank)));
-            assert_eq!(
-                runtime.block_on(super::probe_tmux_session_exists(blank)),
-                super::tmux_session_exists(blank)
-            );
+            assert!(!super::tmux_session_exists(blank));
         }
     }
 }

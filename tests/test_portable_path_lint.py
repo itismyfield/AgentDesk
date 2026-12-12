@@ -10,6 +10,27 @@ SCRIPT = REPO_ROOT / "scripts" / "check-portable-paths.py"
 
 
 class PortablePathLintTests(unittest.TestCase):
+    def scan_skill_text(self, text: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "skills" / "demo").mkdir(parents=True)
+            (Path(tmp) / "skills" / "demo" / "SKILL.md").write_text(text, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(SCRIPT), "--root", tmp, "--skills-only"],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+            )
+
+    def test_skills_private_ip_rejected_and_loopback_allowed(self) -> None:
+        for addr in ("192.168.42.17", "10.1.2.3", "172.20.0.5", "100.101.102.103"):
+            result = self.scan_skill_text(f"API_URL=http://{addr}:8791\n")
+            self.assertNotEqual(result.returncode, 0, addr)
+            self.assertIn("private-ip", result.stderr)
+        result = self.scan_skill_text("API_URL=http://127.0.0.1:8791\nversion 1.10.200.3\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_skills_portable_home_paths_allowed(self) -> None:
+        result = self.scan_skill_text('RUNTIME_ROOT="$HOME/.adk/release"\ncd ~/.adk/release/logs\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_default_deployable_surfaces_have_no_specific_user_home_literals(self) -> None:
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "--root", str(REPO_ROOT)],

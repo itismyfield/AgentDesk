@@ -22,10 +22,10 @@ use super::responses::{
 };
 use super::{
     AttachRoutineBody, ListRoutinesQuery, ListRunsQuery, PatchRoutineBody, ResumeRoutineBody,
-    RoutineMetricsQuery, SearchRoutineRunResultsQuery,
+    RoutineMetricsQuery, RoutineRunArchiveQuery, SearchRoutineRunResultsQuery,
 };
 use crate::api_caller_observability::RequestPrincipal;
-use crate::error::{AppError, AppResult, ErrorCode};
+use crate::error::{AppError, AppResult};
 use crate::services::agent_recovery::validate_distinct_fallback_agent;
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::execution_mode::{
@@ -34,7 +34,9 @@ use crate::services::routines::execution_mode::{
 use crate::services::routines::provider_choice::{self, ProviderChoice, choice_for_request};
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
-use crate::services::routines::store::{ClaimedRoutineRun, RoutineRecord, RoutineRunRecord};
+use crate::services::routines::store::{
+    ClaimedRoutineRun, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
+};
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand, RoutineStore,
     execute_claimed_script_run, hook_token_hash, validate_migrated_launchd_activation,
@@ -134,6 +136,70 @@ pub async fn routine_metrics(
     })))
 }
 
+const ROUTINE_RUN_ARCHIVE_MAX_DAYS: usize = 31;
+
+fn kst_day_start(date: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    date.and_time(chrono::NaiveTime::MIN).and_utc() - chrono::Duration::hours(9)
+}
+
+pub async fn routine_run_archive(
+    State(state): State<AppState>,
+    Query(query): Query<RoutineRunArchiveQuery>,
+) -> AppResult<Json<Value>> {
+    let days: Vec<_> = query
+        .from
+        .iter_days()
+        .take_while(|day| *day <= query.to)
+        .take(ROUTINE_RUN_ARCHIVE_MAX_DAYS + 1)
+        .collect();
+    if days.is_empty() || days.len() > ROUTINE_RUN_ARCHIVE_MAX_DAYS {
+        return Err(AppError::bad_request(format!(
+            "from..to must cover 1 to {ROUTINE_RUN_ARCHIVE_MAX_DAYS} KST days"
+        )));
+    }
+    let store = routine_store(&state)?;
+    let mut counts: HashMap<_, _> = store
+        .run_day_counts(
+            kst_day_start(query.from),
+            kst_day_start(query.to + chrono::Days::new(1)),
+        )
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|day| (day.date, day))
+        .collect();
+    let days: Vec<RoutineRunDayCounts> = days
+        .into_iter()
+        .map(|date| {
+            counts.remove(&date).unwrap_or(RoutineRunDayCounts {
+                date,
+                ..Default::default()
+            })
+        })
+        .collect();
+    let limit = normalize_routine_run_limit(query.limit);
+    let runs = match query.date {
+        Some(date) => store
+            .runs_started_between(
+                kst_day_start(date),
+                kst_day_start(date + chrono::Days::new(1)),
+                limit,
+            )
+            .await
+            .map_err(store_error)?,
+        None => Vec::new(),
+    };
+    Ok(Json(json!({
+        "timezone": "Asia/Seoul",
+        "from": query.from,
+        "to": query.to,
+        "days": days,
+        "date": query.date,
+        "limit": limit,
+        "runs": runs,
+    })))
+}
+
 pub async fn search_routine_run_results(
     State(state): State<AppState>,
     Query(query): Query<SearchRoutineRunResultsQuery>,
@@ -174,11 +240,7 @@ pub async fn get_routine(
     Path(routine_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
-    let Some(routine) = store.get_routine(&routine_id).await.map_err(store_error)? else {
-        return Err(AppError::not_found(format!(
-            "routine {routine_id} not found"
-        )));
-    };
+    let routine = require_routine(&store, &routine_id).await?;
     let routine = routine_view(&store, routine).await?;
     Ok(Json(json!({
         "routine": routine,
@@ -192,16 +254,7 @@ pub async fn list_routine_runs(
     Query(query): Query<ListRunsQuery>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
-    if store
-        .get_routine(&routine_id)
-        .await
-        .map_err(store_error)?
-        .is_none()
-    {
-        return Err(AppError::not_found(format!(
-            "routine {routine_id} not found"
-        )));
-    }
+    require_routine(&store, &routine_id).await?;
     let limit = normalize_routine_run_limit(query.limit);
     let runs = store
         .list_runs(&routine_id, limit)
@@ -215,8 +268,11 @@ pub async fn attach_routine(
     Json(body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
     let store = routine_store(&state)?;
-    let script_ref = normalize_script_ref(&body.script_ref)?;
-    let name = body.name.unwrap_or_else(|| fallback_name(&script_ref));
+    let script_ref = body
+        .script_ref
+        .as_deref()
+        .map(normalize_script_ref)
+        .transpose()?;
     let execution_strategy = body
         .execution_strategy
         .unwrap_or_else(|| "fresh".to_string());
@@ -236,9 +292,16 @@ pub async fn attach_routine(
         body.execution_mode.as_deref(),
         body.runner.as_ref(),
         Some(&execution_strategy),
-        &script_ref,
+        script_ref.as_deref(),
     )
     .map_err(unprocessable)?;
+    let source = execution
+        .as_ref()
+        .map(|definition| definition.runner.source())
+        .or(script_ref.as_deref())
+        .unwrap_or_default();
+    let name = body.name.unwrap_or_else(|| fallback_name(source));
+    let initial_status = initial_attach_status(source).to_string();
     let notice_limit =
         notice_limit_for_create(body.headless_failure_notice_limit).map_err(unprocessable)?;
     let choice = choice_for_request(body.provider.as_deref(), body.model.as_deref())
@@ -249,7 +312,6 @@ pub async fn attach_routine(
         &[agent_id.as_deref(), fallback_agent_id.as_deref()],
     )
     .await?;
-    let initial_status = initial_attach_status(&script_ref).to_string();
     let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
     let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store
@@ -299,21 +361,21 @@ pub async fn patch_routine(
     if let Some(strategy) = body.execution_strategy.as_deref() {
         validate_execution_strategy_request(strategy)?;
     }
-    if let Some(Some(schedule)) = body.schedule.as_present() {
+    if let Some(Some(schedule)) = body.schedule.as_ref() {
         validate_schedule_request(Some(schedule))?;
     }
-    if let Some(timeout_secs) = body.timeout_secs.as_present().copied().flatten() {
+    if let Some(timeout_secs) = body.timeout_secs.flatten() {
         validate_timeout_request(Some(timeout_secs))?;
     }
     validate_max_retries_request(body.max_retries)?;
-    let agent_id = match body.agent_id.as_present() {
+    let agent_id = match body.agent_id.as_ref() {
         Some(None) => return Err(unprocessable("agent_id cannot be cleared".into())),
         Some(Some(agent_id)) => {
             validate_agent_id_request(&state, "agent_id", Some(agent_id)).await?
         }
         None => None,
     };
-    let fallback_agent_id = match body.fallback_agent_id.as_present() {
+    let fallback_agent_id = match body.fallback_agent_id.as_ref() {
         Some(fallback) => {
             Some(validate_agent_id_request(&state, "fallback_agent_id", fallback.as_deref()).await?)
         }
@@ -322,14 +384,10 @@ pub async fn patch_routine(
     let mut choice = None;
     if agent_id.is_some()
         || fallback_agent_id.is_some()
-        || body.provider.as_present().is_some()
-        || body.model.as_present().is_some()
+        || body.provider.as_ref().is_some()
+        || body.model.as_ref().is_some()
     {
-        let current = store
-            .get_routine(&routine_id)
-            .await
-            .map_err(store_error)?
-            .ok_or_else(|| AppError::not_found(format!("routine {routine_id} not found")))?;
+        let current = require_routine(&store, &routine_id).await?;
         let agent = agent_id.as_deref().or(current.agent_id.as_deref());
         let fallback = match &fallback_agent_id {
             Some(fallback) => fallback.as_deref(),
@@ -355,22 +413,18 @@ pub async fn patch_routine(
         .await
         .map_err(store_error)?
         .remove(&routine_id)
-        .ok_or_else(|| AppError::not_found(format!("routine {routine_id} not found")))?;
+        .ok_or_else(|| missing("", &routine_id))?;
     let (execution, notice_limit) = body
         .execution_definition_patch(&current)
         .map_err(unprocessable)?;
     let mut patch = body.into_patch(execution, notice_limit);
     patch.agent_id = agent_id;
     patch.provider_choice = choice;
-    let Some(routine) = store
+    let routine = store
         .patch_routine(&routine_id, patch)
         .await
         .map_err(definition_store_error)?
-    else {
-        return Err(AppError::not_found(format!(
-            "routine {routine_id} not found"
-        )));
-    };
+        .ok_or_else(|| missing("", &routine_id))?;
     let routine = routine_view(&store, routine).await?;
     Ok(Json(json!({ "routine": routine })))
 }
@@ -380,21 +434,14 @@ pub async fn pause_routine(
     Path(routine_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
-    let changed = store
+    if !store
         .pause_routine(&routine_id)
         .await
-        .map_err(store_error)?;
-    if !changed {
-        return Err(AppError::not_found(format!(
-            "enabled routine {routine_id} not found"
-        )));
+        .map_err(store_error)?
+    {
+        return Err(missing("enabled ", &routine_id));
     }
-    let discord_log = routine_discord_logger(&state)?
-        .log_routine_event_by_id(&store, &routine_id, RoutineLifecycleEvent::Paused)
-        .await;
-    Ok(Json(
-        json!({ "ok": true, "routine_id": routine_id, "discord_log": discord_log }),
-    ))
+    lifecycle_reply(&state, &store, routine_id, RoutineLifecycleEvent::Paused).await
 }
 
 pub async fn resume_routine(
@@ -403,39 +450,29 @@ pub async fn resume_routine(
     Json(body): Json<ResumeRoutineBody>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
-    let Some(routine) = store.get_routine(&routine_id).await.map_err(store_error)? else {
-        return Err(AppError::not_found(format!(
-            "paused routine {routine_id} not found"
-        )));
-    };
-    if routine.status != "paused" {
-        return Err(AppError::not_found(format!(
-            "paused routine {routine_id} not found"
-        )));
+    let routine = store
+        .get_routine(&routine_id)
+        .await
+        .map_err(store_error)?
+        .filter(|routine| routine.status == "paused")
+        .ok_or_else(|| missing("paused ", &routine_id))?;
+    if let Some(script_ref) = routine.script_ref.as_deref() {
+        let metadata = migrated_launchd_metadata_for_state(&state, script_ref).await?;
+        validate_migrated_launchd_activation(
+            script_ref,
+            routine.checkpoint.as_ref(),
+            metadata.as_ref(),
+            &state.config.routines.script_dirs(),
+        )?;
     }
-    let metadata = migrated_launchd_metadata_for_state(&state, &routine.script_ref).await?;
-    let routine_script_dirs = state.config.routines.script_dirs();
-    validate_migrated_launchd_activation(
-        &routine.script_ref,
-        routine.checkpoint.as_ref(),
-        metadata.as_ref(),
-        &routine_script_dirs,
-    )?;
     let changed = store
         .resume_routine(&routine_id, body.next_due_at_update())
         .await
-        .map_err(store_error)?;
+        .map_err(definition_store_error)?;
     if !changed {
-        return Err(AppError::not_found(format!(
-            "paused routine {routine_id} not found"
-        )));
+        return Err(missing("paused ", &routine_id));
     }
-    let discord_log = routine_discord_logger(&state)?
-        .log_routine_event_by_id(&store, &routine_id, RoutineLifecycleEvent::Resumed)
-        .await;
-    Ok(Json(
-        json!({ "ok": true, "routine_id": routine_id, "discord_log": discord_log }),
-    ))
+    lifecycle_reply(&state, &store, routine_id, RoutineLifecycleEvent::Resumed).await
 }
 
 pub async fn detach_routine(
@@ -443,17 +480,38 @@ pub async fn detach_routine(
     Path(routine_id): Path<String>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
-    let changed = store
+    if !store
         .detach_routine(&routine_id)
         .await
-        .map_err(store_error)?;
-    if !changed {
+        .map_err(store_error)?
+    {
         return Err(AppError::conflict(format!(
             "routine {routine_id} is missing, already detached, or currently running"
         )));
     }
-    let discord_log = routine_discord_logger(&state)?
-        .log_routine_event_by_id(&store, &routine_id, RoutineLifecycleEvent::Detached)
+    lifecycle_reply(&state, &store, routine_id, RoutineLifecycleEvent::Detached).await
+}
+
+fn missing(status: &str, routine_id: &str) -> AppError {
+    AppError::not_found(format!("{status}routine {routine_id} not found"))
+}
+
+async fn require_routine(store: &RoutineStore, routine_id: &str) -> AppResult<RoutineRecord> {
+    store
+        .get_routine(routine_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| missing("", routine_id))
+}
+
+async fn lifecycle_reply(
+    state: &AppState,
+    store: &RoutineStore,
+    routine_id: String,
+    event: RoutineLifecycleEvent,
+) -> AppResult<Json<Value>> {
+    let discord_log = routine_discord_logger(state)?
+        .log_routine_event_by_id(store, &routine_id, event)
         .await;
     Ok(Json(
         json!({ "ok": true, "routine_id": routine_id, "discord_log": discord_log }),
@@ -468,7 +526,11 @@ pub async fn delete_routine(
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let store = routine_store(&state)?;
     let caller_agent_id =
-        crate::services::kanban::resolve_requesting_agent_id_with_pg(store.pool(), &headers).await;
+        crate::services::agents::request_identity::resolve_requesting_agent_id_with_pg(
+            store.pool(),
+            &headers,
+        )
+        .await;
     let result = store
         .delete_detached_routine(
             &routine_id,
@@ -488,31 +550,28 @@ pub async fn run_routine_now(
     ensure_routine_runtime_runnable(&state.config.routines)?;
 
     let store = routine_store(&state)?;
-    let Some(routine) = store.get_routine(&routine_id).await.map_err(store_error)? else {
-        return Err(AppError::not_found(format!(
-            "routine {routine_id} not found"
-        )));
-    };
-
+    let routine = require_routine(&store, &routine_id).await?;
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
-    let metadata = migrated_launchd_metadata(&loader, &routine.script_ref)?;
-    validate_migrated_launchd_activation(
-        &routine.script_ref,
-        routine.checkpoint.as_ref(),
-        metadata.as_ref(),
-        &dirs,
-    )?;
+    if let Some(script_ref) = routine.script_ref.as_deref() {
+        let metadata = migrated_launchd_metadata(&loader, script_ref)?;
+        validate_migrated_launchd_activation(
+            script_ref,
+            routine.checkpoint.as_ref(),
+            metadata.as_ref(),
+            &dirs,
+        )?;
+    }
 
-    let Some(claimed) = store
+    let claimed = store
         .claim_run_now(&routine_id)
         .await
         .map_err(store_error)?
-    else {
-        return Err(AppError::conflict(format!(
-            "routine {routine_id} is not enabled or already running"
-        )));
-    };
+        .ok_or_else(|| {
+            AppError::conflict(format!(
+                "routine {routine_id} is not enabled or already running"
+            ))
+        })?;
 
     let (outcome, discord_log) = run_now_core(&state, &store, &loader, claimed, None).await?;
     Ok(Json(
@@ -588,11 +647,7 @@ async fn control_routine_session(
     command: RoutineSessionCommand,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(state)?;
-    let Some(routine) = store.get_routine(&routine_id).await.map_err(store_error)? else {
-        return Err(AppError::not_found(format!(
-            "routine {routine_id} not found"
-        )));
-    };
+    let routine = require_routine(&store, &routine_id).await?;
     let reason = format!(
         "routine persistent session {} via POST /api/routines/{}/session/{}",
         command.as_str(),
@@ -604,11 +659,9 @@ async fn control_routine_session(
         .control_persistent_session(&routine, command, &reason, runtime_reset)
         .await
         .map_err(session_control_error)?;
-    let interrupted_run_id = session.interrupted_run_id.as_deref();
-
     Ok(Json(json!({
         "ok": true,
         "session": session,
-        "interrupted_run_id": interrupted_run_id,
+        "interrupted_run_id": session.interrupted_run_id,
     })))
 }

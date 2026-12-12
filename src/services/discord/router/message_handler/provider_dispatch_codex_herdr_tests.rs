@@ -26,7 +26,7 @@ use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchEndpoint, HerdrLaunchHost,
 };
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
-use crate::services::session_host::{EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, HerdrTarget, RestoreResume, ServerWitness};
 use crate::services::tui_o::writer::test_support::{O_CHANNEL, ODrive};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::tui_prompt_dedupe::binding_events::{
@@ -138,7 +138,7 @@ impl CodexHerdrPorts for Ports<'_> {
 struct Fixture {
     ingress: Ingress,
     rt: tokio::runtime::Runtime,
-    db: Option<crate::db::auto_queue::test_support::TestPostgresDb>,
+    db: Option<crate::db::test_postgres_db::TestPostgresDb>,
     pool: PgPool,
     owner: HostedOwner,
     rig: HerdrRig,
@@ -203,7 +203,7 @@ impl Fixture {
             runtime_root: "/adk/runtime".into(),
         };
         let (db, pool) = rt.block_on(async {
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
@@ -505,6 +505,120 @@ fn started_lines(turn: &str, text: &str) -> Vec<Value> {
     ]
 }
 
+#[test]
+fn stale_codex_herdr_turn_releases_only_after_its_own_rollout_completion_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+    };
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::discord::{self, inflight, router::thread_guard_test_api};
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use std::os::unix::fs::MetadataExt;
+
+    let fx = Fixture::admitted("stale-release");
+    let launcher = Arc::new(Launcher::default());
+    let mut source = None;
+    let (result, _) = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        source = fx.answer(&nonce);
+    });
+    assert_eq!(result, Ok(()));
+    let (session, path) = source.unwrap();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let channel = ChannelId::new(CHANNEL);
+    let provider = ProviderKind::Codex;
+    let message = MessageId::new(7_968_301);
+    let event = |kind, turn| json!({"type":"event_msg","payload":{"type":kind,"turn_id":turn}});
+    let sends = fx.rig.sends().len();
+    fx.rt.block_on(async {
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+        let own = Arc::get_mut(&mut shared).unwrap();
+        own.provider = provider.clone();
+        own.token_hash = TOKEN.into();
+        let generation_path = discord::runtime_store::generation_path().unwrap();
+        std::fs::create_dir_all(generation_path.parent().unwrap()).unwrap();
+        std::fs::write(generation_path, "1").unwrap();
+        own.restart.current_generation = discord::runtime_store::process_generation();
+        shared.restart.reconcile_done.store(true, Ordering::Release);
+        let mailbox = shared.mailbox(channel);
+        let actor = Arc::new(CancelToken::new());
+        mailbox
+            .restore_active_turn(actor.clone(), UserId::new(7), message)
+            .await;
+        let key = format!("codex/{TOKEN}/{NODE}:{}", fx.logical());
+        let HostedLookup::Found(found) =
+            load_hosted_execution_pg(&fx.pool, HostedLookupKey::SessionKey(&key)).await
+        else {
+            panic!("the Codex execution must be bound to its session row");
+        };
+        let HostedRecord::Known(record) = &found.record else {
+            panic!("the hosted record must identify the running provider");
+        };
+        let before = std::fs::metadata(&path).unwrap();
+        let mut row = inflight::InflightTurnState::new(
+            provider.clone(),
+            CHANNEL,
+            Some("stale-codex-holder".into()),
+            7,
+            message.get(),
+            0,
+            "the already running turn".into(),
+            Some(session),
+            Some(fx.logical().into()),
+            Some(path.display().to_string()),
+            None,
+            0,
+        );
+        row.session_key = Some(key);
+        row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+        row.turn_nonce = actor.turn_nonce().map(str::to_owned);
+        row.hosted_record_id = Some(found.session_id());
+        row.hosted_execution_nonce = Some(record.execution_nonce.clone());
+        row.herdr_turn_start = serde_json::from_value(json!({
+            "turn_nonce": row.turn_nonce, "execution_nonce": record.execution_nonce,
+            "source": path, "file": [before.dev(), before.ino()], "offset": before.len(),
+            "submitted_at": null,
+        }))
+        .unwrap();
+        inflight::save_inflight_state(&row).unwrap();
+        let row_path = inflight::inflight_state_path(
+            &inflight::inflight_runtime_root().unwrap(),
+            &provider,
+            CHANNEL,
+        );
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&row_path).unwrap()).unwrap();
+        saved["updated_at"] = json!(
+            (chrono::Local::now() - chrono::Duration::minutes(6))
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        );
+        std::fs::write(row_path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        append(
+            &path,
+            &[event("task_started", "own"), event("task_complete", "t1")],
+        );
+        fx.rig.answer("pane.read", Value::Null);
+        let before = fx.rig.requests().len();
+        assert!(thread_guard_test_api::queue_guard_active(&shared, &provider, channel).await);
+        assert!(mailbox.has_active_turn().await.unwrap());
+
+        append(&path, &[event("task_complete", "own")]);
+        assert!(
+            !thread_guard_test_api::queue_guard_active(&shared, &provider, channel).await,
+            "the pinned Codex turn's own completion releases the stale mailbox"
+        );
+        assert!(!mailbox.has_active_turn().await.unwrap());
+        assert!(inflight::load_inflight_state_read_only(&provider, CHANNEL).is_none());
+        assert!(
+            fx.rig.requests()[before..]
+                .iter()
+                .all(|call| call["method"] != "pane.read")
+        );
+    });
+    assert_eq!(fx.rig.sends().len(), sends);
+}
+
 /// The pane's provider answers turn `turn` with `text` once `sends` pane writes arrived.
 fn reply(fx: &Fixture, path: &Path, sends: usize, turn: &str, text: &str) {
     if wait_for(&fx.finished, "the follow-up", || {
@@ -583,7 +697,7 @@ fn stop_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> {
     let pool = Some(fx.pool.clone());
     let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
     Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
-    let marker = crate::services::tmux_common::session_temp_path(fx.logical(), "host_kind");
+    let marker = session_host::session_temp_path(fx.logical(), "host_kind");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "herdr").unwrap();
     shared

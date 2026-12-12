@@ -154,7 +154,8 @@ pub(crate) fn strip_terminal_controls(value: &str) -> String {
     output
 }
 
-fn normalize_local_control_prompt(prompt: &str) -> (String, bool) {
+/// Normalizes a local control echo and reports whether one leading caveat was removed.
+pub fn normalize_local_control_prompt(prompt: &str) -> (String, bool) {
     let normalized = strip_terminal_controls(prompt);
     let normalized = normalized.trim_start();
     let normalized = strip_leading_injection_wrapper(normalized);

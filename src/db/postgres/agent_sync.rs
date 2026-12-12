@@ -5,8 +5,6 @@ use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 use crate::config::{AgentChannel, AgentDef};
 use crate::domain::provider::ProviderKind;
 
-const LEGACY_AGENT_PREFIX: &str = "openclaw-";
-
 /// Syncs the `agents` table to config in one transaction, so a failed boot leaves no partial sync.
 pub async fn sync_agents_from_config_pg(
     pool: &PgPool,
@@ -21,8 +19,6 @@ pub async fn sync_agents_from_config_pg(
     for agent in agents {
         upsert_agent_from_config_pg(&mut tx, agent).await?;
     }
-
-    migrate_legacy_agent_aliases_pg(&mut tx, agents, &config_ids).await?;
 
     let existing_rows = sqlx::query("SELECT id FROM agents")
         .fetch_all(&mut *tx)
@@ -75,8 +71,6 @@ async fn retire_agent_pg(tx: &mut Transaction<'_, Postgres>, agent_id: &str) -> 
     }
 }
 
-/// Clears the nullable references `move_legacy_agent_references_pg` would move, then
-/// deletes the row; an agent-kind scheduled message still blocks that delete.
 async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<(), sqlx::Error> {
     for sql in [
         "UPDATE github_repos SET default_agent_id = NULL WHERE default_agent_id = $1",
@@ -92,21 +86,6 @@ async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<
         sqlx::query(sql).bind(agent_id).execute(&mut *conn).await?;
     }
     Ok(())
-}
-
-fn legacy_agent_alias(agent_id: &str) -> Option<String> {
-    if agent_id.starts_with(LEGACY_AGENT_PREFIX) {
-        return None;
-    }
-    Some(format!("{LEGACY_AGENT_PREFIX}{agent_id}"))
-}
-
-async fn postgres_agent_exists(conn: &mut PgConnection, agent_id: &str) -> Result<bool, String> {
-    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agents WHERE id = $1)")
-        .bind(agent_id)
-        .fetch_one(conn)
-        .await
-        .map_err(|error| format!("check postgres agent {agent_id}: {error}"))
 }
 
 async fn upsert_agent_from_config_pg(
@@ -134,13 +113,6 @@ async fn upsert_agent_from_config_pg(
         })
         .collect();
 
-    // #3667: config-declared intake node-affinity labels. `None` (key absent
-    // from yaml) binds SQL NULL; the COALESCE then keeps the existing DB value
-    // so an out-of-band label (e.g. ch-td's DB-only `["mac-book"]`, not in yaml)
-    // is never wiped by a routine restart sync. `Some([...])` sets/overwrites it
-    // and `Some([])` explicitly clears it. We reference the bound `$11` (not
-    // EXCLUDED) in the conflict branch so the NULL signal survives the VALUES
-    // COALESCE used to satisfy the NOT NULL column on insert.
     let preferred_intake_node_labels = agent
         .preferred_intake_node_labels
         .as_ref()
@@ -148,16 +120,15 @@ async fn upsert_agent_from_config_pg(
 
     sqlx::query(
         "INSERT INTO agents (
-            id, name, name_ko, provider, department, avatar_emoji,
+            id, name, name_ko, provider, avatar_emoji,
             discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx,
             preferred_intake_node_labels, provider_channels
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11, '[]'::JSONB), $12)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '[]'::JSONB), $11)
          ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name,
              name_ko = EXCLUDED.name_ko,
              provider = EXCLUDED.provider,
-             department = EXCLUDED.department,
              avatar_emoji = EXCLUDED.avatar_emoji,
              discord_channel_id = EXCLUDED.discord_channel_id,
              discord_channel_alt = EXCLUDED.discord_channel_alt,
@@ -165,13 +136,12 @@ async fn upsert_agent_from_config_pg(
              discord_channel_cdx = EXCLUDED.discord_channel_cdx,
              provider_channels = EXCLUDED.provider_channels,
              preferred_intake_node_labels =
-                 COALESCE($11, agents.preferred_intake_node_labels)",
+                 COALESCE($10, agents.preferred_intake_node_labels)",
     )
     .bind(&agent.id)
     .bind(&agent.name)
     .bind(&agent.name_ko)
     .bind(&agent.provider)
-    .bind(&agent.department)
     .bind(&agent.avatar_emoji)
     .bind(discord_channel_id)
     .bind(discord_channel_alt)
@@ -186,146 +156,57 @@ async fn upsert_agent_from_config_pg(
     Ok(())
 }
 
-async fn migrate_legacy_agent_aliases_pg(
-    conn: &mut PgConnection,
-    agents: &[AgentDef],
-    config_ids: &BTreeSet<&str>,
-) -> Result<(), String> {
-    for agent in agents {
-        let Some(legacy_id) = legacy_agent_alias(&agent.id) else {
-            continue;
-        };
-        if config_ids.contains(legacy_id.as_str()) {
-            tracing::info!(
-                "[agent-sync] Preserving configured legacy agent '{}' while syncing '{}'",
-                legacy_id,
-                agent.id
-            );
-            continue;
-        }
+#[cfg(test)]
+mod tests {
+    use super::sync_agents_from_config_pg;
+    use crate::db::postgres::{
+        close_test_pool, connect_test_pool_and_migrate_config,
+        tests::{TestDatabase, postgres_test_config},
+    };
 
-        if postgres_agent_exists(conn, &legacy_id).await? {
-            copy_runtime_fields_from_legacy_pg(conn, &legacy_id, &agent.id).await?;
-        }
-        move_legacy_agent_references_pg(conn, &legacy_id, &agent.id).await?;
+    #[tokio::test]
+    async fn sync_agents_ignores_retired_department() {
+        let mut config: crate::config::Config = serde_yaml::from_str(
+            "
+            server: {}
+            agents:
+              - {id: existing, name: Updated, department: legacy, avatar_emoji: star}
+              - {id: new, name: New, department: legacy, avatar_emoji: moon}
+            ",
+        )
+        .unwrap();
+        assert_eq!(config.agents[0].department.as_deref(), Some("legacy"));
 
-        if postgres_agent_exists(conn, &legacy_id).await? {
-            sqlx::query("DELETE FROM agents WHERE id = $1")
-                .bind(&legacy_id)
-                .execute(&mut *conn)
-                .await
-                .map_err(|error| format!("delete postgres legacy agent {legacy_id}: {error}"))?;
-            tracing::info!(
-                "[agent-sync] Migrated legacy agent '{}' -> '{}'",
-                legacy_id,
-                agent.id
-            );
-        }
-    }
-
-    Ok(())
-}
-
-async fn copy_runtime_fields_from_legacy_pg(
-    conn: &mut PgConnection,
-    legacy_id: &str,
-    canonical_id: &str,
-) -> Result<(), String> {
-    if !postgres_agent_exists(conn, legacy_id).await?
-        || !postgres_agent_exists(conn, canonical_id).await?
-    {
-        return Ok(());
-    }
-
-    sqlx::query(
-        "UPDATE agents
-         SET status = legacy.status,
-             skills = legacy.skills,
-             created_at = COALESCE(legacy.created_at, agents.created_at),
-             sprite_number = COALESCE(legacy.sprite_number, agents.sprite_number),
-             description = COALESCE(legacy.description, agents.description),
-             system_prompt = COALESCE(legacy.system_prompt, agents.system_prompt),
-             pipeline_config = COALESCE(legacy.pipeline_config, agents.pipeline_config),
-             -- #3667: inherit a legacy DB-only intake label only when the
-             -- canonical row has none yet (config-set value wins; the column is
-             -- NOT NULL so a plain COALESCE would clobber it with '[]').
-             preferred_intake_node_labels = CASE
-                 WHEN jsonb_array_length(agents.preferred_intake_node_labels) = 0
-                      AND jsonb_array_length(legacy.preferred_intake_node_labels) > 0
-                     THEN legacy.preferred_intake_node_labels
-                 ELSE agents.preferred_intake_node_labels
-             END
-         FROM agents AS legacy
-         WHERE legacy.id = $1
-           AND agents.id = $2",
-    )
-    .bind(legacy_id)
-    .bind(canonical_id)
-    .execute(conn)
-    .await
-    .map_err(|error| {
-        format!("copy postgres legacy runtime fields {legacy_id} -> {canonical_id}: {error}")
-    })?;
-
-    Ok(())
-}
-
-async fn move_legacy_agent_references_pg(
-    conn: &mut PgConnection,
-    legacy_id: &str,
-    canonical_id: &str,
-) -> Result<(), String> {
-    for sql in [
-        "UPDATE github_repos SET default_agent_id = $1 WHERE default_agent_id = $2",
-        "UPDATE pipeline_stages SET agent_override_id = $1 WHERE agent_override_id = $2",
-        "UPDATE kanban_cards SET assigned_agent_id = $1 WHERE assigned_agent_id = $2",
-        "UPDATE kanban_cards SET owner_agent_id = $1 WHERE owner_agent_id = $2",
-        "UPDATE kanban_cards SET requester_agent_id = $1 WHERE requester_agent_id = $2",
-        "UPDATE task_dispatches SET from_agent_id = $1 WHERE from_agent_id = $2",
-        "UPDATE task_dispatches SET to_agent_id = $1 WHERE to_agent_id = $2",
-        "UPDATE sessions SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE skill_usage SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE turns SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE dispatch_outbox SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE auto_queue_runs SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE auto_queue_entries SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE api_friction_events SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE session_transcripts SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE memento_feedback_turn_stats SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE scheduled_messages SET agent_id = $1 WHERE agent_id = $2",
-        "UPDATE routines SET fallback_agent_id = $1 WHERE fallback_agent_id = $2",
-    ] {
-        sqlx::query(sql)
-            .bind(canonical_id)
-            .bind(legacy_id)
-            .execute(&mut *conn)
+        let db = TestDatabase::create().await;
+        config.database = postgres_test_config(&db).database;
+        let label = "db::postgres department sync test pool";
+        let pool = connect_test_pool_and_migrate_config(&config, label)
             .await
-            .map_err(|error| {
-                format!("rewrite postgres legacy references {legacy_id} -> {canonical_id}: {error}")
-            })?;
-    }
-
-    sqlx::query(
-        "INSERT INTO auto_queue_slots (
-            agent_id, slot_index, assigned_run_id, assigned_thread_group, thread_id_map, created_at, updated_at
-         )
-         SELECT $1, slot_index, assigned_run_id, assigned_thread_group, thread_id_map, created_at, updated_at
-           FROM auto_queue_slots
-          WHERE agent_id = $2
-         ON CONFLICT (agent_id, slot_index) DO NOTHING",
-    )
-    .bind(canonical_id)
-    .bind(legacy_id)
-    .execute(&mut *conn)
-    .await
-    .map_err(|error| {
-        format!("upsert postgres auto_queue_slots {legacy_id} -> {canonical_id}: {error}")
-    })?;
-    sqlx::query("DELETE FROM auto_queue_slots WHERE agent_id = $1")
-        .bind(legacy_id)
-        .execute(&mut *conn)
+            .unwrap()
+            .expect("postgres pool");
+        sqlx::query(
+            "INSERT INTO agents (id, name, department) VALUES ('existing', 'Old', 'stored')",
+        )
+        .execute(&pool)
         .await
-        .map_err(|error| format!("delete postgres auto_queue_slots {legacy_id}: {error}"))?;
+        .unwrap();
 
-    Ok(())
+        sync_agents_from_config_pg(&pool, &config.agents)
+            .await
+            .unwrap();
+        let rows: Vec<(String, Option<String>, String)> =
+            sqlx::query_as("SELECT name, department, avatar_emoji FROM agents ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        close_test_pool(pool, label).await.unwrap();
+        db.drop().await;
+        assert_eq!(
+            rows,
+            [
+                ("Updated".into(), Some("stored".into()), "star".into()),
+                ("New".into(), None, "moon".into()),
+            ]
+        );
+    }
 }

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub const NO_REPLY_RESULT_STATUS: &str = "no_reply";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionTranscriptEventKind {
@@ -45,6 +47,20 @@ impl SessionTranscriptEvent {
             is_error: false,
             span_id: None,
             offset_ms: None,
+        }
+    }
+
+    pub fn append(events: &mut Vec<Self>, event: Self) {
+        use SessionTranscriptEventKind::{Error, Result, System, Task, Thinking};
+
+        if !event.content.trim().is_empty()
+            || [event.summary.as_deref(), event.tool_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|value| !value.trim().is_empty())
+            || matches!(event.kind, Thinking | Result | Error | Task | System)
+        {
+            events.push(event);
         }
     }
 }

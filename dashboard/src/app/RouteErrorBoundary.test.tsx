@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, createRef, useEffect } from "react";
+import { act, createRef, Suspense, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +18,7 @@ import { AppTopBar } from "./AppTopBar";
 import { DashboardAuthGate, DashboardLogout } from "./DashboardAuthGate";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
 import { findRouteByPath } from "./routes";
+import { lazyRoute } from "./staleChunkReload";
 import { THEME_STORAGE_KEY } from "./themePreferences";
 
 const storageEntries = new Map<string, string>();
@@ -134,6 +135,27 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     });
     expect(onGoHome).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[data-testid="recovered-view"]')).not.toBeNull();
+  });
+
+  it("retry imports a failed route chunk again once it is available", async () => {
+    let chunkServed = false;
+    const load = vi.fn(async () => {
+      if (!chunkServed) throw new TypeError("Failed to fetch dynamically imported module");
+      return { default: () => <div data-testid="recovered-view">정상 화면</div> };
+    });
+    const StatsRoute = lazyRoute(load);
+    await act(async () => {
+      root.render(
+        <RouteErrorBoundary resetKey="/stats" isKo={true} onGoHome={() => {}}>
+          <Suspense fallback={null}><StatsRoute /></Suspense>
+        </RouteErrorBoundary>,
+      );
+    });
+    expect(container.querySelector('[data-testid="route-error-boundary"]')).not.toBeNull();
+    chunkServed = true;
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="route-error-retry"]')!.click());
+    expect(container.querySelector('[data-testid="recovered-view"]')?.textContent).toBe("정상 화면");
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it("resets error state automatically when resetKey changes on route navigation", async () => {

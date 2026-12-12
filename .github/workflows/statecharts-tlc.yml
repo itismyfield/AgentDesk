@@ -1,6 +1,5 @@
 name: Statecharts TLC
 
-# PRs check affected configs; nightly/manual runs check all against expected.tsv.
 # Alert only: not a required check.
 on:
   pull_request:
@@ -30,7 +29,7 @@ env:
 jobs:
   tlc:
     name: Statecharts TLC (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -82,9 +81,10 @@ jobs:
           key: tla2tools-${{ env.TLA2TOOLS_VERSION }}-${{ env.TLA2TOOLS_SHA256 }}
 
       - name: Checker self-tests
+        if: ${{ matrix.shard == 0 }}
         run: python3 -m unittest tests.test_statecharts_tlc
 
-      - name: Check models against expected.tsv
+      - name: Check models against per-model expectations
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -113,7 +113,7 @@ jobs:
     name: Statecharts TLC coverage and timings
     needs: tlc
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -153,7 +153,7 @@ jobs:
     if: >-
       always() && github.event_name == 'schedule' &&
       (needs.tlc.result != 'success' || needs.summary.result != 'success')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       issues: write
@@ -178,5 +178,5 @@ jobs:
           else
             gh issue create --title "$title" --body "$body
 
-          The model check found a rule set different from \`docs/statecharts/expected.tsv\`, or TLC could not finish. Later nightly failures comment here until this issue is closed."
+          The model check found a rule set different from the expectations under \`docs/statecharts/expected/\`, or TLC could not finish. Later nightly failures comment here until this issue is closed."
           fi

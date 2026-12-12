@@ -6,15 +6,14 @@ from pathlib import Path
 import sys
 
 from nextest_removal import parse_justifications
-from rust_test_sources import RELOCATIONS, WAIT_ALLOWLIST, parse_relocations, parse_wait_allowlist
+from rust_test_relocations import RELOCATIONS, parse_relocations
 from source_guard_rows import parse_source_guard_rows
-from statecharts_tlc import CheckError, EXPECTED_REPO_PATH, expected_rows, parse_expected
+from wait_allow_entries import LIST as WAIT_ALLOWLIST, parse_merge_rows
 
 
-EXPECTED = EXPECTED_REPO_PATH
 REASONS = "scripts/ci/test-removal-justifications.txt"
 SOURCE_GUARDS = "scripts/ci/source_text_guard_allowlist.txt"
-LISTS = (EXPECTED, REASONS, SOURCE_GUARDS, RELOCATIONS, WAIT_ALLOWLIST)
+LISTS = (REASONS, SOURCE_GUARDS, RELOCATIONS, WAIT_ALLOWLIST)
 
 
 class GuardError(ValueError):
@@ -27,17 +26,13 @@ def data_lines(text: str) -> list[str]:
 
 def parse(path: str, text: str, source: str) -> dict:
     try:
-        if path == EXPECTED:
-            parse_expected(text, source)
-            return expected_rows(text)
         if path == REASONS:
             return dict(zip(parse_justifications(text, source), data_lines(text), strict=True))
         if path == RELOCATIONS:
             keys = [before[0::2] for before, _ in parse_relocations(text)]
             return dict(zip(keys, data_lines(text), strict=True))
         if path == WAIT_ALLOWLIST:
-            keys, findings = parse_wait_allowlist(text)
-            rows = dict(zip(keys, data_lines(text), strict=True))
+            rows, findings = parse_merge_rows(text)
         elif path == SOURCE_GUARDS:
             rows, findings = parse_source_guard_rows(text, source)
         else:
@@ -45,7 +40,7 @@ def parse(path: str, text: str, source: str) -> dict:
         if findings:
             raise ValueError("\n".join(findings))
         return rows
-    except (CheckError, ValueError) as error:
+    except ValueError as error:
         raise GuardError(f"{source}: {error}") from error
 
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::campaign::decision_item::ApprovalBinding;
+use axum::http::StatusCode;
 
 #[tokio::test]
 async fn dashboard_v3_gate_projection_is_bound_to_the_view_sequence_pg() {
@@ -165,8 +166,8 @@ mod human_waits {
     use tower::ServiceExt;
 
     use crate::{
+        db::dispatch_test_db::DispatchPostgresTestDb,
         db::server_campaigns as store,
-        dispatch::test_support::DispatchPostgresTestDb,
         domain::campaign::{
             decision_item::{ApprovalBinding, ForumApproval},
             model::{CampaignControl, Command, CommandEnvelope},

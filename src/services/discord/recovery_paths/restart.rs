@@ -9,7 +9,6 @@
 //! [`persist_force_clear_report`]) + a termination audit + a structured WARN,
 //! and the preserve path persists the attempt counter through a
 //! restart-marker-preserving identity-guarded bump.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,10 +117,12 @@ pub(in crate::services::discord) async fn dispose_recovery_relay_outcome(
                     provider = %provider.as_str(),
                     channel_id = state.channel_id,
                     branch,
-                    "recovery: clear_inflight_state returned false (row still on disk) after a \
-                     delivered relay — next boot may re-enter this branch (an anchor-repost \
-                     re-run is blocked by the durable 'anchor_reposted' marker)"
+                    ?outcome,
+                    "recovery left the inflight row on disk after terminal settlement"
                 );
+            } else if outcome == RecoveryRelayOutcome::NoticeOnly {
+                let wake = super::super::queue_io::input_owner::closed::closed;
+                wake(shared, provider, channel_id, finish_stop_source);
             }
         }
         disposition => {
@@ -496,13 +497,12 @@ pub(in crate::services::discord) async fn try_recover_anchor_repost(
     else {
         return AnchorRepostOutcome::NotReposted;
     };
-    // O posts the anchor channel's TUI body; Legacy never reposts it. The row's kind counts only
-    // when the anchor lives in the row's own channel, and a held identity preserves the row.
     let claim = state.tui_body_claim(anchor.panel_channel_id);
-    match claim.peek_o_owns_tui_output_for_channel() {
-        Ok(false) => {}
-        Ok(true) => return AnchorRepostOutcome::NotReposted,
-        Err(_) => return AnchorRepostOutcome::RefusedPreserveRow,
+    let ownership = claim.peek_o_owns_tui_output_for_channel();
+    if let Some(outcome) =
+        super::anchor_repost_gate::skip_outcome(state, anchor.panel_channel_id, ownership)
+    {
+        return outcome;
     }
 
     // G4: the anchor is gone → send a NEW message (placeholder = None → send-new,
@@ -998,7 +998,7 @@ mod tests {
     #[cfg(unix)]
     fn touch_generation_marker(tmux_session_name: &str) -> i64 {
         let generation_path =
-            crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = Path::new(&generation_path).parent() {
             std::fs::create_dir_all(parent).expect("create runtime sessions dir");
         }

@@ -10,7 +10,7 @@ mod tools;
 mod transcript;
 
 use crate::services::cluster::stream_relay::SourceFileIdentity;
-use crate::services::tmux_common::TmuxSourceAuthority;
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
 pub use hooks::note_hook;
 use source::{Source, Stamp};
@@ -144,6 +144,8 @@ pub struct Snapshot {
     revision: u64,
     stamp: Option<Stamp>,
     expires: Option<DateTime<Utc>>,
+    terminal: u64,
+    release_stop: Option<(std::ops::Range<u64>, DateTime<Utc>)>,
 }
 impl Snapshot {
     fn unknown() -> Self {
@@ -156,6 +158,8 @@ impl Snapshot {
             revision: 0,
             stamp: None,
             expires: None,
+            terminal: 0,
+            release_stop: None,
         }
     }
     /// Presence checks the same source and collector revision after the bounded read.
@@ -166,7 +170,9 @@ impl Snapshot {
         let Some(source) = &self.source else {
             return false;
         };
-        if Source::current(&source.session).as_ref() != Some(source) || source.stamp() != self.stamp
+        if Source::current(&source.session).as_ref() != Some(source)
+            || source.stamp() != self.stamp
+            || !self.release_stop_current()
         {
             return false;
         }
@@ -181,13 +187,15 @@ impl Snapshot {
         self.try_current_with(|_| true)
     }
 
-    /// Revalidate the watcher read and active observation under the same source authority.
+    /// Revalidate the watcher read and observation under the same source authority.
     pub fn try_current_for_watcher(
         &self,
         matches_read: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
     ) -> bool {
         self.try_current_with(|authority| {
-            matches_read(authority) && self.expires.is_some_and(|until| Utc::now() < until)
+            matches_read(authority)
+                && (self.foreground == Foreground::Idle
+                    || self.expires.is_some_and(|until| Utc::now() < until))
         })
     }
 
@@ -198,10 +206,11 @@ impl Snapshot {
         let Some(source) = &self.source else {
             return false;
         };
-        crate::services::tmux_common::try_with_tmux_source_authority(&source.session, |authority| {
+        session_host::try_with_tmux_source_authority(&source.session, |authority| {
             if self.expires.is_some_and(|until| Utc::now() >= until)
                 || Source::current_under(authority).as_ref() != Some(source)
                 || source.stamp() != self.stamp
+                || !self.release_stop_current()
             {
                 return false;
             }
@@ -227,6 +236,77 @@ impl Snapshot {
         file: SourceFileIdentity,
         range: &std::ops::Range<u64>,
     ) -> Option<u64> {
+        if !matches!(self.foreground, Foreground::Generating | Foreground::Tool) {
+            return None;
+        }
+        self.watcher_scoped_floor(channel, path, file, range)
+    }
+
+    pub fn watcher_turn_evidence(
+        &self,
+        channel: u64,
+        path: &std::path::Path,
+        file: SourceFileIdentity,
+        range: &std::ops::Range<u64>,
+    ) -> Foreground {
+        if self
+            .watcher_scoped_floor(channel, path, file, range)
+            .is_none()
+            || (self.foreground == Foreground::Idle
+                && !(range.start < self.terminal && self.terminal <= range.end))
+        {
+            return Foreground::Unknown;
+        }
+        self.foreground
+    }
+
+    pub fn bind_released_turn(
+        &mut self,
+        channel: u64,
+        path: &std::path::Path,
+        file: SourceFileIdentity,
+        range: &std::ops::Range<u64>,
+    ) -> bool {
+        if !self
+            .watcher_scoped_floor(channel, path, file, range)
+            .is_some_and(|floor| floor < range.start)
+        {
+            return false;
+        }
+        if matches!(self.foreground, Foreground::Unknown | Foreground::Submitted)
+            && let Some(at) = self.final_stop(range)
+        {
+            self.foreground = Foreground::Idle;
+            self.terminal = range.end;
+            self.release_stop = Some((range.clone(), at));
+        }
+        true
+    }
+
+    fn final_stop(&self, range: &std::ops::Range<u64>) -> Option<DateTime<Utc>> {
+        let source = self.source.as_ref()?;
+        let turn = self.turn.as_ref()?;
+        super::readiness::final_stop(
+            &source.path,
+            &source.nonce,
+            range,
+            turn.at.max(source.visit),
+        )
+    }
+
+    fn release_stop_current(&self) -> bool {
+        self.release_stop
+            .as_ref()
+            .is_none_or(|(range, at)| self.final_stop(range) == Some(*at))
+    }
+
+    fn watcher_scoped_floor(
+        &self,
+        channel: u64,
+        path: &std::path::Path,
+        file: SourceFileIdentity,
+        range: &std::ops::Range<u64>,
+    ) -> Option<u64> {
         let source = self.source.as_ref()?;
         let turn = self.turn.as_ref()?;
         #[cfg(unix)]
@@ -238,8 +318,7 @@ impl Snapshot {
         let opened = match file {
             SourceFileIdentity::Unavailable => None,
         };
-        (matches!(self.foreground, Foreground::Generating | Foreground::Tool)
-            && opened == Some(source.file)
+        (opened == Some(source.file)
             && source.channel == channel
             && source.path == path
             && turn.at >= source.visit
@@ -317,6 +396,8 @@ fn make_snapshot(source: Source, entry: &Entry, now: DateTime<Utc>) -> Snapshot 
         turn: frame.turn.clone(),
         revision: entry.revision,
         stamp: Some(frame.stamp.clone()),
+        terminal: frame.terminal,
+        release_stop: None,
     }
 }
 /// Footer reads use the timer's cached observation and never replay a rollout on its hot path.

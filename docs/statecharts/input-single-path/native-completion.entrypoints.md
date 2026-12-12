@@ -2,6 +2,20 @@
 
 `NativeCompletionRecord.tla` models the recording step between a durable native result and the existing row cleanup. The live boundary is `turn_finalizer/actor_state.rs::submit_native`. Boot reaches the same recorder from `turn_finalizer/native_restore.rs::BootInputs::restore` and `RestoredInput::settle_saved`. The recorder uses the settlement proven by its caller. Cleanup revalidates the result before removing the row. A startup recovery can verify the durable channel identity with an empty in-memory session map.
 
+## Native control lock contention
+
+The completion model begins at a durable result and abstracts registry lock acquisition. The watcher model covers terminal stall recovery separately.
+
+- **Invariant.** A busy cache, history file or pending publication leaves the clear and settlement state intact for the next attempt.
+- **Liveness.** With durable Executed evidence and the AFTER_CLEAR turn still owning its channel, the turn's new provider session ID is eventually stored.
+
+| Entry point | Behavior |
+|---|---|
+| `turn_orchestrator/closed_verdict.rs::clear_or_refused` → `clear_channel.rs::clear_channel_state` | Clear retries busy admission asynchronously for up to 3 seconds, with the original actor token guarding each retry. |
+| `history/v2/native_control.rs::try_with_transaction_cache` | Each lock is probed immediately. `native_not_sent` retries a busy result asynchronously for up to 1.5 seconds. |
+| `turn_finalizer/native_resubmit.rs::Seen::record` | A busy result makes the job eligible for retry after backoff, even at the same registry revision. |
+| `turn_finalizer/actor_state.rs::submit_native` → `terminal_handler.rs::prepare_saved_notice` | The Executed result reaches `native_completion.rs::record_selector` before actor cleanup. |
+
 The table covers the completion entry points audited for this slice.
 
 | Entry | Bridge or watcher coordinate | Native disposition and coordinate |
@@ -53,8 +67,8 @@ The table covers the completion entry points audited for this slice.
 | Watcher fresh-idle cleanup | `src/services/discord/tmux_watcher/no_result_exits.rs:398`, `src/services/discord/tmux_watcher/no_result_exits.rs:453` | Checks the pinned row's custody before receipt, row clear and finalizer submission. |
 | Watcher stall and boot stale reaping | `src/services/discord/tmux_watcher/stall_exit.rs`, `src/services/discord/inflight/removal/boot_reaper.rs` | Adjacent cleanup retains existing authority and is outside the recording liveness premise. |
 | Recovery completion | `src/services/discord/recovery_engine/restore_inflight.rs:421`, `src/services/discord/recovery_engine/restore_inflight.rs:1088`, `src/services/discord/recovery_engine/restore_inflight.rs:1354`, `src/services/discord/recovery_engine/restore_inflight.rs:1563` | `receipt_settle.rs::settle_boot` excludes native-held rows before these legacy branches can infer work or remove a row. |
-| Watcher work dispatch | `src/services/discord/tmux_watcher.rs:2319`, `src/services/discord/tmux_watcher/path_b_record.rs:295` | Suppresses a watcher completion if the pin or late row has native custody and a structured dispatch ID. Otherwise the watcher fallback completes implementation and rework. Its existing plan and plan-review branches emit no completion event. |
-| Native work dispatch | `src/services/discord/turn_finalizer/native_completion.rs:192` | Uses the structured row ID. The reused helper covers implementation, rework, plan and plan-review. Exactly-once completion assumes successful lookup, write, and retention of the native row. |
+| Watcher work dispatch | `src/services/discord/tmux_watcher.rs:2319`, `src/services/discord/tmux_watcher/path_b_record.rs:295` | Suppresses a watcher completion if the pin or late row has native custody and a structured dispatch ID. Otherwise the watcher fallback completes implementation and rework. |
+| Native work dispatch | `src/services/discord/turn_finalizer/native_completion.rs:192` | Uses the structured row ID. The reused helper covers implementation and rework. Exactly-once completion assumes successful lookup, write, and retention of the native row. |
 | Intake dispatch selection | `src/services/discord/router/message_handler/intake_turn/dispatch_runtime.rs:54`, `src/services/discord/router/message_handler/intake_turn.rs:1423`, `src/services/discord/router/message_handler/intake_turn.rs:1521` | A first lookup hit pins its protected decision for prompt, row and webhook. A miss preserves the late lookup, prefix fallback and protection check. A verified ID with no details appears in the prompt without a generic completion contract. |
 
 ## Startup, contention and dispatch evidence
@@ -76,7 +90,7 @@ The table covers the completion entry points audited for this slice.
 
 ## TLC configurations
 
-The original 27 configurations cover the reviewed S1 design. Four repair configurations exercise startup before the sessions map is populated and registry contention between prepare and cleanup. One more before configuration covers the channel session selector, which the bridge postlude wrote before native ownership skipped it; four fixed configurations also check `SelectorEventuallyStored` and `SelectorNotRevivedAfterClear`. The full list of expected violations is in `docs/statecharts/expected.tsv`.
+The original 27 configurations cover the reviewed S1 design. Four repair configurations exercise startup before the sessions map is populated and registry contention between prepare and cleanup. One more before configuration covers the channel session selector, which the bridge postlude wrote before native ownership skipped it; four fixed configurations also check `SelectorEventuallyStored` and `SelectorNotRevivedAfterClear`. The full list of expected violations is in `docs/statecharts/expected/input-single-path/NativeCompletionRecord.tsv`.
 
 | Before suffix | Fixed suffix | Failure before |
 |---|---|---|

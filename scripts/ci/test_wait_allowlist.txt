@@ -1,12 +1,9 @@
 # Test files that still wait without a cap (.join()/.recv() outside test_support::wait).
 # Rows only leave: the check fails when a listed file has no such wait, and new files cannot join.
-src/cli/args.rs
 src/cli/dcserver/startup_audit_tests.rs
-src/cli/herdr_probe_tests.rs
 src/config.rs
 src/config/runtime_root_tests.rs
 src/config/test_env/teardown_probe.rs
-src/db/auto_queue/test_support.rs
 src/db/postgres/pool_return_pg_tests.rs
 src/engine/loader.rs
 src/engine/ops/http_ops.rs
@@ -81,7 +78,6 @@ src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs
 src/services/discord/runtime_store.rs
 src/services/discord/runtime_store_checkpoint_lock_tests.rs
 src/services/discord/session_relay_sink/o_adoption_e2e_tests.rs
-src/services/discord/standby_relay.rs
 src/services/discord/tmux_reaper/retirement_await_tests.rs
 src/services/discord/tmux_watcher/o_evidence_tests.rs
 src/services/discord/tmux_watcher/panel_decisions.rs
@@ -120,7 +116,6 @@ src/services/provider/cancel_token_cleanup/authority.rs
 src/services/provider/cancel_token_cleanup/executor.rs
 src/services/recovery_defer/tests.rs
 src/services/routines/agent_executor/owner_review_tests.rs
-src/services/scheduled_messages/owner_input_tests.rs
 src/services/session_backend.rs
 src/services/session_forwarding/trusted_target/loopback_seam_tests.rs
 src/services/session_host/herdr/launch_host_tests.rs
@@ -128,7 +123,6 @@ src/services/session_host/herdr/policy/consent/workflow_tests.rs
 src/services/session_host/herdr/transport_tests.rs
 src/services/session_host/herdr/unplaced_rig_tests.rs
 src/services/session_host/herdr_gate_tests.rs
-src/services/session_host/herdr_host_tests.rs
 src/services/session_host/herdr_socket_rig_tests.rs
 src/services/tui_input/bounded_tmux_tests.rs
 src/services/tui_input/writer_lease_tests.rs

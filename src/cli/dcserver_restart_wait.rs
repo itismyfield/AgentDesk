@@ -1,9 +1,8 @@
+use crate::services::discord::restart_report::RestartReportContext;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
-use super::dcserver_restart_marker::create_quick_restart_marker;
 use super::dcserver_restart_marker::{
     QuickRestartMarker, RestartMarkerCreateError, create_quick_restart_marker_for_attempt,
 };
@@ -209,6 +208,7 @@ fn run_quick_restart(
     root: Option<&Path>,
     version: &str,
     attempt: &str,
+    report: Option<&RestartReportContext>,
     effects: &impl QuickRestartEffects,
     after_marker_acquired: impl FnOnce(&QuickRestartMarker),
 ) -> QuickRestartRun {
@@ -216,22 +216,23 @@ fn run_quick_restart(
         return QuickRestartRun::NoRuntimeRoot;
     };
 
-    let marker = match create_quick_restart_marker_for_attempt(root, version, attempt.to_string()) {
-        Ok(marker) => marker,
-        Err(RestartMarkerCreateError::AlreadyOwned(owner)) => {
-            effects.stderr(format!(
-                "   ⚠ restart already owned ({owner}); preserving the existing restart"
-            ));
-            return QuickRestartRun::Handled(WaitTermination::AlreadyOwned);
-        }
-        Err(error) => {
-            effects.stderr(format!(
-                "   ⚠ Failed to write restart marker {}: {error}",
-                root.join("restart_pending").display()
-            ));
-            return QuickRestartRun::Handled(WaitTermination::CreateFailed);
-        }
-    };
+    let marker =
+        match create_quick_restart_marker_for_attempt(root, version, attempt.to_string(), report) {
+            Ok(marker) => marker,
+            Err(RestartMarkerCreateError::AlreadyOwned(owner)) => {
+                effects.stderr(format!(
+                    "   ⚠ restart already owned ({owner}); preserving the existing restart"
+                ));
+                return QuickRestartRun::Handled(WaitTermination::AlreadyOwned);
+            }
+            Err(error) => {
+                effects.stderr(format!(
+                    "   ⚠ Failed to write restart marker {}: {error}",
+                    root.join("restart_pending").display()
+                ));
+                return QuickRestartRun::Handled(WaitTermination::CreateFailed);
+            }
+        };
 
     after_marker_acquired(&marker);
     QuickRestartRun::Handled(wait_for_created_marker(root, &marker, effects))
@@ -241,10 +242,19 @@ pub(super) fn run_quick_restart_with_production_effects(
     root: Option<&Path>,
     version: &str,
     attempt: &str,
+    report: Option<&RestartReportContext>,
     after_marker_acquired: impl FnOnce(&QuickRestartMarker),
 ) -> QuickRestartOutcome {
     let effects = ProductionEffects::new();
-    run_quick_restart(root, version, attempt, &effects, after_marker_acquired).outcome()
+    run_quick_restart(
+        root,
+        version,
+        attempt,
+        report,
+        &effects,
+        after_marker_acquired,
+    )
+    .outcome()
 }
 
 #[cfg(test)]
@@ -351,7 +361,7 @@ mod tests {
     #[test]
     fn s5b_no_runtime_root_uses_standard_fallback_without_direct_kill() {
         let recorder = Recorder::default();
-        let result = run_quick_restart(None, "test", "attempt", &recorder, |_| {});
+        let result = run_quick_restart(None, "test", "attempt", None, &recorder, |_| {});
         assert_eq!(result, QuickRestartRun::NoRuntimeRoot);
         assert_eq!(result.outcome(), QuickRestartOutcome::NoRuntimeRoot);
         assert!(recorder.stdout.borrow().is_empty());
@@ -365,9 +375,14 @@ mod tests {
         fs::write(root.path().join("restart_pending"), existing).unwrap();
         let recorder = Recorder::default();
         let callback_called = Cell::new(false);
-        let result = run_quick_restart(Some(root.path()), "test", "attempt", &recorder, |_| {
-            callback_called.set(true)
-        });
+        let result = run_quick_restart(
+            Some(root.path()),
+            "test",
+            "attempt",
+            None,
+            &recorder,
+            |_| callback_called.set(true),
+        );
         assert_eq!(
             result,
             QuickRestartRun::Handled(WaitTermination::AlreadyOwned)
@@ -390,10 +405,14 @@ mod tests {
         let root_file = tempfile::NamedTempFile::new().unwrap();
         let recorder = Recorder::default();
         let callback_called = Cell::new(false);
-        let result =
-            run_quick_restart(Some(root_file.path()), "test", "attempt", &recorder, |_| {
-                callback_called.set(true)
-            });
+        let result = run_quick_restart(
+            Some(root_file.path()),
+            "test",
+            "attempt",
+            None,
+            &recorder,
+            |_| callback_called.set(true),
+        );
         assert_eq!(
             result,
             QuickRestartRun::Handled(WaitTermination::CreateFailed)
@@ -405,7 +424,13 @@ mod tests {
     #[test]
     fn s5b_persisted_proof_acknowledges_with_marker_present() {
         let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         write_terminal(root.path(), "restart_persisted", marker.nonce());
         let recorder = Recorder::default();
         let result = wait_for_created_marker(root.path(), &marker, &recorder);
@@ -423,7 +448,13 @@ mod tests {
     #[test]
     fn s5b_persisted_proof_acknowledges_after_marker_disappears() {
         let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         fs::remove_file(marker.path()).unwrap();
         write_terminal(root.path(), "restart_persisted", marker.nonce());
         let recorder = Recorder::default();
@@ -435,7 +466,13 @@ mod tests {
     #[test]
     fn s5b_cancelled_proof_is_non_success() {
         let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         write_terminal(root.path(), "restart_cancelled", marker.nonce());
         let recorder = Recorder::default();
         let result = wait_for_created_marker(root.path(), &marker, &recorder);
@@ -453,7 +490,13 @@ mod tests {
     #[test]
     fn s5b_disappeared_pending_is_diagnostic_then_times_out() {
         let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         fs::remove_file(marker.path()).unwrap();
         let recorder = Recorder::default();
         let result = wait_for_created_marker(root.path(), &marker, &recorder);
@@ -478,7 +521,13 @@ mod tests {
     fn s5b_process_gone_pending_is_non_success() {
         let root = tempfile::tempdir().unwrap();
         write_pid(root.path());
-        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         let recorder = Recorder::default();
         *recorder.probe_action.borrow_mut() = ProbeAction::Gone;
         let result = wait_for_created_marker(root.path(), &marker, &recorder);
@@ -490,7 +539,13 @@ mod tests {
     fn s5b_persisted_proof_published_during_liveness_probe_wins() {
         let root = tempfile::tempdir().unwrap();
         write_pid(root.path());
-        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         let recorder = Recorder::default();
         *recorder.probe_action.borrow_mut() = ProbeAction::PublishPersistedAndGone(
             root.path().to_path_buf(),
@@ -515,7 +570,13 @@ mod tests {
     #[test]
     fn s5b_timeout_preserves_canonical_marker_bytes() {
         let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         let before = fs::read(marker.path()).unwrap();
         let recorder = Recorder::default();
         let result = wait_for_created_marker(root.path(), &marker, &recorder);
@@ -527,7 +588,13 @@ mod tests {
     #[test]
     fn s5b_legacy_fixed_index_is_not_terminal_proof() {
         let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "test").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "test",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         fs::write(
             root.path().join("restart_persisted"),
             format!("nonce={}\n", marker.nonce()),

@@ -59,7 +59,6 @@ mod two_message_panel;
 pub mod watcher_handoff;
 mod watcher_orphan_cleanup;
 use super::gateway::TurnGateway;
-use super::outbound::restart_report_types::{RestartAttempt, RestartReportContext};
 use super::turn_view_reconciler::{
     note_intake_turn_cleared_via_shared as tv_clear,
     note_intake_turn_completed_via_shared as tv_done,
@@ -84,7 +83,7 @@ use panel_lifecycle::{
 };
 use response_delivery::{
     done_replaces_posted_parts, done_result_requires_full_terminal_replay, no_answer,
-    push_transcript_event, response_portion_after_offset, rollover_parts_stay_posted,
+    response_portion_after_offset, rollover_parts_stay_posted,
     terminal_delivery_response_after_offset,
 };
 use std::collections::VecDeque;
@@ -162,9 +161,8 @@ pub(in crate::services::discord) use completion_postlude::native_completion_scop
 use context_window::{apply_context_token_update, persisted_context_tokens, resolve_done_response};
 use current_message_anchor::{
     cleanup_unbound_bridge_anchor, detached_current_msg_id_from_durable,
-    durable_current_msg_id_from_detached, edit_bound_current_message,
-    ensure_bridge_current_message_anchor, optional_durable_current_msg_id_from_detached,
-    unbound_current_message_candidate,
+    durable_current_msg_id_from_detached, ensure_bridge_current_message_anchor,
+    optional_durable_current_msg_id_from_detached, unbound_current_message_candidate,
 };
 use guards::{make_bridge_guards, resolve_guard_owner_channel};
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -180,8 +178,7 @@ use memory_lifecycle::{
 };
 pub use memory_lifecycle::{spawn_memory_reflect_task, take_memento_reflect_request};
 use recall_feedback::{
-    analyze_recall_feedback_turn, build_voluntary_feedback_reminder, reminder_transcript_event,
-    transcript_contains_explicit_memento_tool_call,
+    analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
 };
 pub(super) use retry_state::spawn_retry_with_history_with_release;
 use retry_state::{
@@ -212,7 +209,6 @@ use terminal_delivery::{
     warn_preserved_uncommitted as td_warn,
 };
 pub use terminal_outcome_delivery::NoVisibleResultLease;
-use tmux_runtime::is_dcserver_restart_command;
 pub(super) use turn_analytics::persist_turn_analytics_row_with_handles;
 use turn_analytics::{
     assert_response_sent_offset_progress, discord_turn_id, emit_turn_quality_event,
@@ -303,7 +299,6 @@ pub fn spawn_turn_bridge_with_pin(
         let accumulated_memory_input_tokens: u64 = bridge.memory_recall_usage.input_tokens;
         let accumulated_memory_output_tokens: u64 = bridge.memory_recall_usage.output_tokens;
         let mut spin_idx: usize = 0;
-        let mut restart_followup_pending: Option<RestartAttempt> = None;
         let mut any_tool_used = bridge.inflight_state.any_tool_used;
         let mut has_post_tool_text = bridge.inflight_state.has_post_tool_text;
         let mut tmux_handed_off = false;
@@ -524,25 +519,6 @@ pub fn spawn_turn_bridge_with_pin(
             .await;
             status_panel_msg_id = None;
         }
-        maybe_create_bridge_separate_status_panel_response(
-            shared_owned.ui.two_message_panel_enabled,
-            single_message_panel_footer_mode,
-            gateway.as_ref(),
-            channel_id,
-            SPINNER[0],
-            &mut current_msg_id,
-            &mut status_panel_msg_id,
-            &mut bridge_created_response_placeholder_msg_id,
-            &mut last_edit_text,
-            &mut inflight_state,
-            &mut status_panel_generation,
-            response_sent_offset,
-            &full_response,
-            &mut status_panel_dirty,
-            &shared_owned,
-            &provider,
-        )
-        .await;
 
         if let Some(dispatch_id) = dispatch_id.as_deref() {
             status_panel_dirty |= refresh_task_panel_line_from_dispatch(
@@ -611,7 +587,6 @@ pub fn spawn_turn_bridge_with_pin(
                 accumulated_cache_read_tokens: &mut accumulated_cache_read_tokens,
                 accumulated_output_tokens: &mut accumulated_output_tokens,
                 spin_idx: &mut spin_idx,
-                restart_followup_pending: &mut restart_followup_pending,
                 any_tool_used: &mut any_tool_used,
                 has_post_tool_text: &mut has_post_tool_text,
                 tmux_handed_off: &mut tmux_handed_off,
@@ -955,7 +930,6 @@ pub fn spawn_turn_bridge_with_pin(
                 transport_error, provider_failure: terminal_outcome_delivery_output.provider_failure,
                 api_friction_reports,
                 cancelled,
-                restart_followup_pending,
                 bridge_skip_holder_owns_inflight,
                 completion_guard, inflight_guard,
                 inflight_state,
@@ -996,6 +970,6 @@ pub mod resume_pin_tests {
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use runtime_handoff_loop::adopt_codex_replacement_for_test;
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub use runtime_handoff_loop::hand_failed_followup_read_to_watcher_for_test;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use runtime_handoff_loop::stamp_codex_replacement_for_test;

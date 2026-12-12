@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -332,6 +333,26 @@ class FairnessCheckTest(unittest.TestCase):
             self.check(tlc.CheckError("timed out"))
 
 
+class JvmThreadCapTest(unittest.TestCase):
+    def test_tlc_jvm_caps_gc_and_jit_threads_and_validates_env_overrides(self) -> None:
+        caps, files = ("-XX:ParallelGCThreads=", "-XX:CICompilerCount="), {
+            "M.tla": "---- MODULE M ----\n====\n", "M.cfg": "INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n",
+            "expected/M.tsv": "M.cfg\tM\t-\n", "t.jar": ""}
+        for env, want in (({}, "12"), ({"TLC_GC_THREADS": " "}, "12"), ({"TLC_GC_THREADS": "3", "TLC_JIT_THREADS": "4"}, "34"),
+                          ({"TLC_GC_THREADS": "0"}, None), ({"TLC_GC_THREADS": "x"}, None), ({"TLC_JIT_THREADS": "1"}, None)):
+            with self.subTest(env), tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()), mock.patch.object(tlc.subprocess, "Popen") as popen, \
+                    mock.patch.dict(os.environ, {"TLC_GC_THREADS": "", "TLC_JIT_THREADS": "", **env}):
+                (Path(tmp) / "expected").mkdir()
+                for name, text in files.items():
+                    (Path(tmp) / name).write_text(text, encoding="utf-8")
+                popen.return_value.configure_mock(returncode=0, **{"communicate.return_value": (SUCCESS, None)})
+                with contextlib.nullcontext() if want else self.assertRaises(SystemExit):
+                    self.assertEqual(tlc.main(["--root", tmp, "--jar", f"{tmp}/t.jar"]), 0)
+                self.assertEqual([[a for a in c.args[0][:c.args[0].index("-cp")] if a.startswith(caps)]
+                                  for c in popen.call_args_list], [[c + w for c, w in zip(caps, want)]] if want else [])
+
+
 @unittest.skipUnless(os.environ.get("TLA2TOOLS"), "set TLA2TOOLS to run real TLC regressions")
 class FairnessIntegrationTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -351,9 +372,10 @@ class FairnessIntegrationTest(unittest.TestCase):
             (root / "ExecutionAuthority.tla").write_text(without_fairness, encoding="utf-8")
             cfg = "ExecutionAuthorityMain.cfg"
             (root / cfg).write_bytes((source / cfg).read_bytes())
-            (root / "expected.tsv").write_text(
+            (root / "expected").mkdir()
+            (root / "expected/ExecutionAuthority.tsv").write_text(
                 f"{cfg}\tExecutionAuthority\t-\tAdmissionResumes\n", encoding="utf-8")
-            module, expected = tlc.read_expected(root / "expected.tsv")[cfg]
+            module, expected = tlc.read_expected(root / "expected")[cfg]
             with mock.patch.object(tlc, "run_tlc", wraps=tlc.run_tlc) as run:
                 result = tlc.check_cfg(root, cfg, module, expected, self.java, self.jar, 60)
             self.assertIn("fairness", (result.error or "").lower())
@@ -388,8 +410,9 @@ Sym == Permutations({a, b})
 class ExpectedTest(unittest.TestCase):
     def read(self, text: str) -> dict:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "expected.tsv"
-            path.write_text(text, encoding="utf-8")
+            path = Path(tmp) / "expected"
+            path.mkdir()
+            (path / "M.tsv").write_text(text, encoding="utf-8")
             return tlc.read_expected(path)
 
     def test_three_column_rows_and_optional_liveness_column(self) -> None:
@@ -402,6 +425,15 @@ class ExpectedTest(unittest.TestCase):
         for text in ("a.cfg\tM\t-\tLive,\n", "a.cfg\tM\t-\tLive\textra\n"):
             with self.subTest(text), self.assertRaises(tlc.CheckError):
                 self.read(text)
+
+    def test_duplicate_cfg_across_expectation_files_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "expected"
+            path.mkdir()
+            for name in ("A.tsv", "B.tsv"):
+                (path / name).write_text("M.cfg\tM\t-\n", encoding="utf-8")
+            with self.assertRaisesRegex(tlc.CheckError, r"B\.tsv: M\.cfg listed twice"):
+                tlc.read_expected(path)
 
 
 class SelectionTest(unittest.TestCase):
@@ -417,7 +449,9 @@ class SelectionTest(unittest.TestCase):
         }
         for cfg in self.expected:
             self.write(cfg, "INIT Init\nNEXT Next\n")
-        self.write("expected.tsv", "".join(f"{cfg}\t{module}\t-\n" for cfg, (module, _) in self.expected.items()))
+        self.write("expected/a/First.tsv", "a/First.cfg\tFirst\t-\na/Variant.cfg\tFirst\t-\n")
+        self.write("expected/b/Second.tsv", "b/Second.cfg\tSecond\t-\n")
+        self.write("expected/c/Other.tsv", "c/Other.cfg\tOther\t-\n")
         self.write("a/First.tla", "---- MODULE First ----\nEXTENDS Bridge\n====\n")
         self.write("a/Bridge.tla", "---- MODULE Bridge ----\nS == INSTANCE Shared\n====\n")
         self.write("b/Second.tla", "---- MODULE Second ----\nLOCAL S ==\n INSTANCE Shared WITH x <- y\n====\n")
@@ -449,6 +483,31 @@ class SelectionTest(unittest.TestCase):
         self.write("a/Bridge.tla", "---- MODULE Bridge ----\nEXTENDS First\n====\n")
         self.assertEqual(self.select("docs/statecharts/a/Bridge.tla"), ["a/First.cfg", "a/Variant.cfg"])
 
+    def test_deleted_shared_module_work_stays_constant_as_cycle_variants_grow(self) -> None:
+        shared = Path("shared/Shared.tla")
+        hashes = []
+
+        class CountingPath(type(Path())):
+            def __hash__(self) -> int:
+                hashes.append(self == shared)
+                return super().__hash__()
+
+        (self.root / shared).unlink()
+        self.write("a/Bridge.tla", "---- MODULE Bridge ----\nEXTENDS First\nS == INSTANCE Shared\n====\n")
+        counts = []
+        for variants in (2, 40):
+            for n in range(variants):
+                self.expected[f"a/V{n}.cfg"] = ("First", set())
+                self.write(f"a/V{n}.cfg", "INIT Init\nNEXT Next\n")
+            hashes.clear()
+            with mock.patch.object(tlc, "Path", CountingPath):
+                selected = tlc.select_configs(CountingPath(self.root), self.expected,
+                                              ["docs/statecharts/shared/Shared.tla"])
+            self.assertEqual(selected, sorted(["a/First.cfg", "a/Variant.cfg", "b/Second.cfg",
+                                               *(f"a/V{n}.cfg" for n in range(variants))]))
+            counts.append(sum(hashes))
+        self.assertEqual(counts[0], counts[1])
+
     def test_module_names_can_start_with_digits(self) -> None:
         self.write("shared/1Shared.tla", "---- MODULE 1Shared ----\n====\n")
         self.write("a/First.tla", "---- MODULE First ----\nEXTENDS 1Shared\n====\n")
@@ -468,18 +527,21 @@ class SelectionTest(unittest.TestCase):
 
     def test_only_changed_expected_rows_select_configs(self) -> None:
         previous = dict(self.expected)
+        previous["a/Variant.cfg"] = ("First", {"OldRule"})
         previous["b/Second.cfg"] = ("Second", {"OldRule"})
-        self.assertEqual(self.select("docs/statecharts/expected.tsv", previous=previous), ["b/Second.cfg"])
-        self.assertEqual(self.select("docs/statecharts/expected.tsv", previous=self.expected), [])
+        path = "docs/statecharts/expected/a/First.tsv"
+        self.assertEqual(self.select(path, previous=previous), ["a/Variant.cfg"])
+        self.assertEqual(self.select(path, previous=self.expected), [])
 
     def test_expected_row_edits_select_even_when_the_rule_set_is_unchanged(self) -> None:
-        previous = tlc.expected_rows((self.root / "expected.tsv").read_text(encoding="utf-8"))
-        self.write("expected.tsv", "".join(f"{cfg}\t{module}\t-\t-\n" for cfg, (module, _) in self.expected.items()))
-        self.assertEqual(tlc.select_configs(self.root, self.expected, ["docs/statecharts/expected.tsv"], previous),
-                         sorted(self.expected))
+        path = "expected/b/Second.tsv"
+        previous = tlc.expected_rows((self.root / path).read_text(encoding="utf-8"))
+        self.write(path, "b/Second.cfg\tSecond\t-\t-\n")
+        self.assertEqual(tlc.select_configs(self.root, self.expected, [f"docs/statecharts/{path}"], previous),
+                         ["b/Second.cfg"])
 
     def test_missing_expected_history_falls_back_to_all(self) -> None:
-        self.assertEqual(self.select("docs/statecharts/expected.tsv"), sorted(self.expected))
+        self.assertEqual(self.select("docs/statecharts/expected/b/Second.tsv"), sorted(self.expected))
 
     def test_checker_changes_and_full_mode_select_all(self) -> None:
         for path in ("scripts/ci/statecharts_tlc.py", "scripts/ci/StatechartFairness.java",
@@ -524,8 +586,11 @@ class SelectionCliTest(unittest.TestCase):
         self.git("config", "user.email", "tlc@example.invalid")
         for cfg in ("M.cfg", "N.cfg"):
             (self.root / cfg).write_text("INIT Init\nNEXT Next\n", encoding="utf-8")
-        self.expected = self.root / "expected.tsv"
-        self.expected.write_text("M.cfg\tM\t-\nN.cfg\tN\t-\n", encoding="utf-8")
+        self.expected = self.root / "expected/M.tsv"
+        self.expected.parent.mkdir()
+        self.expected.write_text("M.cfg\tM\t-\n", encoding="utf-8")
+        self.other_expected = self.expected.with_name("N.tsv")
+        self.other_expected.write_text("N.cfg\tN\t-\n", encoding="utf-8")
         self.commit()
         self.base = self.git("rev-parse", "HEAD").strip()
 
@@ -564,7 +629,7 @@ class SelectionCliTest(unittest.TestCase):
         checker.write_text("main-only checker change\n", encoding="utf-8")
         (self.root / "M.tla").write_text("---- MODULE M ----\n\\* main-only model change\n====\n",
                                          encoding="utf-8")
-        self.expected.write_text("M.cfg\tM\t-\nN.cfg\tN\tMainOnly\n", encoding="utf-8")
+        self.other_expected.write_text("N.cfg\tN\tMainOnly\n", encoding="utf-8")
         self.commit()
         self.base = self.git("rev-parse", "HEAD").strip()
         self.git("checkout", "-qb", "pr-head", ancestor)
@@ -615,13 +680,31 @@ class SelectionCliTest(unittest.TestCase):
 
     def test_expected_rows_use_merge_base_and_exclude_main_only_row_changes(self) -> None:
         self.diverge_main()
-        self.expected.write_text("M.cfg\tM\tPrOnly\nN.cfg\tN\t-\n", encoding="utf-8")
+        self.expected.write_text("M.cfg\tM\tPrOnly\n", encoding="utf-8")
         self.commit()
         rc, out, err, checked = self.run_main()
         self.assertEqual((rc, err), (0, ""))
         self.assertIn("Selected 1 configs", out)
         self.assertEqual([call.args[1] for call in checked.call_args_list], ["M.cfg"])
         self.assertIn("| M.cfg | PrOnly | PrOnly |", out)
+
+    def test_independent_models_merge_without_a_list_driver(self) -> None:
+        for model in ("Left", "Right"):
+            self.git("checkout", "-qb", model, self.base)
+            path = self.root / "expected" / f"{model}.tsv"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(f"{model}.cfg\t{model}\t-\n", encoding="utf-8")
+            (self.root / f"{model}.cfg").write_text("INIT Init\nNEXT Next\n", encoding="utf-8")
+            self.commit()
+        tree = self.git("-c", "merge.agentdesk-list.driver=false", "merge-tree",
+                        "--write-tree", "Left", "Right").strip()
+        self.assertRegex(tree, r"^[0-9a-f]{40}$")
+        merged = self.git("commit-tree", tree, "-p", "Left", "-p", "Right", "-m", "synthetic merge").strip()
+        self.git("checkout", "-q", "--detach", merged)
+        rc, out, err, checked = self.run_main()
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("Selected 2 configs (changed)", out)
+        self.assertEqual([call.args[1] for call in checked.call_args_list], ["Left.cfg", "Right.cfg"])
 
     def test_shallow_history_without_merge_base_checks_all_instead_of_no_targets(self) -> None:
         (self.root / "README.md").write_text("PR documentation only\n", encoding="utf-8")
@@ -636,7 +719,7 @@ class SelectionCliTest(unittest.TestCase):
         self.assertCountEqual([call.args[1] for call in checked.call_args_list], ["M.cfg", "N.cfg"])
 
     def test_cli_reads_base_expected_rows_and_preserves_broken_output(self) -> None:
-        self.expected.write_text("M.cfg\tM\tKnown\nN.cfg\tN\t-\n", encoding="utf-8")
+        self.expected.write_text("M.cfg\tM\tKnown\n", encoding="utf-8")
         self.commit()
         rc, out, err, checked = self.run_main("--jobs", "2")
         self.assertEqual((rc, err), (0, ""))
@@ -650,7 +733,8 @@ class SelectionCliTest(unittest.TestCase):
         checker = self.repo / "scripts/ci/statecharts_tlc.py"
         checker.parent.mkdir(parents=True)
         checker.write_text("checker changed\n", encoding="utf-8")
-        self.expected.write_text("M.cfg\tM\tKnown\nN.cfg\tN\tOther\n", encoding="utf-8")
+        self.expected.write_text("M.cfg\tM\tKnown\n", encoding="utf-8")
+        self.other_expected.write_text("N.cfg\tN\tOther\n", encoding="utf-8")
         self.commit()
         rc, out, err, checked = self.run_main("--jobs", "2", barrier=threading.Barrier(2))
         self.assertEqual((rc, err), (0, ""))
@@ -673,21 +757,21 @@ class SelectionCliTest(unittest.TestCase):
         self.commit()
         rc, out, err, checked = self.run_main()
         self.assertEqual(rc, 1)
-        self.assertIn("M.cfg: listed in expected.tsv but the file is gone", err)
+        self.assertIn("M.cfg: listed in expectations but the file is gone", err)
         self.assertIn("FAIL NO_TARGETS:", err)
         self.assertNotRegex(out + err, r"(?m)^NO_TARGETS")
         checked.assert_not_called()
 
     def test_git_rename_checks_new_config_and_clean_deletion_has_no_targets(self) -> None:
         (self.root / "M.cfg").rename(self.root / "Renamed.cfg")
-        self.expected.write_text("Renamed.cfg\tM\t-\nN.cfg\tN\t-\n", encoding="utf-8")
+        self.expected.write_text("Renamed.cfg\tM\t-\n", encoding="utf-8")
         self.commit()
         rc, out, err, checked = self.run_main()
         self.assertEqual((rc, err), (0, ""))
         self.assertEqual([call.args[1] for call in checked.call_args_list], ["Renamed.cfg"])
         self.base = self.git("rev-parse", "HEAD").strip()
         (self.root / "Renamed.cfg").unlink()
-        self.expected.write_text("N.cfg\tN\t-\n", encoding="utf-8")
+        self.expected.unlink()
         self.commit()
         rc, out, err, checked = self.run_main()
         self.assertEqual(rc, 1)
@@ -712,6 +796,7 @@ class ShardReportTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name) / "models"
         self.root.mkdir()
+        (self.root / "expected").mkdir()
         self.reports = Path(self.tmp.name) / "reports"
         self.reports.mkdir()
         self.jar = Path(self.tmp.name) / "tla2tools.jar"
@@ -722,7 +807,7 @@ class ShardReportTest(unittest.TestCase):
         names = [f"M{i:04}.cfg" for i in range(count)]
         for name in names:
             (self.root / name).touch()
-        (self.root / "expected.tsv").write_text("".join(f"{name}\tM\t-\n" for name in names))
+        (self.root / "expected/M.tsv").write_text("".join(f"{name}\tM\t-\n" for name in names))
         return names
 
     def run_main(self, *args: str, checked=None) -> tuple[int, str, str]:
@@ -746,7 +831,7 @@ class ShardReportTest(unittest.TestCase):
         return self.run_main("--aggregate-reports", str(self.reports), "--shard-count", "4")
 
     def test_all_current_configs_and_new_cfg_are_checked_exactly_once(self) -> None:
-        expected = tlc.read_expected(tlc.DEFAULT_ROOT / "expected.tsv")
+        expected = tlc.read_expected(tlc.DEFAULT_ROOT / "expected")
         selected = tlc.select_configs(tlc.DEFAULT_ROOT, expected, ["scripts/ci/statecharts_tlc.py"])
         self.assertEqual(set(selected), set(expected))
         selected.append("new/AutomaticallyIncluded.cfg")
@@ -767,7 +852,7 @@ class ShardReportTest(unittest.TestCase):
             rc, _, err = self.run_main("--shard-index", str(index), "--shard-count", "4",
                                        "--jobs", "4", checked=check)
             self.assertEqual((rc, err), (0, ""))
-        self.assertCountEqual(checked, tlc.read_expected(self.root / "expected.tsv"))
+        self.assertCountEqual(checked, tlc.read_expected(self.root / "expected"))
         self.assertEqual(len(checked), len(set(checked)))
 
     def test_small_selection_has_successful_empty_shards_and_full_coverage(self) -> None:
@@ -862,13 +947,60 @@ class ShardReportTest(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("matrix result", err)
 
+    def test_mixed_attempts_release_obsolete_reports_and_reject_invalid_artifacts(self) -> None:
+        self.shards()
+        (self.reports / "tlc-1.json").rename(self.reports / "ab-shard-1.json")
+        first = self.reports / "tlc-2.json"
+        retry = self.reports / "b-retry.json"
+        report = json.loads(first.read_text())
+        latest_attempt = report["run_attempt"] + 2
+        report["run_attempt"] = latest_attempt
+        first.rename(retry)
+        retry.write_text(json.dumps(report))
+        expected = self.aggregate()
+        self.assertEqual((expected[0], expected[2]), (0, ""))
+
+        old = self.reports / "a-old.json"
+        report.update(run_attempt=latest_attempt - 1, problems=["obsolete violation"])
+        old.write_text(json.dumps(report))
+        report["run_attempt"] -= 1
+        (self.reports / "c-old.json").write_text(json.dumps(report))
+        next_shard = (self.reports / "tlc-0.json").read_text()
+        loads = json.loads
+        obsolete = []
+
+        class Report(dict):
+            pass
+
+        def load_report(source: str) -> dict:
+            if source == next_shard:
+                self.assertEqual([ref() is None for ref in obsolete], [True, True])
+            loaded = Report(loads(source))
+            if loaded["shard_index"] == 2 and loaded["run_attempt"] < latest_attempt:
+                obsolete.append(weakref.ref(loaded))
+            return loaded
+
+        with mock.patch.object(tlc.json, "loads", new=load_report):
+            self.assertEqual(self.aggregate(), expected)
+        selected = sorted(tlc.read_expected(self.root / "expected"))
+        results = tlc.aggregate_reports(self.reports, selected, 4)["results"]
+        self.assertEqual(results[0]["cfg"], selected[2])
+
+        (self.reports / "d-duplicate.json").write_text(old.read_text())
+        self.assertEqual(self.aggregate(), (1, "", "FAIL duplicate shard reports for the same run attempt\n"))
+        (self.reports / "e-malformed.json").write_text("{")
+        rc, out, err = self.aggregate()
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("Expecting property name", err)
+
     def test_slow_campaign_gets_its_recorded_limit_without_reducing_other_budgets(self) -> None:
         cfg = "campaign-execution/CampaignVerificationClaimKept.cfg"
         path = self.root / cfg
         path.parent.mkdir()
         path.touch()
-        with (self.root / "expected.tsv").open("a") as out:
-            out.write(f"{cfg}\tM\t-\n")
+        expected = self.root / "expected/campaign-execution/M.tsv"
+        expected.parent.mkdir()
+        expected.write_text(f"{cfg}\tM\t-\n")
         limits = {}
 
         def check(root, name, module, rules, java, jar, timeout):
@@ -924,7 +1056,7 @@ class ShardReportTest(unittest.TestCase):
             raise KeyboardInterrupt  # the runner cancels the step while this config still runs
 
         with self.assertRaises(KeyboardInterrupt):
-            self.run_main("--jobs", "3", "--report-json", str(report), checked=check)
+            importlib.import_module("tests.statecharts_empty_selection_cases").assert_partial_report(self, tlc, report, check)
         rows = json.loads(report.read_text())["results"]
         self.assertEqual({row["cfg"]: row["status"] for row in rows}, {"M0001.cfg": "fail", "M0002.cfg": "pass"})
         rc, out, err = self.run_main("--aggregate-reports", str(self.reports), "--shard-count", "1")
@@ -964,7 +1096,9 @@ class LeaseWrapperTest(unittest.TestCase):
         self.write_expected()
 
     def write_expected(self) -> None:
-        (self.root / 'expected.tsv').write_text(''.join(
+        path = self.root / 'expected/e2e-run-lease/LeaseLifetime.tsv'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(''.join(
             f'{name}\tLeaseLifetime\t{",".join(sorted(rules)) or "-"}\n'
             for name, rules in sorted(self.rows.items())))
 

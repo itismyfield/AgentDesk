@@ -5,6 +5,67 @@ use super::{
 };
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
+pub(super) async fn checked_context(
+    shared: &Shared,
+    (channel, http): (ChannelId, &poise::serenity_prelude::Http),
+    mailbox: &ChannelMailboxHandle,
+    front: &Front,
+) -> Result<Option<Value>, String> {
+    let Some(ticket) = front.0.clone() else {
+        return Ok(None);
+    };
+    let kept = mailbox
+        .v2_admission_context(front.1.clone(), ticket)
+        .await
+        .map_err(super::effect::unsent)?;
+    if let Some(context) = kept.as_ref()
+        && let Some(reason) = routine_provider_mismatch(shared, channel, http, context).await
+    {
+        let claim = super::claim_turn(mailbox, front.1.message_id, front)
+            .await?
+            .ok_or("NotSent(\"front_not_granted\")")?;
+        mailbox
+            .reject_queued_routine(
+                (claim.front().clone(), claim.number()),
+                context.clone(),
+                reason,
+            )
+            .await
+            .map_err(super::effect::unsent)?;
+        return Err("NotSent(\"routine_provider_mismatch\")".into());
+    }
+    Ok(kept)
+}
+
+async fn routine_provider_mismatch(
+    shared: &Shared,
+    channel: ChannelId,
+    http: &poise::serenity_prelude::Http,
+    context: &Value,
+) -> Option<String> {
+    use crate::services::routines::provider_choice::{AgentProviderChannels, read_thread_parent};
+    if context["origin"] != "routine"
+        || context["source"] != "routine"
+        || context["discord_thread_id"].as_str()?.parse::<u64>().ok()? != channel.get()
+    {
+        return None;
+    }
+    let pool = shared.pg_pool.as_ref()?;
+    let agent = context["agent_id"].as_str()?;
+    let parent = read_thread_parent(http, channel).await.ok()??;
+    let (provider, _) = AgentProviderChannels::load(pool, agent)
+        .await
+        .ok()?
+        .registered_parent(parent.get(), None)?;
+    (provider != shared.provider).then(|| {
+        format!(
+            "routine thread {channel} provider mismatch: mailbox={} parent={}",
+            shared.provider.as_str(),
+            provider.as_str(),
+        )
+    })
+}
+
 pub(super) enum Observed {
     Legacy,
     Refused,
@@ -100,12 +161,15 @@ pub(super) fn wake_after_row(shared: &Shared, channel: ChannelId) {
 /// host proof. An unclear read of a Bound execution asks the shared dead-Bound recovery.
 pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value) -> Observed {
     use crate::services::claude_tui::host_input::busy::BusyState;
-    if !super::super::super::headless_turn::owner_start_takes_channel(shared, context).await {
-        return Observed::Legacy;
-    }
     let provider = &shared.provider;
-    let key =
-        crate::services::discord::adk_session::turn_session_key(shared, channel, provider).await;
+    let (key, verified_thread) =
+        match super::super::super::headless_turn::owner_channel_start_key(shared, channel, context)
+            .await
+        {
+            Some((None, true)) => return Observed::Native(Screen::Unknown),
+            Some(target) => target,
+            None => return Observed::Legacy,
+        };
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
     let host = crate::services::turn_host::for_observation(
         shared.pg_pool.as_ref(),
@@ -142,12 +206,15 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         };
         (live_rollout(screen, bound, alive), None, None)
     } else {
-        let logical = match bound {
-            true => match pane().await {
+        let logical = match (bound, verified_thread) {
+            (true, true) => key
+                .as_deref()
+                .and_then(crate::services::discord::session_identity::tmux_name_from_session_key),
+            (true, false) => match pane().await {
                 Ok(Some((name, _))) => Some(name),
                 _ => return Observed::Native(Screen::Unknown),
             },
-            false => None,
+            (false, _) => None,
         };
         // The reader judges absent/retired rows before needing a pane name.
         let named = logical.as_deref().unwrap_or("");

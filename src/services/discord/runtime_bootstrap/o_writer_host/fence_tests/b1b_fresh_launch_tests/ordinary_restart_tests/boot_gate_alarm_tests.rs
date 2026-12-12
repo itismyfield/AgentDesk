@@ -88,6 +88,7 @@ async fn boot_wait(ending: Ending) {
     let era = store
         .begin_fixture_era(&[CANARY_CHANNEL], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![InitSource {
@@ -109,6 +110,7 @@ async fn boot_wait(ending: Ending) {
     channel.set_binding_checkpoint(proof.seq).unwrap();
     channel
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             serial: channel.ledger().next_serial(),

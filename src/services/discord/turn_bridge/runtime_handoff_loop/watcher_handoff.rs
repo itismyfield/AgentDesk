@@ -6,25 +6,19 @@ pub(super) struct WatcherRuntimeHandoffContext<'a> {
     pub(super) shared_owned: &'a Arc<SharedData>,
     pub(super) provider: &'a ProviderKind,
     pub(super) channel_id: ChannelId,
-    pub(super) runtime_kind: RuntimeHandoffKind,
     pub(super) output_path: String,
-    pub(super) input_fifo_path: Option<String>,
+    pub(super) input_fifo_path: String,
     pub(super) tmux_session_name: String,
-    pub(super) session_id: Option<String>,
     pub(super) last_offset: u64,
     pub(super) done: bool,
     #[cfg(unix)]
     pub(super) host: super::super::tmux::WatchHost,
-    /// Where the producer read the handed-off body, so the watcher can re-read those records.
-    #[cfg(unix)]
-    pub(super) turn_read: Option<crate::services::agent_protocol::TurnReadSource>,
 }
 
 pub(super) struct WatcherRuntimeHandoffState<'a> {
     pub(super) inflight_state: &'a mut InflightTurnState,
     pub(super) tmux_last_offset: &'a mut Option<u64>,
     pub(super) watcher_owner_channel_id: &'a mut ChannelId,
-    pub(super) standby_relay_owns_output: &'a mut bool,
     pub(super) watcher_relay_available_for_turn: &'a mut bool,
     pub(super) watcher_delivery_pin: &'a mut Option<WatcherClaimIncarnation>,
     pub(super) watcher_handoff_claim_outcome: &'a mut WatcherHandoffClaimOutcome,
@@ -57,17 +51,14 @@ pub(super) fn handle_watcher_runtime_handoff(
     let shared_owned = ctx.shared_owned;
     let provider = ctx.provider;
     let channel_id = ctx.channel_id;
-    let runtime_kind = ctx.runtime_kind;
     let output_path = ctx.output_path;
     let input_fifo_path = ctx.input_fifo_path;
     let tmux_session_name = ctx.tmux_session_name;
-    let session_id = ctx.session_id;
     let last_offset = ctx.last_offset;
     let done = ctx.done;
     let inflight_state = state.inflight_state;
     let tmux_last_offset = state.tmux_last_offset;
     let watcher_owner_channel_id = state.watcher_owner_channel_id;
-    let standby_relay_owns_output = state.standby_relay_owns_output;
     let watcher_relay_available_for_turn = state.watcher_relay_available_for_turn;
     let watcher_delivery_pin = state.watcher_delivery_pin;
     let watcher_handoff_claim_outcome = state.watcher_handoff_claim_outcome;
@@ -83,24 +74,10 @@ pub(super) fn handle_watcher_runtime_handoff(
         crate::services::discord::inflight::InflightTurnIdentity::from_state(&persisted_baseline);
 
     *tmux_last_offset = Some(last_offset);
-    inflight_state.runtime_kind = Some(runtime_kind);
+    inflight_state.runtime_kind = Some(RuntimeHandoffKind::LegacyTmuxWrapper);
     inflight_state.tmux_session_name = Some(tmux_session_name.clone());
     inflight_state.output_path = Some(output_path.clone());
-    if let Some(session_id) = session_id {
-        inflight_state.session_id = Some(session_id);
-    }
-    let mut fifo_path = input_fifo_path.filter(|path| !path.is_empty());
-    // #2235 one-release compat window: ClaudeTui rows must still ship a
-    // populated `input_fifo_path` so a rollback to an old binary can satisfy
-    // its FIFO-required recovery branch. Synthesize from the canonical
-    // per-session tmux path when the caller didn't supply one.
-    if matches!(runtime_kind, RuntimeHandoffKind::ClaudeTui) && fifo_path.is_none() {
-        let (_, synthesized_fifo) = tmux_runtime_paths(&tmux_session_name);
-        if !synthesized_fifo.is_empty() {
-            fifo_path = Some(synthesized_fifo);
-        }
-    }
-    inflight_state.input_fifo_path = fifo_path;
+    inflight_state.input_fifo_path = Some(input_fifo_path).filter(|path| !path.is_empty());
     inflight_state.last_offset = last_offset;
     // No listing lands between this owner judgement and the claim.
     #[cfg(unix)]
@@ -124,12 +101,8 @@ pub(super) fn handle_watcher_runtime_handoff(
     #[cfg(unix)]
     let on_standby = !super::gateway_session_ready(shared_owned);
     #[cfg(unix)]
-    let intended_relay_owner = if relay_http_available {
-        if on_standby {
-            super::super::inflight::RelayOwnerKind::StandbyRelay
-        } else {
-            super::super::inflight::RelayOwnerKind::Watcher
-        }
+    let intended_relay_owner = if relay_http_available && !on_standby {
+        super::super::inflight::RelayOwnerKind::Watcher
     } else {
         super::super::inflight::RelayOwnerKind::None
     };
@@ -291,119 +264,11 @@ pub(super) fn handle_watcher_runtime_handoff(
     if watcher_claimed {
         #[cfg(unix)]
         {
-            let on_standby = !super::gateway_session_ready(shared_owned);
             if on_standby {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ⏭ standby relay: skipping tmux watcher spawn for channel {}; spawning JSONL→Discord standby_relay",
-                    channel_id
-                );
-                // Retire only this provisional watcher. Do not cancel:
-                // the standby relay is the successor owner.
                 let _ = shared_owned
                     .tmux_watchers
                     .remove_tmux_session_if_current(&tmux_session_name, &cancel);
                 *watcher_delivery_pin = None;
-                // O posts TUI bodies itself; a standby relay would be a second writer. The relay
-                // claims the channel only as it posts the body.
-                if !crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
-                    channel_id.get(),
-                    Some(runtime_kind),
-                )
-                .unwrap_or(true)
-                    && let Some(http_for_standby) = shared_owned.serenity_http_or_token_fallback()
-                {
-                    let placeholder_msg_id_opt = if inflight_state.current_msg_id == 0 {
-                        None
-                    } else {
-                        Some(serenity::MessageId::new(inflight_state.current_msg_id))
-                    };
-                    let output_path_for_standby = output_path.clone();
-                    let turn_binding_for_standby =
-                        super::super::standby_relay::StandbyRelayTurnBinding::from_state(
-                            &inflight_state,
-                        );
-                    let cancel_for_standby = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let shared_for_standby = shared_owned.clone();
-                    let provider_for_standby = provider.clone();
-                    super::super::task_supervisor::spawn_observed(
-                        "turn_bridge_standby_relay",
-                        super::super::standby_relay::run_standby_relay(
-                            http_for_standby,
-                            channel_id,
-                            placeholder_msg_id_opt,
-                            output_path_for_standby,
-                            turn_binding_for_standby.clone(),
-                            turn_binding_for_standby.polling_start_offset(last_offset),
-                            cancel_for_standby,
-                            shared_for_standby,
-                            provider_for_standby,
-                            // #2448: bumped from 900s (15min) heuristic stop
-                            // signal to a 1800s (30min) safety backstop. The
-                            // authoritative exit signal is now
-                            // `InflightSignal::Completed`, broadcast by
-                            // `CompletionGuard` on bridge drop.
-                            std::time::Duration::from_secs(1800),
-                        ),
-                    );
-                    *standby_relay_owns_output = true;
-                    inflight_state
-                        .set_relay_owner_kind(super::super::inflight::RelayOwnerKind::StandbyRelay);
-                    // #2263: intentionally leave `watcher_owns_live_relay = false`
-                    // on the standby branch.
-                    //
-                    // The flag's downstream contract in
-                    // `tmux::watcher_should_yield_to_inflight_state` is
-                    // narrowly "the restored TMUX WATCHER itself owns
-                    // delivery for this turn — do not yield". The standby
-                    // branch never spawns a watcher (the briefly-claimed
-                    // slot was just removed at line ~1477); the
-                    // `standby_relay` task is a separate, non-persisted
-                    // delivery owner whose ownership is NOT representable
-                    // by this single boolean.
-                    //
-                    // Setting the flag to `true` here would over-claim
-                    // ownership for any watcher restored against this
-                    // state on a different node (or after failover) — it
-                    // would short-circuit the yield gate and let a
-                    // restored watcher deliver concurrently with a still-
-                    // alive standby_relay, producing duplicate Discord
-                    // posts (codex adversarial review on #2263).
-                    //
-                    // The cost of keeping it `false` is the phantom-
-                    // bridge yield window: on restart, a restored watcher
-                    // whose tmux offset overlaps `turn_start_offset` will
-                    // yield to a bridge owner that died with the original
-                    // standby process and will suppress relay for the
-                    // overlapping batch. The inflight row is then cleared
-                    // by the `INFLIGHT_STALENESS_THRESHOLD_SECS` (300s)
-                    // staleness path in `classify_inflight_diagnostic_state`
-                    // (router/message_handler.rs) and the recovery-engine
-                    // sweep, after which a follow-up user turn proceeds
-                    // normally. The completed standby_relay response that
-                    // landed before the crash is preserved on Discord (it
-                    // was posted before the process died); the failure
-                    // mode is the user-visible stall on the FOLLOW-UP
-                    // turn until staleness sweep, NOT a dropped response.
-                    //
-                    // #2376 records `relay_owner_kind = standby_relay` so a
-                    // restored watcher can yield for every live batch, not
-                    // only batches that overlap the original turn_start_offset.
-                    // A future owner-lease timestamp can distinguish
-                    // dead-standby from live-standby and remove the phantom
-                    // yield window entirely.
-                    //
-                    // Per-turn in-process state is still correctly tracked
-                    // by `standby_relay_owns_output = true` above; that
-                    // local flag is what gates the bridge's terminal
-                    // delivery suppression for the current turn.
-                } else {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] ⚠ standby relay skipped: no Http source for channel {}",
-                        channel_id
-                    );
-                }
             } else if let Some(http_bg) = shared_owned.serenity_http_or_token_fallback() {
                 let shared_bg = shared_owned.clone();
                 inflight_state
@@ -412,8 +277,7 @@ pub(super) fn handle_watcher_runtime_handoff(
                     inflight_state,
                     &tmux_session_name,
                     true,
-                )
-                .map(|turn| turn.read_by_producer(ctx.turn_read, last_offset, &tmux_session_name));
+                );
                 if let Ok(mut guard) = resume_offset.lock() {
                     *guard = Some(last_offset);
                 }

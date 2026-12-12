@@ -8,12 +8,17 @@ use axum::routing::any;
 use axum::{Json, Router};
 use serde_json::Value;
 
-use super::{ManualOutboundDeliveryId, send_resolved_manual_message};
+use super::{
+    DiscordOutboundClient, DispatchMessagePostErrorKind, ManualOutboundDeliveryId,
+    send_resolved_manual_message,
+};
 use crate::services::discord::outbound::send_gate::production_manual_outbound_client;
 use crate::services::discord::outbound::send_gate::wire_support::{
     CHANNEL_ID, discord_message_json,
 };
 use crate::services::discord::outbound::{OutboundDeduper, outbound_fingerprint};
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 
 #[derive(Clone, Default)]
 struct WireState {
@@ -37,6 +42,76 @@ async fn discord_rest(State(state): State<WireState>, request: Request<Body>) ->
         9000 + payloads.len() as u64
     };
     Json(discord_message_json(id, &content)).into_response()
+}
+
+#[tokio::test]
+async fn manual_delivery_posts_preserve_discord_length_rejection() {
+    let detail = "Invalid Form Body: BASE_TYPE_MAX_LENGTH";
+    let api = await_within(
+        MockDiscord::start_with(Arc::new(move |_, _| {
+            Some((400, serde_json::json!({"code": 50035, "message": detail})))
+        })),
+        WAIT_CAP,
+    )
+    .await;
+    let client = production_manual_outbound_client(api.http.clone());
+    let channel = CHANNEL_ID.to_string();
+    let content = "manual notification";
+    let post = await_within(client.post_message(&channel, content), WAIT_CAP).await;
+    let nonce_post = await_within(
+        client.post_message_with_nonce(&channel, content, "manual-length-test", true),
+        WAIT_CAP,
+    )
+    .await;
+    for (operation, result) in [("plain post", post), ("nonce post", nonce_post)] {
+        let error = result.expect_err("Discord rejected the manual delivery request");
+        assert_eq!(
+            error.kind(),
+            DispatchMessagePostErrorKind::MessageTooLong,
+            "{operation}"
+        );
+        assert_eq!(error.to_string(), detail, "{operation}");
+    }
+}
+
+#[tokio::test]
+async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
+    let api = await_within(
+        MockDiscord::start_with(Arc::new(|_, _| {
+            Some((
+                403,
+                serde_json::json!({"code": 50001, "message": "Missing Access"}),
+            ))
+        })),
+        WAIT_CAP,
+    )
+    .await;
+    let client = production_manual_outbound_client(api.http.clone());
+    let channel = CHANNEL_ID.to_string();
+    let request = super::ResolvedManualMessage {
+        channel_id_raw: CHANNEL_ID,
+        target: &format!("channel:{CHANNEL_ID}"),
+        pg_pool: None,
+        record_transcript: false,
+        transcript_source_label: None,
+        notification: super::ManualNotification {
+            channel_id: &channel,
+            content: "routine attention",
+            source: "routine-runtime",
+            bot: "antigravity",
+            summary: None,
+            delivery_id: None,
+            headless_nonce_enabled: false,
+            attachment: None,
+        },
+    };
+    let (status, body) = await_within(
+        send_resolved_manual_message(&client, &OutboundDeduper::new(), request),
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(status, "422 Unprocessable Entity", "{body}");
+    assert!(body.contains("Missing Access"), "{body}");
 }
 
 #[tokio::test]

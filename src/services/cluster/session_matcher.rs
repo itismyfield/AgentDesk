@@ -24,10 +24,6 @@
 //!   the same string would collide — by design, because the channel directory
 //!   guarantees uniqueness at the source.
 //!
-//! Operators can pre-create matching sessions with:
-//! `tmux new -s "$(agentdesk show session-name --channel <id>)"` and AgentDesk
-//! will adopt them naturally via the upcoming `SessionDiscovery` loop (E2).
-//!
 //! ## Provider fingerprint
 //!
 //! Beyond the session name, a matched session must run the *expected provider*
@@ -43,6 +39,7 @@
 //! - E3: registry + watcher supervisor.
 //! - E4: relay refactor.
 
+use crate::services::session_host::session_temp_path;
 use std::collections::BTreeMap;
 
 use crate::domain::provider::naming::tmux_session_prefix;
@@ -421,10 +418,6 @@ pub fn match_session_detailed(
     })
 }
 
-/// Reverse function: given (channel_id, provider), produce the expected tmux
-/// session name. This is the canonical operator-facing helper backing the
-/// `agentdesk show session-name` CLI subcommand.
-///
 /// `agent_id` is not used by the current naming convention — sessions are
 /// identified by `(provider, channel_id)`. It is accepted as a parameter for
 /// forward-compatibility (and for symmetry with [`MatchedChannel`]); callers
@@ -444,7 +437,7 @@ pub fn expected_session_name_for(
 pub fn expected_rollout_path_for(session_name: &str) -> String {
     #[cfg(unix)]
     {
-        crate::services::tmux_common::session_temp_path(session_name, "jsonl")
+        session_temp_path(session_name, "jsonl")
     }
     #[cfg(not(unix))]
     {

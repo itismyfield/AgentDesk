@@ -1227,7 +1227,7 @@ async fn dead_frontier_registry_cas_fails_closed_on_replacement_and_respawn() {
 
 /// #5399 item 6: the `Enforce` PERMIT side of the dead-frontier cancel, end to
 /// end. Until now only the deny side reached this call site — the mode x
-/// observation matrix in `tmux::execution_identity` covers permitting, but as a
+/// observation matrix in `execution_identity` covers permitting, but as a
 /// direct call on the predicate, not through
 /// `apply_relay_recovery_decision` -> gate -> commit -> fenced registry CAS.
 ///
@@ -3002,6 +3002,11 @@ fn frozen_busy_jsonl_never_becomes_idle_merely_from_elapsed_time() {
         ),
         "a quiet long-running provider must survive even if its pane looks ready"
     );
+}
+
+#[tokio::test]
+async fn rowless_claude_idle_repair() {
+    orphan_token_finish::check_rowless_claude_idle_repair().await;
 }
 
 #[test]

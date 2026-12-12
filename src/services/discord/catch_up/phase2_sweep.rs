@@ -18,6 +18,7 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     let current_bot_user_id = context.current_bot_user_id;
     let SweepState {
         consumed_retry_states_this_cycle,
+        unowned_channels,
         incomplete_recent_channels,
         ttl_retired_channels,
         open_barriers,
@@ -41,7 +42,8 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     for candidate in candidates.values() {
         let channel_id = candidate.channel_id;
 
-        if incomplete_recent_channels.contains(&channel_id)
+        if unowned_channels.contains(&channel_id)
+            || incomplete_recent_channels.contains(&channel_id)
             || ttl_retired_channels.contains(&channel_id)
         {
             continue;
@@ -49,7 +51,12 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
 
         {
             let settings = shared.settings.read().await;
-            if !o_threads::candidate_allowed(&settings, provider, candidate) {
+            if !o_threads::candidate_allowed(
+                &settings,
+                provider,
+                candidate,
+                &context.foreign_channels,
+            ) {
                 continue;
             }
         }
@@ -59,14 +66,23 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
         }
         paced_scan_phase2 = true;
 
-        match api.resolve_runtime_channel_binding_status(channel_id).await {
-            RuntimeChannelBindingStatus::Owned => {}
-            RuntimeChannelBindingStatus::Unowned | RuntimeChannelBindingStatus::Unknown => continue,
-        }
-
         let Some(mut channel_scan) = try_channel_scan(shared, channel_id, None) else {
             continue;
         };
+        match api
+            .resolve_runtime_channel_binding_status(provider, channel_id)
+            .await
+        {
+            RuntimeChannelBindingStatus::Owned => {}
+            RuntimeChannelBindingStatus::Unowned => {
+                retire_unowned_candidate(shared, provider, candidate, channel_scan);
+                consumed_retry_states_this_cycle.remove(&channel_id);
+                open_barriers.remove(&channel_id);
+                continue;
+            }
+            RuntimeChannelBindingStatus::Unknown => continue,
+        }
+
         // Fetch last 20 messages (newest first — default Discord order)
         let recent = match api
             .fetch_messages(channel_id, CatchUpFetchRequest::new(20))
@@ -341,7 +357,6 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
         clock,
         ..
     } = context.deps;
-    let scan_wall_time = context.scan_wall_time;
     let scan_instant = context.scan_instant;
     let current_bot_user_id = context.current_bot_user_id;
     // Iterate in reverse (oldest first) for chronological queue order
@@ -528,48 +543,19 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             break;
         }
 
-        let queued_generation = crate::services::discord::runtime_store::process_generation();
-        let source_generation = catch_up_source_generation(
-            msg.id,
-            queued_generation,
-            msg.author.id.get(),
-            msg.author.bot,
-            evidence.allowed_bot_ids_phase2,
-            evidence.announce_resolution_phase2,
-        );
-        let enqueue = o_threads::enqueue(
-            api,
-            shared,
-            provider,
-            channel_id,
+        let enqueue = o_threads::enqueue_recovered_message(
+            context,
+            (channel_id, evidence.mailbox.claim_observation),
             msg,
-            Intervention {
-                author_id: msg.author.id,
-                author_is_bot: msg.author.bot,
-                message_id: msg.id,
-                queued_generation,
-                source_message_ids: vec![msg.id],
-                source_message_queued_generations: vec![source_generation],
-                source_text_segments: Vec::new(),
-                text: intervention_text.clone(),
-                mode: InterventionMode::Soft,
-                created_at: catch_up_intervention_created_at(scan_wall_time, scan_instant, msg.id),
-                reply_context: None,
-                has_reply_boundary: msg.message_reference.is_some(),
-                merge_consecutive: !msg.author.bot
-                    && !intervention_text.starts_with('!')
-                    && !intervention_text.starts_with('/')
-                    && !intervention_text.starts_with("DISPATCH:"),
-                pending_uploads: Vec::new(),
-            },
-            evidence.mailbox.claim_observation,
-        );
-        let enqueue =
-            queue_io::input_ingress::notice_claimed(evidence.noticed.contains(&mid), enqueue);
-        let enqueue = evidence
-            .consumed
-            .guard(enqueue, msg.id, &intervention_text)
-            .await;
+            &intervention_text,
+            (
+                evidence.allowed_bot_ids_phase2,
+                evidence.announce_resolution_phase2,
+            ),
+            evidence.noticed.contains(&mid),
+            evidence.consumed,
+        )
+        .await;
         match classify_phase2_enqueue_commit(&enqueue) {
             Phase2EnqueueCommit::Accepted => {
                 evidence.existing_ids.insert(mid);

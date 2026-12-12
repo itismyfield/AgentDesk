@@ -262,6 +262,39 @@ fn fallback_selects(provider: &ProviderKind, policy: &FallbackPolicy) -> bool {
         && crate::services::provider_auth_profile::extra_account_login_supported(provider)
 }
 
+pub fn channel_launch_profiles(
+    channel: std::num::NonZeroU64,
+) -> Option<(ProviderKind, Vec<String>)> {
+    use crate::services::org_catalog::fallback_candidates;
+    use crate::services::provider_auth_profile::resolve;
+
+    let channel = channel.get();
+    let binding =
+        crate::services::channel_roles::resolve_role_binding(ChannelId::new(channel), None)?;
+    let provider = binding.provider?;
+    let schema = load_org_schema_for_auth().ok()?;
+    let empty = HashMap::new();
+    let catalog = schema
+        .as_ref()
+        .map_or(&empty, |snapshot| &snapshot.profiles);
+    let (primary, route) = launch_overlay_parts(
+        schema.as_ref(),
+        &provider,
+        Some(channel),
+        Some(&binding.role_id),
+        catalog,
+    )
+    .ok()?;
+    let Some((_, policy)) = route else {
+        return Some((provider, vec![primary.profile_id]));
+    };
+    let mut profiles = fallback_candidates(&policy, &provider, &primary.profile_id, catalog);
+    profiles.retain(|id| {
+        id == &primary.profile_id || resolve(provider.clone(), Some(id), None, catalog).is_ok()
+    });
+    Some((provider, profiles))
+}
+
 fn spawn_auth_overlay_for_context(
     provider: ProviderKind,
     channel_id: Option<u64>,
@@ -478,6 +511,27 @@ pub fn load_shared_prompt_path() -> Option<String> {
         })
 }
 
+/// Whether org.yaml puts any agent default or channel binding on `provider`.
+pub fn org_binds_provider(provider: &ProviderKind) -> bool {
+    let Some(schema) = load_org_schema() else {
+        return false;
+    };
+    let matches =
+        |raw: Option<&str>| raw.and_then(ProviderKind::from_str).as_ref() == Some(provider);
+    let channels = schema.channels.as_ref();
+    let by_id = channels.and_then(|c| c.by_id.as_ref());
+    let by_name = channels.and_then(|c| c.by_name.as_ref()?.mappings.as_ref());
+    schema
+        .agents
+        .values()
+        .any(|agent| matches(agent.provider.as_deref()))
+        || by_id
+            .into_iter()
+            .chain(by_name)
+            .flat_map(|bindings| bindings.values())
+            .any(|binding| matches(binding.provider.as_deref()))
+}
+
 pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
     let Some(schema) = load_org_schema() else {
         return Vec::new();
@@ -570,6 +624,36 @@ mod tests {
         assert_eq!(org_with("", &primary).unwrap(), Some(profile));
         // With no policy entry, launch routing may still move to the other Claude account.
         assert!(org_with("", "").unwrap_err().contains("fallback"));
+    }
+
+    #[test]
+    fn channel_launch_profiles_respect_fallback_policy_for_quota() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().canonicalize().unwrap();
+        let _home =
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home_path);
+        let backup = home_path.join(".adk/profiles/codex/backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        let org = org_schema_path().unwrap();
+        std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+        let mut schema = serde_json::json!({
+            "version": 1, "agents": {"coder": {"display_name": "Coder", "provider": "codex"}},
+            "channels": {"by_id": {"61019075": {"agent": "coder"}}},
+            "provider_auth_profiles": {"backup": {"provider": "codex", "home": backup}},
+            "provider_auth_fallbacks": {"codex": {"enabled": false}}
+        });
+        let profiles = |schema: &serde_json::Value| {
+            std::fs::write(&org, serde_yaml::to_string(schema).unwrap()).unwrap();
+            channel_launch_profiles(std::num::NonZeroU64::new(61019075).unwrap())
+                .unwrap()
+                .1
+        };
+        assert_eq!(profiles(&schema), ["default"]);
+        schema["provider_auth_fallbacks"]["codex"]["enabled"] = true.into();
+        assert_eq!(profiles(&schema), ["default", "backup"]);
+        schema["channels"]["by_id"]["61019075"]["auth_profile"] = "backup".into();
+        assert_eq!(profiles(&schema), ["backup"]);
     }
 
     #[test]

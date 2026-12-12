@@ -21,7 +21,7 @@ impl FakeTmux {
     /// Needs the shared test-env lock held, e.g. by a `TestRuntimeRootGuard`.
     pub fn install(name: &str) -> Self {
         let dir = tempfile::TempDir::new().expect("tmux dir");
-        let reason = crate::services::tmux_common::session_temp_path(name, "exit_reason");
+        let reason = session_host::session_temp_path(name, "exit_reason");
         std::fs::write(dir.path().join("reason_path"), reason).unwrap();
         std::fs::write(dir.path().join("session_name"), format!("{name}\n")).unwrap();
         let identity = crate::services::session_identity_metadata::runtime_identity(name).unwrap();
@@ -110,12 +110,12 @@ impl FakeTmux {
 
     /// New sessions run only their fixture command and expose a ready, empty composer.
     pub fn enable_fixture_launch(&self) {
+        self.set_fixture_screen("› \n\n  gpt-6.1-sol · Fast off · Context 100% left\n");
+    }
+
+    pub fn set_fixture_screen(&self, screen: &str) {
         std::fs::write(self.dir.path().join("launch_enabled"), "").unwrap();
-        std::fs::write(
-            self.dir.path().join("ready"),
-            "› \n\n  gpt-6.1-sol · Fast off · Context 100% left\n",
-        )
-        .unwrap();
+        std::fs::write(self.dir.path().join("ready"), screen).unwrap();
     }
 
     /// Every later presence probe fails with a socket error, neither present nor missing.
@@ -171,7 +171,7 @@ impl FakeTmux {
 
 use super::TeardownClearance;
 use crate::services::session_host::{
-    AutomaticEffect, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource,
+    self, AutomaticEffect, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource,
     SessionTargetInput, StateChange, clear_legacy_session, resolve_session_target,
 };
 
@@ -218,6 +218,6 @@ pub fn refusals(name: &str) -> Vec<(&'static str, Option<TeardownClearance>)> {
 
 /// Whether the exit reason of `name` is on disk, removing it for the next case.
 pub fn take_exit_reason(name: &str) -> bool {
-    let path = crate::services::tmux_common::session_temp_path(name, "exit_reason");
+    let path = session_host::session_temp_path(name, "exit_reason");
     std::fs::remove_file(path).is_ok()
 }

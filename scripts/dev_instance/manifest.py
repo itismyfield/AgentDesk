@@ -1,5 +1,6 @@
 """Prepare and revalidate declarations without starting a daemon or PostgreSQL."""
 
+import copy
 import json
 import math
 import os
@@ -7,21 +8,24 @@ import re
 import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
 
-from .config import (HERDR_CONFIG, build_config, build_org, check_agy_login_home, declared_hosts, provider_home,
-                     validate_agy_login, validate_claude_login, claude_runtime_path)
+from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, build_config, build_org, check_agy_login_home, check_claude_slot,
+                     declared_hosts, provider_home, validate_agy_login, validate_claude_login, claude_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, create_layout, instance_root, read_regular_text,
-                    safe_absolute, validate_tree, write_private_json, write_private_text)
+                    require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
 from .profile import profile_spec, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
 MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
-HOST_DIRS = ("runtime/tmux", "runtime/herdr", "herdr-home")
+PIPELINE_POLICY = "policies/default-pipeline.yaml"
+HOST_DIRS = ("runtime/tmux", "runtime/herdr", HERDR_HOME,
+             HERDR_HOME / ".config", HERDR_HOME / HERDR_CONFIG_FILE.parent)
 
 
 def reject_database_env(ambient):
@@ -187,6 +191,11 @@ def child_environment(manifest, ambient):
         raise InstanceError("child environment differs from its declaration")
     if "agy_login" in manifest:
         check_agy_login_home(manifest["agy_login"])
+    if "claude_login" in manifest:
+        login = manifest["claude_login"]
+        if sys.platform.startswith("linux") and login["config_dir"] != str(provider_home(root, "claude")):
+            raise InstanceError("Claude runtime data must stay inside the instance")
+        check_claude_slot(login)
     environment = {"PATH": claude_runtime_path(safe_absolute(manifest["worktree"]), "claude_login" in manifest),
                    "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     flags = validate_profile(manifest["profile"])
@@ -228,12 +237,18 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
     root = instance_root(base, instance_id)
     if claude_login is not None:
         claude_login = _claude_login_for_root(claude_login, root)
+        check_claude_slot(claude_login)
         claude_login["config_dir"] = str(provider_home(root, "claude"))
     head = worktree_identity(worktree)
+    try:
+        pipeline = read_regular_text(safe_absolute(worktree) / PIPELINE_POLICY)
+    except (OSError, UnicodeError, InstanceError):
+        raise InstanceError("worktree pipeline policy is missing") from None
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
                                  allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
     create_layout(root)
+    write_private_text(root, PIPELINE_POLICY, pipeline)
     if claude_login is not None:
         write_private_json(root, provider_home(root, "claude").relative_to(root) / ".claude.json",
                            {"hasCompletedOnboarding": True, "theme": "dark",
@@ -242,7 +257,7 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
                            {"skipDangerousModePermissionPrompt": True})
     for relative in HOST_DIRS:
         (root / relative).mkdir(mode=0o700)
-    write_private_text(root, "herdr-home/config.toml", HERDR_CONFIG)
+    write_private_text(root, HERDR_HOME / HERDR_CONFIG_FILE, HERDR_CONFIG)
     for provider in profile_spec(profile)["providers"]:
         if not (root / "workspaces" / provider).exists():
             (root / "workspaces" / provider).mkdir(mode=0o700)
@@ -264,7 +279,7 @@ def resource_spec(value):
         item = value[key]
         if type(item) not in (int, float) or not 0 < item <= maximum or not math.isfinite(item):
             raise InstanceError("resource deadline is outside its bound")
-    for key, expected in (("max_aux", 2), ("pg_pool", 4), ("pg_reserve", 1)):
+    for key, expected in (("max_aux", 3), ("pg_pool", 4), ("pg_reserve", 1)):
         if type(value[key]) is not int or value[key] != expected:
             raise InstanceError("resource capacity differs from its declared bound")
     for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
@@ -280,10 +295,25 @@ def resource_spec(value):
     return dict(value)
 
 
-def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True, allow_missing_directories=False):
+def _legacy_config(config, expected, profile):
+    """Recognize exact earlier generated configs for teardown only."""
+    previous = copy.deepcopy(expected)
+    for endpoint in previous["session_hosts"]["herdr"]["endpoints"].values():
+        endpoint["mode"] = "legacy_dedicated"
+    if same_json(config, previous):
+        return True
+    if "human_user" not in profile or "owner_id" not in expected["discord"]:
+        return False
+    older = {**expected, "discord": {key: value for key, value in expected["discord"].items() if key != "owner_id"}}
+    del previous["discord"]["owner_id"]
+    return same_json(config, older) or same_json(config, previous)
+
+
+def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,
+             allow_missing_directories=False, teardown=False):
     reject_database_env(ambient)
     root = instance_root(base, instance_id)
-    validate_tree(root, require_credentials=require_credentials, live_sockets=live_sockets)
+    validate_tree(root, live_sockets=live_sockets)
     if any(not (root / relative).is_dir() and (not allow_missing_directories or (root / relative).exists())
            for relative in (*LAYOUT_DIRS, *HOST_DIRS)):
         raise InstanceError("declared instance directory is missing")
@@ -297,12 +327,14 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
         if check_head and worktree_identity(manifest["worktree"]) != manifest["head"]:
             raise InstanceError("worktree head changed")
         config = read_json(root / "config/agentdesk.yaml")
-        if not same_json(config, build_config(root, manifest["profile"], manifest["api"]["port"],
-                                             manifest["postgres"]["port"], instance_id)):
+        declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+        if not same_json(config, declared) and not (teardown and _legacy_config(config, declared, manifest["profile"])):
             raise InstanceError("explicit config differs from its declaration")
         if not same_json(read_org(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
                                                                        manifest.get("agy_login"))):
             raise InstanceError("org catalog differs from its declaration")
+        if require_credentials:
+            require_profile_credentials(root, profile_spec(manifest["profile"])["credentials"])
     except (KeyError, TypeError, AttributeError):
         raise InstanceError("invalid startup manifest") from None
     if check_ports:

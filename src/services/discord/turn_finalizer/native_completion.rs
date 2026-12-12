@@ -5,7 +5,9 @@ use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscript
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::outbound::completed_turn_ledger::o_pending;
-use crate::services::discord::tmux::tmux_output_stream::{WatcherToolState, process_watcher_lines};
+use crate::services::discord::turn_finalizer::transcript_lines::{
+    WatcherToolState, process_watcher_lines,
+};
 use crate::services::scheduled_messages::turn_completion::{
     ScheduledTurnOutcome, classify, terminal_error_event,
 };
@@ -14,6 +16,7 @@ use crate::services::tui_input::human_frame::history::v2::native::{Disposition, 
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use poise::serenity_prelude::MessageId;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use tracing::Instrument;
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "native_completion_hook_test_support.rs"]
@@ -201,7 +204,12 @@ async fn record_selector(shared: &Arc<SharedData>, row: &InflightTurnState, sess
     if let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), row.session_key.as_deref()) {
         let started = *MessageId::new(row.user_msg_id).created_at();
         let store = crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg;
-        match store(pool, key, session, &row.channel_id.to_string(), started).await {
+        match store(pool, key, session, &row.channel_id.to_string(), started)
+            .instrument(crate::logging::pg_census::path(
+                "native_completion.selector",
+            ))
+            .await
+        {
             Ok(true) => {}
             Ok(false) => return,
             Err(error) => {
@@ -230,6 +238,7 @@ async fn write(
     let (isolated, routine) = crate::services::discord::turn_bridge::native_completion_scope(
         shared, channel, &turn_id, row,
     )
+    .instrument(crate::logging::pg_census::path("native_completion.scope"))
     .await;
     let isolated_run = row.routine_presentation.isolated_run();
     if answered && (routine || !isolated) {
@@ -250,7 +259,7 @@ async fn write(
                 user_message: &row.user_text,
                 assistant_message: body,
                 events,
-                duration_ms: crate::services::discord::tmux::inflight_duration_ms(Some(
+                duration_ms: crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms(Some(
                     row.started_at.as_str(),
                 )),
                 turn_started_at_millis:
@@ -261,6 +270,9 @@ async fn write(
             None,
             !isolated_run,
         )
+        .instrument(crate::logging::pg_census::path(
+            "native_completion.transcript",
+        ))
         .await;
         if let Err(error) = persisted {
             tracing::warn!(%turn_id, %error, "native completion transcript not persisted");

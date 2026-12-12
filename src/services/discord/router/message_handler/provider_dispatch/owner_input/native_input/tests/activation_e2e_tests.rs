@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::turn_finalizer::native_prepare;
 use crate::services::tui_o::{
     shadow::{ShadowProvider, SourceId},
@@ -558,6 +558,7 @@ async fn isolated(kind: &str) {
     store
         .begin_fixture_era(&[channel.get()], chrono::Utc::now(), |c| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 channel: c,
                 sources: vec![InitSource {
                     source_id: source.clone(),

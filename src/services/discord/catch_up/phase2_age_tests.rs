@@ -130,10 +130,11 @@ impl CatchUpDiscordApi for AgeApi {
 
     async fn resolve_runtime_channel_binding_status(
         &self,
+        provider: &ProviderKind,
         channel_id: ChannelId,
     ) -> RuntimeChannelBindingStatus {
         self.strict
-            .resolve_runtime_channel_binding_status(channel_id)
+            .resolve_runtime_channel_binding_status(provider, channel_id)
             .await
     }
 

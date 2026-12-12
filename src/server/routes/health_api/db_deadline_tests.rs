@@ -9,8 +9,8 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::hang_forensics;
 
@@ -587,6 +587,8 @@ async fn health_handler_parallel_db_preserves_complete_results() {
             assert!(body.get("active_session_audit").is_none(), "{body}");
             assert_eq!(mailbox_rows(&body).len(), channels.len(), "{body}");
             for row in mailbox_rows(&body) {
+                assert!(row.get("tmux_present").is_none(), "{row}");
+                assert!(row.get("process_present").is_none(), "{row}");
                 assert!(row["session_lookup_error"].is_null(), "{row}");
                 assert_eq!(row["session_record_present"], false, "{row}");
             }

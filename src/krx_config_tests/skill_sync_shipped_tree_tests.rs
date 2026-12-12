@@ -1,4 +1,4 @@
-//! Audit the shipped skills tree through the shared manifest audit service.
+//! Verify the shipped skills tree's manifest audit and provider links.
 
 use crate::runtime_layout::{
     SkillSyncReport,
@@ -12,21 +12,21 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn entries_under(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+fn entries_under(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
         let path = entry.path();
-        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
-            entries_under(&path, base, out);
+        if entry.file_type().unwrap().is_dir() {
+            entries_under(&path, out);
         } else {
-            out.push(path.strip_prefix(base).unwrap().to_path_buf());
+            out.insert(path);
         }
     }
 }
 
-/// The repo `skills/` tree, deployed as-is, audits clean and through boot and sync adds
-/// no provider link: not for a vault skill boot caches, nor by reviving a retired one.
+/// Boot and sync install the declared globals while preserving vault and dangling retired links.
 #[test]
-fn shipped_skills_tree_links_nothing_and_revives_no_stale_link() {
+fn shipped_skills_tree_syncs_only_declared_global_links() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("runtime");
     let home = temp.path().join("home");
@@ -34,21 +34,42 @@ fn shipped_skills_tree_links_nothing_and_revives_no_stale_link() {
     let _home_env =
         crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");
-    copy_skill_dir_resolving_symlinks(&shipped, &managed_skills_root(&root)).unwrap();
+    let skills_root = managed_skills_root(&root);
+    let manifest_path = managed_skills_manifest_path(&root);
+    copy_skill_dir_resolving_symlinks(&shipped, &skills_root).unwrap();
     let audit = audit_skill_manifest_agents(build_manifest_audit_request(
         ["live".to_string()].into(),
         Some(["live".to_string()].into()),
         Some(BTreeSet::new()),
-        vec![(
-            managed_skills_manifest_path(&root),
-            DirectoryScope::OwnManifest,
-        )],
+        vec![(manifest_path.clone(), DirectoryScope::OwnManifest)],
     ));
     assert_eq!(
         audit.warning(),
         None,
         "the shipped manifest must audit clean"
     );
+
+    let manifest: serde_json::Value =
+        serde_json::from_reader(fs::File::open(manifest_path).unwrap()).unwrap();
+    let mut expected_links = Vec::new();
+    for (name, skill) in manifest["skills"].as_object().unwrap() {
+        if skill["global"].as_bool() != Some(true) {
+            continue;
+        }
+        let target = skills_root.join(name);
+        for provider in skill["providers"].as_array().unwrap() {
+            let entry = match provider.as_str().unwrap() {
+                "claude" => (
+                    home.join(format!(".claude/commands/{name}.md")),
+                    target.join("SKILL.md"),
+                ),
+                "codex" => (home.join(".codex/skills").join(name), target.clone()),
+                "antigravity" => (home.join(".agents/skills").join(name), target.clone()),
+                provider => panic!("unexpected provider {provider} for shipped skill {name}"),
+            };
+            expected_links.push(entry);
+        }
+    }
 
     // A retired skill's link dangles once deploy replaced the tree; a vault skill
     // linked into the codex home is what the boot migration copies into the cache.
@@ -63,24 +84,51 @@ fn shipped_skills_tree_links_nothing_and_revives_no_stale_link() {
         fs::create_dir_all(dir).unwrap();
     }
     fs::write(vault_skill.join("SKILL.md"), "vault\n").unwrap();
-    let stale_target = managed_skills_root(&root)
-        .join("memory-read")
-        .join("SKILL.md");
+    let stale_target = skills_root.join("memory-read/SKILL.md");
     std::os::unix::fs::symlink(&stale_target, &stale).unwrap();
     std::os::unix::fs::symlink(&vault_skill, &vault_link).unwrap();
 
-    crate::runtime_layout::ensure_runtime_layout(&root).unwrap();
-    let report = sync_managed_skills(&root).unwrap();
+    let mut expected_paths = BTreeSet::from([stale.clone(), vault_link.clone()]);
+    expected_paths.extend(expected_links.iter().map(|(link, _)| link.clone()));
+    let assert_provider_links = || {
+        let mut linked = BTreeSet::new();
+        entries_under(&home, &mut linked);
+        assert_eq!(
+            linked, expected_paths,
+            "provider links must match the manifest and existing links"
+        );
+        for (link, target) in &expected_links {
+            assert!(link.is_symlink(), "{} must be a symlink", link.display());
+            assert_eq!(
+                link.canonicalize().unwrap(),
+                target.canonicalize().unwrap(),
+                "unexpected target for {}",
+                link.display()
+            );
+        }
+        assert_eq!(fs::read_link(&vault_link).unwrap(), vault_skill);
+        assert!(vault_link.is_dir(), "the vault skill's link must resolve");
+        assert_eq!(fs::read_link(&stale).unwrap(), stale_target);
+        assert!(
+            !stale.try_exists().unwrap(),
+            "the retired skill's link must stay unresolved"
+        );
+    };
 
-    assert_eq!(report, SkillSyncReport::default());
-    let mut linked = Vec::new();
-    entries_under(&home, &home, &mut linked);
-    linked.sort();
-    let expected = [&stale, &vault_link].map(|p| p.strip_prefix(&home).unwrap().to_path_buf());
-    assert_eq!(linked, expected, "no provider link may be created");
-    assert_eq!(fs::read_link(&vault_link).unwrap(), vault_skill);
-    assert!(
-        !stale.exists(),
-        "the retired skill's link must stay unresolved"
+    crate::runtime_layout::ensure_runtime_layout(&root).unwrap();
+    assert_eq!(
+        sync_managed_skills(&root).unwrap(),
+        SkillSyncReport {
+            created_links: expected_links.len(),
+            ..SkillSyncReport::default()
+        }
     );
+    assert_provider_links();
+
+    assert_eq!(
+        sync_managed_skills(&root).unwrap(),
+        SkillSyncReport::default(),
+        "resync must leave provider links unchanged"
+    );
+    assert_provider_links();
 }

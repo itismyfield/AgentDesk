@@ -32,8 +32,10 @@ from pathlib import Path
 # releasing it before the awaits would let concurrent tests stomp the statics.
 # Both are test-only and cannot deadlock a live task. Justified, reviewable raise.
 # -2: pruning duplicate relay tests removed two test-only allow sites.
-BASELINE = 37  # Maximum number of allowed await_holding_lock sites.
+# -1 (#8709): retiring the tmux health probe removed its call-site witness test.
+BASELINE = 36  # Maximum number of allowed await_holding_lock sites.
 
+ALLOW_LITERAL = "clippy::await_holding_lock"
 ALLOW_RE = re.compile(r"#\[allow\([^)]*\bclippy::await_holding_lock\b")
 
 
@@ -78,9 +80,10 @@ def count_allows(repo_root: Path) -> tuple[int, list[str]]:
     locations: list[str] = []
     for path in sorted(_tracked_rs_files(repo_root)):
         rel = path.relative_to(repo_root)
-        for lineno, line in enumerate(
-            path.read_text(encoding="utf-8").splitlines(), start=1
-        ):
+        text = path.read_text(encoding="utf-8")
+        if ALLOW_LITERAL not in text:
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
             if line.lstrip().startswith("//"):
                 continue
             code = line.split("//", 1)[0]

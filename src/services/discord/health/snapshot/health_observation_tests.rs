@@ -138,6 +138,105 @@ fn provider_entry<'a>(json: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
+#[test]
+fn health_mailbox_omits_retired_stall_shadow_verdict() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    main_runtime().block_on(async {
+        let registry = HealthRegistry::new();
+        let shared = provider(&registry, "claude").await;
+        let channel = channel(6_871_350_000, 1);
+        nameless_turn(&shared, channel).await;
+
+        let (json, _) = detail(&registry).await;
+        let entry = mailbox(&json, "claude", channel).expect("active mailbox in health detail");
+        assert_eq!(entry["agent_turn_status"], "active");
+        assert_eq!(entry["relay_stall_state"], "orphan_pending_token");
+        assert!(entry["reachability"]["verdict"].is_string());
+        assert!(entry.get("stall_shadow_verdict").is_none());
+    });
+}
+
+#[test]
+fn health_detail_reports_persisted_queue_holds_input() {
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+    use serde_json::json;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let fixtures: Value = serde_json::from_str(include_str!(
+        "../../../../../scripts/e2e/tui_relay/tests/fixtures/queue_v2_cleared_unconfirmed_cases.json"
+    ))
+    .unwrap();
+    let base = fixtures["base"].clone();
+    let mut waiting = base.clone();
+    waiting["items"] = fixtures["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "waiting_item")
+        .unwrap()["set"]["items"]
+        .clone();
+    let mut cleared_bind = base.clone();
+    cleared_bind["admission_binds"] = json!([
+        {"receipt": "tk:discord-r0", "at": {"kind": "settled", "attempt": "a0", "source": null, "settled_at_ms": 1}},
+        {"receipt": "tk:discord-cleared", "at": {"kind": "queued", "index": 0, "item": "987bcf2c"}}
+    ]);
+    cleared_bind["retained_inputs"] = json!([]);
+    let legacy_item = json!([{"author_id": 7, "message_id": 1, "queued_generation": 5,
+        "source_message_ids": [1], "channel_id": 1, "text": "legacy"}]);
+    let cases = [
+        (true, Some(waiting.to_string()), Value::Bool(true)),
+        (true, Some(base.to_string()), Value::Bool(false)),
+        (true, None, Value::Bool(false)),
+        (true, Some("{".to_string()), Value::Null),
+        (true, Some(legacy_item.to_string()), Value::Bool(true)),
+        (false, Some(waiting.to_string()), Value::Bool(true)),
+        (false, Some(base.to_string()), Value::Bool(false)),
+        (false, Some(cleared_bind.to_string()), Value::Bool(false)),
+        (false, Some("[]".to_string()), Value::Bool(false)),
+        (false, Some(legacy_item.to_string()), Value::Bool(true)),
+        (false, Some("{".to_string()), Value::Null),
+    ];
+
+    let registry = HealthRegistry::new();
+    main_runtime().block_on(async {
+        let shared = provider(&registry, "claude").await;
+        for (index, (with_mailbox, content, _)) in cases.iter().enumerate() {
+            let channel = channel(6_871_300_000, index as u64);
+            if *with_mailbox {
+                shared.mailboxes.handle(channel);
+            }
+            if let Some(content) = content {
+                let path =
+                    pending_queue_file_path(&shared.provider, &shared.token_hash, channel).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
+            }
+        }
+        let (json, _) = detail(&registry).await;
+        let persisted = &json["persisted_queues"]["claude"];
+        for (index, (with_mailbox, content, expected)) in cases.iter().enumerate() {
+            let channel = channel(6_871_300_000, index as u64);
+            let key = channel.get().to_string();
+            let reported = persisted.get(&key).cloned().unwrap_or(Value::Bool(false));
+            assert_eq!(&reported, expected, "persisted case {index}");
+            assert_eq!(
+                persisted.get(&key).is_some(),
+                content.is_some(),
+                "listed case {index}"
+            );
+            let entry = mailbox(&json, "claude", channel);
+            assert_eq!(entry.is_some(), *with_mailbox, "mailbox case {index}");
+            if let Some(entry) = entry {
+                assert_eq!(
+                    entry.get("queue_holds_input"),
+                    Some(expected),
+                    "mailbox case {index}"
+                );
+            }
+        }
+    });
+}
+
 /// Two stalled actors and three answering ones over two providers: the answering ones keep their
 /// entries, the stalled ones are named and never read as idle, and the build ends in time.
 #[test]

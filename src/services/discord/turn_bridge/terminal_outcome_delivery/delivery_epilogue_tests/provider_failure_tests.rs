@@ -27,6 +27,7 @@ fn seed_o_store() {
     let at = chrono::Utc::now();
     let init = |channel| {
         Ok(Initialized {
+            initial_binding_seq: None,
             policy_parent: None,
             channel,
             sources: Vec::new(),

@@ -190,7 +190,7 @@ const HERDR_NATIVE: &str = "8372bbbb-0000-4000-8000-000000000002";
 async fn unverified_herdr_thread_cold_resume_starts_fresh_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     p5::set_test_root(Some(root.path()));
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

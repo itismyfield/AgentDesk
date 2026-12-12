@@ -309,6 +309,13 @@ async fn unusable_result_thread_moves_its_pin_pg() {
         assert_eq!(api.creates.load(Ordering::SeqCst), 1, "{read}");
         let moved = (None, None, pin(THREAD));
         assert_eq!(thread_outcome(&fixture, &run).await, moved, "{read}");
+        let log: Option<String> =
+            sqlx::query_scalar("SELECT discord_log_status FROM routine_runs WHERE id = $1")
+                .bind(&run)
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+        assert_ne!(log.as_deref(), Some("failed"), "{read}");
         assert!(turn_active(&fixture, THREAD).await && !turn_active(&fixture, PRIMARY).await);
         turn_ended(&fixture, THREAD).await;
         end_run(&fixture, &run).await;

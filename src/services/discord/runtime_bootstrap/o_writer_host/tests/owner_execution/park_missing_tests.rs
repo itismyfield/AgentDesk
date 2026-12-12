@@ -65,6 +65,7 @@ fn missing_store_with(
     let era = store
         .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
             Ok(Initialized {
+                initial_binding_seq: None,
                 policy_parent: None,
                 channel,
                 sources: vec![InitSource {
@@ -354,6 +355,7 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
         let era = store
             .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
                 Ok(Initialized {
+                    initial_binding_seq: None,
                     policy_parent: None,
                     channel,
                     sources: vec![InitSource {
@@ -386,6 +388,7 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
         initial.set_binding_checkpoint(1).unwrap();
         initial
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 serial: 0,
                 unit_key: UnitKey {
                     channel_id: channel,
@@ -407,6 +410,7 @@ async fn fresh_input_after_halt(explicit_clear: bool) {
                 .append_ledger(LedgerEntry::Posted {
                     serial: 0,
                     msg_id: 9000,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 })
                 .unwrap();

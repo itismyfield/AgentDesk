@@ -1,5 +1,6 @@
 //! Source evidence creates a result; live or restored custody alone grants its cleanup rights.
 use super::*;
+use crate::services::session_host::with_tmux_source_authority;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
     native::{Outcome, Ticket},
@@ -33,7 +34,7 @@ enum Job {
     Boot(
         Box<super::super::native_prepare::RestoredInput>,
         Registry,
-        Option<BootProof>,
+        Option<Box<BootProof>>,
     ),
 }
 #[derive(Clone)]
@@ -80,17 +81,18 @@ pub(super) struct SourceFence {
     channel: u64,
     bindings: Arc<dyn BindingEvents>,
     origin: NoticeOrigin,
+    #[cfg(any(test, feature = "test-support"))]
+    binding_root: Option<std::path::PathBuf>,
 }
 
 impl SourceFence {
     pub(super) fn commit<T>(&self, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        crate::services::tmux_common::with_tmux_source_authority(
-            &self.origin.logical_session,
-            |_| {
-                check_origin(self.bindings.as_ref(), self.channel, &self.origin)?;
-                write()
-            },
-        )
+        #[cfg(any(test, feature = "test-support"))]
+        let _root = source_binding::BindingRoot::enter(self.binding_root.as_deref());
+        with_tmux_source_authority(&self.origin.logical_session, |_| {
+            check_origin(self.bindings.as_ref(), self.channel, &self.origin)?;
+            write()
+        })
     }
 }
 
@@ -126,6 +128,8 @@ impl Port {
             channel: self.channel,
             bindings: self.bindings.clone(),
             origin,
+            #[cfg(any(test, feature = "test-support"))]
+            binding_root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
         }
     }
 }
@@ -198,7 +202,7 @@ impl Port {
         if let Some(known) = known.filter(|known| known.len() == histories.len()) {
             let mut same = true;
             for (history, known) in histories.iter().zip(known) {
-                if history.native_classification_revision()? != *known {
+                if history.native_classification_revision_for_channel(self.channel)? != *known {
                     same = false;
                     break;
                 }
@@ -679,7 +683,7 @@ impl Port {
             {
                 proof.refused = kept.refused.clone();
             }
-            Job::Boot(Box::new(input), history, Some(proof))
+            Job::Boot(Box::new(input), history, Some(Box::new(proof)))
         };
         self.pending
             .lock()

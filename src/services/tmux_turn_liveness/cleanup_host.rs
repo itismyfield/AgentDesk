@@ -12,8 +12,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::{HostKind, HostKindMarker};
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::services::session_host::read_host_kind_marker;
 use crate::services::session_host::{herdr_endpoints, host_for};
-use crate::services::tmux_common::host_marker::read_host_kind_marker;
 
 /// Legacy rows also require every locator's marker to be absent or tmux.
 pub fn cleanup_row_deletable(row: &CleanupRow) -> bool {
@@ -142,17 +142,6 @@ async fn legacy_row_if_found_pg(
         Ok(None) => Ok(None),
         Err(_) => Err(CleanupHostRefusal::LookupFailed),
     }
-}
-
-/// Confirms the row a full primary or alias session key names is a legacy tmux row.
-pub(crate) async fn confirm_legacy_tmux_key_pg(
-    pool: &PgPool,
-    session_key: &str,
-) -> Result<(), CleanupHostRefusal> {
-    legacy_row_if_found_pg(pool, HostedLookupKey::SessionKey(session_key))
-        .await?
-        .map(|_| ())
-        .ok_or(CleanupHostRefusal::RowMissing)
 }
 
 /// Checks the channel's canonical row first; `session_key` names the tmux session only

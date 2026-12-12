@@ -1,107 +1,16 @@
 //! Drive the production terminal boundary with a real source file and receipt.
 
-pub(crate) use super::super::rowless_receipt_test_support::{run, run_postlude};
+pub(crate) use super::super::rowless_receipt_test_support::{receipt_parts, run, run_postlude};
 use super::*;
+use crate::services::session_host;
 
 #[cfg(test)]
 mod pg_tests;
 mod preloop_cleanup_tests;
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,
-    discord::{
-        inflight::{self, CodexRange, InflightTurnIdentity},
-        outbound::delivery_record as dr,
-    },
-    tui_prompt_dedupe::{self, TuiRuntimeBinding},
+    discord::{inflight, outbound::delivery_record as dr},
 };
-
-fn receipt_parts(
-    driver: &TerminalDeliveryDriver,
-    provider: ProviderKind,
-) -> (
-    TerminalOutcomeDeliveryContext,
-    TerminalOutcomeDeliveryState,
-    dr::ExactJsonlSourceIdentity,
-) {
-    let (mut ctx, mut state) = driver.parts();
-    let rollout = driver._temp.path().join("receipt-rollout.jsonl");
-    std::fs::write(&rollout, [b'x'; 64]).unwrap();
-    let rollout = std::fs::canonicalize(rollout).unwrap();
-    let tmux = DRIVER_TMUX_SESSION;
-    let runtime_kind = if provider == ProviderKind::Codex {
-        RuntimeHandoffKind::CodexTui
-    } else {
-        RuntimeHandoffKind::ClaudeTui
-    };
-    crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
-        tmux,
-        &rollout,
-        Some("receipt-session"),
-        Some(0),
-    )
-    .unwrap();
-    let binding = TuiRuntimeBinding {
-        runtime_kind,
-        output_path: rollout.display().to_string(),
-        relay_output_path: None,
-        input_fifo_path: None,
-        session_id: Some("receipt-session".into()),
-        last_offset: 64,
-        relay_last_offset: None,
-    };
-    tui_prompt_dedupe::register_tmux_runtime_binding(tmux, binding.clone());
-    let generation = crate::services::tmux_common::session_temp_path(tmux, "generation");
-    std::fs::write(&generation, "g").unwrap();
-    filetime::set_file_mtime(
-        &generation,
-        filetime::FileTime::from_unix_time(1_700_552_100, 1),
-    )
-    .unwrap();
-    let local = &mut state.inflight_state;
-    local.provider = provider.as_str().into();
-    local.runtime_kind = Some(runtime_kind);
-    local.turn_start_offset = Some(0);
-    local.last_offset = 64;
-    local.turn_nonce = Some("receipt-nonce".into());
-    local.session_id = Some("receipt-session".into());
-    local.output_path = Some(rollout.display().to_string());
-    if provider == ProviderKind::Claude {
-        prove_claude_input(driver._temp.path(), local);
-    }
-    let handoff_end = std::fs::metadata(&rollout).unwrap().len();
-    local.last_offset = handoff_end;
-    if provider == ProviderKind::Claude {
-        // The rowless source contract observes the later relay rehydration; input proof was sealed first.
-        let mut rehydrated = binding;
-        rehydrated.last_offset = handoff_end;
-        tui_prompt_dedupe::register_tmux_runtime_binding(tmux, rehydrated);
-    }
-    let source = dr::ExactJsonlSourceIdentity {
-        provider: provider.as_str().into(),
-        tmux_session_name: tmux.into(),
-        turn_nonce: local.turn_nonce.clone().unwrap(),
-        range: (0, handoff_end),
-        generation_mtime_ns: dr::current_generation_mtime_ns(tmux),
-        offset_authority_channel_id: DRIVER_CHANNEL_ID,
-        delivery_channel_id: DRIVER_CHANNEL_ID,
-    };
-    ctx.tmux_last_offset = Some(handoff_end);
-    if provider == ProviderKind::Codex {
-        ctx.codex_tui_terminal_range = Some(CodexRange::new(
-            InflightTurnIdentity::from_state(local),
-            state.full_response.clone(),
-            rollout.display().to_string(),
-            "receipt-session".into(),
-            source.clone(),
-            None,
-        ));
-    }
-    state.provider = provider;
-    // Start with the terminal-owned row absent. The driver's original Claude
-    // row is removed as well, so the Claude half exercises the same boundary.
-    inflight::clear_inflight_state(&ProviderKind::Claude, DRIVER_CHANNEL_ID);
-    (ctx, state, source)
-}
 
 #[tokio::test]
 async fn exact_receipt_rowless_terminal_dominates_all_publication_branches_5521() {
@@ -262,8 +171,7 @@ async fn exact_receipt_rowless_terminal_uncovered_or_stale_still_publishes_5521(
             );
         }
         if case == "stale" {
-            let generation =
-                crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "generation");
+            let generation = session_host::session_temp_path(DRIVER_TMUX_SESSION, "generation");
             filetime::set_file_mtime(
                 generation,
                 filetime::FileTime::from_unix_time(1_700_552_200, 1),
@@ -287,7 +195,8 @@ async fn exact_receipt_rowless_terminal_custody_long_partial_ack_survives_retry_
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::FailSecondPostOnce, 1)
         .with_body("long answer ".repeat(700));
-    let (mut ctx, state, _) = receipt_parts(&driver, ProviderKind::Codex);
+    let (mut ctx, mut state, _) = receipt_parts(&driver, ProviderKind::Codex);
+    state.inflight_state.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
     let expected_chunks =
         crate::services::discord::formatting::split_message(&state.full_response).len();
     assert!(expected_chunks > 2);
@@ -361,6 +270,272 @@ async fn exact_receipt_rowless_terminal_custody_io_failure_never_completes_5521(
     );
 }
 
+/// A pre-deploy TUI custody with a partial ACK keeps it, archived, without proving the whole source.
+#[tokio::test]
+async fn retired_tui_custody_archives_partial_ack_without_full_receipt() {
+    use super::super::rowless_receipt::{self, TerminalReceiptDisposition};
+    for keep_admitted in [true, false] {
+        let name = format!("admitted={keep_admitted}");
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1)
+            .with_body("long answer ".repeat(700));
+        let (mut ctx, state, source) = receipt_parts(&driver, ProviderKind::Codex);
+        assert!(
+            crate::services::discord::formatting::split_message(&state.full_response).len() > 1
+        );
+        let held = bridge_delivery_lease_for_inflight(
+            &driver.shared,
+            ctx.watcher_owner_channel_id,
+            driver.shared.restart.current_generation,
+            &state.inflight_state,
+            ctx.tmux_last_offset,
+        );
+        assert!(matches!(held, BridgeLeaseAcquire::Held(_)), "{name}");
+        let mut successor = state.inflight_state.clone();
+        successor.turn_nonce = Some("successor".into());
+        inflight::save_inflight_state(&successor).unwrap();
+        ctx.bridge_output_owner = None;
+        let (range, local, response) = (
+            ctx.codex_tui_terminal_range.clone(),
+            state.inflight_state.clone(),
+            state.full_response.clone(),
+        );
+        let (anchor, owner, offset) = (
+            ctx.current_msg_id,
+            ctx.watcher_owner_channel_id,
+            ctx.tmux_last_offset,
+        );
+        let output = run(ctx, state).await;
+        run_postlude(&driver, output, false, false).await;
+        drop(held);
+        let first_ack = DRIVER_FALLBACK_ANCHOR_MSG_ID + 100;
+        let settled = crate::services::discord::terminal_delivery_custody::drain_for_test(
+            |mut payload, checkpoint| {
+                let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
+                // The old binary checkpointed the first chunk's ACK before it stopped.
+                payload["delivery_receipts"] = serde_json::json!([first_ack]);
+                if !keep_admitted {
+                    payload["admitted"] = serde_json::Value::Null;
+                }
+                async move {
+                    let outcome =
+                        super::super::foreign_terminal_handoff::resume_payload_with_gateway(
+                            &shared,
+                            gateway.as_ref(),
+                            &mut payload,
+                            &checkpoint,
+                        )
+                        .await;
+                    (payload, outcome)
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(settled, 1, "{name}");
+        assert_eq!(
+            driver.completed_publications(),
+            0,
+            "{name}: no TUI body replay"
+        );
+        assert!(custody_records(&driver).is_empty(), "{name}");
+        let archive = driver
+            ._temp
+            .path()
+            .join("runtime/discord_terminal_delivery_custody/archived");
+        let archived: Vec<serde_json::Value> = std::fs::read_dir(archive)
+            .unwrap()
+            .map(|entry| {
+                serde_json::from_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(archived.len(), 1, "{name}");
+        assert_eq!(
+            archived[0]["payload"]["delivery_receipts"],
+            serde_json::json!([first_ack]),
+            "{name}: the real partial ACK outlives the drained record"
+        );
+        assert!(
+            !dr::historical_pinned_delivery_exists(&source, first_ack),
+            "{name}: one chunk is not a receipt for the whole source"
+        );
+        let decision = rowless_receipt::decision(rowless_receipt::ReceiptDecisionInput {
+            provider: &ProviderKind::Codex,
+            channel_id: ChannelId::new(DRIVER_CHANNEL_ID),
+            current_msg_id: anchor,
+            watcher_owner_channel_id: owner,
+            entry_was_rowless: true,
+            codex_tui_terminal_range: range.as_ref(),
+            tmux_last_offset: offset,
+            inflight_state: &local,
+            full_response: &response,
+        });
+        assert_ne!(
+            decision,
+            TerminalReceiptDisposition::AlreadyDelivered,
+            "{name}"
+        );
+    }
+}
+
+/// Parks context-overflow guidance for a TUI turn at a foreign anchor.
+async fn park_tui_guidance(behaviour: ReplaceBehaviour) -> TerminalDeliveryDriver {
+    let driver = TerminalDeliveryDriver::new(behaviour, 1);
+    let (mut ctx, state, _) = receipt_parts(&driver, ProviderKind::Codex);
+    let held = bridge_delivery_lease_for_inflight(
+        &driver.shared,
+        ctx.watcher_owner_channel_id,
+        driver.shared.restart.current_generation,
+        &state.inflight_state,
+        ctx.tmux_last_offset,
+    );
+    assert!(matches!(held, BridgeLeaseAcquire::Held(_)));
+    let mut successor = state.inflight_state.clone();
+    successor.turn_nonce = Some("successor".into());
+    inflight::save_inflight_state(&successor).unwrap();
+    ctx.bridge_output_owner = None;
+    ctx.is_prompt_too_long = true;
+    let output = run(ctx, state).await;
+    assert!(matches!(
+        output.outcome,
+        TerminalOutcomeDeliveryOutcome::DeferredToCustody { .. }
+    ));
+    run_postlude(&driver, output, false, false).await;
+    drop(held);
+    driver
+}
+
+/// Context-overflow guidance parked at a foreign anchor still reaches a TUI channel.
+#[tokio::test]
+async fn foreign_anchor_tui_prompt_too_long_guidance_is_posted() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = park_tui_guidance(ReplaceBehaviour::Edited).await;
+    assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    assert_eq!(
+        driver.completed_publications(),
+        1,
+        "guidance is not a TUI answer"
+    );
+    #[cfg(unix)]
+    assert!(
+        driver
+            .observations()
+            .iter()
+            .any(|o| o.call == DriverCall::Send && o.content.contains("/compact")),
+        "{:?}",
+        driver.observations()
+    );
+    assert!(custody_records(&driver).is_empty());
+}
+
+#[tokio::test]
+async fn foreign_anchor_tui_guidance_does_not_repost_after_nonce_expiry() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = park_tui_guidance(ReplaceBehaviour::LoseFirstNoticeAck).await;
+    let mut attempt = Box::pin(drain_custody(&driver));
+    poll_fn(|cx| {
+        assert!(attempt.as_mut().poll(cx).is_pending());
+        if driver.completed_publications() == 1 {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    drop(attempt);
+    assert_eq!(driver.completed_publications(), 1);
+    assert_eq!(
+        custody_records(&driver)[0]["payload"]["delivery_receipts"],
+        serde_json::json!([])
+    );
+    assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    assert_eq!(
+        driver.completed_publications(),
+        1,
+        "the expired nonce does not deduplicate another POST"
+    );
+    assert!(custody_records(&driver).is_empty());
+}
+
+#[tokio::test]
+async fn foreign_anchor_tui_legacy_snapshot_posts_only_guidance() {
+    use crate::services::discord::terminal_delivery_custody;
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = park_tui_guidance(ReplaceBehaviour::Edited).await;
+    let mut guidance = custody_records(&driver)[0]["payload"].clone();
+    guidance.as_object_mut().unwrap().remove("notice");
+    let mut answer = guidance.clone();
+    answer["full_response"] = serde_json::json!("Here is a normal answer about `/compact`.");
+    answer["delivery_body"] = answer["full_response"].clone();
+    assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    let baseline = driver.completed_publications();
+    for (key, payload, expected_posts) in [("answer", answer, 0), ("guidance", guidance, 1)] {
+        terminal_delivery_custody::persist(key, &payload)
+            .await
+            .unwrap();
+        assert_eq!(drain_custody(&driver).await.unwrap(), 1, "{key}");
+        assert_eq!(
+            driver.completed_publications() - baseline,
+            expected_posts,
+            "{key}"
+        );
+        assert!(custody_records(&driver).is_empty(), "{key}");
+    }
+}
+
+/// A notice Discord permanently refuses settles; its record is archived and frees the channel.
+#[tokio::test]
+async fn foreign_anchor_tui_guidance_refused_settles_without_holding_channel() {
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let driver = park_tui_guidance(ReplaceBehaviour::ForbiddenNotice).await;
+    let retained = crate::services::discord::terminal_delivery_custody::drain_for_test(
+        |mut payload, checkpoint| {
+            let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
+            async move {
+                let _ = super::super::foreign_terminal_handoff::resume_payload_with_gateway(
+                    &shared,
+                    gateway.as_ref(),
+                    &mut payload,
+                    &checkpoint,
+                )
+                .await
+                .unwrap();
+                // Replay a refusal retained by the store before notice attempts were tracked.
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("notice_post_attempted");
+                (payload, Ok(false))
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(retained, 0);
+    assert_eq!(
+        custody_records(&driver)[0]["payload"]["archive_on_settle"],
+        true
+    );
+    assert_eq!(drain_custody(&driver).await.unwrap(), 1);
+    assert_eq!(driver.notice_nonces.lock().unwrap().len(), 1);
+    assert_eq!(driver.completed_publications(), 0);
+    assert!(custody_records(&driver).is_empty());
+    assert_eq!(
+        crate::services::discord::terminal_delivery_custody::retains_channel(DRIVER_CHANNEL_ID),
+        Ok(false),
+        "the next input and host start must not wait on a refused notice"
+    );
+    let archive = driver
+        ._temp
+        .path()
+        .join("runtime/discord_terminal_delivery_custody/archived");
+    assert_eq!(std::fs::read_dir(archive).unwrap().count(), 1);
+}
+
 fn assert_no_completed_signal(
     signals: &mut tokio::sync::broadcast::Receiver<inflight::InflightSignal>,
 ) {
@@ -372,34 +547,35 @@ fn assert_no_completed_signal(
     }
 }
 
-/// Custody parked before O owned the channel follows its real destination on resume: an
-/// O-owned destination settles without posting, and an unknown selected kind keeps the record.
+/// Replay retires TUI custody and leaves the successor's input alone.
 #[tokio::test]
 async fn o_delegated_foreign_custody_follows_destination_membership() {
-    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-    let buffer = Arc::new(Mutex::new(Vec::new()));
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_ansi(false)
-        .without_time()
-        .with_writer(CapturingWriter(buffer.clone()))
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    let _subscriber = tracing::subscriber::set_default(subscriber);
+    use crate::services::agent_protocol::RuntimeHandoffKind::{
+        ClaudeTui, CodexTui, ProcessBackend,
+    };
+    use crate::services::discord::terminal_delivery_custody;
     let (a, b) = (DRIVER_CHANNEL_ID, DRIVER_CHANNEL_ID + 100);
-    // (case, parked owner, listed channel, recorded kind, Legacy posts, held)
+    // (recorded kind, parked owner, listed channel, posts, held)
     let cases = [
-        ("listed_destination", a, Some(a), true, 0, false),
-        ("unlisted_destination", a, Some(b), true, 1, false),
-        ("empty_membership", a, None, true, 1, false),
-        ("destination_listed_owner_not", b, Some(a), true, 0, false),
-        ("owner_listed_destination_not", b, Some(b), true, 1, false),
-        ("listed_unknown_kind", a, Some(a), false, 0, true),
+        (Some(CodexTui), b, Some(b), 0, false),
+        (Some(ClaudeTui), a, None, 0, false),
+        (Some(CodexTui), b, Some(a), 0, false),
+        (None, a, Some(a), 0, true),
+        (Some(ProcessBackend), a, Some(b), 1, false),
+        // A plain agy CLI turn has no managed tmux runtime kind.
+        (None, a, None, 1, false),
     ];
-    for (name, owner, listed, kind_known, posts, held_identity) in cases {
-        buffer.lock().unwrap().clear();
+    for (kind, owner, listed, posts, held_identity) in cases {
+        let name = format!("{kind:?} owner={owner} listed={listed:?}");
+        let provider = match (kind, listed) {
+            (Some(ClaudeTui), _) => ProviderKind::Claude,
+            (None, None) => ProviderKind::Antigravity,
+            _ => ProviderKind::Codex,
+        };
         let driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 1);
-        let (mut ctx, state, _) = receipt_parts(&driver, ProviderKind::Codex);
+        let (mut ctx, mut state, _) = receipt_parts(&driver, provider.clone());
+        state.inflight_state.runtime_kind = kind;
+        ctx.watcher_owner_channel_id = ChannelId::new(owner);
         let held = bridge_delivery_lease_for_inflight(
             &driver.shared,
             ctx.watcher_owner_channel_id,
@@ -422,51 +598,41 @@ async fn o_delegated_foreign_custody_follows_destination_membership() {
         );
         run_postlude(&driver, output, false, false).await;
         drop(held);
-        let channels: Vec<_> = listed.map(|id| (id, CodexTui)).into_iter().collect();
-        let _o = crate::services::tui_o::cutover::test_override::force_channels(&channels);
-        let settled = crate::services::discord::terminal_delivery_custody::drain_for_test(
-            |mut payload, checkpoint| {
-                let (shared, gateway) = (driver.shared.clone(), driver.gateway.clone());
-                payload["watcher_owner_channel_id"] = owner.into();
-                if !kind_known {
-                    payload["local"]["runtime_kind"] = serde_json::Value::Null;
-                }
-                async move {
-                    let outcome =
-                        super::super::foreign_terminal_handoff::resume_payload_with_gateway(
-                            &shared,
-                            gateway.as_ref(),
-                            &mut payload,
-                            &checkpoint,
-                        )
-                        .await;
-                    (payload, outcome)
-                }
-            },
-        )
-        .await
-        .unwrap();
-        let logs = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
         assert_eq!(
-            logs.contains("tui_o output identity held"),
-            held_identity,
-            "{name}: {logs}"
+            terminal_delivery_custody::retains_channel(a),
+            Ok(true),
+            "{name}"
         );
+        let channels = listed.map(|channel| (channel, CodexTui));
+        let _o =
+            crate::services::tui_o::cutover::test_override::force_channels(channels.as_slice());
+        let settled = drain_custody(&driver).await.unwrap();
+        assert_eq!(driver.completed_publications(), posts, "{name}");
         assert_eq!(settled, usize::from(!held_identity), "{name}");
         assert_eq!(
-            custody_records(&driver).len(),
-            usize::from(held_identity),
-            "{name}: a held identity keeps the custody for retry"
+            terminal_delivery_custody::retains_channel(a),
+            Ok(held_identity),
+            "{name}: the successor must not inherit settled custody"
         );
-        assert_eq!(driver.completed_publications(), posts, "{name}");
-        let observed = driver.published_census.lock().unwrap();
-        assert_eq!(observed.len(), posts);
-        for tag in observed.iter() {
-            assert_eq!(tag["site"], "W13", "{name}");
-            assert_eq!(tag["output_class"], "RecoveredLegacyBody", "{name}");
-        }
+        assert_eq!(
+            inflight::load_inflight_state_read_only(&provider, a)
+                .unwrap()
+                .turn_nonce,
+            successor.turn_nonce,
+            "{name}: successor row"
+        );
         if posts == 0 {
             assert!(driver.observations().is_empty(), "{name}: no Discord write");
+            assert!(
+                dr::read_record(&provider, a).is_none_or(|r| r.confirmed_deliveries.is_empty()),
+                "{name}: no receipt"
+            );
+        } else {
+            let observed = driver.published_census.lock().unwrap();
+            assert_eq!(observed.len(), posts, "{name}");
+            assert_eq!(observed[0]["site"], "W13", "{name}");
+            let mode = if kind.is_some() { "NON_TUI" } else { "UNKNOWN" };
+            assert_eq!(observed[0]["binding_mode"], mode, "{name}");
         }
     }
 }

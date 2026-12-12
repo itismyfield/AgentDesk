@@ -1,7 +1,7 @@
 //! The delivery clock ends at the owner boundary. The existing completion clock starts with
 //! the observer, and approved input stays with the owner's normal evidence settlement.
 use super::*;
-use crate::services::engine_runtime::health_port::owner_input::{OwnerInput, owner_input_actor};
+use crate::services::discord::health::health_port::owner_input::{OwnerInput, owner_input_actor};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, RoutineInputSettlement};
 
 pub(super) enum Deadline {
@@ -74,9 +74,8 @@ pub(super) async fn delivery_deadline(
         return Ok(Deadline::Proceed);
     }
     let owner_confirmed = result["status"] == "accepted" || result["status"] == "started";
-    let (status, error) = match settle(executor, (&run.run_id, turn_id), (raw, owner_confirmed))
-        .await
-    {
+    let settled = settle(executor, (&run.run_id, turn_id), (raw, owner_confirmed)).await;
+    let (status, error) = match &settled {
         Ok(RoutineInputSettlement::Withdrawn) => (
             "channel_input_unavailable",
             "routine input delivery deadline expired before the first key",
@@ -86,6 +85,7 @@ pub(super) async fn delivery_deadline(
             "routine input delivery could not be confirmed before its deadline",
         ),
         Ok(RoutineInputSettlement::Submitted) => return Ok(Deadline::Proceed),
+        Ok(RoutineInputSettlement::Rejected(reason)) => ("failed_to_start", reason.as_str()),
         Err(error) => {
             tracing::warn!(run_id=%run.run_id, %error, "routine delivery held until exact settlement");
             return Ok(Deadline::Hold);
@@ -128,13 +128,13 @@ impl RoutineAgentExecutor {
         };
         for run in pending {
             let run_id = run.identity().0.to_owned();
-            let (status, error) = match settle(
+            let settled = settle(
                 self,
                 run.identity(),
                 (run.owner_input(), run.owner_confirmed),
             )
-            .await
-            {
+            .await;
+            let (status, error) = match &settled {
                 Ok(RoutineInputSettlement::Withdrawn) => (
                     "interrupted",
                     "routine interrupted by expired lease before the first key",
@@ -143,6 +143,9 @@ impl RoutineAgentExecutor {
                     "completion_unconfirmed",
                     "routine interrupted by expired lease after input approval",
                 ),
+                Ok(RoutineInputSettlement::Rejected(reason)) => {
+                    ("failed_to_start", reason.as_str())
+                }
                 Err(error) => {
                     tracing::warn!(run_id=run.identity().0, %error, "routine recovery awaits exact owner settlement");
                     continue;

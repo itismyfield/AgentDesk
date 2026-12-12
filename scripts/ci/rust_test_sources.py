@@ -16,7 +16,6 @@ Nothing here runs cargo.
 
 import argparse
 from bisect import bisect_right
-from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -25,7 +24,6 @@ import re
 import subprocess
 import sys
 import tomllib
-
 
 TEST_ATTRS = {("test",), ("tokio", "test"), ("async_std", "test"), ("actix_rt", "test")}
 # Rust `target_os` value per supported CI platform.
@@ -43,7 +41,6 @@ BOUNDED_CALLS = {"timeout", "timeout_at", "join_within", "recv_within", "await_w
 UNBOUNDED_WAITS = {"join": "thread join", "recv": "channel recv"}
 WAIT_HELPER = "src/test_support/wait.rs"
 WAIT_ALLOWLIST = "scripts/ci/test_wait_allowlist.txt"
-RELOCATIONS = "scripts/ci/rust_test_relocations.txt"
 # sha256 of the approved first allowlist (sorted rows, one per line): a base without the file accepts only it.
 INITIAL_ALLOWLIST_SHA256 = "e4dc90257fd137fc9c276e2385d5288073dd9b1350fb187e9657d26f60e7c09d"
 WAIT_CALL = re.compile(r"\b(?:join|recv)\b")
@@ -132,7 +129,7 @@ def rust_tokens(text, *, extended=False):
     return tokens
 
 
-def production_tokens(path, *, unreadable=None, diagnostic_path=None):
+def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
     """Return production tokens, or None when a file-level test gate excludes the file."""
     try:
         from rust_production import _production_text, production_lines
@@ -144,7 +141,7 @@ def production_tokens(path, *, unreadable=None, diagnostic_path=None):
         from scripts.rust_lex import StripState, cfg_item_end, strip_line
         from scripts.rust_cfg import find_test_only_cfg_attributes
         from scripts.generate_inventory_docs import scan_balanced
-    raw = path.read_text("utf-8")
+    raw = path.read_text("utf-8") if raw is None else raw
     tokens = rust_tokens(raw, extended=True)
     state = StripState()
     code = "".join(strip_line(line, state).ljust(len(line)) for line in raw.splitlines(keepends=True))
@@ -308,6 +305,7 @@ class Inventory:
     logical_modules: set = field(default_factory=set)
     read_failures: list = field(default_factory=list)
     source_tokens: dict = field(default_factory=dict)
+    source_texts: dict = field(default_factory=dict)
 
 
 def _include_target(tokens, index, source, manifest_dir, repo_root):
@@ -359,13 +357,15 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         inv.modules.setdefault(source.resolve(), set()).add(outer)
         inv.module_dirs.setdefault(source.resolve(), set()).add(base_dir)
         try:
-            text = source.read_text("utf-8")
             if production:
                 if source.resolve() not in inv.source_tokens:
+                    inv.source_texts[source.resolve()] = source.read_text("utf-8")
                     inv.source_tokens[source.resolve()] = production_tokens(
-                        source, unreadable=inv.unreadable, diagnostic_path=source.relative_to(repo_root).as_posix())
-                tokens = inv.source_tokens[source.resolve()]
+                        source, raw=inv.source_texts[source.resolve()], unreadable=inv.unreadable,
+                        diagnostic_path=source.relative_to(repo_root).as_posix())
+                text, tokens = inv.source_texts[source.resolve()], inv.source_tokens[source.resolve()]
             else:
+                text = source.read_text("utf-8")
                 tokens = rust_tokens(text)
         except (OSError, UnicodeError) as exc:
             if not production:
@@ -506,12 +506,12 @@ def _cfg_attr_predicate(tokens):
     return ("(", *values[1:end], ")")
 
 
-def workspace_packages(repo_root):
+def workspace_packages(repo_root, cargo=None):
     """Explicit workspace member manifests, with the root package first."""
     manifest = repo_root / "Cargo.toml"
     if not manifest.is_file():
         return [(manifest, {})]
-    cargo = tomllib.loads(manifest.read_text("utf-8"))
+    cargo = tomllib.loads(manifest.read_text("utf-8")) if cargo is None else cargo
     workspace = cargo.get("workspace", {})
     excluded = {path.resolve() for pattern in workspace.get("exclude", []) for path in repo_root.glob(pattern)}
     members = set()
@@ -529,10 +529,10 @@ def workspace_packages(repo_root):
     return packages
 
 
-def workspace_lib_roots(repo_root):
+def workspace_lib_roots(repo_root, packages=None):
     repo_root = repo_root.resolve()
     libraries = {}
-    for manifest, cargo in workspace_packages(repo_root):
+    for manifest, cargo in workspace_packages(repo_root) if packages is None else packages:
         root = (manifest.parent / cargo.get("lib", {}).get("path", "src/lib.rs")).resolve()
         if "lib" in cargo and not root.is_file():
             raise ValueError(f"library root not found: {root.relative_to(repo_root)}")
@@ -544,9 +544,11 @@ def workspace_lib_roots(repo_root):
     return libraries
 
 
-def crate_roots(repo_root):
-    roots = [root for _, root in workspace_lib_roots(repo_root).values()]
-    for manifest, _ in workspace_packages(repo_root):
+def crate_roots(repo_root, packages=None, libraries=None):
+    packages = workspace_packages(repo_root) if packages is None else packages
+    libraries = workspace_lib_roots(repo_root, packages) if libraries is None else libraries
+    roots = [root for _, root in libraries.values()]
+    for manifest, _ in packages:
         src = manifest.parent / "src"
         roots.extend((src / "main.rs", *sorted((src / "bin").glob("*.rs")),
                       *sorted((src / "bin").glob("*/main.rs"))))
@@ -765,84 +767,12 @@ def canonical_cfg(predicate):
     return tuple(out)
 
 
-def _declarations(repo_root, libraries, same_binary=False):
-    """Unambiguous declaration key -> (binary, test ID); same_binary keys also hold every test attribute."""
-    owners = defaultdict(set)
-    declarations = defaultdict(list)
-    for binary, (manifest_dir, inventory) in libraries.items():
-        features = default_features(manifest_dir)
-        for file in inventory.modules:
-            owners[file].add(binary)
-        for name, sites in inventory.tests.items():
-            # A complementary non-test module declaration cannot declare a second lib test.
-            sites = [(site, cfg) for site, cfg in sites
-                     if any(all(cfg_holds(predicate, target, features) is not False for predicate in cfg)
-                            for target in PLATFORMS.values())]
-            if len(sites) != 1:
-                continue
-            site, cfg = sites[0]
-            # A cfg chain is a conjunction: order and repeats do not change when the test compiles.
-            cfg = tuple(sorted({canonical_cfg(p) for p in cfg}))
-            filename = site.rsplit(":", 1)[0]
-            key = (filename, name.rsplit("::", 1)[-1], cfg, tuple(inventory.ignores.get(site, ())))
-            if same_binary:
-                key = (*key, inventory.attrs.get(site, ()))
-            declarations[key].append((binary, name))
-    return {key: ids[0] for key, ids in declarations.items()
-            if len(ids) == 1 and owners[(repo_root / key[0]).resolve()] == {ids[0][0]}}
-
-
-def explicit_relocations(head_root):
-    """RELOCATIONS rows as ((binary, file, ID) before, (binary, file, ID) after)."""
-    path = head_root / RELOCATIONS
-    return parse_relocations(path.read_text("utf-8") if path.is_file() else "")
-
-
-def parse_relocations(text):
-    rows = []
-    for number, line in enumerate(text.splitlines(), 1):
-        words = line.split("#", 1)[0].split()
-        if words and len(words) != 6:
-            raise ValueError(f"{RELOCATIONS}:{number}: expected 6 fields, found {len(words)}")
-        if words:
-            rows.append((tuple(words[:3]), tuple(words[3:])))
-    if len({before[0::2] for before, _ in rows}) != len(rows) or len({after[0::2] for _, after in rows}) != len(rows):
-        raise ValueError(f"{RELOCATIONS}: a test ID appears in more than one row")
-    return rows
-
-
-def _explicit_moves(head_root, base_libs, head_libs):
-    """Listed moves whose two sides each declare the test once, at the listed file, with equal name, cfg,
-    ignore and test attributes."""
-    moves = {}
-    for before, after in explicit_relocations(head_root):
-        declared = []
-        for libs, (binary, filename, name) in ((base_libs, before), (head_libs, after)):
-            inventory = libs[binary][1] if binary in libs else Inventory()
-            sites = inventory.tests.get(name, ())
-            if len(sites) == 1 and sites[0][0].rsplit(":", 1)[0] == filename:
-                site, cfg = sites[0]
-                declared.append((name.rsplit("::", 1)[-1], tuple(sorted({canonical_cfg(p) for p in cfg})),
-                                 tuple(inventory.ignores.get(site, ())), inventory.attrs.get(site, ())))
-        if len(declared) == 2 and declared[0] == declared[1]:
-            moves[before[0::2]] = (after[0::2], (before[1], declared[0][0], after[1]))
-    return moves
-
-
 def _source_losses(base_root, head_root, base, head, base_libs, head_libs):
-    before = _declarations(base_root, base_libs)
-    after = _declarations(head_root, head_libs)
-    moves = {origin: (after[key], key) for key, origin in before.items()
-             if key in after and origin[0] != after[key][0]}
-    # Within one binary only the module path may change: same file, name, cfg conjunction and test attributes.
-    before, after = _declarations(base_root, base_libs, True), _declarations(head_root, head_libs, True)
-    moves.update((origin, (after[key], key)) for key, origin in before.items()
-                 if key in after and origin[0] == after[key][0])
-    # A move that also changes the file counts only when RELOCATIONS names both sides.
-    moves.update(_explicit_moves(head_root, base_libs, head_libs))
-    # Two origins claiming one head test would hide a deletion, so neither counts.
-    targets = Counter(target for target, _ in moves.values())
-    moves = {origin: move for origin, move in moves.items() if targets[move[0]] == 1}
+    if __package__:
+        from .rust_test_relocations import relocation_moves
+    else:
+        from rust_test_relocations import relocation_moves
+    moves = relocation_moves(base_root, head_root, base_libs, head_libs, PLATFORMS.values(), default_features, cfg_holds, canonical_cfg)
     by_binary = {key: {} for key in ("removed", "runnable_to_ignored", "present_tests")}
     relocated = {}
     for platform in PLATFORMS:
@@ -982,25 +912,23 @@ def _macro_end(tokens, opener):
 
 
 def wait_allowlist(repo_root):
-    """(entries, problems) of the unbounded-wait allowlist: one repo path per line, `#` comments without issue numbers."""
-    path = repo_root / WAIT_ALLOWLIST
-    return parse_wait_allowlist(path.read_text("utf-8") if path.is_file() else "")
+    """({path: file holding its row}, problems) of the unbounded-wait allowlist list and per-row files."""
+    return _wait_allow_entries().read_tree(repo_root)
 
 
 def parse_wait_allowlist(contents):
-    entries, problems = [], []
-    for number, line in enumerate(contents.splitlines(), 1):
-        text = line.strip()
-        if not text:
-            continue
-        if text.startswith("#"):
-            if re.search(r"#\d+", text):
-                problems.append(f"{WAIT_ALLOWLIST}:{number} comment names an issue number")
-            continue
-        if text in entries:
-            problems.append(f"{WAIT_ALLOWLIST}:{number} duplicate entry {text}")
-        entries.append(text)
-    return entries, problems
+    """(every row in order, duplicates kept, and problems) of the legacy list text; the list merge driver pairs
+    the rows with its data lines and reports the duplicate problem itself."""
+    return _wait_allow_entries().parse_list(contents)
+
+
+def _wait_allow_entries():
+    try:
+        import wait_allow_entries
+    except ModuleNotFoundError:
+        sys.path.append(str(Path(__file__).resolve().parent))
+        import wait_allow_entries
+    return wait_allow_entries
 
 
 def unbounded_wait_files(repo_root, inventory):
@@ -1030,7 +958,7 @@ def test_wait_findings(repo_root, inventory, violations=None):
     if violations is None:
         violations = unbounded_wait_files(repo_root, inventory)
     allowed, found = wait_allowlist(repo_root)
-    found += [f"unbounded wait allowlist: {rel} has no unbounded wait left; remove from {WAIT_ALLOWLIST}"
+    found += [f"unbounded wait allowlist: {rel} has no unbounded wait left; remove from {allowed[rel]}"
               for rel in allowed if rel not in violations]
     for rel, hits in sorted(violations.items()):
         if rel in allowed:
@@ -1041,14 +969,8 @@ def test_wait_findings(repo_root, inventory, violations=None):
 
 
 def base_allowlist(repo_root, rev):
-    """Allowlist paths at git `rev`; None when the file does not exist there (its first introduction)."""
-    result = subprocess.run(["git", "-C", str(repo_root), "show", f"{rev}:{WAIT_ALLOWLIST}"],
-                            capture_output=True, text=True, check=False)
-    if result.returncode:
-        if "does not exist in" in result.stderr or "exists on disk, but not in" in result.stderr:
-            return None
-        raise ValueError(result.stderr.strip() or f"git show {rev}:{WAIT_ALLOWLIST} failed")
-    return {line.strip() for line in result.stdout.splitlines() if line.strip() and not line.startswith("#")}
+    """Allowlist paths at git `rev`; None when it has neither the list nor its per-row files (first introduction)."""
+    return _wait_allow_entries().read_rev(repo_root, rev)
 
 
 def allowlist_digest(entries):

@@ -3,7 +3,6 @@ pub mod agents;
 pub mod auto_queue;
 pub(crate) mod automation_candidate_card_program;
 pub mod automation_candidates;
-pub mod calendar_sync;
 pub mod campaigns;
 pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
@@ -58,6 +57,8 @@ pub mod session_transcripts;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "test_support/status_check.rs"]
 pub mod status_check_test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_postgres_db;
 pub(crate) mod timestamps;
 pub mod transcript_rotation_requests;
 pub mod turns;

@@ -54,6 +54,7 @@ from audit_maintainability.checks import giant_files  # noqa: E402
 from audit_maintainability.checks import giant_file_ratchet  # noqa: E402
 from audit_maintainability.checks import parent_test_residue  # noqa: E402
 from rust_production import _production_text  # noqa: E402
+from scripts.ci.script_check_registry import registry_text
 
 
 def _write(root: Path, rel: str, body: str) -> None:
@@ -102,10 +103,6 @@ def _files(findings: Iterable) -> set[str]:
 
 class _LayerSrcTree(_FakeSrcTree):
     """Commit the harness fixture as main so the module-layer gate measures it as its own base."""
-    def __init__(self, files: dict[str, str], git_main: bool = True) -> None:
-        super().__init__(files)
-        self.git_main = git_main
-
     def __enter__(self):
         root = super().__enter__()
         import os
@@ -116,8 +113,6 @@ class _LayerSrcTree(_FakeSrcTree):
                '[[rules]]\nprefix=""\nlayer="assembly"\nreason="fixture assembly"\n')
         from audit_maintainability.checks import low_level_accessors, low_level_accessor_baseline
         low_level_accessor_baseline.write_baselines(root, low_level_accessors.scan(root))
-        if not self.git_main:
-            return root
         environment = mock.patch.dict(os.environ)
         environment.start()
         self._patches.append(environment)
@@ -197,154 +192,28 @@ class GiantFilesCheck(unittest.TestCase):
 
 
 class GiantFileRatchetCheck(unittest.TestCase):
-    _BASELINE = "scripts/audit_maintainability_giant_baseline.toml"
-    # The admission audit reads this; without it every run adds a metadata error.
-    _HISTORY = {"scripts/ratchet_admission_history.toml": "schema_version = 1\nadmission = []\n"}
-
-    def test_postgres_and_health_api_stay_within_lowered_baselines(self) -> None:
-        baseline = giant_file_ratchet.load_giant_baseline(REPO_ROOT / self._BASELINE)
+    def test_postgres_and_health_api_stay_within_production_line_limit(self) -> None:
         for path in ("src/db/postgres.rs", "src/server/routes/health_api.rs"):
             with self.subTest(path=path):
                 source = (REPO_ROOT / path).read_text(encoding="utf-8")
                 production_lines, _ = giant_files._INVENTORY.split_prod_test_lines(source)
-                self.assertLessEqual(production_lines, baseline[path])
-                self.assertLessEqual(baseline[path], 1500)
+                self.assertLessEqual(production_lines, 1500)
 
-    def test_real_pin_overrun_and_threshold_controls_reach_check_exit_code(self) -> None:
-        path = "src/pinned.rs"
-        cases = ((1000, 1000, False), (1001, 1000, True), (999, 500, False))
-        for loc, cap, warns in cases:
-            with self.subTest(loc=loc, cap=cap), _FakeSrcTree({
-                path: "fn production() {}\n" * loc,
-                self._BASELINE: f'[giant_file_ratchet]\n"{path}" = {cap}\n',
-                **self._HISTORY,
-                "empty-allowlist.toml": "",
-            }) as root:
-                allowlist = root / "empty-allowlist.toml"
-                self.assertFalse((root / ".git").exists())
-                self.assertEqual(HARNESS.load_allowlist(allowlist), {})
-                self.assertEqual(giant_file_ratchet.load_giant_baseline(root / self._BASELINE), {path: cap})
-                # A pin below 1000 does not expand the audit's measured population.
-                self.assertEqual(giant_files.giant_production_loc(), {path: loc} if loc >= 1000 else {})
-                hits = list(giant_file_ratchet.CHECK.runner(set()))
-                if warns:
-                    self.assertEqual(len(hits), 1)
-                    self.assertEqual((hits[0].rule, hits[0].file, hits[0].severity),
-                                     ("giant_file_ratchet", path, "warn"))
-                    self.assertEqual((hits[0].extra["loc"], hits[0].extra["baseline"]),
-                                     ("1001", "1000"))
-                else:
-                    self.assertEqual(hits, [])
-                self.assertFalse(any("admission metadata invalid" in hit.message for hit in hits))
-                with mock.patch.object(HARNESS, "load_check_specs", return_value=[giant_file_ratchet.CHECK]), \
-                        mock.patch.object(sys, "stdout", new=mock.MagicMock()), \
-                        mock.patch.object(sys, "stderr", new=mock.MagicMock()):
-                    rc = HARNESS.main(["--check", "--format", "json", "--allowlist", str(allowlist)])
-                self.assertEqual(rc, 0)
-
-    def test_warns_for_growth_and_new_giant(self) -> None:
-        over = "fn x() {}\n" * (giant_files.THRESHOLD + 50)  # 1050 prod LoC
-        with _FakeSrcTree(
-            {
-                "src/services/discord/tmux_watcher.rs": over,
-                "src/other_giant.rs": over,  # a new giant warns without registration
-                **self._HISTORY,
-            }
-        ) as root:
-            _write(
-                root,
-                self._BASELINE,
-                """
-                [giant_file_ratchet]
-                "src/services/discord/tmux_watcher.rs" = 1000
-                """,
-            )
-            hits = list(giant_file_ratchet.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/services/discord/tmux_watcher.rs", "src/other_giant.rs"})
-
-    def test_at_or_under_baseline_passes(self) -> None:
-        content = "fn x() {}\n" * (giant_files.THRESHOLD + 5)  # 1005 prod LoC
-        with _FakeSrcTree({"src/services/discord/tmux_watcher.rs": content, **self._HISTORY}) as root:
-            _write(
-                root,
-                self._BASELINE,
-                """
-                [giant_file_ratchet]
-                "src/services/discord/tmux_watcher.rs" = 2000
-                """,
-            )
-            hits = list(giant_file_ratchet.CHECK.runner(set()))
-        self.assertEqual(hits, [])
-
-    def _growth_hits(self, loc: int) -> list:
-        path = "src/services/discord/tmux_watcher.rs"
-        with _FakeSrcTree({
-            path: "fn x() {}\n" * loc,
-            self._BASELINE: f'[giant_file_ratchet]\n"{path}" = 1200\n',
-            **self._HISTORY,
-        }):
-            return list(giant_file_ratchet.CHECK.runner(set()))
-
-    def test_growth_warns_with_delta_without_a_cap(self) -> None:
-        for loc in (1201, 1230, 1500):
-            with self.subTest(loc=loc):
-                hits = self._growth_hits(loc)
-                self.assertEqual(len(hits), 1)
-                self.assertEqual(hits[0].severity, "warn")
-                self.assertIn(f"+{loc - 1200} production lines", hits[0].message)
-                self.assertEqual(hits[0].extra["delta"], str(loc - 1200))
-
-    def test_file_dropped_below_threshold_is_not_a_regression(self) -> None:
-        small = "fn y() {}\n" * 10  # below giant threshold -> not in giant map
-        with _FakeSrcTree({"src/services/discord/tmux_watcher.rs": small, **self._HISTORY}) as root:
-            _write(
-                root,
-                self._BASELINE,
-                """
-                [giant_file_ratchet]
-                "src/services/discord/tmux_watcher.rs" = 1000
-                """,
-            )
-            hits = list(giant_file_ratchet.CHECK.runner(set()))
-        self.assertEqual(hits, [])
-
-    def test_inherited_overage_growth_warns_and_check_passes(self) -> None:
-        import giant_file_progress as progress
-        from ratchet_admission import AdmissionAudit
-
-        path = "src/giant.rs"
-        for prior, current in ((1250, 1250), (1250, 1249), (1250, 1251), (999, 1000)):
-            with self.subTest(prior=prior, current=current), _FakeSrcTree({
-                    path: "fn x() {}\n" * current,
-                    self._BASELINE: f'[giant_file_ratchet]\n"{path}" = 1200\n',
-                    **self._HISTORY,
-            }), mock.patch.object(giant_file_ratchet, "audit_repository_admissions",
-                                  return_value=AdmissionAudit((), (), "a" * 40)), \
-                    mock.patch.object(progress, "archive"), \
-                    mock.patch.object(giant_files._INVENTORY, "giant_file_snapshot",
-                                      return_value={"modules": {path: prior}, "raw_modules": {path: prior}}), \
-                    mock.patch.object(HARNESS, "load_check_specs", return_value=[giant_file_ratchet.CHECK]), \
-                    mock.patch.object(HARNESS, "load_allowlist", return_value={}), \
-                    mock.patch.object(sys, "stdout"), mock.patch.object(sys, "stderr"):
-                self.assertEqual(HARNESS.main(["--check"]), 0)
+    PLANNING_INPUTS = {
+        "scripts/giant_file_registry.toml": "grandfathered=[]\ngrandfathered_baseline_paths=[]\n",
+        "scripts/giant_file_issue_metadata.json": json.dumps({
+            "schema_version": 2, "issues": [], "refreshed_at": "2026-11-01T00:00:00Z",
+            "ratchets": {"closed_deadline_entries": 0, "transition_list_entries": 0},
+        }),
+        "scripts/giant_file_closed_issue_transition_list.txt": "",
+    }
 
     def test_allowlist_suppresses(self) -> None:
-        over = "fn x() {}\n" * (giant_files.THRESHOLD + 50)
-        with _FakeSrcTree({"src/services/discord/tmux_watcher.rs": over, **self._HISTORY}) as root:
-            _write(
-                root,
-                self._BASELINE,
-                """
-                [giant_file_ratchet]
-                "src/services/discord/tmux_watcher.rs" = 1000
-                """,
-            )
-            hits = list(
-                giant_file_ratchet.CHECK.runner(
-                    {"src/services/discord/tmux_watcher.rs"}
-                )
-            )
-        self.assertEqual(hits, [])
+        path = "src/giant.rs"
+        with _LayerSrcTree({path: "", **self.PLANNING_INPUTS}) as root:
+            _write(root, path, "fn x() {}\n" * (giant_files.THRESHOLD + 50))
+            self.assertEqual(_files(giant_file_ratchet.CHECK.runner(set())), {path})
+            self.assertEqual(list(giant_file_ratchet.CHECK.runner({path})), [])
 
 
 def _residue_body(prod_lines: int, test_lines: int) -> str:
@@ -516,20 +385,19 @@ class RouteSrpCheck(unittest.TestCase):
             return json!({"ok": true});
         }
         """
-        clean_body = """
-        async fn handler() {
-            return json!({"ok": true});
-        }
-        """
+        boundary = body.replace("crate::services::", "crate::/* x */services::")
         with _FakeSrcTree(
             {
                 "src/server/routes/dirty.rs": body,
-                "src/server/routes/clean.rs": clean_body,
+                "src/server/routes/boundary.rs": boundary,
+                "src/server/routes/clean.rs": 'fn h() { json!({"ok": true}) }',
                 "src/server/mod.rs": body,  # not in routes/ -> ignored
             }
-        ):
+        ), mock.patch.object(route_srp, "strip_rust_comments",
+                             wraps=route_srp.strip_rust_comments) as strip:
             hits = list(route_srp.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/server/routes/dirty.rs"})
+        self.assertEqual(_files(hits), {"src/server/routes/dirty.rs", "src/server/routes/boundary.rs"})
+        self.assertEqual(strip.call_count, 2)
 
     def test_baseline_gate_allows_committed_file_counts(self) -> None:
         body = """
@@ -936,6 +804,42 @@ class ServiceServerBackflowRegressionCheck(unittest.TestCase):
 
 
 class DirectDiscordSendsCheck(unittest.TestCase):
+    def test_only_strips_candidates_and_preserves_diagnostics(self) -> None:
+        direct = (
+            "fn notify() {\n"
+            "    // ch.edit_message(&http, payload);\n"
+            "    ch.send_message(&http, payload);\n"
+            "}\n"
+        )
+        split_method = "fn update() {\n    Http::edit_/**/message(&http, payload);\n}\n"
+        with _FakeSrcTree({
+            "src/services/no_candidate.rs": "fn render() {}\n",
+            "src/services/agents.rs": direct,
+            "src/services/status.rs": split_method,
+        }), mock.patch.object(
+            direct_discord_sends, "strip_rust_comments", wraps=common.strip_rust_comments,
+        ) as strip_comments:
+            hits = list(direct_discord_sends.CHECK.runner(set()))
+
+        self.assertEqual(
+            hits,
+            [
+                common.Finding(
+                    "direct_discord_sends", "error", "src/services/agents.rs", 3,
+                    "direct Discord send/edit call: `.send_message(`",
+                    {"allowlist_key": "src/services/agents.rs#direct_discord_sends:819a78c75e54ecf9"},
+                ),
+                common.Finding(
+                    "direct_discord_sends", "error", "src/services/status.rs", 2,
+                    "direct Discord send/edit call: `Http::edit_message`",
+                    {"allowlist_key": "src/services/status.rs#direct_discord_sends:6d9b36638d559fef"},
+                ),
+            ],
+        )
+        self.assertCountEqual(
+            strip_comments.call_args_list, [mock.call(direct), mock.call(split_method)],
+        )
+
     def test_flags_direct_send_outside_outbound(self) -> None:
         outside = """
         async fn notify(http: Arc<Http>, ch: ChannelId) {
@@ -1056,6 +960,69 @@ class FooterViewWritesCheck(unittest.TestCase):
             hits = list(footer_view_writes.CHECK.runner(set()))
         self.assertEqual(hits, [])
 
+    def test_masks_test_modules_only_in_files_with_footer_call_candidates(self) -> None:
+        unrelated = """
+        pub fn unrelated() -> u32 {
+            1
+        }
+
+        #[cfg(test)]
+        mod tests {
+            #[test]
+            fn noop() {}
+        }
+        """
+        test_only = """
+        pub fn product() {}
+
+        #[cfg(test)]
+        mod tests {
+            fn exercise() {
+                register_completion_footer_target(owner, target);
+            }
+        }
+        """
+        wrapped_product = """
+        pub fn product(owner: Owner, target: Target) {
+            let _ = register_completion_footer_target
+                (owner, target);
+        }
+        """
+        masked: list[str] = []
+        real_mask = footer_view_writes._strip_cfg_test_modules
+
+        def recording_mask(text: str) -> str:
+            masked.append(text)
+            return real_mask(text)
+
+        with _FakeSrcTree(
+            {
+                "src/services/unrelated.rs": unrelated,
+                "src/services/test_only.rs": test_only,
+                "src/services/wrapped_product.rs": wrapped_product,
+            }
+        ), mock.patch.object(
+            footer_view_writes, "_strip_cfg_test_modules", recording_mask
+        ):
+            hits = list(footer_view_writes.CHECK.runner(set()))
+            allowlisted = list(
+                footer_view_writes.CHECK.runner({hits[0].extra["allowlist_key"]})
+            )
+
+        self.assertFalse(any("fn unrelated()" in text for text in masked))
+        self.assertEqual(
+            [(hit.file, hit.line, hit.message) for hit in hits],
+            [
+                (
+                    "src/services/wrapped_product.rs",
+                    2,
+                    "completion-footer registry access outside reconciler: "
+                    "`register_completion_footer_target\n        (`",
+                )
+            ],
+        )
+        self.assertEqual(allowlisted, [])
+
 
 class ManualJsonMappingCheck(unittest.TestCase):
     def test_flags_serde_json_value_try_get(self) -> None:
@@ -1068,6 +1035,37 @@ class ManualJsonMappingCheck(unittest.TestCase):
             hits = list(manual_json_mapping.CHECK.runner(set()))
         self.assertEqual(_files(hits), {"src/db/queries.rs"})
         self.assertEqual(len(hits), 2)
+
+    def test_skips_comment_analysis_for_files_without_candidates(self) -> None:
+        files = {
+            "src/db/plain.rs": "fn plain() -> i64 { 1 }\n",
+            "src/db/split.rs": (
+                "fn a() {}\n"
+                "let raw = row./* note */try_get::<serde_json::Value, _>(\"d\")?;\n"
+            ),
+            "src/db/direct.rs": (
+                "fn b() {}\n"
+                "fn c() {}\n"
+                "let raw = row.try_get::<Json<T>, _>(\"p\")?;\n"
+            ),
+        }
+        stripped: list[str] = []
+        real_strip = manual_json_mapping.strip_rust_comments
+
+        def counting_strip(text: str) -> str:
+            stripped.append(text)
+            return real_strip(text)
+
+        with _FakeSrcTree(files), mock.patch.object(
+            manual_json_mapping, "strip_rust_comments", counting_strip
+        ):
+            hits = list(manual_json_mapping.CHECK.runner(set()))
+        self.assertEqual(
+            [(f.file, f.line) for f in hits],
+            [("src/db/direct.rs", 3), ("src/db/split.rs", 2)],
+        )
+        self.assertNotIn(files["src/db/plain.rs"], stripped)
+        self.assertEqual(len(stripped), 2)
 
 
 class LimitClampDuplicationCheck(unittest.TestCase):
@@ -1121,23 +1119,46 @@ class LimitClampDuplicationCheck(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
+class DiscordChannelStorePathCheck(unittest.TestCase):
+    """#8705: the three per-channel Discord stores share one path layout."""
+
+    def test_channel_store_path_defined_once(self) -> None:
+        discord = REPO_ROOT / "src" / "services" / "discord"
+        definers = sorted(
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in discord.rglob("*.rs")
+            if "fn channel_file_path_in_root(" in path.read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            definers, ["src/services/discord/runtime_store/channel_store_path.rs"]
+        )
+        for store in (
+            "abandon_request_store",
+            "status_panel_orphan_store",
+            "status_panel_singleton_store",
+        ):
+            text = (discord / f"{store}.rs").read_text(encoding="utf-8")
+            self.assertIn("runtime_store::channel_store_path::", text, store)
+            self.assertNotIn("fn provider_dir_in_root(", text, store)
+
+
 class GitSubprocessCheck(unittest.TestCase):
     def test_flags_git_command_outside_services_git(self) -> None:
-        body = """
-        let out = Command::new("git").args(["status"]).output()?;
-        """
-        clean = """
-        let _ = Command::new("ls").output();
-        """
-        with _FakeSrcTree(
-            {
-                "src/services/maintenance/foo.rs": body,
-                "src/services/git/runner.rs": body,  # exempt by path
-                "src/services/other.rs": clean,
-            }
-        ):
+        direct, split = "src/services/maintenance/foo.rs", "src/services/bar.rs"
+        body = 'let out = Command::new("git").args(["status"]).output()?;'
+        clean = 'let _ = Command::new("ls").output();'
+        files = {
+            direct: body,
+            "src/services/git/runner.rs": body,
+            "src/services/other.rs": clean,
+            split: 'fn run() {\n    Command::new("g/**/it").output();\n}',
+        }
+        with _FakeSrcTree(files), mock.patch.object(
+            git_subprocess, "strip_rust_comments", wraps=common.strip_rust_comments
+        ) as strip:
             hits = list(git_subprocess.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/services/maintenance/foo.rs"})
+        self.assertNotIn(mock.call(clean), strip.call_args_list)
+        self.assertEqual([(h.file, h.line) for h in hits], [(split, 2), (direct, 1)])
 
 
 class LegacySqliteCheck(unittest.TestCase):
@@ -1197,23 +1218,23 @@ class LegacySqliteCheck(unittest.TestCase):
 
 class SourceOfTruthAliasCheck(unittest.TestCase):
     def test_flags_writes_to_alias_paths(self) -> None:
-        body = """
-        let path = repo_root.join("ARCHITECTURE.md");
-        std::fs::write(&path, contents)?;
-        """
-        clean = """
-        let path = repo_root.join("ARCHITECTURE.md");
-        let _ = std::fs::read_to_string(&path);
-        """
-        with _FakeSrcTree(
-            {
-                "src/services/agents.rs": body,
-                "src/services/agents_clean.rs": clean,
-                "src/runtime_layout/sync.rs": body,  # exempt
-            }
-        ):
+        body = 'let path = repo_root.join("ARCHITECTURE.md");\nstd::fs::write(&path, contents)?;\n'
+        plain = "std::fs::write(&path, contents)?;\n"
+        split = 'let a = 1;\nstd::fs::write("docs/ARCHITECTURE/* x */.md", contents)?;\n'
+        clean = body.replace("std::fs::write", "std::fs::read_to_string")
+        files = {"src/services/agents.rs": body, "src/services/plain.rs": plain}
+        files |= {"src/services/split.rs": split, "src/services/agents_clean.rs": clean}
+        files["src/runtime_layout/sync.rs"] = body
+        strip = mock.Mock(side_effect=common.strip_rust_comments)
+        patch_strip = mock.patch.object(source_of_truth_alias, "strip_rust_comments", strip)
+        with _FakeSrcTree(files), patch_strip:
             hits = list(source_of_truth_alias.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/services/agents.rs"})
+        self.assertNotIn(mock.call(plain), strip.call_args_list)
+        self.assertEqual(strip.call_count, 3)
+        self.assertEqual(
+            [(h.file, h.line) for h in hits],
+            [("src/services/agents.rs", 1), ("src/services/split.rs", 2)],
+        )
 
 
 class HarnessCli(unittest.TestCase):
@@ -1434,20 +1455,16 @@ class HarnessCli(unittest.TestCase):
 
     def test_check_mode_warns_on_undocumented_new_giant(self) -> None:
         big = "fn x() {}\n" * (giant_files.THRESHOLD + 5)
-        # A git fixture would switch the giant ratchet to its base comparison; this case pins the
-        # frozen-baseline path, so it stays outside git and leaves the git-based layer gate out.
-        specs = [spec for spec in HARNESS.load_check_specs() if spec.key != "module_layers"]
-        with _LayerSrcTree({"src/new_giant.rs": big,
-                           GiantFileRatchetCheck._BASELINE: "[giant_file_ratchet]\n",
-                           **GiantFileRatchetCheck._HISTORY}, git_main=False) as root:
+        with _LayerSrcTree({"src/new_giant.rs": "", **GiantFileRatchetCheck.PLANNING_INPUTS}) as root:
+            _write(root, "src/new_giant.rs", big)
             allowlist = root / "empty.toml"
             allowlist.write_text("", encoding="utf-8")
             with mock.patch.object(sys, "stdout", new=mock.MagicMock()), mock.patch.object(
                 sys, "stderr", new=io.StringIO()
-            ), mock.patch.object(HARNESS, "load_check_specs", return_value=specs):
+            ):
                 rc = HARNESS.main(["--check", "--format", "json", "--allowlist", str(allowlist)])
                 self.assertIn("warning `giant_file_ratchet` src/new_giant.rs", sys.stderr.getvalue())
-                self.assertIn("+1005 production lines", sys.stderr.getvalue())
+                self.assertIn("new giant: +1005 raw lines", sys.stderr.getvalue())
         self.assertEqual(rc, 0)
 
     def test_operational_guards_still_block_real_fixtures(self) -> None:
@@ -1548,7 +1565,7 @@ class HarnessCli(unittest.TestCase):
 
 class ModuleLayersCheck(unittest.TestCase):
     def test_all_module_layer_suites_are_registered_in_ci(self):
-        script = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text("utf-8")
+        script = registry_text(REPO_ROOT)
         invocation = next(line for line in script.splitlines()
                           if '-m unittest tests.test_audit_maintainability ' in line)
         selected = set(invocation.split())
@@ -2585,6 +2602,28 @@ class HarnessRunSharingTest(unittest.TestCase):
                         self.assertEqual(self._run(specs, jobs=3), self._run(specs, jobs=1))
             finally:
                 sys.path.remove(tmp)
+
+    def test_audit_shares_rust_line_splits_and_preserves_both_findings(self) -> None:
+        files = {
+            "src/giant.rs": _residue_body(1000, 1),
+            "src/residue.rs": _residue_body(120, 500),
+        }
+        paths_by_body = {body: path for path, body in files.items()}
+        with _FakeSrcTree(files), mock.patch.object(
+            giant_files._INVENTORY, "split_prod_test_lines",
+            wraps=giant_files._INVENTORY.split_prod_test_lines,
+        ) as split:
+            findings, _ = HARNESS.run_all([giant_files.CHECK, parent_test_residue.CHECK], {})
+
+        self.assertEqual(
+            [(hit.file, hit.extra["loc"]) for hit in findings["giant_files"]],
+            [("src/giant.rs", "1000")],
+        )
+        self.assertEqual(
+            [(hit.file, hit.extra) for hit in findings["parent_test_residue"]],
+            [("src/residue.rs", {"prod": "120", "test": "503", "raw": "623", "ratio": "4.19"})],
+        )
+        self.assertCountEqual([paths_by_body[call.args[0]] for call in split.call_args_list], files)
 
     def test_run_cache_hands_out_copies_and_expires_with_the_run(self) -> None:
         big = "fn x() {}\n" * (giant_files.THRESHOLD + 1)

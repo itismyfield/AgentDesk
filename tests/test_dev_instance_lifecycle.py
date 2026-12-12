@@ -11,6 +11,7 @@ from pathlib import Path
 import queue
 import resource
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -319,6 +320,67 @@ sys.exit({exit_code})
         with lease.acquire(self.root, self.fixture.instance_id):
             pass
 
+    def test_umask_0002_build_runs_from_an_owned_0755_copy_with_a_payload_accepted_image(self):
+        digest = self.binary_fixture()
+        self.binary.chmod(0o775)
+        launched = []
+        def spawn(argv, **kwargs):
+            image = Path(argv[0])
+            with image.open('rb') as source:
+                launched.append((image, stat.S_IMODE(image.stat().st_mode),
+                                 lifecycle.identity.run_payload(self.manifest, source, digest, [])))
+            return subprocess.Popen(argv, **kwargs)
+        self.assertEqual(self.supervise(digest, spawn=spawn)["status"], "STOPPED")
+        [(image, mode, payload)] = launched
+        self.assertEqual((image, mode), (self.root / "runtime/agentdesk", 0o755))
+        self.assertEqual(payload["binary"]["sha256"], digest)
+        self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux verified executable")
+    def test_linux_verified_up_runs_umask_0002_copy_by_its_pinned_fd(self):
+        from scripts.dev_instance import identity, keeper
+        digest = self.binary_fixture()
+        script = self.binary.read_bytes()
+        self.binary.unlink()
+        previous = os.umask(0o002)
+        try:
+            with os.fdopen(os.open(self.binary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o777), "wb") as output:
+                output.write(script)
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
+        process = mock.Mock()
+        process.wait.return_value = 0
+        ready = {"state": "RUNNING", "sockets": {}}
+        closed = {"state": "STOPPED", "known_resources_closed": True}
+
+        def spawn(argv, **kwargs):
+            run = json.loads(kwargs["env"][identity.RUN_ENV])["binary"]
+            image = Path(argv[0])
+            self.assertEqual(image, self.root / "runtime/agentdesk")
+            self.assertIn(run["fd"], kwargs["pass_fds"])
+            self.assertEqual(stat.S_IMODE(image.stat().st_mode), 0o755)
+            self.assertTrue(os.path.samestat(image.stat(), os.fstat(run["fd"])))
+            image.rename(image.with_suffix(".saved"))
+            self.assertTrue(os.path.exists(kwargs.get("executable", argv[0])))
+            with subprocess.Popen(argv, **kwargs) as child:
+                child.wait(timeout=5)
+            return child
+
+        with (
+            mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
+            mock.patch.object(identity, "probe", return_value=[]),
+            mock.patch("scripts.dev_instance.manifest.resource_spec", return_value={"startup_timeout": 1, "stop_grace": .1}),
+            mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
+            mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
+            mock.patch.object(keeper, "send"),
+            mock.patch.object(identity, "wait_health", return_value={"live_ready": True}),
+        ):
+            result = self.supervise(digest, spawn=spawn, resources={})
+        self.assertEqual((result["status"], result["verified"], result["child_exit"]), ("STOPPED", True, 0))
+        self.assertEqual(json.loads((self.root / "child-capture.json").read_text())["argv"], ["dcserver"])
+        self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
+
     def test_bounds_and_source_mismatch_refuse_before_spawn_or_lease(self):
         digest = self.binary_fixture()
         variants = [{"max_gateway": 2}, {"max_gateway": True}, {"wall_timeout": 0},
@@ -617,19 +679,21 @@ class ResourceFixture(unittest.TestCase):
         git("config", "user.email", "resource@example.invalid")
         git("config", "commit.gpgsign", "false")
         (self.worktree / "fixture").write_text("synthetic resource declaration\n")
-        git("add", "fixture")
+        (self.worktree / "policies").mkdir()
+        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
+        git("add", "fixture", "policies")
         git("commit", "-qm", "resource fixture")
         self.instance_id = str(uuid.uuid4())
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
         self.root = Path(self.manifest["root"])
-        config = self.root / "herdr-home/config.toml"
+        config = self.root / "herdr-home/.config/herdr/config.toml"
         os.utime(config, (time.time() - 3, time.time() - 3))
         fake = self.scratch / "fake-resource"
         fake.write_text("#!/bin/sh\nexit 71\n")
         fake.chmod(0o700)
         self.spec = dict(postgres_bin=str(fake), initdb_bin=str(fake), psql_bin=str(fake),
                          herdr_bin=str(fake), startup_timeout=20, stop_grace=5,
-                         max_aux=2, pg_pool=4, pg_reserve=1)
+                         max_aux=3, pg_pool=4, pg_reserve=1)
 
     def owner(self, **kwargs):
         return resources.ResourceOwner(self.manifest, self.spec, time.monotonic() + 40, **kwargs)
@@ -743,6 +807,16 @@ class ResourceAuthorityTests(ResourceFixture):
                 owner.start()
         spawn.assert_not_called()
 
+    def test_instance_without_tmux_on_its_path_owns_no_tmux_server(self):
+        owner = self.owner()
+        owner._startup = owner.deadline
+        with mock.patch.object(resources.shutil, "which", return_value=None) as which, \
+                mock.patch.object(subprocess, "Popen") as spawn:
+            owner._start_tmux()
+        which.assert_called_once_with("tmux", path=owner.environment["PATH"])
+        spawn.assert_not_called()
+        self.assertEqual((owner.items, owner.tmux), ([], {}))
+
     def test_unreaped_handle_is_retained_as_pending(self):
         owner = self.owner()
         child = mock.Mock()
@@ -792,7 +866,7 @@ class ResourceAuthorityTests(ResourceFixture):
         digest = fixture.binary_fixture()
         fake = str(fixture.binary)
         spec = dict(postgres_bin=fake, initdb_bin=fake, psql_bin=fake, herdr_bin=fake,
-                    startup_timeout=.1, stop_grace=.1, max_aux=2, pg_pool=4, pg_reserve=1)
+                    startup_timeout=.1, stop_grace=.1, max_aux=3, pg_pool=4, pg_reserve=1)
         parent, peer = socket.socketpair()
         peer.close()
         process = mock.Mock()

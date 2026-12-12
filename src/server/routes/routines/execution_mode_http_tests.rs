@@ -1,13 +1,16 @@
-//! Routine handlers refuse explicit execution modes before any row is written.
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{attach_routine, patch_routine};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use super::{attach_routine, get_routine, patch_routine, resume_routine, run_routine_now};
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
+use crate::services::routines::execution_mode::{
+    ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
+};
+use crate::services::routines::store::{NewRoutine, RoutineStore};
 
 async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
     sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r ORDER BY id")
@@ -17,7 +20,7 @@ async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
+async fn unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
@@ -38,12 +41,7 @@ async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
     let routine_id = created["routine"]["id"].as_str().unwrap().to_string();
     let before = rows(&pool).await;
 
-    for mode in [
-        json!("headless"),
-        json!("thread"),
-        json!("channel"),
-        json!("script"),
-    ] {
+    for mode in ["thread", "channel"] {
         let body = json!({"script_ref": "other.js", "execution_mode": mode});
         let refused = attach_routine(
             State(state.clone()),
@@ -53,13 +51,7 @@ async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
         .expect_err("explicit mode attach");
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{mode}");
     }
-    for mode in [
-        json!("headless"),
-        json!("thread"),
-        json!("channel"),
-        json!("script"),
-        Value::Null,
-    ] {
+    for mode in [json!("thread"), json!("channel"), Value::Null] {
         let body = json!({"name": "renamed", "execution_mode": mode});
         let refused = patch_routine(
             State(state.clone()),
@@ -71,6 +63,35 @@ async fn explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg() {
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{mode}");
     }
     assert_eq!(rows(&pool).await, before, "refused requests must not write");
+
+    let store = crate::services::routines::RoutineStore::new_with_timezone_and_checkpoint_limit(
+        std::sync::Arc::new(pool.clone()),
+        "UTC",
+        4096,
+    );
+    for body in [
+        json!({"script_ref": "headless.js", "execution_mode": "headless"}),
+        json!({"name": "report", "execution_mode": "script",
+               "runner": {"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"}}),
+    ] {
+        let (status, _, Json(created)) = attach_routine(
+            State(state.clone()),
+            Json(serde_json::from_value(body.clone()).unwrap()),
+        )
+        .await
+        .expect("available explicit mode");
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        let claimed = store.claim_run_now(id).await.unwrap().expect("claim");
+        let mode: Option<String> = sqlx::query_scalar(
+            "SELECT run_spec ->> 'execution_mode' FROM routine_runs WHERE id = $1",
+        )
+        .bind(&claimed.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(mode, body["execution_mode"].as_str().map(str::to_string));
+    }
 
     pool.close().await;
     db.drop().await;
@@ -551,6 +572,228 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
     db.drop().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_quiet_until_pg() {
+    check_window_settlement(false).await;
+    check_window_settlement(true).await;
+}
+
+#[cfg(unix)]
+async fn check_window_settlement(empty_response: bool) {
+    use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+    use crate::services::discord::{health, runtime_store};
+    use crate::services::routines::agent_executor::{
+        owner_hook_tests::{OWNER, ReservedStart, STARTS},
+        test_access::bind_observer,
+    };
+    use crate::services::routines::{CHECK_NOW, poll_agent_turns};
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::ChannelId;
+    use std::{cell::RefCell, os::unix::fs::PermissionsExt};
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let generation = runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "5").unwrap();
+    health::runtime_registry::install_owner_actor();
+    let channel = ChannelId::new(78595002 + u64::from(empty_response));
+    let owner = ChannelMailboxRegistry::default().handle(channel);
+    owner
+        .v2_adopt(
+            runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join("quiet-owner.json"),
+            "conditional-quiet".into(),
+        )
+        .await
+        .unwrap();
+
+    let check = root.path().join("check.sh");
+    std::fs::write(
+        &check,
+        "#!/bin/sh\nprintf 'check\\n' >> calls\nprintf alert-A\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let calls =
+        || std::fs::read_to_string(root.path().join("calls")).map_or(0, |log| log.lines().count());
+    std::fs::write(root.path().join("quiet.js"), r#"
+        agentdesk.routines.register({
+            name: "quiet", metadata: {check: {entrypoint: "check.sh",
+                window: {days: ["Mon", "Tue"], start: "09:00", end: "17:00"},
+                oncePerWindow: true}},
+            tick(ctx) {
+                if (ctx.trigger?.exitCode !== 0) throw new Error("check failed");
+                const seen = ctx.trigger.stdout;
+                if (seen === ctx.checkpoint?.seen) return {action: "skip", reason: "same_detection"};
+                return {action: "agent", prompt: seen, checkpoint: {seen}};
+            }
+        });
+    "#).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('quiet-agent', 'Quiet', 'claude', $1)")
+        .bind(channel.to_string()).execute(&pool).await.unwrap();
+    let state = || conditional_state(pool.clone(), root.path());
+    let executor = super::helpers::routine_agent_executor(&state()).unwrap();
+    let store = super::helpers::routine_store(&state()).unwrap();
+    let app = conditional_router(state());
+    let peer = "100.64.0.1:1";
+    let (status, _, created) = conditional_request(
+        &app, "POST", "/api/routines", peer,
+        r#"{"script_ref":"quiet.js","agent_id":"quiet-agent","execution_strategy":"persistent","schedule":"@every 3600s","next_due_at":"2000-01-01T00:00:00Z"}"#,
+    ).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    let manual = format!("{path}/run-now");
+    let monday = "2025-01-06T00:00:00Z";
+    let run_now = |now: &str| {
+        CHECK_NOW.scope(
+            now.parse().unwrap(),
+            conditional_request(&app, "POST", &manual, peer, ""),
+        )
+    };
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_dir(root.path()).unwrap();
+    let roots = [root.path().into()];
+    let runs = CHECK_NOW
+        .scope(
+            "2025-01-05T00:00:00Z".parse().unwrap(),
+            run_due_tick(&store, &loader, &roots, None, None, 1, false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        calls(),
+        0,
+        "Sunday in KST must never start the check process"
+    );
+    assert_eq!(runs[0].status, "skipped");
+
+    let turn = health::reserve_headless_agent_turn(channel)
+        .turn_id()
+        .to_string();
+    let (status, _, fired) = OWNER
+        .scope(
+            owner.clone(),
+            STARTS.scope(
+                RefCell::new(
+                    [Some(ReservedStart {
+                        turn_id: turn.clone(),
+                        channel: channel.get(),
+                    })]
+                    .into(),
+                ),
+                run_now(monday),
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{fired}");
+    assert_eq!(fired["outcome"]["action"], "agent");
+    assert_eq!(fired["outcome"]["status"], "running");
+    assert_eq!(calls(), 1);
+    let running = store.list_running_agent_runs(10).await.unwrap();
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].turn_id.as_deref(), Some(turn.as_str()));
+    owner.v2_arm_head_for_tests("quiet-attempt").await.unwrap();
+    assert!(
+        bind_observer(&store, &running[0], &owner, "quiet-attempt", None)
+            .await
+            .unwrap()
+    );
+    if empty_response {
+        sqlx::query(
+            "INSERT INTO agent_quality_event (source_event_id, correlation_id, event_type, payload)
+                     VALUES ($1, $1, 'turn_error', $2)",
+        )
+        .bind(&turn)
+        .bind(json!({"details": {"outcome": "empty_response"}}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    } else {
+        assert!(
+            persist_turn_db(
+                Some(&pool),
+                PersistSessionTranscript {
+                    turn_id: &turn,
+                    session_key: None,
+                    channel_id: None,
+                    agent_id: Some("quiet-agent"),
+                    provider: Some("claude"),
+                    dispatch_id: None,
+                    user_message: "alert-A",
+                    assistant_message: "Alert handled",
+                    events: &[],
+                    duration_ms: None,
+                    turn_started_at_millis: None,
+                }
+            )
+            .await
+            .unwrap()
+        );
+    }
+    let settled = OWNER
+        .scope(owner, poll_agent_turns(&store, &executor, 10, false))
+        .await
+        .unwrap();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].status, "succeeded");
+
+    let (status, _, quiet) = run_now("2025-01-06T07:59:59Z").await;
+    assert_eq!(status, StatusCode::OK, "{quiet}");
+    let (same_window_reason, same_window_calls, saved_end) = if empty_response {
+        ("same_detection", 2, Value::Null)
+    } else {
+        ("quiet_until", 1, json!("2025-01-06T08:00:00Z"))
+    };
+    assert_eq!(
+        quiet["outcome"]["result_json"]["reason"],
+        same_window_reason
+    );
+    assert_eq!(calls(), same_window_calls);
+
+    let reopened = conditional_router(state());
+    let (_, _, reloaded) = conditional_request(&reopened, "GET", &path, peer, "").await;
+    let checkpoint = &reloaded["routine"]["checkpoint"];
+    assert_eq!(checkpoint["seen"], "alert-A");
+    assert_eq!(checkpoint["$adk"]["quiet_until"], saved_end);
+    let after_reload = same_window_calls + usize::from(empty_response);
+    for (now, reason, count) in [
+        ("2025-01-06T07:59:59Z", same_window_reason, after_reload),
+        ("2025-01-06T08:00:00Z", "check_window_closed", after_reload),
+        ("2025-01-07T00:00:00Z", "same_detection", after_reload + 1),
+    ] {
+        let (status, _, result) = CHECK_NOW
+            .scope(
+                now.parse().unwrap(),
+                conditional_request(&reopened, "POST", &manual, peer, ""),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["outcome"]["result_json"]["reason"], reason);
+        assert_eq!(calls(), count, "{now}");
+    }
+    let (_, _, history) =
+        conditional_request(&reopened, "GET", &format!("{path}/runs"), peer, "").await;
+    assert_eq!(
+        history["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|run| run["turn_id"].is_string())
+            .count(),
+        1
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test]
 async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_available_pg() {
     use crate::services::discord::{health, runtime_store};
@@ -761,6 +1004,303 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
     )
     .await;
     assert_eq!(updated["routine"]["checkpoint"], json!({"count":1}));
+    pool.close().await;
+    db.drop().await;
+}
+
+async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) {
+    use super::{
+        delete_routine, detach_routine, kill_routine_session, pause_routine, reset_routine_session,
+        resume_routine,
+    };
+    let (s, p) = (State(state.clone()), Path(id.to_string()));
+    let ok = |Json(body)| (StatusCode::OK, Json(body));
+    let result = match name {
+        "pause" => pause_routine(s, p).await.map(ok),
+        "resume" => resume_routine(s, p, Json(Default::default())).await.map(ok),
+        "resume_at" => {
+            let due = json!({"next_due_at": "2999-01-01T00:00:00Z"});
+            let body = Json(serde_json::from_value(due).unwrap());
+            resume_routine(s, p, body).await.map(ok)
+        }
+        "detach" => detach_routine(s, p).await.map(ok),
+        "delete" => delete_routine(s, p, axum::http::HeaderMap::new(), None).await,
+        "reset" => reset_routine_session(s, p).await.map(ok),
+        "kill" => kill_routine_session(s, p).await.map(ok),
+        _ => unreachable!("{name}"),
+    };
+    let (status, Json(body)) = result.unwrap_or_else(|error| error.into_json_response());
+    (status, body)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = pg_route_state(pool.clone(), None);
+    let (_, _, Json(created)) = attach_routine(
+        State(state.clone()),
+        Json(serde_json::from_value(json!({"script_ref": "daily.js"})).unwrap()),
+    )
+    .await
+    .expect("attach");
+    let id = created["routine"]["id"].as_str().unwrap().to_string();
+    let rid = id.as_str();
+
+    let missing = "missing-routine";
+    let session = "routine {t} requires execution_strategy=persistent for session control";
+    let detached = "routine {t} must be detached before delete; current status is enabled";
+    for (name, target, status, error) in [
+        ("pause", missing, 404, "enabled routine {t} not found"),
+        ("resume", missing, 404, "paused routine {t} not found"),
+        (
+            "detach",
+            missing,
+            409,
+            "routine {t} is missing, already detached, or currently running",
+        ),
+        ("delete", missing, 404, "routine {t} not found"),
+        ("reset", missing, 404, "routine {t} not found"),
+        ("kill", missing, 404, "routine {t} not found"),
+        ("reset", rid, 409, session),
+        ("kill", rid, 409, session),
+        ("delete", rid, 409, detached),
+        ("pause", rid, 200, ""),
+        ("pause", rid, 200, ""),
+        (
+            "resume",
+            rid,
+            409,
+            "next_due_at required to resume schedule-less routine",
+        ),
+        ("resume_at", rid, 200, ""),
+        ("detach", rid, 200, ""),
+        ("delete", rid, 200, ""),
+    ] {
+        let (actual, body) = control(&state, name, target).await;
+        assert_eq!(actual.as_u16(), status, "{name} {target}: {body}");
+        let expected = match status {
+            200 => json!({"ok": true, "routine_id": target}),
+            _ => json!({
+                "code": if status == 404 { "not_found" } else { "conflict" },
+                "error": error.replace("{t}", target),
+            }),
+        };
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(&body[key], value, "{name} {target}: {body}");
+        }
+    }
+
+    let mut no_pool = state.clone();
+    no_pool.pg_pool = None;
+    for name in ["pause", "resume", "detach", "delete", "reset", "kill"] {
+        let (status, body) = control(&no_pool, name, &id).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
+        assert_eq!(body["code"], "database", "{name}: {body}");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+fn command_routine() -> NewRoutine {
+    NewRoutine {
+        agent_id: None,
+        fallback_agent_id: None,
+        max_retries: None,
+        script_ref: None,
+        name: "report".into(),
+        status: Some("paused".into()),
+        execution_strategy: "fresh".into(),
+        schedule: None,
+        next_due_at: None,
+        checkpoint: None,
+        discord_thread_id: None,
+        timeout_secs: None,
+    }
+}
+
+async fn get_view(state: &AppState, id: &str) -> Value {
+    let Json(body) = get_routine(State(state.clone()), Path(id.to_string()))
+        .await
+        .expect("GET routine");
+    body["routine"].clone()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = pg_route_state(pool.clone(), None);
+    let store =
+        RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(pool.clone()), "UTC", 4096);
+    let runner = RunnerSpec::Command {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "true".into()],
+        cwd: "/tmp".into(),
+    };
+    let definition = ExecutionDefinition {
+        mode: RoutineExecutionMode::Script,
+        runner,
+    };
+    let attached = store
+        .attach_routine_with_execution(command_routine(), Some(&definition), 3)
+        .await
+        .expect("command row is storable without a script_ref");
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT script_ref FROM routines WHERE id = $1")
+            .bind(&attached.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, None);
+
+    let view = get_view(&state, &attached.id).await;
+    assert_eq!(view["script_ref"], Value::Null, "{view}");
+    assert_eq!(view["execution_mode"], "script");
+    assert_eq!(
+        view["runner"],
+        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
+    );
+
+    let Json(_) = resume_routine(
+        State(state.clone()),
+        Path(attached.id.clone()),
+        Json(serde_json::from_value(json!({"next_due_at": "2030-01-01T00:00:00Z"})).unwrap()),
+    )
+    .await
+    .expect("a runnable command runner resumes");
+    assert_eq!(get_view(&state, &attached.id).await["status"], "enabled");
+
+    let Json(patched) = patch_routine(
+        State(state.clone()),
+        Path(attached.id.clone()),
+        Json(serde_json::from_value(json!({"execution_mode": "script"})).unwrap()),
+    )
+    .await
+    .expect("an omitted runner keeps the stored command runner");
+    assert_eq!(
+        patched["routine"]["runner"],
+        json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
+    );
+
+    let scripts = tempfile::tempdir().unwrap();
+    let runnable = conditional_state(pool.clone(), scripts.path());
+    let Json(ran) = run_routine_now(State(runnable), Path(attached.id.clone()))
+        .await
+        .expect("run-now runs a command runner through the common claim");
+    assert_eq!(ran["outcome"]["action"], "command", "{ran}");
+    assert_eq!(ran["outcome"]["status"], "succeeded", "{ran}");
+
+    for (id, mode, runner) in [
+        ("no-runner", None, None),
+        (
+            "quickjs-runner",
+            Some("thread"),
+            Some(r#"{"kind": "quickjs"}"#),
+        ),
+    ] {
+        let error = sqlx::query(
+            "INSERT INTO routines (id, script_ref, name, execution_strategy, execution_mode, runner)
+             VALUES ($1, NULL, 'x', 'fresh', $2, $3::jsonb)",
+        )
+        .bind(id)
+        .bind(mode)
+        .bind(runner)
+        .execute(&pool)
+        .await
+        .expect_err("only a command runner may omit script_ref");
+        assert!(
+            error
+                .to_string()
+                .contains("routines_script_ref_runner_check"),
+            "{id}: {error}"
+        );
+    }
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn quickjs_routine_view_bytes_are_unchanged_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = pg_route_state(pool.clone(), None);
+    sqlx::query(
+        "INSERT INTO routines (id, script_ref, name, status, execution_strategy, created_at, updated_at)
+         VALUES ('golden', 'daily.js', 'daily', 'enabled', 'fresh',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let expected = json!({
+        "agent_id": null, "checkpoint": null, "created_at": "2026-01-01T00:00:00Z",
+        "discord_thread_id": null, "effective_execution_mode": "thread",
+        "effective_provider": null, "execution_compatibility": "legacy_fresh",
+        "execution_mode": null, "execution_node": null, "execution_strategy": "fresh",
+        "fallback_agent_id": null, "headless_failure_notice_limit": 3, "id": "golden",
+        "in_flight_run_id": null, "last_result": null, "last_run_at": null, "max_retries": 0,
+        "model": null, "model_source": "inherited", "name": "daily", "next_due_at": null,
+        "pause_reason": null, "provider": null, "provider_source": "inherited",
+        "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
+        "script_ref": "daily.js", "status": "enabled", "timeout_secs": null,
+        "updated_at": "2026-01-01T00:00:00Z",
+    });
+    assert_eq!(
+        serde_json::to_string(&get_view(&state, "golden").await).unwrap(),
+        serde_json::to_string(&expected).unwrap()
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn malformed_command_runners_are_refused_with_422_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = pg_route_state(pool.clone(), None);
+    let cases = [
+        (
+            json!({"program": "sh", "args": [], "cwd": "/tmp"}),
+            "absolute path",
+        ),
+        (
+            json!({"program": "/bin/sh", "args": "-c true", "cwd": "/tmp"}),
+            "valid fields",
+        ),
+        (
+            json!({"program": "/bin/sh", "args": [], "cwd": "/no/such/dir"}),
+            "existing absolute directory",
+        ),
+    ];
+    for (mut runner, expected) in cases {
+        runner["kind"] = json!("command");
+        let body = json!({"name": "report", "execution_mode": "script", "runner": runner});
+        let refused = attach_routine(
+            State(state.clone()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+        .expect_err("malformed command runner");
+        assert_eq!(
+            refused.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{runner}"
+        );
+        assert!(
+            refused.message().contains(expected),
+            "{runner}: {}",
+            refused.message()
+        );
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM routines")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "refused requests must not write");
+
     pool.close().await;
     db.drop().await;
 }

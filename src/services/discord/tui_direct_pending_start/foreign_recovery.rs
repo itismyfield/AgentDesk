@@ -225,6 +225,21 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
     )
 }
 
+fn delivered_episode(
+    provider: &crate::services::provider::ProviderKind,
+    row: &super::super::inflight::InflightTurnState,
+) -> bool {
+    use super::super::outbound::completed_turn_ledger::read_ledger;
+    let Some(nonce) = row.turn_nonce.as_deref().filter(|nonce| !nonce.is_empty()) else {
+        return false;
+    };
+    read_ledger(provider, row.channel_id).is_some_and(|ledger| {
+        ledger.entries.iter().any(|entry| {
+            entry.user_msg_id == row.user_msg_id && entry.turn_nonce.as_deref() == Some(nonce)
+        })
+    })
+}
+
 async fn submit_committed_foreign_inflight_complete(
     shared: &Arc<SharedData>,
     provider: &crate::services::provider::ProviderKind,
@@ -253,7 +268,8 @@ async fn submit_committed_foreign_inflight_complete(
         .map(|id| id.get());
     let terminal_envelope_present =
         super::super::destructive_cancel_gate::terminal_envelope_present(provider, probe);
-    if !current.terminal_delivery_committed
+    if !(current.terminal_delivery_committed
+        || (terminal_envelope_present && delivered_episode(provider, &current)))
         || (!terminal_envelope_present && !restart_orphan_evidence)
         || !probe.pin.matches_state(&current)
         || mailbox_active_user_msg_id != probe.pin.mailbox_active_user_msg_id
@@ -393,7 +409,9 @@ async fn demote_stale_foreign_inflight(
         return ForeignRecovery::default();
     }
     let capture_offset = output_capture_offset(&state);
-    if committed_foreign_inflight_is_finalize_clearable(&state, record) {
+    if foreign_inflight_matches_session(&state, record)
+        && (state.terminal_delivery_committed || delivered_episode(&provider, &state))
+    {
         let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel)
             .await
             .active_user_message_id
@@ -408,7 +426,8 @@ async fn demote_stale_foreign_inflight(
         let relay_frontier = probe.relay_frontier;
         let terminal_envelope_present =
             super::super::destructive_cancel_gate::terminal_envelope_present(&provider, &probe);
-        let pane_ready_for_input = !terminal_envelope_present
+        let pane_ready_for_input = state.terminal_delivery_committed
+            && !terminal_envelope_present
             && restart_orphan_pane_ready_for_input(&provider, &state, &record.tmux_session_name);
         let restart_evidence = restart_orphan_evidence_at(
             &state,

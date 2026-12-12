@@ -2,6 +2,7 @@
 use super::*;
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::queue_io::input_owner;
+use crate::services::session_host;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,10 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(in super::super) fn execution_proof(name: &str, channel: u64) -> String {
     use crate::services::tmux_common as tc;
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-    let proof = tc::session_temp_path(name, "proof");
+    let proof = session_host::session_temp_path(name, "proof");
     fs::create_dir_all(std::path::Path::new(&proof).parent().unwrap()).unwrap();
     tc::write_tmux_owner_marker(name).unwrap();
-    tc::host_marker::record_tmux_host_marker(name);
+    session_host::record_tmux_host_marker(name);
     let kind = crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
     tc::write_tmux_runtime_kind_marker(name, kind).unwrap();
     let sid = uuid::Uuid::new_v4().to_string();
@@ -73,7 +74,7 @@ async fn join_native_turn(
         return None;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let rig = IntakeRig::build(
         channel,

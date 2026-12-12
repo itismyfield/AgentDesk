@@ -16,6 +16,8 @@
 
 ## 1. 공통 접점
 
+현재 운영 호출자는 `POST /api/decision`이다. §2의 소비자별 적용은 설계 제안이다.
+
 ### 1.1 책임과 코드 위치
 
 역할 이름은 `decision_gate`다. 공개 소비자 타입·설정·화면에 공급자 이름을 넣지 않는다. 여러 공급자를 고르는 프레임워크나 플러그인 계층은 만들지 않는다.
@@ -24,7 +26,7 @@
 |---|---|
 | `src/services/decision_gate/mod.rs` | 기동 1회 키 조회·메모리 보관·HTTP client·설치된 handle·응답 검증을 소유하는 `adapter(2)` |
 | `src/services/decision_gate/types.rs` | 질문·결과·안전 사유 enum, `vocabulary(0)` |
-| `src/config/decision_gate.rs` | serde 기본값·repo 키 정규화와 정책 DTO, `vocabulary(0)` |
+| `src/config/decision_gate.rs` | serde 기본값·정책 DTO, `vocabulary(0)` |
 | `src/services/decision_gate/policy.rs` | 설정 DTO와 Scope를 받는 순수 정책 투영 한 곳, `foundation(1)` |
 | `src/bootstrap.rs:68` | 기존 install 패턴으로 정책 소스와 메모리 키가 든 handle을 설치하는 최종 조립, `assembly(5)` |
 | 소비자별 작은 adapter | 질문 자료 수집·임계값·답 채택·원래 규칙으로의 폴백, `application(3)` |
@@ -37,7 +39,7 @@ handle은 기존 `src/bootstrap.rs:68`~`:79`의 `install_*` 패턴으로 기동 
 
 ### 1.2 입력·출력 계약
 
-한 호출은 텍스트 자료 하나와 닫힌 질문 하나다. 입력은 `scope={feature, repository?}`, `template_version`, `input_text`, 아래 `Question`이다. template은 소비자가 소유하며 자료 속 지시문은 판단 자료로만 취급하도록 질문에 적는다. 비밀값·환경 덤프는 입력에 넣지 않는다.
+한 호출은 텍스트 자료 하나와 닫힌 질문 하나다. 입력은 `scope={feature: Api}`, `template_version`, `input_text`, 아래 `Question`이다. template은 소비자가 소유하며 자료 속 지시문은 판단 자료로만 취급하도록 질문에 적는다. 비밀값·환경 덤프는 입력에 넣지 않는다.
 
 | 질문 | Rust 의미 | wire `questions.q` |
 |---|---|---|
@@ -63,7 +65,7 @@ enum DecisionValue {
 
 호출 반환형은 `DecisionAttempt { result: DecisionResult, observation: DecisionObservation }`으로 위 세 갈래를 그대로 보존한다. 작은 부가 진단 `DecisionObservation`에는 template_version·단조 시계 elapsed_ms·`input_tokens: Option<u64>`만 둔다. 토큰 수는 CLI와 같은 `usage.total_input_tokens`/`totalInputTokens`에서 읽고 누락·Off·결과 유실이면 `None`으로 둔다. 미확인을 0토큰 성공으로 만들지 않는다. 이 메타정보도 자동 로깅하지 않으며 루틴 소비자가 안전한 run 진단으로 투영한다.
 
-`OffReason`: `NotInstalled`, `MissingKey`, `GlobalDisabled`, `FeatureDisabled`, `RepositoryDisabled`, `PolicyUnavailable`. `NoAnswerReason`: `InvalidRequest`, `Timeout`, `Transport`, `Authentication`, `RateLimited`, `ProviderError`, `Blocked`, `MissingAnswer`, `InvalidResponse`, `ClientUnavailable`. 이들은 고정 enum이며 HTTP body·URL·오류 문자열을 담지 않는다.
+`OffReason`: `NotInstalled`, `MissingKey`, `GlobalDisabled`, `FeatureDisabled`, `PolicyUnavailable`. `NoAnswerReason`: `InvalidRequest`, `Timeout`, `Transport`, `Authentication`, `RateLimited`, `ProviderError`, `Blocked`, `MissingAnswer`, `InvalidResponse`, `ClientUnavailable`. 이들은 고정 enum이며 HTTP body·URL·오류 문자열을 담지 않는다.
 
 `Off`는 기능을 사용할 수 없는 설정/키 상태, `NoAnswer`는 활성화된 접점에서 사용할 수 있는 답을 얻지 못한 상태다. 둘 다 업무 오류로 처리하지 않고 호출자는 원래 규칙을 실행한다. 키 없음을 `NoAnswer`로 합치지 않는다. `availability(scope)`를 후보 수집 전에 사용하고 `decide`도 동일한 내부 `policy_for(scope)` 한 곳을 사용한다. 소비자는 scope만 전달하며 해석된 정책/deadline을 직접 전달할 수 없다. 따라서 off일 때는 GitHub 후보 조회도 0회다.
 
@@ -75,43 +77,36 @@ noul은 `answer=(noul>=0.5)`, `p_yes=noul`, 확률 map은 `true:noul, false:1−
 
 REST는 `POST https://generativelanguage.googleapis.com/v1beta/decisions`, 모델은 내부 상수 `gemini-decision-1`이다. body는 `{model,input:[{type:"text",text:input_text}],questions:{q:<위 표>}}`이며 `Content-Type: application/json`과 `x-goog-api-key` 헤더를 사용한다. query/URL/argv에 키를 붙이지 않는다. 근거는 CLI `:20`, `:69`, `:104`와 위 SDK 실측이다.
 
-판정 deadline은 공통 2초 상수가 아니라 **공유 정책 투영 함수가 feature별로 고르는 값**이다. 각 기능의 `deadline_ms`는 양수이며 공통 상한 5,000ms 이하여야 한다. 연결 timeout은 `min(1,000ms, 해당 deadline)`이며 전체 deadline을 늘리지 않는다.
+API 판정 deadline은 `decision_gate.features.api.deadline_ms`를 사용한다. 기본값은 5,000ms이고 허용 범위는 1~5,000ms다. 연결 timeout은 1,000ms이며 전체 deadline을 늘리지 않는다.
 
 | 소유 기능 | 판정 전체 deadline 기본값 | 근거·수용 조건 |
 |---|---|---|
-| `issue_duplicate` | 임시 5,000ms | 254+none에서 미실측. I의 큰 집합 10건 이상 표로 5초 이하 최종값을 확인 |
-| `host_assignment` | 2,000ms | S2b 3지선다 실측 942ms를 출발점으로 사용. p99 보장 아님 |
-| `routine_precheck` | 독립 설정값 2,000ms | S2b 상수를 공유하지 않음. 실제 수집 자료 크기의 수용 실측으로 확인 |
-| #8127 후보 GitHub 조회 | 별도 2,000ms | 접점 HTTP 예산과 별개. 임시 추가 대기 상한은 조회+판정 약 7초 |
 | 기동 키 조회 | 별도 8,000ms | 판정 요청/루틴 agent 완료 timeout에 합산하지 않음 |
 
-DNS/연결/전송/본문 수신·decode를 판정 전체 deadline에 포함하며 **재시도는 0회**다. 숨은 HTTP retry와 redirect를 끈다. deadline에 도달했거나 지난 답은 채택하지 않고 `NoAnswer(Timeout)`으로 반환한다. 401/403·429·5xx·차단·JSON 누락도 안전 enum으로 바꾼다. client 구성 실패는 기동 실패 대신 `NoAnswer(ClientUnavailable)`로 원래 규칙을 실행한다. 거대/잘못된 응답은 진입점에서 중단한다.
+DNS/연결/전송/본문 수신·decode와 대체 키 호출은 같은 판정 deadline에 포함한다. 첫 키에서 402·403·429 또는 키 인증 오류를 받으면 대체 키로 한 번 더 호출한다. HTTP 클라이언트의 자동 재시도와 redirect는 끈다. deadline에 도달했거나 지난 답은 채택하지 않고 `NoAnswer(Timeout)`으로 반환한다. 401/403·429·5xx·차단·JSON 누락도 안전 enum으로 바꾼다. client 구성 실패는 기동 실패 대신 `NoAnswer(ClientUnavailable)`로 원래 규칙을 실행한다. 거대/잘못된 응답은 진입점에서 중단한다.
 
-원래 동작이 멈추지 않는 것을 우선하며 사용자 확인·sleep·같은 요청 재전송을 접점에 넣지 않는다. S2b의 다음 스케줄러 판정과 #8127 명시 재호출은 별도 업무 요청이며 HTTP retry가 아니다. 큰 선택지에 작은 집합의 지연을 외삽하지 않는다.
+원래 동작이 멈추지 않는 것을 우선하며 접점에서 사용자 입력을 기다리거나 sleep을 호출하지 않는다. S2b의 다음 스케줄러 판정과 #8127 명시 재호출은 별도 업무 요청이며 HTTP retry가 아니다. 큰 선택지에 작은 집합의 지연을 외삽하지 않는다.
 
 ### 1.4 스위치·키·로그
 
-다음은 **신규 스키마 제안**이며 운영 설정을 읽은 값이 아니다. `Config`의 serde default 방식(`src/config.rs:69`)으로 구형 설정을 읽는다.
+설정을 생략하면 `Config`의 serde 기본값을 적용한다.
 
 | 설정 키 | 출발 기본값·의미 |
 |---|---|
 | `decision_gate.enabled` | true. 설치된 handle에 키가 없으면 이 값과 관계없이 Off |
-| `decision_gate.features.issue_duplicate.enabled` | true |
-| `decision_gate.features.host_assignment.enabled` | true. 기존 캠페인의 사용 스위치도 필요 |
-| `decision_gate.features.routine_precheck.enabled` | true. 루틴 자체 `prejudge.enabled`도 필요(생략 false) |
-| `decision_gate.features.<feature>.deadline_ms` | issue 5000 / host 2000 / routine 2000. 각각 독립 값, 공통 상한 5000 |
-| `decision_gate.repositories.<owner/repo>.enabled` | AgentDesk true, CookingHeart false, 미등록 false. 명시값 우선 |
+| `decision_gate.features.api.enabled` | true. `POST /api/decision` 스위치 |
+| `decision_gate.features.api.deadline_ms` | 5000. 판정 전체 기한(ms) |
 
-**투영의 단일 소유자.** `config::decision_gate`는 DTO·기본값·serde 정규화만 소유한다. repo 키는 설정 검증 때 ASCII 소문자로 바꾸고 정규화 후 중복 키가 있으면 거부한다. assembly는 `PolicySource = Fn() -> Option<DecisionGateConfig>`를 주입한다. 기본 source는 검증된 `config::snapshot()`(`src/config.rs:35`)에서 DTO만 복사하며 파일 fallback은 하지 않는다. 시험에서는 source만 fake로 교체한다.
+**투영의 단일 소유자.** `config::decision_gate`는 DTO·기본값·기한 검증을 소유한다. assembly는 `PolicySource = Fn() -> Option<DecisionGateConfig>`를 주입한다. 기본 source는 검증된 `config::snapshot()`(`src/config.rs:35`)에서 DTO만 복사하며 파일 fallback은 하지 않는다. 시험에서는 source만 fake로 교체한다.
 
-접점 소유 `services::decision_gate::policy::resolve(&DecisionGateConfig, &Scope) -> Result<ResolvedPolicy, OffReason>` 한 곳에서 전체×기능×repo AND, repo alias/대소문자, 기능별 deadline을 계산한다. `availability`/`decide`/채택 전 재확인은 모두 내부 `policy_for(scope)`를 거친다. source가 None이면 `Off(PolicyUnavailable)`다. 세 소비자는 이 접점 API에 scope만 넘기며 snapshot 읽기·repo 비교·deadline 상수를 복제하지 않는다. Config 루트는 adapter이므로 vocabulary/foundation에서 `&Config`를 받지 않는다.
+접점 소유 `services::decision_gate::policy::resolve(&DecisionGateConfig, &Scope)`는 전체 스위치와 API 스위치를 확인하고 판정 기한을 반환한다. `availability`/`decide`/채택 전 재확인은 모두 내부 `policy_for(scope)`를 거친다. source가 None이면 `Off(PolicyUnavailable)`다. HTTP 호출자는 `Feature::Api`를 scope로 전달한다. Config 루트는 adapter이므로 vocabulary/foundation에서 `&Config`를 받지 않는다.
 
-repo가 없는 host/routine은 기능 스위치와 소비자 opt-in으로 결정하고 가상 repo를 만들지 않는다. repo가 있으면 동일 repo 스위치를 적용한다. CookingHeart 자료를 host 입력에 섞지 않는다. 기존 alias/정규화 좌표는 `src/server/routes/github.rs:103`, `src/utils/github_links.rs:37`이다. 스위치와 deadline은 `src/config/reload_classes/table.rs:1` 정본에 Live로 등록한다. live off 이후 돌아온 답은 같은 투영 함수로 재확인 후 버리고 원래 규칙으로 진행한다. 이미 전송한 자료를 취소한다고 보장하지 않는다.
+스위치와 deadline은 `src/config/reload_classes/table.rs:1` 정본에 Live로 등록한다. live off 이후 돌아온 답은 같은 투영 함수로 재확인 후 버리고 원래 규칙으로 진행한다. 이미 전송한 자료를 취소한다고 보장하지 않는다.
 
-**키를 얻는 길.** `dcserver`의 모든 정상 기동 경로에서 한 번 수행한다. 키 정본 참조는 `op://AgentDesk/Gemini API/credential`이며 외부에서 이미 주입한 값을 읽을 때만 환경변수 이름 `GEMINI_API_KEY`를 사용한다. **프로세스 환경이나 child 환경에 키를 새로 넣지 않는다.**
+**키를 얻는 길.** `dcserver`의 모든 정상 기동 경로에서 한 번 수행한다. 기본 키는 `GEMINI_API_KEY` 또는 `op://AgentDesk/Gemini API/credential`에서 읽는다. 대체 키는 `GEMINI_API_KEY_FALLBACK` 또는 `op://AgentDesk/Gemini API Fallback/credential`에서 읽는다. 두 키 모두 주입된 환경변수 값을 우선한다. **프로세스 환경이나 child 환경에 키를 새로 넣지 않는다.**
 
 1. `src/cli/dcserver.rs:839`의 진입 직후, child 실행(`:878`)·census thread(`:924`)·Tokio runtime(`:926`)보다 앞에서 환경키를 메모리 전용 비밀 타입(SecretString류)으로 옮기고 환경에서 제거한다. 이후 child를 띄우기 전에 완료한다. Rust 2024의 env 제거는 바이너리의 초기 단일 스레드 경로에서만 수행하며, 이미 스레드가 있는 library/test harness 경로에서 이 전역 env 변환 helper를 호출하지 않는다. 시험은 격리 subprocess에서 수행하고 소비자 단위 시험에는 비밀 seed/fake handle만 주입한다.
-2. 환경키가 없으면 비동기 기동 단계에서 `agent-op read <위 참조>`를 **전체 8초 상한·1회** 실행한다. 직접 소유한 child에 `kill_on_drop(true)`를 걸고 stderr는 null로 버리며 stdout만 메모리에 받는다. timeout/기동 취소 때 소유 child만 kill/wait한다. SIGTERM 중 lookup을 보호하려면 기동 취소 분기와 조회 future를 함께 await하고 회수 후 기동을 중단해야 한다. 늦게 설치되는 기존 bot SIGTERM handler(`src/services/discord/runtime_bootstrap/shutdown.rs:5`)가 이 구간을 이미 보호한다고 가정하지 않는다. I의 격리 취소 시험으로 이 배선을 고정한다. kill_on_drop만으로 프로세스 강제 종료 시 Drop이 실행된다고 주장하지 않는다.
+2. 환경키가 없으면 비동기 기동 단계에서 해당 참조를 `agent-op read`로 한 번 조회한다. 두 조회는 병렬로 실행하며 각각 8초로 제한한다. 직접 소유한 child에 `kill_on_drop(true)`를 걸고 stderr는 null로 버리며 stdout만 메모리에 받는다. timeout/기동 취소 때 소유 child만 kill/wait한다. SIGTERM 중 lookup을 보호하려면 기동 취소 분기와 조회 future를 함께 await하고 회수 후 기동을 중단해야 한다. 늦게 설치되는 기존 bot SIGTERM handler(`src/services/discord/runtime_bootstrap/shutdown.rs:5`)가 이 구간을 이미 보호한다고 가정하지 않는다. I의 격리 취소 시험으로 이 배선을 고정한다. kill_on_drop만으로 프로세스 강제 종료 시 Drop이 실행된다고 주장하지 않는다.
 3. 키는 handle 메모리에만 보관한다. 환경에서 지웠으므로 자동 env redaction만 믿지 않고 `src/utils/redact.rs:187`의 `register_known_secret`에 메모리 키를 명시 등록한다. agent-op 성공값에도 같다. Debug/Serialize에서 제외하고 HTTP 헤더는 sensitive로 표시한다. argv·파일·설정·응답·로그에는 키를 남기지 않는다.
 4. key/lookup 실패는 기동 실패가 아니다. 키 없는 handle은 `Off(MissingKey)`이고 Gemini 호출·반복 경고 0으로 원래 규칙을 실행한다. 설치된 key 상태는 다음 재기동까지 고정하며 요청 경로에서 agent-op를 재호출하지 않는다. G에는 비활성 기반/fixture만 두고, 이 production 조회와 install 배선은 첫 실제 소비자 I와 함께 활성화한다.
 
@@ -119,13 +114,13 @@ repo가 없는 host/routine은 기능 스위치와 소비자 opt-in으로 결정
 
 **기동 argv·handle.** ProgramArguments는 `src/cli/init.rs:507`의 `[bin, dcserver]` 그대로다. 새 내부 CLI 모드·외부 wrapper·self re-exec·AppState 필드를 추가하지 않는다. `scripts/deploy-release.sh:1287`의 바이너리/policies 롤백과 같은 plist 재사용, `:400`의 tmux 폴백, `:3648`의 커스텀 label, `src/cli/dcserver.rs:291`의 argv 판별은 변경하지 않는다. 설치는 기존 `install_*` 경로, 소비자 helper는 `&DecisionGate` 주입으로 통일한다. 같은 argv self re-exec 대안도 환경 재주입/child 상속 문제가 남아 비채택한다.
 
-**기동 1줄·비밀값 0.** 가용성은 실패 사유와 관계없이 `Off(MissingKey)`지만, boot 진단은 안전한 `KeyLookupOutcome`으로 분리한다. 누락/빈 값/agent-op 없음은 `Off(no_key)`, 시간 초과는 `Off(lookup_timeout)`, 조회 비정상 종료는 `Off(auth_failed)`를 INFO 한 줄에 구분한다. `auth_failed`는 금고 인증/자격증명 조회 실패의 넓은 범주이며 stderr를 읽지 않고 항목 없음과 실제 인증 만료를 정확히 구분했다고 주장하지 않는다. 예: `판정 API 꺼짐(키 없음) outcome=Off(no_key)`. 성공은 값 없이 사용 가능/출처 범주만 한 줄로 기록한다. 실제 요청의 401/403은 `NoAnswer(Authentication)`이며 기동 진단을 소급하여 바꾸거나 키를 재조회하지 않는다.
+**기동 1줄·비밀값 0.** 가용성은 실패 사유와 관계없이 `Off(MissingKey)`지만, boot 진단은 안전한 `KeyLookupOutcome`으로 분리한다. 누락/빈 값/agent-op 없음은 `Off(no_key)`, 시간 초과는 `Off(lookup_timeout)`, 조회 비정상 종료는 `Off(auth_failed)`를 INFO 한 줄에 구분한다. `auth_failed`는 금고 인증/자격증명 조회 실패의 넓은 범주이며 stderr를 읽지 않고 항목 없음과 실제 인증 만료를 정확히 구분했다고 주장하지 않는다. 예: `판정 API 꺼짐(키 없음) outcome=Off(no_key)`. 성공은 값 없이 사용 가능/출처 범주만 한 줄로 기록한다. 실제 요청의 401/403과 구조화된 키 오류는 인증 오류로 분류한다. 대체 키를 쓴 경우에는 그 결과를 반환한다.
 
 기동 로그 소유자는 공통 설치 경로 한 곳이고 재시작 전 재시도·요청별 warn/error·화면 경고는 0이다. 접점 로그에 질문·입력·답·확률을 싣지 않고 안전한 outcome/reason만 허용한다. 생 HTTP body/stderr·예외 문자열은 응답/로그에 연결하지 않는다. 소비자의 후보 응답·S2b 측정 사건·루틴 안전 진단도 비밀값 0이다. mac-book/mac-mini, tmux 폴백, 커스텀 label 모두 같은 dcserver 진입점/메모리 경로를 사용한다. 본 레인의 키 조회와 운영 기동은 0회다.
 
 ### 1.5 비용 상한과 시험 환경
 
-초기에는 **일/시간당 호출 수 상한을 추가하지 않는다**. #7438 공급자 교체 댓글은 비용을 제약으로 두지 않기로 결정했다. 전체/기능/repo/루틴 opt-in, 요청 1회, S2b의 5분 억제로 용도를 제한한다. S2b는 상시 메시지 분류에 쓰지 않는다. 동시 호출 수도 초기에는 상한 없음으로 두며 세마포어를 추가하지 않는다. 분산 quota DB나 host 간 카운터를 이번 접점에 추가하지 않는다. 요청이 있으면 상한 초과 때도 원래 규칙으로 돌아가는 별도 변경을 설계한다. 횟수 상한만으로는 입력 크기에 비례하는 비용의 엄격한 상한이 되지 않는다.
+초기에는 **일/시간당 호출 수 상한을 추가하지 않는다**. #7438 공급자 교체 댓글은 비용을 제약으로 두지 않기로 결정했다. API에는 전체/기능 스위치가 있다. 소비자별 opt-in과 S2b의 5분 억제는 §2의 제안이다. S2b는 상시 메시지 분류에 쓰지 않는다. 동시 호출 수도 초기에는 상한 없음으로 두며 세마포어를 추가하지 않는다. 분산 quota DB나 host 간 카운터를 이번 접점에 추가하지 않는다. 요청이 있으면 상한 초과 때도 원래 규칙으로 돌아가는 별도 변경을 설계한다. 횟수 상한만으로는 입력 크기에 비례하는 비용의 엄격한 상한이 되지 않는다.
 
 일반 CI/기동 스모크는 키 없이 **production 경로의 Off만** 확인하고 외부 접속은 0이다. parser·timeout·Answer는 비밀 없는 fixture/가짜 transport로 검증하며 CI에 키를 요구하지 않는다. parser fixture는 설계서의 예시 모양을 정답으로 복제하지 않고 **#7438 실측 댓글의 응답 원문에 적힌 SDK 관측 형식**(answers.<이름>의 type/choice/confidence/probabilities, noul)에서 출발한다. 댓글은 형식 요약이므로 이를 `comment_shape` 합성 fixture로 표시하며 원시 REST/score/255개 전체 확률을 이미 실측했다고 부르지 않는다.
 
@@ -171,7 +166,7 @@ I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API 
 | `:1207` 호출 직전 agent-op·구형 provider 키 참조 | §1.4의 기동 1회 조회·메모리 보관이 끝난 공통 handle로 교체. 키/REST/model을 소비자에 복제하지 않음 |
 | `:1208` 인증 실패 뒤 재조회·1회 재호출 | 재호출 0, `NoAnswer(Authentication)`에서 headroom 규칙으로 |
 | `:1209` 키 조회 실패 화면 경고 | `Off(MissingKey)`. 기동 1줄의 no_key/lookup_timeout/auth_failed만 구분하고 반복 경고 0 |
-| `:1227` 10초 timeout | host_assignment 정책 2,000ms. 시간 초과는 확인 없이 headroom 규칙으로 |
+| `:1227` 10초 timeout | S2b의 제안 기한 2,000ms. 시간 초과는 확인 없이 headroom 규칙으로 |
 | `:1237` 판정 사건 | 공통 로그에 값을 복제하지 않음. 기존의 안전한 측정/채택 결과 진단은 소비자가 투영하고 키/HTTP 원문 저장은 0 |
 | `:1281` 구형 provider명을 포함한 배정 표시 | Off/NoAnswer는 “배정: mac-mini · 헤드룸 규칙”. **대기 사유에 판정 문구 0**. 유효한 hold만 “착수 판정 보류” |
 
@@ -183,14 +178,14 @@ I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API 
 
 | r2b 요구 | 공통 접점과 소비자가 제공하는 계약 | 구현 전 델타 |
 |---|---|---|
-| `:283` 기본 off, validated QuickJS agent만 적용. script/complete/skip/pause 제외 | routine adapter가 `prejudge.enabled=false` 기본값·action 종류를 먼저 판정 | 공통 feature/repo가 on이어도 루틴 opt-in 없으면 호출 0 |
+| `:283` 기본 off, validated QuickJS agent만 적용. script/complete/skip/pause 제외 | routine adapter가 `prejudge.enabled=false` 기본값·action 종류를 먼저 판정 | 루틴 opt-in 없으면 호출 0 |
 | `:285` 이번 수집 자료·변화·완전성만 prejudge_input으로 전달. 불완전하면 원래 규칙 | 결정적 자료 guard를 API 앞에 둠. prompt/환경 dump로 대체하지 않음 | 불완전 자료를 no로 변환하지 않는 fixture 유지 |
 | `:287` shared close_action Agent arm, start_agent_run 앞. due/manual 공통 | `src/services/routines/runtime.rs:787`~`:818`의 소비자 adapter | provider/thread/DM/owner admission 앞을 유지 |
 | `:287` attempted를 기존 row fence로 저장, 복구 후 재요청 0 | 소비자가 기존 run fence를 소유하고 접점 retry는 0 | Off는 network attempted로 기록하지 않되 해당 run의 저장된 판정 결과로 재판정을 막음. 전송 전 fence 저장 뒤 답을 잃으면 unknown/fallback, 재전송 0. 공통 접점에 영구 fence를 복제하지 않음 |
 | `:289` subprocess CLI와 스킬의 키 조회 | Rust에서 같은 REST로 직접 호출. 기동에 취득한 메모리 키만 사용 | CLI 실행/private input-file/missing CLI 분기 삭제. 공통 ref/API를 pin |
 | `:291` yesno, confidence 기본값 0.9 | Noul의 bool/p_yes/confidence, 소비자가 confidence>=임계값이면 사용 | rc0/2/3은 의미 대응만 유지. rc2=NoAnswer(키 없으면 Off), rc3=낮은 confidence의 Answer 폐기. 정확히 0.9는 사용 가능 |
 | `:291` rc0 yes→agent, 신뢰할 수 있는 no→skip, rc2/3 무시 | Answer의 yes는 기존 agent, no이면서 임계값 충족일 때만 기존 Skip. Off/NoAnswer/낮은 confidence는 원래 규칙 | Off→skip 금지, NoAnswer→skip 금지. p_yes를 별도 임계값으로 사용하여 결론을 뒤집지 않음 |
-| `:291` HTTP 10초+키 20초, 전체 35초 | routine_precheck 독립 deadline 기본 2초, 요청 중 키 조회 0 | 35/10/20초를 루틴 전용 정책값으로 교체. 기동 조회 8초는 별도이며 run 예산에 포함하지 않음. pause/다음 tick 대기 없음 |
+| `:291` HTTP 10초+키 20초, 전체 35초 | 루틴의 제안 기한 2초, 요청 중 키 조회 0 | 35/10/20초를 루틴 전용 정책값으로 교체. 기동 조회 8초는 별도이며 run 예산에 포함하지 않음. pause/다음 tick 대기 없음 |
 | `:291` 타입·유한 범위 검증 | provider 경계에서 한 번만 수행. bool=noul>=0.5, p_yes=noul | routine 측 이중 wire 검증을 만들지 않고 typed 값 사용 |
 | `:293` skip 이력·checkpoint/next_due/API/화면 사유 | 기존 Skip 경로 `runtime.rs:711`, reason `:719`, skip_run `:721` 사용 | `prejudge_no_work` 유지. 접점은 run 종결을 소유하지 않음 |
 | `:293` 질문/입력 안전 요약/hash/bytes/임계값/답/elapsed 등의 run 진단 | 접점 로그는 값 0, 소비자 run 진단은 안전한 기본 투영과 observation 사용. raw body/stderr/비밀 0 | CLI version/model/rc를 adapter/template version·typed outcome/reason으로 교체. Off와 NoAnswer를 별도 범주로 저장하고 미확인 토큰은 null |
@@ -219,8 +214,8 @@ G의 미사용 transport/key lookup subtree는 I가 붙기 전 `#[cfg(test)]`에
 | 키 조회 1회·키 없음→Off·기동 1줄 | 가짜 agent-op 성공/없음/비정상 종료/timeout → On 또는 Off(MissingKey), no_key/lookup_timeout/auth_failed 한 줄, 후보/HTTP 0. G 단독 조회 0, I부터 활성화 | Off→NoAnswer, 요청별 재조회·경고, 사유를 전부 no_key로 뭉침 → 결과/횟수/로그 RED |
 | 기동 argv/롤백 호환 | 기존 `src/cli/init.rs:1294`·`:1319` plist 시험에 ProgramArguments == `[bin, dcserver]` 단언. 모르는 subcommand 운영 실측은 추가하지 않음 | 내부 기동 모드를 끼우는 mutant → RED |
 | 자식 키 상속 0·기동 취소 | 격리 binary 초기 capture/remove 후 대표 runtime helper(`src/services/platform/binary_resolver/runtime_path.rs:27`)와 직접 builder(`src/services/claude_command.rs:112`)로 env 출력 stub 실행. lookup 중 취소/SIGTERM에서 소유 child 종료·회수 | 키를 env에 set하거나 제거를 늦춤 → env의 sentinel 탐지 RED. 취소 시 회수 누락 → 소유 child 생존 RED |
-| 설정 투영 한 곳·설정 off→Off | 공통 handle을 통해 전체/기능/repo/alias 대소문자·정규화 중복 거부·source None·미설치·구형 DTO 생략·live off 중 답 폐기 검증 | 소비자가 repo off 무시/별도 투영, 미설치 호출 허용 → CH/미등록·None 시험 RED |
-| 기능별 timeout→NoAnswer, retry 0 | 같은 2.5초 응답이 host(2초)에서는 Timeout, issue(5초)에서는 Answer. routine 별도 정책 변경·각 deadline 직전/도달·조회 2초 분리·호출 수 | 전역 2초 상수 복원, timeout→Answer, 재시도 1회 → 기능별 결과/횟수 RED |
+| 설정 off→Off | 전체/API 스위치, source None, 미설치, 설정 생략 시 기본값, live off 중 답 폐기 | 꺼진 상태에서 HTTP 호출 또는 답 채택 → RED |
+| API timeout→NoAnswer | 5초 기한 안의 응답과 기한에 도달한 응답의 결과 | 기한에 도달한 답 채택 → RED |
 | 실측 응답→Answer, 잘못된 형식→NoAnswer | 댓글 출처 fixture+수동1request REST body 대조. noul .5, choice 전체 key, 정확/ε 내외 동률, score 단계, 누락/추가 key/합계 경계/NaN/타입 | key 대응 검사 삭제·동률 거부·상위5만 유지·무응답을 no화 → fixture RED. 합성 fixture GREEN만으로 수용하지 않음 |
 | #8127 확률 경계 | 0.799999는 생성, 0.8은 후보 반환. confidence와의 대소관계를 교차 적용 | `>=`를 `>`로/확률을 confidence로 변경→경계 RED |
 | #8127 부수효과 경계 | 후보 반환 때 create/DB/announcement 0, override/장애 때 create 1. 0/1/254/255건과 최신순 | 255issue+none 전송·먼저 create·none 제거→건수/부수효과 RED |
@@ -240,7 +235,6 @@ CI는 키 없는 Off의 실제 경로와 비밀 없는 fixture를 구분하고 �
 
 - #8127 중복 확률 출발값 0.8. 각 10건 이상의 실측표를 구현 수용 때 확인한 뒤 최종 조정한다.
 - 일/시간 호출 상한은 초기에는 없음. 필요하면 상한값과 host 공유 여부를 다음 변경에서 결정한다.
-- CookingHeart/미등록 repo는 off, AgentDesk는 on. 키 없으면 항상 Off. repo의 명시적 on이 없는 자료를 보내지 않는다.
 - 호출자별 deadline: #8127 조회 2초+판정 임시 5초(큰 집합 10건 이상 실측), S2b 2초, 루틴 독립 기본 2초. 판정 공통 상한 5초이며 S2b 확률 0.6/루틴 confidence 0.9와 별개다.
 - **코드가 기동 때 agent-op를 1회 부른다**. 기존 환경키 우선, 없으면 8초 상한 조회·메모리 보관·child 상속 차단·재기동 전 재시도 없음을 기본값으로 진행하고 코디네이터가 사용자에게 확인 요청한다. 순수 운영 측 대안인 환경 파일 저장은 plist에 키가 남고, `launchctl setenv`는 전 job에 노출되며, 외부 wrapper는 배포 때 덮여 사용자 결정에 어긋난다. 같은 argv self re-exec도 env 상속 문제로 채택하지 않는다.
 

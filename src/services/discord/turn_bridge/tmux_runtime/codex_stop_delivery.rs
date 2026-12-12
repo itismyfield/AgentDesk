@@ -20,7 +20,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
     herdr_stop_settlement_available,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::{HerdrMutation, HerdrTarget, HostMutation};
+use crate::services::session_host::{self, HerdrMutation, HerdrTarget, HostMutation};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CodexStopTurnIdentity {
@@ -265,9 +265,8 @@ fn herdr_command_eligible(
 
 /// Whether the host marker beside tmux name `name` names Herdr.
 pub fn herdr_marked(name: &str) -> bool {
-    use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
-    read_host_kind_marker(name)
-        == HostKindMarker::Known(crate::services::session_host::HostKind::Herdr)
+    use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
+    read_host_kind_marker(name) == HostKindMarker::Known(session_host::HostKind::Herdr)
 }
 
 /// The eligibility check and the intent write in one call, for executor tests without a mailbox.
@@ -649,7 +648,7 @@ async fn interrupt_herdr_on_row(
     if record.state != HostedState::Bound || record.owner != *owner {
         return HerdrDelivery::NotSent(Pending);
     }
-    let Some(target) = crate::services::session_host::herdr_endpoints().target(&record) else {
+    let Some(target) = session_host::herdr_endpoints().target(&record) else {
         return HerdrDelivery::NotSent(Pending);
     };
     if !holder(channel) {
@@ -692,6 +691,26 @@ async fn interrupt_herdr_on_row(
         true => HerdrDelivery::Indeterminate,
         false => HerdrDelivery::NotSent(HerdrNotSent::Gate),
     })
+}
+
+/// A confirmed Claude Escape: the reader may end a turn it met unanswered, and the input Claude
+/// puts back in the composer is cleared when it is exactly that turn's.
+fn sent_to_claude(
+    state: &crate::services::provider::cancel_token_claude_interrupt::HerdrInterruptState,
+    target: &HerdrTarget,
+    logical: &str,
+    transcript: &str,
+) {
+    let _ = state.stop_sent.set(std::time::Instant::now());
+    if let Some(submitted_at) = state.turn_start.get().and_then(|start| start.submitted_at) {
+        let (logical, transcript) = (logical.to_owned(), transcript.to_owned());
+        crate::services::claude::herdr_stop_restored::spawn(
+            target.clone(),
+            logical,
+            transcript,
+            submitted_at,
+        );
+    }
 }
 
 /// A writer that unwinds once its Escape may have left keeps the claim spent, so its uncertain
@@ -847,7 +866,12 @@ fn deliver(
             }
             attempted.store(true, Ordering::Release);
             let result = match target.interrupt() {
-                Ok(HostMutation::Confirmed) => Ok(HerdrDelivery::Sent),
+                Ok(HostMutation::Confirmed) => {
+                    if matches!(provider, ProviderKind::Claude) {
+                        sent_to_claude(&state, target, logical, &binding.output_path);
+                    }
+                    Ok(HerdrDelivery::Sent)
+                }
                 Ok(HostMutation::Indeterminate(_)) => Ok(HerdrDelivery::Indeterminate),
                 _ => Err(Gate),
             };

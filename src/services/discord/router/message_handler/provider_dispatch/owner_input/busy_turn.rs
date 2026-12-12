@@ -16,7 +16,13 @@ pub(super) async fn can_join(
         return Ok(false);
     }
     if let (Some(shared), Some(context)) = (shared, context)
-        && !super::super::super::headless_turn::owner_start_takes_channel(shared, context).await
+        && super::super::super::headless_turn::owner_channel_start_key(
+            shared,
+            ChannelId::new(channel),
+            context,
+        )
+        .await
+        .is_none()
     {
         return Ok(false);
     }
@@ -69,7 +75,6 @@ pub(super) fn build<'a>(
         compact_percent: None,
         compact_lower_bound_tokens: 0,
         compact_token_limit: None,
-        cache_ttl_minutes: None,
         dispatch_type: None,
         force_fresh: false,
         submission: None,

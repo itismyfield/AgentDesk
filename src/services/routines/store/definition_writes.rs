@@ -1,7 +1,7 @@
 //! Create and edit routine definitions.
 #[cfg(any(test, feature = "test-support"))]
 use super::super::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
-use super::super::{action::without_engine_state, execution_mode::quickjs_runner};
+use super::super::{action::without_engine_state, execution_mode::RunnerSpec};
 use super::{
     ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutinePatch, RoutineRecord,
     RoutineStore, Uuid, anyhow, json, normalize_optional_text, validate_routine_schedule,
@@ -79,9 +79,13 @@ impl RoutineStore {
         } else {
             None
         };
-        let mut runner = execution.map(|definition| definition.runner.clone());
-        if let Some(hash) = hook_token_sha256 {
-            let runner = runner.get_or_insert_with(|| quickjs_runner(&new_routine.script_ref));
+        let mut runner = execution
+            .map(|definition| definition.runner.clone())
+            .or_else(|| {
+                hook_token_sha256.and(new_routine.script_ref.as_deref().map(RunnerSpec::quickjs))
+            })
+            .map(|runner| runner.to_value());
+        if let (Some(hash), Some(runner)) = (hook_token_sha256, runner.as_mut()) {
             runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
         }
         let id = Uuid::new_v4().to_string();
@@ -178,7 +182,16 @@ impl RoutineStore {
                                           ELSE COALESCE($3, execution_strategy) END,
                 schedule = CASE WHEN $4 THEN $5 ELSE schedule END,
                 next_due_at = CASE WHEN $6 THEN $7 ELSE next_due_at END,
-                checkpoint = CASE WHEN $8 THEN $9 ELSE checkpoint END,
+                checkpoint = CASE
+                    WHEN NOT $8 THEN checkpoint
+                    WHEN checkpoint #> '{$adk,quiet_until}' IS NULL THEN $9
+                    WHEN jsonb_typeof($9::jsonb) = 'object' THEN
+                        $9 || jsonb_build_object('$adk', jsonb_build_object(
+                            'quiet_until', checkpoint #> '{$adk,quiet_until}'))
+                    ELSE jsonb_build_object('$adk', jsonb_build_object(
+                        'quiet_until', checkpoint #> '{$adk,quiet_until}',
+                        'checkpoint', CASE WHEN $9 IS NULL THEN '[]'::jsonb ELSE jsonb_build_array($9) END))
+                END,
                 -- A new agent or provider gets its own thread under its own channel.
                 discord_thread_id = CASE WHEN $10 THEN $11
                                          WHEN $21::text IS DISTINCT FROM agent_id AND $21 IS NOT NULL
@@ -228,7 +241,7 @@ impl RoutineStore {
                 .as_ref()
                 .map(|definition| definition.mode.as_str()),
         )
-        .bind(execution.map(|definition| definition.runner))
+        .bind(execution.map(|definition| definition.runner.to_value()))
         .bind(patch.headless_failure_notice_limit)
         .bind(patch.agent_id)
         .bind(choice.is_some())

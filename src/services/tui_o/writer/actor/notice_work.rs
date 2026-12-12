@@ -6,16 +6,24 @@ use super::super::progress::NoticePendingProgress;
 use super::super::reply_anchor::ReplyRef;
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId, UnitKind};
+use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::exclusion_reason::INPUT_NOTICE_MIGRATION_FLOOR;
 use crate::services::tui_o::store::ledger::input_notices::{
     MigrationHistory, MigrationSnapshot, MigrationSource, NoticeEntry, NoticeEvidence,
     RetainedNoticeEvidence,
 };
-use crate::services::tui_o::store::ledger::{LedgerEntry, LedgerState};
 use sha2::Digest;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { pub static EVALUATIONS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
+/// Membership probes and the last pending list handed to the migration.
+#[cfg(any(test, feature = "test-support"))]
+thread_local! { pub static PENDING_PROBES: std::cell::RefCell<(usize, Vec<UnitKey>)> = const { std::cell::RefCell::new((0, Vec::new())) }; }
+fn probed<T>(value: T) -> T {
+    #[cfg(any(test, feature = "test-support"))]
+    PENDING_PROBES.with(|p| p.borrow_mut().0 += 1);
+    value
+}
 
 fn notice(item: &Derived) -> Option<&PieceWork> {
     match item {
@@ -23,20 +31,9 @@ fn notice(item: &Derived) -> Option<&PieceWork> {
         _ => None,
     }
 }
-fn settled(ledger: &LedgerState, key: &UnitKey) -> bool {
-    ledger.excluded(key).is_some()
-        || ledger.latest_piece(key, 0).is_some_and(|(_, record)| {
-            matches!(
-                record.outcome,
-                Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(
-                    _
-                ))
-            )
-        })
-}
 fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
     // The projection derived next.prompt from these bytes with the same extractor as validation.
-    kept.raw_record() == next.raw_record.as_slice()
+    kept.same_record(&next.raw_record)
         && (next.prompt.is_none() || kept.has_prompt())
         && next
             .prompt_sha256
@@ -46,10 +43,7 @@ fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
             .unit_key
             .as_ref()
             .is_none_or(|v| kept.unit_key.as_ref() == Some(v))
-        && next
-            .payload
-            .as_ref()
-            .is_none_or(|v| kept.payload.as_ref() == Some(v))
+        && next.payload.as_ref().is_none_or(|v| kept.same_payload(v))
         && next
             .origin
             .as_ref()
@@ -70,8 +64,8 @@ fn frozen_cohort(
 ) -> Result<MigrationSnapshot, String> {
     use super::super::binding::{BindingRecord, BindingTarget};
     let checkpoint = (store.binding_checkpoint())
-        .map_err(|error| format!("input notice migration checkpoint: {error:?}"))?
-        .unwrap_or(0);
+        .map_err(|error| format!("input notice migration checkpoint: {error:?}"))?;
+    let checkpoint = store.init().binding_floor(checkpoint).unwrap_or(0);
     let mut frozen: Vec<(SourceId, u64, String, bool)> = (store.cursors())
         .map(|cursor| {
             let at = (cursor.captured_through, cursor.prefix_hash.clone());
@@ -145,7 +139,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return !self.writer.is_stopped();
         }
         let now = self.utc_now();
-        let checkpoint = self.writer.store().binding_checkpoint().ok().flatten();
+        let store = self.writer.store();
+        let read = store.binding_checkpoint().ok().flatten();
+        let checkpoint = store.init().binding_floor(read);
         let channel = self.writer.channel();
         let bound = match self
             .bindings
@@ -278,7 +274,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .evidence
                 .get(&id)
             {
-                if kept.raw_record() == evidence.raw_record.as_slice() && kept.payload.is_some() {
+                if kept.same_record(&evidence.raw_record) && kept.has_payload() {
                     evidence.payload = kept.payload.clone();
                 }
                 if covers(kept, &evidence) {
@@ -327,20 +323,23 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if changed.is_empty() {
             return;
         }
-        let mut pending: Vec<_> = self
-            .owed
-            .iter()
-            .filter_map(notice)
-            .filter(|p| !fresh.contains(&p.unit_key))
-            .map(|p| p.unit_key.clone())
+        // Hash lookups keep membership linear in the replayed notices; `pending` keeps its order.
+        let fresh: HashSet<&UnitKey> = fresh.iter().collect();
+        let owed: Vec<&UnitKey> = (self.owed.iter().filter_map(notice))
+            .map(|p| &p.unit_key)
+            .filter(|key| !probed(fresh.contains(key)))
             .collect();
+        let mut seen: HashSet<&UnitKey> = owed.iter().copied().collect();
+        let mut pending: Vec<UnitKey> = owed.into_iter().cloned().collect();
         let ledger = self.writer.store().ledger();
         let state = ledger.input_notices();
         for key in state.evidence.values().filter_map(|e| e.unit_key.as_ref()) {
-            if ledger.latest_piece(key, 0).is_some() && !pending.contains(key) {
+            if ledger.latest_piece(key, 0).is_some() && probed(seen.insert(key)) {
                 pending.push(key.clone());
             }
         }
+        #[cfg(any(test, feature = "test-support"))]
+        PENDING_PROBES.with(|p| p.borrow_mut().1.clone_from(&pending));
         let evidence = state
             .evidence
             .iter()
@@ -456,6 +455,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 continue;
             };
             let piece = PieceWork {
+                tool_card_members: Vec::new(),
                 output_origin: None,
                 unit_key,
                 payload,
@@ -495,7 +495,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }
                 Err(NoticeRefusal::Busy) => self.defer_notice(id, "authority_busy", false),
                 Err(NoticeRefusal::Withheld(reason)) => {
-                    if settled(self.writer.store().ledger(), &piece.unit_key) {
+                    if self
+                        .writer
+                        .store()
+                        .ledger()
+                        .input_notice_settled(&piece.unit_key)
+                    {
                         self.writer.notice_pending.remove(&id);
                     } else {
                         self.defer_notice(id, &reason, false);
@@ -539,7 +544,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 let touched = p.notice_origin.as_ref().is_none_or(|o| {
                     changed.contains(&(o.record.source.clone(), o.record.start, o.record.end))
                 });
-                (!touched || ready.contains(&p.unit_key)) && !settled(ledger, &p.unit_key)
+                (!touched || ready.contains(&p.unit_key))
+                    && !ledger.input_notice_settled(&p.unit_key)
             })
         });
         let mut queued: HashSet<_> = self
@@ -550,7 +556,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .collect();
         for piece in eligible {
             if ready.contains(&piece.unit_key)
-                && !settled(ledger, &piece.unit_key)
+                && !ledger.input_notice_settled(&piece.unit_key)
                 && queued.insert(piece.unit_key.clone())
             {
                 self.owed.push_back(Derived::Piece(piece));
@@ -583,8 +589,30 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 let (work, logs) = c.get();
                 c.set((work, logs + 1));
             });
-            let channel = self.writer.store().init().channel;
-            tracing::info!(channel, record = ?id, reason, "[tui_o] input notice remains pending");
+            let channel = self.writer.channel();
+            let key = self
+                .writer
+                .store()
+                .ledger()
+                .input_notices()
+                .evidence
+                .get(&id)
+                .and_then(|evidence| evidence.unit_key.as_ref());
+            let key_hash = key.map(crate::services::tui_o::writer::diagnostics::key_hash);
+            tracing::info!(
+                channel,
+                obs = "writer_wait",
+                record = ?id,
+                unit_kind = ?UnitKind::InputNotice,
+                native_key_sha256 = key_hash.as_deref(),
+                piece_index = 0,
+                source_session = %id.0.session_id,
+                record_start = id.1,
+                record_end = id.2,
+                reason,
+                ownership_pending,
+                "[tui_o] input notice remains pending"
+            );
         }
     }
 
@@ -617,7 +645,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             })
             .map(|(_, e)| e)
             .filter(|e| match &e.unit_key {
-                Some(key) => !settled(ledger, key) && counted.insert(key.clone()),
+                Some(key) => !ledger.input_notice_settled(key) && counted.insert(key.clone()),
                 None => true,
             })
             .count()
@@ -638,7 +666,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     );
                     ledger.input_notices().evidence.get(&id).is_some_and(|e| {
                         e.unit_key.as_ref() == Some(&piece.unit_key)
-                            && e.payload.as_ref() == Some(&piece.payload)
+                            && e.same_payload(&piece.payload)
                             && e.origin.as_ref() == Some(origin)
                     })
                 })
