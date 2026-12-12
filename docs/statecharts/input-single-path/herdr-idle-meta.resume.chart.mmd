@@ -1,0 +1,24 @@
+---
+title: "재개된 Claude 실행의 다음 입력 (#8512)"
+---
+stateDiagram-v2
+    [*] --> Terminal
+    Terminal: 최근 턴 기록
+    Prompt: 새 사용자 입력이 턴을 시작함
+    Tail: ai-title → mode → permission-mode → session-owner → atis-latch → api-request-route
+    Front: 입력 소유자가 원본을 받음
+    Held: jsonl_unknown 보류
+    Busy: 검증한 소스에 Busy 프레임 준비
+    Idle: 유휴 턴의 제출 준비 확인
+    Sent: 원본 한 번 전달
+    Terminal --> Prompt: 종결 뒤 새 입력
+    Prompt --> Tail: 재개 기록 추가
+    Terminal --> Tail: 추가 입력 없이 재개
+    Tail --> Front: OwnerInput
+    Front --> Held: 12월 7일 Unknown
+    Held --> Held: 같은 꼬리 재관측, Keep
+    Front --> Busy: #8691 이후 Unknown 또는 진행 중 턴
+    Front --> Idle: 수정 후 같은 세션의 종결 증거와 정리 기록만 확인
+    Busy --> Sent: 소스 재검증 후 BusyFrame
+    Idle --> Sent: 제출 예약 재검증 후 IdlePaste
+    Sent --> [*]

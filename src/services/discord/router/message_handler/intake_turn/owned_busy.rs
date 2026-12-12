@@ -174,10 +174,8 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if !matches!(
-                    observation.held_reason(),
-                    Some("output_not_ready" | "jsonl_unknown")
-                ) && owner.mailbox.has_active_turn().await == Ok(false)
+                if observation.held_reason() != Some("output_not_ready")
+                    && owner.mailbox.has_active_turn().await == Ok(false)
                 {
                     return owner
                         .recover_or_discard(

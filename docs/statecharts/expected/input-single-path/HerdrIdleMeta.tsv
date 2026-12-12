@@ -23,6 +23,9 @@ input-single-path/HerdrIdleMetaMonitorForeign.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaMonitorNarrow.cfg	HerdrIdleMeta	-	IdleInputEventuallyResolves
 input-single-path/HerdrIdleMetaNewPrompt.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaQuietStop.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaResumeBefore.cfg	HerdrIdleMeta	-	IdleInputEventuallyDelivered
+input-single-path/HerdrIdleMetaResumeFixed.cfg	HerdrIdleMeta	-	-
+input-single-path/HerdrIdleMetaResumeVerified.cfg	HerdrIdleMeta	-	ResumeIdleEventuallyObserved
 input-single-path/HerdrIdleMetaStopBefore.cfg	HerdrIdleMeta	IdleNeedsClosedReply,NoIdlePasteDuringStopContinuation,NoProofBeforeStopContinuationOpener	-
 input-single-path/HerdrIdleMetaStopFixed.cfg	HerdrIdleMeta	-	-
 input-single-path/HerdrIdleMetaStreaming.cfg	HerdrIdleMeta	-	-

@@ -4,8 +4,6 @@ use super::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-/// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
-/// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
 pub(super) fn observe(path: &Path) -> TuiTurnState {
     let Some((window, open, _)) = window(path, decides) else {
         return TuiTurnState::Unknown;
@@ -19,12 +17,7 @@ pub(super) fn observe(path: &Path) -> TuiTurnState {
         TuiTurnState::Idle if open => TuiTurnState::Unknown,
         state => state,
     };
-    if matches!(
-        state,
-        TuiTurnState::Unknown | TuiTurnState::Streaming | TuiTurnState::UserSubmitted
-    ) && !open
-        && completed_reply_at_tail(path, &window, false)
-    {
+    if !open && state != TuiTurnState::Idle && completed_tail_at_path(path, &window, false) {
         return TuiTurnState::Idle;
     }
     if state != TuiTurnState::Unknown {
@@ -124,7 +117,7 @@ fn decides_running(window: &JsonlTailWindow) -> bool {
     state != TuiTurnState::Unknown
 }
 
-fn completed_reply_at_tail(path: &Path, window: &JsonlTailWindow, require_close: bool) -> bool {
+fn completed_tail_at_path(path: &Path, window: &JsonlTailWindow, require_close: bool) -> bool {
     completed_tail(window, require_close).unwrap_or_else(|| {
         tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |wider| {
             completed_tail(&wider, require_close)
@@ -139,6 +132,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
     let mut closed = false;
     let mut close_confirmed = false;
     let mut native = None;
+    let mut permission_marker = false;
     for line in window
         .lines
         .iter()
@@ -151,6 +145,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         if claude_sidechain_record(&record) {
             continue;
         }
+        let confirmed = measured_turn_duration(&record) || quiet_stop_summary(&record).is_some();
         if let Some(id) = record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())
@@ -158,13 +153,15 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
             if native.as_deref().is_some_and(|seen| seen != id) {
                 return Some(false);
             }
+            if permission_marker && !closed && confirmed {
+                return Some(true);
+            }
+            permission_marker |= record["type"] == "permission-mode" && !id.is_empty();
             native.get_or_insert_with(|| id.to_owned());
         }
         if completed_reply(&record) {
             return Some(metadata && (close_confirmed || (!require_close && !closed)));
         }
-        // Claude can write its stop summary and duration between the finished reply
-        // and the session markers. Require the reply itself across those markers.
         let closing = reply_close_metadata(&record);
         if !closing && !idle_metadata(&record) {
             if !opens_turn(&record) {
@@ -174,7 +171,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         }
         metadata = true;
         closed |= closing;
-        close_confirmed |= measured_turn_duration(&record) || quiet_stop_summary(&record).is_some();
+        close_confirmed |= confirmed;
     }
     window.window_covers_file.then_some(false)
 }
@@ -530,7 +527,7 @@ pub(super) fn observe_running(path: &Path) -> TuiTurnState {
     }
     // Completion before a compaction is still usable by the readiness proof with a live
     // composer check. The busy writer cannot delegate on that historical reply alone.
-    if !open && !compacted && completed_reply_at_tail(path, &window, true) {
+    if !open && !compacted && completed_tail_at_path(path, &window, true) {
         return TuiTurnState::Idle;
     }
     match walk(&window, past_marker_running, past_marker_partial) {
