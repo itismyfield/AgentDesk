@@ -126,3 +126,23 @@ fn retirement_follows_the_binding_provider_not_its_slot_key() {
         "a slot naming no known provider does not run as the agent default"
     );
 }
+
+#[test]
+fn retired_channel_warning_prefers_explicit_provider_over_key() {
+    use serde_json::json;
+
+    for (key, channel, warn) in [
+        ("qwen", json!({"id": "1", "provider": "claude"}), false),
+        ("claude", json!({"id": "1", "provider": "qwen"}), true),
+        ("qwen", json!({"id": "1"}), true),
+    ] {
+        let mut config = boot_config("claude");
+        config.agents[0].channels = serde_json::from_value(json!({(key): channel})).unwrap();
+        let expected = warn.then(|| format!("agents.fixture-agent.channels.{key}"));
+        assert_eq!(
+            crate::config::retired_providers::retired_provider_refs(&config),
+            expected.as_slice(),
+            "key={key}, channel={channel}"
+        );
+    }
+}
