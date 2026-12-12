@@ -62,6 +62,7 @@ MINGW_INCLUDE = "/opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32
 OLD_MOVED, NEW_MOVED = "\x1b[35m", "\x1b[36m"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+STRING_LITERAL = re.compile(r'b?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"')
 PLATFORM_WORD = re.compile(r"\b(?:unix|windows|target_os|target_family)\b")
 PLATFORM_CFG = re.compile(
     r"cfg!?\s*\(.*\b(?:unix|windows|target_os|target_family)\b|std::os::(?:unix|windows)"
@@ -383,9 +384,8 @@ def close_of(text: str, start: int):
     """Index of the bracket closing text[start] (one of `([{`); strings are skipped."""
     pairs, stack, i = {"(": ")", "[": "]", "{": "}"}, [], start
     while i < len(text):
-        lit = re.match(r'b?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"', text[i:]) if text[i] in 'br"' else None
-        if lit and lit.end():
-            i += lit.end()
+        if text[i] in 'br"' and (lit := STRING_LITERAL.match(text, i)):
+            i = lit.end()
             continue
         if text[i] in pairs:
             stack.append(pairs[text[i]])

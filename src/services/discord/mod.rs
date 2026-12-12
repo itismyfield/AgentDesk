@@ -58,7 +58,6 @@ use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_engine::services::discord::inject_disposition;
 pub(crate) use adk_engine::services::discord::internal_api;
-mod mcp_credential_watcher;
 mod model_catalog;
 mod model_picker_interaction;
 pub(crate) mod monitoring_status;
