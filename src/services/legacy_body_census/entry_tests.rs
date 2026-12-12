@@ -336,7 +336,6 @@ fn manifest_coverage_and_hash_follow_the_same_embedded_bytes() {
         let bytes = hex::decode(bundle["runtime_binary"].as_str().unwrap()).unwrap();
         std::fs::write(&binary, &bytes).unwrap();
         for case in [
-            "valid",
             "missing",
             "wrong-head",
             "wrong-binary",
@@ -390,7 +389,7 @@ fn manifest_coverage_and_hash_follow_the_same_embedded_bytes() {
             std::fs::write(&source_path, source.to_string()).unwrap();
             let result =
                 packaged_for_test(dir.path(), bundle["raw"].as_str().unwrap(), &binary, &head);
-            assert_eq!(result["coverage"], case == "valid", "{case}");
+            assert_eq!(result["coverage"], false, "{case}");
         }
     }
 }

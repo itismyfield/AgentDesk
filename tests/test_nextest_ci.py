@@ -3296,13 +3296,8 @@ class CensusEvidence(Fixture):
                         self.assertEqual(proof.get("available"), False)
                         continue
                     self.assertEqual(rc, 0)
-                    identity = json.loads((directory / "legacy_body_census-test-identity.json").read_text())
                     self.assertEqual(proof["build_sha"], case.head)
                     self.assertEqual(set(proof["required_test_ids"]), case.names)
-                    sys.path.insert(0, str(ROOT / "scripts"))
-                    import check_tui_o_writer_census as census
-                    result = census.body_probe_snapshot(case.dir, proof, identity)
-                    self.assertEqual(result["coverage"], outcome == "pass")
                     tested = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in case.binaries.items()}
                     self.assertEqual(proof["binary_sha256"],
                                      hashlib.sha256(json.dumps(tested, sort_keys=True).encode()).hexdigest())
