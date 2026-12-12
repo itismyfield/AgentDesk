@@ -381,6 +381,7 @@ pub async fn terminate_explicit_herdr(
             let result = match after {
                 Some(after) => after(exclusion).await,
                 None => {
+                    evict_retired_mirror(&exclusion).await;
                     drop(exclusion);
                     TerminationResult::Retired
                 }
@@ -389,6 +390,57 @@ pub async fn terminate_explicit_herdr(
             result
         }
         Err(result) => result,
+    }
+}
+
+async fn evict_retired_mirror(held: &RetiredExclusion) {
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context, binding_events};
+    use binding_events::BindingTarget::{Rejected, Resolved, Source};
+    use dedupe::evict_tmux_mirror_if_current_under_source_authority as evict;
+
+    let Some(row) = held.execution() else { return };
+    let pin = row.source_ref.clone();
+    let channel = held.channel().get();
+    let task = tokio::task::spawn_blocking(move || {
+        crate::services::session_host::with_tmux_source_authority(&pin.logical_key, |auth| {
+            let (logical, nonce) = (auth.session(), &pin.execution_nonce);
+            if logical != pin.logical_key
+                || dedupe::herdr_listing(logical) != Some((nonce.clone(), false))
+                || binding_context::observe_spawn_nonce_marker(logical)
+                    != binding_context::SpawnNonceMarker::Known(nonce.clone())
+            {
+                return None;
+            }
+            let binding = dedupe::runtime_binding_for_tmux_session_under_source_authority(auth)?;
+            if !matches!(
+                (pin.provider.as_str(), binding.runtime_kind),
+                ("claude", ClaudeTui) | ("codex", CodexTui)
+            ) {
+                return None;
+            }
+            let events = binding_events::records_strict(channel).ok()?.ok()?;
+            let event = events
+                .iter()
+                .rfind(|e| e.tmux_session == logical && !matches!(e.new, Rejected { .. }))?;
+            let (Source(source) | Resolved { source, .. }) = &event.new else {
+                return None;
+            };
+            let id = binding.session_id.as_deref()?;
+            if event.channel_id != channel
+                || event.provider != pin.provider
+                || event.execution_nonce.as_deref() != Some(nonce.as_str())
+                || id.trim().is_empty()
+                || source_id_for(id, binding.output_path.as_ref()).ok()? != *source
+            {
+                return None;
+            }
+            evict(auth, Some(&binding), Some(channel))
+        })
+    });
+    if let Err(error) = task.await {
+        tracing::warn!(%error, "herdr terminate: mirror cleanup task failed");
     }
 }
 
