@@ -317,6 +317,8 @@ def scan_text(path, code, wrappers=None):
         owner = sorted((item for item in fn_items if item[1] <= at < item[2]), key=lambda item: item[2] - item[1])
         if called or not owner or not locally_bound(name, code[owner[0][1]:owner[0][2]]):
             refs.append((at, api))
+    if not yaml_parsers:
+        return refs, errors, fn_items
     for _name, start, end, _signature in fn_items:
         fn_code = code[start:end]
         parses = [offset for offset in yaml_parsers if start <= offset < end]
