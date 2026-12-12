@@ -442,13 +442,8 @@ pub(super) fn tool_result_message(payload: &Value) -> Option<StreamMessage> {
 
 fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<StreamMessage> {
     let payload = json.get("payload")?;
-    let synthetic = payload
-        .get("synthetic")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if !synthetic {
-        state.seen_any_event_msg = true;
-    }
+    let synthetic = payload["synthetic"].as_bool().unwrap_or(false);
+    state.seen_any_event_msg |= !synthetic;
     match payload.get("type").and_then(Value::as_str)? {
         "token_count" => token_count_status(payload),
         "agent_reasoning" => Some(StreamMessage::redacted_thinking()),
@@ -486,39 +481,43 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
             state.lifecycle_activity = true;
             None
         }
-        // Ignore a different named turn; legacy unnamed completion still finishes a body.
-        "task_complete"
-            if (state.native_seeded
-                || state.managed_turn.is_some()
-                || state.discord_origin_prompt.is_some())
-                && (codex_payload_turn_id(payload).is_some() || !state.saw_assistant_text)
-                && !(started_turn_named_by(state, payload)
-                    || same_codex_turn(
-                        state.managed_turn.as_deref(),
-                        codex_payload_turn_id(payload),
-                    )) =>
-        {
-            state.lifecycle_activity = true;
-            None
-        }
         "task_complete" => {
-            state.turn_complete_seen = true;
-            // A previous turn's tail after this turn's input boundary but before its start.
-            state.mixed_turn |= state.started_turn.is_none();
             let own = started_turn_named_by(state, payload);
-            state.own_turn_complete_seen |= own;
-            let text = payload
-                .get("last_agent_message")
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned);
-            if own && state.own_task_complete_fallback_text.is_none() {
-                state.own_task_complete_fallback_text = text.clone();
+            let turn = codex_payload_turn_id(payload);
+            if !own
+                && (state.native_seeded
+                    || state.managed_turn.is_some()
+                    || state.discord_origin_prompt.is_some())
+                && (turn.is_some() || !state.saw_assistant_text)
+                && !same_codex_turn(state.managed_turn.as_deref(), turn)
+            {
+                state.lifecycle_activity = true;
+                return None;
             }
+            state.turn_complete_seen = true;
+            state.mixed_turn |= state.started_turn.is_none();
+            let text = payload["last_agent_message"]
+                .as_str()
+                .filter(|s| !s.is_empty());
             if state.task_complete_fallback_text.is_none() {
-                state.task_complete_fallback_text = text;
+                state.task_complete_fallback_text = text.map(str::to_owned);
             }
-            None
+            if !own {
+                return None;
+            }
+            state.own_turn_complete_seen = true;
+            if state.own_task_complete_fallback_text.is_none() {
+                state.own_task_complete_fallback_text = text.map(str::to_owned);
+            }
+            let error = payload.get("error")?;
+            let message = error["message"].as_str().filter(|s| !s.trim().is_empty())?;
+            let code = error["codex_error_info"].as_str().unwrap_or_default();
+            Some(StreamMessage::Error {
+                message: message.to_owned(),
+                stdout: String::new(),
+                stderr: code.to_owned(),
+                exit_code: None,
+            })
         }
         _ => {
             state.lifecycle_activity = true;
