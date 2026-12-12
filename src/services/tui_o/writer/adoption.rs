@@ -425,6 +425,16 @@ enum Unread {
     Other(String),
 }
 
+pub(super) fn at_end(source: &SourceId) -> Result<InitSource, String> {
+    let shown = source.path.display();
+    let meta =
+        std::fs::metadata(&source.path).map_err(|error| format!("source {shown}: {error}"))?;
+    match read(source, meta.len(), None) {
+        Ok(pinned) => Ok(pinned.init()),
+        Err(Unread::Short(detail) | Unread::Other(detail)) => Err(detail),
+    }
+}
+
 /// Reads `0..len` of `source` once: its hash, and for the current source its turns.
 fn read(source: &SourceId, len: u64, turns: Option<&mut Turns>) -> Result<Pinned, Unread> {
     let path = source.path.display();
@@ -527,24 +537,26 @@ pub fn pin_late(
     events: &[BindingEvent],
     channel: u64,
 ) -> Result<Snapshot, Refused> {
-    pin_late_mode(legacy, events, channel, PinMode::LateSettled)
+    pin_late_mode(legacy, events, channel, At::Cursor, PinMode::LateSettled)
 }
 
 pub(super) fn pin_late_clearing(
     legacy: &dyn LegacyView,
     events: &[BindingEvent],
     channel: u64,
+    at: At,
 ) -> Result<Snapshot, Refused> {
-    pin_late_mode(legacy, events, channel, PinMode::LateClearing)
+    pin_late_mode(legacy, events, channel, at, PinMode::LateClearing)
 }
 
 fn pin_late_mode(
     legacy: &dyn LegacyView,
     events: &[BindingEvent],
     channel: u64,
+    at: At,
     mode: PinMode,
 ) -> Result<Snapshot, Refused> {
-    pin_at_mode(legacy, events, channel, At::Cursor, mode).map_err(|refused| match &refused.hold {
+    pin_at_mode(legacy, events, channel, at, mode).map_err(|refused| match &refused.hold {
         Hold::Cursor { .. } | Hold::OpenTurn(_) | Hold::Delivery { .. } => {
             Refused::retry(refused.to_string())
         }

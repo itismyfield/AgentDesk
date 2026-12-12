@@ -1,5 +1,7 @@
 # WriterAdoption (TUI Legacy body, stage 1): Main and GateOnly document the gaps; Stage1 passes; the rest drop one stage-1 guard.
 # Applies to: tui-o-writer/WriterAdoptionMain.cfg, tui-o-writer/WriterAdoptionGateOnly.cfg, tui-o-writer/WriterAdoptionStage1.cfg, tui-o-writer/WriterAdoptionOwnedMut.cfg, tui-o-writer/WriterAdoptionUnadoptedOwned.cfg, tui-o-writer/WriterAdoptionExemptAll.cfg, tui-o-writer/WriterAdoptionWatcherNoGuard.cfg, tui-o-writer/WriterAdoptionBudgetMut.cfg, tui-o-writer/WriterAdoptionHeadlessMut.cfg
+tui-o-writer/WriterAdoptionAllOAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionAllOBefore.cfg	WriterAdoption	-	EventuallyOwned
 tui-o-writer/WriterAdoptionBudgetMut.cfg	WriterAdoption	RowClearedHasEvidence	-
 tui-o-writer/WriterAdoptionChildDeliveryAfter.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionChildDeliveryBefore.cfg	WriterAdoption	-	ChildDeliveryHeldEventuallyReleased,ChildDeliveryEventuallyAnswered
