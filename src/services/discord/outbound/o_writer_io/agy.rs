@@ -253,7 +253,8 @@ pub mod projection {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::super::ChannelLeases;
     use super::*;

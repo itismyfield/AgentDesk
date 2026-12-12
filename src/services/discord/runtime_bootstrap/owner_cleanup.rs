@@ -254,7 +254,8 @@ async fn reconcile_one(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
