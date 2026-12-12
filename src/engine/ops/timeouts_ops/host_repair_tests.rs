@@ -4,7 +4,6 @@ use rquickjs::{Function, Object};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::*;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
 };
@@ -13,9 +12,13 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{
     TOKEN, future_schema, owner, pending, record, wire,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedLookup, HostedState, install_pending_pg,
+    HostedLookup, HostedLookupKey, HostedState, install_pending_pg, load_hosted_execution_pg,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::session_host::HostLiveness;
+use crate::services::stale_turn_reconciler::host_repair::{
+    RepairRequest, observe_session_host_with, repair_stale_session_pg,
+};
 
 const AGENT: &str = "p4d-agent";
 const STALE_REASON: &str = "Stale working session recovery — no active tmux session after 10min";
@@ -154,11 +157,11 @@ async fn session_id(pool: &PgPool, name: &str) -> i64 {
 
 fn observe(pool: &PgPool, key: &str, liveness: HostLiveness) -> (Value, Vec<String>) {
     let mut probed = Vec::new();
-    let raw = observe_session_host_with(Some(pool), key, |session, _| {
+    let answer = observe_session_host_with(pool, key, |session, _| {
         probed.push(session.name.to_string());
         liveness
     });
-    (serde_json::from_str(&raw).unwrap(), probed)
+    (answer.unwrap(), probed)
 }
 
 async fn repair(
@@ -499,10 +502,10 @@ fn run_policy_tick(
         let timeouts: Object = ad.get("timeouts").unwrap();
         let (pool, probed) = (pool.clone(), probed.clone());
         timeouts.set("__observeSessionHostRaw", Function::new(ctx.clone(), move |key: String| {
-            observe_session_host_with(Some(&pool), &key, |session, _| {
+            observe_session_host_with(&pool, &key, |session, _| {
                 probed.lock().unwrap().push(session.name.to_string());
                 liveness(session.name)
-            })
+            }).unwrap().to_string()
         }).unwrap()).unwrap();
         if let Some(rows) = inflights {
             let inflight: Object = ad.get("inflight").unwrap();
@@ -539,7 +542,13 @@ fn run_policy_tick(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn policy_owner_preserves_the_four_automatic_counterexamples_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    for native in [false, true] {
+        policy_counterexamples(native).await;
+    }
+}
+
+async fn policy_counterexamples(native: bool) {
+    let root = crate::config::TestRuntimeRootGuard::new();
     let (db, original) = setup().await;
     let pool =
         crate::services::stale_turn_reconciler::owner_boundary_tests::frozen_clock_pool(&original)
@@ -549,6 +558,7 @@ async fn policy_owner_preserves_the_four_automatic_counterexamples_pg() {
         ("eleven-dispatch", 660),
         ("thirty-one-ambiguous", 1860),
         ("eleven-ready-inflight", 660),
+        ("unknown", 1860),
     ]
     .into_iter()
     .enumerate()
@@ -558,23 +568,33 @@ async fn policy_owner_preserves_the_four_automatic_counterexamples_pg() {
             .bind(key(name)).bind(age as i64).bind(name == "eleven-dispatch").execute(&pool).await.unwrap();
     }
     let rows = json!([{"session_key": key("eleven-ready-inflight"), "tmux_session_name": tmux_name("eleven-ready-inflight"), "updated_at": "2026-10-31 23:49:00"}]);
-    run_policy_tick(
-        &pool,
-        |name| {
-            if name.ends_with("ambiguous") || name.ends_with("inflight") {
-                HostLiveness::Live
-            } else {
-                HostLiveness::DeadOrAbsent
-            }
-        },
-        Some(rows),
-        false,
-    );
+    let liveness = |name: &str| {
+        if name.ends_with("unknown") {
+            HostLiveness::ProbeError
+        } else if name.ends_with("ambiguous") || name.ends_with("inflight") {
+            HostLiveness::Live
+        } else {
+            HostLiveness::DeadOrAbsent
+        }
+    };
+    if native {
+        let dir = root.path().join("runtime/discord_inflight/claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("403.json"), rows[0].to_string()).unwrap();
+        crate::services::stale_turn_reconciler::policy_io::maintain_policy_sessions_with(
+            &pool,
+            |key| observe_session_host_with(&pool, key, |session, _| liveness(session.name)),
+        )
+        .unwrap();
+    } else {
+        run_policy_tick(&pool, liveness, Some(rows), false);
+    }
     for (name, expected) in [
         ("six-missing", "turn_active"),
         ("eleven-dispatch", "idle"),
         ("thirty-one-ambiguous", "idle"),
         ("eleven-ready-inflight", "turn_active"),
+        ("unknown", "turn_active"),
     ] {
         assert_eq!(snapshot(&pool, name).await[0], expected, "{name}");
     }

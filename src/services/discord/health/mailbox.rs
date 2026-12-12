@@ -19,7 +19,6 @@ use super::HealthRegistry;
 #[cfg(unix)]
 use super::reachability::composite::RelayVerdictReport;
 use super::recovery::ProviderMailboxState;
-use super::stall_verdict::StallVerdict;
 
 #[derive(Debug, Serialize)]
 pub(super) struct MailboxHealthSnapshot {
@@ -37,7 +36,6 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) tmux_present: bool,
     pub(super) process_present: bool,
     pub(super) active_dispatch_present: bool,
-    pub(super) stall_shadow_verdict: Option<StallVerdict>,
     /// #5071 T4-B6 (4987 §4.4): the composed relay verdict for this channel.
     /// Published in both `RelayVerdictSource` modes; its
     /// `governs_health_polarity` field says whether it also decided anything.

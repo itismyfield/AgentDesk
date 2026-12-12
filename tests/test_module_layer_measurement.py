@@ -1,5 +1,5 @@
 """Conservative production coverage for ambiguous cfg ranges and missing module paths."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -148,13 +148,24 @@ path = "library.rs"
             shared_root: local_alias + "mod child {\n" + local_alias + "}\nmod sibling;\n",
             member_root: local_alias,
             "src/db/sibling.rs": local_alias,
+            "src/plain.rs": "pub fn plain() {}\n",
         }
-        with _FakeSrcTree(files):
+        read_text = Path.read_text
+        reads = Counter()
+
+        def counting_read_text(path, *args, **kwargs):
+            reads[path.as_posix()] += 1
+            return read_text(path, *args, **kwargs)
+
+        with _FakeSrcTree(files), mock.patch.object(Path, "read_text", counting_read_text):
             findings = list(CHECK.runner(set()))
 
         self.assertEqual(
             [(finding.rule, finding.file, finding.line) for finding in findings],
             [("service_server_backflow", root, 2) for root in (member_root, shared_root)],
+        )
+        self.assertEqual(
+            [count for path, count in reads.items() if path.endswith("/src/plain.rs")], [1]
         )
 
     def test_macro_expression_evidence_keeps_literals_operators_and_balanced_groups(self):
@@ -375,14 +386,13 @@ path = "library.rs"
 
     @staticmethod
     def _git(root, *args):
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout.strip()
 
     def _commit_main(self, root):
         """Commit the fixture as main; the gate measures this commit as the base."""
         self._git(root, "init", "-q")
-        self._git(root, "config", "user.name", "Fixture")
-        self._git(root, "config", "user.email", "fixture@example.invalid")
-        self._git(root, "config", "commit.gpgsign", "false")
         self._git(root, "add", "src", "scripts")
         self._git(root, "commit", "-qm", "fixture main")
         self._git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -464,7 +474,11 @@ path = "library.rs"
                     {"parameter": "[u8; {1}]"}, {"parameter": "Wrapper<{1}>"})
         for context in contexts:
             with self.subTest(context=context), self._tree(self._source("", **context)) as root:
-                self._commit_main(root)
+                with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                    self._commit_main(root)
+                commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
+                self.assertLessEqual(len(commands), 4)
+                self.assertFalse(any("config" in command for command in commands))
                 self.assertEqual(self._runner()[0], 0)
                 (root / "src/lib.rs").write_text(self._source(**context), encoding="utf-8")
                 self._git(root, "commit", "-qam", "add production dependency")

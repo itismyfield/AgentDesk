@@ -707,7 +707,23 @@ fn synthetic_bridge_handoff_fixture(
                 crate::services::turn_summary_line::assert_completed_footer(summary);
                 assert!(bodies.iter().all(|sent| !sent.contains("DEFERRED_READER_FAILURE")), "reader error is never published: {sites:?} {bodies:?}");
             } else {
-                delivered.expect("actual idle adapter terminal publication completes");
+                assert!(delivered.is_err(), "an unowned TUI answer cannot signal live completion");
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while shared.restart.finalizing_turns.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }).await.expect("the live bridge finishes its postlude within a bound");
+                let retained = crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get())
+                    .expect("the live bridge retains the original delivery obligation");
+                assert_eq!(retained.full_response, body);
+                assert!(!retained.terminal_delivery_committed);
+                assert!(Arc::ptr_eq(&crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.unwrap(), &original_actor));
+                let http = Arc::new(serenity::Http::new("Bot test-token"));
+                let recovered = tokio::time::timeout(Duration::from_secs(5),
+                    crate::services::discord::recovery_engine::recover_idle_partial_response_from_ready_source(
+                        &http, &shared, &retained, &output, gateway.as_ref(),
+                    )).await.expect("retained recovery stays within its bound");
+                assert!(recovered, "retained recovery publishes the original obligation: {}", gateway.traffic_dump());
                 if !native_compaction {
                     let bodies = gateway.bodies.lock().unwrap();
                     assert_eq!(

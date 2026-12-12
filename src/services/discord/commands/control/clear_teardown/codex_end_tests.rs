@@ -478,7 +478,7 @@ fn a_binding_that_moves_during_clear_cannot_be_recorded_as_the_captured_end() {
 }
 
 fn remote_dispatch(channel: Option<u64>, pane: Option<&str>) -> Result<(), String> {
-    use crate::services::remote_stub::{RemoteAuth, RemoteProfile};
+    use adk_runtime::services::remote_stub::{RemoteAuth, RemoteProfile};
     let _remote_tmux = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
         "AGENTDESK_CODEX_REMOTE_TMUX",
         std::ffi::OsStr::new("true"),

@@ -53,7 +53,6 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/codex_tui/input/submission.rs:67` (`enqueue_draft_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|Codex 제출/사용자 초안 거절 lifecycle; lifecycle_notifier|
 |`src/services/discord/health/recovery/stall_alert.rs:181` (`enqueue_stall_page`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|stall watchdog 시스템; stall_watchdog|
 |`src/services/discord/inflight/removal/custody_notice.rs:105` (`enqueue_custody_notices`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|boot custody 복구 안내; boot_custody_notice|
-|`src/services/discord/mcp_credential_watcher.rs:470` (`broadcast_credential_change`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|credential 변경 lifecycle; lifecycle_notifier|
 |`src/services/discord/outbound/send_gate.rs:447` (`is_allowed_send_source_for`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|송신 시점; SQL tx 밖|공유 direct-send 승인 gate; outbox INSERT caller 아님; 요청 source/caller 입력|
 |`src/services/discord/queue_io/retained_notice.rs:40` (`enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|
 |`src/services/discord/queue_io/retained_notice.rs:67` (`draft_unproven`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|
@@ -109,8 +108,6 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/observability/turn_lifecycle.rs:410` (`emit_turn_lifecycle`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|TurnEvent lifecycle 시스템; lifecycle_notifier|
 |`src/services/routines/discord_log.rs:731` (`log_to_target`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
 |`src/services/routines/discord_log.rs:764` (`log_to_target_with_ttl`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
-|`src/services/scheduled_messages.rs:550` (`enqueue_raw_fallback_on_tx`)|상속 tx(:535) ← 같은 파일 :596 또는 :761|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|사용자/운영자가 저장한 예약 content의 fallback; OUTBOX_SOURCE=scheduled_message|
-|`src/services/scheduled_messages/push_handoff.rs:127` (`commit`)|`src/services/scheduled_messages/push_handoff.rs:108`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|예약 push producer; scheduled_message, 첨부는 저장 입력|
 |`src/services/slo/mod.rs:392` (`enqueue_alert_pg`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|SLO 시스템 경보; slo_alerter|
 |`src/services/tui_o/alarm.rs:359` (`notify`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|TUI O alarm 시스템; tui_o_alarm|
 
@@ -145,8 +142,6 @@ raw `Option<&str>`와 원문 source/reason/session을 보유하는 값 생성이
 |`src/services/message_outbox.rs:909` (`enqueue_lifecycle_notification_pg`)|`src/services/message_outbox.rs:905`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|상위 원문 DTO 전달; lifecycle wrapper만 lifecycle_notifier 고정|
 |`src/services/routines/discord_log.rs:733` (`log_to_target`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
 |`src/services/routines/discord_log.rs:766` (`log_to_target_with_ttl`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|routine 실행 결과 시스템; routine-runtime|
-|`src/services/scheduled_messages.rs:552` (`enqueue_raw_fallback_on_tx`)|상속 tx(:535) ← 같은 파일 :596 또는 :761|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|사용자/운영자가 저장한 예약 content의 fallback; OUTBOX_SOURCE=scheduled_message|
-|`src/services/scheduled_messages/push_handoff.rs:129` (`commit`)|`src/services/scheduled_messages/push_handoff.rs:108`|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|예약 push producer; scheduled_message, 첨부는 저장 입력|
 |`src/services/slo/mod.rs:394` (`enqueue_alert_pg`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|SLO 시스템 경보; slo_alerter|
 |`src/services/tui_o/alarm.rs:361` (`notify`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|TUI O alarm 시스템; tui_o_alarm|
 
@@ -324,7 +319,7 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/server/outbox_worker/attachment_pg_tests.rs:542`|i7353-d1314-calls.txt|`image_claim_batch_budget_and_old_consumer_barrier_pg`|src/server/outbox_worker/attachment_pg_tests.rs:537|
 |`src/server/outbox_worker/attachment_pg_tests.rs:545`|i7353-d1314-calls.txt|`image_claim_batch_budget_and_old_consumer_barrier_pg`|src/server/outbox_worker/attachment_pg_tests.rs:537|
 |`src/server/outbox_worker/attachment_pg_tests.rs:548`|i7353-d1314-calls.txt|`image_claim_batch_budget_and_old_consumer_barrier_pg`|src/server/outbox_worker/attachment_pg_tests.rs:537|
-|`src/server/outbox_worker/attachment_pg_tests.rs:625`|i7353-d1314-calls.txt|`image_preflight_400_fails_first_attempt_pg`|src/server/outbox_worker/attachment_pg_tests.rs:623|
+| `src/server/outbox_worker/attachment_pg_tests.rs` | i7353-d1314-calls.txt | `image_preflight_400_fails_first_attempt_pg` | 같은 파일의 검증 함수 |
 |`src/server/outbox_worker/guard_retry_pg_tests.rs:11`|dto.git-grep.txt|`output_origin_guard_database_error_retries_after_json_read_pg`|src/server/outbox_worker/guard_retry_pg_tests.rs:10|
 |`src/server/outbox_worker/guard_retry_pg_tests.rs:28`|i7353-d1314-calls.txt|`output_origin_guard_database_error_retries_after_json_read_pg`|src/server/outbox_worker/guard_retry_pg_tests.rs:10|
 |`src/server/outbox_worker/guard_retry_pg_tests.rs:107`|dto.git-grep.txt|`output_origin_confirmed_denials_remain_held_on_real_drain_pg`|src/server/outbox_worker/guard_retry_pg_tests.rs:106|

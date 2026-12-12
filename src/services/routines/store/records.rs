@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -73,6 +73,16 @@ pub struct RoutineRunSearchRecord {
     pub finished_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, sqlx::FromRow)]
+pub struct RoutineRunDayCounts {
+    pub date: NaiveDate,
+    pub total: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    pub interrupted: i64,
+    pub paused: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -809,6 +809,7 @@ async fn build_health_snapshot_inner(
             .flatten();
         health_observation::channel_entries(
             health_observation::ChannelPass {
+                #[cfg(unix)]
                 registry,
                 entry,
                 provider_kind: &provider_kind,

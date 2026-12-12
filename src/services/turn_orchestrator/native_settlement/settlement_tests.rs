@@ -288,6 +288,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
         Budget {
             passive: 0,
             debt: 3,
+            ..Budget::default()
         },
     );
     for ordinal in 1..=3 {
@@ -334,6 +335,7 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
         Budget {
             passive: 1,
             debt: 4,
+            ..Budget::default()
         },
     );
     for input in 1..5 {
@@ -387,6 +389,7 @@ fn provider_error_only_turn_settles_and_frees_the_channel() {
         Budget {
             passive: 0,
             debt: 1,
+            ..Budget::default()
         },
     );
     plan(&mut settlement, "x", 1, 1).unwrap();
@@ -413,6 +416,7 @@ fn operator_release_without_a_live_turn_settles_only_its_attempt() {
         Budget {
             passive: 0,
             debt: 2,
+            ..Budget::default()
         },
     );
     for (key, ordinal) in [("x", 1), ("y", 2)] {
@@ -460,6 +464,7 @@ fn delivered_input_never_settles_twice_after_its_last_attempt_is_compressed() {
         Budget {
             passive: 0,
             debt: 4,
+            ..Budget::default()
         },
     );
     plan(&mut settlement, "a", 42, 1).unwrap();
@@ -493,6 +498,7 @@ fn a_closed_source_outside_the_prefix_refuses_late_binding() {
         Budget {
             passive: 0,
             debt: 8,
+            ..Budget::default()
         },
     );
     for ordinal in 1..=3 {
@@ -540,4 +546,453 @@ fn a_supersession_from_another_generation_is_refused() {
         ),
         Err(Refusal::UnprovenSupersession)
     );
+}
+
+#[cfg(unix)]
+mod store {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+        Gate, Plan, Step, Watch,
+    };
+    use crate::services::discord::runtime_store::rename_fault::Armed;
+    use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
+
+    type Root = (OwnedRuntimeRoot, std::path::PathBuf);
+
+    fn owned_root() -> (tempfile::TempDir, Root, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("runtime")).unwrap();
+        let root =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path()).unwrap();
+        let file = (dir.path().canonicalize().unwrap())
+            .join(format!("runtime/native-settlement/codex/{CHANNEL}.json"));
+        let path = dir.path().to_path_buf();
+        (dir, (root, path), file)
+    }
+
+    fn open(root: &Root, budget: Budget) -> Result<ChannelStore, StoreError> {
+        ChannelStore::open(&root.0, &root.1, "codex", CHANNEL, budget)
+    }
+
+    fn planned(key: &str, input: u64) -> SettlementEvent {
+        SettlementEvent::Plan {
+            attempt: id(key),
+            ticket: Ticket {
+                input,
+                generation: 1,
+            },
+            frame: Frame {
+                hash: input,
+                offset: 10,
+            },
+        }
+    }
+
+    fn on(key: &str, command: Command) -> SettlementEvent {
+        SettlementEvent::Attempt {
+            attempt: id(key),
+            command,
+        }
+    }
+
+    fn commit(store: &mut ChannelStore, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
+        store.apply(store.settlement().epoch(), event)?;
+        store.wait_commit()
+    }
+
+    fn phase(store: &ChannelStore, key: &str) -> Option<&'static str> {
+        (store.settlement().attempt(&id(key))).map(|attempt| attempt.phase.name())
+    }
+
+    #[test]
+    fn a_crash_before_rename_reopens_at_the_last_durable_revision() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let durable = commit(&mut store, on("a", Command::MarkKeyed)).unwrap();
+        let first = store.settlement().epoch();
+
+        let crash = Armed::new(&file);
+        assert!(matches!(
+            commit(&mut store, planned("b", 2)),
+            Err(StoreError::PublishFailed(_))
+        ));
+        assert_eq!(crash.evidence().0, 1);
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(Some(store.settlement().revision()), durable);
+        assert_eq!(phase(&store, "a"), Some("Keyed"));
+        assert_eq!(phase(&store, "b"), None);
+        assert!(store.settlement().epoch() > first);
+        assert_eq!(
+            store.apply(first, planned("c", 3)),
+            Err(StoreError::Refused(Refusal::StaleEpoch))
+        );
+    }
+
+    #[test]
+    fn a_corrupt_envelope_is_refused_and_left_in_place() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        drop(store);
+
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let tampered = raw.replacen("\"revision\":1", "\"revision\":9", 1);
+        assert_ne!(raw, tampered);
+        for bytes in [tampered.as_str(), "{"] {
+            std::fs::write(&file, bytes).unwrap();
+            assert!(matches!(
+                open(&root, Budget::default()),
+                Err(StoreError::Corrupt(_))
+            ));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_successor_opens_only_after_the_late_rename_of_its_predecessor_joined() {
+        let (dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let gate = Arc::new(Gate::default());
+        let watch = Watch::new(
+            &dir.path().canonicalize().unwrap(),
+            Plan {
+                block: Some(gate.clone()),
+                ..Plan::default()
+            },
+        );
+        let epoch = store.settlement().epoch();
+        let late = store.apply(epoch, on("a", Command::MarkKeyed)).unwrap();
+        assert!(gate.wait_entered(WAIT_CAP));
+
+        let closing = std::thread::spawn(move || drop(store));
+        assert!(matches!(
+            open(&root, Budget::default()),
+            Err(StoreError::PredecessorLive)
+        ));
+        gate.release();
+        join_within(closing, WAIT_CAP);
+        drop(watch);
+
+        let successor = open(&root, Budget::default()).unwrap();
+        assert_eq!(Some(successor.settlement().revision()), late);
+        assert_eq!(phase(&successor, "a"), Some("Keyed"));
+    }
+
+    #[test]
+    fn protected_records_over_the_cap_survive_reopen_and_hold_only_admission() {
+        let (_dir, root, _file) = owned_root();
+        let roomy = Budget {
+            debt: 300,
+            ..Budget::default()
+        };
+        let mut store = open(&root, roomy).unwrap();
+        for input in 0..257 {
+            commit(&mut store, planned(&format!("k{input}"), input + 1)).unwrap();
+        }
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert!((0..257).all(|input| phase(&store, &format!("k{input}")).is_some()));
+        assert_eq!(
+            commit(&mut store, planned("new", 1_000)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on("k0", Command::MarkNotSent)).unwrap();
+        drop(store);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "k0"), Some("NotSent"));
+        assert!((1..257).all(|input| phase(&store, &format!("k{input}")) == Some("Planned")));
+    }
+
+    #[test]
+    fn a_reopen_without_a_commit_never_reuses_the_previous_epoch() {
+        let (_dir, root, _file) = owned_root();
+        let first = open(&root, Budget::default()).unwrap();
+        let stale = first.settlement().epoch();
+        drop(first);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(
+            store.apply(stale, planned("a", 1)),
+            Err(StoreError::Refused(Refusal::StaleEpoch))
+        );
+    }
+
+    #[test]
+    fn the_store_keeps_the_singleton_root_until_its_worker_joined() {
+        let (dir, root, _file) = owned_root();
+        let foreign = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            ChannelStore::open(&root.0, foreign.path(), "codex", CHANNEL, Budget::default()),
+            Err(StoreError::ForeignRoot)
+        ));
+        let store = open(&root, Budget::default()).unwrap();
+        drop(root);
+        let acquire = || adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path());
+        assert!(acquire().is_err());
+        drop(store);
+        assert!(acquire().is_ok());
+    }
+
+    #[test]
+    fn an_unconfirmed_rename_is_not_committed_by_a_reopen() {
+        let (dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let unsynced = Watch::new(
+            &dir.path().canonicalize().unwrap(),
+            Plan {
+                fail: vec![Step::ParentSync],
+                ..Plan::default()
+            },
+        );
+        assert!(matches!(
+            commit(&mut store, on("a", Command::MarkKeyed)),
+            Err(StoreError::Unconfirmed(_))
+        ));
+        drop(store);
+        assert!(matches!(
+            open(&root, Budget::default()),
+            Err(StoreError::Unconfirmed(_))
+        ));
+        drop(unsynced);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "a"), Some("Keyed"));
+    }
+
+    #[test]
+    fn an_admission_over_the_byte_budget_is_held_and_debt_still_settles() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let huge = "k".repeat(9 << 20);
+        assert_eq!(
+            commit(&mut store, planned(&huge, 2)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on("a", Command::MarkNotSent)).unwrap();
+        drop(store);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "a"), Some("NotSent"));
+        assert_eq!(phase(&store, &huge), None);
+        assert!(std::fs::metadata(&file).unwrap().len() < 1 << 20);
+    }
+
+    #[test]
+    fn an_over_budget_snapshot_reopens_whole_and_its_passive_is_pruned_by_bytes() {
+        let (_dir, root, _file) = owned_root();
+        let roomy = Budget {
+            debt_bytes: 32 << 20,
+            ..Budget::default()
+        };
+        let mut store = open(&root, roomy).unwrap();
+        let big = "b".repeat(10 << 20);
+        commit(&mut store, planned(&big, 1)).unwrap();
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, &big), Some("Planned"));
+        assert_eq!(
+            commit(&mut store, planned("small", 2)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on(&big, Command::MarkNotSent)).unwrap();
+        assert_eq!(phase(&store, &big), None);
+        commit(&mut store, planned("small", 2)).unwrap();
+    }
+
+    #[test]
+    fn passive_and_debt_within_their_own_budgets_still_admit() {
+        let (_dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        let passive = "p".repeat(3 << 20);
+        commit(&mut store, planned(&passive, 1)).unwrap();
+        commit(&mut store, on(&passive, Command::MarkNotSent)).unwrap();
+        commit(&mut store, planned(&"d".repeat(6 << 20), 2)).unwrap();
+
+        commit(&mut store, planned("small", 3)).unwrap();
+        assert_eq!(phase(&store, &passive), Some("NotSent"));
+    }
+
+    #[test]
+    fn a_growing_transition_over_the_candidate_cap_is_refused() {
+        let (_dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let wide = SourceHandle {
+            source: SourceId {
+                path: "s".repeat(7 << 20),
+                ino: 1,
+            },
+            ..handle(1)
+        };
+
+        assert!(matches!(
+            commit(&mut store, on("a", Command::BindSource(wide))),
+            Err(StoreError::Refused(_))
+        ));
+        assert_eq!(phase(&store, "a"), Some("Planned"));
+    }
+
+    use crate::services::turn_orchestrator::{
+        ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
+        queued_head::v2_types::AttemptRef,
+    };
+    use poise::serenity_prelude::ChannelId;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const NS: &str = "claude/p4b";
+
+    fn native(root: &Root, channel: u64) -> ChannelStore {
+        ChannelStore::open(&root.0, &root.1, NS, channel, Budget::default()).unwrap()
+    }
+
+    async fn reserve(
+        root: &Root,
+        channel: u64,
+    ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
+        let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(channel));
+        let path = root.1.join(format!("runtime/queue-{channel}.json"));
+        mailbox.v2_adopt(path, NS.into()).await.unwrap();
+        let (key, original) = mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            let item = serde_json::from_value(serde_json::json!({
+                "author_id":7,"message_id":42,"channel_id":channel,"text":"original",
+                "queued_generation":5,"source_message_ids":[42]
+            })).unwrap();
+            assert!(owner.enqueue(&item)?);
+            let attempt = serde_json::from_value(serde_json::json!({
+                "nonce":"first","provider":"claude","source":{"kind":"pre_source"},
+                "target":{"host":"herdr","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":"run"}
+            })).unwrap();
+            let key = owner.reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))?;
+            Ok((key, item))
+        }).await.unwrap();
+        (mailbox, key, original)
+    }
+
+    fn block(root: &Root, channel: u64) -> (Arc<Gate>, Watch) {
+        let base = root.1.canonicalize().unwrap();
+        let dir = base.join("runtime/native-settlement/claude~p4b");
+        let path = dir.join(format!("{channel}.json"));
+        let gate = Arc::new(Gate::default());
+        let plan = Plan {
+            block: Some(gate.clone()),
+            ..Plan::default()
+        };
+        (gate, Watch::new(&path, plan))
+    }
+
+    async fn entered(gate: Arc<Gate>) -> bool {
+        tokio::task::spawn_blocking(move || gate.wait_entered(WAIT_CAP))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_key_waits_for_its_own_sync_and_never_replays() {
+        let (_dir, root, _) = owned_root();
+        let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+        let (ma, ka, a) = reserve(&root, 905401).await;
+        let (mb, kb, b) = reserve(&root, 905402).await;
+        let mut left = native(&root, 905401);
+        let mut right = native(&root, 905402);
+        let (gate, watch) = block(&root, 905401);
+        let keys = AtomicUsize::new(0);
+        let first = left.with_first_key(EPOCH, &ma, &ka, &a, |key, text, _| {
+            assert_eq!(key, &ka);
+            assert_eq!(text, "original");
+            assert_eq!(watch.flushed(Step::ParentSync).len(), 2);
+            keys.fetch_add(1, Ordering::SeqCst)
+        });
+        let other = async {
+            let blocked = entered(gate.clone()).await;
+            let sibling = right.with_first_key(EPOCH, &mb, &kb, &b, |_, _, _| 1);
+            let result = tokio::time::timeout(WAIT_CAP, sibling).await;
+            let before = keys.load(Ordering::SeqCst);
+            gate.release();
+            assert!(blocked);
+            assert_eq!(before, 0);
+            assert_eq!(result.unwrap().unwrap(), 1);
+        };
+        let (sent, ()) = tokio::join!(first, other);
+        assert_eq!(sent.unwrap(), 0);
+        drop(watch);
+        let saved = ma.v2_request(|s| s.as_ref().unwrap().json()).await.unwrap();
+        assert_eq!(saved["items"][0]["message_id"], 42);
+        assert_eq!(saved["head_injection"]["phase"], "may_have_sent");
+        let mut attempt = id("first");
+        attempt.namespace = NS.into();
+        let event = SettlementEvent::Attempt {
+            attempt: attempt.clone(),
+            command: Command::MarkKeyed,
+        };
+        assert_eq!(left.wait_commit(), Ok(None));
+        assert!(left.commit_new(EPOCH, event.clone()).await.is_err());
+        drop(left);
+        let mut again = native(&root, 905401);
+        let stored = again.settlement().attempt(&attempt).unwrap();
+        assert!(stored.phase.may_have_sent());
+        assert_eq!(
+            again.apply(EPOCH, event),
+            Err(StoreError::Refused(Refusal::StaleEpoch))
+        );
+        let replay = again.with_first_key(EPOCH + 1, &ma, &ka, &a, |_, _, _| {
+            keys.fetch_add(1, Ordering::SeqCst)
+        });
+        let duplicate = StoreError::Refused(Refusal::KeyAlreadyIssued);
+        assert_eq!(replay.await, Err(duplicate));
+        assert_eq!(keys.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_nonce_or_changed_original_gets_no_first_key() {
+        let (_dir, root, _) = owned_root();
+        let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+        let (m, key, item) = reserve(&root, 905403).await;
+        let mut store = native(&root, 905403);
+        let mut changed = item.clone();
+        changed.text.push('!');
+        let mut stale = key.clone();
+        stale.identity.queued_generation += 1;
+        for (k, i) in [(&key, &changed), (&stale, &item)] {
+            let invalid = store.with_first_key(EPOCH, &m, k, i, |_, _, _| ());
+            assert!(invalid.await.is_err());
+        }
+        assert_eq!(store.settlement().revision(), 0);
+        let (gate, _watch) = block(&root, 905403);
+        let old = key.clone();
+        let replace = async {
+            let blocked = entered(gate.clone()).await;
+            let result = m
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().unwrap();
+                    owner.reprepare(&old, "second".into(), |i| {
+                        Some(("a".into(), i.text.clone()))
+                    })
+                })
+                .await;
+            gate.release();
+            assert!(blocked);
+            result.unwrap()
+        };
+        let first = store.with_first_key(EPOCH, &m, &key, &item, |_, _, _| ());
+        let (result, next) = tokio::join!(first, replace);
+        assert!(result.is_err());
+        assert_ne!(next, key);
+        let replay = store.with_first_key(EPOCH, &m, &key, &item, |_, _, _| ());
+        assert!(replay.await.is_err());
+        assert_eq!(store.settlement().revision(), 2);
+        assert!(!store.settlement().input_not_sent(42));
+    }
 }

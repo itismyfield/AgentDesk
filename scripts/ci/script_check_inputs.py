@@ -9,6 +9,7 @@ import os
 import re
 from collections.abc import Mapping
 from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
 
 
@@ -190,12 +191,19 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
     paths = changed_files(env)
     if paths is None:
         return {}
-    skipped = {}
-    for title, inputs in (SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS).items():
-        all_inputs = COMMON_INPUTS + inputs
-        if not any(fnmatchcase(path, pattern) for path in paths for pattern in all_inputs):
-            skipped[title] = all_inputs
-    return skipped
+    unique_paths = dict.fromkeys(paths)
+
+    @cache
+    def matches(pattern: str) -> bool:
+        return any(fnmatchcase(path, pattern) for path in unique_paths)
+
+    if any(map(matches, COMMON_INPUTS)):
+        return {}
+    return {
+        title: COMMON_INPUTS + inputs
+        for title, inputs in (SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS).items()
+        if not any(map(matches, inputs))
+    }
 
 
 def main() -> None:

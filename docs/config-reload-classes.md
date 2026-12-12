@@ -40,13 +40,11 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.dm_default_agent` | live | `src/services/discord/agentdesk_config.rs` resolve_dm_default_agent (validated snapshot per DM) |
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
 | `discord.owner_id` | restart | `src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
-| `discord.scheduled_message_required_mention_user_ids` | restart | `src/server/routes/scheduled_messages/discord_mentions.rs` required_from_state (AppState.config) |
 | `discord.secretary_channels` | live | `src/services/discord/settings/content.rs` render_secretary_delegation (live snapshot per prompt) |
 | `providers` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (process-global map) |
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `review_mcp_allowlist` | live | `src/services/mcp_config.rs` review_mcp_allowlist via claude_mcp_config_arg (validated snapshot per Claude spawn) |
-| `mcp` | restart | `src/services/discord/runtime_bootstrap/framework_setup.rs` run_bot_framework_setup (credential watcher spawned once) |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.memory_group` | live | `src/services/discord/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
@@ -73,7 +71,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.keywords` | live | `src/config/agent_memory.rs` AgentDef (still parsed; nothing reads it since voice aliases and meetings were removed) |
 | `agents.*.peer_keywords` | live | `src/services/discord/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt) |
 | `agents.*.peer_directory` | live | `src/services/discord/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt) |
-| `agents.*.department` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.department) |
+| `agents.*.department` | live | `src/config/agent_memory.rs` AgentDef (parsed for compatibility only) |
 | `agents.*.avatar_emoji` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji) |
 | `agents.*.preferred_intake_node_labels` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value) |
 | `github.repos` | seeded-at-boot | `src/services/settings/startup.rs` startup_reseed (register_repo INSERT ... ON CONFLICT DO NOTHING into github_repos) |

@@ -7,9 +7,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import check_comment_only_change
+import check_new_file_comment_ratio as gate
 
 
 class StripCommentsTests(unittest.TestCase):
@@ -231,6 +238,35 @@ class GitGateTests(unittest.TestCase):
         result = self.run_gate(base)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("src/probe.rs:2", result.stdout)
+
+    def test_explicit_head_reads_and_classifies_each_added_source_once(self) -> None:
+        self.write("src/legacy.rs", "// existing\nfn legacy() {}\n")
+        base = self.commit("seed")
+        self.git("mv", "src/legacy.rs", "src/moved.rs")
+        added = {
+            "src/fresh.rs": "fn fresh() {}\n// new prose\n",
+            "src/extra.rs": "fn extra() {} // trailing\n",
+        }
+        for path, source in added.items():
+            self.write(path, source)
+        head = self.commit("add two sources and rename an existing one")
+        stdout = StringIO()
+        with (
+            mock.patch.object(check_comment_only_change, "REPO_ROOT", self.root),
+            mock.patch.object(gate, "read_side", wraps=gate.read_side) as reads,
+            mock.patch.object(gate, "removable_comments", wraps=gate.removable_comments) as scans,
+            redirect_stdout(stdout),
+        ):
+            result = gate.main(["--base-ref", base, "--head-ref", head])
+        for path, source in added.items():
+            self.assertEqual(reads.call_args_list.count(mock.call(head, path)), 1)
+            self.assertEqual(scans.call_args_list.count(mock.call(source, path, mock.ANY)), 1)
+        self.assertEqual(result, 1, stdout.getvalue())
+        self.assertEqual(stdout.getvalue().splitlines(), [
+            "src/extra.rs:1: new Rust comment",
+            "src/fresh.rs:2: new Rust comment",
+            "FAIL: 2 added Rust lines contain unprotected comments",
+        ])
 
     def test_unresolvable_base_exits_two(self) -> None:
         self.commit("seed")

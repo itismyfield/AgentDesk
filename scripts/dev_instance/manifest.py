@@ -8,6 +8,7 @@ import re
 import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -22,6 +23,7 @@ API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
 MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
+PIPELINE_POLICY = "policies/default-pipeline.yaml"
 HOST_DIRS = ("runtime/tmux", "runtime/herdr", HERDR_HOME,
              HERDR_HOME / ".config", HERDR_HOME / HERDR_CONFIG_FILE.parent)
 
@@ -190,7 +192,10 @@ def child_environment(manifest, ambient):
     if "agy_login" in manifest:
         check_agy_login_home(manifest["agy_login"])
     if "claude_login" in manifest:
-        check_claude_slot(manifest["claude_login"])
+        login = manifest["claude_login"]
+        if sys.platform.startswith("linux") and login["config_dir"] != str(provider_home(root, "claude")):
+            raise InstanceError("Claude runtime data must stay inside the instance")
+        check_claude_slot(login)
     environment = {"PATH": claude_runtime_path(safe_absolute(manifest["worktree"]), "claude_login" in manifest),
                    "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     flags = validate_profile(manifest["profile"])
@@ -235,10 +240,15 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
         check_claude_slot(claude_login)
         claude_login["config_dir"] = str(provider_home(root, "claude"))
     head = worktree_identity(worktree)
+    try:
+        pipeline = read_regular_text(safe_absolute(worktree) / PIPELINE_POLICY)
+    except (OSError, UnicodeError, InstanceError):
+        raise InstanceError("worktree pipeline policy is missing") from None
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
                                  allocate_port(api_port, API_PORTS), allocate_port(pg_port, PG_PORTS), claude_login, agy_login)
     safe_absolute(base).mkdir(mode=0o700, parents=True, exist_ok=True)
     create_layout(root)
+    write_private_text(root, PIPELINE_POLICY, pipeline)
     if claude_login is not None:
         write_private_json(root, provider_home(root, "claude").relative_to(root) / ".claude.json",
                            {"hasCompletedOnboarding": True, "theme": "dark",

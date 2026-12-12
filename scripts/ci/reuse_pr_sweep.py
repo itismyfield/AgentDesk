@@ -20,6 +20,7 @@ import nextest_ci as nextest
 PR_WORKFLOW = ".github/workflows/ci-pr.yml"
 MAIN_WORKFLOW = ".github/workflows/ci-main.yml"
 PROOF_PREFIX = "nextest-reuse-"
+CENSUS_KINDS = ("evidence", "identity")
 PROTECTED_PATHS = (".github", ".cargo", ".config", "scripts", "build.rs")
 MAX_ZIP_BYTES = 32 * 1024 * 1024
 MAX_EXPANDED_BYTES = 4 * MAX_ZIP_BYTES
@@ -251,6 +252,33 @@ def lookup_main(repo, sha, destination):
     return None
 
 
+def source_census(repo, run_id):
+    name = "legacy-body-census-test-evidence-1"
+    found = [artifact for artifact in api(repo, f"actions/runs/{run_id}/artifacts?name={name}")["artifacts"]
+             if artifact.get("name") == name and artifact.get("expired") is False]
+    require(len(found) == 1 and valid_id(found[0]["id"])
+            and 0 < found[0]["size_in_bytes"] <= MAX_ZIP_BYTES, "census evidence artifact unavailable")
+    data = api_bytes(repo, f"actions/artifacts/{found[0]['id']}/zip")
+    require(found[0]["digest"] == f"sha256:{hashlib.sha256(data).hexdigest()}", "census evidence digest differs")
+    with ZipFile(BytesIO(data)) as bundle:
+        return {kind: json.loads(bundle.read(f"legacy_body_census-test-{kind}.json")) for kind in CENSUS_KINDS}
+
+
+def rebind_census(census, sha, origin, destination):
+    require(all(doc.get("build_sha") == origin["sha"] and doc.get("ci_run_id") == str(origin["run_id"])
+                for doc in census.values()), "census evidence does not belong to the reused sweep")
+    destination.mkdir()
+    for kind, doc in census.items():
+        doc.update(build_sha=sha, ci_run_id=os.environ["GITHUB_RUN_ID"], reused_from=origin)
+        (destination / f"legacy_body_census-test-{kind}.json").write_text(json.dumps(doc, sort_keys=True) + "\n")
+
+
+def carry_census(repo, sha, temp):
+    reused = json.loads((temp / "nextest-reused" / "plan.json").read_text())["reused_from"]
+    origin = {key: reused[key] for key in ("run_id", "sha", "tree")}
+    rebind_census(source_census(repo, origin["run_id"]), sha, origin, temp / "legacy-body-census-reused")
+
+
 def main(command):
     if command == "record":
         record()
@@ -269,10 +297,12 @@ def main(command):
                 pr, run, tree, tested = hit
                 emit("GITHUB_STEP_SUMMARY", f"Reused sweep for PR #{pr} from run {run}, commit `{tested}`, tree `{tree}`.")
                 emit("GITHUB_OUTPUT", "matched=true")
+        elif command == "census":
+            carry_census(repo, sha, Path(os.environ["RUNNER_TEMP"]))
         else:
-            raise SystemExit("usage: reuse_pr_sweep.py {record|pr|main}")
+            raise SystemExit("usage: reuse_pr_sweep.py {record|pr|main|census}")
     except MISS as exc:
-        print(f"Running CI without reuse: {exc}")
+        print(f"Running CI without reuse: {exc}" if command != "census" else f"Census evidence not carried: {exc}")
 
 
 if __name__ == "__main__":

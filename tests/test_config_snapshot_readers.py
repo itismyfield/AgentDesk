@@ -125,6 +125,21 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
                    'fn initialize() { crate::services::discord_config_audit::load_runtime_config(root); }'}
         return sources, entry
 
+    def test_repeated_wrapper_calls_compute_caller_scopes_once_per_file(self):
+        sources, entry = self.approved_reader()
+        reader_call = 'crate::services::discord_config_audit::load_runtime_config(root); '
+        code = 'fn initialize() { ' + reader_call * 3 + '}\nfn unrelated() {}'
+        sources['src/bootstrap.rs'] = code
+        caller = 'src/bootstrap.rs::initialize'
+        entry['callers'][caller] = 3
+        with patch.object(guard, 'enclosing', wraps=guard.enclosing) as enclosing:
+            self.assertEqual(guard.audit(sources, [entry], required=())[0], [])
+        offsets = [call.args[1] for call in enclosing.call_args_list]
+        self.assertEqual(offsets.count(code.index('fn unrelated')), 1)
+        entry['callers'][caller] -= 1
+        errors, _ = guard.audit(sources, [entry], required=())
+        self.assertEqual(errors, [f"{caller}: caller count mismatch for {entry['file']}:{entry['function']}: 3"])
+
     def test_new_caller_of_approved_fresh_reader_is_red(self):
         sources, entry = self.approved_reader()
         self.assertEqual(guard.audit(sources, [entry], required=())[0], [])
@@ -382,6 +397,21 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         for source in ('fn f() { "unterminated', '/* comment', 'r###" raw'):
             with self.subTest(source=source):
                 self.assertTrue(guard.lexical_errors('src/case.rs', source))
+
+    def test_production_sources_read_once_and_check_skipped_comments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'src').mkdir()
+            reader = root / 'src/reader.rs'
+            skipped = root / 'src/reader_tests.rs'
+            reader.write_text('fn live() { crate::config::load(); }\n#[cfg(test)]\nfn fixture() {}\n')
+            skipped.write_text('/*')
+            with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                sources, errors = guard.production_sources(root, [reader, skipped], {skipped}, [])
+            self.assertEqual([call.args[0] for call in read.call_args_list].count(reader), 1)
+            self.assertEqual(list(sources), ['src/reader.rs'])
+            self.assertEqual(sources['src/reader.rs'].strip(), 'fn live() { crate::config::load(); }')
+            self.assertEqual(errors, ['src/reader_tests.rs: unterminated Rust literal/comment'])
 
     def test_basename_production_mount_and_double_mount_are_rejected(self):
         for declarations in ('mod helper_tests;',

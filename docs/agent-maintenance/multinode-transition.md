@@ -168,7 +168,7 @@
 >
 > Last refreshed: 2026-07-11 (#4424 — message_outbox source authorization and leader-owned durable failed-row recovery).
 >
-> Last refreshed: 2026-07-11 (manual: scheduled-message leader worker ownership and touch gate).
+> Last refreshed: 2026-07-11 (manual: supervised worker ownership).
 >
 > Last refreshed: 2026-07-21 (#4515 — worker-local restart budgets and the node-local fatal-exit ledger do not change worker ownership. The ledger serializes in-process read-modify-write operations and atomically replaces a node-local runtime-root file; it is deliberately not cluster-shared authority. Leader-only workers and PostgreSQL lease assumptions remain unchanged.)
 >
@@ -257,22 +257,14 @@
   `src/server/mod.rs` (`run`) creates the registry
   (`SupervisedWorkerRegistry::new`), runs boot-only steps
   (`run_boot_only_steps`), and starts workers after boot reconcile
-  (`start_after_boot_reconcile`). The
-  `ScheduledMessages` spec registers `scheduled_message_loop` as
-  `WorkerExecutionScope::LeaderOnly`; its durable claim/recovery implementation
-  lives in `src/services/scheduled_messages.rs` and
-  `src/db/scheduled_messages.rs`.
+  (`start_after_boot_reconcile`).
 - legacy_modules: none. Workers are centrally registered, but most entries still
   assume that every server process may start its local loop.
 - do_not_edit_without_migration_plan: the inventory in
   `src/server/worker_registry.rs`, lifecycle execution in
   `src/server/worker_registry/registry.rs`, status exposure in
   `src/server/worker_registry/status.rs`, and the worker starts in
-  `src/server/mod.rs`. Scheduled-message ownership changes must
-  review `src/services/scheduled_messages.rs`,
-  `src/db/scheduled_messages.rs`, and the `ScheduledMessages` registry spec
-  together; do not make the loop worker-local without a replacement ownership
-  and Discord side-effect plan.
+  `src/server/mod.rs`.
 - active_callsite_coverage: partial. Cluster identity and heartbeat are persisted
   through `src/services/cluster/node_registry.rs`; `src/server/worker_registry.rs` classifies
   supervised workers as `leader_only` or `worker_local`, and
@@ -280,9 +272,7 @@
   `policy_tick_loop` already uses a PG advisory lock in
   `src/server/policy_tick.rs`, and `github_sync_loop` uses one in
   `src/server/mod.rs` (`github_sync_loop`); leader lease loss still needs per-loop self-fencing
-  before every side effect is considered failover-safe. Scheduled messages are
-  leader-started and additionally fence each delivery attempt with a Postgres
-  lease, a per-attempt `claim_token`, and a durable fire-slot uniqueness key.
+  before every side effect is considered failover-safe.
   #5142: the `policy-tick` worker now also receives the process `HealthRegistry`
   (`src/server/worker_registry/registry.rs`, `policy_tick_loop` in `src/server/policy_tick.rs`).
   This does not change the worker's classification — it stays `leader_only`
@@ -299,8 +289,6 @@
 - invariants: `singleton_on_leader`, `pg_lease_backed_claim`.
 - allowed_changes: `bugfix` for existing workers. `new_feature` workers must add
   a leader-only, lease-backed, or worker-local classification in the same change.
-  Any scheduled-message worker/service ownership change must refresh this page
-  in the same change.
 - tests: leader failover, duplicate singleton worker suppression, and the #884
   chaos suite.
 - related_issues: #876, #877, #878, #884.
@@ -380,9 +368,7 @@
   (`handle_text_message`) and
   `src/services/discord/router/message_handler/headless_turn.rs`. Memento MCP
   sessions are cached and retried in `src/services/memory/memento.rs`
-  (`initialize_session`, `capture_session_id`). The local credential watcher
-  runs its notify thread in `src/services/discord/mcp_credential_watcher.rs`
-  (`spawn_watcher`).
+  (`initialize_session`, `capture_session_id`).
 - legacy_modules: none.
 - do_not_edit_without_migration_plan: provider-specific MCP config mutation in
   `src/services/mcp_config.rs` and Memento MCP HTTP session reuse in
@@ -392,8 +378,7 @@
 - invariants: `heartbeat_capability_registry_routing`.
 - allowed_changes: `bugfix`; `new_feature` only with explicit provider/node
   capability routing.
-- tests: node-local MCP routing, credential-change behavior on a worker node, and
-  expired-worker routing rejection.
+- tests: node-local MCP routing and expired-worker routing rejection.
 - related_issues: #876, #879, #884.
 
 ### `multinode / dispatch_outbox`
@@ -459,7 +444,7 @@
 | Merge/review side effects local | removed (`policies/merge-automation.js` (removed), #5716 slice B) | Historical: duplicate policy runners could race direct pushes, PR auto-merge, review notifications, and worktree cleanup. No automated merge surface remains. |
 | GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/github/triage.rs` (`write_back_inferred_agent_label`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
 | Tmux/provider sessions local | `src/services/discord/tmux_watcher_registry.rs` (`TmuxWatcherRegistry`), `src/services/discord/router/message_handler/intake_turn.rs` (`handle_text_message`), `src/services/claude.rs` (`execute_streaming_local_tmux`) | Live provider state depends on local tmux panes, FIFOs, output files, watcher handles, and wrapper processes. |
-| MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`), `src/services/discord/mcp_credential_watcher.rs` (`spawn_watcher`) | MCP availability, config mutation, cached MCP session IDs, and credential watcher notifications are node/provider local. |
+| MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
 | `dispatch_outbox` local retry loop | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/db/dispatches/outbox/claim.rs` (`select_pending_dispatch_outbox_claim_candidates_pg`), `src/services/dispatches/outbox_queue.rs` (`process_outbox_batch_with_pg`), `src/db/dispatches/outbox/retry.rs` (`schedule_outbox_retry_pg`) | Current PG claim narrows duplicate row processing, but multinode delivery still needs explicit lease/idempotency tests before multiple nodes drain it. |
 | Memory/cache local | `src/services/memory/local.rs` (`LocalMemoryBackend`), `src/services/memory/memento_throttle.rs` (`throttle_state`, `cached_recall_response`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local recall, dedupe, and telemetry caches must not be treated as cluster truth. |
 
@@ -492,8 +477,7 @@
   (`execute_streaming_local_tmux`) and `src/services/codex_tmux_wrapper.rs` (`run`).
 - Node-local MCP calls and credentials: `src/services/mcp_config.rs`
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
-  `src/services/memory/memento.rs` (`initialize_session`),
-  `src/services/discord/mcp_credential_watcher.rs` (`spawn_watcher`).
+  `src/services/memory/memento.rs` (`initialize_session`).
 - Local resource locks for exclusive editor/test execution: #880 owns the durable
   lock implementation; the lock acquisition is worker-local but must be recorded
   in PG before the local tool starts.
@@ -1976,21 +1960,6 @@ new binary runs there. The canonical redeploy regenerates the plist from
   classified `Failed` (never `Standby`), so a restart never skips leader
   drain-ack on an ambiguous lease result: every incomplete/failed/missing signal
   falls back to the existing drain path (fail-closed).
-- #4658 scheduled-message immutable context snapshots: **PG-lease-safe /
-  worker-local execution, no new leader or lease authority**. Snapshot capture
-  (`services::scheduled_messages::context_snapshot::capture_snapshot_tx`) and
-  validation (`validate_snapshot_pg`) store and read the fully-rendered context
-  inline in `scheduled_message_context_snapshots` (PostgreSQL), never provider
-  session files, so a snapshot captured on one node validates and fires on any
-  other node — the capture node and the fire node need not be the same. The fire
-  path reuses the existing `scheduled_message_deliveries` claim
-  (`FOR UPDATE SKIP LOCKED` + launch-commit barrier); snapshot validation runs
-  **before** that barrier, so recovery/adopt semantics and the at-most-once
-  launch contract are unchanged. The isolated session key
-  (`scheduled:{definition_id}`) is derived deterministically from PG-persisted
-  definition state, so any node computes the identical, channel-independent key
-  — the reserved turn never mutates the channel's live `sessions.session_key`
-  row. No node-local timer, leader singleton, or advisory lease is introduced.
 - #5071 S-R2c preparatory safety gate — **no runtime authority yet**: the gate
   pins both intake-outbox `done` symbols. While
   `src/services/discord/runtime_bootstrap/intake_delivery_reconciler.rs` is

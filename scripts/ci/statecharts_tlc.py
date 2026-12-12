@@ -416,11 +416,18 @@ def module_dependencies(text: str) -> set[str]:
     return names
 
 
+def configs_on_disk(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")}
+
+
 def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
                    changed_paths: list[str] | None,
-                   previous_expected: dict[str, str] | None = None) -> list[str]:
+                   previous_expected: dict[str, str] | None = None, *,
+                   on_disk: set[str] | None = None) -> list[str]:
     """Select existing configs from repository-relative changed paths; None means all."""
-    configs = {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")} & set(expected)
+    if on_disk is None:
+        on_disk = configs_on_disk(root)
+    configs = on_disk.intersection(expected)
     if changed_paths is None or CHECKER_PATHS.intersection(changed_paths):
         return sorted(configs)
     changed = set()
@@ -514,15 +521,30 @@ def coverage_problems(selected: list[str], results: list[dict], pending: list[st
 
 
 def aggregate_reports(directory: Path, selected: list[str], count: int) -> dict:
-    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.rglob("*.json"))]
-    identities = Counter((r["shard_index"], r["run_attempt"]) for r in reports)
+    identities, latest = Counter(), {}
+    identity_error = attempt_error = None
+    for path in sorted(directory.rglob("*.json")):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            index, attempt = report["shard_index"], report["run_attempt"]
+            identities[index, attempt] += 1
+        except (KeyError, TypeError) as error:
+            if identity_error is None:
+                identity_error = error.with_traceback(None)
+        else:
+            try:
+                if index not in latest or attempt > latest[index]["run_attempt"]:
+                    latest[index] = report
+            except TypeError as error:
+                if attempt_error is None:
+                    attempt_error = error.with_traceback(None)
+        del report
+    if identity_error is not None:
+        raise identity_error
     if any(copies != 1 for copies in identities.values()):
         raise CheckError("duplicate shard reports for the same run attempt")
-    latest = {}
-    for report in reports:
-        index = report["shard_index"]
-        if index not in latest or report["run_attempt"] > latest[index]["run_attempt"]:
-            latest[index] = report
+    if attempt_error is not None:
+        raise attempt_error
     reports = list(latest.values())
     if Counter(r["shard_index"] for r in reports) != Counter(range(count)):
         raise CheckError("shard coverage mismatch: missing, duplicate or unexpected reports")
@@ -591,13 +613,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         expected = read_expected(root / EXPECTED_DIR)
         paths, previous = git_selection(args.base, args.head) if args.base else (None, None)
-        selected = select_configs(root, expected, paths, previous)
+        on_disk = configs_on_disk(root)
+        selected = select_configs(root, expected, paths, previous, on_disk=on_disk)
     except (CheckError, OSError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
-    on_disk = {p.relative_to(root).as_posix() for p in root.rglob("*.cfg")}
-    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - set(expected))]
-    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(set(expected) - on_disk)]
+    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - expected.keys())]
+    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(expected.keys() - on_disk)]
     if not selected and (paths is None or any(
         is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH))
         for path in paths

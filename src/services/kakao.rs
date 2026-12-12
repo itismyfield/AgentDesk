@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-pub mod account;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 mod token_store;
@@ -23,7 +22,6 @@ use super::kakao_message::{
 const TOKEN_URL: &str = "https://kauth.kakao.com/oauth/token";
 const FRIEND_SEND_URL: &str = "https://kapi.kakao.com/v1/api/talk/friends/message/default/send";
 const SELF_SEND_URL: &str = "https://kapi.kakao.com/v2/api/talk/memo/default/send";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_REFRESH_SKEW: Duration = Duration::from_secs(60);
 const RESPONSE_MAX_BYTES: usize = 64 * 1024;
 
@@ -56,21 +54,16 @@ pub enum KakaoError {
     ProviderResult(i64),
     #[error("Kakao delivery result is ambiguous; automatic retry is unsafe")]
     DeliveryUnknown,
-    #[error("failed to initialize Kakao HTTP transport")]
-    TransportInitialization,
     #[error("Kakao authentication service is temporarily unavailable")]
     TransientAuth,
     #[error("Kakao credential persistence failed; operator action required")]
     CredentialPersistence,
-    #[error("Kakao account binding changed")]
-    BindingChanged,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KakaoEnvironment {
     pub account_id: String,
     pub landing_url: String,
-    env_prefix: String,
 }
 
 impl KakaoEnvironment {
@@ -101,14 +94,7 @@ impl KakaoEnvironment {
         Ok(Self {
             account_id: account_id.to_string(),
             landing_url: String::new(),
-            env_prefix: account_env_prefix(account_id),
         })
-    }
-
-    fn credential(&self, suffix: &str) -> Option<String> {
-        std::env::var(format!("{}_{suffix}", self.env_prefix))
-            .ok()
-            .filter(|value| !value.trim().is_empty())
     }
 }
 
@@ -140,78 +126,8 @@ pub struct KakaoClient {
 }
 
 impl KakaoClient {
-    /// Offline settings probe. Does not claim the credential-store lock or read secrets from disk.
-    pub(crate) fn configured_account(account: Option<&str>) -> Result<String, KakaoError> {
-        let environment = KakaoEnvironment::from_process(account)?;
-        if environment.credential("ACCESS_TOKEN").is_none()
-            && (environment.credential("REFRESH_TOKEN").is_none()
-                || environment.credential("REST_API_KEY").is_none())
-            && std::env::var_os("AGENTDESK_KAKAO_TOKEN_STORE_DIR").is_none()
-        {
-            return Err(KakaoError::MissingCredentials);
-        }
-        Ok(environment.account_id)
-    }
-    fn from_environment(environment: KakaoEnvironment) -> Result<Self, KakaoError> {
-        let rest_api_key = environment.credential("REST_API_KEY");
-        let client_secret = environment.credential("CLIENT_SECRET");
-        let mut access_token = environment.credential("ACCESS_TOKEN");
-        let mut refresh_token = environment.credential("REFRESH_TOKEN");
-        let store = token_store::TokenStore::from_process(&environment.account_id)?;
-        let mut generation = 0;
-        if let Some(saved) = store
-            .as_ref()
-            .map(|store| store.load())
-            .transpose()?
-            .flatten()
-        {
-            access_token = saved.access_token;
-            refresh_token = saved.refresh_token;
-            generation = saved.generation;
-        }
-        if access_token.is_none() && (refresh_token.is_none() || rest_api_key.is_none()) {
-            return Err(KakaoError::MissingCredentials);
-        }
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(HTTP_TIMEOUT)
-            .build()
-            .map_err(|_| KakaoError::TransportInitialization)?;
-        Ok(Self {
-            http,
-            environment,
-            rest_api_key,
-            client_secret,
-            tokens: Mutex::new(TokenState {
-                access_token,
-                refresh_token,
-                access_expires_at: None,
-                refreshed_once: false,
-                generation,
-                persistence_failed: false,
-            }),
-            store,
-            #[cfg(any(test, feature = "test-support"))]
-            test_origin: None,
-        })
-    }
-
     pub fn account_id(&self) -> &str {
         &self.environment.account_id
-    }
-
-    /// Validate the loaded credential owner without sending or refreshing tokens.
-    pub(crate) async fn validate_credentials(&self) -> Result<(), KakaoError> {
-        let tokens = self.tokens.lock().await;
-        if tokens.persistence_failed {
-            return Err(KakaoError::CredentialPersistence);
-        }
-        if tokens.access_token.is_none()
-            && (tokens.refresh_token.is_none() || self.rest_api_key.is_none())
-        {
-            return Err(KakaoError::MissingCredentials);
-        }
-        Ok(())
     }
 
     /// Refresh or validate credentials before a caller crosses its durable
@@ -490,17 +406,6 @@ fn validate_account_id(account_id: &str) -> Result<(), KakaoError> {
     Ok(())
 }
 
-fn account_env_prefix(account_id: &str) -> String {
-    if account_id == "default" {
-        "KAKAO".to_string()
-    } else {
-        format!(
-            "KAKAO_{}",
-            account_id.replace('-', "_").to_ascii_uppercase()
-        )
-    }
-}
-
 pub fn validate_recipients(receiver_uuids: &[String]) -> Result<(), KakaoError> {
     if receiver_uuids.is_empty() || receiver_uuids.len() > 5 {
         return Err(KakaoError::InvalidRecipients);
@@ -614,16 +519,6 @@ mod tests {
     }
 
     #[test]
-    fn account_ids_map_to_stable_non_colliding_environment_prefixes() {
-        assert_eq!(account_env_prefix("default"), "KAKAO");
-        assert_eq!(account_env_prefix("work-bot"), "KAKAO_WORK_BOT");
-        assert!(validate_account_id("work_bot").is_err());
-        assert!(validate_account_id("Work").is_err());
-        assert!(validate_account_id("1friend").is_ok());
-        assert!(validate_account_id("-friend").is_err());
-    }
-
-    #[test]
     fn configured_accounts_are_bounded_and_deduplicated() {
         let accounts = configured_accounts(Some("default,work,work")).unwrap();
         assert_eq!(
@@ -631,6 +526,10 @@ mod tests {
             vec!["default".to_string(), "work".to_string()]
         );
         assert!(configured_accounts(Some("")).is_err());
+        assert!(validate_account_id("work_bot").is_err());
+        assert!(validate_account_id("Work").is_err());
+        assert!(validate_account_id("1friend").is_ok());
+        assert!(validate_account_id("-friend").is_err());
     }
 
     #[test]

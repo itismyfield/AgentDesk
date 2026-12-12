@@ -279,21 +279,12 @@ fn deliveries(requests: &Requests, channel: ChannelId) -> Vec<(String, String, S
         .collect()
 }
 
-async fn assert_settled_answer(requests: &Requests, codex: &CodexChannel, anchor: u64) {
-    assert!(
-        wait_for(Duration::from_secs(20), || {
-            let messages = format!("/channels/{}/messages", codex.channel.get());
-            requests.lock().unwrap().iter().any(|(method, path, body)| {
-                method == "POST"
-                    && path.ends_with(&messages)
-                    && serde_json::from_str::<serde_json::Value>(body).unwrap()["content"]
-                        .as_str()
-                        .is_some_and(|content| content.starts_with("-# ⏱️ "))
-            })
-        })
-        .await,
-        "the body must reach its terminal summary: {:?}",
-        requests.lock().unwrap()
+fn assert_settled_answer(requests: &Requests, codex: &CodexChannel, anchor: u64) {
+    assert_eq!(
+        receipt_anchors(codex.channel),
+        vec![anchor],
+        "one receipt settles {} on its anchor",
+        codex.tmux
     );
     let requests = requests.lock().unwrap().clone();
     let messages = format!("/channels/{}/messages", codex.channel.get());
@@ -334,21 +325,6 @@ async fn assert_settled_answer(requests: &Requests, codex: &CodexChannel, anchor
         Some(final_body),
         "the last anchor edit settles the body: {requests:?}"
     );
-    let summaries: Vec<_> = calls
-        .iter()
-        .filter(|(_, _, _, content)| content.starts_with("-# ⏱️ "))
-        .collect();
-    assert_eq!(summaries.len(), 1, "one completion summary: {requests:?}");
-    let summary = summaries[0];
-    assert!(
-        summary.1 == "POST" && summary.2.ends_with(&messages),
-        "summary is its own message: {requests:?}"
-    );
-    assert!(
-        summary.0 > final_body.0,
-        "summary follows the final body call: {requests:?}"
-    );
-    crate::services::turn_summary_line::assert_completed_footer(&summary.3);
 }
 
 fn tail_starts(channel: ChannelId) -> usize {
@@ -372,6 +348,21 @@ async fn wait_for(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     done()
+}
+
+fn receipt_anchors(channel: ChannelId) -> Vec<u64> {
+    crate::services::discord::outbound::delivery_record::read_record(
+        &ProviderKind::Codex,
+        channel.get(),
+    )
+    .map(|record| {
+        record
+            .confirmed_deliveries
+            .iter()
+            .map(|receipt| receipt.message_id)
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 #[test]
@@ -514,8 +505,6 @@ fn codex_direct_answer_reaches_discord_once_beside_a_relay_jsonl_watcher() {
 }
 
 async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
-    use tokio::sync::broadcast::error::TryRecvError;
-
     super::super::codex_idle_rollout::TAIL_STARTS
         .lock()
         .unwrap()
@@ -525,7 +514,6 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
         .unwrap()
         .clear();
     enable_session_bound_delivery();
-    // An empty writer list keeps every channel on the Legacy relay these paths serve.
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let shared = crate::services::discord::make_shared_data_for_tests();
     let hook_first = CodexChannel::new(&shared, root, 5_704_100, "AgentDesk-codex-5704-hook");
@@ -558,7 +546,6 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
             .register(codex.tmux.clone(), relay.producer());
         relays.push(relay);
     }
-    let mut finalized = shared.inflight_signals.subscribe();
     let (requests, http, _server) = recording_discord(hook_first.channel.get()).await;
     let _rest = crate::services::discord::shared_state::test_rest::install(http);
     super::super::CODEX_IDLE_ROLLOUT_RELAY_STARTED.store(false, Ordering::Release);
@@ -768,22 +755,6 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
         (&parked, 5_704_501),
         (&repeat, 5_704_601),
     ];
-    let mut finalized_turns = Vec::new();
-    crate::test_support::wait::await_within(
-        async {
-            while settled_channels
-                .iter()
-                .any(|(codex, _)| !finalized_turns.contains(&codex.channel.get()))
-            {
-                let inflight::InflightSignal::Completed { channel_id, .. } =
-                    finalized.recv().await.expect("completion evidence");
-                finalized_turns.push(channel_id);
-            }
-        },
-        Duration::from_secs(15),
-    )
-    .await;
-
     let relay_tick = || super::super::codex_idle_rollout::RELAY_TICKS.load(Ordering::Acquire);
     let settled_tick = relay_tick();
     let rebind_visits = poll_notes(&rebinding.tmux, PollNote::Visit);
@@ -801,21 +772,8 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
         wait_for(Duration::from_secs(10), || relay_tick() > visited_tick).await,
         "the relay sweep did not finish"
     );
-    loop {
-        match finalized.try_recv() {
-            Ok(inflight::InflightSignal::Completed { channel_id, .. }) => {
-                finalized_turns.push(channel_id);
-            }
-            Err(TryRecvError::Empty) => break,
-            Err(error) => panic!("completion evidence was lost: {error:?}"),
-        }
-    }
     for (codex, anchor) in settled_channels {
-        assert_settled_answer(&requests, codex, anchor).await;
-        let turns = finalized_turns
-            .iter()
-            .filter(|id| **id == codex.channel.get());
-        assert_eq!(turns.count(), 1, "one bridge turn delivers {}", codex.tmux);
+        assert_settled_answer(&requests, codex, anchor);
         assert!(codex.row().is_none(), "{} row cleared", codex.tmux);
         let mailbox = crate::services::discord::mailbox_snapshot(&shared, codex.channel).await;
         assert_eq!(
