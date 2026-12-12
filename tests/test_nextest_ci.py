@@ -256,6 +256,7 @@ class SweepReuse(Fixture):
             {"name": "Confirm reusable sweep publication", "conclusion": "success"},
         ]
         self.base_tree = self.BASE_TREE
+        self.changed = ""
 
     def prepare_sweep(self, workers=12):
         with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
@@ -305,7 +306,7 @@ class SweepReuse(Fixture):
         }
 
         def git(*command):
-            return "" if command[0] == "diff" else local[command]
+            return self.changed if command[0] == "diff" else local[command]
 
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
@@ -351,7 +352,14 @@ class SweepReuse(Fixture):
 
     def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
         self.prepare_sweep()
-        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        read = ZipFile.read
+
+        def read_without_junit(bundle, name, *args):
+            self.assertFalse(str(name).endswith("junit.xml"), name)
+            return read(bundle, name, *args)
+
+        with mock.patch.object(ZipFile, "read", read_without_junit):
+            self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
         published = self.dir / "nextest-reused"
         plan = self.sweep.nextest.load_plan(published / "plan.json")
         self.assertEqual(plan["identity"]["sha"], self.LANDED)
@@ -361,6 +369,14 @@ class SweepReuse(Fixture):
             original = self.dir / f"nextest-results/worker-{worker}/junit.xml"
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
+
+
+    def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
+        self.prepare_sweep()
+        self.changed = ".github/workflows/ci-main.yml\nscripts/ci/reuse_pr_sweep.py"
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("main"), "", self.out.getvalue())
 
 
 class Plan(Fixture):
@@ -519,6 +535,20 @@ class Plan(Fixture):
                                       "retries": 1, "flaky-result": "pass"}])
             self.assertEqual((ci["retries"], ci["test-threads"], ci["flaky-result"]), (0, 4, "fail"))
         self.assertEqual(plan["retry_mode"], "policy")
+
+    def test_plan_parses_the_base_config_once_for_every_worker(self):
+        import tomllib
+        for mode, retry in (("policy", (0, "fail", 1)), ("all-once", (1, "pass", 0))):
+            with self.subTest(mode), mock.patch.object(nci.tomllib, "loads", wraps=tomllib.loads) as loads:
+                plan = self.plan_ok(self.NAMES, workers=3, mode=mode, out=f"plan-{mode}")
+                self.assertEqual([c.args[0] for c in loads.call_args_list].count(BASE_CONFIG), 1)
+            self.assertEqual(len(plan["workers"]), 3)
+            for w in plan["workers"]:
+                ci = tomllib.loads((self.dir / f"plan-{mode}/worker-{w['index']}.toml").read_text())["profile"]["ci"]
+                self.assertEqual({s.split(")")[0] for s in ci["default-filter"].split("test(=")[1:]},
+                                 {t[1] for t in w["tests"]})
+                overrides = [o for o in ci["overrides"] if "retries" in o]
+                self.assertEqual((ci["retries"], ci["flaky-result"], len(overrides)), retry)
 
     def test_all_once_config_retries_every_test_once_and_passes_flaky(self):
         plan = self.plan_ok(self.NAMES, workers=2, mode="all-once")
@@ -708,6 +738,33 @@ class Audit(Fixture):
         self.assertEqual(row["total_attempt_seconds"] - row["seconds"], 120.0)
         timings, invalid = nci.load_timings([self.write("t.xml", junit(cases))])
         self.assertEqual((timings[(BIN, FLAKY)], invalid), (121.0, 0))
+
+    def test_audit_reads_each_retry_tag_once_per_testcase(self):
+        i = self.flaky_worker
+        body = '<flakyFailure time="2"/><rerunError time="3"/>'
+        self.worker_artifacts(self.p, overrides={i: self.cases_for(i, **{FLAKY: body})})
+        lookups, cases = [], nci._cases
+
+        class Counted:
+            def __init__(self, case):
+                self.case = case
+
+            def __getattr__(self, name):
+                return getattr(self.case, name)
+
+            def findall(self, tag):
+                if self.case.get("name") == FLAKY:
+                    lookups.append(tag)
+                return self.case.findall(tag)
+
+        counted = lambda root: ((b, Counted(c)) for b, c in cases(root))  # noqa: E731
+        with mock.patch.object(nci, "_cases", counted):
+            rc, verdict, _ = self.audit()
+        self.assertEqual((rc, self.kinds(verdict)), (1, {"retry-over-limit"}))
+        flaky = [p for p in verdict["problems"] if p["kind"] == "retry-over-limit"]
+        self.assertEqual(flaky[0]["detail"], "3 attempts; at most one retry is allowed")
+        self.assertEqual(verdict["workers"][i]["total_attempt_seconds"] - verdict["workers"][i]["seconds"], 5.0)
+        self.assertEqual(sorted(lookups), sorted(nci.RETRY_TAGS))
 
     def test_unreadable_retry_time_is_red(self):
         i = self.flaky_worker
@@ -1008,6 +1065,15 @@ class BaseDiff(Fixture):
                 nci.load_justifications(self.write("justify.txt", rows))
         scoped = prefix.replace("module retired", "[platform=linux] module retired")
         self.assertEqual(len(nci.load_justifications(self.write("justify.txt", scoped + individual))), 2)
+
+    def test_disjoint_rows_enumerate_module_ancestors_once_per_row(self):
+        rows = {(f"{BIN} {name}", "removed", None): "r" for name in
+                [f"a{i}::t" for i in range(20)] + [f"p{i}::*" for i in range(20)] + [f"b{i}::t" for i in range(20)]}
+        removal = sys.modules["nextest_removal"]
+        with mock.patch.object(removal, "_module_targets", wraps=removal._module_targets) as ancestors:
+            parsed = nci.load_justifications(self.write("justify.txt", "".join(f"{t} | removed | r\n" for t, _, _ in rows)))
+        self.assertEqual(parsed, rows)
+        self.assertLessEqual(ancestors.call_count, 2 * len(rows))
 
     def test_stale_rows_warn_but_wrong_kind_leaves_the_loss_unjustified(self):
         self.plan_ok(["m::a", "m::b"], workers=1, out="base")
@@ -3165,15 +3231,19 @@ class CensusEvidence(Fixture):
         head = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
         binary = self.dir / "test-binary"
         binary.write_bytes(b"actual fixture test binary")
+        runtime_binary = self.dir / "runtime-test-binary"
+        runtime_binary.write_bytes(b"actual fixture runtime test binary")
+        owners = {name: "adk-runtime" if name.startswith("services::tui_o::") else BIN for name in names}
         with contextlib.chdir(self.dir), mock.patch.dict(os.environ):
-            # This synthetic worker has its own plan, independent of the enclosing nextest test.
             for name in nci.FORBIDDEN_ENV:
                 os.environ.pop(name, None)
-            plan = self.plan_ok(sorted(names), sha=head, workers=1, mode="all-once")
-            doc = json.loads((self.dir / "list.json").read_text())
+            doc = nextest_list(sorted(n for n in names if owners[n] == BIN))
+            runtime = nextest_list(sorted(n for n in names if owners[n] != BIN))["rust-suites"][BIN]
+            doc["rust-suites"]["adk-runtime"] = {**runtime, "binary-id": "adk-runtime",
+                                                 "binary-path": str(runtime_binary)}
             doc["rust-suites"][BIN]["binary-path"] = str(binary)
+            doc["test-count"] = len(names)
             self.write("list.json", doc)
-            # Re-run the real planning entry with binary metadata present.
             args = ["plan", "--universe", self.dir / "list.json", "--archive", self.archive,
                     "--workers", 1, "--sha", head, "--scope", "linux-lib", "--run-id", "7",
                     "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
@@ -3192,9 +3262,15 @@ class CensusEvidence(Fixture):
                 cases[0] = (name, body, seconds)
                 if outcome == "missing":
                     cases.pop(0)
+            suites = "".join(
+                f'<testsuite name="{binary_id}">' + "".join(
+                    f'<testcase name="{n}" classname="{binary_id}" time="{t}">{b}</testcase>'
+                    for n, b, t in cases if owners[n] == binary_id) + "</testsuite>"
+                for binary_id in (BIN, "adk-runtime"))
             self.write("results/worker-0/exit-code", "0")
-            self.write("results/worker-0/junit.xml", junit(cases))
+            self.write("results/worker-0/junit.xml", f'<testsuites name="nextest-run">{suites}</testsuites>')
         self.head, self.names = head, names
+        self.binaries = {BIN: binary, "adk-runtime": runtime_binary}
         return plan
 
     def evidence_audit(self):
@@ -3225,12 +3301,14 @@ class CensusEvidence(Fixture):
                     self.assertEqual(rc, 0)
                     identity = json.loads((directory / "legacy_body_census-test-identity.json").read_text())
                     self.assertEqual(proof["build_sha"], case.head)
-                    self.assertEqual(proof["binary_sha256"], hashlib.sha256(b"actual fixture test binary").hexdigest())
                     self.assertEqual(set(proof["required_test_ids"]), case.names)
                     sys.path.insert(0, str(ROOT / "scripts"))
                     import check_tui_o_writer_census as census
                     result = census.body_probe_snapshot(case.dir, proof, identity)
                     self.assertEqual(result["coverage"], outcome == "pass")
+                    tested = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in case.binaries.items()}
+                    self.assertEqual(proof["binary_sha256"],
+                                     hashlib.sha256(json.dumps(tested, sort_keys=True).encode()).hexdigest())
                 finally:
                     case.doCleanups()
 

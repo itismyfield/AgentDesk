@@ -17,6 +17,7 @@ import sys
 
 from . import budget, channel_lock, plan, release_host, runner, summary, turn_gate, usage
 from .store import write_json
+from .. import provider_quota
 from ..tui_relay import preflight_evidence
 
 REPO = Path(__file__).resolve().parents[3]
@@ -125,6 +126,9 @@ def run(args, config, spawn=subprocess.run):
         return refuse("CHANNEL_LEASE_MISSING")
     smoke, compare = _smoke()
     provider, channel = args.cell.split("-")[0], str(cell["channel_id"])
+    quota = provider_quota.exhausted(host["base_url"], provider)
+    if quota:
+        return refuse(f"PROVIDER_QUOTA_EXHAUSTED: {quota}")
     specs = (smoke.yaml.safe_load(path.read_text(encoding="utf-8")) for path in sorted(SCENARIOS.glob("*.yaml")))
     spec = next((data for data in specs if isinstance(data, dict) and str(data.get("id")) == args.scenario), {})
     steps = [step for step in spec.get("steps") or [] if isinstance(step, dict)]
@@ -161,9 +165,6 @@ def run(args, config, spawn=subprocess.run):
     if (not markers or type(limit) is not int or limit <= 0 or remaining["turns"] < len(markers)
             or remaining["tokens"] < len(markers) * limit or remaining["time_s"] < cell["deadline_s"]):
         return refuse("BUDGET_TOO_SMALL_FOR_SCENARIO")
-    quota = smoke.provider_quota_exhausted(host["base_url"], harness_cell)
-    if quota:
-        return refuse(f"PROVIDER_QUOTA_EXHAUSTED: {quota}")
     relay = [sys.executable, str(REPO / "scripts/e2e/post_deploy_turn_smoke.py"), "preflight", "--failure-json",
              "--base-url", host["base_url"], "--cell", harness_cell, "--channel-id", channel,
              "--queue-runtime-root", host["runtime_root"], *host_args]

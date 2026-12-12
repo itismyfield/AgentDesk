@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -482,6 +483,31 @@ class SelectionTest(unittest.TestCase):
         self.write("a/Bridge.tla", "---- MODULE Bridge ----\nEXTENDS First\n====\n")
         self.assertEqual(self.select("docs/statecharts/a/Bridge.tla"), ["a/First.cfg", "a/Variant.cfg"])
 
+    def test_deleted_shared_module_work_stays_constant_as_cycle_variants_grow(self) -> None:
+        shared = Path("shared/Shared.tla")
+        hashes = []
+
+        class CountingPath(type(Path())):
+            def __hash__(self) -> int:
+                hashes.append(self == shared)
+                return super().__hash__()
+
+        (self.root / shared).unlink()
+        self.write("a/Bridge.tla", "---- MODULE Bridge ----\nEXTENDS First\nS == INSTANCE Shared\n====\n")
+        counts = []
+        for variants in (2, 40):
+            for n in range(variants):
+                self.expected[f"a/V{n}.cfg"] = ("First", set())
+                self.write(f"a/V{n}.cfg", "INIT Init\nNEXT Next\n")
+            hashes.clear()
+            with mock.patch.object(tlc, "Path", CountingPath):
+                selected = tlc.select_configs(CountingPath(self.root), self.expected,
+                                              ["docs/statecharts/shared/Shared.tla"])
+            self.assertEqual(selected, sorted(["a/First.cfg", "a/Variant.cfg", "b/Second.cfg",
+                                               *(f"a/V{n}.cfg" for n in range(variants))]))
+            counts.append(sum(hashes))
+        self.assertEqual(counts[0], counts[1])
+
     def test_module_names_can_start_with_digits(self) -> None:
         self.write("shared/1Shared.tla", "---- MODULE 1Shared ----\n====\n")
         self.write("a/First.tla", "---- MODULE First ----\nEXTENDS 1Shared\n====\n")
@@ -921,6 +947,52 @@ class ShardReportTest(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("matrix result", err)
 
+    def test_mixed_attempts_release_obsolete_reports_and_reject_invalid_artifacts(self) -> None:
+        self.shards()
+        (self.reports / "tlc-1.json").rename(self.reports / "ab-shard-1.json")
+        first = self.reports / "tlc-2.json"
+        retry = self.reports / "b-retry.json"
+        report = json.loads(first.read_text())
+        latest_attempt = report["run_attempt"] + 2
+        report["run_attempt"] = latest_attempt
+        first.rename(retry)
+        retry.write_text(json.dumps(report))
+        expected = self.aggregate()
+        self.assertEqual((expected[0], expected[2]), (0, ""))
+
+        old = self.reports / "a-old.json"
+        report.update(run_attempt=latest_attempt - 1, problems=["obsolete violation"])
+        old.write_text(json.dumps(report))
+        report["run_attempt"] -= 1
+        (self.reports / "c-old.json").write_text(json.dumps(report))
+        next_shard = (self.reports / "tlc-0.json").read_text()
+        loads = json.loads
+        obsolete = []
+
+        class Report(dict):
+            pass
+
+        def load_report(source: str) -> dict:
+            if source == next_shard:
+                self.assertEqual([ref() is None for ref in obsolete], [True, True])
+            loaded = Report(loads(source))
+            if loaded["shard_index"] == 2 and loaded["run_attempt"] < latest_attempt:
+                obsolete.append(weakref.ref(loaded))
+            return loaded
+
+        with mock.patch.object(tlc.json, "loads", new=load_report):
+            self.assertEqual(self.aggregate(), expected)
+        selected = sorted(tlc.read_expected(self.root / "expected"))
+        results = tlc.aggregate_reports(self.reports, selected, 4)["results"]
+        self.assertEqual(results[0]["cfg"], selected[2])
+
+        (self.reports / "d-duplicate.json").write_text(old.read_text())
+        self.assertEqual(self.aggregate(), (1, "", "FAIL duplicate shard reports for the same run attempt\n"))
+        (self.reports / "e-malformed.json").write_text("{")
+        rc, out, err = self.aggregate()
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("Expecting property name", err)
+
     def test_slow_campaign_gets_its_recorded_limit_without_reducing_other_budgets(self) -> None:
         cfg = "campaign-execution/CampaignVerificationClaimKept.cfg"
         path = self.root / cfg
@@ -984,7 +1056,7 @@ class ShardReportTest(unittest.TestCase):
             raise KeyboardInterrupt  # the runner cancels the step while this config still runs
 
         with self.assertRaises(KeyboardInterrupt):
-            self.run_main("--jobs", "3", "--report-json", str(report), checked=check)
+            importlib.import_module("tests.statecharts_empty_selection_cases").assert_partial_report(self, tlc, report, check)
         rows = json.loads(report.read_text())["results"]
         self.assertEqual({row["cfg"]: row["status"] for row in rows}, {"M0001.cfg": "fail", "M0002.cfg": "pass"})
         rc, out, err = self.run_main("--aggregate-reports", str(self.reports), "--shard-count", "1")

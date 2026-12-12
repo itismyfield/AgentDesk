@@ -721,9 +721,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          # Main-push CI verifies current coverage drift, but relative anti-growth
-          # authority lives in the protected PR candidate's required context.
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: cargo
       - name: End runner memory step
         if: always()
@@ -796,7 +794,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
 
   scripts_census:
@@ -826,7 +824,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: census
 
   scripts_contracts:
@@ -858,7 +856,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
 
@@ -910,7 +908,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts2
 
   scripts_contracts3:
@@ -942,5 +940,5 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts3

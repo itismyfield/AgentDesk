@@ -26,6 +26,7 @@ HEAD = "c" * 40
 HERDR = {"admission": "open", "restart_required": False, "endpoints": {"ep": {"local": True}}, "configured_channels": ["20"],
          "input_holds": 0, "reconnect": {"channels": 1, "published": 1, "withheld": 0, "unknown": 0, "pending": 0}}
 DETAIL = {"boot_incarnation": "boot-1", "status": "healthy", "fully_recovered": True, "degraded_reasons": [], "mailboxes": [],
+          "persisted_queues": {"claude": {"20": False}, "codex": {}},
           "tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": True}], "herdr": HERDR,
           "release_source": {"node_hostname": "host", "deployed_repo_head": HEAD}}
 RUNNING = {"channel": "20", "provider": "claude", "state": "bound", "input_hold": None, "pane": "provider_running",
@@ -160,10 +161,14 @@ class Usage(Fixture):
 
 class Posted:
     """Stands in for the HTTP transport under the real Discord client and records what was posted."""
-    def __init__(self):
-        self.sent = []
+    def __init__(self, rate_limits=None):
+        self.sent, self.rate_limits = [], rate_limits
 
     def __call__(self, request, timeout=None):
+        if str(getattr(request, "full_url", request)).endswith("/api/rate-limits"):
+            if self.rate_limits is None:
+                raise OSError("connection refused")
+            return io.BytesIO(json.dumps(self.rate_limits).encode())
         self.sent.append(json.loads(request.data)["content"])
         return self
 
@@ -185,13 +190,13 @@ class Driver(Fixture):
 
     def drive(self, budget_left=None, lease=True, harness=None, cell="claude-herdr", answers=(), prompts=3,
               scenario="E-50", stray=None, host="herdr", herdr=None, cli=True, detail_fields=None,
-              before_final_observe=None, profile="default"):
+              before_final_observe=None, profile="default", rate_limits=None):
         """Run the driver with the real smoke preflight and a fake harness that keeps going after a refused input.
 
         `answers[i]` makes turn i 'silent' or 'huge'; `stray` is an extra prompt after the first turn; `!clear`
         moves the cell to a new session transcript. `host="tmux"` plans and observes E-50 on a tmux cell.
         """
-        calls, posted, smoke = [], Posted(), smoke_driver._smoke()[0]  # noqa: SLF001
+        calls, posted, smoke = [], Posted(rate_limits), smoke_driver._smoke()[0]  # noqa: SLF001
         discord, driver, self.writer = smoke.cell_driver.discord, smoke.cell_driver, None
         session = [self.root / "transcript.jsonl"]
         detail = {**DETAIL, "herdr": {**HERDR, **(herdr or {})}, **(detail_fields or {})}
@@ -473,32 +478,25 @@ class Driver(Fixture):
                 self.assertEqual((report["status"], report["reason"][:len(reason)], prompts, self.writer), ("UNEVALUABLE", reason, [], None))
                 self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
 
-    def test_exhausted_provider_quota_is_unevaluable_and_sends_nothing(self):
-        cell_driver, now = smoke_driver._smoke()[0].cell_driver, int(time.time())  # noqa: SLF001
+    def test_exhausted_provider_quota_starts_no_cell_and_a_stale_or_unread_quota_does_not_block(self):
+        future = int(time.time()) + 3600
 
-        def rates(**entry):
-            return {"providers": [{"provider": "codex", "profile_id": "default", "fetched_at": now, "stale": False,
-                                   "unsupported": False, "buckets": [
-                                       {"name": "5h", "limit": 100, "used": 10, "remaining": 90, "reset": now + 60},
-                                       {"name": "7d", "limit": 100, "used": 100, "remaining": 0, "reset": now + 3600}],
-                                   **entry}]}
+        def quota(stale):
+            return {"providers": [{"provider": "codex", "profile_id": "default", "stale": stale, "buckets": [
+                {"name": "5h", "limit": 100, "used": 40, "remaining": 60, "reset": future},
+                {"name": "7d", "limit": 100, "used": 100, "remaining": 0, "reset": future}]}]}
 
-        def serve(payload):
-            def read(_base_url, path, **_kwargs):
-                if path != "/api/rate-limits":
-                    return 200, self.detail.return_value
-                if isinstance(payload, Exception):
-                    raise payload
-                return 200, payload
-            return mock.patch.object(cell_driver, "_read_api_json", side_effect=read)
-
-        with serve(rates()):
-            report, prompts, _ = self.drive(scenario="E-51", prompts=0)
-        self.assertEqual((report["status"], prompts, report["native_turns"]), ("UNEVALUABLE", [], 0))
-        self.assertRegex(report["reason"], r"^PROVIDER_QUOTA_EXHAUSTED: codex 7d reset=\d\d-\d\d \d\d:\d\d KST$")
-        for payload in (rates(stale=True), cell_driver.HarnessEvidenceError("unable to read /api/rate-limits")):
-            with self.subTest(payload=payload), serve(payload):
-                report, prompts, _ = self.drive(scenario="E-51")
+        report, prompts, calls = self.drive(scenario="E-51", rate_limits=quota(False))
+        kst = time.strftime("%Y-%m-%dT%H:%M:%S+09:00", time.gmtime(future + 9 * 3600))
+        self.assertEqual((report["status"], report.get("reason"), prompts, calls, self.writer),
+                         ("UNEVALUABLE", f"PROVIDER_QUOTA_EXHAUSTED: codex 7d reset={kst}", [], [], None))
+        self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
+        mixed = quota(False)
+        mixed["providers"].append({"provider": "codex", "profile_id": "backup", "stale": False,
+                                   "buckets": [{"name": "7d", "remaining": 60, "reset": future}]})
+        for rate_limits in (quota(True), None, mixed):
+            with self.subTest(rate_limits=rate_limits):
+                report, prompts, _ = self.drive(scenario="E-51", rate_limits=rate_limits)
                 self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
 
     def test_lost_observation_is_unevaluable_but_a_seen_or_unsent_failure_is_fail(self):

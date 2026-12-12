@@ -24,7 +24,6 @@ import sys
 import time
 import urllib.request
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -32,6 +31,7 @@ import yaml  # type: ignore[import-untyped]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import provider_quota
 import run_tui_relay as cell_driver  # noqa: E402
 from post_deploy_relay_continuity import (  # noqa: E402
     SmokeConfigError, _channel_id_from_config, channel_is_herdr, load_channel_id_from_config,
@@ -53,7 +53,6 @@ CHANGED_FIELDS = re.compile(r'changed_fields="([^"]*)"')
 FOLLOWUP_KILL_REASON = "follow-up"
 AFTER_CLEAR_LABEL = "AFTER_CLEAR"
 LOG_COUNTERS = ("composer_not_detected", "warm_followup_kill", "cold_resume")
-KST = timezone(timedelta(hours=9))
 
 
 def scan_log(
@@ -245,30 +244,6 @@ def classify(
     return outcome
 
 
-def provider_quota_exhausted(base_url: str, cell: str) -> str | None:
-    try:
-        _, payload = cell_driver._read_api_json(base_url, "/api/rate-limits")  # noqa: SLF001
-    except Exception:  # noqa: BLE001
-        return None
-    provider, now = cell_driver.cell_provider(cell), time.time()
-    rows = payload.get("providers") if isinstance(payload, dict) else None
-    fresh = [row for row in rows if isinstance(row, dict) and row.get("provider") == provider
-             and row.get("stale") is False] if isinstance(rows, list) else []
-    spent = []
-    for row in fresh:
-        buckets = row.get("buckets") if isinstance(row.get("buckets"), list) else []
-        bucket = next((bucket for bucket in buckets if isinstance(bucket, dict)
-                       and type(bucket.get("remaining")) is int and bucket["remaining"] == 0
-                       and type(bucket.get("reset")) is int and bucket["reset"] > now), None)
-        if bucket is None:
-            return None
-        spent.append(bucket)
-    if not spent:
-        return None
-    reset = datetime.fromtimestamp(spent[0]["reset"], KST).strftime("%m-%d %H:%M KST")
-    return f"{provider} {spent[0].get('name')} reset={reset}"
-
-
 def cell_path(config_path: Path, cell: str, channel_id: str) -> str:
     """The session host the configured cell channel runs on: ``herdr`` when Herdr owns it."""
     return "herdr" if channel_is_herdr(config_path, cell, channel_id) else cell_driver.cell_runtime(cell)
@@ -415,20 +390,25 @@ def preflight_busy_reasons(
     if runtime_root is None:
         raise ValueError("legacy preflight requires --queue-runtime-root")
     provider = cell_driver.cell_provider(cell)
-    mailboxes = cell_driver._read_health_detail(base_url).get("mailboxes")  # noqa: SLF001
+    detail = cell_driver._read_health_detail(base_url)  # noqa: SLF001
+    mailboxes = detail.get("mailboxes")
     if not isinstance(mailboxes, list):
         raise ValueError("/api/health/detail mailboxes is not a list")
-    busy = [
-        f"mailbox {provider}:{channel_id} {reason}"
-        for mailbox in mailboxes
+    targets = [
+        mailbox for mailbox in mailboxes
         if isinstance(mailbox, dict)
         and cell_driver._mailbox_channel_id(mailbox) == str(channel_id)  # noqa: SLF001
         and cell_driver._mailbox_provider(mailbox) == provider  # noqa: SLF001
+    ]
+    busy = [
+        f"mailbox {provider}:{channel_id} {reason}"
+        for mailbox in targets
         for reason in cell_driver._mailbox_busy_reasons(mailbox)  # noqa: SLF001
     ]
     busy.extend(
         cell_driver._runtime_queue_violations(  # noqa: SLF001
-            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id)
+            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
+            persisted_queues=detail.get("persisted_queues"),
         )
     )
     return busy
@@ -682,7 +662,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "quota":
-        exhausted = provider_quota_exhausted(args.base_url, args.cell)
+        exhausted = provider_quota.exhausted(
+            args.base_url, cell_driver.cell_provider(args.cell), format_reset=lambda reset: reset.strftime("%m-%d %H:%M KST")
+        )
         print(exhausted or "available")
         return 0 if exhausted else 1
 

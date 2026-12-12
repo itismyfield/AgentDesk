@@ -196,6 +196,14 @@ class ComparisonBase(Fixture):
         self.assertEqual(self.base(self.p), (0, {"base_sha": self.a, "mode": "head"}))
         self.assertEqual(self.base(self.b)[0], 1)
 
+    def test_only_merge_candidates_require_parent_lookup(self):
+        with mock.patch.object(nreq, "_git", wraps=nreq._git) as git:
+            self.assertEqual(self.base(self.p), (0, {"base_sha": self.a, "mode": "head"}))
+            self.assertNotIn("rev-list", [call.args[1] for call in git.call_args_list])
+            self.assertEqual(self.base(self.m), (0, {"base_sha": self.b, "mode": "merge"}))
+            git.assert_any_call(str(self.dir / "repo"), "rev-list", "--parents", "-n", "1", self.m)
+        self.assertEqual(self.base(self.m, "--pr-head-sha", self.b), (1, {}))
+
     def test_baseline_must_exist_and_belong_to_the_base_and_scope(self):
         self.assertEqual(self.base(self.p, "--baseline", self.dir / "none.json", "--scope", "linux-lib")[0], 2)
         self.plan_ok(["m::a"], workers=1, out="newer", sha=self.b)
@@ -322,6 +330,32 @@ class CollectAndSelectors(Fixture):
             self.write("sel.txt", text)
             got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
             self.assertEqual(got[0], rc, text)
+
+    def test_exact_selector_is_looked_up_once_not_compared_with_every_planned_name(self):
+        compared = []
+
+        class Name(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                compared.append(self)
+                return str.__eq__(self, other)
+
+        load = nci.load_plan
+
+        def counted(path):
+            plan = load(path)
+            for w in plan["workers"]:
+                w["tests"] = [(binary, Name(name)) for binary, name in w["tests"]]
+            return plan
+
+        self.write("sel.txt", "[s]\n=m::a\nm::\n=m::gone\n")
+        with mock.patch.object(nci._SELF, "load_plan", counted):
+            got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
+        self.assertEqual(got[0], 1)
+        self.assertEqual(self.out.getvalue(), "::error::targeted selector '=m::gone' (s) matches no planned test\n"
+                                              "2/3 targeted selectors match planned tests\n")
+        self.assertLessEqual(len(compared), 1)
 
 
 class WorkerJUnit(Fixture):

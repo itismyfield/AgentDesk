@@ -154,12 +154,12 @@ def comparison_base(repo, head, pr_head, base_ref):
     pr_sha = _git(repo, "rev-parse", "--verify", f"{pr_head}^{{commit}}")
     if not head_sha or not pr_sha:
         raise ValueError(f"cannot resolve {head!r} or PR head {pr_head!r}")
-    parents = (_git(repo, "rev-list", "--parents", "-n", "1", head_sha) or "").split()[1:]
     if head_sha == pr_sha:
         base = _git(repo, "merge-base", base_ref, head_sha)
         if not base:
             raise ValueError(f"no merge-base between {base_ref} and {head_sha}")
         return "head", base
+    parents = (_git(repo, "rev-list", "--parents", "-n", "1", head_sha) or "").split()[1:]
     if len(parents) == 2 and parents[1] == pr_sha:
         return "merge", parents[0]
     raise ValueError(f"{head_sha} is neither the PR head {pr_sha} nor a merge of it")
@@ -278,9 +278,10 @@ def load_selectors(path):
 def cmd_selector_audit(ci, args):
     plan = ci.load_plan(args.plan)
     names = [name for w in plan["workers"] for _, name in w["tests"]]
+    exact = set(names)
     rows = load_selectors(args.selectors)
     missing = [(section, sel) for section, sel in rows
-               if not any(name == sel[1:] if sel.startswith("=") else sel in name for name in names)]
+               if not (sel[1:] in exact if sel.startswith("=") else any(sel in name for name in names))]
     for section, sel in missing:
         print(f"::error::targeted selector {sel!r} ({section}) matches no planned test")
     print(f"{len(rows) - len(missing)}/{len(rows)} targeted selectors match planned tests")

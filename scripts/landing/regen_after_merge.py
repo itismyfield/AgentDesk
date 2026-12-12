@@ -23,12 +23,11 @@ BLOCKS = {
 }
 FEATURE_MAP = "docs/user-feature-map.md"
 FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
-WHOLE_FILES = (
-    "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
-    "docs/generated/env-reference.md", "docs/generated/cli-reference.md",
-    FEATURE_MAP,
-    "scripts/crate_cfg_test_baseline.txt",
+DOCS = (
+    *BLOCKS, "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
+    "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
 )
+WHOLE_FILES = (*DOCS[len(BLOCKS):], "scripts/crate_cfg_test_baseline.txt")
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
 COMMANDS = (
@@ -217,7 +216,8 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         head_before = {name: git(root, "show", f"HEAD:{name}") if name in tracked else None for name in outputs}
         report["head_missing_outputs"] = [name for name in outputs if head_before[name] is None]
         write_diff(artifact / "head.diff", head_before, after)
-        if check and any(head_before[name] != after[name] for name in outputs):
+        if check and any(head_before[name] != after[name] for name in outputs
+                         if not (pr_head and name in DOCS)):
             report["status"] = "DRIFT"
             result = 1
         else:
@@ -273,7 +273,7 @@ def main() -> int:
     mode.add_argument("--check-merge", action="store_true",
                       help="validate an isolated merged worktree; preserve the index and record all regeneration diff")
     parser.add_argument("--pr-head", action="store_true",
-                        help="run the preliminary PR-head check without feature-map freshness")
+                        help="run the PR-head check; generated documents must regenerate but may be stale")
     args = parser.parse_args()
     if args.pr_head and not args.check:
         parser.error("--pr-head requires --check")
