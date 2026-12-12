@@ -38,10 +38,10 @@ verify_helper_hash() {
   early_helper_pins+=("$1" "$2")
 }
 
-verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
+verify_helper_hash scripts/ci/generated_artifact_steps.rb 324d1d1f2f586998e58d048037766be69cd4373f0a69876f1c5638d6e7978423 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb a81e3f63259629470eca8e08ece8fcc6d043ef3eb55f8c38b429717dc267f858 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 924f809df7ad4dd85c3412a71adcfff7739b1fa060527571922beb20709198e0 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb e94a703017bd6300f72da055faab8c2439a6b5577dd2ddc41a6e272b36d6ec40 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 49974fc12d3c9ea5b8a480faa8f7f11c68fcd3515a8e0af63c6689d5e9d89cd4 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1

@@ -16,6 +16,7 @@ import yaml
 
 from scripts import check_doc_path_refs, generate_user_feature_map as gen
 from scripts.ci import user_feature_map_report
+from tests.test_user_feature_map_static import workflow_jobs
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -730,6 +731,31 @@ class FeatureMapTests(unittest.TestCase):
                 with self.assertRaisesRegex(gen.MapError, error):
                     user_feature_map_report.report(self.root, output, restored, self.push_event(broken))
                 self.assertFalse(output.exists())
+
+    def landed_check(self):
+        steps = workflow_jobs("ci-main.yml")["scripts_contracts"]["steps"]
+        command = next(step["run"] for step in steps if step.get("name") == "Check landed user feature map")
+        return subprocess.run([*command.split(), "--root", str(self.root)], cwd=REPO, text=True, capture_output=True)
+
+    def test_landed_feature_map_check_passes_when_only_markdown_is_stale(self):
+        target = self.root / gen.MARKDOWN
+        target.write_text("stale\n")
+        self.commit_snapshot("stale markdown")
+        result = self.landed_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(target.read_text(), "stale\n")
+
+    def test_landed_feature_map_check_fails_when_generator_or_rows_contract_breaks(self):
+        for source, field, error in ((self.scenario, "coverage_class", "invalid scenario coverage_class"),
+                                     (self.rows["features"][0], "title", "message-delivery.title required")):
+            with self.subTest(field=field):
+                value = source.pop(field)
+                self.save()
+                self.commit_snapshot(f"missing {field}")
+                source[field] = value
+                result = self.landed_check()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
 
     def test_generated_bytes_are_repeatable_and_drift_is_rejected(self):
         self.save()
