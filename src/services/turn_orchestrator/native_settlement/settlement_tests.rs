@@ -760,7 +760,10 @@ mod store {
         commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
         drop(old);
 
-        let budget = Budget { debt: 1, ..Budget::default() };
+        let budget = Budget {
+            debt: 1,
+            ..Budget::default()
+        };
         let mut store = open(&root, budget).unwrap();
         let frozen = drain(&file);
         assert_eq!(frozen["sources"].as_array().unwrap().len(), 1);
@@ -811,14 +814,20 @@ mod store {
         commit(&mut old, planned("a", 1)).unwrap();
         commit(&mut old, on("a", Command::MarkNotSent)).unwrap();
         drop(old);
-        let budget = Budget { passive: 0, ..Budget::default() };
+        let budget = Budget {
+            passive: 0,
+            ..Budget::default()
+        };
         let mut store = open(&root, budget).unwrap();
         assert_eq!(phase(&store, "a"), Some("NotSent"));
         assert!(drain(&file).is_object());
         commit(&mut store, SettlementEvent::CompactDrain).unwrap();
         assert!(drain(&file).is_null());
         assert_eq!(phase(&store, "a"), None);
-        assert_eq!(commit(&mut store, planned("b", 1)), Err(StoreError::Refused(Refusal::BelowFloor)));
+        assert_eq!(
+            commit(&mut store, planned("b", 1)),
+            Err(StoreError::Refused(Refusal::BelowFloor))
+        );
     }
 
     #[test]
@@ -829,7 +838,10 @@ mod store {
         commit(&mut old, on("a", Command::BindSource(handle(1)))).unwrap();
         commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
         drop(old);
-        let budget = Budget { debt: 0, ..Budget::default() };
+        let budget = Budget {
+            debt: 0,
+            ..Budget::default()
+        };
         let store = open(&root, budget).unwrap();
         let mut state = store.settlement().committed.clone();
         drop(store);
@@ -842,7 +854,10 @@ mod store {
         std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
         let mut store = open(&root, budget).unwrap();
         let event = on("a", Command::RecordReceipt(receipt(1, 20)));
-        assert_eq!(commit(&mut store, event), Err(StoreError::Refused(Refusal::OverBudget)));
+        assert_eq!(
+            commit(&mut store, event),
+            Err(StoreError::Refused(Refusal::OverBudget))
+        );
         assert_eq!(phase(&store, "a"), Some("Keyed"));
         assert!(store.settlement().pending.is_none());
     }

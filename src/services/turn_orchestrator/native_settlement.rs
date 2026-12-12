@@ -100,7 +100,8 @@ impl MigrationDrain {
             quota: u64::MAX,
         };
         let metadata = serde_json::to_vec(&frozen).map_err(|error| error.to_string())?;
-        let total = normalized_bytes as u128 + metadata.len() as u128 + state.completion_reserve()?;
+        let total =
+            normalized_bytes as u128 + metadata.len() as u128 + state.completion_reserve()?;
         frozen.quota = u64::try_from(total).map_err(|error| error.to_string())?;
         Ok(frozen)
     }
@@ -110,7 +111,10 @@ impl MigrationDrain {
             SettlementEvent::Plan { .. } => false,
             SettlementEvent::Attempt { attempt, command } => {
                 self.attempts.contains(attempt)
-                    && state.attempts.get(attempt).is_some_and(|a| self.inputs.contains(&a.ticket.input))
+                    && state
+                        .attempts
+                        .get(attempt)
+                        .is_some_and(|a| self.inputs.contains(&a.ticket.input))
                     && match command {
                         Command::BindSource(_) | Command::MarkKeyed => false,
                         Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
@@ -164,7 +168,12 @@ impl ChannelSettlement {
         if epoch != self.epoch {
             return Err(Refusal::StaleEpoch);
         }
-        if self.committed.migration_drain.as_ref().is_some_and(|drain| !drain.permits(&self.committed, &event)) {
+        if self
+            .committed
+            .migration_drain
+            .as_ref()
+            .is_some_and(|drain| !drain.permits(&self.committed, &event))
+        {
             return Err(Refusal::AdmissionHeld);
         }
         let compact = matches!(event, SettlementEvent::CompactDrain);
@@ -179,9 +188,12 @@ impl ChannelSettlement {
                 self.transition(&mut next, attempt, &command)?
             }
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
-            SettlementEvent::CompactDrain => next.migration_drain.is_some() && next.attempts.values().any(|a| {
-                retention::obligation(&next.floor, &a.phase) == Obligation::Compressible
-            }),
+            SettlementEvent::CompactDrain => {
+                next.migration_drain.is_some()
+                    && next.attempts.values().any(|a| {
+                        retention::obligation(&next.floor, &a.phase) == Obligation::Compressible
+                    })
+            }
         };
         if !changed {
             return Ok(None);

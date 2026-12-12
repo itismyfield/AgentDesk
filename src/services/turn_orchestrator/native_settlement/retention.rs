@@ -109,11 +109,17 @@ impl State {
         let mut remaining_barriers = 0;
         for (id, attempt) in &self.attempts {
             bytes += PHASE_AND_ROW_FIELDS;
-            let Some(source) = attempt.phase.source() else { continue };
-            let pair = serde_json::to_vec(&(id, &source.source)).map_err(|error| error.to_string())?;
+            let Some(source) = attempt.phase.source() else {
+                continue;
+            };
+            let pair =
+                serde_json::to_vec(&(id, &source.source)).map_err(|error| error.to_string())?;
             let width = pair.len() as u128;
             largest_rival = largest_rival.max(width);
-            if matches!(attempt.phase, AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }) {
+            if matches!(
+                attempt.phase,
+                AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
+            ) {
                 bytes += TWO_RECEIPTS_AND_ROW_KEYS * width;
                 remaining_barriers += 1;
             }
@@ -127,10 +133,12 @@ impl Budget {
         if bytes > self.candidate_bytes || !self.admits(state) {
             return false;
         }
-        let passive = state.attempts.iter().filter(|(_, a)| {
-            obligation(&state.floor, &a.phase) == Obligation::Compressible
-        });
-        passive.clone().count() <= self.passive && passive.map(size).sum::<usize>() <= self.passive_bytes
+        let passive = state
+            .attempts
+            .iter()
+            .filter(|(_, a)| obligation(&state.floor, &a.phase) == Obligation::Compressible);
+        passive.clone().count() <= self.passive
+            && passive.map(size).sum::<usize>() <= self.passive_bytes
     }
 
     pub(super) fn admits(&self, state: &State) -> bool {

@@ -197,11 +197,14 @@ fn encode(namespace: &str, channel: u64, epoch: u64, state: &State) -> Result<St
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
 }
 
-fn opening_snapshot(namespace: &str, settlement: &mut ChannelSettlement) -> Result<String, StoreError> {
+fn opening_snapshot(
+    namespace: &str,
+    settlement: &mut ChannelSettlement,
+) -> Result<String, StoreError> {
     let (channel, epoch) = (settlement.channel, settlement.epoch);
     let state = &mut settlement.committed;
-    let snapshot = |state: &State| encode(namespace, channel, epoch, state)
-        .map_err(StoreError::PublishFailed);
+    let snapshot =
+        |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
     let bytes = snapshot(state)?;
     if let Some(drain) = &state.migration_drain {
         if bytes.len() as u64 > drain.quota {
@@ -212,15 +215,23 @@ fn opening_snapshot(namespace: &str, settlement: &mut ChannelSettlement) -> Resu
     if settlement.budget.normal(state, bytes.len()) {
         return Ok(bytes);
     }
-    state.migration_drain = Some(MigrationDrain::freeze(state, bytes.len()).map_err(StoreError::PublishFailed)?);
+    state.migration_drain =
+        Some(MigrationDrain::freeze(state, bytes.len()).map_err(StoreError::PublishFailed)?);
     snapshot(state)
 }
 
-fn candidate(namespace: &str, settlement: &mut ChannelSettlement, size: usize) -> Result<String, StoreError> {
+fn candidate(
+    namespace: &str,
+    settlement: &mut ChannelSettlement,
+    size: usize,
+) -> Result<String, StoreError> {
     let (channel, epoch, budget) = (settlement.channel, settlement.epoch, settlement.budget);
-    let state = settlement.pending.as_mut().ok_or_else(|| StoreError::PublishFailed("candidate missing".into()))?;
-    let snapshot = |state: &State| encode(namespace, channel, epoch, state)
-        .map_err(StoreError::PublishFailed);
+    let state = settlement
+        .pending
+        .as_mut()
+        .ok_or_else(|| StoreError::PublishFailed("candidate missing".into()))?;
+    let snapshot =
+        |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
     let limit = if let Some(drain) = state.migration_drain.take() {
         let mut bytes = snapshot(state)?;
         let epoch_room = (u64::MAX.ilog10() - epoch.ilog10()) as usize;
