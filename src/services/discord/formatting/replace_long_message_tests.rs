@@ -270,34 +270,53 @@ fn continuation_rollback_clear_remove_failure_writes_cleared_marker_4154() {
         .unwrap_or_else(|error| error.into_inner());
     let tempdir = tempfile::tempdir().expect("temp runtime root");
     let _env = RuntimeRootEnvGuard::new(tempdir.path());
-    let key = super::replace_continuation_rollback_key(ChannelId::new(35), MessageId::new(41));
+    for (anchor, explicit_clear) in [(41, true), (42, false)] {
+        let key =
+            super::replace_continuation_rollback_key(ChannelId::new(35), MessageId::new(anchor));
+        super::clear_replace_continuation_rollback(&key).expect("clear rollback");
+        super::record_replace_continuation_rollback(&key, vec![721, 722]).expect("record rollback");
+        let rollback_path = super::replace_continuation_rollback_path(&key).expect("rollback path");
+        let sidecar = || {
+            serde_json::from_slice::<serde_json::Value>(
+                &std::fs::read(&rollback_path).expect("sidecar"),
+            )
+            .expect("valid rollback JSON")
+        };
+        assert_eq!(sidecar()["message_ids"], serde_json::json!([721, 722]));
 
-    super::clear_replace_continuation_rollback(&key).expect("clear rollback");
-    super::record_replace_continuation_rollback(&key, vec![721, 722]).expect("record rollback");
-    let rollback_path = super::replace_continuation_rollback_path(&key).expect("rollback path");
-    assert!(rollback_path.exists(), "rollback sidecar must be persisted");
-
-    super::force_next_replace_continuation_rollback_remove_failure(&key);
-    super::clear_replace_continuation_rollback(&key)
+        super::force_next_replace_continuation_rollback_remove_failure(&key);
+        if explicit_clear {
+            super::clear_replace_continuation_rollback(&key)
+        } else {
+            super::record_replace_continuation_rollback(&key, Vec::new())
+        }
         .expect("clear should write a cleared marker after remove failure");
-    let marker = std::fs::read_to_string(&rollback_path).expect("cleared marker");
-    assert!(
-        marker.contains("\"message_ids\": []"),
-        "clear marker must erase delivered rollback ids"
-    );
+        assert_eq!(sidecar()["message_ids"], serde_json::json!([]));
+        assert_eq!(
+            super::claim_replace_continuation_rollback(&key),
+            super::ReplaceContinuationRollbackClaim::None
+        );
+        assert!(
+            rollback_path.exists(),
+            "memory claim must leave the marker on disk"
+        );
 
-    super::REPLACE_CONTINUATION_ROLLBACKS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&key);
-    assert_eq!(
-        super::claim_replace_continuation_rollback(&key),
-        super::ReplaceContinuationRollbackClaim::None
-    );
-    assert!(
-        !rollback_path.exists(),
-        "claiming a cleared marker should best-effort remove it"
-    );
+        assert!(
+            super::REPLACE_CONTINUATION_ROLLBACKS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&key)
+                .is_some()
+        );
+        assert_eq!(
+            super::claim_replace_continuation_rollback(&key),
+            super::ReplaceContinuationRollbackClaim::None
+        );
+        assert!(
+            !rollback_path.exists(),
+            "claiming a cleared marker should best-effort remove it"
+        );
+    }
 }
 
 #[test]
