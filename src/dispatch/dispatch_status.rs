@@ -918,37 +918,11 @@ pub async fn set_dispatch_status_on_pg_tx_async(
     .await
 }
 
-// reason: Postgres dispatch-status writer; lib-build callers are cfg/test-gated. See #3034.
-#[allow(dead_code)]
-async fn set_dispatch_status_on_pg(
-    pool: &PgPool,
-    dispatch_id: &str,
-    to_status: &str,
-    result: Option<&serde_json::Value>,
-    transition_source: &str,
-    allowed_from: Option<&[&str]>,
-    touch_completed_at: bool,
-) -> Result<usize> {
-    set_dispatch_status_on_pg_with_sync(
-        pool,
-        dispatch_id,
-        to_status,
-        result,
-        transition_source,
-        allowed_from,
-        touch_completed_at,
-        true,
-        false,
-    )
-    .await
-}
-
 /// Variant for callers that will themselves invoke the `OnDispatchCompleted`
 /// JS policy hook (currently `complete_dispatch_inner_with_backends`). The JS
 /// hook owns the phase-gate row lifecycle plus the run finalize/activate side
 /// effects after a passing gate, so the durable Rust path must NOT clear the
-/// gate row beneath it. CRUD/recovery callers that bypass the hook should keep
-/// using `set_dispatch_status_on_pg`.
+/// gate row beneath it.
 async fn set_dispatch_status_on_pg_with_external_phase_gate(
     pool: &PgPool,
     dispatch_id: &str,
