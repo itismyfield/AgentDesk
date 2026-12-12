@@ -170,6 +170,30 @@ class PrNextestTest(Fixture):
         self.assertIsNone(rerun["scope_seconds"])
         self.assertEqual(rerun["scope_miss_ids"], record["scope_miss_ids"])
 
+    def test_audit_scans_problems_once_across_both_phases(self):
+        plan = self.pr_plan()
+        failed = self.worker_tests(plan, 2)[0]
+        self.worker_artifacts(plan, overrides={2: [(failed, "<failure/>", 0.5)]})
+        self.write("results/worker-2/exit-code", "100\n")
+        audit_observation = nci.pr_nextest.audit_observation
+        scans = 0
+
+        class CountedProblems(list):
+            def __iter__(self):
+                nonlocal scans
+                scans += 1
+                return super().__iter__()
+
+        def counted(ci, args, plan, verdict, cases, run_attempts):
+            verdict = {**verdict, "problems": CountedProblems(verdict["problems"])}
+            return audit_observation(ci, args, plan, verdict, cases, run_attempts)
+
+        with mock.patch.object(nci.pr_nextest, "audit_observation", counted):
+            rc, record = self.observe()
+        self.assertEqual((rc, record["scope_state"], record["full_state"]), (1, "passed", "complete"))
+        self.assertEqual(record["scope_miss_ids"], [[BIN, failed]])
+        self.assertEqual(scans, 1)
+
     def test_audit_reads_each_worker_metadata_once_for_scope_seconds(self):
         plan = self.pr_plan()
         failed = self.worker_tests(plan, 2)[0]
