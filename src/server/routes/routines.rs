@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -33,6 +33,14 @@ pub struct SearchRoutineRunResultsQuery {
     pub agent_id: Option<String>,
     pub status: Option<String>,
     pub since: Option<DateTime<Utc>>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RoutineRunArchiveQuery {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub date: Option<NaiveDate>,
     pub limit: Option<i64>,
 }
 
@@ -183,7 +191,8 @@ mod responses;
 pub use self::handlers::{
     attach_routine, delete_routine, detach_routine, get_routine, kill_routine_session,
     list_routine_runs, list_routines, patch_routine, pause_routine, reset_routine_session,
-    resume_routine, routine_metrics, run_routine_now, search_routine_run_results,
+    resume_routine, routine_metrics, routine_run_archive, run_routine_now,
+    search_routine_run_results,
 };
 
 #[cfg(test)]

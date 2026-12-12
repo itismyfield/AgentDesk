@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from functools import partial
+import hashlib
 import importlib.util
 import json
 import os
@@ -597,6 +598,41 @@ p.write_text(json.dumps(data)+'\\n')
         p.write_text("from pathlib import Path\nPath('docs/generated/README.md').write_text('oops')\n")
         self.run_regen(expected=2)
 
+    def test_large_tracked_file_is_hashed_in_chunks_and_tail_write_fails(self) -> None:
+        data = bytes(range(256)) * 8192 + b"x"
+        tracked = self.root / "large.bin"
+        tracked.write_bytes(data)
+        self.write("scripts/generate_cli_reference.py",
+                   "with open('large.bin', 'r+b') as f:\n    f.seek(-1, 2)\n    f.write(b'y')\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "track large binary and tail-writing generator")
+        original_open = Path.open
+
+        def bounded_open(path, *args, **kwargs):
+            stream = original_open(path, *args, **kwargs)
+            if path == tracked:
+                read, readinto = stream.read, stream.readinto
+
+                def bounded_read(size=-1):
+                    self.assertTrue(0 < size < len(data), f"whole-file read: {size}")
+                    return read(size)
+
+                def bounded_readinto(buffer):
+                    self.assertLess(len(buffer), len(data))
+                    return readinto(buffer)
+
+                stream.read = bounded_read
+                stream.readinto = bounded_readinto
+            return stream
+
+        artifact = self.root / "artifacts"
+        with patch.object(Path, "open", new=bounded_open):
+            hashes = REGEN.outside_hashes(self.root, REGEN.OUTPUTS)
+            self.assertEqual(hashes[tracked.name], hashlib.sha256(data).hexdigest())
+            self.assertEqual(REGEN.regenerate(self.root, artifact, check=True, pr_head=True), 2)
+        report = json.loads((artifact / "manifest.json").read_text())
+        self.assertEqual(report["error"], "generator changed an unowned tracked path")
+
 
 class LandingRequiredCI(unittest.TestCase):
     def setUp(self) -> None:
@@ -637,15 +673,21 @@ class LandingRequiredCI(unittest.TestCase):
             runner_temp.mkdir()
             git = partial(subprocess.check_output, cwd=repo, text=True)
             git(["git", "init", "-q"])
+            (repo / "FEATURES.md").write_text("stale\n")
+            git(["git", "add", "FEATURES.md"])
             git(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "--allow-empty", "-qm", "fixture"])
+                 "commit", "-qm", "fixture"])
             sha = git(["git", "rev-parse", "HEAD"]).strip()
             worktree = runner_temp / "landing-regen-head"
             git(["git", "worktree", "add", "--detach", str(worktree), sha], stderr=subprocess.PIPE)
             shutil.rmtree(worktree)  # Simulate RUNNER_TEMP cleanup after a cancelled job.
             script = repo / "scripts/landing/regen_after_merge.py"
             script.parent.mkdir(parents=True)
-            script.write_text("import sys\nfrom pathlib import Path\nassert Path(sys.argv[4], '.git').is_file()\n")
+            script.write_text(
+                "import sys\nfrom pathlib import Path\n"
+                "assert Path(sys.argv[4], '.git').is_file()\n"
+                "Path(sys.argv[4], 'FEATURES.md').write_text('regenerated\\n')\n"
+            )
             from tests.test_ci_script_checks_registry import runner_root, run_runner
 
             (runner_root(repo) / self.block.name).write_bytes(self.block.read_bytes())

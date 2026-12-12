@@ -60,17 +60,16 @@ def candidates(source):
                 fence = None
             continue
         if fence is None or fence[2]:
-            # Prose, language and client names never decide a join: a complete URL
-            # token counts unless a path continues past its closing quote.
-            matches = (match for match in URL.finditer(line)
-                       if '$' not in urlsplit(match[0]).path and not joined(line, match))
-            for path in sorted({urlsplit(match[0]).path for match in matches}):
+            paths = {path for match in URL.finditer(line)
+                     if '$' not in (path := urlsplit(match[0]).path) and not joined(line, match)}
+            for path in sorted(paths):
                 yield number, path
 
 def check(repo, prompts):
     inspected = candidates_count = unknown = skipped = 0
     try:
         routes = inventory(repo)
+        known = {}
         for prompt in sorted(prompts.iterdir()):
             if not prompt.name.endswith('.prompt.md'):
                 continue
@@ -80,11 +79,12 @@ def check(repo, prompts):
                 continue
             if not prompt.is_file():
                 continue
-            source = prompt.read_text(encoding='utf-8')
             inspected += 1
-            for number, path in candidates(source):
+            for number, path in candidates(prompt.read_text(encoding='utf-8')):
                 candidates_count += 1
-                if not any(route.fullmatch(path) for route in routes):
+                if path not in known:
+                    known[path] = any(route.fullmatch(path) for route in routes)
+                if not known[path]:
                     unknown += 1
                     print(f'{prompt.name}:{number}: unknown_path {path}')
     except (OSError, UnicodeError, ValueError):
