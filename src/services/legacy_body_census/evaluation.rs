@@ -109,13 +109,13 @@ fn inspect_host(data: &Value, end: i64, start: i64, build: &str, census: &str) -
     }
     let mut restarts = 0;
     let mut bindings_seen = BTreeSet::<u64>::new();
-    if !data["boot_files"].is_array() {
+    let boot_inventory = data["boot_files"]
+        .as_array()
+        .filter(|files| !files.is_empty() || data["evidence_truncated"] == false);
+    if boot_inventory.is_none() {
         error(&mut errors, "BOOT_INVENTORY_MISSING");
     }
-    let files = data["boot_files"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let files = boot_inventory.map(Vec::as_slice).unwrap_or_default();
     let live = &data["live_journal"];
     let live_valid = data["current_boot_id"]
         .as_str()
@@ -369,6 +369,7 @@ fn inspect_host(data: &Value, end: i64, start: i64, build: &str, census: &str) -
         }
         if at >= start
             && at <= end
+            && boot_inventory.is_some()
             && !files
                 .iter()
                 .any(|file| file["header"]["doctor_boot_id"] == id)

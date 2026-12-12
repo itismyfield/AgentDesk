@@ -182,12 +182,12 @@ impl Collector {
                 problem(&mut errors, "CLOSED_JOURNAL_MISSING");
             }
         }
-        let header = files
+        let current_file = files
             .iter()
             .find(|file| file["header"]["boot_id"] == current)
-            .map(|file| file["header"].clone())
-            .unwrap_or(Value::Null);
-        let anchor = header["coverage_start"].clone();
+            .unwrap_or(&Value::Null);
+        let header = &current_file["header"];
+        let anchor = &header["coverage_start"];
         let mut starts = Vec::new();
         let inventory = (|| -> Option<()> {
             let directory = root.join("runtime/doctor/startup");
@@ -196,23 +196,30 @@ impl Collector {
                     return None;
                 }
                 let path = entry.ok()?.path();
-                if path.extension().and_then(|s| s.to_str()) == Some("lock") {
-                    return None;
-                }
-                if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                let extension = path.extension().and_then(|s| s.to_str());
+                if !matches!(extension, Some("json" | "lock")) {
                     continue;
                 }
                 let meta = fs::symlink_metadata(&path).ok()?;
                 if !meta.is_file() || meta.len() > MAX_FILE {
                     return None;
                 }
+                let id = path.file_stem()?.to_str()?;
+                if extension == Some("lock") {
+                    if id == header["doctor_boot_id"].as_str()?
+                        || path.with_extension("json").try_exists().ok()?
+                    {
+                        return None;
+                    }
+                    problem(&mut errors, "START_INVENTORY_GAP");
+                    continue;
+                }
                 let data: Value = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-                let id = data["boot_id"].as_str()?;
                 let at = chrono::DateTime::parse_from_rfc3339(data["started_at"].as_str()?)
                     .ok()?
                     .timestamp_millis();
                 if data["schema_version"] != 1
-                    || path.file_stem()?.to_str()? != id
+                    || data["boot_id"] != id
                     || data["run_context"] != "startup_once"
                 {
                     return None;
@@ -221,7 +228,8 @@ impl Collector {
             }
             Some(())
         })();
-        if inventory.is_none() || starts.is_empty() {
+        let available = inventory.is_some() && !starts.is_empty();
+        if !available {
             problem(&mut errors, "START_INVENTORY_UNAVAILABLE");
         }
         if self.previous_cut.is_some_and(|old| now_ms < old) {
@@ -234,42 +242,31 @@ impl Collector {
             "static_instrumentation":header["static_instrumentation"],
             "started_at_ms":header["started_at_ms"],"coverage_start":anchor,"cut_ms":now_ms,"stale_snapshot":false,
             "read_error":errors.iter().any(|reason| reason.starts_with("JOURNAL_") || reason == "START_INVENTORY_UNAVAILABLE"),
-            "inventory_source":{"source":"doctor/startup","version":1,"from_ms":anchor["started_at_ms"],"to_ms":now_ms,"available":inventory.is_some() && !starts.is_empty()},
+            "inventory_source":{"source":"doctor/startup","version":1,"from_ms":anchor["started_at_ms"],"to_ms":now_ms,"available":available},
             "doctor_starts":starts,"boot_files":files,"errors":errors,"evidence_truncated":truncated,
             "known_violation":self.known_violation});
+        #[cfg(any(test, feature = "test-support"))]
+        if state.is_none() {
+            value["live_journal"] = json!({"boot_id":current,"enqueued_cut":current_file["window"]["cut"],"invalid":false});
+        }
+        value["local_evaluation"] = evaluation::host(
+            &value,
+            now_ms,
+            header["build_sha"].as_str().unwrap_or(""),
+            header["census_hash"].as_str().unwrap_or(""),
+        );
         if serde_json::to_vec(&value).map_or(true, |bytes| bytes.len() > 1024 * 1024) {
             value["evidence_truncated"] = json!(true);
             value["boot_files"] = json!([]);
         }
-        evaluate_host(&mut value, now_ms);
         value
     }
-}
-
-fn evaluate_host(value: &mut Value, now: i64) {
-    let report = evaluation::host(
-        value,
-        now,
-        value["build_sha"].as_str().unwrap_or(""),
-        value["census_hash"].as_str().unwrap_or(""),
-    );
-    value["local_evaluation"] = report;
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Collector {
     pub fn fixture(&mut self, root: &Path, current: &str, now: i64) -> Value {
-        let mut value = self.collect(root, current, now, None);
-        let cut = value["boot_files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|file| file["header"]["boot_id"] == current)
-            .map(|file| file["window"]["cut"].clone())
-            .unwrap_or(Value::Null);
-        value["live_journal"] = json!({"boot_id":current,"enqueued_cut":cut,"invalid":false});
-        evaluate_host(&mut value, now);
-        value
+        self.collect(root, current, now, None)
     }
 
     #[cfg(test)]
