@@ -44,6 +44,41 @@ pub enum NodePhase {
     DeployCheck,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitKind {
+    Node,
+    Issue,
+    Deploy,
+    Decision,
+    Time,
+    Human,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct NodeWait {
+    pub kind: WaitKind,
+    #[serde(rename = "ref")]
+    pub reference: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckKind {
+    Ci,
+    Log,
+    Api,
+    E2e,
+    Human,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct DeployCheck {
+    pub kind: CheckKind,
+    pub cmd: String,
+    pub due_h: u32,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EvidenceRecord {
     pub summary: String,
@@ -95,6 +130,12 @@ pub struct NodeInput {
     pub findings: Vec<String>,
     #[serde(default)]
     pub evidence_records: Vec<EvidenceRecord>,
+    #[serde(default)]
+    pub wait: Option<NodeWait>,
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub checks: Vec<DeployCheck>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -142,6 +183,8 @@ pub struct AutoClosedFrom {
     /// A later write changed status or stage; stays set even if the values come back.
     #[serde(default)]
     pub manually_changed: bool,
+    #[serde(default)]
+    pub wait: Option<NodeWait>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -230,6 +273,19 @@ pub fn validate(input: &CampaignInput) -> Result<(), CampaignError> {
                 node.id
             )));
         }
+        if let Some(wait) = &node.wait {
+            validate_wait(&node.id, wait, &input.nodes)?;
+        }
+        if node.checks.iter().any(|check| {
+            check.cmd.trim().is_empty()
+                || check.cmd.len() > 2000
+                || !(1..=720).contains(&check.due_h)
+        }) {
+            return Err(invalid(format!(
+                "node {} checks require cmd of 1..2000 bytes and due_h of 1..720",
+                node.id
+            )));
+        }
         if node.title.trim().is_empty()
             || node.title.len() > 512
             || node.stage.trim().is_empty()
@@ -264,6 +320,97 @@ pub fn validate(input: &CampaignInput) -> Result<(), CampaignError> {
     Ok(())
 }
 
+fn validate_wait(id: &str, wait: &NodeWait, nodes: &[NodeInput]) -> Result<(), CampaignError> {
+    let reference = wait.reference.as_str();
+    let valid = !reference.is_empty()
+        && reference.len() <= 512
+        && match wait.kind {
+            WaitKind::Node => reference != id && nodes.iter().any(|other| other.id == reference),
+            WaitKind::Issue => issue_ref(reference).is_some(),
+            WaitKind::Deploy => {
+                (7..=40).contains(&reference.len())
+                    && reference.bytes().all(|b| b.is_ascii_hexdigit())
+            }
+            WaitKind::Decision => uuid::Uuid::parse_str(reference).is_ok(),
+            WaitKind::Time => DateTime::parse_from_rfc3339(reference).is_ok(),
+            WaitKind::Human => !reference.contains(['\n', '\r']),
+        };
+    if !valid {
+        return Err(invalid(format!(
+            "node {id} wait ref is not a valid {:?} reference",
+            wait.kind
+        )));
+    }
+    Ok(())
+}
+
+fn previous_nodes(previous: Option<&Campaign>) -> HashMap<&str, &Node> {
+    previous
+        .into_iter()
+        .flat_map(|p| &p.nodes)
+        .map(|node| (node.input.id.as_str(), node))
+        .collect()
+}
+
+fn validate_transitions(
+    input: &CampaignInput,
+    previous: Option<&Campaign>,
+) -> Result<(), CampaignError> {
+    let previous_nodes = previous_nodes(previous);
+    for node in &input.nodes {
+        let old = previous_nodes.get(node.id.as_str()).copied();
+        if let Some(old) = old
+            && let Some(auto) = &old.auto_closed_from
+            && let Some(wait) = &auto.wait
+            && auto.can_restore(node)
+            && old.input.same_issue(node)
+        {
+            validate_wait(&node.id, wait, &input.nodes)?;
+        }
+        let unplanned_hold = |node: &NodeInput| {
+            node.status == NodeStatus::Blocked && (node.wait.is_none() || node.due_at.is_none())
+        };
+        if unplanned_hold(node) && !old.is_some_and(|old| unplanned_hold(&old.input)) {
+            return Err(invalid(format!(
+                "node {} blocked requires wait and due_at",
+                node.id
+            )));
+        }
+        if node.enters_deploy_check(old)
+            && (trimmed(node.head_sha.as_deref()).is_none() || node.checks.is_empty())
+        {
+            return Err(invalid(format!(
+                "node {} deploy_check requires head_sha and checks",
+                node.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn settle_node_plan(input: &mut NodeInput, old: Option<&Node>, now: DateTime<Utc>) {
+    if input.status != NodeStatus::Blocked {
+        input.wait = None;
+    }
+    if let Some(wait) = input
+        .wait
+        .as_mut()
+        .filter(|wait| wait.kind == WaitKind::Issue)
+        && let Some(url) = normalize_github_issue_url(&wait.reference)
+    {
+        wait.reference = url;
+    }
+    if input.enters_deploy_check(old) && input.due_at.is_none() {
+        let hours = input
+            .checks
+            .iter()
+            .map(|check| check.due_h)
+            .max()
+            .unwrap_or(0);
+        input.due_at = Some(now + chrono::Duration::hours(i64::from(hours)));
+    }
+}
+
 fn dag_error(error: crate::utils::dag::DagError) -> CampaignError {
     use crate::utils::dag::DagError;
     invalid(match error {
@@ -292,14 +439,28 @@ pub(crate) fn issue_identity(issue_url: Option<&str>) -> Option<(String, i64)> {
         .map(|(repo, number)| (repo.to_lowercase(), number))
 }
 
-/// Carries the server-owned fields of `old` onto its resubmitted `input`. A changed issue
-/// link drops them; a changed status or stage marks the automatic close as overridden.
+impl AutoClosedFrom {
+    fn can_restore(&self, node: &NodeInput) -> bool {
+        !self.manually_changed && node.status == self.to_status && node.stage == self.to_stage
+    }
+}
+
+impl NodeInput {
+    fn enters_deploy_check(&self, old: Option<&Node>) -> bool {
+        self.phase == Some(NodePhase::DeployCheck)
+            && old.is_none_or(|old| old.input.phase != self.phase)
+    }
+
+    fn same_issue(&self, other: &Self) -> bool {
+        issue_identity(self.issue_url.as_deref()) == issue_identity(other.issue_url.as_deref())
+    }
+}
+
 fn carry_server_fields(
     old: &Node,
     input: &NodeInput,
 ) -> (Option<AutoClosedFrom>, Option<IssueDrift>) {
-    if issue_identity(old.input.issue_url.as_deref()) != issue_identity(input.issue_url.as_deref())
-    {
+    if !old.input.same_issue(input) {
         return (None, None);
     }
     let auto_closed_from = old.auto_closed_from.clone().map(|mut auto| {
@@ -319,11 +480,7 @@ fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>)
         node.post_merge_hold = trimmed(node.post_merge_hold.as_deref());
     }
     let now = Utc::now();
-    let previous_nodes: HashMap<_, _> = previous
-        .into_iter()
-        .flat_map(|p| &p.nodes)
-        .map(|node| (node.input.id.as_str(), node))
-        .collect();
+    let previous_nodes = previous_nodes(previous);
     Campaign {
         id,
         title: input.title,
@@ -337,8 +494,9 @@ fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>)
         nodes: input
             .nodes
             .into_iter()
-            .map(|input| {
+            .map(|mut input| {
                 let old = previous_nodes.get(input.id.as_str());
+                settle_node_plan(&mut input, old.copied(), now);
                 let updated_at = old
                     .filter(|old| old.input == input)
                     .map_or(now, |old| old.updated_at);
@@ -577,6 +735,7 @@ pub async fn create(
 ) -> Result<Campaign, CampaignError> {
     validate_id(&id)?;
     validate(&input)?;
+    validate_transitions(&input, None)?;
     let campaign = checkpoint(id, input, None);
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query(
@@ -621,6 +780,7 @@ pub async fn replace(
     if previous.revision != expected_revision {
         return Err(CampaignError::Conflict);
     }
+    validate_transitions(&input, Some(&previous))?;
     let campaign = checkpoint(id.to_owned(), input, Some(&previous));
     store_revision(&mut tx, expected_revision, &campaign).await?;
     tx.commit().await?;
@@ -684,6 +844,7 @@ async fn store_revision(
 mod digest;
 pub use digest::list_digest;
 pub mod issue_sync;
+pub mod stale;
 
 #[cfg(test)]
 mod tests;
