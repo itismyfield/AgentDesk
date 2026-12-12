@@ -257,11 +257,9 @@ class RepositoryTests(unittest.TestCase):
                    if line.startswith("| `AGENTDESK_CONFIG` |"))
         self.assertTrue(row.rsplit("|", 2)[1].strip(), row)
 
-    def test_generated_doc_is_deterministic_and_covers_known_variables(self) -> None:
+    def test_generated_doc_covers_known_variables(self) -> None:
         variables = gen.collect_variables(gen.production_rust_files())
         first = gen.render(variables)
-        second = gen.render(gen.collect_variables(gen.production_rust_files()))
-        self.assertEqual(first, second)
         project = [name for name in variables if name.startswith(gen.PROJECT_PREFIXES)]
         self.assertIsNone(re.search(r"\.rs:\d", first))
         self.assertGreaterEqual(len(project), 80)

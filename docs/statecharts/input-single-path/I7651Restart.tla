@@ -4,8 +4,8 @@ EXTENDS InputOwnership, FiniteSets
 (* Retain the exact owner-drive and sweep transitions from the first design leg.
    Each bound interrupted episode has a durable notice identity. The queue's
    progress is independent of Discord recovering a notice receipt. *)
-VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff
-restartState == <<boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff>>
+VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick
+restartState == <<boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 VARIABLE codexSource
 restartVars == <<vars, restartNotices, restartState, codexSource>>
 Episodes == 1..2
@@ -15,6 +15,7 @@ D11 == Mut \in {"d11Before", "d11After"}
 CodexCanLook == codexSource \in {"ready", "watcherReady"}
 W35 == Mut \in {"w35Before", "w35After"}
 D13 == Mut \in {"d13Before", "d13After"}
+D15 == Mut \in {"beforeD15", "d15After"}
 LiveReceiptSettled == liveHandoff \in {"outside", "settled", "restartCut"}
 
 CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
@@ -30,6 +31,7 @@ RestartInit == /\ CBSweepInit /\ boots = 0 /\ owner = "session"
         /\ committedAnchor = (IF W35 THEN "committed" ELSE "outside")
         /\ idlePartial = (IF W35 \/ D11 THEN "outside" ELSE "unseen")
         /\ liveHandoff = (IF D13 THEN "running" ELSE "outside")
+        /\ watchdogTick = (IF D15 THEN "ready" ELSE "outside")
         /\ \E interrupted \in (IF D11 THEN {{}} ELSE SUBSET Episodes), source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
@@ -96,26 +98,26 @@ Reboot ==
              THEN [restartNotices[e] EXCEPT !.phase = "owed"]
              ELSE restartNotices[e]]
     /\ liveHandoff' = IF LiveReceiptSettled THEN liveHandoff ELSE "restartCut"
-    /\ UNCHANGED <<vars, bodyProbe, committedAnchor, idlePartial, owner>>
+    /\ UNCHANGED <<vars, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
 
 (* W35 models an already committed TUI row with a matching Gone anchor after boot.
    In both versions mailbox completion precedes the guarded clear and queue wake. *)
 DecideCommittedAnchor ==
     /\ boots = 1 /\ committedAnchor = "committed"
     /\ committedAnchor' = (IF Mut = "w35Before" THEN "reposted" ELSE "skipped")
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, owner, liveHandoff>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, owner, liveHandoff, watchdogTick>>
 
 FinishCommittedMailbox ==
     /\ committedAnchor \in {"reposted", "skipped"}
     /\ committedAnchor' = "mailboxDone"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, owner, liveHandoff>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, owner, liveHandoff, watchdogTick>>
 
 (* The idle tick encounters an unpinned Claude TUI partial without a receipt.
    The lifecycle sweep and its wake still run under their own authority. *)
 IdlePartialTick ==
     /\ idlePartial = "unseen" /\ CB.native = "idle" /\ CB.phase = "open" /\ CB.row
     /\ idlePartial' = "kept"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, owner, liveHandoff>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, owner, liveHandoff, watchdogTick>>
 
 (* D13: a live Claude/Codex TUI turn's RuntimeReady arrives after its terminal read. It may
    name the existing run or a new one, find the row re-owned by a successor (the stamp is
@@ -127,19 +129,19 @@ LiveRuntimeReady ==
     /\ liveHandoff = "running"
     /\ \E run \in {"existingRun", "newRun", "reowned"} :
          liveHandoff' = IF run = "reowned" \/ Mut # "d13Before" THEN "ready" ELSE "watcherOwned"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
 LiveEndsBeforeReady ==
     /\ liveHandoff = "running"
     /\ liveHandoff' = "ready"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
 BridgeSettlesReceipt ==
     /\ liveHandoff = "ready"
     /\ liveHandoff' = "settled"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
 WatcherSettlesReceipt ==
     /\ liveHandoff = "watcherOwned"
     /\ liveHandoff' = "settled"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
 Live == LiveRuntimeReady \/ LiveEndsBeforeReady \/ BridgeSettlesReceipt \/ WatcherSettlesReceipt
 
 \* Queue drive and sweep leave marker and partial publication independent.
@@ -153,12 +155,12 @@ DropInput ==
 Reattach ==
     /\ owner = "session"
     /\ owner' = IF Mut = "reattachReclaim" THEN "ownerless" ELSE "tried"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, liveHandoff>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, liveHandoff, watchdogTick>>
 LegacyPost ==
     /\ owner = "ownerless" /\ CB.pending /\ CB.pastes = 0
     /\ observer' = [CB EXCEPT !.pending = FALSE]
     /\ owner' = "posted"
-    /\ UNCHANGED <<ObserverLegacy, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, liveHandoff>>
+    /\ UNCHANGED <<ObserverLegacy, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, liveHandoff, watchdogTick>>
 
 (* One tick finds a Claude/Codex TUI backlog past grace. These actions neither
    settle the exact episode nor consume the waiting input; the sweep and owner
@@ -166,23 +168,27 @@ LegacyPost ==
 ProbeTick ==
     /\ bodyProbe = "ready" /\ CB.row
     /\ bodyProbe' = "stalled"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 NudgeExisting ==
     /\ bodyProbe = "stalled"
     /\ bodyProbe' = "nudged"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 NudgeUnavailable ==
     /\ bodyProbe = "stalled"
     /\ bodyProbe' = "declined"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 SettleProbe(allowReattach) ==
     /\ bodyProbe = "declined"
     /\ bodyProbe' = IF allowReattach THEN "reattachRequested" ELSE "kept"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
+WatchdogNativeCandidate ==
+    /\ watchdogTick = "ready" /\ CB.row
+    /\ watchdogTick' = IF Mut = "beforeD15" THEN "reattachRequested" ELSE "kept"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff>>
 
 RestartCore(allowReattach) == Queue \/ Live \/ Reboot \/ DropInput \/ Reattach \/ LegacyPost
         \/ DecideCommittedAnchor \/ FinishCommittedMailbox
-        \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
+        \/ WatchdogNativeCandidate \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
         \/ \E e \in Episodes : RecoverNotice(e) \/ Prepare(e) \/ Create(e) \/ MissBeforeCreate(e) \/ Resolve(e)
             \/ GiveUp(e)
 (* Boot restore sees no transcript. Late discovery publishes the local owner and source;
@@ -225,6 +231,7 @@ RestartFairness ==
 RestartBeforeD22 == RestartInit /\ [][RestartNext(TRUE)]_restartVars /\ RestartFairness
 RestartSpec == RestartInit /\ [][RestartNext(FALSE)]_restartVars /\ RestartFairness
 NoProbeBodyReattach == bodyProbe # "reattachRequested"
+NoWatchdogBodyReattach == watchdogTick # "reattachRequested"
 NoLiveRuntimeWatcher == liveHandoff # "watcherOwned"
 LiveReceiptEventuallySettled == <>LiveReceiptSettled
 

@@ -120,6 +120,7 @@ pub(crate) fn classify_has_session_output(output: &Output) -> SessionPresence {
     if stderr.contains("can't find session")
         || stderr.contains("no such session")
         || stderr.contains("no server running")
+        || stderr.contains("no current target")
     {
         SessionPresence::Missing
     } else {

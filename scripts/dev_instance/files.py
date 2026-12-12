@@ -179,7 +179,7 @@ def credential_alias(root, relative, descriptor, metadata):
     return True
 
 
-def validate_tree(root: str | Path, require_credentials: bool = False, live_sockets=None) -> None:
+def validate_tree(root: str | Path, live_sockets=None) -> None:
     root = safe_absolute(root)
     sockets = _socket_witnesses(root, live_sockets)
     descriptor = _open_dir(root)
@@ -187,22 +187,29 @@ def validate_tree(root: str | Path, require_credentials: bool = False, live_sock
         if stat.S_IMODE(os.fstat(descriptor).st_mode) != 0o700:
             raise InstanceError("instance root permissions must be 0700")
         _validate_directory(descriptor, (), sockets, root)
-        if require_credentials:
-            credentials = _open_dir(root / "credential")
-            try:
-                if set(os.listdir(credentials)) != CREDENTIAL_NAMES:
-                    raise InstanceError("all three root credentials are required")
-                values = []
-                for name in sorted(CREDENTIAL_NAMES):
-                    leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=credentials)
-                    with os.fdopen(leaf, "rb") as source:
-                        values.append(_token_bytes(source.read(4098)))
-                if len(set(values)) != 3:
-                    raise InstanceError("credentials must be distinct")
-            finally:
-                os.close(credentials)
     finally:
         os.close(descriptor)
+
+
+def check_profile_credential_names(listed, names) -> None:
+    optional = AGY_PROVIDER_CREDENTIAL_NAMES if names == AGY_CREDENTIAL_NAMES else frozenset()
+    if names not in ADMISSION_NAME_SETS or set(listed) - optional != names:
+        raise InstanceError("explicit live mode requires exactly the profile credentials")
+
+
+def require_profile_credentials(root: str | Path, names) -> None:
+    credentials = _open_dir(safe_absolute(root) / "credential")
+    try:
+        check_profile_credential_names(os.listdir(credentials), names)
+        values = set()
+        for name in names:
+            leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=credentials)
+            with os.fdopen(leaf, "rb") as source:
+                values.add(_token_bytes(source.read(4098)))
+        if len(values) != len(names):
+            raise InstanceError("credentials must be distinct")
+    finally:
+        os.close(credentials)
 
 
 def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, root) -> None:
