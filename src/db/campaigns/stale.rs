@@ -209,12 +209,12 @@ pub async fn open_issues_without_node(
     }
     let repos: Vec<String> = repos.into_iter().collect();
     let rows: Vec<SnapshotRow> = sqlx::query_as(
-        "SELECT r.repo_id, m.value::TIMESTAMPTZ AS refreshed_at, o.issue_number, o.title, o.url,
-                    o.observed_at
-             FROM UNNEST($1::TEXT[]) AS r(repo_id)
-             LEFT JOIN kv_meta m ON m.key = $2 || r.repo_id
-             LEFT JOIN github_open_issues o ON o.repo_id = r.repo_id
-             ORDER BY r.repo_id, o.issue_number",
+        "SELECT r.repo_id, m.value::TIMESTAMPTZ AS refreshed_at,
+                o.issue_number, o.title, o.url, o.observed_at
+         FROM UNNEST($1::TEXT[]) AS r(repo_id)
+         LEFT JOIN kv_meta m ON m.key = $2 || r.repo_id
+         LEFT JOIN github_open_issues o ON o.repo_id = r.repo_id
+         ORDER BY r.repo_id, o.issue_number",
     )
     .bind(&repos)
     .bind(OPEN_ISSUES_REFRESHED_AT_KEY)
