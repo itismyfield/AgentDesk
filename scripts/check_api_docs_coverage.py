@@ -144,6 +144,7 @@ def _validate_allowlist(
     allowlist: dict[tuple[str, str], str],
     mounted_raw: set[EndpointPair],
     docs_normalized: set[EndpointPair],
+    normalized: dict[EndpointPair, EndpointPair],
 ) -> tuple[tuple[EndpointPair, ...], tuple[str, ...]]:
     unused: list[EndpointPair] = []
     errors: list[str] = []
@@ -158,7 +159,7 @@ def _validate_allowlist(
             errors.append(f"{pair.method} {path}: allowlist entries must be exact, not globs")
         if not reason.strip():
             errors.append(f"{pair.method} {path}: allowlist reason must be non-empty")
-        if pair not in mounted_raw or pair.normalized in docs_normalized:
+        if pair not in mounted_raw or normalized[pair] in docs_normalized:
             unused.append(pair)
 
     return tuple(sorted(unused)), tuple(errors)
@@ -178,27 +179,23 @@ def build_coverage_report(
 
     mounted_raw = set(mounted)
     docs_raw = set(docs)
-    docs_normalized = {entry.normalized for entry in docs_raw}
-    mounted_normalized = {entry.normalized for entry in mounted_raw}
+    normalized = {entry: entry.normalized for entry in mounted_raw | docs_raw}
+    docs_normalized = {normalized[entry] for entry in docs_raw}
+    mounted_normalized = {normalized[entry] for entry in mounted_raw}
     allowlisted_raw = {EndpointPair(method.upper(), path) for method, path in allowlist}
 
-    missing = tuple(
-        sorted(
-            entry
-            for entry in mounted_raw
-            if entry not in allowlisted_raw and entry.normalized not in docs_normalized
-        )
+    missing = (
+        entry for entry in mounted_raw
+        if entry not in allowlisted_raw and normalized[entry] not in docs_normalized
     )
-    stale = tuple(
-        sorted(entry for entry in docs_raw if entry.normalized not in mounted_normalized)
-    )
+    stale = (entry for entry in docs_raw if normalized[entry] not in mounted_normalized)
     unused_allowlist, allowlist_errors = _validate_allowlist(
-        allowlist, mounted_raw, docs_normalized
+        allowlist, mounted_raw, docs_normalized, normalized
     )
 
     return CoverageReport(
-        missing=missing,
-        stale=stale,
+        missing=tuple(sorted(missing)),
+        stale=tuple(sorted(stale)),
         unused_allowlist=unused_allowlist,
         allowlist_errors=allowlist_errors,
     )
