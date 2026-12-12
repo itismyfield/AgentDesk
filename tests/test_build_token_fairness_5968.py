@@ -122,6 +122,20 @@ class FairnessTestCase(unittest.TestCase):
             return []
         return sorted(n for n in os.listdir(qdir) if not n.startswith("."))
 
+    def assert_deadline(self, timeout: float) -> bt.BuildTokenTimeout:
+        elapsed = 0.0
+
+        def sleep(seconds):
+            nonlocal elapsed
+            self.assertLess(elapsed, timeout, "token kept waiting after its deadline")
+            elapsed += seconds
+
+        clock = mock.Mock(wraps=time, monotonic=lambda: elapsed, sleep=sleep)
+        with mock.patch.object(bt, "time", clock), self.assertRaises(bt.BuildTokenTimeout) as caught:
+            bt.acquire(self.open_token(), str(self.token), timeout)
+        self.assertEqual(elapsed, max(timeout, bt.WAIT_POLL_SECS))
+        return caught.exception
+
 
 class ArrivalOrderTests(FairnessTestCase):
     def test_a_latecomer_cannot_take_the_window_its_own_release_opened(self) -> None:
@@ -148,8 +162,12 @@ class ArrivalOrderTests(FairnessTestCase):
         # and a waiter that is not first in line must still refuse to take it.
         with bt.enqueue(str(self.token)) as elder:
             self.assertIsNotNone(elder, "the queue must be usable in a temp dir")
-            with self.assertRaises(bt.BuildTokenTimeout):
-                bt.acquire(self.open_token(), str(self.token), 1.0)
+            notes = self.diag_notes()
+            with mock.patch.object(time, "sleep", wraps=time.sleep) as real_sleep:
+                self.assert_deadline(1.0)
+            real_sleep.assert_not_called()
+            self.assertIn("queue position 2 of 2", notes.read_text())
+            self.assertEqual(self.tickets(), [elder.name])
         # ...and once the elder gives up its place, the same call succeeds.
         bt.acquire(self.open_token(), str(self.token), 5.0)
 
@@ -158,8 +176,7 @@ class WaitNoticeTests(FairnessTestCase):
     def test_the_notice_still_reaches_the_diag_fd_while_blocked(self) -> None:
         notes = self.diag_notes()
         self.hold_token()
-        with self.assertRaises(bt.BuildTokenTimeout):
-            bt.acquire(self.open_token(), str(self.token), 0.1)
+        self.assert_deadline(0.1)
         notice = notes.read_text()
         self.assertIn(str(self.token), notice, "the wait must name the token")
         self.assertIn(bt.WAIT_TIMEOUT_ENV, notice, "the only escape hatch must be named")
@@ -171,36 +188,21 @@ class WaitNoticeTests(FairnessTestCase):
         notes = self.diag_notes()
         self.hold_token()
         self.waiter("elder", self.tmp / "order.txt")
-        with self.assertRaises(bt.BuildTokenTimeout):
-            bt.acquire(self.open_token(), str(self.token), 0.1)
+        self.assert_deadline(0.1)
         self.assertIn("queue position 2 of 2", notes.read_text())
 
 
 class DeadlineTests(FairnessTestCase):
-    def assert_one_second_deadline(self) -> bt.BuildTokenTimeout:
-        elapsed = 0.0
-
-        def sleep(seconds):
-            nonlocal elapsed
-            elapsed += seconds
-            self.assertLessEqual(elapsed, 1.0, "token wait exceeded the requested deadline")
-
-        clock = mock.Mock(wraps=time, monotonic=lambda: elapsed, sleep=sleep)
-        with mock.patch.object(bt, "time", clock), self.assertRaises(bt.BuildTokenTimeout) as caught:
-            bt.acquire(self.open_token(), str(self.token), 1.0)
-        self.assertEqual(elapsed, 1.0)
-        return caught.exception
-
     def test_the_deadline_still_expires_for_the_oldest_waiter(self) -> None:
         self.hold_token()
-        self.assertIn("ancestor", str(self.assert_one_second_deadline()))
+        self.assertIn("ancestor", str(self.assert_deadline(1.0)))
 
     def test_the_deadline_still_expires_for_a_waiter_that_never_gets_a_turn(self) -> None:
         # New shape: queued behind someone else, this caller never reaches the
         # flock at all, so the deadline is the only thing that can free it.
         self.hold_token()
         self.waiter("elder", self.tmp / "order.txt")
-        self.assert_one_second_deadline()
+        self.assert_deadline(1.0)
 
     def test_the_default_deadline_and_poll_interval_are_unchanged(self) -> None:
         # Raising either would hide starvation rather than fix it (#5968).
@@ -235,8 +237,7 @@ class TicketLifetimeTests(FairnessTestCase):
         self.assertEqual(self.tickets(), [], "a winner kept its place in line")
         holder = os.open(self.token, os.O_RDWR)
         self.addCleanup(os.close, holder)
-        with self.assertRaises(bt.BuildTokenTimeout):
-            bt.acquire(os.open(self.token, os.O_RDWR), str(self.token), 0.1)
+        self.assert_deadline(0.1)
         self.assertEqual(self.tickets(), [], "a timed-out waiter kept its place in line")
 
     def test_a_clobbered_counter_cannot_hand_a_newcomer_an_older_place(self) -> None:
@@ -262,8 +263,7 @@ class DegradationTests(FairnessTestCase):
     def test_an_unusable_queue_still_honors_the_deadline(self) -> None:
         Path(bt.queue_dir(str(self.token))).write_text("not a directory")
         self.hold_token()
-        with self.assertRaises(bt.BuildTokenTimeout):
-            bt.acquire(self.open_token(), str(self.token), 0.1)
+        self.assert_deadline(0.1)
 
 
 class WiringTests(unittest.TestCase):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import re
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ class RepoCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        self._initialized = False
         for rel, body in TREE.items():
             self.write(rel, body)
 
@@ -48,7 +50,9 @@ class RepoCase(unittest.TestCase):
 
     def findings(self, doc_body: str, doc: str = "docs/page.md") -> list[str]:
         self.write(doc, doc_body)
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        if not self._initialized:
+            subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+            self._initialized = True
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         return [f.render() for f in CHECKER.scan_repo(self.root)]
 
@@ -60,8 +64,13 @@ class PathExistenceTest(RepoCase):
         self.assertIn("src/services/kanban.rs -> path missing", found[0])
 
     def test_extensionless_token_outside_code_is_prose(self) -> None:
-        self.assertEqual(self.findings("Route via the dashboard/API layer.\n"), [])
-        found = self.findings("Lives under `src/nowhere/`.\n")
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.assertEqual(self.findings("Route via the dashboard/API layer.\n"), [])
+            found = self.findings("Lives under `src/nowhere/`.\n")
+        commands = [call.args[0] for call in run.call_args_list
+                    if call.args[0][0] == "git" and str(self.root) in call.args[0]]
+        self.assertEqual(sum("init" in command for command in commands), 1)
+        self.assertEqual(sum("add" in command for command in commands), 2)
         self.assertIn("src/nowhere -> path missing", found[0])
 
     def test_glob_needs_its_literal_directory(self) -> None:
@@ -104,6 +113,38 @@ class LineRefTest(RepoCase):
     def test_missing_file_line_ref_is_reported(self) -> None:
         found = self.findings("`dispatches/outbox.rs:334`\n")
         self.assertIn("dispatches/outbox.rs:334 -> file missing", found[0])
+
+    def test_plain_prose_lines_skip_path_regex_search(self) -> None:
+        calls: dict[str, int] = {}
+
+        class Counted:
+            def __init__(self, name: str, pattern: re.Pattern) -> None:
+                self.name, self.pattern = name, pattern
+
+            def finditer(self, line: str):
+                calls[self.name] = calls.get(self.name, 0) + 1
+                return self.pattern.finditer(line)
+
+        names = ("LINE_REF_RE", "ANCHORED_RE", "RUST_PARTIAL_RE")
+        with contextlib.ExitStack() as stack:
+            for name in names:
+                stack.enter_context(mock.patch.object(CHECKER, name, Counted(name, getattr(CHECKER, name))))
+            found = self.findings(
+                "Plain prose with no references at all.\n"
+                "Another plain prose line.\n"
+                "See src/services/turn_host.rs#L3 for the hook.\n"
+                "Range `src/services/turn_host.rs:2` and `:30` continue.\n"
+                "Directory `src/services/discord/` holds the bridge.\n"
+                "Partial `turn_host.rs` and `missing_mod.rs`.\n"
+            )
+        self.assertEqual(calls, {"LINE_REF_RE": 2, "ANCHORED_RE": 3, "RUST_PARTIAL_RE": 3})
+        self.assertEqual(
+            found,
+            [
+                "docs/page.md:4: src/services/turn_host.rs:2 … `:30` -> line past EOF (10 lines)",
+                "docs/page.md:6: missing_mod.rs -> no tracked .rs file ends with this",
+            ],
+        )
 
 
 class LinkTest(RepoCase):

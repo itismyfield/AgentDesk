@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts" / "ci")]
@@ -47,9 +48,49 @@ class ScanTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertFalse(readers.scan("src/reader.rs", body, {"docs/guide.md"}))
 
+    def test_many_changed_paths_keep_diagnostics_without_scanning_every_literal(self) -> None:
+        class CountedLiteral(str):
+            comparisons = 0
+            __hash__ = str.__hash__
+
+            def __eq__(self, other: object) -> bool:
+                CountedLiteral.comparisons += 1
+                return str.__eq__(self, other)
+
+            def endswith(self, *args: object) -> bool:
+                CountedLiteral.comparisons += 1
+                return str.endswith(self, *args)
+
+        noise = [f'const N{n}: &str = "noise/{n}/file.md";' for n in range(300)]
+        body = "\n".join([
+            *noise,
+            'const SUFFIX: &str = "vendor/docs/guide.md";',
+            'const EXACT: &str = "docs/guide.md";',
+            'std::fs::read_dir("tests/scenarios");',
+            'const OLD: &str = "docs/old.md";',
+            'const NEW: &str = "docs/new.md";',
+            'const TAIL: &str = "nested/notes.md";',
+        ])
+        changed = {"docs/guide.md", "tests/scenarios/a.yaml", "x/nested/notes.md"}
+        renamed = {"docs/old.md", "docs/new.md"}
+        literal_path = readers.literal_path
+        with mock.patch.object(readers, "literal_path", lambda value: CountedLiteral(literal_path(value))):
+            CountedLiteral.comparisons = 0
+            hits = readers.scan("src/reader.rs", body, changed | renamed, renamed)
+        self.assertEqual(hits, [
+            "src/reader.rs:301 runtime reader may read docs/guide.md",
+            "src/reader.rs:305 runtime reader may read docs/new.md",
+            "src/reader.rs:304 runtime reader may read docs/old.md",
+            "src/reader.rs:303 runtime reader may read tests/scenarios/a.yaml",
+            "src/reader.rs:306 runtime reader may read x/nested/notes.md",
+        ])
+        self.assertLess(CountedLiteral.comparisons, len(noise))
+
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+    return subprocess.check_output(
+        ["git", "-C", str(root), "-c", "user.email=ci@example.invalid", "-c", "user.name=CI guard test", *args],
+        text=True).strip()
 
 
 class RepositoryTests(unittest.TestCase):
@@ -57,14 +98,14 @@ class RepositoryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
-        git(self.repo, "init", "-q")
-        git(self.repo, "config", "user.email", "ci@example.invalid")
-        git(self.repo, "config", "user.name", "CI guard test")
-        source = self.repo / readers.SCENARIO_READER
-        source.parent.mkdir(parents=True)
-        source.write_bytes((ROOT / readers.SCENARIO_READER).read_bytes())
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-qm", "reader fixture")
+        with mock.patch.object(subprocess, "check_output", wraps=subprocess.check_output) as output:
+            git(self.repo, "init", "-q")
+            source = self.repo / readers.SCENARIO_READER
+            source.parent.mkdir(parents=True)
+            source.write_bytes((ROOT / readers.SCENARIO_READER).read_bytes())
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "reader fixture")
+        self.setup_git = [call.args[0] for call in output.call_args_list if call.args[0][0] == "git"]
 
     def test_allowtable_source_and_parse_only_shape_are_pinned(self) -> None:
         pin = readers.PARSE_ONLY_READERS[readers.SCENARIO_READER]
@@ -98,6 +139,8 @@ class RepositoryTests(unittest.TestCase):
         assert not blockers, blockers
 
     def test_source_pin_mutation_blocks_even_if_reader_path_literal_disappears(self) -> None:
+        self.assertLessEqual(len(self.setup_git), 3)
+        self.assertFalse(any("config" in command for command in self.setup_git))
         repo = self.repo
         source = repo / readers.SCENARIO_READER
         source.write_text(source.read_text().replace('"tests/e2e/tui_relay/scenarios"', '"indirect"'))

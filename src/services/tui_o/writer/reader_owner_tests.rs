@@ -1,6 +1,7 @@
 //! Reader counting after a later execution in the same pane replaced the source's writer.
 
 use super::*;
+use crate::services::session_host;
 
 /// Hops through `ids`, gives each event the pane and execution nonce `run` names for its seq,
 /// and reads every source to its end.
@@ -207,7 +208,6 @@ impl BindingEvents for Unwatched {
 #[cfg(unix)]
 #[test]
 fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
-    use crate::services::tmux_common as tc;
     use crate::services::tui_o::store::rotation::{Rotation, Successor};
     use crate::services::tui_o::writer::binding::ChannelBindingLog;
     use crate::services::tui_prompt_dedupe::binding_context::{
@@ -262,7 +262,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: pane.clone(),
             channel_id: Some(VERIFIED),
-            owner_runtime_root: tc::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -273,7 +273,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
         };
         PreparedIncarnation::create(context.clone()).unwrap();
         std::fs::write(
-            tc::session_temp_path(&pane, "spawn_nonce"),
+            session_host::session_temp_path(&pane, "spawn_nonce"),
             &context.execution_nonce,
         )
         .unwrap();
@@ -287,7 +287,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
             },
         };
         let verified = Decision::Verified(source.clone());
-        tc::with_tmux_source_authority(&pane, |_| {
+        session_host::with_tmux_source_authority(&pane, |_| {
             p5::codex::commit_claim(&context, &claim, verified, || Ok(())).unwrap()
         });
     }

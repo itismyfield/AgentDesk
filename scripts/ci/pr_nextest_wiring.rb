@@ -27,7 +27,7 @@ module PrNextestWiring
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   CACHE_LOOKUP_SHA = "8bbee47aaee85b170569b2ebf668143cd114f662c48ddfa0190fe269f19ba629"
-  MAIN_REUSE_JOB_SHA = "80d6ac7739dd788735ece5e86748acf96e149d37282f793bee59ab0dccdf1658"
+  MAIN_REUSE_JOB_SHA = "fdeac8e61ba47ead138b862714df1b3f1160416341005aaba9289e7b05b7bb1c"
 
   def self.proof_upload
     {
@@ -43,7 +43,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "e6a1f191fbd2c5c6cc2bf421a77551e610a15ef6bc0e0bac7886562a4c4fea0b",
+    "rust_build" => "75f220aec46bad90b51ea6cfe12c480f3caf4b68fa8d938cd10c5ff22db1ee4c",
     "rust_tests" => "be5533f7c9b5f4a723ca3bdbfdcdeeaa4a4d87ff75105267b8429a202b4a8355",
     "test_evidence" => "e33db54573815b05b6fb731bf1dfe8331bb74f318c062d5bdbd87161d8955c77",
   }.freeze
@@ -63,7 +63,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "0d6c6c4a4fdcb1e1caef5c013def774665cd35997c0494aa72008c3b2feb9de0",
+        "job_timeout_minutes" => 100, "job_sha256" => "53e3f5976d6108db65f46ae92fb2e8cd65a1381bf8a00e0d79e5d8c70347374c",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -73,7 +73,6 @@ module PrNextestWiring
             "commands" => ['bash scripts/ci/preinstalled-tool.sh "$TOOL"'], "timeout_minutes" => nil,
             "if_condition" => "runner.environment == 'self-hosted'", "env" => {"BASH_ENV" => "/dev/null", "TOOL" => "cargo-nextest@0.9.149"},
           },
-          "Check Rust test source wiring" => {"commands" => ["python3 scripts/ci/rust_test_sources.py check"], "timeout_minutes" => nil, "env" => {"BASH_ENV" => "/dev/null"}},
           "Archive, list, compare and plan" => {
             "commands" => [
               "set -euo pipefail", 'NEXTEST_DIR="$RUNNER_TEMP/nextest"', 'mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"',

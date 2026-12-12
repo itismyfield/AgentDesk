@@ -1,6 +1,6 @@
 //! Slot resets skip every thread with a row that is not a confirmed legacy tmux session.
 
-use crate::services::engine_runtime::health_port::SlotResetOutcome;
+use crate::services::discord::health::health_port::SlotResetOutcome;
 
 use crate::services::auto_queue::runtime::test_support::take_runtime_clears_after_done;
 
@@ -30,7 +30,7 @@ pub(crate) mod host {
 
     use super::runtime_clears_after_done;
     use crate::config::TestEnvVarGuard;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::ke_assembly_test_host::archive_fixture::ArchiveFixture;
     use crate::services::auto_queue::runtime::{
         clear_slot_threads_for_slot_pg, reset_slot_thread_bindings_excluding_pg,
@@ -270,7 +270,7 @@ pub(crate) mod host {
             let unknown_name = format!("AgentDesk-claude-bridge-unknown-{id}");
             let unknown_key = channel_key(&shared, &unknown_name);
             {
-                use crate::services::platform::tmux::SessionPresence;
+                use crate::services::session_host::SessionPresence;
                 use crate::services::session_host::surface_policy::{
                     Relation, force_relation_for_test,
                 };
@@ -677,7 +677,7 @@ pub(crate) mod host {
             )
             .await;
             // Before the spawned clear runs, E's marker turns Herdr; its verdict was taken already.
-            let marker = crate::services::tmux_common::session_temp_path(&e_name, "host_kind");
+            let marker = crate::services::session_host::session_temp_path(&e_name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             let slot_threads = [te, tf];
@@ -788,7 +788,7 @@ pub(crate) mod host {
     /// a legacy `host:tmux` key and no provider, release their binding; a failed probe keeps it.
     #[tokio::test(flavor = "current_thread")]
     async fn a_herdr_parents_gc_or_legacy_keyed_slot_thread_releases_its_binding_pg() {
-        use crate::services::platform::tmux::SessionPresence;
+        use crate::services::session_host::SessionPresence;
         use crate::services::session_host::host_decision::force_presence_for_test;
         use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();

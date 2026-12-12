@@ -475,13 +475,11 @@ impl Agent {
         let channel = target.id();
         let can_connect = matches!(target, serenity::Channel::Guild(c) if matches!(c.kind, ChannelType::Text | ChannelType::News));
         // Keep the button hidden until the child transcript can relay to its thread.
-        let msg = super::outbound::notification_policy::progress(
-            super::http::send_channel_message_with_components(
-                http,
-                channel,
-                &self.content("진행 중", None),
-                Vec::new(),
-            ),
+        let msg = super::http::send_channel_message_with_components(
+            http,
+            channel,
+            &self.content("진행 중", None),
+            Vec::new(),
         )
         .await?;
         if can_connect {
@@ -568,59 +566,35 @@ async fn connect_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::outbound::notification_policy::pinned;
     use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;
 
     #[tokio::test]
-    async fn subagent_card_posts_silently_in_secretary_channels() {
-        const SECRETARY: u64 = 828_801;
+    async fn subagent_card_from_a_thread_posts_in_its_parent_channel() {
+        const PARENT: u64 = 828_801;
         const THREAD: u64 = 828_802;
-        const GENERAL: u64 = 828_803;
-        const QUIET_START: &str = "2026-12-05T14:00:00Z";
-        let mut config = crate::config::Config::default();
-        config.discord.secretary_channels = vec![SECRETARY.to_string()];
         let mock = await_within(
             MockDiscord::start_with(Arc::new(|method, path| {
                 let channel = |id, kind, parent: Option<u64>| {
                     (200, json!({"id":id, "type":kind, "parent_id":parent, "guild_id":"42", "name":"test"}))
                 };
                 match (method.as_str(), path) {
-                    ("GET", "/api/v10/channels/828801") => Some(channel(SECRETARY, 0, None)),
-                    ("GET", "/api/v10/channels/828802") => Some(channel(THREAD, 11, Some(SECRETARY))),
-                    ("GET", "/api/v10/channels/828803") => Some(channel(GENERAL, 0, None)),
+                    ("GET", "/api/v10/channels/828801") => Some(channel(PARENT, 0, None)),
+                    ("GET", "/api/v10/channels/828802") => Some(channel(THREAD, 11, Some(PARENT))),
                     ("POST", "/api/v10/channels/828801/messages") =>
-                        Some((200, message_json(828_811, SECRETARY, 44, "", QUIET_START))),
-                    ("POST", "/api/v10/channels/828803/messages") =>
-                        Some((200, message_json(828_813, GENERAL, 44, "", QUIET_START))),
+                        Some((200, message_json(828_811, PARENT, 44, "", "2026-12-05T14:00:00Z"))),
                     _ => None,
                 }
             })),
             WAIT_CAP,
         ).await;
         let agent = Agent::default();
-        for (source, target, at) in [
-            (THREAD, SECRETARY, "2026-12-05T13:59:00Z"),
-            (THREAD, SECRETARY, QUIET_START),
-            (GENERAL, GENERAL, QUIET_START),
-        ] {
-            let post = agent.post(&mock.http, ChannelId::new(source));
-            let (resolved, _) = await_within(pinned(&config, at.parse().unwrap(), post), WAIT_CAP)
+        let (resolved, message) =
+            await_within(agent.post(&mock.http, ChannelId::new(THREAD)), WAIT_CAP)
                 .await
                 .unwrap();
-            assert_eq!(resolved.get(), target);
-        }
-        let flags = |channel| {
-            mock.successful_requests_for(channel)
-                .iter()
-                .map(|request| {
-                    let (_, body) = request.split_once("/messages ").unwrap();
-                    serde_json::from_str::<Value>(body).unwrap()["flags"].as_u64()
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(flags(GENERAL), [None]);
-        assert_eq!(flags(SECRETARY), [Some(4096), Some(4096)]);
+        assert_eq!(resolved.get(), PARENT);
+        assert_eq!(message.get(), 828_811);
     }
 }

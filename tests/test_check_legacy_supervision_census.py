@@ -7,6 +7,7 @@ from unittest.mock import patch
 from pathlib import Path
 from scripts import check_legacy_supervision_census as guard
 from scripts.rust_lex import RustSource, StripState, strip_line
+from scripts.ci.script_check_registry import registry_text
 
 
 class SkipPromotionTests(unittest.TestCase):
@@ -319,6 +320,27 @@ class RemovedRetiredPathTests(unittest.TestCase):
 
 
 class DormantCensusTests(unittest.TestCase):
+    def test_check_reads_each_source_once_and_reports_production_caller(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "src").mkdir()
+            fixture = root / "src/fixture.rs"
+            consumer = root / "src/consumer.rs"
+            fixture.write_text('fn prose() { let text = "BootCohort"; }\n')
+            consumer.write_text(
+                "#[cfg(test)]\nfn fixture() { wait_released(); }\n"
+                "fn start() {\n    install_process();\n}\n")
+            files = [fixture, consumer]
+            with (
+                patch.object(guard.classifier, "_scan_inputs", return_value=(files, frozenset())),
+                patch.dict(guard.PROTECTED, clear=True),
+                patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened,
+            ):
+                ok, report = guard.check(root)
+            self.assertFalse(ok)
+            self.assertEqual(report, "B1_DORMANT=FAIL\nsrc/consumer.rs:4:start: external install_process")
+            self.assertCountEqual([call.args[0] for call in opened.call_args_list], files)
+
     def inspect(self, source, name="src/consumer.rs"):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "fixture.rs"
@@ -330,6 +352,30 @@ class DormantCensusTests(unittest.TestCase):
         errors = self.inspect("fn start() { let f = BootCohort::install_process; }")
         self.assertEqual(len(errors), 2)
         self.assertTrue(all("src/consumer.rs:1:start:" in error for error in errors))
+
+    def test_external_findings_keep_source_order_with_one_function_scan(self):
+        source = (
+            "use crate::BootCohort;\n"
+            "fn start() { BootCohort::install_process(); }\n"
+            "fn unrelated() {}\n"
+            "fn boot_status() {\n"
+            "    legacy_retired();\n"
+            "    BootCohort::wait_released();\n"
+            "}\n"
+        )
+        with patch.object(guard, "FN", wraps=guard.FN) as functions:
+            errors = guard.audit({"src/quiet.rs": "fn quiet() {}", "src/consumer.rs": source},
+                                 entries={}, protected={})
+        self.assertEqual(errors, [
+            "src/consumer.rs:1:<item>: external BootCohort",
+            "src/consumer.rs:2:start: external BootCohort",
+            "src/consumer.rs:2:start: external install_process",
+            "src/consumer.rs:4:unrelated: external boot_status",
+            "src/consumer.rs:5:boot_status: external legacy_retired",
+            "src/consumer.rs:6:boot_status: external BootCohort",
+            "src/consumer.rs:6:boot_status: external wait_released",
+        ])
+        self.assertEqual(functions.findall.call_count + functions.finditer.call_count, 1)
 
     def test_comment_strings_and_raw_strings_are_not_callers(self):
         source = '\n'.join(['// BootCohort::install_process', '/* nested /* BootPublication */ */',
@@ -458,6 +504,6 @@ class DormantCensusTests(unittest.TestCase):
         self.assertTrue(any('unclassified primitive file' in error for error in errors))
 
     def test_ci_wires_both_gate_and_self_tests(self):
-        code = Path('scripts/ci-script-checks.sh').read_text()
+        code = registry_text()
         self.assertIn('scripts/check_legacy_supervision_census.py', code)
         self.assertIn('tests.test_check_legacy_supervision_census', code)

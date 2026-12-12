@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+from unittest import mock
 
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import (
@@ -89,17 +90,17 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.worktree = self.home / "worktree"
         self.worktree.mkdir()
         self.git("init", "-q")
-        self.git("config", "user.name", "Test Fixture")
-        self.git("config", "user.email", "test@example.invalid")
-        self.git("config", "commit.gpgsign", "false")
         (self.worktree / "fixture").write_text("committed fixture\n")
-        self.git("add", "fixture")
+        (self.worktree / "policies").mkdir()
+        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
+        self.git("add", "fixture", "policies")
         self.git("commit", "-qm", "fixture")
         self.instance_id = str(uuid.uuid4())
 
     def git(self, *args):
         return subprocess.check_output(
-            ["git", "-C", str(self.worktree), *args],
+            ["git", "-C", str(self.worktree), "-c", "user.name=Test Fixture",
+             "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *args],
             env={"PATH": "/usr/bin:/bin", "HOME": str(self.home), "LC_ALL": "C"},
             stderr=subprocess.DEVNULL, text=True).strip()
 
@@ -107,6 +108,25 @@ class InstanceDeclarationTests(unittest.TestCase):
         return prepare(self.base, self.instance_id, self.worktree,
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
+
+    def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
+        fixture = InstanceDeclarationTests()
+        self.addCleanup(fixture.doCleanups)
+        with mock.patch.object(subprocess, "check_output", wraps=subprocess.check_output) as output:
+            fixture.setUp()
+        commands = [call.args[0] for call in output.call_args_list if call.args[0][0] == "git"]
+        self.assertEqual(len(commands), 3)
+        self.assertFalse(any("config" in command for command in commands))
+        self.assertEqual(fixture.git("log", "-1", "--format=%an <%ae>"), "Test Fixture <test@example.invalid>")
+        self.prepare()
+        policy = "policies/default-pipeline.yaml"
+        self.assertEqual((self.base / self.instance_id / policy).read_bytes(), (self.worktree / policy).read_bytes())
+        self.git("rm", "-q", policy)
+        self.git("commit", "-qm", "drop policy")
+        self.instance_id = str(uuid.uuid4())
+        with self.assertRaisesRegex(InstanceError, "pipeline policy"):
+            self.prepare()
+        self.assertFalse((self.base / self.instance_id).exists())
 
     def test_agy_profile_declares_one_pipe_agent_run_from_its_login_home(self):
         login = agy_login(self.home)

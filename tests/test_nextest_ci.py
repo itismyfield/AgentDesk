@@ -256,6 +256,7 @@ class SweepReuse(Fixture):
             {"name": "Confirm reusable sweep publication", "conclusion": "success"},
         ]
         self.base_tree = self.BASE_TREE
+        self.changed = ""
 
     def prepare_sweep(self, workers=12):
         with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
@@ -277,12 +278,26 @@ class SweepReuse(Fixture):
                     zipfile.write(path, path.relative_to(self.dir))
         return data.getvalue()
 
-    def invoke(self, mode, *, bundle=None):
+    def census_zip(self, **changes):
+        docs = {kind: {"build_sha": SHA, "ci_run_id": "7", "ci_run_attempt": "1", "dependency_hash": "d" * 64,
+                       "census_hash": "e" * 64, "binary_sha256": "f" * 64, "kind": kind, **changes}
+                for kind in ("evidence", "identity")}
+        data = io.BytesIO()
+        with ZipFile(data, "w") as zipfile:
+            for kind, doc in docs.items():
+                zipfile.writestr(f"legacy_body_census-test-{kind}.json", json.dumps(doc))
+        return docs, data.getvalue()
+
+    def invoke(self, mode, *, bundle=None, census=None):
         self.output.write_text("")
         data = self.bundle() if bundle is None else bundle
         name = "nextest-reuse-" + self.TREE
         artifact = {"id": 8, "name": name, "expired": False, "workflow_run": {"id": 7},
                     "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+        census_name = "legacy-body-census-test-evidence-1"
+        census_artifacts = [] if census is None else [
+            {"id": 9, "name": census_name, "expired": False, "size_in_bytes": len(census),
+             "digest": "sha256:" + hashlib.sha256(census).hexdigest()}]
         doc = self.write("event.json", {"pull_request": self.pr, "before": self.NEW_BASE})
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
@@ -294,6 +309,7 @@ class SweepReuse(Fixture):
             f"git/commits/{self.HEAD}": {"tree": {"sha": self.HEAD_TREE}},
             f"compare/{self.BASE}...{self.HEAD}?per_page=1": {"merge_base_commit": {"sha": self.BASE}},
             f"commits/{self.LANDED}/pulls?per_page=100": [self.pr],
+            f"actions/runs/7/artifacts?name={census_name}": {"artifacts": census_artifacts},
         }
         local = {
             ("rev-list", "--parents", "-n1", "HEAD"): f"{SHA} {self.NEW_BASE} {self.HEAD}",
@@ -305,18 +321,20 @@ class SweepReuse(Fixture):
         }
 
         def git(*command):
-            return "" if command[0] == "diff" else local[command]
+            return self.changed if command[0] == "diff" else local[command]
 
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
-            return data if endpoint == "actions/artifacts/8/zip" else json.dumps(github[endpoint]).encode()
+            zips = {"actions/artifacts/8/zip": data, "actions/artifacts/9/zip": census}
+            return zips[endpoint] if endpoint in zips else json.dumps(github[endpoint]).encode()
 
         self.out = io.StringIO()
         with (mock.patch.object(self.sweep, "git", side_effect=git),
               mock.patch.object(self.sweep, "api_bytes", side_effect=github_bytes),
               mock.patch.dict(os.environ, GITHUB_REPOSITORY=self.REPO, GITHUB_EVENT_PATH=str(doc),
                               GITHUB_SHA=SHA if mode == "pr" else self.LANDED, GITHUB_OUTPUT=str(self.output),
-                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir)),
+                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir),
+                              GITHUB_RUN_ID="99"),
               contextlib.redirect_stdout(self.out)):
             self.sweep.main(mode)
         return self.output.read_text()
@@ -351,7 +369,14 @@ class SweepReuse(Fixture):
 
     def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
         self.prepare_sweep()
-        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        read = ZipFile.read
+
+        def read_without_junit(bundle, name, *args):
+            self.assertFalse(str(name).endswith("junit.xml"), name)
+            return read(bundle, name, *args)
+
+        with mock.patch.object(ZipFile, "read", read_without_junit):
+            self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
         published = self.dir / "nextest-reused"
         plan = self.sweep.nextest.load_plan(published / "plan.json")
         self.assertEqual(plan["identity"]["sha"], self.LANDED)
@@ -361,6 +386,41 @@ class SweepReuse(Fixture):
             original = self.dir / f"nextest-results/worker-{worker}/junit.xml"
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
+
+
+    def test_main_rebinds_the_verified_runs_census_evidence_to_the_landed_commit(self):
+        self.prepare_sweep()
+        docs, census = self.census_zip()
+        self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
+        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+        self.assertEqual(self.invoke("census", census=census), "", self.out.getvalue())
+        for kind, original in docs.items():
+            carried = json.loads((self.dir / f"legacy-body-census-reused/legacy_body_census-test-{kind}.json").read_text())
+            self.assertEqual(carried, {**original, "build_sha": self.LANDED, "ci_run_id": "99",
+                                       "reused_from": {"run_id": 7, "sha": SHA, "tree": self.TREE}})
+
+    def test_main_carries_no_census_evidence_from_an_unverified_or_foreign_source(self):
+        self.prepare_sweep()
+        for label, census in (("missing", None), ("other run", self.census_zip(ci_run_id="8")[1]),
+                              ("other commit", self.census_zip(build_sha="0" * 40)[1]),
+                              ("unavailable", self.census_zip(build_sha=None)[1])):
+            with self.subTest(label=label):
+                shutil.rmtree(self.dir / "nextest-reused", ignore_errors=True)
+                self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
+                self.invoke("census", census=census)
+                self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+        shutil.rmtree(self.dir / "nextest-reused")
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("main", census=self.census_zip()[1]), "", self.out.getvalue())
+        self.invoke("census", census=self.census_zip()[1])
+        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+
+    def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
+        self.prepare_sweep()
+        self.changed = ".github/workflows/ci-main.yml\nscripts/ci/reuse_pr_sweep.py"
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("main"), "", self.out.getvalue())
 
 
 class Plan(Fixture):
@@ -519,6 +579,20 @@ class Plan(Fixture):
                                       "retries": 1, "flaky-result": "pass"}])
             self.assertEqual((ci["retries"], ci["test-threads"], ci["flaky-result"]), (0, 4, "fail"))
         self.assertEqual(plan["retry_mode"], "policy")
+
+    def test_plan_parses_the_base_config_once_for_every_worker(self):
+        import tomllib
+        for mode, retry in (("policy", (0, "fail", 1)), ("all-once", (1, "pass", 0))):
+            with self.subTest(mode), mock.patch.object(nci.tomllib, "loads", wraps=tomllib.loads) as loads:
+                plan = self.plan_ok(self.NAMES, workers=3, mode=mode, out=f"plan-{mode}")
+                self.assertEqual([c.args[0] for c in loads.call_args_list].count(BASE_CONFIG), 1)
+            self.assertEqual(len(plan["workers"]), 3)
+            for w in plan["workers"]:
+                ci = tomllib.loads((self.dir / f"plan-{mode}/worker-{w['index']}.toml").read_text())["profile"]["ci"]
+                self.assertEqual({s.split(")")[0] for s in ci["default-filter"].split("test(=")[1:]},
+                                 {t[1] for t in w["tests"]})
+                overrides = [o for o in ci["overrides"] if "retries" in o]
+                self.assertEqual((ci["retries"], ci["flaky-result"], len(overrides)), retry)
 
     def test_all_once_config_retries_every_test_once_and_passes_flaky(self):
         plan = self.plan_ok(self.NAMES, workers=2, mode="all-once")
@@ -708,6 +782,33 @@ class Audit(Fixture):
         self.assertEqual(row["total_attempt_seconds"] - row["seconds"], 120.0)
         timings, invalid = nci.load_timings([self.write("t.xml", junit(cases))])
         self.assertEqual((timings[(BIN, FLAKY)], invalid), (121.0, 0))
+
+    def test_audit_reads_each_retry_tag_once_per_testcase(self):
+        i = self.flaky_worker
+        body = '<flakyFailure time="2"/><rerunError time="3"/>'
+        self.worker_artifacts(self.p, overrides={i: self.cases_for(i, **{FLAKY: body})})
+        lookups, cases = [], nci._cases
+
+        class Counted:
+            def __init__(self, case):
+                self.case = case
+
+            def __getattr__(self, name):
+                return getattr(self.case, name)
+
+            def findall(self, tag):
+                if self.case.get("name") == FLAKY:
+                    lookups.append(tag)
+                return self.case.findall(tag)
+
+        counted = lambda root: ((b, Counted(c)) for b, c in cases(root))  # noqa: E731
+        with mock.patch.object(nci, "_cases", counted):
+            rc, verdict, _ = self.audit()
+        self.assertEqual((rc, self.kinds(verdict)), (1, {"retry-over-limit"}))
+        flaky = [p for p in verdict["problems"] if p["kind"] == "retry-over-limit"]
+        self.assertEqual(flaky[0]["detail"], "3 attempts; at most one retry is allowed")
+        self.assertEqual(verdict["workers"][i]["total_attempt_seconds"] - verdict["workers"][i]["seconds"], 5.0)
+        self.assertEqual(sorted(lookups), sorted(nci.RETRY_TAGS))
 
     def test_unreadable_retry_time_is_red(self):
         i = self.flaky_worker
@@ -1009,6 +1110,15 @@ class BaseDiff(Fixture):
         scoped = prefix.replace("module retired", "[platform=linux] module retired")
         self.assertEqual(len(nci.load_justifications(self.write("justify.txt", scoped + individual))), 2)
 
+    def test_disjoint_rows_enumerate_module_ancestors_once_per_row(self):
+        rows = {(f"{BIN} {name}", "removed", None): "r" for name in
+                [f"a{i}::t" for i in range(20)] + [f"p{i}::*" for i in range(20)] + [f"b{i}::t" for i in range(20)]}
+        removal = sys.modules["nextest_removal"]
+        with mock.patch.object(removal, "_module_targets", wraps=removal._module_targets) as ancestors:
+            parsed = nci.load_justifications(self.write("justify.txt", "".join(f"{t} | removed | r\n" for t, _, _ in rows)))
+        self.assertEqual(parsed, rows)
+        self.assertLessEqual(ancestors.call_count, 2 * len(rows))
+
     def test_stale_rows_warn_but_wrong_kind_leaves_the_loss_unjustified(self):
         self.plan_ok(["m::a", "m::b"], workers=1, out="base")
         self.plan_ok(["m::a"], workers=1)
@@ -1163,8 +1273,6 @@ class BaseDiff(Fixture):
 
 
 class NativePlan(Fixture):
-    """Native macOS/Windows runs plan only the classifier's non-PG tests; a base rebuild copies a plan's identity."""
-
     def test_only_plans_the_non_pg_names(self):
         self.write("pg.json", {"non_pg": ["m::a", "m::ign"]})
         plan = self.plan_ok(["m::a", "m::pg"], ignored=["m::ign"], workers=1,
@@ -1182,24 +1290,11 @@ class NativePlan(Fixture):
         _, err = self.plan(["m::same"], member=["m::same"], workers=1, build=args)
         self.assertIn("binary-qualified test ID", err)
 
-    def test_identity_from_copies_scope_and_build(self):
-        head = self.plan_ok(["m::a"], workers=1, build={**BUILD, "--features": "default,extra"})
-        rc, err = self.run_cli("plan", "--universe", self.dir / "list.json", "--archive", self.archive, "--workers", 1,
-                               "--sha", "b" * 40, "--identity-from", self.dir / "plan/plan.json",
-                               "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
-                               "--output", self.dir / "rebuilt")
-        self.assertEqual(rc, 0, err)
-        rebuilt = json.loads((self.dir / "rebuilt/plan.json").read_text())["identity"]
-        drop = ("sha", "archive_sha256", "run_id")
-        self.assertEqual({k: v for k, v in rebuilt.items() if k not in drop},
-                         {k: v for k, v in head["identity"].items() if k not in drop})
-
 
 class ScriptRepo(Fixture):
     """A git checkout holding the CI scripts, with gh and cargo stubbed by the subclass texts."""
 
     LIB = "#[test]\nfn a() {}\n#[cfg(windows)]\n#[test]\nfn w() {}\n"
-    COMPILE_ERROR = "error: could not compile `agentdesk` (lib test) due to 1 previous error"
     # Like gh: `run list` filters by workflow, commit, status or conclusion and limit before --jq runs on
     # the --json fields; `run download` fails without the artifact and never overwrites a file.
     GH = """#!/usr/bin/env python3
@@ -1230,7 +1325,6 @@ else:
     CARGO = """#!/bin/sh
 echo "$*" >> "$CARGO_LOG"
 [ "$2" = --version ] && { echo "cargo-nextest 0.9.149"; exit 0; }
-if [ -n "$CARGO_FAIL" ]; then printf '%s\n' "$CARGO_FAIL_TEXT" >&2; exit "${CARGO_FAIL_CODE:-101}"; fi
 if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; echo bytes > "$2"; exit 0; fi
 [ "$2" = list ] && cat "$BASE_LIST"
 """
@@ -1246,6 +1340,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
+                    "scripts/ci/pg_self_exec.py",
                     "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
@@ -1309,7 +1404,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                 "GITHUB_SHA": head, "GITHUB_RUN_ID": "7", "GITHUB_REPOSITORY": "o/r", "GITHUB_WORKSPACE": str(cwd), "GITHUB_STEP_SUMMARY": str(summary),
                 "CARGO_LOG": str(self.dir / "cargo.log"), "BASE_LIST": str(self.dir / "base-list.json"),
                 "GH_RUNS": "[]", "GH_ARTIFACTS": str(self.dir / "artifacts"), "GH_LOG": str(self.dir / "gh.log"),
-                "CARGO_FAIL": "", "CARGO_FAIL_TEXT": self.COMPILE_ERROR, **env}
+                **env}
         full.pop("GITHUB_OUTPUT", None)
         done = self.sp.run(["bash", "scripts/ci/nextest-base-diff.sh", str(self.dir / "nextest")], cwd=cwd,
                            env=full, capture_output=True, text=True)
@@ -1319,7 +1414,6 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
 
 
 class BaseDiffScript(ScriptRepo):
-    """scripts/ci/nextest-base-diff.sh: CI Main's baseline for the exact base SHA, or a rebuild."""
     from tests.test_nextest_timings import test_older_compatible_baseline_keeps_removal_failure
 
     def test_main_baseline_is_used_when_it_matches(self):
@@ -1363,32 +1457,26 @@ class BaseDiffScript(ScriptRepo):
         self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
         self.assertNotIn("archive", cargo)
 
-    def test_missing_or_mismatched_baseline_rebuilds_the_base_plan(self):
+    def test_missing_or_mismatched_baseline_fails_without_an_ancestor(self):
         head = self.head_plan(["m::a", "m::b"])
-        cases = ({}, self.main_success(self.baseline(["m::a"], sha="c" * 40)),
-                 self.main_success(self.baseline(["m::a"], build={**BUILD, "--features": "x"})))
-        for env in cases:
-            with self.subTest(env=env):
-                (self.dir / "cargo.log").unlink(missing_ok=True)
+        cases = (None, self.baseline(["m::a"], out="wrong-sha", sha="c" * 40),
+                 self.baseline(["m::a"], build={**BUILD, "--features": "x"}))
+        for plan in cases:
+            with self.subTest(plan=plan):
                 self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
                 self.git("worktree", "prune")
-                rc, out, summary, cargo = self.run_script(head, **env)
-                self.assertEqual(rc, 0, out)
+                rc, out, summary, cargo = self.run_script(head, **self.main_success(plan))
+                self.assertEqual(rc, 1, out)
                 self.assertIn("::warning title=nextest baseline fallback::", out)
-                self.assertIn("nextest baseline fallback:", summary)
-                self.assertIn("against the fallback base plan", summary)
-                self.assertIn("nextest archive --lib --workspace", cargo)
+                self.assertIn("no comparable baseline was found within 30 first-parent ancestors", summary)
+                self.assertNotIn("archive", cargo)
 
-    def test_loss_fails_on_either_path_and_a_failed_rebuild_never_passes(self):
+    def test_loss_fails_on_an_exact_baseline(self):
         head = self.head_plan(["m::b"])
-        rc, out, _, _ = self.run_script(head, **self.main_success(self.baseline(["m::a"])))
-        self.assertEqual(rc, 1)
+        rc, out, _, cargo = self.run_script(head, **self.main_success(self.baseline(["m::a"])))
+        self.assertEqual(rc, 1, out)
         self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
-        self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
-        self.git("worktree", "prune")
-        rc, out, summary, _ = self.run_script(head, CARGO_FAIL="1")
-        self.assertNotEqual(rc, 0)
-        self.assertNotIn("against the fallback base plan", summary)
+        self.assertNotIn("archive", cargo)
 
     def test_head_plan_of_another_sha_or_run_is_refused_without_a_rebuild(self):
         head = self.head_plan(["m::a", "m::b"])
@@ -1425,8 +1513,6 @@ class BaseDiffScript(ScriptRepo):
 
 
 class AncestorBaseDiffScript(ScriptRepo):
-    """nextest-base-diff.sh when the base does not compile: the nearest first-parent ancestor's CI Main baseline."""
-
     LIB = "#[test]\nfn still_here() {}\n"
     BROKEN = LIB + "mod missing;\n"
     REPAIR = {"src/missing.rs": "pub fn repaired() {}\n"}
@@ -1473,6 +1559,38 @@ class AncestorBaseDiffScript(ScriptRepo):
         diff = self.dir / "nextest/base/diff.json"
         return rc, out, summary, cargo, gh, json.loads(diff.read_text()) if diff.exists() else None
 
+    def test_missing_base_artifact_checks_linux_loss_since_ancestor_without_rebuilding(self):
+        ancestor = self.baseline(["still_here"], sha=self.a_sha)
+        base = self.base(self.LIB + '#[cfg(target_os = "linux")]\n#[test]\nfn added_on_base() {}\n')
+        self.write("base-list.json", nextest_list(["still_here", "added_on_base"]))
+        head = self.head(self.LIB)
+        rc, out, summary, cargo, _, diff = self.go(head, **self.runs(
+            ("9", base, "success", None), ("5", self.a_sha, "success", ancestor)))
+        self.assertEqual(cargo.count("nextest archive"), 0, out)
+        self.assertIn(f"nextest-baseline for {self.a_sha} from run 5", summary)
+        self.assertIn(f"base_sha={base} run_id=5 recompiled=no", summary)
+        self.assertEqual(rc, 1, out)
+        loss = f"{BIN} added_on_base | removed"
+        self.assertEqual(diff["platform_losses"], {loss: ["linux"]})
+        self.assertIn(f"lost without a justification row: {loss}", out)
+
+    def test_ancestor_excludes_landed_changes_but_keeps_head_losses(self):
+        old = self.LIB + "mod old { #[test] fn moved() {} }\n#[test] fn retired() {}\n#[test] fn paused() {}\n"
+        a = self.commit(old, "before main changes")
+        plan = self.baseline(["still_here", "old::moved", "retired", "paused", "dyn_g"], sha=a)
+        kept = self.LIB + "#[test] #[ignore] fn paused() {}\n"
+        base = kept + "mod new { #[test] fn moved() {} }\n"
+        for loses_tests in (False, True):
+            with self.subTest(loses_tests=loses_tests):
+                self.base(base, parent=a)
+                names = ("still_here",) if loses_tests else ("still_here", "new::moved", "dyn_g")
+                head = self.head(kept if loses_tests else base + "fn unrelated() {}\n", names=names, ignored=("paused",))
+                rc, out, _, cargo, _, diff = self.go(head, **self.runs(("5", a, "success", plan)))
+                self.assertEqual(rc, int(loses_tests), out)
+                expected = [f"{BIN} {name} | removed" for name in ("dyn_g", "new::moved")] if loses_tests else []
+                self.assertEqual(diff["unjustified"], expected)
+                self.assertNotIn("archive", cargo)
+
     def test_broken_base_compares_with_the_nearest_ancestor_baseline_and_keeps_its_verdict(self):
         a0 = self.a_sha
         a0_plan = self.baseline(["still_here"], out="a0", sha=a0)
@@ -1487,11 +1605,10 @@ class AncestorBaseDiffScript(ScriptRepo):
                 b = self.base(self.BROKEN + "// a1\n", parent=a1)
                 head = self.head(self.BROKEN + "// a1\n", self.REPAIR,
                                  ignored=("dyn_g",) if label == "cargo-only test ignored" else ())
-                rc, out, summary, cargo, gh, doc = self.go(head, CARGO_FAIL="1", **self.runs(
+                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(
                     ("9", b, "failure", None), ("6", a1, "success", a1_plan), ("5", a0, "success", a0_plan)))
                 self.assertIn(f"nextest base sources at {b} lack module files (src/lib.rs:3 mod missing:", summary)
-                self.assertIn(f"nextest base build failed at {b}: compiler errors", summary)
-                self.assertEqual(cargo.count("nextest archive"), 1)
+                self.assertNotIn("archive", cargo)
                 self.assertIn(f"--commit {a1}", gh)
                 self.assertNotIn(f"--commit {a0}", gh)
                 if label == "nearest":
@@ -1514,7 +1631,7 @@ class AncestorBaseDiffScript(ScriptRepo):
             with self.subTest(kind):
                 b = self.base(self.BROKEN + linux)
                 head = self.head(lib, self.REPAIR)
-                rc, out, *_ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", a_plan)))
+                rc, out, *_ = self.go(head, **self.runs(("5", self.a_sha, "success", a_plan)))
                 self.assertEqual(rc, 1, out)
                 self.assertIn(f"against the ancestor baseline at {self.a_sha} for base {b}", self.dir.joinpath("summary.md").read_text())
                 self.assertIn(f"lost without a justification row: {BIN} linux_only | {kind}", out)
@@ -1538,64 +1655,44 @@ class AncestorBaseDiffScript(ScriptRepo):
             with self.subTest(label):
                 self.base(base_lib, base_files)
                 head = self.head(head_lib, head_files)
-                rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", a_plan)))
+                rc, out, summary, cargo, gh, _ = self.go(head, **self.runs(("5", self.a_sha, "success", a_plan)))
                 self.assertEqual(rc, 1, out)
                 self.assertIn(needle, out)
                 self.assertIn("nextest base comparison stopped in sources (exit 1)", summary)
                 self.assertEqual((gh, cargo), ("", ""))
 
-    def test_build_failures_other_than_compiler_errors_never_use_an_ancestor(self):
-        a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
-        cases = (("exit 1 with the footer", "1", self.COMPILE_ERROR),
-                 ("exit 101 without the footer", "101", "error[E0583]: file not found for module `missing`"),
-                 ("linker failure only", "101", "error: linking with `cc` failed: exit status: 1\n" + self.COMPILE_ERROR),
-                 ("signal only", "101", "process didn't exit successfully: `rustc` (signal: 9, SIGKILL: kill)\n"
-                                        + self.COMPILE_ERROR))
-        for label, code, text in cases:
-            with self.subTest(label):
-                b = self.base(self.BROKEN)
-                head = self.head(self.BROKEN, self.REPAIR)
-                rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", CARGO_FAIL_CODE=code, CARGO_FAIL_TEXT=text,
-                                                         **self.runs(("5", self.a_sha, "success", a_plan)))
-                self.assertEqual(rc, int(code), out)
-                self.assertIn(f"nextest base build failed at {b} (exit {code}); the ancestor fallback takes only "
-                              "compiler errors without a linker or signal trace", summary)
-                self.assertIn(f"--commit {b}", gh)
-                self.assertNotIn(f"--commit {self.a_sha}", gh)
-        with self.subTest("no ancestor baseline"):
-            b = self.base(self.BROKEN)
-            head = self.head(self.BROKEN, self.REPAIR)
-            rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", None)))
-            self.assertEqual(rc, 101, out)
-            self.assertIn(f"--commit {self.a_sha}", gh)
-            self.assertIn(f"nextest base build failed at {b}: compiler errors", summary)
-            self.assertIn(f"nextest base build failed at {b} and no comparable baseline was found within 30 "
-                          "first-parent ancestors", summary)
-            self.assertIn("nextest base comparison stopped in ancestor-baseline (exit 101)", summary)
+    def test_missing_ancestor_artifact_fails_the_comparison(self):
+        b = self.base(self.BROKEN)
+        head = self.head(self.BROKEN, self.REPAIR)
+        rc, out, summary, cargo, gh, _ = self.go(head, **self.runs(("5", self.a_sha, "success", None)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"--commit {self.a_sha}", gh)
+        self.assertIn(f"nextest comparison at {b} failed: no comparable baseline was found within 30 "
+                      "first-parent ancestors", summary)
+        self.assertIn("nextest base comparison stopped in ancestor-baseline (exit 1)", summary)
+        self.assertNotIn("archive", cargo)
 
-    def test_compiling_base_keeps_its_own_baseline_or_rebuild(self):
-        a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
+    def test_exact_baseline_takes_priority_unless_incompatible(self):
+        ancestor = self.baseline(["still_here"], out="a", sha=self.a_sha)
         base_lib = self.LIB + "#[test]\nfn b() {}\n"
-        self.write("base-list.json", nextest_list(["still_here", "b"]))
-        for label in ("exact", "rebuild"):
-            with self.subTest(label):
+        for build in (BUILD, {**BUILD, "--features": "x"}):
+            with self.subTest(build=build):
                 b = self.base(base_lib)
                 head = self.head(base_lib + "#[test]\nfn h() {}\n", names=("still_here", "b", "h"))
-                rows = [("5", self.a_sha, "success", a_plan)]
-                if label == "exact":
-                    rows.insert(0, ("9", b, "success", self.baseline(["still_here", "b"], out="b", sha=b)))
-                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(*rows))
+                exact = self.baseline(["still_here", "b"], out="b", sha=b, build=build)
+                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(
+                    ("9", b, "success", exact), ("5", self.a_sha, "success", ancestor)))
                 self.assertEqual(rc, 0, out)
-                self.assertNotIn(f"--commit {self.a_sha}", gh)
-                self.assertNotIn("ancestor", summary)
-                self.assertEqual((doc["comparison_base_sha"], doc["removed"], doc["added"]), (b, [], [f"{BIN} h"]))
-                self.assertNotIn("baseline_sha", doc)
-                if label == "exact":
+                self.assertNotIn("archive", cargo)
+                self.assertEqual(doc["comparison_base_sha"], b)
+                if build == BUILD:
+                    self.assertNotIn(f"--commit {self.a_sha}", gh)
                     self.assertIn(f"against CI Main's baseline at {b}: exit 0", summary)
-                    self.assertNotIn("archive", cargo)
+                    self.assertEqual((doc["removed"], doc["added"]), ([], [f"{BIN} h"]))
+                    self.assertNotIn("baseline_sha", doc)
                 else:
-                    self.assertIn(f"against the fallback base plan at {b}: exit 0", summary)
-                    self.assertIn("nextest archive --lib --workspace", cargo)
+                    self.assertIn("from run 9 (completed/success) is incompatible", summary)
+                    self.assertEqual(doc["baseline_sha"], self.a_sha)
 
     def test_shallow_merge_checkout_fetches_the_first_parent_line(self):
         a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
@@ -1618,7 +1715,7 @@ class AncestorBaseDiffScript(ScriptRepo):
                 self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
                 self.sp.run(["git", "-C", str(clone), "worktree", "prune"], check=True)
                 self.sp.run(["git", "-C", str(clone), "remote", "set-url", "origin", url], check=True)
-                rc, out, summary, *_ = self.run_script(merge, cwd=clone, PR_HEAD_SHA=pr, CARGO_FAIL="1", **rows)
+                rc, out, summary, *_ = self.run_script(merge, cwd=clone, PR_HEAD_SHA=pr, **rows)
                 if label == "fetch":
                     self.assertEqual(rc, 0, out)
                     self.assertIn(f"ancestor {self.a_sha} (2 first-parent commits below {b})", summary)
@@ -1828,6 +1925,33 @@ if sys.argv[1:2] == ["archive"]:
         self.assertEqual([archive["file"] for archive in plan["identity"]["archives"]],
                          ["lib-tests.tar.zst", f"lib-tests-{self.UPPER}.tar.zst"])
 
+    def test_warm_prepare_hashes_each_archive_once_for_the_plan(self):
+        reads = self.dir / "archive-reads.log"
+        sitecustomize = self.write("count-reads/sitecustomize.py", f"""
+import builtins
+import sys
+
+real_open = builtins.open
+
+def counting_open(file, mode="r", *args, **kwargs):
+    if sys.argv[1:2] in (["archive"], ["plan"]) and mode == "rb" and str(file).endswith(".tar.zst"):
+        with real_open({str(reads)!r}, "a") as log:
+            log.write(str(file).rsplit("/", 1)[-1] + "\\n")
+    return real_open(file, mode, *args, **kwargs)
+
+builtins.open = counting_open
+""")
+        with mock.patch.dict(os.environ, PYTHONPATH=str(sitecustomize.parent)):
+            rc, out, _ = self.native([], phase="prepare")
+        self.assertEqual(rc, 0, out)
+        upper_archive = f"lib-tests-{self.UPPER}.tar.zst"
+        self.assertEqual(sorted(reads.read_text().splitlines()), sorted(["lib-tests.tar.zst", upper_archive]))
+        directory = (self.dir / "runner/nextest").resolve()
+        plan = json.loads((directory / "plan/plan.json").read_text())
+        self.assertEqual(plan["identity"]["archives"],
+                         [{"file": name, "sha256": hashlib.sha256(name.encode() + b"\n").hexdigest()}
+                          for name in ("lib-tests.tar.zst", upper_archive)])
+
     def check_both_archives(self, runner):
         self.upper_ran(["moved::up"])
         root_tests = ["m::a", "m::health_b", "m::health_pg_c"]
@@ -1871,6 +1995,73 @@ if sys.argv[1:2] == ["archive"]:
             self.assertNotEqual(rc, 0, out)
             self.assertIn(f"archive {upper_archive} digest differs from the plan", out)
             self.assertFalse((self.dir / "runner/cargo.log").exists())
+
+    def test_archive_records_sccache_deltas_outside_build_window_and_unavailable_reasons(self):
+        from datetime import datetime
+        sccache = self.bin / "sccache"
+        sccache.write_text(f"#!{sys.executable}\n" + """\
+import datetime, json, os, sys
+from pathlib import Path
+with open(os.environ["FAKE_SCCACHE_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps({"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(), "argv": sys.argv[1:]}) + "\\n")
+q = Path(os.environ["FAKE_SCCACHE_QUEUE"])
+items = json.loads(q.read_text(encoding="utf-8"))
+item = items.pop(0)
+q.write_text(json.dumps(items), encoding="utf-8")
+sys.stdout.write(item["stdout"])
+sys.exit(item.get("rc", 0))
+""")
+        sccache.chmod(0o755)
+
+        def stats(hits, misses, requests):
+            return {"rc": 0, "stdout": json.dumps({"stats": {
+                "cache_hits": {"counts": {"Rust": hits}}, "cache_misses": {"counts": {"Rust": misses}},
+                "compile_requests": requests}})}
+
+        def row(active, status, reason, mode, hits=None, misses=None, hit_rate=None):
+            return {"active": active, "status": status, "reason": reason, "cache_mode": mode,
+                    "hits": hits, "misses": misses, "hit_rate": hit_rate}
+
+        cases = (
+            ("pr_read_only", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [stats(10, 2, 12), stats(16, 4, 20), stats(16, 4, 20), stats(17, 7, 24)],
+             [row(True, "measured", None, "READ_ONLY", 6, 2, 0.75), row(True, "measured", None, "READ_ONLY", 1, 3, 0.25)]),
+            ("main_read_write", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_WRITE"},
+             [stats(0, 0, 0), stats(0, 4, 4), stats(0, 4, 4), stats(0, 4, 4)],
+             [row(True, "measured", None, "READ_WRITE", 0, 4, 0.0), row(True, "measured", None, "READ_WRITE", 0, 0, None)]),
+            ("inactive", {"RUSTC_WRAPPER": "", "SCCACHE_GHA_ENABLED": "", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [], [row(False, "unavailable", "inactive", None)] * 2),
+            ("query_failed", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [{"rc": 1, "stdout": ""}, stats(5, 1, 6), {"rc": 0, "stdout": "not-json"}],
+             [row(True, "unavailable", "query_failed", "READ_ONLY")] * 2),
+            ("counter_reset", {"RUSTC_WRAPPER": "sccache", "SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "READ_ONLY"},
+             [stats(10, 2, 12), stats(2, 3, 15), stats(5, 4, 9), stats(6, 1, 10)],
+             [row(True, "unavailable", "counter_reset", "READ_ONLY")] * 2),
+        )
+        for label, extra_env, queue, expected in cases:
+            with self.subTest(case=label):
+                out, log = self.dir / f"sccache-{label}", self.dir / f"sccache-{label}.log"
+                qfile = self.write(f"sccache-{label}.json", queue)
+                env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+                       "RUSTC_WORKSPACE_WRAPPER": "", "NATIVE_CARGO_LOG": str(self.dir / f"cargo-{label}.log"),
+                       "NATIVE_LIST": str(self.dir / "native-list.json"), "UPPER_LIST": str(self.dir / "upper-list.json"),
+                       "FAKE_SCCACHE_QUEUE": str(qfile), "FAKE_SCCACHE_LOG": str(log), **extra_env}
+                done = self.sp.run([sys.executable, str(self.repo / "scripts/ci/nextest_ci.py"), "archive",
+                                    "--output", str(out), "--workspace-remap", str(self.repo)],
+                                   cwd=self.repo, env=env, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                rows = json.loads((out / "archives.json").read_text())
+                self.assertEqual([item.get("sccache") for item in rows], expected)
+                self.assertEqual(json.loads(qfile.read_text()), [])
+                if label == "inactive":
+                    self.assertFalse(log.exists())
+                if label == "pr_read_only":
+                    calls = [json.loads(line) for line in log.read_text().splitlines()]
+                    for idx, item in enumerate(rows):
+                        self.assertLessEqual(datetime.fromisoformat(calls[idx * 2]["ts"]),
+                                             datetime.fromisoformat(item["build_started_at"]))
+                        self.assertLessEqual(datetime.fromisoformat(item["build_finished_at"]),
+                                             datetime.fromisoformat(calls[idx * 2 + 1]["ts"]))
 
     # The single-archive cases are NativeScript's; this class only adds the two-archive contract.
     for _name in [n for n in vars(NativeScript) if n.startswith("test_")]:
@@ -2861,6 +3052,27 @@ mod tests {
         self.assertLessEqual({"t::tests::parent", "t::tests::cycle_a", "t::tests::cycle_b"}, set(out["pg"]))
         self.assertEqual(out["non_pg"], ["s::tests::child_pure", "t::tests::pure_parent", "t::tests::reruns_itself"])
 
+    def test_self_exec_propagation_visits_each_pg_id_and_reverse_edge_once(self):
+        runs = {"link_1": ["link_2"], "link_2": ["link_3"], "link_3": ["link_4"],
+                "ring_a": ["ring_b"], "ring_b": ["ring_a", "link_1"],
+                "loop_a": ["loop_b"], "loop_b": ["loop_a", "plain"]}
+        calls = {name: " ".join(f'run("w::tests::{child}");' for child in children) for name, children in runs.items()}
+        body = "".join(f"    #[test]\n    fn {name}() {{ {call} }}\n" for name, call in calls.items())
+        self.tree({"src/lib.rs": "mod db;\nmod support;\nmod w;\n",
+                   "src/w.rs": "#[cfg(test)]\nmod tests {\n    use std::process::Command;\n"
+                               "    fn run(test: &str) { Command::new(std::env::current_exe().unwrap())"
+                               ".args([\"--exact\", test]).output().unwrap(); }\n" + body
+                               + "    #[test]\n    fn link_4() { TestPostgresDb::new(); }\n"
+                               "    #[test]\n    fn plain() {}\n}\n"})
+        findings = []
+        pg = set(pgc.discover_pg_inventory(self.root, findings).tests)
+        expected = {f"w::tests::{name}" for name in ("link_1", "link_2", "link_3", "link_4", "ring_a", "ring_b")}
+        self.assertEqual({name for name in pg if name.startswith("w::")}, expected)
+        counter = next(f.detail for f in findings if f.kind == "operation-counter")
+        work = dict(re.findall(r"(self_exec_\w+)=(\d+)", counter))
+        self.assertLessEqual(int(work.get("self_exec_visits", 10**9)), len(expected))
+        self.assertLessEqual(int(work.get("self_exec_edges", 10**9)), sum(map(len, runs.values())))
+
     def test_a_self_exec_naming_no_resolvable_test_is_a_problem(self):
         text = ("#[cfg(test)]\nmod tests {\n    #[test]\n    fn opaque() {\n        let name = pick();\n"
                 "        std::process::Command::new(std::env::current_exe().unwrap()).args([\"--exact\", &name]).output().unwrap();\n"
@@ -3049,15 +3261,19 @@ class CensusEvidence(Fixture):
         head = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
         binary = self.dir / "test-binary"
         binary.write_bytes(b"actual fixture test binary")
+        runtime_binary = self.dir / "runtime-test-binary"
+        runtime_binary.write_bytes(b"actual fixture runtime test binary")
+        owners = {name: "adk-runtime" if name.startswith("services::tui_o::") else BIN for name in names}
         with contextlib.chdir(self.dir), mock.patch.dict(os.environ):
-            # This synthetic worker has its own plan, independent of the enclosing nextest test.
             for name in nci.FORBIDDEN_ENV:
                 os.environ.pop(name, None)
-            plan = self.plan_ok(sorted(names), sha=head, workers=1, mode="all-once")
-            doc = json.loads((self.dir / "list.json").read_text())
+            doc = nextest_list(sorted(n for n in names if owners[n] == BIN))
+            runtime = nextest_list(sorted(n for n in names if owners[n] != BIN))["rust-suites"][BIN]
+            doc["rust-suites"]["adk-runtime"] = {**runtime, "binary-id": "adk-runtime",
+                                                 "binary-path": str(runtime_binary)}
             doc["rust-suites"][BIN]["binary-path"] = str(binary)
+            doc["test-count"] = len(names)
             self.write("list.json", doc)
-            # Re-run the real planning entry with binary metadata present.
             args = ["plan", "--universe", self.dir / "list.json", "--archive", self.archive,
                     "--workers", 1, "--sha", head, "--scope", "linux-lib", "--run-id", "7",
                     "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
@@ -3076,9 +3292,15 @@ class CensusEvidence(Fixture):
                 cases[0] = (name, body, seconds)
                 if outcome == "missing":
                     cases.pop(0)
+            suites = "".join(
+                f'<testsuite name="{binary_id}">' + "".join(
+                    f'<testcase name="{n}" classname="{binary_id}" time="{t}">{b}</testcase>'
+                    for n, b, t in cases if owners[n] == binary_id) + "</testsuite>"
+                for binary_id in (BIN, "adk-runtime"))
             self.write("results/worker-0/exit-code", "0")
-            self.write("results/worker-0/junit.xml", junit(cases))
+            self.write("results/worker-0/junit.xml", f'<testsuites name="nextest-run">{suites}</testsuites>')
         self.head, self.names = head, names
+        self.binaries = {BIN: binary, "adk-runtime": runtime_binary}
         return plan
 
     def evidence_audit(self):
@@ -3109,12 +3331,14 @@ class CensusEvidence(Fixture):
                     self.assertEqual(rc, 0)
                     identity = json.loads((directory / "legacy_body_census-test-identity.json").read_text())
                     self.assertEqual(proof["build_sha"], case.head)
-                    self.assertEqual(proof["binary_sha256"], hashlib.sha256(b"actual fixture test binary").hexdigest())
                     self.assertEqual(set(proof["required_test_ids"]), case.names)
                     sys.path.insert(0, str(ROOT / "scripts"))
                     import check_tui_o_writer_census as census
                     result = census.body_probe_snapshot(case.dir, proof, identity)
                     self.assertEqual(result["coverage"], outcome == "pass")
+                    tested = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in case.binaries.items()}
+                    self.assertEqual(proof["binary_sha256"],
+                                     hashlib.sha256(json.dumps(tested, sort_keys=True).encode()).hexdigest())
                 finally:
                     case.doCleanups()
 
@@ -3196,6 +3420,32 @@ class CensusEvidence(Fixture):
         self.assertEqual(json.loads((Path(output) / "legacy_body_census-test-evidence.json").read_text())["available"], False)
         with contextlib.chdir(self.dir), mock.patch.object(nci.tempfile, "mkdtemp", side_effect=OSError("full")):
             self.assertEqual(self.audit()[0], 0)
+
+    def test_rebound_census_evidence_packages_for_the_same_tree_main_commit(self):
+        self.evidence_fixture()
+        directory = self.evidence_audit()[1]
+        subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=Evidence Test", "-c",
+                        "user.email=evidence@example.invalid", "commit", "-q", "--allow-empty", "-m", "landed"],
+                       check=True, capture_output=True)
+        landed = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import package_release as packaging
+        import reuse_pr_sweep as sweep
+        binary = self.write("release-binary", "binary")
+        environment = {"AGENTDESK_CENSUS_EVIDENCE_DIR": str(directory),
+                       "AGENTDESK_CENSUS_CI_RUN_ID": "99", "AGENTDESK_CENSUS_CI_RUN_ATTEMPT": "1"}
+        with mock.patch.dict(os.environ, environment):
+            original = packaging.census_bundle(self.dir, self.dir / "staging-original", landed, False, binary)
+        self.assertEqual(original["available"], False)
+        census = {kind: json.loads((directory / f"legacy_body_census-test-{kind}.json").read_text())
+                  for kind in ("evidence", "identity")}
+        rebound = self.dir / "rebound"
+        origin = {"run_id": 7, "sha": self.head, "tree": "1" * 40}
+        with mock.patch.dict(os.environ, GITHUB_RUN_ID="99"):
+            sweep.rebind_census(census, landed, origin, rebound)
+        with mock.patch.dict(os.environ, {**environment, "AGENTDESK_CENSUS_EVIDENCE_DIR": str(rebound)}):
+            bundle = packaging.census_bundle(self.dir, self.dir / "staging-rebound", landed, False, binary)
+        self.assertEqual((bundle["available"], bundle["ci_run_id"], bundle["ci_run_attempt"]), (True, "99", "1"))
 
     def test_stale_source_and_dependency_cannot_emit_positive_evidence(self):
         self.evidence_fixture()

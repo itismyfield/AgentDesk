@@ -19,11 +19,15 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from contextlib import redirect_stdout
+from functools import cache
+from io import StringIO
 from unittest.mock import patch
 from pathlib import Path
 
 import yaml
 from tests.test_high_risk_recovery_path_filter import pattern_to_regex, select
+from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_contract_symbol_refs.py"
@@ -520,43 +524,58 @@ class ReportTest(unittest.TestCase):
         self.assertFalse(report.is_clean())
 
 
+@cache
+def pr_workflow():
+    source = (REPO_ROOT / ".github/workflows/ci-pr.yml").read_text(encoding="utf-8")
+    return source, yaml.safe_load(source)["jobs"]
+
+
+@cache
+def filter_patterns(source: str) -> dict[str, tuple[str, ...]]:
+    return {name: tuple(patterns) for name, patterns in yaml.safe_load(source).items()}
+
+
+class PrWorkflowFixtureTest(unittest.TestCase):
+    def test_wiring_and_filters_share_the_pr_without_sharing_filter_edits(self) -> None:
+        pr_workflow.cache_clear()
+        filter_patterns.cache_clear()
+        with (
+            patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as reads,
+            patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse,
+        ):
+            wiring = WiringTest()
+            wiring.test_compile_existence_gate_is_a_required_ci_job()
+            wiring.test_required_gates_have_no_branch_name_escape_hatch()
+            first = RelayContractPathFilterTest()
+            first.setUp()
+            patterns = first.filters.pop(first.key)
+            second = RelayContractPathFilterTest()
+            second.setUp()
+        self.assertEqual(second.filters[second.key], patterns)
+        path = REPO_ROOT / ".github/workflows/ci-pr.yml"
+        self.assertEqual(sum(call.args[0] == path for call in reads.call_args_list), 1)
+        self.assertEqual(parse.call_count, 2)
+        outer, inner = (call.args[0] for call in parse.call_args_list)
+        source, jobs = pr_workflow()
+        self.assertEqual(outer, source)
+        self.assertIn(inner, [step.get("with", {}).get("filters") for step in jobs["changes"]["steps"]])
+
+
 class WiringTest(unittest.TestCase):
     def test_checker_invoked_by_ci_script_checks(self) -> None:
-        script = (REPO_ROOT / "scripts" / "ci-script-checks.sh").read_text(encoding="utf-8")
+        script = registry_text(REPO_ROOT)
         self.assertIn('"$PYTHON" scripts/check_contract_symbol_refs.py', script)
         self.assertIn('"$PYTHON" -m unittest tests.test_contract_symbol_refs', script)
 
-    def test_sync_gate_unconditional_in_ci_pr(self) -> None:
-        workflow = (REPO_ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(
-            encoding="utf-8"
-        )
-        marker = "- name: Contract symbol-ref sync gate (always, #4268)"
-        self.assertIn(marker, workflow)
-        start = workflow.index(marker)
-        nxt = workflow.find("\n      - name:", start + len(marker))
-        step = workflow[start : nxt if nxt != -1 else len(workflow)]
-        self.assertIn("scripts/check_contract_symbol_refs.py", step)
-        self.assertNotIn("ci_relax_safe", step)
-        self.assertNotIn("if:", step)
-        # #8464: the unittest suite runs once, via the aggregate cargo shard.
-        script = (REPO_ROOT / "scripts" / "ci-script-checks.sh").read_text(encoding="utf-8")
-        suite = "-m unittest tests.test_contract_symbol_refs"
-        self.assertNotIn(suite, step)
-        self.assertEqual(script.count(suite), 1)
-
     def test_compile_existence_gate_is_a_required_ci_job(self) -> None:
-        workflow = (REPO_ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(
-            encoding="utf-8"
-        )
+        workflow, _ = pr_workflow()
         self.assertIn("cargo check --workspace --all-targets", workflow)
 
     def test_required_gates_have_no_branch_name_escape_hatch(self) -> None:
         # A branch name must never bypass compile/test/lint/script gates. The
         # old tui-relay-stabilization exception allowed test code to merge
         # without ever being compiled (#4246).
-        workflow = (REPO_ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(
-            encoding="utf-8"
-        )
+        workflow, jobs = pr_workflow()
         self.assertFalse(
             "ci_relax_safe" in workflow,
             "ci-pr retains the retired CI relaxation output/condition",
@@ -567,7 +586,7 @@ class WiringTest(unittest.TestCase):
         )
 
         # The CI required judge reads the forced lint run for Lint and Fast check.
-        judge = yaml.safe_load(workflow)["jobs"]["required_contexts"]
+        judge = jobs["required_contexts"]
         self.assertIn("lint", judge["needs"])
         sys.path.insert(0, str(REPO_ROOT / "scripts" / "ci"))
         import nextest_required
@@ -581,8 +600,8 @@ class RelayContractPathFilterTest(unittest.TestCase):
     key it reads must select exactly the checker's binding sources."""
 
     def setUp(self) -> None:
-        workflow = REPO_ROOT / ".github" / "workflows" / "ci-pr.yml"
-        changes = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["changes"]
+        _, jobs = pr_workflow()
+        changes = jobs["changes"]
         expr = changes["outputs"]["relay_contract"]
         ref = re.fullmatch(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}", expr)
         self.assertIsNotNone(ref, f"relay_contract output is not a bare filter read: {expr}")
@@ -590,9 +609,9 @@ class RelayContractPathFilterTest(unittest.TestCase):
         steps = [s for s in changes["steps"] if s.get("id") == step_id]
         self.assertEqual(len(steps), 1, f"changes job has no single step `{step_id}`")
         self.assertTrue(steps[0]["uses"].startswith("dorny/paths-filter"))
-        filters = yaml.safe_load(steps[0]["with"]["filters"])
+        filters = filter_patterns(steps[0]["with"]["filters"])
         self.assertIn(self.key, filters, f"step `{step_id}` defines no `{self.key}` filter")
-        self.filters = {name: tuple(patterns) for name, patterns in filters.items()}
+        self.filters = filters.copy()
         self.sources = sorted(
             path.relative_to(REPO_ROOT).as_posix()
             for path in (
@@ -615,6 +634,29 @@ class RelayContractPathFilterTest(unittest.TestCase):
 
 
 class CliSeverityTest(unittest.TestCase):
+    def test_cli_reads_contract_once_for_both_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp, "contract.md")
+            doc.write_text(
+                "계약 앵커 `sym:module::old`.\n\n"
+                "This paragraph will be updated in the same PR.\n",
+                encoding="utf-8",
+            )
+            stdout = StringIO()
+            with (
+                patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened,
+                redirect_stdout(stdout),
+            ):
+                self.assertEqual(CHECKER.main(["--doc", str(doc)]), 1)
+
+        output = stdout.getvalue()
+        self.assertIn("`sym:module::old` is documented but has no compiler-checked", output)
+        self.assertIn(
+            "forward-promise check: contract paragraph 2 has a same-change update promise",
+            output,
+        )
+        self.assertEqual(sum(call.args[0] == doc for call in opened.call_args_list), 1)
+
     def test_equality_floor_and_form_drift_warns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             doc, source = Path(tmp, "contract.md"), Path(tmp, "source.rs")

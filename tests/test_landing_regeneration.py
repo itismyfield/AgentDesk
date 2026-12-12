@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from functools import partial
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -233,7 +235,7 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
     def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
-        name = "docs/statecharts/expected.tsv"
+        name = "scripts/ci/test_wait_allowlist.txt"
         header, pattern = FORMATS[name]
         rows = {key: pattern.format(key=key, value="base") for key in "abcd"}
         self.write(name, header + rows["b"] + rows["c"])
@@ -480,6 +482,21 @@ p.write_text(json.dumps(data)+'\\n')
         missing = self.run_regen(expected=1, check=True)
         self.assertEqual(missing["head_missing_outputs"], [name])
 
+    def test_pr_head_check_accepts_stale_generated_docs_but_fails_on_generator_error(self) -> None:
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS)
+        self.git("commit", "-qm", "current generated outputs")
+        self.write("docs/generated/route-inventory.md", "stale\n")
+        architecture = self.root / "ARCHITECTURE.md"
+        architecture.write_text(architecture.read_text().replace("canonical", "stale", 1))
+        self.git("commit", "-qam", "stale generated docs only")
+        self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
+        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+        self.write("scripts/generate_cli_reference.py", "raise SystemExit(9)\n")
+        report = self.run_regen(expected=2, check=True, pr_head=True)
+        self.assertEqual(report["status"], "CHECK_FAIL")
+        self.assertIn("exit status 9", report["error"])
+
     def test_landing_rejects_successful_writer_without_feature_map_output(self) -> None:
         self.run_regen()
         self.git("add", "ARCHITECTURE.md", "docs")
@@ -581,6 +598,41 @@ p.write_text(json.dumps(data)+'\\n')
         p.write_text("from pathlib import Path\nPath('docs/generated/README.md').write_text('oops')\n")
         self.run_regen(expected=2)
 
+    def test_large_tracked_file_is_hashed_in_chunks_and_tail_write_fails(self) -> None:
+        data = bytes(range(256)) * 8192 + b"x"
+        tracked = self.root / "large.bin"
+        tracked.write_bytes(data)
+        self.write("scripts/generate_cli_reference.py",
+                   "with open('large.bin', 'r+b') as f:\n    f.seek(-1, 2)\n    f.write(b'y')\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "track large binary and tail-writing generator")
+        original_open = Path.open
+
+        def bounded_open(path, *args, **kwargs):
+            stream = original_open(path, *args, **kwargs)
+            if path == tracked:
+                read, readinto = stream.read, stream.readinto
+
+                def bounded_read(size=-1):
+                    self.assertTrue(0 < size < len(data), f"whole-file read: {size}")
+                    return read(size)
+
+                def bounded_readinto(buffer):
+                    self.assertLess(len(buffer), len(data))
+                    return readinto(buffer)
+
+                stream.read = bounded_read
+                stream.readinto = bounded_readinto
+            return stream
+
+        artifact = self.root / "artifacts"
+        with patch.object(Path, "open", new=bounded_open):
+            hashes = REGEN.outside_hashes(self.root, REGEN.OUTPUTS)
+            self.assertEqual(hashes[tracked.name], hashlib.sha256(data).hexdigest())
+            self.assertEqual(REGEN.regenerate(self.root, artifact, check=True, pr_head=True), 2)
+        report = json.loads((artifact / "manifest.json").read_text())
+        self.assertEqual(report["error"], "generator changed an unowned tracked path")
+
 
 class LandingRequiredCI(unittest.TestCase):
     def setUp(self) -> None:
@@ -606,7 +658,7 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'
                       '"$PYTHON" -m unittest -v tests.test_landing_regeneration\nfi',
-                      (ROOT / "scripts/ci-script-checks.sh").read_text())
+                      registry_text(ROOT))
 
     def test_head_check_recovers_expired_runner_temp_and_cleans_up_on_reuse(self) -> None:
         with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw:

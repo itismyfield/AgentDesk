@@ -234,7 +234,7 @@ pub(super) async fn handle_text_message(
                 pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
             pending_uploads.splice(0..0, taken_uploads);
             session_was_cleared = Some(cleared);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::super::intake_dispatch::after_upload_take(original_channel_id).await;
         }
         let provider = settings_provider;
@@ -1283,7 +1283,6 @@ pub(super) async fn handle_text_message(
         };
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         let session_retry_context = prepared_prompt.recovery.clone();
-        let feedback_reminder: Option<String> = None;
         let wip_warning: Option<String> = None;
         let reply_context = prepared_prompt.rendered.clone();
 
@@ -1616,7 +1615,6 @@ pub(super) async fn handle_text_message(
                         shared, http, provider: &provider, channel_id, user_msg_id,
                         placeholder_msg_id, turn_start_attempt: _turn_start_attempt,
                         session_retry_context: None,
-                        feedback_reminder: feedback_reminder.as_deref(),
                         wip_warning: wip_warning.as_deref(),
                     },
                     &cancel_token,
@@ -1685,7 +1683,6 @@ pub(super) async fn handle_text_message(
                     placeholder_msg_id,
                     turn_start_attempt: _turn_start_attempt,
                     session_retry_context: None,
-                    feedback_reminder: feedback_reminder.as_deref(),
                     wip_warning: wip_warning.as_deref(),
                 },
                 &enqueue_outcome,
@@ -2039,8 +2036,6 @@ pub(super) async fn handle_text_message(
                 .map(|(_, v)| v.parse::<u64>().unwrap_or(0))
         };
         // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-        let cache_ttl_minutes =
-            super::super::super::settings::resolve_cache_ttl_minutes(channel_id, None);
         let registration_origin = Some(dispatch_id.is_some());
         let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, preserve_on_cancel));
         let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
@@ -2107,7 +2102,6 @@ pub(super) async fn handle_text_message(
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
-                                cache_ttl_minutes,
                                 dispatch_type: dispatch_type_for_mcp.as_deref(),
                                 force_fresh: force_fresh_provider_session,
                                 submission: submission.as_ref(),

@@ -531,6 +531,8 @@ ReadyExpiryOnlyUnproven == Readiness!ExpiryOnlyUnproven
 ReadyPendingEventuallySettles == Readiness!PendingEventuallySettles
 ReadyNoStaleReservationKey == Readiness!NoStaleReservationKey
 ReadyNoModalKey == Readiness!NoModalKey
+ReadySharedExpiryPreservesHolds == Readiness!SharedExpiryPreservesHolds
+ReadySharedExpiryReleasesFront == Readiness!SharedExpiryReleasesFront
 
 ReadyNoUnsafeClearRetire == Readiness!NoUnsafeClearRetire
 ReadyClearCursorPreserved == Readiness!ClearCursorPreserved

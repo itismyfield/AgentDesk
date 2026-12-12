@@ -129,12 +129,10 @@ fi
 #                                          cell here also runs E-50.
 #   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL  Codex E2E cell for E-51 (default:
 #                                          codex-tui; unconfigured = skipped).
-#   AGENTDESK_POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S
 #   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S
-#                                          hard caps for the E-50 / E-51 turn +
-#                                          !clear runs (default: 120 / 150 s,
-#                                          keeping the added smoke time under
-#                                          5 minutes).
+#                                          hard cap for the E-51 turn + !clear
+#                                          run (default: 150 s). E-50 is capped
+#                                          at 60 s per scenario prompt turn.
 #   AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S
 #                                          bounded wait for startup recovery to
 #                                          report fully_recovered before wedge
@@ -2386,6 +2384,7 @@ exec >>$(printf '%q' "$log_path") 2>&1
 sleep $(printf '%q' "$DEPLOY_DELAY_SECS")
 export AGENTDESK_REPORT_CHANNEL_ID=$(printf '%q' "$REPORT_CHANNEL_ID")
 export AGENTDESK_REPORT_PROVIDER=$(printf '%q' "$REPORT_PROVIDER")
+export AGENTDESK_RESTART_REPORT_ORIGIN=$(printf '%q' "$AGENTDESK_RESTART_REPORT_ORIGIN")
 export AGENTDESK_REPO_DIR=$(printf '%q' "$REPO")
 export AGENTDESK_ROOT_DIR=$(printf '%q' "$ADK_REL")
 export AGENTDESK_DEPLOY_DETACHED_CHILD=1
@@ -2469,6 +2468,12 @@ if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 
     configured_peers="$(_read_deploy_peers_file)"
     [ -z "$configured_peers" ] || DEPLOY_ALL_NODES=1
     unset configured_peers
+fi
+
+if [ "$DEPLOY_PEER_INVOCATION" = 1 ]; then
+    export AGENTDESK_RESTART_REPORT_ORIGIN=
+else
+    export AGENTDESK_RESTART_REPORT_ORIGIN="${AGENTDESK_RESTART_REPORT_ORIGIN-$(_restart_report_origin "$ADK_REL")}"
 fi
 
 if _self_hosted_release_session; then
@@ -3360,6 +3365,7 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
         "$DEPLOY_PEER_BOOT_WAIT_SECS" || _peer_boot_rc=$?
     [ "$_peer_boot_rc" != "1" ] || exit 1
 fi
+wait_for_desktop_handoffs_to_close "$REL_PORT"
 # `$ADK_REL` is the sole canonical restart-marker root; `$ADK_REL/runtime` is not one.
 if ! request_restart_drain_mode_or_fail \
     "release" "$PLIST_REL" "$REL_PORT" "$ADK_REL" "deploy-release"; then
@@ -3906,9 +3912,6 @@ POST_DEPLOY_SMOKE_GATEWAY_READY_S="${AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S
 # seconds; 900 seconds is an operational cutoff, not that component sum.
 # Reset costs zero because E-35 forbids reset/force-cancel.
 POST_DEPLOY_SMOKE_E35_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_E35_DEADLINE_S:-900}"
-# E-50/E-51 phase caps: 120 + 150 s plus two idle preflights (5 s each) stay
-# under the 300 s budget the turn scenarios may add to the smoke.
-POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S:-120}"
 POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S:-150}"
 POST_DEPLOY_SMOKE_CREATE_ISSUE="${AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE:-off}"
 POST_DEPLOY_SMOKE_TMP_DIR=""
@@ -4543,19 +4546,25 @@ PY
 }
 
 _post_deploy_smoke_run_turn_scenario() {
-    local scenario="$1" cell="$2" channel_id="$3" deadline_s="$4"
+    local scenario="$1" cell="$2" channel_id="$3" deadline_flag="$4" deadline_s="$5"
     local output="$ADK_REL/logs/post-deploy-smoke-turns-${POST_DEPLOY_SMOKE_STAMP}"
     local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}.log"
     local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}.log"
     local idle start_stat start_size="" head_bytes=0 start_head=""
-    local verdict rc=0 judge_rc=0 streak
+    local verdict rc=0 judge_rc=0 streak quota
     local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}"
     # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
     local streak_cmd=(python3 "$REPO/scripts/e2e/post_deploy_skip_streak.py" --state "$ADK_REL/runtime/post-deploy-smoke-idle-skips.json" --scenario "$scenario" --cell "$cell")
+    if quota=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py quota \
+        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
+        _post_deploy_smoke_note "relay ${scenario}=skipped: provider quota exhausted (${quota})" || return 1
+        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=skipped"
+        return 0
+    fi
     # Same idle proof as E-1, read fresh: an earlier phase may have left the cell busy.
     if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:5}" 2>&1); then :; else
+        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1); then :; else
         rc=$?; if [ "$rc" -eq 4 ]; then "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true; _post_deploy_smoke_fail "relay ${scenario} cell=${cell} result=FAIL ${idle}" || true; POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=FAIL"; return 1; fi
         if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
             _post_deploy_smoke_note "relay ${scenario}=${idle}" || return 1
@@ -4582,7 +4591,7 @@ _post_deploy_smoke_run_turn_scenario() {
             ;;
     esac
     _post_deploy_smoke_note \
-        "relay ${scenario} cell=${cell} channel=${channel_id} deadline=${deadline_s}s output=${output}" \
+        "relay ${scenario} cell=${cell} channel=${channel_id} ${deadline_flag#--}=${deadline_s} output=${output}" \
         || return 1
     (
         cd "$REPO" || exit 1
@@ -4591,7 +4600,7 @@ _post_deploy_smoke_run_turn_scenario() {
             --cell "$cell" --channel-id "$channel_id" \
             --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
             --filter "$scenario" --run-id "$run_id" --no-reset-before-each \
-            --phase-deadline-s "$deadline_s" \
+            "$deadline_flag" "$deadline_s" \
             --output "$output" --queue-runtime-root "$ADK_REL/runtime" \
             --required-agent-mode real_live --required-coverage-class live
     ) > "$relay_log" 2>&1 || rc=$?
@@ -4634,7 +4643,7 @@ _post_deploy_smoke_check_turn_scenarios() {
     case "$POST_DEPLOY_SMOKE_RELAY_CELL" in
         claude-*)
             _post_deploy_smoke_run_turn_scenario E-50 "$POST_DEPLOY_SMOKE_RELAY_CELL" \
-                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" "$POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S" --require-writer-ready \
+                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" --phase-deadline-per-turn-s 60 --require-writer-ready \
                 || failed=1
             ;;
         *)
@@ -4661,7 +4670,7 @@ except (FileNotFoundError, SmokeConfigError) as error:
 PY
     ); then
         _post_deploy_smoke_run_turn_scenario E-51 "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
-            "$codex_channel" "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" || failed=1
+            "$codex_channel" --phase-deadline-s "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" || failed=1
     else
         resolve_rc=$?
         if [ "$resolve_rc" -eq 2 ]; then

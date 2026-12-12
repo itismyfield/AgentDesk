@@ -62,6 +62,7 @@ MINGW_INCLUDE = "/opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32
 OLD_MOVED, NEW_MOVED = "\x1b[35m", "\x1b[36m"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+STRING_LITERAL = re.compile(r'b?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"')
 PLATFORM_WORD = re.compile(r"\b(?:unix|windows|target_os|target_family)\b")
 PLATFORM_CFG = re.compile(
     r"cfg!?\s*\(.*\b(?:unix|windows|target_os|target_family)\b|std::os::(?:unix|windows)"
@@ -118,6 +119,37 @@ class Tree:
             )
             self.cache[path] = proc.stdout.decode("utf-8", "replace") if proc.returncode == 0 else None
         return self.cache[path]
+
+    def prefetch(self, paths) -> None:
+        wanted = [p for p in dict.fromkeys(paths) if p not in self.cache]
+        if not wanted:
+            return
+        proc = subprocess.run(
+            ["git", "-C", self.repo, "cat-file", "--batch", "-Z"],
+            input="".join(f"{self.sha}:{p}\0" for p in wanted).encode(),
+            capture_output=True,
+        )
+        if proc.returncode:
+            return
+        out, pos, found = proc.stdout, 0, {}
+        for path in wanted:
+            end = out.find(b"\0", pos)
+            if end < 0:
+                return
+            header, pos = out[pos:end], end + 1
+            if header.endswith(b" missing"):
+                found[path] = None
+                continue
+            fields = header.rsplit(b" ", 2)
+            if len(fields) != 3 or not fields[2].isdigit():
+                return
+            size = int(fields[2])
+            if out[pos + size : pos + size + 1] != b"\0":
+                return
+            if fields[1] == b"blob":
+                found[path] = out[pos : pos + size].decode("utf-8", "replace")
+            pos += size + 1
+        self.cache.update(found)
 
     def lines(self, path: str) -> list:
         text = self.text(path)
@@ -352,9 +384,8 @@ def close_of(text: str, start: int):
     """Index of the bracket closing text[start] (one of `([{`); strings are skipped."""
     pairs, stack, i = {"(": ")", "[": "]", "{": "}"}, [], start
     while i < len(text):
-        lit = re.match(r'b?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"', text[i:]) if text[i] in 'br"' else None
-        if lit and lit.end():
-            i += lit.end()
+        if text[i] in 'br"' and (lit := STRING_LITERAL.match(text, i)):
+            i = lit.end()
             continue
         if text[i] in pairs:
             stack.append(pairs[text[i]])
@@ -454,6 +485,8 @@ def main(argv=None) -> int:
         head_sha = git(repo, "rev-parse", "--verify", f"{args.head}^{{commit}}").strip()
         files = changed_files(repo, base_sha, head_sha, args.exclude)
         base, head = Tree(repo, base_sha), Tree(repo, head_sha)
+        for tree in (base, head):
+            tree.prefetch(p for _, p in files if p.endswith(".rs"))
         entries = diff_lines(repo, base_sha, head_sha, [p for _, p in files])
     except GitError as err:
         print(f"EQUIV_FAIL git ({err})")

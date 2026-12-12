@@ -33,28 +33,17 @@ pub(super) fn capture(session_name: &str, lines: i32) -> Capture {
             Err(reason) => unavailable("process", "jsonl", reason),
         };
     }
-    #[cfg(unix)]
-    {
-        if let Some(text) =
-            crate::services::platform::tmux::capture_pane(session_name, -lines.clamp(1, 2000))
-        {
-            return terminal_capture("tmux", text, None);
-        }
-    }
     unavailable("unattached", "unknown", "session_output_not_attached")
 }
 
-fn terminal_capture(backend: &'static str, mut text: String, lines: Option<usize>) -> Capture {
-    let line_start = lines.map_or(0, |lines| {
-        let keep: usize = text
-            .split_inclusive('\n')
-            .rev()
-            .take(lines)
-            .map(str::len)
-            .sum();
-        text.len() - keep
-    });
-    let mut start = line_start.max(text.len().saturating_sub(256 * 1024));
+fn terminal_capture(backend: &'static str, mut text: String, lines: usize) -> Capture {
+    let keep: usize = text
+        .split_inclusive('\n')
+        .rev()
+        .take(lines)
+        .map(str::len)
+        .sum();
+    let mut start = (text.len() - keep).max(text.len().saturating_sub(256 * 1024));
     while !text.is_char_boundary(start) {
         start += 1;
     }
@@ -228,14 +217,7 @@ pub async fn tmux_output<R>(
             instance_id: owner_instance_id.as_deref(),
         };
         let captured_at_ms = capture_clock();
-        match capture_hosted(
-            pool,
-            key,
-            forward_context.cluster_instance_id.as_deref(),
-            effective_lines,
-        )
-        .await
-        {
+        match capture_hosted(pool, key, effective_lines).await {
             Ok(Some(capture)) => return reply(None, capture, captured_at_ms),
             Ok(None) => {} // A legacy row still uses the existing by-name guard.
             Err(reason) => {
@@ -299,7 +281,6 @@ pub async fn tmux_output<R>(
 async fn capture_hosted(
     pool: &sqlx::PgPool,
     key: HostedLookupKey<'_>,
-    local_node: Option<&str>,
     lines: i32,
 ) -> Result<Option<Capture>, &'static str> {
     let HostedLookup::Found(observed) = load_hosted_execution_pg(pool, key).await else {
@@ -310,16 +291,13 @@ async fn capture_hosted(
         HostedRecord::Legacy => return Ok(None),
         HostedRecord::Unknown(_) => return Err("session output execution could not be confirmed"),
     };
-    let HostedLookupKey::OutputRow { instance_id, .. } = key else {
-        return Err("session output owner could not be confirmed");
-    };
-    if instance_id != local_node
-        || local_node != Some(execution.owner.owner_node.as_str())
+    let local_node = crate::config::session_hosts::local_node();
+    if local_node.as_deref() != Some(execution.owner.owner_node.as_str())
         || execution
             .location
             .as_ref()
             .map(|location| location.execution_node.as_str())
-            != local_node
+            != local_node.as_deref()
     {
         return Err("session output owner could not be confirmed");
     }
@@ -335,7 +313,7 @@ async fn capture_hosted(
         return Err("session output execution changed during capture");
     }
     Ok(Some(match screen {
-        Ok(text) => terminal_capture(backend, text, Some(lines as usize)),
+        Ok(text) => terminal_capture(backend, text, lines as usize),
         Err(_) => unavailable(backend, "terminal", "session_output_not_attached"),
     }))
 }

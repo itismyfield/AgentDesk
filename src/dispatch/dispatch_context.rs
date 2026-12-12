@@ -1585,7 +1585,7 @@ mod issue_reference_tests {
 #[cfg(test)]
 mod pg_rereview_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::dispatch::dispatch_context::{
         latest_completed_dispatch_commit_for_card_pg, resolve_pr_tracking_review_target_pg,
         resolve_repo_head_fallback_target_pg,

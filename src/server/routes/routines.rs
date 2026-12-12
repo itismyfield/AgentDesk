@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
@@ -37,12 +37,20 @@ pub struct SearchRoutineRunResultsQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct RoutineRunArchiveQuery {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub date: Option<NaiveDate>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct AttachRoutineBody {
     pub hook: Option<bool>,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
-    pub script_ref: String,
+    pub script_ref: Option<String>,
     pub name: Option<String>,
     pub execution_strategy: Option<String>,
     pub schedule: Option<String>,
@@ -183,7 +191,8 @@ mod responses;
 pub use self::handlers::{
     attach_routine, delete_routine, detach_routine, get_routine, kill_routine_session,
     list_routine_runs, list_routines, patch_routine, pause_routine, reset_routine_session,
-    resume_routine, routine_metrics, run_routine_now, search_routine_run_results,
+    resume_routine, routine_metrics, routine_run_archive, run_routine_now,
+    search_routine_run_results,
 };
 
 #[cfg(test)]
@@ -199,7 +208,7 @@ mod tests {
             execution_mode: None,
             runner: None,
             execution_strategy: "fresh".into(),
-            script_ref: "daily.js".into(),
+            script_ref: Some("daily.js".into()),
             headless_failure_notice_limit: 3,
             execution_node: None,
         };

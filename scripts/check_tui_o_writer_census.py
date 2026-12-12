@@ -28,7 +28,8 @@ keeps that cut honest on every intermediate head:
   (e) TURN_MARK_SITES pins fresh-turn admission and Candidate publication.
       TURN_ADMISSION_ORDER keeps the live admission guard ahead of provider
       spawn, submission and bridge spawn along the production intake path.
-  (f) CODEX_IDLE_PRODUCERS pins the ownerless inflight recovery call. The
+  (f) CODEX_IDLE_PRODUCERS pins the retained terminal recovery call shared
+      with Claude and the ownerless inflight recovery call. The
       ordinary Codex scan has no body producer.
 
 Census PASS is not flip readiness. `flip_ready` is reported on its own line and
@@ -60,6 +61,7 @@ from pathlib import Path
 PRIMITIVE_ROOT = "src/services/discord/"
 CODEX_IDLE_ROLLOUT = PRIMITIVE_ROOT + "tui_prompt_relay/codex_idle_rollout.rs"
 CODEX_IDLE_PRODUCERS = {
+    "recover_idle_partial_response": "retained_terminal_recovery",
     "run_codex_idle_response_tail": "ownerless_inflight_recovery",
 }
 PRIMITIVES: dict[str, str] = {
@@ -174,6 +176,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "formatting/restart_marker.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "gateway.rs": {".edit_message": 1, ".send_message": 2, "TurnGateway::send_message": 2, "send_terminal_notice_http_once": 1, "replace_long_message*": 2, "replace_message_with_outcome": 1, "send_long_message*": 1, "send_outbound_message": 1},
     "gateway/headless_exact.rs": {"TurnGateway::send_message": 1, "TurnGateway::edit_message": 1, "replace_message_with_outcome": 1, "send_long_message*": 1},
+    "health/channel_clear.rs": {".say": 1},
     "health/recovery.rs": {"edit_channel_message*": 1, "send_channel_message*": 1},
     "http.rs": {".edit_message": 1, ".send_message": 5, "send_channel_message*": 2, "dispatch_channel_message": 2},
     "monitoring_status.rs": {".edit_message": 1, "dispatch_channel_message": 1},
@@ -245,7 +248,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "turn_bridge/bridge_entry_persist.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/tmux_runtime/native_stop.rs": {"send_terminal_notice_http_once": 1},
     "turn_end_summary.rs": {"send_terminal_notice": 1},
-    "turn_bridge/current_message_anchor.rs": {"TurnGateway::edit_message": 1, "TurnGateway::send_message": 1},
+    "turn_bridge/current_message_anchor.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/headless_delivery.rs": {"edit_channel_message*": 1, "send_long_message*": 1},
     "turn_bridge/mod.rs": {"TurnGateway::edit_message": 1},
     "turn_bridge/status_panel.rs": {".edit_message": 1, "TurnGateway::edit_message": 1, "edit_channel_message*": 2},
@@ -293,6 +296,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "formatting/restart_marker.rs": ("W34", "KEEP_NONBODY"),
     "gateway.rs": ("W19", "KEEP_TRANSPORT"),
     "gateway/headless_exact.rs": ("W19", "KEEP_TRANSPORT"),
+    "health/channel_clear.rs": ("CMD", "KEEP_NONBODY"),
     "health/recovery.rs": ("W33", "CUT_D"),
     "http.rs": ("W19", "KEEP_TRANSPORT"),
     "monitoring_status.rs": ("OPS", "KEEP_NONBODY"),
