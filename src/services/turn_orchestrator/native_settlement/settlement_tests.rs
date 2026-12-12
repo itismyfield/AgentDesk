@@ -805,6 +805,49 @@ mod store {
     }
 
     #[test]
+    fn migration_drain_never_silently_discards_passive_history_on_import() {
+        let (_dir, root, file) = owned_root();
+        let mut old = open(&root, Budget::default()).unwrap();
+        commit(&mut old, planned("a", 1)).unwrap();
+        commit(&mut old, on("a", Command::MarkNotSent)).unwrap();
+        drop(old);
+        let budget = Budget { passive: 0, ..Budget::default() };
+        let mut store = open(&root, budget).unwrap();
+        assert_eq!(phase(&store, "a"), Some("NotSent"));
+        assert!(drain(&file).is_object());
+        commit(&mut store, SettlementEvent::CompactDrain).unwrap();
+        assert!(drain(&file).is_null());
+        assert_eq!(phase(&store, "a"), None);
+        assert_eq!(commit(&mut store, planned("b", 1)), Err(StoreError::Refused(Refusal::BelowFloor)));
+    }
+
+    #[test]
+    fn migration_drain_quota_is_a_hard_limit_even_below_the_normal_cap() {
+        let (_dir, root, file) = owned_root();
+        let mut old = open(&root, Budget::default()).unwrap();
+        commit(&mut old, planned("a", 1)).unwrap();
+        commit(&mut old, on("a", Command::BindSource(handle(1)))).unwrap();
+        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
+        drop(old);
+        let budget = Budget { debt: 0, ..Budget::default() };
+        let store = open(&root, budget).unwrap();
+        let mut state = store.settlement().committed.clone();
+        drop(store);
+        let raw = std::fs::read(&file).unwrap();
+        let mut envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        state.migration_drain.as_mut().unwrap().quota = raw.len() as u64 + 20;
+        let hash = blake3::hash(&serde_json::to_vec(&state).unwrap());
+        envelope["digest"] = hash.to_hex().to_string().into();
+        envelope["state"] = serde_json::to_value(state).unwrap();
+        std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        let mut store = open(&root, budget).unwrap();
+        let event = on("a", Command::RecordReceipt(receipt(1, 20)));
+        assert_eq!(commit(&mut store, event), Err(StoreError::Refused(Refusal::OverBudget)));
+        assert_eq!(phase(&store, "a"), Some("Keyed"));
+        assert!(store.settlement().pending.is_none());
+    }
+
+    #[test]
     fn a_reopen_without_a_commit_never_reuses_the_previous_epoch() {
         let (_dir, root, _file) = owned_root();
         let first = open(&root, Budget::default()).unwrap();

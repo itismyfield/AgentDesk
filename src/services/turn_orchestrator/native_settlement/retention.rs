@@ -36,7 +36,7 @@ pub enum Provenance {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Floor {
     #[serde(with = "super::store::pairs")]
-    sources: BTreeMap<SourceId, u64>,
+    pub(super) sources: BTreeMap<SourceId, u64>,
     closed: BTreeSet<u64>,
     through: u64,
 }
@@ -99,7 +99,40 @@ pub(super) fn obligation(floor: &Floor, phase: &AttemptPhase) -> Obligation {
     }
 }
 
+impl State {
+    pub(super) fn completion_reserve(&self) -> Result<u128, String> {
+        const ENVELOPE_AND_COUNTERS: u128 = 128;
+        const PHASE_AND_ROW_FIELDS: u128 = 1024;
+        const TWO_RECEIPTS_AND_ROW_KEYS: u128 = 4;
+        let mut bytes = ENVELOPE_AND_COUNTERS + 21 * self.floor.sources.len() as u128;
+        let mut largest_rival = 0;
+        let mut remaining_barriers = 0;
+        for (id, attempt) in &self.attempts {
+            bytes += PHASE_AND_ROW_FIELDS;
+            let Some(source) = attempt.phase.source() else { continue };
+            let pair = serde_json::to_vec(&(id, &source.source)).map_err(|error| error.to_string())?;
+            let width = pair.len() as u128;
+            largest_rival = largest_rival.max(width);
+            if matches!(attempt.phase, AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }) {
+                bytes += TWO_RECEIPTS_AND_ROW_KEYS * width;
+                remaining_barriers += 1;
+            }
+        }
+        Ok(bytes + largest_rival * remaining_barriers)
+    }
+}
+
 impl Budget {
+    pub(super) fn normal(&self, state: &State, bytes: usize) -> bool {
+        if bytes > self.candidate_bytes || !self.admits(state) {
+            return false;
+        }
+        let passive = state.attempts.iter().filter(|(_, a)| {
+            obligation(&state.floor, &a.phase) == Obligation::Compressible
+        });
+        passive.clone().count() <= self.passive && passive.map(size).sum::<usize>() <= self.passive_bytes
+    }
+
     pub(super) fn admits(&self, state: &State) -> bool {
         let held: Vec<usize> = state
             .attempts
@@ -112,7 +145,7 @@ impl Budget {
         held.len() <= self.debt && held.iter().sum::<usize>() <= self.debt_bytes
     }
 
-    pub(super) fn prune(&self, state: &mut State) {
+    pub(super) fn prune(&self, state: &mut State, excess: usize) {
         let mut compressible: Vec<(bool, u64, AttemptId, usize)> = state
             .attempts
             .iter()
@@ -131,8 +164,9 @@ impl Budget {
         compressible.sort();
         let mut count = compressible.len();
         let mut bytes: usize = compressible.iter().map(|entry| entry.3).sum();
+        let target = self.passive_bytes.min(bytes.saturating_sub(excess));
         for (_, _, id, held) in compressible {
-            if count <= self.passive && bytes <= self.passive_bytes {
+            if count <= self.passive && bytes <= target {
                 break;
             }
             count -= 1;

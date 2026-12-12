@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Budget, ChannelSettlement, Refusal, SettlementEvent, State};
+use super::{Budget, ChannelSettlement, MigrationDrain, Refusal, SettlementEvent, State};
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::runtime_store::AtomicWriteContext;
 use crate::services::discord::runtime_store::durable_publish::{
@@ -88,9 +88,8 @@ impl ChannelStore {
         }
         drop(open);
         let slot = Slot(path);
-        let settlement = load(&slot.0, namespace, channel, budget)?;
-        let bytes = encode(namespace, channel, settlement.epoch, &settlement.committed)
-            .map_err(StoreError::PublishFailed)?;
+        let mut settlement = load(&slot.0, namespace, channel, budget)?;
+        let bytes = opening_snapshot(namespace, &mut settlement)?;
         confirmed(write(&runtime, &slot.0, &bytes))?;
         Ok(Self {
             _root: root.clone(),
@@ -114,23 +113,9 @@ impl ChannelStore {
         else {
             return Ok(None);
         };
-        let encoded = match &self.settlement.pending {
-            Some(state) => encode(
-                &self.namespace,
-                self.settlement.channel,
-                self.settlement.epoch,
-                state,
-            ),
-            None => Err("candidate missing".into()),
-        };
+        let encoded = candidate(&self.namespace, &mut self.settlement, self.size);
         let (root, path) = (self.runtime.clone(), self.slot.0.clone());
         let refused = match encoded {
-            Ok(bytes)
-                if bytes.len() > self.settlement.budget.candidate_bytes
-                    && bytes.len() > self.size =>
-            {
-                StoreError::Refused(Refusal::OverBudget)
-            }
             Ok(bytes) => {
                 let len = bytes.len();
                 match publish(root, path, bytes) {
@@ -141,7 +126,7 @@ impl ChannelStore {
                     Err(error) => StoreError::PublishFailed(error),
                 }
             }
-            Err(error) => StoreError::PublishFailed(error),
+            Err(error) => error,
         };
         self.settlement.commit_failed(revision);
         Err(refused)
@@ -210,6 +195,57 @@ fn encode(namespace: &str, channel: u64, epoch: u64, state: &State) -> Result<St
         state,
     };
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
+}
+
+fn opening_snapshot(namespace: &str, settlement: &mut ChannelSettlement) -> Result<String, StoreError> {
+    let (channel, epoch) = (settlement.channel, settlement.epoch);
+    let state = &mut settlement.committed;
+    let snapshot = |state: &State| encode(namespace, channel, epoch, state)
+        .map_err(StoreError::PublishFailed);
+    let bytes = snapshot(state)?;
+    if let Some(drain) = &state.migration_drain {
+        if bytes.len() as u64 > drain.quota {
+            return Err(StoreError::Corrupt("migration quota exceeded".into()));
+        }
+        return Ok(bytes);
+    }
+    if settlement.budget.normal(state, bytes.len()) {
+        return Ok(bytes);
+    }
+    state.migration_drain = Some(MigrationDrain::freeze(state, bytes.len()).map_err(StoreError::PublishFailed)?);
+    snapshot(state)
+}
+
+fn candidate(namespace: &str, settlement: &mut ChannelSettlement, size: usize) -> Result<String, StoreError> {
+    let (channel, epoch, budget) = (settlement.channel, settlement.epoch, settlement.budget);
+    let state = settlement.pending.as_mut().ok_or_else(|| StoreError::PublishFailed("candidate missing".into()))?;
+    let snapshot = |state: &State| encode(namespace, channel, epoch, state)
+        .map_err(StoreError::PublishFailed);
+    let limit = if let Some(drain) = state.migration_drain.take() {
+        let mut bytes = snapshot(state)?;
+        let epoch_room = (u64::MAX.ilog10() - epoch.ilog10()) as usize;
+        let excess = (bytes.len() + epoch_room).saturating_sub(budget.candidate_bytes);
+        if excess > 0 && budget.admits(state) {
+            let before = state.attempts.len();
+            budget.prune(state, excess);
+            if state.attempts.len() != before {
+                bytes = snapshot(state)?;
+            }
+        }
+        if bytes.len() as u64 <= drain.quota && budget.normal(state, bytes.len() + epoch_room) {
+            return Ok(bytes);
+        }
+        let quota = drain.quota;
+        state.migration_drain = Some(drain);
+        quota
+    } else {
+        size.max(budget.candidate_bytes) as u64
+    };
+    let bytes = snapshot(state)?;
+    if bytes.len() as u64 > limit {
+        return Err(StoreError::Refused(Refusal::OverBudget));
+    }
+    Ok(bytes)
 }
 
 fn load(
