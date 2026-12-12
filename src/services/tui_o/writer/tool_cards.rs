@@ -40,7 +40,7 @@ pub(super) struct ToolCardRun {
     first_at: Option<DateTime<Utc>>,
     deadline: Option<Instant>,
     recorded: HashMap<UnitKey, bool>,
-    unpublished: HashMap<UnitKey, String>,
+    unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     pub(super) closed: Vec<Vec<Row>>,
     pub(super) edits: Edits,
 }
@@ -77,7 +77,9 @@ impl ToolCardRun {
                     || payload(&card.original, false),
                     |(_, piece)| piece.payload.clone(),
                 );
-                self.unpublished.insert(key.clone(), content);
+                let members = card.members.iter().map(|member| member.native_key.clone());
+                self.unpublished
+                    .insert(key.clone(), (content, members.collect()));
             }
             self.edits.track(key.clone(), &card.original, &card.edited);
         }
@@ -180,8 +182,8 @@ impl ToolCardRun {
                     unit_key: key,
                     reason: TOOL_CALL_CARD.into(),
                 });
-                if let Some(content) = self.unpublished.remove(&closing) {
-                    out.push(piece(closing, content));
+                if let Some((content, members)) = self.unpublished.remove(&closing) {
+                    out.push(piece(closing, content, members));
                 }
             }
             return out;
@@ -256,7 +258,8 @@ impl ToolCardRun {
         let rows = std::mem::take(&mut self.rows);
         self.recorded
             .extend(rows.iter().map(|row| (row.key.clone(), false)));
-        let piece = piece(key.clone(), payload(&rows, false));
+        let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
+        let piece = piece(key.clone(), payload(&rows, false), members);
         self.edits.track(key, &rows, &[]);
         self.closed.push(rows);
         self.first_at = None;
@@ -279,8 +282,9 @@ impl ToolCardRun {
     }
 }
 
-fn piece(unit_key: UnitKey, payload: String) -> Derived {
+fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> Derived {
     Derived::Piece(PieceWork {
+        tool_card_members,
         output_origin: None,
         unit_key,
         index: 0,
