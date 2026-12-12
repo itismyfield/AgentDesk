@@ -18,10 +18,9 @@
 //! purpose — never clobber a different turn's row — is kept: a newer turn or
 //! a fresh rebind row has a different identity and is refused.
 
-use std::fs;
 use std::path::Path;
 
-use super::{GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState};
+use super::{GuardedSaveOutcome, InflightTurnIdentity};
 use crate::services::provider::ProviderKind;
 
 /// Increment `recovery_relay_attempts` on the on-disk inflight row for
@@ -56,57 +55,22 @@ pub(in crate::services::discord) fn bump_recovery_relay_attempts_if_matches_iden
     expected: &InflightTurnIdentity,
     expected_turn_start_offset: Option<u64>,
 ) -> GuardedSaveOutcome {
-    let path = super::inflight_state_path(root, provider, channel_id);
-    // Same sidecar flock as the rest of the module: hold it across the read
-    // AND the write so a concurrent clear/save cannot interleave.
-    let Ok(_lock) = super::lock_inflight_state_path(&path) else {
-        return GuardedSaveOutcome::IoError;
-    };
-    // Row already cleared (delivered / force-cleared) → never resurrect.
-    let Ok(data) = fs::read_to_string(&path) else {
-        return GuardedSaveOutcome::RowAbsent;
-    };
-    let Ok(mut on_disk) = serde_json::from_str::<InflightTurnState>(&data) else {
-        // Malformed row: do not clobber — the loader eviction path GCs it.
-        return GuardedSaveOutcome::AuthorityPinned;
-    };
-    // Strong identity: user_msg_id + started_at + tmux_session_name must all
-    // match the turn whose relay just failed. Restart/rebind markers are NOT
-    // grounds for refusal here — they are preserved verbatim below.
-    if !expected.matches_state(&on_disk) {
-        return GuardedSaveOutcome::SuccessorOwned;
-    }
-    if let Some(expected_offset) = expected_turn_start_offset {
-        if on_disk.turn_start_offset != Some(expected_offset) {
-            return GuardedSaveOutcome::SuccessorOwned;
-        }
-    } else if expected.user_msg_id == 0 && on_disk.turn_start_offset.is_some() {
-        // TUI-direct turns (`user_msg_id == 0`) collide on `started_at`'s
-        // 1-second resolution; without an offset to compare we cannot prove
-        // this is the same turn, so refuse rather than count a stranger's row.
-        return GuardedSaveOutcome::Unnameable;
-    }
-    on_disk.recovery_relay_attempts = on_disk.recovery_relay_attempts.saturating_add(1);
-    on_disk.ensure_finalizer_turn_id();
-    on_disk.updated_at = super::now_string();
-    if super::bump_save_generation_for_write(&path, &mut on_disk).is_err() {
-        return GuardedSaveOutcome::AuthorityPinned;
-    }
-    let Ok(json) = serde_json::to_string_pretty(&on_disk) else {
-        return GuardedSaveOutcome::IoError;
-    };
-    match super::store::publish_row(&path, &json) {
-        Ok(()) => GuardedSaveOutcome::Saved,
-        Err(error) => {
+    super::anchor_repost::mutate_matching_row_in_root(
+        root,
+        provider,
+        channel_id,
+        expected,
+        expected_turn_start_offset,
+        |error| {
             tracing::warn!(
                 provider = %provider.as_str(),
                 channel_id,
                 error = %error,
                 "inflight relay-attempt bump failed; leaving on-disk row untouched"
             );
-            GuardedSaveOutcome::IoError
-        }
-    }
+        },
+        |row| row.recovery_relay_attempts = row.recovery_relay_attempts.saturating_add(1),
+    )
 }
 
 #[cfg(test)]
@@ -163,22 +127,32 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let mut state = make_state(932_942);
         state.restart_mode = Some(InflightRestartMode::DrainRestart);
+        state.rebind_origin = true;
         save_inflight_state_in_root(temp.path(), &state).expect("seed");
         let identity = InflightTurnIdentity::from_state(&state);
+        let bump = |offset| {
+            bump_recovery_relay_attempts_if_matches_identity_in_root(
+                temp.path(),
+                &ProviderKind::Codex,
+                state.channel_id,
+                &identity,
+                offset,
+            )
+        };
 
         for expected_attempts in 1..=3u32 {
-            assert_eq!(
-                bump_recovery_relay_attempts_if_matches_identity_in_root(
-                    temp.path(),
-                    &ProviderKind::Codex,
-                    state.channel_id,
-                    &identity,
-                    state.turn_start_offset,
-                ),
-                GuardedSaveOutcome::Saved,
-            );
+            assert_eq!(bump(state.turn_start_offset), GuardedSaveOutcome::Saved);
             let row = read_row(temp.path(), state.channel_id).expect("row must remain");
             assert_eq!(row.recovery_relay_attempts, expected_attempts);
+            assert_eq!(row.restart_mode, Some(InflightRestartMode::DrainRestart));
+            assert!(row.rebind_origin);
+            assert_eq!(row.current_msg_id, state.current_msg_id);
+            assert_eq!(row.turn_start_offset, state.turn_start_offset);
         }
+
+        let other_offset = state.turn_start_offset.unwrap() + 1;
+        assert_eq!(bump(Some(other_offset)), GuardedSaveOutcome::SuccessorOwned);
+        let row = read_row(temp.path(), state.channel_id).expect("row must remain");
+        assert_eq!(row.recovery_relay_attempts, 3);
     }
 }

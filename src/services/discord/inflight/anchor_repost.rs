@@ -33,21 +33,13 @@ use std::path::Path;
 use super::{GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState};
 use crate::services::provider::ProviderKind;
 
-/// Strong-identity-guarded read-modify-write skeleton shared by the two
-/// anchor-repost mutators. Mirrors `budget::bump_*`: hold the sidecar advisory lock
-/// across read AND write so a concurrent clear/save cannot interleave, refuse a
-/// row that no longer matches `expected` (a newer turn / fresh rebind), and
-/// preserve every other field verbatim — only `mutate` and the metadata stamps
-/// change. Restart/rebind markers are NOT grounds for refusal (they are
-/// preserved by the write), exactly as the budget bump requires for the
-/// re-DrainRestart-marked carrier row.
-fn mutate_matching_row_in_root<F>(
+pub(super) fn mutate_matching_row_in_root<F>(
     root: &Path,
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
     expected_turn_start_offset: Option<u64>,
-    context: &'static str,
+    report_failure: impl FnOnce(&str),
     mutate: F,
 ) -> GuardedSaveOutcome
 where
@@ -65,8 +57,6 @@ where
         // Malformed row: do not clobber — the loader eviction path GCs it.
         return GuardedSaveOutcome::AuthorityPinned;
     };
-    // Strong identity: user_msg_id + started_at + tmux_session_name (+ offset for
-    // TUI-direct disambiguation) must all match the turn whose repost just ran.
     if !expected.matches_state(&on_disk) {
         return GuardedSaveOutcome::SuccessorOwned;
     }
@@ -92,16 +82,20 @@ where
     match super::store::publish_row(&path, &json) {
         Ok(()) => GuardedSaveOutcome::Saved,
         Err(error) => {
-            tracing::warn!(
-                provider = %provider.as_str(),
-                channel_id,
-                context,
-                error = %error,
-                "inflight anchor-repost row write failed; leaving on-disk row untouched"
-            );
+            report_failure(&error);
             GuardedSaveOutcome::IoError
         }
     }
+}
+
+fn warn_repost_failure(provider: &ProviderKind, channel_id: u64, context: &str, error: &str) {
+    tracing::warn!(
+        provider = %provider.as_str(),
+        channel_id,
+        context,
+        error = %error,
+        "inflight anchor-repost row write failed; leaving on-disk row untouched"
+    );
 }
 
 /// Record `anchor_reposted = true` on the on-disk inflight row for
@@ -143,7 +137,7 @@ pub(in crate::services::discord) fn mark_anchor_reposted_if_matches_identity_in_
         channel_id,
         expected,
         expected_turn_start_offset,
-        "mark_anchor_reposted",
+        |error| warn_repost_failure(provider, channel_id, "mark_anchor_reposted", error),
         |row| row.anchor_reposted = true,
     )
 }
@@ -184,7 +178,7 @@ pub(in crate::services::discord) fn bump_anchor_repost_attempts_if_matches_ident
         channel_id,
         expected,
         expected_turn_start_offset,
-        "bump_anchor_repost_attempts",
+        |error| warn_repost_failure(provider, channel_id, "bump_anchor_repost_attempts", error),
         |row| row.anchor_repost_attempts = row.anchor_repost_attempts.saturating_add(1),
     )
 }
