@@ -32,6 +32,7 @@ use ordered_queue::{
     handoff_non_wait_hook_event, handoff_ordered_hook_event_response_with_timeout,
     run_ordered_hook_relay_worker_from_env, start_ordered_hook_relay_recovery_owner,
 };
+use transport_retry::RelayFailure;
 
 pub(crate) fn start_relay_recovery_owner() -> Option<OrderedHookRelayRecoveryOwner> {
     start_ordered_hook_relay_recovery_owner()
@@ -427,25 +428,6 @@ fn memento_feedback_instruction(search_event_id: Option<String>) -> String {
     memento_feedback::immediate_feedback_instruction(search_event_id)
 }
 
-#[allow(dead_code)]
-pub fn relay_hook_event(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    payload: Value,
-) -> Result<(), String> {
-    post_hook_event_with_timeout(
-        endpoint,
-        provider,
-        event,
-        session_id,
-        payload,
-        RELAY_TIMEOUT,
-    )
-    .map(|_| ())
-}
-
 #[cfg(test)]
 thread_local! {
     /// A test worker thread whose transport budget is not under test relays with this one.
@@ -474,7 +456,7 @@ fn relay_hook_event_with_request(
     delivery_deadline: DateTime<Utc>,
     respond_by: Option<DateTime<Utc>>,
     binding: Option<&HookBindingEnvelope>,
-) -> Result<(), String> {
+) -> Result<(), RelayFailure> {
     post_hook_event_with_request_timeout(
         endpoint,
         provider,
@@ -493,22 +475,6 @@ fn relay_hook_event_with_request(
     .map(|_| ())
 }
 
-#[allow(dead_code)]
-fn relay_hook_event_response_with_timeout(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    payload: Value,
-    timeout: Duration,
-) -> Result<Value, String> {
-    let response =
-        post_hook_event_with_timeout(endpoint, provider, event, session_id, payload, timeout)?;
-    response
-        .into_json()
-        .map_err(|error| format!("parse hook receiver response: {error}"))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn relay_hook_event_response_with_request_timeout(
     endpoint: &str,
@@ -522,7 +488,7 @@ fn relay_hook_event_response_with_request_timeout(
     respond_by: Option<DateTime<Utc>>,
     binding: Option<&HookBindingEnvelope>,
     timeout: Duration,
-) -> Result<Value, String> {
+) -> Result<Value, RelayFailure> {
     let response = post_hook_event_with_request_timeout(
         endpoint,
         provider,
@@ -540,21 +506,7 @@ fn relay_hook_event_response_with_request_timeout(
     )?;
     response
         .into_json()
-        .map_err(|error| format!("parse hook receiver response: {error}"))
-}
-
-#[allow(dead_code)]
-fn post_hook_event_with_timeout(
-    endpoint: &str,
-    provider: &str,
-    event: &str,
-    session_id: &str,
-    payload: Value,
-    timeout: Duration,
-) -> Result<ureq::Response, String> {
-    post_hook_event_with_request_timeout(
-        endpoint, provider, event, session_id, payload, timeout, None,
-    )
+        .map_err(|error| RelayFailure::Other(format!("parse hook receiver response: {error}")))
 }
 
 /// `(request id, published at, delivery deadline, respond by, binding)` of a queued request.
@@ -575,7 +527,7 @@ fn post_hook_event_with_request_timeout(
     payload: Value,
     timeout: Duration,
     request: Option<RelayRequestHeaders<'_>>,
-) -> Result<ureq::Response, String> {
+) -> Result<ureq::Response, RelayFailure> {
     let url = hook_url(endpoint, provider, event, session_id)?;
     let agent = ureq::AgentBuilder::new().timeout(timeout).build();
     let mut request_builder = agent
@@ -597,15 +549,13 @@ fn post_hook_event_with_request_timeout(
     }
     let response = match request_builder.send_json(payload) {
         Ok(response) => response,
-        Err(ureq::Error::Status(status, _)) => {
-            return Err(format!("hook receiver returned HTTP {status}"));
-        }
-        Err(error) => return Err(format!("post hook event: {error}")),
+        Err(ureq::Error::Status(status, _)) => return Err(RelayFailure::Status(status)),
+        Err(error) => return Err(RelayFailure::Transport(error.to_string())),
     };
     if (200..300).contains(&response.status()) {
         Ok(response)
     } else {
-        Err(format!("hook receiver returned HTTP {}", response.status()))
+        Err(RelayFailure::Status(response.status()))
     }
 }
 

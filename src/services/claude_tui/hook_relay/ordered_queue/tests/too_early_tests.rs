@@ -176,3 +176,39 @@ fn a_head_answered_425_is_resent_on_a_doubling_delay_until_it_is_accepted() {
         "the accepted request completes",
     );
 }
+
+#[test]
+fn receiver_status_decides_whether_a_failed_send_is_resent() {
+    use crate::services::claude_tui::hook_relay::transport_retry::retries;
+    let transport = RelayFailure::Transport("timed out".into());
+    let table = [
+        (RelayFailure::Status(425), "Stop", true),
+        (RelayFailure::Status(409), "SessionStart", false),
+        (RelayFailure::Status(500), "SessionStart", false),
+        (RelayFailure::Status(503), "SessionStart", true),
+        (RelayFailure::Status(503), "Stop", false),
+        (transport.clone(), "SessionStart", true),
+        (transport, "Stop", false),
+        (
+            RelayFailure::Other("parse hook receiver response".into()),
+            "SessionStart",
+            false,
+        ),
+    ];
+    for (error, event, resent) in table {
+        assert_eq!(
+            retries("claude", event, &error),
+            resent,
+            "{error:?} {event}"
+        );
+    }
+    assert!(!retries(
+        "codex",
+        "SessionStart",
+        &RelayFailure::Status(503)
+    ));
+    assert_eq!(
+        RelayFailure::Status(409).to_string(),
+        "hook receiver returned HTTP 409"
+    );
+}
