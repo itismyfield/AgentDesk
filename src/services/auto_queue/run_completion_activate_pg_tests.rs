@@ -2,7 +2,9 @@
 //! completion gates as every other derived entry point.
 
 use super::activate_command::finalize_activate_run_and_build_response;
+use super::slot_routes::load_run_status_pg;
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::error::ErrorCode;
 use crate::services::auto_queue::AutoQueueLogContext;
 use axum::http::StatusCode;
 use sqlx::PgPool;
@@ -46,6 +48,25 @@ async fn setup_pool(pg_db: &TestPostgresDb) -> PgPool {
     .await
     .expect("seed entry");
     pool
+}
+
+#[tokio::test]
+async fn run_status_preserves_auto_queue_http_errors_pg() {
+    let pg_db = TestPostgresDb::create().await;
+    let pool = setup_pool(&pg_db).await;
+    assert_eq!(load_run_status_pg(&pool, "run-1").await.unwrap(), "active");
+
+    let missing = load_run_status_pg(&pool, "missing").await.unwrap_err();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(missing.code(), ErrorCode::AutoQueue);
+    assert_eq!(missing.message(), "auto-queue run 'missing' not found");
+
+    pool.close().await;
+    let closed = load_run_status_pg(&pool, "run-1").await.unwrap_err();
+    assert_eq!(closed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(closed.code(), ErrorCode::AutoQueue);
+    assert!(closed.message().starts_with("load auto-queue run 'run-1': "));
+    pg_db.drop().await;
 }
 
 async fn run_status(pool: &PgPool, run_id: &str) -> String {
