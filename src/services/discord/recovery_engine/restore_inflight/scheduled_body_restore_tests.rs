@@ -360,17 +360,22 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             set_owner_wake_for_tests(channel, Some(Arc::new(move || drive::wake(wake.clone()))));
         let discord = o_cut_recorder::start(id).await;
         restore_inflight_turns(&discord.http, &shared, &provider).await;
+        let marker = interrupted_recovery_message_for_test(&row, "");
         let observed = poll_within(
             async || {
-                let shown = discord.contents();
-                if shown
+                let writes: Vec<_> = discord
+                    .calls()
+                    .into_iter()
+                    .filter(|call| {
+                        call.route.starts_with("POST ") || call.route.starts_with("PATCH ")
+                    })
+                    .collect();
+                let unexpected = writes
                     .iter()
-                    .any(|s| s.contains("old wrapper") || s.contains("old captured"))
-                {
-                    return Ok(shown);
-                }
-                (!shown.is_empty() && !submissions.is_empty() && !drive::running_for_test(id))
-                    .then_some(shown)
+                    .any(|call| call.content.as_ref() != Some(&marker));
+                let handed_off = !submissions.is_empty() && !drive::running_for_test(id);
+                (unexpected || (!writes.is_empty() && handed_off))
+                    .then_some(writes)
                     .ok_or_else(|| format!("waiting for notice and handoff on {id}"))
             },
             WAIT_CAP,
@@ -378,10 +383,14 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         )
         .await;
         set_owner_wake_for_tests(channel, previous);
-        assert_eq!(
-            observed.unwrap(),
-            [interrupted_recovery_message_for_test(&row, "")],
-            "legacy body POST"
+        let writes = observed.unwrap();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        let notice = &writes[0];
+        assert_eq!(notice.content.as_ref(), Some(&marker), "legacy body POST");
+        assert!(
+            notice.route.starts_with("POST ")
+                && notice.route.ends_with(&format!("/channels/{id}/messages")),
+            "{notice:?}"
         );
         assert_eq!(
             submissions.try_recv().unwrap(),
