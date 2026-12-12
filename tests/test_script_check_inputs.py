@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -48,6 +49,26 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(set(skipped), set(selector.SELF_TEST_INPUTS))
         for title, inputs in selector.SELF_TEST_INPUTS.items():
             self.assertEqual(skipped[title], selector.COMMON_INPUTS + inputs)
+
+    def test_skip_tsv_matches_each_shared_glob_once_per_path(self) -> None:
+        paths = ["README.md", "src/unrelated.rs", "README.md"]
+        env = self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps(paths))
+        selected = {"User feature map static check", "User feature map generation contract"}
+        expected = "".join(
+            f"{title}\t{' '.join(selector.COMMON_INPUTS + inputs)}\n"
+            for title, inputs in selector.SELF_TEST_INPUTS.items() if title not in selected
+        )
+        with (
+            patch.dict(os.environ, env),
+            patch.object(sys, "argv", [str(HELPER)]),
+            patch.object(sys, "stdout", new_callable=StringIO) as output,
+            patch.object(selector, "fnmatchcase", wraps=selector.fnmatchcase) as match,
+        ):
+            selector.main()
+        self.assertEqual(output.getvalue(), expected)
+        pairs = [call.args for call in match.call_args_list]
+        self.assertIn(("src/unrelated.rs", "*.rs"), pairs)
+        self.assertEqual(len(pairs), len(set(pairs)))
 
     def test_self_test_inventory_is_nonempty_and_independent_of_pr_selection(self) -> None:
         done = subprocess.run([sys.executable, str(HELPER), "--list-self-tests"], cwd=ROOT,
