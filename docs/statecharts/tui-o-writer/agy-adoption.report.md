@@ -180,4 +180,35 @@ TLC 1.7.4에서 `WriterAdoption.tla`에 걸린 81개 설정이 `expected.tsv`와
 | 원래 lease로 재개 | `Replay::open` → `advance` → `deliver` → `confirm`. [mod.rs:91](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L91), [mod.rs:140](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L140) |
 | 저널에서 lease 복원 | `Replay::recover` → `advance` → `deliver` → `confirm`. [mod.rs:102](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L102) |
 
-두 번째 이후 조각은 저장된 이전 영수증 ID보다 큰 ID만 보는 기존 규칙을 유지한다. `restart_confirms_first_post_minted_below_floor_in_same_millisecond`는 하한보다 숫자가 작은 같은 밀리초 ID로 첫 조각을 게시한 뒤 영수증 저장 실패와 `Replay::recover`를 재현하고, 같은 메시지 ID로 영수증 1건과 추가 POST 0회를 단언한다. [agy_delivery_tests.rs:412](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L412)
+`restart_confirms_first_post_minted_below_floor_in_same_millisecond`는 하한보다 숫자가 작은 같은 밀리초 ID로 첫 조각을 게시한 뒤 영수증 저장 실패와 `Replay::recover`를 재현하고, 같은 메시지 ID로 영수증 1건과 추가 POST 0회를 단언한다. [agy_delivery_tests.rs:412](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L412)
+
+## 직전 영수증과 같은 밀리초의 후속 조각
+
+첫 조각 영수증이 저장된 뒤, 두 번째 이후 조각이나 footer의 POST 응답 또는 영수증 저장 결과가 불명이면 `confirm`은 직전 영수증 ID를 검색 경계로 쓴다. 이전에는 `직전 영수증 + 1`부터 찾았기 때문에 같은 밀리초에 숫자가 더 작게 발급된 후속 조각이 후보에서 빠져 `Held`로 멈췄다. 이제 직전 영수증이 속한 밀리초의 시작(`snowflake_millisecond_start`)부터 찾는다. 영수증이 없는 옛 원장(`HandedOff`, 하한 없음)은 기존 `턴 ID + 1` 경계를 그대로 쓴다. 채널·봇·조각 correlation·본문 해시 일치와 유일성 검사는 바뀌지 않는다. 앞 조각의 메시지는 correlation이 달라 후보가 되지 않고, 같은 ID가 다시 나와도 `deliver`의 기존 영수증 재사용 검사가 보류한다. 일치 0건·복수·읽기 오류는 기존대로 `Held`이고 POST를 되풀이하지 않는다.
+
+모델은 `Fix = "historyLong"`(본문 두 조각)을 더한다. `AgyCasePiece`는 표본 종류(`historyCase`)를 마지막 조각에 적용하고 앞 조각은 고유한 늦은 일치로 둔다. `AgyLower`는 첫 조각이면 하한의 밀리초(`floorMillisecond`), 이후 조각이면 직전 영수증의 밀리초(`receiptMillisecond`)를 조회 하한으로 기록한다. `AgyReceipt`는 조각마다 확인 상태를 초기화하고 고유 확인 횟수 `history.uniques`를 센다. `AgyHistoryReceiptIsUnique`는 `uniques = offset`(모든 영수증이 유일한 일치에서 나옴)을 검사한다. `Mut = "strictReceipt"`는 수정 전 `id > 직전 영수증` 조회를 표현한다.
+
+| 설정 | 수정 전(`strictReceipt`) | 수정 후 |
+|---|---|---|
+| `AgyNoDuplicate` | 유지 | 유지 |
+| `AgyHistoryReceiptIsUnique` | 유지 | 유지 |
+| `AgyHistoryAdvances` | `sameMs`에서 위반(`WriterAgyHistoryConfirmLongStrictReceipt.cfg`, 상태 1,446개) | 유지(`WriterAgyHistoryConfirmLong.cfg`, 상태 1,611개) |
+
+| 경로 | POST | 불명 응답 | 이력 확인 하한 |
+|---|---|---|---|
+| 첫 조각 | `deliver`가 하한을 저장한 뒤 POST. [mod.rs:214](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L214), [mod.rs:223](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L223) | 시간 초과·`Unknown`은 `Held`. [mod.rs:231](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L231), [mod.rs:238](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L238) | 하한의 밀리초 시작. [mod.rs:290](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L290) |
+| 후속 조각 | `advance`가 다음 조각으로 `deliver`. [mod.rs:168](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L168) | 첫 조각과 같음 | 직전 영수증의 밀리초 시작. [mod.rs:299](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L299) |
+| footer | `Stage::Footer`에서 `deliver`. [mod.rs:176](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L176) | 첫 조각과 같음 | 마지막 본문 영수증의 밀리초 시작. [mod.rs:299](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L299) |
+| 영수증 없는 옛 원장 | - | - | `턴 ID + 1`. [mod.rs:298](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L298) |
+
+| 모델 전이 | 코드 좌표 |
+|---|---|
+| `AgyPost` | `deliver`의 `Attempt::Prepared` 갈래가 조각당 한 번 POST. [mod.rs:223](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L223) |
+| `AgyUnknownResponse` | [mod.rs:231](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L231), [mod.rs:238](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L238) |
+| `AgyHistoryPage`(`AgyLower`) | 하한 계산과 후보 필터. [mod.rs:290](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L290), [mod.rs:299](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L299), [mod.rs:320](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L320) |
+| `AgyHistoryBoundary` | 유일성 검사와 경계 도달. [mod.rs:328](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L328), [mod.rs:337](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L337) |
+| `AgyHistoryReadFailed` | 읽기 오류는 `Error::Unconfirmed` → `Held`. [mod.rs:243](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L243) |
+| `AgyReceipt` | 앞 영수증 재사용 보류 뒤 영수증 추가. [mod.rs:255](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L255), [mod.rs:268](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L268) |
+| `AgyRestore` | `Replay::open`·`Replay::recover` → `advance` → `deliver` → `confirm`. [mod.rs:91](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L91), [mod.rs:102](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L102), [mod.rs:140](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L140) |
+
+`restart_confirms_later_piece_minted_below_prior_receipt_in_same_millisecond`는 첫 조각 영수증을 저장한 뒤, 같은 밀리초에 더 작은 ID로 게시된 둘째 조각에 `Post::Unknown`을 돌려주고 store와 replay를 다시 열어 둘째 영수증이 그 ID로 확정되며 전체 POST가 `본문 조각 수 + footer 1`회인지 단언한다. [agy_delivery_tests.rs:458](../../../src/services/tui_o/writer/agy_delivery/agy_delivery_tests.rs#L458)

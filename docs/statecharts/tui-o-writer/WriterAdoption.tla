@@ -613,8 +613,9 @@ LateClaudeEligibleCommits ==
 \* Antigravity has a durable logical owner before a one-shot child can run.
 \* One unit has one or three ordered pieces; counts stand for remote effects,
 \* not POST attempts. Store/authority interruptions preserve durable debt.
-AgyPagedHistory == Fix = "history"
-AgyPages == IF Fix = "short" \/ AgyPagedHistory THEN 1 ELSE 3
+AgyPagedHistory == Fix \in {"history", "historyLong"}
+AgyPages == IF Fix \in {"short", "history"} THEN 1 ELSE IF Fix = "historyLong" THEN 2 ELSE 3
+AgyCasePiece == AgyPages - 1
 AgyTurnLimit == IF Fix = "two" THEN 2 ELSE 1
 AgyZero == [i \in 1..AgyPages |-> 0]
 AgyConfirmationStart == [batch |-> 0, matches |-> 0, verdict |-> "pending", lower |-> "unset"]
@@ -638,7 +639,8 @@ AgyTurn(id, phase) ==
      applied |-> 0, releases |-> 0, claims |-> 0, kicked |-> FALSE, receiptRejected |-> FALSE,
      authority |-> TRUE, dbOwner |-> "original", interrupted |-> FALSE, reconcile |-> FALSE,
      history |-> [source |-> "legacy", floor |-> "unset", bot |-> 0,
-                  verdict |-> "unread", posts |-> 0, postsAtRestore |-> 0, receipt |-> "none"],
+                  verdict |-> "unread", posts |-> 0, postsAtRestore |-> 0, receipt |-> "none",
+                  uniques |-> 0],
      confirmation |-> AgyConfirmationStart, historyCase |-> "late",
      rejected |-> FALSE, retried |-> FALSE,
      legacy |-> 0, alarm |-> FALSE, stale |-> FALSE,
@@ -785,24 +787,30 @@ AgySearching == AgyPagedHistory /\ AgyPostedPiece /\ agy.reconcile
                 /\ agy.confirmation.verdict = "pending"
 \* Two steps abstract the pages examined by a single confirmation call.
 \* The second step reaches the saved lower bound or observes a read failure.
+AgyPieceCase == IF agy.offset = AgyCasePiece THEN agy.historyCase ELSE "late"
+AgyLower ==
+    IF agy.offset = 0
+    THEN IF Mut = "strictFloor" THEN "afterFloor" ELSE "floorMillisecond"
+    ELSE IF Mut = "strictReceipt" THEN "afterReceipt" ELSE "receiptMillisecond"
 AgyHistoryPage ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ AgySearching /\ agy.confirmation.batch = 0
     /\ agy' = [agy EXCEPT !.confirmation.batch = 1,
-                           !.confirmation.lower = IF Mut = "strictFloor" THEN "afterFloor" ELSE "floorMillisecond",
-                           !.confirmation.matches = IF agy.historyCase \in {"early", "duplicate", "failed"}
+                           !.confirmation.lower = AgyLower,
+                           !.confirmation.matches = IF AgyPieceCase \in {"early", "duplicate", "failed"}
                                                      THEN 1 ELSE 0]
 AgyHistoryBoundary ==
     /\ UNCHANGED <<vars, lateVars>>
-    /\ AgySearching /\ agy.confirmation.batch = 1 /\ agy.historyCase # "failed"
-    /\ LET sameMs == agy.historyCase = "sameMs" /\ agy.confirmation.lower = "floorMillisecond"
+    /\ AgySearching /\ agy.confirmation.batch = 1 /\ AgyPieceCase # "failed"
+    /\ LET sameMs == AgyPieceCase = "sameMs" /\
+                     agy.confirmation.lower \in {"floorMillisecond", "receiptMillisecond"}
            matches == agy.confirmation.matches +
-                      IF agy.historyCase \in {"late", "duplicate"} \/ sameMs THEN 1 ELSE 0
+                      IF AgyPieceCase \in {"late", "duplicate"} \/ sameMs THEN 1 ELSE 0
        IN agy' = [agy EXCEPT !.confirmation.batch = 2, !.confirmation.matches = matches,
                               !.confirmation.verdict = IF matches = 1 THEN "unique" ELSE "held"]
 AgyHistoryReadFailed ==
     /\ UNCHANGED <<vars, lateVars>>
-    /\ AgySearching /\ agy.confirmation.batch = 1 /\ agy.historyCase = "failed"
+    /\ AgySearching /\ agy.confirmation.batch = 1 /\ AgyPieceCase = "failed"
     /\ agy' = [agy EXCEPT !.confirmation.verdict = "held"]
 AgySavedHistory == agy.history.floor \in {"latest", "empty"} /\ agy.history.bot = 1
 AgyCanReceipt ==
@@ -816,7 +824,9 @@ AgyReceipt ==
     /\ AgyCanReceipt
     /\ agy' = [agy EXCEPT !.prepared = FALSE, !.reconcile = FALSE, !.offset = @ + 1,
                            !.frontier = IF agy.offset < @ THEN @ ELSE agy.offset + 1,
-                           !.history.receipt = IF AgyPagedHistory /\ agy.offset = 0
+                           !.confirmation = IF AgyPagedHistory THEN AgyConfirmationStart ELSE @,
+                           !.history.uniques = IF agy.confirmation.verdict = "unique" THEN @ + 1 ELSE @,
+                           !.history.receipt = IF AgyPagedHistory /\ agy.offset = AgyCasePiece
                                                THEN agy.historyCase ELSE @]
 AgyRejectReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
@@ -950,8 +960,8 @@ AgyNoDuplicate ==
                 /\ \A i \in 1..AgyPages : agy.remote[i] <= 1
 AgyHistoryReceiptIsUnique ==
     /\ agy.confirmation.verdict = "unique" => agy.confirmation.batch = 2 /\ agy.confirmation.matches = 1
-    /\ agy.offset > 0 => agy.confirmation.verdict = "unique"
-    /\ (agy.historyCase \notin AgyReceiptCases) => agy.offset = 0
+    /\ agy.history.uniques = agy.offset
+    /\ (agy.historyCase \notin AgyReceiptCases) => agy.offset <= AgyCasePiece
     /\ agy.history.receipt \in AgyReceiptCases \cup {"none"}
 AgyHistoryAdvances ==
     \A i \in 0..(AgyPages - 1) :
