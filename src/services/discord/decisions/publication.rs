@@ -292,16 +292,16 @@ pub(super) async fn project(
             )
             .await?;
     }
-    channel
-        .edit_message(
-            &ctx.http,
-            message,
-            discord::EditMessage::new()
-                .content(content(request, owner, &status))
-                .allowed_mentions(mentions(owner, false))
-                .components(buttons(request, &item.button_handles, to != Open)),
-        )
-        .await?;
+    crate::services::discord::http::dispatch_channel_edit(
+        &ctx.http,
+        channel,
+        message,
+        discord::EditMessage::new()
+            .content(content(request, owner, &status))
+            .allowed_mentions(mentions(owner, false))
+            .components(buttons(request, &item.button_handles, to != Open)),
+    )
+    .await?;
     if to == Closed {
         let announce =
             super::super::health::resolve_utility_bot_http(registry, UtilityBotRole::Announce)
