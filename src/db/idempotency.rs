@@ -411,7 +411,7 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn crash_window_retry_blocks_until_expiry_then_reexecutes_replay_safe_mutation() {
             let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
+            let pool = pg_db.connect_and_migrate_with_max_connections(1).await;
 
             sqlx::query(
                 "CREATE TABLE idempotency_crash_window_effects (
@@ -541,8 +541,21 @@ mod tests {
                 other => panic!("expected Replay after recorded re-execution, got {other:?}"),
             }
 
+            let claim_insert_count = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(DISTINCT statement) FROM pg_prepared_statements
+                 WHERE statement LIKE '%INSERT INTO idempotency_keys %'
+                   AND statement NOT LIKE '%pg_prepared%'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("count distinct prepared claim inserts");
+
             pool.close().await;
             pg_db.drop().await;
+            assert_eq!(
+                claim_insert_count, 1,
+                "claim and reclaim must share one INSERT"
+            );
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
