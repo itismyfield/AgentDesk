@@ -38,7 +38,6 @@ SPLIT_INVENTORY = (
     ('census', 'Destructive call-site per-file ratchet (#5071 T3-A4)'),
     ('guards', 'Reachability row-independence + change-surface gate (#5071 T4-B1)'),
     ('guards', 'Reachability judgment-authority source lint'),
-    ('guards', 'Timeout policy regressions'),
     ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
     ('guards', 'Crate split equivalence check tests'),
