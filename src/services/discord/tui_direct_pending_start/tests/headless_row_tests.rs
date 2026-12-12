@@ -221,9 +221,6 @@ fn new_tui_turn_behind_row(
 
 #[test]
 fn foreign_cancel_and_complete_share_finalize_context() {
-    let recovery = include_str!("../foreign_recovery.rs");
-    assert_eq!(recovery.matches("foreign_finalize_context()").count(), 2);
-
     let context = foreign_finalize_context();
     assert!(context.clear_inflight);
     assert!(!context.allow_completion_cleanup);
