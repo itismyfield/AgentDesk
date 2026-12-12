@@ -39,4 +39,5 @@ if [ "$SHELL_TESTS_FAILED" -ne 0 ]; then
   echo "one or more tests/*.sh suites failed" >&2
   exit 1
 fi
+"$PYTHON" -m unittest tests.test_ci_check_0900_shell_test_suites_tests_sh
 fi

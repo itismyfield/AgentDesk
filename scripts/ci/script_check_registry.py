@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 
@@ -17,4 +18,5 @@ def registry_text(root: Path = ROOT) -> str:
 
 
 def runner_prelude(root: Path = ROOT) -> str:
-    return (root / RUNNER).read_text(encoding="utf-8").removesuffix("run_registered_checks\n")
+    prelude = (root / RUNNER).read_text(encoding="utf-8").removesuffix("run_registered_checks\n")
+    return prelude.replace(f"{CHECKS_DIR}/*.sh", f"{shlex.quote(str(root / CHECKS_DIR))}/*.sh")
