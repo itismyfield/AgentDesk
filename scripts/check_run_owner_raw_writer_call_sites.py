@@ -48,6 +48,7 @@ UPDATE_ENTRY_DISPATCH = "UPDATE auto_queue_entries dispatch_id parameter"
 INSERT_ENTRY_DISPATCH = "INSERT auto_queue_entries with dispatch_id"
 
 _I = re.IGNORECASE
+OWNER_TABLE_RE = re.compile(r"task_dispatches|auto_queue_phase_gates|auto_queue_entries", _I)
 INSERTS = {
     INSERT_DISPATCH: (re.compile(r"\bINSERT\s+INTO\s+task_dispatches\b", _I), None),
     INSERT_GATE: (re.compile(r"\bINSERT\s+INTO\s+auto_queue_phase_gates\b", _I), None),
@@ -223,11 +224,8 @@ def owner_writes(sql: str) -> list[str]:
 
 
 def scan(
-    root: Path,
-    *,
-    pinned_test_only_files: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
+    root: Path, *, pinned_test_only_files: Iterable[str] = PINNED_TEST_ONLY_MODULE_FILES,
 ) -> dict[tuple[str, str], list[int]]:
-    """Owner-write hits outside the guard writes, keyed by (file, pattern) -> lines."""
     hits: defaultdict[tuple[str, str], list[int]] = defaultdict(list)
     files, whole_file_skips = _SKIP_PIN.validated_scan_files(
         root, SCAN_ROOT, _SKIP_PIN.is_basename_test_file, pinned_paths=pinned_test_only_files
@@ -237,6 +235,8 @@ def scan(
         if path in whole_file_skips or rel == GUARD_WRITES:
             continue
         text = path.read_text(encoding="utf-8")
+        if not OWNER_TABLE_RE.search(text):
+            continue
         mask, literals = lex_rust(text)
         spans = test_spans(mask, text)
         for start, line, body in literals:

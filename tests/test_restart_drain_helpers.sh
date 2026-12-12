@@ -363,25 +363,26 @@ echo "== Test 5g: restart persistence waits for runtime marker consumption =="
 TMP_RUNTIME3=$(mktemp -d)
 trap 'rm -rf "$TMP_FIXTURE_DIR" "$TMP_RUNTIME" "$TMPDIR_TEST" "$TMP_RUNTIME2" "$TMP_RUNTIME3"' EXIT
 touch "$TMP_RUNTIME3/restart_pending"
-( sleep 1; printf 'nonce=test-nonce\n' >"$TMP_RUNTIME3/restart_persisted"; rm -f "$TMP_RUNTIME3/restart_pending" ) &
-BG_PID=$!
-set +e
-wait_for_restart_persistence_or_fail \
+sleep() {
+  persistence_waits+=("$*")
+  if [ "${#persistence_waits[@]}" -eq 1 ]; then
+    printf 'nonce=test-nonce\n' >"$TMP_RUNTIME3/restart_persisted"
+    command rm -f "$TMP_RUNTIME3/restart_pending"
+  fi
+}
+persistence_waits=()
+run_rc wait_for_restart_persistence_or_fail \
   "release" "$TMP_RUNTIME3" "test-nonce" 5 >/dev/null 2>&1
-rc=$?
-set -e
-wait "$BG_PID" 2>/dev/null || true
-assert_eq "persistence helper succeeds only after matching positive acknowledgement" "0" "$rc"
+assert_eq "matching acknowledgement supplied on the first wait" "1" "${persistence_waits[*]}"
+assert_eq "persistence helper succeeds only after matching positive acknowledgement" "0" "$RUN_RC"
 
 mkdir -p "$TMP_RUNTIME3/wrong-nonce"
 touch "$TMP_RUNTIME3/wrong-nonce/restart_pending"
 printf 'nonce=stale-nonce\n' >"$TMP_RUNTIME3/wrong-nonce/restart_persisted"
-set +e
-wait_for_restart_persistence_or_fail \
+run_rc wait_for_restart_persistence_or_fail \
   "release" "$TMP_RUNTIME3/wrong-nonce" "current-nonce" 1 >/dev/null 2>&1
-rc=$?
-set -e
-assert_eq "persistence helper rejects acknowledgement from another request" "1" "$rc"
+assert_eq "nonce mismatch waits once" "1 1" "${persistence_waits[*]}"
+assert_eq "persistence helper rejects acknowledgement from another request" "1" "$RUN_RC"
 if [ -e "$TMP_RUNTIME3/wrong-nonce/restart_cancelled" ]; then
   pass "nonce mismatch publishes restart cancellation"
 else
@@ -395,22 +396,19 @@ touch "$TMP_RUNTIME3/consumed-without-ack/restart_pending"
 # with a `command` prefix, so silence it explicitly.
 # shellcheck disable=SC2218
 command rm -f "$TMP_RUNTIME3/consumed-without-ack/restart_pending"
-set +e
-wait_for_restart_persistence_or_fail \
+run_rc wait_for_restart_persistence_or_fail \
   "release" "$TMP_RUNTIME3/consumed-without-ack" "test-nonce" 1 >/dev/null 2>&1
-rc=$?
-set -e
-assert_eq "marker deletion without acknowledgement is not durability proof" "1" "$rc"
+assert_eq "consumed marker waits once" "1 1 1" "${persistence_waits[*]}"
+assert_eq "marker deletion without acknowledgement is not durability proof" "1" "$RUN_RC"
 
 mkdir -p "$TMP_RUNTIME3/still-pending"
 _restart_stage_and_link_marker \
   "$TMP_RUNTIME3/still-pending" test-nonce test release test.label
-set +e
-wait_for_restart_persistence_or_fail \
+run_rc wait_for_restart_persistence_or_fail \
   "release" "$TMP_RUNTIME3/still-pending" "test-nonce" 1 >/dev/null 2>&1
-rc=$?
-set -e
-assert_eq "persistence helper refuses bootout while marker remains" "1" "$rc"
+unset -f sleep
+assert_eq "pending marker waits once" "1 1 1 1" "${persistence_waits[*]}"
+assert_eq "persistence helper refuses bootout while marker remains" "1" "$RUN_RC"
 if [ ! -e "$TMP_RUNTIME3/still-pending/restart_pending" ]; then
   pass "persistence timeout clears restart marker"
 else
