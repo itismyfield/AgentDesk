@@ -535,7 +535,7 @@ async fn arm_delivery_slot_tx(
             (id, scheduled_message_id, fire_scheduled_at, resume_scheduled_at,
              delivery_kind, status, claim_owner, claim_token, lease_expires_at)
          VALUES ($1, $2, $3, $4, $5, 'running', $6, $7,
-                 $8 + ($9::bigint * INTERVAL '1 second'))
+                 $8::timestamptz + ($9::bigint * INTERVAL '1 second'))
          ON CONFLICT (scheduled_message_id, fire_scheduled_at) DO UPDATE
             SET status = 'running',
                 claim_owner = EXCLUDED.claim_owner,

@@ -141,7 +141,7 @@ fn review_get_verdict_raw_pg(pool: &PgPool, card_id: &str) -> String {
                         rs.review_entered_at::text AS review_entered_at,
                         rs.updated_at::text AS updated_at,
                         (
-                            SELECT td.result ->> 'verdict'
+                            SELECT td.result::jsonb ->> 'verdict'
                             FROM task_dispatches td
                             WHERE td.kanban_card_id = kc.id
                               AND td.dispatch_type = 'review'

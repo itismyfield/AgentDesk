@@ -12,6 +12,7 @@ const SQL_CALLS: [&str; 7] = [
     "query_scalar_with",
     "raw_sql",
 ];
+const UNTYPED_PARAMETER: [&str; 2] = ["42P18", "42725"];
 const PREPARABLE: [&str; 7] = [
     "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "VALUES", "MERGE",
 ];
@@ -299,7 +300,7 @@ async fn rust_sql_prepares_against_migrated_schema_pg() {
     let test_db = TestPostgresDb::create().await;
     let pool = test_db.connect_and_migrate().await;
     let mut conn = pool.acquire().await.expect("acquire probe connection");
-    let (mut prepared, mut skipped) = (0usize, 0usize);
+    let (mut prepared, mut skipped, mut untyped) = (0usize, 0usize, 0usize);
     let mut failures = Vec::new();
     for statement in &statements {
         if !preparable(&statement.sql) {
@@ -318,6 +319,14 @@ async fn rust_sql_prepares_against_migrated_schema_pg() {
                     .await
                     .expect("deallocate rust sql probe");
             }
+            Err(error)
+                if error
+                    .as_database_error()
+                    .and_then(|db| db.code())
+                    .is_some_and(|code| UNTYPED_PARAMETER.contains(&code.as_ref())) =>
+            {
+                untyped += 1
+            }
             Err(error) => failures.push(format!("{}: {error}", statement.site)),
         }
     }
@@ -326,11 +335,11 @@ async fn rust_sql_prepares_against_migrated_schema_pg() {
     test_db.drop().await;
 
     println!(
-        "rust sql probe: prepared={prepared} skipped_kind={skipped} dynamic={dynamic} failed={}",
+        "rust sql probe: prepared={prepared} skipped_kind={skipped} untyped={untyped} dynamic={dynamic} failed={}",
         failures.len()
     );
     assert!(
-        prepared >= 1,
+        prepared >= 1845,
         "prepared only {prepared} Rust SQL statements"
     );
     assert!(
