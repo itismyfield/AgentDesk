@@ -16,6 +16,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MUTATION_SCRIPT = Path("scripts/run_relay_authority_mutations.sh")
+RELAY_CHECK = Path("scripts/ci/checks.d/0480-relay-authority-fixed-mutation-gate-5071.sh")
 CONTRACT_MANIFEST = Path("scripts/relay_authority_contract_targets.json")
 TERMINAL_HANDOFF = Path("src/services/discord/session_relay_sink/terminal_handoff.rs")
 SESSION_RELAY_SINK = Path("src/services/discord/session_relay_sink.rs")
@@ -420,7 +421,7 @@ exit 101
         test_path = Path("tests/test_relay_authority_mutations.py")
         for relative in (test_path, Path("tests/test_relay_authority_mutation_coupling.py"),
                          Path("scripts/check_relay_mutation_sources.py"),
-                         Path("scripts/ci-script-checks.sh")):
+                         Path("scripts/ci-script-checks.sh"), RELAY_CHECK):
             (root / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / relative, root / relative)
         for args in (("init", "-q"), ("add", "."),
@@ -441,7 +442,7 @@ exit 101
         python_shim.chmod(0o755)
 
         def check(verify: bool, expected_rc: int) -> subprocess.CompletedProcess[str]:
-            script = (root / "scripts/ci-script-checks.sh").read_text()
+            script = (root / RELAY_CHECK).read_text()
             # Located by title alone, so moving the check to another shard keeps this test.
             title = script.index('"Relay-authority fixed mutation gate (#5071)"')
             section = script[script.index("\n", title) + 1:].split("\nfi\n", 1)[0]
@@ -456,7 +457,7 @@ exit 101
         check(True, 0)
         for relative in (MUTATION_SCRIPT, test_path, Path("tests/test_relay_authority_mutation_coupling.py"),
                          Path("scripts/check_relay_mutation_sources.py"),
-                         Path("scripts/ci-script-checks.sh")):
+                         Path("scripts/ci-script-checks.sh"), RELAY_CHECK):
             with self.subTest(path=relative):
                 original = (root / relative).read_bytes()
                 try:

@@ -45,10 +45,12 @@ import textwrap
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_reachability_row_independence.py"
-CI_SCRIPT = REPO_ROOT / "scripts" / "ci-script-checks.sh"
 
 _SPEC = importlib.util.spec_from_file_location(
     "check_reachability_row_independence", SCRIPT_PATH
@@ -278,6 +280,38 @@ class ThirdFileReExportTest(unittest.TestCase):
             )
         self.assertEqual(_kinds(violations), ["laundered-inflight-name"])
         self.assertIn(self.SECOND_HOP, violations[0].detail)
+
+    def test_scan_reuses_tree_and_prefilter_across_reexport_rounds(self) -> None:
+        first = "pub(crate) use crate::services::discord::inflight::Row as FirstHop;\n"
+        second = "pub(crate) use crate::services::discord::rows::FirstHop as FinalHop;\n"
+        private = "use crate::services::discord::inflight::FirstHop;\n"
+        with TemporaryDirectory() as tmp:
+            root = _build_root(
+                tmp,
+                child="use crate::services::discord::ledger_view::FinalHop;\n",
+                extra_files={
+                    self.LAUNDERER: first,
+                    self.SECOND_HOP: second,
+                    "src/private.rs": private,
+                    "src/unrelated.rs": "pub use crate::other::Unrelated;\n",
+                },
+            )
+            with (
+                patch.object(GATE, "tree_files", wraps=GATE.tree_files) as trees,
+                patch.object(
+                    GATE, "REEXPORT_PREFILTER", wraps=GATE.REEXPORT_PREFILTER
+                ) as prefilter,
+            ):
+                violations, _ = GATE.scan(root)
+        self.assertEqual(_kinds(violations), ["laundered-inflight-name"])
+        self.assertIn(self.SECOND_HOP, violations[0].detail)
+        with self.subTest("tree"):
+            self.assertEqual(trees.call_count, 1)
+        with self.subTest("prefilter"):
+            self.assertCountEqual(
+                [call.args[0] for call in prefilter.search.call_args_list],
+                [first, second, private],
+            )
 
     def test_a_glob_re_export_forbids_the_laundering_module_itself(self) -> None:
         """`pub use inflight::*;` publishes a set this scan cannot enumerate, so
@@ -811,7 +845,7 @@ class LiveRepoTest(unittest.TestCase):
     def test_gate_is_wired_into_the_aggregate_script_checks_runner(self) -> None:
         """A gate nobody runs is a comment (#4255)."""
 
-        text = CI_SCRIPT.read_text(encoding="utf-8")
+        text = registry_text(REPO_ROOT)
         self.assertIn(
             '"$PYTHON" scripts/check_reachability_row_independence.py', text
         )

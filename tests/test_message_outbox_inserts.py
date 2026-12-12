@@ -1,7 +1,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from scripts import check_message_outbox_inserts
 from scripts.check_message_outbox_inserts import audit
 
 
@@ -105,6 +107,22 @@ class MessageOutboxInsertAuditTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(audit(root), [])
+
+    def test_only_outbox_candidates_reach_insert_regex(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src/services").mkdir(parents=True)
+            (root / "src/services/plain.rs").write_text("fn plain() {}\n", encoding="utf-8")
+            (root / "src/services/drift.rs").write_text(
+                'fn drift() {}\nsqlx::query(\n    "Insert\n    into Message_Outbox (target) VALUES ($1)");\n',
+                encoding="utf-8",
+            )
+            pattern = check_message_outbox_inserts.INSERT
+            with mock.patch.object(check_message_outbox_inserts, "INSERT", wraps=pattern) as insert:
+                findings = audit(root)
+            self.assertEqual(insert.finditer.call_count, 1)
+            self.assertEqual(len(findings), 1)
+            self.assertTrue(findings[0].startswith("src/services/drift.rs:3: "))
 
 
 if __name__ == "__main__":

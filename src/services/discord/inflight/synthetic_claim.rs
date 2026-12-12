@@ -131,5 +131,5 @@ pub struct DormantSyntheticClaim {
     pub actor: Arc<CancelToken>,
     pub lease: ExternalInputRelayLease,
     pub _lease: Option<TuiDirectExternalInputLeaseGuard>,
-    pub _serial: tokio::sync::OwnedMutexGuard<()>,
+    pub _serial: Option<tokio::sync::OwnedMutexGuard<()>>,
 }

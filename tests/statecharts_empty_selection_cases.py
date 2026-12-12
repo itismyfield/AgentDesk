@@ -1,6 +1,7 @@
 """Empty-selection fixtures shared by the TLC check and aggregation CLI tests."""
 
 import json
+from collections import Counter
 from contextlib import nullcontext
 from unittest import mock
 
@@ -137,3 +138,23 @@ def assert_empty_full_fallback(test) -> None:
     test.assertIn("FAIL NO_TARGETS:", err)
     test.assertNotRegex(out + err, r"(?m)^NO_TARGETS")
     checked.assert_not_called()
+
+
+def assert_partial_report(test, tlc, report, check) -> None:
+    calls = []
+    original_problems = tlc.Result.problems
+
+    def problems(result):
+        calls.append(result.cfg)
+        return original_problems(result)
+
+    with mock.patch.object(tlc.Result, "problems", problems):
+        try:
+            test.run_main("--jobs", "3", "--report-json", str(report), checked=check)
+        except KeyboardInterrupt:
+            snapshot = json.loads(report.read_text())
+            test.assertEqual([row["cfg"] for row in snapshot["results"]], ["M0001.cfg", "M0002.cfg"])
+            test.assertEqual(snapshot["pending"], ["M0000.cfg"])
+            test.assertEqual(snapshot["problems"], ["M0001.cfg: New: newly broken (not in expectations)"])
+            test.assertEqual(Counter(calls), {"M0001.cfg": 1, "M0002.cfg": 1})
+            raise

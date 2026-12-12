@@ -18,6 +18,7 @@ import rust_lex  # noqa: E402
 
 PARAM_RE = re.compile(r"\{[^}/]+\}")
 GLOB_CHARS_RE = re.compile(r"[*?\[\]]")
+FunctionIndex = tuple[dict[Path, dict[str, int]], dict[str, list[tuple[Path, int]]]]
 
 # Exact mounted routes that intentionally stay out of /api/docs. Keep this
 # dictionary narrow: no globbing, no path-prefix entries, and every reason must
@@ -62,17 +63,44 @@ def load_docs_endpoints(catalog: Path = REPO_ROOT / API_ENDPOINTS_JSON) -> list[
     return [EndpointPair(method.upper(), path) for method, path in load_endpoint_pairs(catalog)]
 
 
+def _build_source_function_index() -> FunctionIndex:
+    paths = sorted(
+        path
+        for path in (inventory.REPO_ROOT / "src").rglob("*.rs")
+        if path.is_file() and not inventory.is_test_file(path)
+    )
+    return inventory.build_function_index(paths)
+
+
 def collect_mounted_api_endpoints() -> list[EndpointPair]:
+    source_index = _build_source_function_index()
+    by_file, by_name = source_index
+    server_parts = (inventory.REPO_ROOT / "src" / "server").parts
+    server_by_file = {
+        path: functions
+        for path, functions in by_file.items()
+        if path.parts[:len(server_parts)] == server_parts
+    }
+    server_names = {name for functions in server_by_file.values() for name in functions}
+    server_by_name = {
+        name: [match for match in by_name[name] if match[0] in server_by_file]
+        for name in server_names
+    }
+
     entries = [
         EndpointPair(entry.method.upper(), entry.path)
-        for entry in inventory.collect_mounted_api_route_entries()
+        for entry in inventory.collect_mounted_api_route_entries(
+            by_file=server_by_file, by_name=server_by_name
+        )
         if entry.path.startswith("/api/")
     ]
-    entries.extend(collect_mounted_root_surface_endpoints())
+    entries.extend(collect_mounted_root_surface_endpoints(source_index))
     return entries
 
 
-def collect_mounted_root_surface_endpoints() -> list[EndpointPair]:
+def collect_mounted_root_surface_endpoints(
+    source_index: FunctionIndex | None = None,
+) -> list[EndpointPair]:
     """Collect documented control routes mounted outside the nested /api router.
 
     The root web surface composes the TUI and hook routers separately. Keep the
@@ -99,12 +127,9 @@ def collect_mounted_root_surface_endpoints() -> list[EndpointPair]:
             repo_root / "src" / "services" / "claude_tui" / "hook_server.rs"
         )
 
-    function_paths = sorted(
-        path
-        for path in (repo_root / "src").rglob("*.rs")
-        if path.is_file() and not inventory.is_test_file(path)
-    )
-    by_file, by_name = inventory.build_function_index(function_paths)
+    if source_index is None:
+        source_index = _build_source_function_index()
+    by_file, by_name = source_index
 
     entries: list[EndpointPair] = []
     for source_path in source_paths:

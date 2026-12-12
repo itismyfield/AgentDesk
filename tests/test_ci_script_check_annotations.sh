@@ -17,9 +17,8 @@ import unittest
 
 
 source = Path(os.environ.get("CI_SCRIPT_CHECKS_TEST_SOURCE", sys.argv[1])).read_text()
-# Cut before the first real check; never run the aggregate, even on a red tree.
-prefix, separator, _ = source.partition('\nif run_check ')
-if not separator:
+prefix = source.removesuffix("run_registered_checks\n")
+if prefix == source:
     raise SystemExit("could not isolate the script-checks reporting prefix")
 
 
