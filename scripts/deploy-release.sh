@@ -4556,7 +4556,7 @@ _post_deploy_smoke_run_turn_scenario() {
     # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
     local streak_cmd=(python3 "$REPO/scripts/e2e/post_deploy_skip_streak.py" --state "$ADK_REL/runtime/post-deploy-smoke-idle-skips.json" --scenario "$scenario" --cell "$cell")
     if quota=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py quota \
-        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
+        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
         _post_deploy_smoke_note "relay ${scenario}=skipped: provider quota exhausted (${quota})" || return 1
         POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=skipped"
         return 0

@@ -615,6 +615,7 @@ def main(argv: list[str] | None = None) -> int:
     path.add_argument("--channel-id", required=True)
     quota = sub.add_parser("quota")
     quota.add_argument("--base-url", required=True)
+    quota.add_argument("--channel-id", required=True)
     quota.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     ready = sub.add_parser("gateway-ready")
     ready.add_argument("--base-url", required=True)
@@ -663,7 +664,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "quota":
         exhausted = provider_quota.exhausted(
-            args.base_url, cell_driver.cell_provider(args.cell), format_reset=lambda reset: reset.strftime("%m-%d %H:%M KST")
+            args.base_url, cell_driver.cell_provider(args.cell), args.channel_id,
+            format_reset=lambda reset: reset.strftime("%m-%d %H:%M KST")
         )
         print(exhausted or "available")
         return 0 if exhausted else 1

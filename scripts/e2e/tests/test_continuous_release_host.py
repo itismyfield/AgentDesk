@@ -165,7 +165,11 @@ class Posted:
         self.sent, self.rate_limits = [], rate_limits
 
     def __call__(self, request, timeout=None):
-        if str(getattr(request, "full_url", request)).endswith("/api/rate-limits"):
+        if "/api/rate-limits" in str(getattr(request, "full_url", request)):
+            if getattr(request, "full_url", "") != "http://127.0.0.1:9/api/rate-limits?channel_id=20":
+                raise OSError("missing channel")
+            if request.get_header("Origin") != "http://127.0.0.1:9":
+                raise OSError("missing origin")
             if self.rate_limits is None:
                 raise OSError("connection refused")
             return io.BytesIO(json.dumps(self.rate_limits).encode())
@@ -481,20 +485,21 @@ class Driver(Fixture):
     def test_exhausted_provider_quota_starts_no_cell_and_a_stale_or_unread_quota_does_not_block(self):
         future = int(time.time()) + 3600
 
-        def quota(stale):
-            return {"providers": [{"provider": "codex", "profile_id": "default", "stale": stale, "buckets": [
-                {"name": "5h", "limit": 100, "used": 40, "remaining": 60, "reset": future},
-                {"name": "7d", "limit": 100, "used": 100, "remaining": 0, "reset": future}]}]}
+        def quota(profiles, stale=False, backup=60):
+            return {"channel_profiles": {"codex": profiles}, "providers": [
+                {"provider": "codex", "profile_id": "default", "stale": stale, "buckets": [
+                    {"name": "5h", "remaining": 60, "reset": future},
+                    {"name": "7d", "remaining": 0, "reset": future}]},
+                {"provider": "codex", "profile_id": "backup", "stale": False,
+                 "buckets": [{"name": "7d", "remaining": backup, "reset": future}]}]}
 
-        report, prompts, calls = self.drive(scenario="E-51", rate_limits=quota(False))
+        report, prompts, calls = self.drive(scenario="E-51", rate_limits=quota(["default"]))
         kst = time.strftime("%Y-%m-%dT%H:%M:%S+09:00", time.gmtime(future + 9 * 3600))
         self.assertEqual((report["status"], report.get("reason"), prompts, calls, self.writer),
                          ("UNEVALUABLE", f"PROVIDER_QUOTA_EXHAUSTED: codex 7d reset={kst}", [], [], None))
         self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
-        mixed = quota(False)
-        mixed["providers"].append({"provider": "codex", "profile_id": "backup", "stale": False,
-                                   "buckets": [{"name": "7d", "remaining": 60, "reset": future}]})
-        for rate_limits in (quota(True), None, mixed):
+        for rate_limits in (quota(["default", "backup"]), quota(["default"], stale=True, backup=0),
+                            quota(["default", "missing"]), {"providers": quota(["default"])["providers"]}, None):
             with self.subTest(rate_limits=rate_limits):
                 report, prompts, _ = self.drive(scenario="E-51", rate_limits=rate_limits)
                 self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
