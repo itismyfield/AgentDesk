@@ -632,7 +632,7 @@ impl Snapshot {
             )
         };
         if matches!(verdict, Verdict::Absent(_))
-            && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
+            && matches!(self.legacy_absence, Some(Ok(_)))
             && !self.ownership.as_ref().is_some_and(|owners| {
                 self.files
                     .candidates
