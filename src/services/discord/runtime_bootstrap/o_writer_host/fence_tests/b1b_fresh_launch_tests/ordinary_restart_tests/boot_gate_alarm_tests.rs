@@ -110,6 +110,7 @@ async fn boot_wait(ending: Ending) {
     channel.set_binding_checkpoint(proof.seq).unwrap();
     channel
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             serial: channel.ledger().next_serial(),

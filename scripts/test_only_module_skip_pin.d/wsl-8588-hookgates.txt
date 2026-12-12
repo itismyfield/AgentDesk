@@ -1,0 +1,4 @@
+resolver | src/services/discord/router/herdr_consent/admission_hooks.rs
+resolver | src/services/discord/router/intake_dispatch/upload_take.rs
+resolver | src/services/discord/router/message_handler/provider_dispatch/input_result.rs
+resolver | src/services/discord/router/message_handler/provider_dispatch/owner_input/root_recovery_probe.rs

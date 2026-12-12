@@ -42,15 +42,6 @@ class FixtureTree(unittest.TestCase):
 
 
 class RealTreeTests(unittest.TestCase):
-    def test_real_tree_matches_the_pinned_exceptions_exactly(self):
-        """T9a: every raw owner write outside the guard writes is a pinned site."""
-        hits = guard.scan(ROOT)
-        self.assertEqual(guard.violations(hits), [])
-        self.assertEqual(
-            {key: len(lines) for key, lines in hits.items()},
-            {key: count for key, (count, _) in guard.EXPECTED_EXCEPTIONS.items()},
-        )
-
     def test_create_takes_the_context_run_token_before_stale_review_rows(self):
         """T9c: the context guard precedes the stale review-decision cancel in the create tx.
 

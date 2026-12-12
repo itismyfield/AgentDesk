@@ -5,7 +5,7 @@ use crate::db::auto_queue::slot_predicate::{
     DispatchSlotPolarity, active_dispatch_on_slot_predicate,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
-use crate::services::engine_runtime::health_port::{
+use crate::services::discord::health::health_port::{
     ManagedResetPort, SlotResetVerdict, SlotRowGuard, SlotRuntimeHealth,
 };
 

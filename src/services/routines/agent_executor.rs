@@ -22,7 +22,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::domain::bot_role::UtilityBotRole;
-use crate::services::engine_runtime::health_port::{OwnerInputRuntimePort, RoutineProcessPort};
+use crate::services::discord::health::health_port::{OwnerInputRuntimePort, RoutineProcessPort};
 use crate::services::provider::ProviderKind;
 use crate::services::provider_error_transcript::is_strong_provider_error_transcript;
 use crate::utils::format::is_no_reply_only;
@@ -59,6 +59,7 @@ struct AgentTranscriptCompletionRow {
     assistant_message: String,
     duration_ms: Option<i64>,
     created_at: DateTime<Utc>,
+    no_visible_result: bool,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]

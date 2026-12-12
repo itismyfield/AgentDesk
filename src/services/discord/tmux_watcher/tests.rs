@@ -1889,7 +1889,7 @@ mod watcher_short_replace_controller {
     }
 
     fn set_generation(session: &str, unix_secs: i64, body: &str) -> i64 {
-        let path = crate::services::tmux_common::session_temp_path(session, "generation");
+        let path = crate::services::session_host::session_temp_path(session, "generation");
         std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
         std::fs::write(&path, body).unwrap();
         filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(unix_secs, 123))

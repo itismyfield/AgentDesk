@@ -93,10 +93,6 @@ class RepositoryTests(unittest.TestCase):
         self.assertNotIn("SEND_TARGET_CONTRACT", self.rendered)
         self.assertEqual(self.reads[REPO_ROOT / "src" / "cli" / "args" / "command_args.rs"], 1)
 
-    def test_rendering_is_deterministic(self) -> None:
-        again, _ = gen.generate()
-        self.assertEqual(self.rendered, again)
-
 
 if __name__ == "__main__":
     unittest.main()

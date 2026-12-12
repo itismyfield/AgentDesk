@@ -1,0 +1,6 @@
+.*	// cfg-test-in-crate: allow [ \t]*\S.*		scripts/check_crate_cfg_test.py:127
+src/.*\.rs	(?://|/\*)\s*agentdesk-audit: allow-unwrap\b		scripts/audit_state_lint_hardening.py:453
+src/cli/dcserver\.rs	// Write PID/version files\s*$		src/services/legacy_body_census/entry_tests.rs:415
+.*	// port\b	port	.github/workflows/ci-nightly.yml:718
+.*	///(?!/)	clap	scripts/generate_cli_reference.py:233,scripts/generate_cli_reference.py:423
+src/utils/api_limits\.rs	// audit-allow: limit_clamp_helper_definition\b		scripts/audit_maintainability/checks/limit_clamp_duplication.py:54
