@@ -453,3 +453,51 @@ async fn restart_confirms_first_post_minted_below_floor_in_same_millisecond() {
     assert_eq!(receipts[0].message, posted);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
 }
+
+#[tokio::test]
+async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millisecond() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(&"long answer\n".repeat(400));
+    assert!(plan.body.len() > 1);
+    let wire = Wire::default();
+    let millisecond = 1_700_000_000_000_u64 << 22;
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    *wire.minted.lock().unwrap() = Some(id(millisecond | 5));
+    for _ in 0..3 {
+        assert_eq!(
+            replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+            Progress::More
+        );
+    }
+    assert_eq!(replay.journal.state().receipts.len(), 1);
+    let posted = id(millisecond | 3);
+    *wire.minted.lock().unwrap() = Some(posted);
+    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    drop(replay);
+    drop(store);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    let receipts = &replay.journal.state().receipts;
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[1].message, posted);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 2);
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
+}
