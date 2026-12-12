@@ -92,8 +92,8 @@ impl RoutineDiscordLogger {
         let status = self
             .log_actionable_to_routine_target_with_ttl(
                 thread_store,
-                Some(&routine.id),
-                Some(&routine.name),
+                &routine.id,
+                &routine.name,
                 routine.agent_id.as_deref(),
                 saved_thread,
                 CONSECUTIVE_FAILURES_REASON_CODE,
