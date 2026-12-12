@@ -148,22 +148,21 @@ def use_paths(tree: str, prefix: str = "") -> list[tuple[str, str]]:
 
 
 def calls(path: Path, text: str) -> list[str]:
-    imports = []
+    imports: dict[str, list[tuple[str, list[str]]]] = {}
     for match in re.finditer(r"\buse\s+([^;]+);", text):
         module = module_path(path, text, match.start())
         for target, alias in use_paths(match.group(1)):
-            imports.append((alias, absolute(target, module), module))
-    aliases = {alias for alias, _, _ in imports}
+            imports.setdefault(alias, []).append((absolute(target, module), module))
     local_functions = set(re.findall(r"\bfn\s+(\w+)\s*\(", text))
     result = []
     for match in CALL.finditer(text):
         name = compact(match.group(1)).replace(".lock", "::lock")
         first, *rest = name.split("::")
-        if not any(word in name for word in ("shared_test_env_lock", "set_path", "set_value", "set_agentdesk_root_for_test", "lock_test_env", "lock_env_then_runtime", "TestRuntimeRootGuard", "TEST_ENV_LOCK")) and first not in aliases:
+        if not any(word in name for word in ("shared_test_env_lock", "set_path", "set_value", "set_agentdesk_root_for_test", "lock_test_env", "lock_env_then_runtime", "TestRuntimeRootGuard", "TEST_ENV_LOCK")) and first not in imports:
             continue
         module = module_path(path, text, match.start())
-        choices = [(target, scope) for alias, target, scope in imports
-                   if alias == first and module[:len(scope)] == scope]
+        choices = [(target, scope) for target, scope in imports.get(first, ())
+                   if module[:len(scope)] == scope]
         if choices and first not in local_functions:
             target, _ = max(choices, key=lambda item: len(item[1]))
             result.append("::".join([target, *rest]))
