@@ -14,11 +14,6 @@
 //    sync callbacks and we do not want to block the tokio runtime threads
 //    on the FS event channel. The forwarding is `mpsc::Sender<()>` →
 //    `Notify::notify_waiters` on the tokio side.
-//  * We watch the **parent directory** in `NonRecursive` mode and filter
-//    by file_name. This matches the pattern already battle-tested in
-//    `mcp_credential_watcher.rs:344-410` and survives atomic-rename /
-//    inode-replacement (rotation via `RotatingJsonlWriter`), which a
-//    direct watch on the file path would not.
 //  * Spurious wake-ups are explicitly allowed: a caller that wakes up
 //    early and reads no new bytes simply re-arms its `Notify` and sleeps
 //    again. This is the same shape as a condition variable's "wait until
@@ -50,12 +45,6 @@ pub struct JsonlWatcher {
 }
 
 impl JsonlWatcher {
-    /// Spawn a new watcher for `path`. Returns immediately even if the
-    /// path's parent does not yet exist — the OS thread retries every
-    /// 5 seconds until the parent appears (this matches the pattern in
-    /// `mcp_credential_watcher.rs:411-423`). On any setup failure we log
-    /// and return a Notify that simply never fires; the watcher loop's
-    /// fallback sleep is the safety net.
     pub(in crate::services::discord) fn spawn(path: PathBuf) -> Arc<Self> {
         let notify = Arc::new(Notify::new());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));

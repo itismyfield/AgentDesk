@@ -62,7 +62,7 @@ pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
 pub use github_settings::GitHubConfig;
 pub use kanban_review::{KanbanConfig, ReviewConfig};
-pub use mcp_values::{McpConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
+pub use mcp_values::{McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use onboarding::OnboardingConfig;
 pub use peer_filter::PeerFilterMode;
 pub use policy_settings::PoliciesConfig;
@@ -152,8 +152,6 @@ pub struct Config {
     pub onboarding: OnboardingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryConfig>,
-    #[serde(default, skip_serializing_if = "McpConfig::is_default")]
-    pub mcp: McpConfig,
     #[serde(
         default,
         skip_serializing_if = "PromptManifestRetentionConfig::is_default"
@@ -944,7 +942,6 @@ impl Default for Config {
             routines: RoutinesConfig::default(),
             onboarding: OnboardingConfig::default(),
             memory: None,
-            mcp: McpConfig::default(),
             prompt_manifest_retention: PromptManifestRetentionConfig::default(),
             tui_o: None,
             session_hosts: SessionHostsConfig::default(),

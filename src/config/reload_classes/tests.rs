@@ -135,7 +135,6 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ("memory", fields_of::<MemoryConfig>()),
         ("memory.file", fields_of::<FileMemoryConfig>()),
         ("memory.mcp", fields_of::<McpMemoryConfig>()),
-        ("mcp", fields_of::<McpConfig>()),
         (
             "prompt_manifest_retention",
             fields_of::<PromptManifestRetentionConfig>(),

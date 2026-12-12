@@ -293,12 +293,6 @@ memory:
     endpoint: "http://127.0.0.1:8765"
     access_key_env: "MEMENTO_API_KEY"
 
-mcp:
-  # Claude MCP credential/config 파일을 감시해 변경 시 활성 Claude 세션에 /restart 알림을 보냅니다.
-  # 기본값은 watch_credentials=true, credential_notify_dedupe_secs=300입니다. 알림 소음이 크면 조정하세요.
-  watch_credentials: true
-  credential_notify_dedupe_secs: 300
-
 policies:
   dir: "./policies"
   hot_reload: true
