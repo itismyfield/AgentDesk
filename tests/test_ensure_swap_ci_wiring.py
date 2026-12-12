@@ -162,9 +162,9 @@ class SwapStepWiring(unittest.TestCase):
                 events = {**events, "push": push}
             self.assertEqual(events, expected_events, workflow)
             runners = {"rust_build": build_routes("adk-wsl-rust")}
+            self.assertEqual(jobs["test_non_lib"]["runs-on"], "ubuntu-24.04")
             if is_main:
                 self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-24.04")
-                runners["test_non_lib"] = build_routes("adk-wsl-lint")
             else:
                 worker_routes = {
                     "adk-test": ["self-hosted", "linux", "x64", "adk-test"],
