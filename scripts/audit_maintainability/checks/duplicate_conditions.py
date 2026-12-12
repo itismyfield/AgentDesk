@@ -234,12 +234,11 @@ def _normalize(ts, lo, hi, bindings, calls, mode):
                 result.extend(visit(i + 1, i + 2, argument))
                 i += 3
                 continue
-            binding = max((b for b in bindings if b[0] == value and b[1] <= i < b[2]),
-                          key=lambda b: b[1], default=None)
             if (mode != "exact" and token.kind == "code" and value.isidentifier()
                     and (i == start or ts[i - 1].value not in {".", "::"})
                     and (i + 1 == end or ts[i + 1].value != "::")
-                    and binding is not None):
+                    and (binding := max((b for b in bindings if b[0] == value and b[1] <= i < b[2]),
+                                        key=lambda b: b[1], default=None)) is not None):
                 value = local_ids.setdefault(binding, f"$local{len(local_ids)}")
             result.append((token.kind, value))
             i += 1
@@ -261,7 +260,7 @@ def _known_predicates(ts, matched, calls):
 
 def _sites(view, exports, mode):
     path, text, ts, matched, metadata, production, aliases, module = view
-    bindings = _bindings(ts, matched, metadata)
+    bindings = _bindings(ts, matched, metadata) if mode == "normalized" else []
     calls = _accessor_calls(ts, matched, metadata, aliases, module, exports)
     candidates = [(lo, hi, False) for lo, hi in _segments(ts, matched)]
     candidates.extend((lo, hi, True) for lo, hi in _known_predicates(ts, matched, calls))

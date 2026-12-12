@@ -174,20 +174,28 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
         expected = (judge.long_lines(run_id) if step["kind"] == "long"
                     else step["marker"].format(run=run_id))
         text, guid, after_id = step["prompt"].format(run=run_id), None, None
-        result["transmissions"] += 1  # Counted before sending: a refused or unread reply may still have started a turn.
-        if acp is None:
-            input_id = client.send_announce(channel, text)
-        else:
-            guid, after_id = f"agy-e2e-{run_id}-{step['name']}", snowflake_at(wall())
-            input_id = turn_message(send(base, acp["agent"], text, acp["author"], guid, clock() + spec["preflight_s"]),
-                                    channel)
-        result["inputs"][step["name"]] = input_id
-        turn = judge.Turn(step["kind"], expected, input_id, spec["footer_prefix"], guid=guid, after=after_id)
-        observe(turn, client, channel, bot, lease_url, root, last=index == len(spec["turns"]) - 1,
-                deadline=clock() + step["timeout_s"] + (judge.LATE_WINDOW_S if index == len(spec["turns"]) - 1 else 0),
-                local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
-        turns.append((step["name"], turn))
-        result.setdefault("bodies", {})[step["name"]] = sorted(turn.bodies, key=int)
+        result["transmissions"] += 1
+        turn, failure = None, None
+        try:
+            if acp is None:
+                input_id = client.send_announce(channel, text)
+            else:
+                guid, after_id = f"agy-e2e-{run_id}-{step['name']}", snowflake_at(wall())
+                input_id = turn_message(send(base, acp["agent"], text, acp["author"], guid,
+                                             clock() + spec["preflight_s"]), channel)
+            result["inputs"][step["name"]] = input_id
+            turn = judge.Turn(step["kind"], expected, input_id, spec["footer_prefix"], guid=guid, after=after_id)
+            observe(turn, client, channel, bot, lease_url, root, last=index == len(spec["turns"]) - 1,
+                    deadline=clock() + step["timeout_s"] + (judge.LATE_WINDOW_S if index == len(spec["turns"]) - 1 else 0),
+                    local=local, clock=clock, sleep=sleep, poll=spec["poll_s"])
+        except (InstanceError, OSError, ValueError, KeyError, TypeError):
+            failure = "observation_failed" if turn is not None else "send_unconfirmed"
+            result.setdefault("reasons", {}).setdefault(step["name"], []).append(failure)
+        if turn is not None:
+            turns.append((step["name"], turn))
+            result.setdefault("bodies", {})[step["name"]] = sorted(turn.bodies, key=int)
+        if failure is not None:
+            break
     try:
         after = local(base + "/api/health", clock() + spec["judge_s"])["test_instance"]["nonce"]
     except (InstanceError, KeyError, TypeError):

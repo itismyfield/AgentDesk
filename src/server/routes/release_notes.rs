@@ -290,7 +290,7 @@ mod tests {
 
     #[tokio::test]
     async fn release_notes_put_replace_list_get_and_retention_pg() {
-        let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(Some(pool.clone()));
         let today: NaiveDate = sqlx::query_scalar("SELECT CURRENT_DATE")

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("nested_libtest", ROOT / "scripts/ci/nested_libtest.py")
@@ -98,6 +99,14 @@ fn child() {}
         self.assertTrue(any("child absent from inventory" in error for error in N.check(self.root)))
         source.write_text(original.replace("fn parent()", "fn parent_renamed()"))
         self.assertTrue(any("parent absent from inventory" in error for error in N.check(self.root)))
+
+    def test_check_analyzes_each_source_once_and_rereads_on_next_check(self):
+        with mock.patch.object(N, "functions", wraps=N.functions) as analyzed:
+            self.assertEqual(N.check(self.root), [])
+        self.assertEqual(analyzed.call_count, 1)
+        source = self.root / "src/lib.rs"
+        source.write_text(source.read_text().replace('"--exact", "tests::child"', '"--exact", "tests::other"'))
+        self.assertTrue(any("not named by its spawn function" in error for error in N.check(self.root)))
 
     def test_comments_and_raw_prose_are_not_new_spawn_sites(self):
         source = self.root / "src/lib.rs"

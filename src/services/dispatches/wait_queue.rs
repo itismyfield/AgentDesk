@@ -10,9 +10,11 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::sync::{OnceLock, RwLock};
 
-use crate::config::{ClusterConfig, ClusterDispatchRoutingConfig};
+use crate::config::ClusterConfig;
 use crate::db::dispatches::outbox::wait_reason_from_routing_diagnostics;
 use crate::services::dispatches::routing_constraint::{RoutingDispatch, RoutingEngine};
+
+use super::{cluster_default_required_capabilities, effective_required_capabilities};
 
 const DEFAULT_WAKE_LIMIT: i64 = 20;
 const WAKE_UP_HISTORY_LIMIT: usize = 50;
@@ -161,7 +163,7 @@ pub(crate) async fn wake_waiting_dispatch_outbox_pg(
             .ok()
             .flatten();
         let (effective_required, routing_origin) =
-            effective_required_capabilities(dispatch_required.clone(), cluster_default.clone());
+            effective_required_capabilities(dispatch_required.as_ref(), cluster_default.as_ref());
         let route_required = effective_required.clone().unwrap_or_else(|| json!({}));
         let dispatch = RoutingDispatch::new(dispatch_id.clone(), None, effective_required.clone());
         let routing_decision = routing_engine.route(&worker_nodes, &route_required, &dispatch);
@@ -264,37 +266,6 @@ pub(crate) async fn wake_waiting_dispatch_outbox_pg(
         .await
         .map_err(|error| format!("commit dispatch outbox wake tx: {error}"))?;
     Ok(summary)
-}
-
-fn cluster_default_required_capabilities(routing: &ClusterDispatchRoutingConfig) -> Option<Value> {
-    if routing.default_preferred_labels.is_empty() {
-        None
-    } else {
-        Some(json!({
-            "preferred": { "labels": routing.default_preferred_labels.clone() }
-        }))
-    }
-}
-
-fn effective_required_capabilities(
-    dispatch_required: Option<Value>,
-    cluster_default: Option<Value>,
-) -> (Option<Value>, &'static str) {
-    if non_empty_required_capabilities(dispatch_required.as_ref()).is_some() {
-        (dispatch_required, "dispatch")
-    } else if cluster_default.is_some() {
-        (cluster_default, "cluster_default")
-    } else {
-        (None, "none")
-    }
-}
-
-fn non_empty_required_capabilities(required: Option<&Value>) -> Option<&Value> {
-    match required {
-        None | Some(Value::Null) => None,
-        Some(Value::Object(map)) if map.is_empty() => None,
-        Some(required) => Some(required),
-    }
 }
 
 fn wake_diagnostics(
@@ -421,6 +392,51 @@ mod tests {
                 label,
             )
             .await;
+        }
+    }
+
+    #[test]
+    fn dispatch_routing_input_preserves_capabilities_and_origin() {
+        use crate::services::dispatches::{
+            cluster_default_required_capabilities, effective_required_capabilities,
+        };
+
+        let routing = crate::config::ClusterDispatchRoutingConfig {
+            default_preferred_labels: vec!["linux".to_string(), "wsl".to_string()],
+            ..Default::default()
+        };
+        let cluster_default = cluster_default_required_capabilities(&routing);
+        let no_default = cluster_default_required_capabilities(&Default::default());
+        let fallback = Some(json!({"preferred": {"labels": ["linux", "wsl"]}}));
+        let explicit = Some(json!({"providers": ["codex"]}));
+        let array = Some(json!([]));
+        let scalar = Some(json!(false));
+        for (required, default, expected, origin) in [
+            (&explicit, &cluster_default, &explicit, "dispatch"),
+            (&array, &cluster_default, &array, "dispatch"),
+            (&scalar, &cluster_default, &scalar, "dispatch"),
+            (
+                &Some(Value::Null),
+                &cluster_default,
+                &fallback,
+                "cluster_default",
+            ),
+            (
+                &Some(json!({})),
+                &cluster_default,
+                &fallback,
+                "cluster_default",
+            ),
+            (&None, &cluster_default, &fallback, "cluster_default"),
+            (&None, &no_default, &None, "none"),
+        ] {
+            let (selected, source) =
+                effective_required_capabilities(required.as_ref(), default.as_ref());
+            assert_eq!(
+                (selected.as_ref(), source),
+                (expected.as_ref(), origin),
+                "{required:?}"
+            );
         }
     }
 

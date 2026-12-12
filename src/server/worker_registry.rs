@@ -28,9 +28,7 @@ use self::status::{
     LeaderOnlyWorkerEpoch, record_worker_local_terminal_signal, wait_until_leader_or_shutdown,
     wait_until_shutdown,
 };
-pub(crate) use self::status::{
-    leader_only_worker_status_json, rate_limit_sync_active, wait_for_leader_workers,
-};
+pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_active};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BootStepId {

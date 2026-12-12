@@ -3,6 +3,7 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
+use crate::services::session_host;
 
 const CHANNEL: u64 = 1_479_671_301_387_200_000;
 const NONCE: &str = "nonce-before-start-restart";
@@ -29,7 +30,7 @@ impl Fixture {
         let provider = ProviderKind::Claude;
         let name = provider.build_tmux_session_name(&format!("before-start-{tag}"));
         if marked {
-            let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+            let marker = session_host::session_temp_path(&name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, "herdr").unwrap();
         }
@@ -254,7 +255,7 @@ async fn an_unshown_notice_waits_and_a_durable_ack_is_not_shown_again() {
 #[tokio::test(flavor = "current_thread")]
 async fn s3act_b3b_all_receipt_precedes_replay_debt_pg() {
     let mut fixture = Fixture::new("b3b2-replay", false);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     Arc::get_mut(&mut fixture.shared).unwrap().pg_pool = Some(pool.clone());
     fixture.row.full_response = "saved receipt debt".into();

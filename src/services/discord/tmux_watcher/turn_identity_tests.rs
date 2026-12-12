@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::inflight::InflightTurnState;
+use crate::services::session_host;
 
 fn state_for_turn(user_msg_id: u64, tmux_session_name: &str) -> InflightTurnState {
     let mut state = InflightTurnState::new(
@@ -64,7 +65,7 @@ fn no_inflight_offset_key_still_refuses_append_edit_tail_duplicate_4277() {
     let session = "AgentDesk-claude-adk-cc-4277";
     let channel_id = poise::serenity_prelude::ChannelId::new(7_4277);
     let body = "already edited prose tail";
-    let gen_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let gen_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&gen_path).parent().unwrap()).unwrap();
     std::fs::write(&gen_path, b"1").unwrap();
     crate::services::discord::outbound::delivery_record::record_delivered_content_fingerprint(
@@ -99,7 +100,7 @@ fn pending_user_boundary_relays_fingerprint_collision_followup_4714() {
     let session = "AgentDesk-codex-adk-cdx-4714";
     let channel_id = poise::serenity_prelude::ChannelId::new(7_4714);
     let body = "identical answer body";
-    let gen_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let gen_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&gen_path).parent().unwrap()).unwrap();
     std::fs::write(&gen_path, b"1").unwrap();
     // The prior turn was already delivered — its content fingerprint is on record.
@@ -190,7 +191,7 @@ fn watcher_long_chunk_a_range_is_not_stamped_as_replacement_b_4911() {
     let b_user_msg_id = 7_491_220;
     let a_body = "byte-identical long response";
 
-    let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+    let generation_path = session_host::session_temp_path(tmux, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
     std::fs::write(&generation_path, "outgoing-a-g1").unwrap();
     filetime::set_file_mtime(
@@ -294,7 +295,7 @@ fn watcher_legacy_short_and_long_same_generation_reset_reject_delayed_record_491
     let a_user_msg_id = 7_491_310;
     let a_body = "delayed legacy body";
 
-    let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+    let generation_path = session_host::session_temp_path(tmux, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
     std::fs::write(&generation_path, "same-generation").unwrap();
     filetime::set_file_mtime(

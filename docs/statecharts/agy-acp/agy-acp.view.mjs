@@ -30,7 +30,7 @@ const steps = {
   SweepOrphan: "boot kills the old child's process group",
   AgyResponds: "agy answers the prompt (stopReason)",
   AgyDies: "agy exits; stdout EOF fails open prompts",
-  WatchdogKill: "deadline passes; the child's own process group killed",
+  CancelDeadline: "explicit cancel deadline passes; the child's own process group killed",
   ZombieResponse: "late response from the killed child",
   UserStop: "person sends !stop",
   SendCancel: "session/cancel",

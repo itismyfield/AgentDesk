@@ -6,11 +6,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 
-use super::{GhIssue, STALE_CARD_RECONCILE_TIMEOUT_SECS, parse_repo_owner_name};
+use super::{GhIssue, parse_repo_owner_name};
 use crate::db::campaigns::issue_sync::{self, Closer, ClosingEvent, IssueFact, IssueSyncReport};
 use crate::github::GitHubAdapter;
 
 const ISSUE_BATCH_SIZE: usize = 25;
+const ISSUE_LOOKUP_TIMEOUT_SECS: u64 = 30;
 /// A closing event counts as the current closing when it lies this close to `closedAt`.
 const CLOSING_EVENT_TOLERANCE_SECS: i64 = 60;
 
@@ -141,7 +142,7 @@ async fn fetch_issue_batch(
     let output = adapter
         .run_async(
             args,
-            Duration::from_secs(STALE_CARD_RECONCILE_TIMEOUT_SECS),
+            Duration::from_secs(ISSUE_LOOKUP_TIMEOUT_SECS),
             format!("github campaign issue read timed out for {repo}"),
         )
         .await?;

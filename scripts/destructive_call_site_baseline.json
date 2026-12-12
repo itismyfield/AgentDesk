@@ -109,6 +109,7 @@
         "src/services/discord/health/recovery.rs": 1,
         "src/services/discord/health/recovery/watchdog_pass.rs": 1,
         "src/services/discord/health/relay_auto_heal.rs": 1,
+        "src/services/discord/health/relay_state.rs": 1,
         "src/services/discord/inflight/destructive_commit.rs": 1,
         "src/services/discord/inflight_heartbeat_sweeper.rs": 1,
         "src/services/discord/recovery_engine/manual_rebind/mod.rs": 1,
@@ -132,8 +133,7 @@
         "src/services/discord/turn_presence/activity/unbound/watcher_runtime_tests.rs": 1,
         "src/services/discord/watchers/lifecycle/claims.rs": 3,
         "src/services/discord/watchers/lifecycle/restore_legacy_tests.rs": 1,
-        "src/services/discord/watchers/lifecycle/tests.rs": 1,
-        "src/services/engine_runtime/relay_state.rs": 1
+        "src/services/discord/watchers/lifecycle/tests.rs": 1
       }
     },
     "process_kill": {
@@ -283,6 +283,7 @@
         "src/services/memory/memento_writer_guard.rs": 1,
         "src/services/onboarding/mod.rs": 2,
         "src/services/provider_cli/upgrade.rs": 2,
+        "src/services/session_host/herdr/policy/durable.rs": 1,
         "src/services/stream_json_cli/child_ownership/unix.rs": 1,
         "src/services/tmux_common.rs": 7,
         "src/services/tmux_common/spawn_markers.rs": 3,

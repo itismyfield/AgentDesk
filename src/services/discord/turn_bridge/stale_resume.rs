@@ -47,6 +47,7 @@ pub(super) fn contains_stale_resume_error_text(text: &str) -> bool {
         "no conversation found",
         "error: no conversation",
         "conversation not found",
+        "can't be resumed",
         // Generic / codex resume-target-gone phrases — tight enough that
         // codex internals don't false-match.
         "could not find session",
@@ -152,6 +153,9 @@ mod tests {
             "error: no conversation matching that id"
         ));
         assert!(contains_stale_resume_error_text("Conversation not found."));
+        assert!(contains_stale_resume_error_text(
+            "This session was started in Code Mode and can't be resumed without it."
+        ));
     }
 
     #[test]

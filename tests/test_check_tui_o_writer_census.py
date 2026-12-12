@@ -8,6 +8,7 @@ gate still sees that regression.
 from __future__ import annotations
 
 import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -396,9 +397,16 @@ pub fn deliver(ch: u64) {{
         self.assertTrue(ok, message)
         self.assertIn("1 rows deferred", message)
 
-    def test_real_tree_passes(self) -> None:
-        ok, message = census.check(ROOT)
-        self.assertTrue(ok, message)
+    def test_watcher_source_omits_retired_yield_wrapper(self) -> None:
+        classifier = census._load_classifier()
+        state = classifier.StripState()
+        source = ROOT / "src/services/discord/tmux.rs"
+        wrapper_lines = [
+            number
+            for number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1)
+            if re.search(r"\brestored_watcher_should_yield\b", classifier.strip_line(line, state))
+        ]
+        self.assertEqual(wrapper_lines, [], f"Retired yield wrapper in {source}")
 
 
 class FlipReadinessTests(unittest.TestCase):

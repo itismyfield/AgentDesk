@@ -174,9 +174,9 @@ impl Registry {
                 Ok(())
             },
             |snapshot, ()| {
-                let current = settlement_mut(snapshot, namespace, &ticket.key)?;
-                let first = !current.cleanup_complete;
-                current.cleanup_complete = true;
+                let first = with_settlement(snapshot, namespace, &ticket.key, |current| {
+                    !std::mem::replace(&mut current.cleanup_complete, true)
+                })?;
                 snapshot.version = 3;
                 Ok(first)
             },
@@ -370,13 +370,14 @@ impl Registry {
                 Ok((control_intent, outcome))
             },
             |state, (control_intent, outcome)| {
-                let native = settlement_mut(state, namespace, &ticket.key)?;
-                if let Some(control_intent) = control_intent {
-                    native.extra.insert("control_intent".into(), control_intent);
-                }
-                if let Some(outcome) = outcome {
-                    native.outcome = Some(outcome);
-                }
+                with_settlement(state, namespace, &ticket.key, |native| {
+                    if let Some(control_intent) = control_intent {
+                        native.extra.insert("control_intent".into(), control_intent);
+                    }
+                    if let Some(outcome) = outcome {
+                        native.outcome = Some(outcome);
+                    }
+                })?;
                 state.version = 3;
                 Ok(())
             },
@@ -398,34 +399,34 @@ impl Registry {
             let checked = check(cached.state().ok_or("history cache unavailable")?)?;
             let context = AtomicWriteContext::new("injected_frames_v2");
             let state = cached.state_mut().ok_or("history cache unavailable")?;
-            let encoded = apply(state, checked).and_then(|result| {
+            let applied = apply(state, checked).and_then(|result| {
                 if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err("history encoding failed".to_string());
                 }
-                Ok((result, state.encode()?))
+                Ok((result, cached.changed()?))
             });
-            let (result, candidate) = match encoded {
+            let (result, shape) = match applied {
                 Ok(value) => value,
                 Err(error) => {
                     cached.clear();
                     return Err(error);
                 }
             };
-            if cached.raw() == Some(candidate.as_str()) {
+            let Some(shape) = shape else {
                 cached.measure();
                 self.confirm_native_durability()?;
                 return Ok(result);
-            }
-            match durable_publish::critical_publish_status(&self.path, &candidate, context) {
-                Ok(FlushStatus::Flushed) => {
-                    cached.published(candidate)?;
+            };
+            match cached.publish(&self.path, context) {
+                Ok((FlushStatus::Flushed, candidate)) => {
+                    cached.published(candidate, shape)?;
                     self.note_confirmed();
                     Ok(result)
                 }
                 status => {
-                    let old = cached.take_raw();
-                    if status.is_ok() {
-                        *pending = old.map(|raw| (raw, candidate));
+                    let old = cached.take_digest();
+                    if let Ok((_, candidate)) = status {
+                        *pending = old.map(|old| (old, candidate));
                     }
                     Err(PUBLICATION_UNCONFIRMED.into())
                 }
@@ -511,29 +512,42 @@ fn check_not_sent(state: &Snapshot, namespace: &str, ticket: &Ticket) -> Result<
 }
 
 fn mark_not_sent(state: &mut Snapshot, namespace: &str, ticket: &Ticket) -> Result<(), String> {
-    let native = settlement_mut(state, namespace, &ticket.key)?;
-    native.extra.insert("not_sent".into(), Value::Bool(true));
+    with_settlement(state, namespace, &ticket.key, |native| {
+        native.extra.insert("not_sent".into(), Value::Bool(true));
+    })?;
     state.version = 3;
     Ok(())
 }
 
-fn settlement_mut<'a>(
-    state: &'a mut Snapshot,
+fn with_settlement<T>(
+    state: &mut Snapshot,
     namespace: &str,
     key: &Value,
-) -> Result<&'a mut Settlement, String> {
-    state
-        .live
-        .iter_mut()
-        .map(|b| &mut b.registration)
-        .chain(state.planned.iter_mut())
-        .chain(state.passive.iter_mut().filter_map(|p| {
-            p.encoded = None;
-            p.registration.as_mut()
-        }))
-        .find(|r| r.namespace == namespace && r.key == *key)
-        .and_then(|r| r.native_settlement.as_mut())
-        .ok_or_else(|| "native control registration missing".into())
+    apply: impl FnOnce(&mut Settlement) -> T,
+) -> Result<T, String> {
+    let missing = "native control registration missing";
+    if let Some(at) = state.live.find(namespace, key) {
+        let mut bound = state.live.item_mut(at);
+        return Ok(apply(
+            bound
+                .registration
+                .native_settlement
+                .as_mut()
+                .ok_or(missing)?,
+        ));
+    }
+    if let Some(at) = state.planned.find(namespace, key) {
+        let mut registration = state.planned.item_mut(at);
+        return Ok(apply(
+            registration.native_settlement.as_mut().ok_or(missing)?,
+        ));
+    }
+    let at = state.passive.find(namespace, key).ok_or(missing)?;
+    let mut passive = state.passive.item_mut(at);
+    let registration = passive.registration.as_mut().ok_or(missing)?;
+    Ok(apply(
+        registration.native_settlement.as_mut().ok_or(missing)?,
+    ))
 }
 
 fn try_mutex<'a, 'b, T>(

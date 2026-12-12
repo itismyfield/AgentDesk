@@ -825,59 +825,6 @@ class GatewayReadyTest(unittest.TestCase):
         self.assertIn("startup recovery not finished", lines[-1])
 
 
-# The saved pending queue is drained and retains only settled metadata.
-QUEUE_V2_SETTLED = FIXTURES / "saved/pending-queue-v2-settled-20261102T0952.json"
-
-
-class RuntimeQueueWaitingInputs(unittest.TestCase):
-    """A V2 queue file is busy only while it holds a queued, head or retained input."""
-    CHANNEL = "900000000008476294"  # synthetic; the file name and the lookup must name one channel
-
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.target = self.root / f"discord_pending_queue/claude/discord_c2adc5461e12b989/{self.CHANNEL}.json"
-        self.target.parent.mkdir(parents=True)
-        self.snapshot = json.loads(QUEUE_V2_SETTLED.read_text(encoding="utf-8"))
-
-    def violations(self, payload):
-        self.target.write_text(json.dumps(payload), encoding="utf-8")
-        return driver._runtime_queue_violations(  # noqa: SLF001
-            runtime_root=self.root, provider="claude", channel_id=self.CHANNEL)
-
-    def test_drained_v2_file_with_settled_metadata_is_not_waiting(self):
-        self.assertTrue(self.target.stem == self.CHANNEL, "queue file stem is not the synthetic channel")
-        self.assertEqual(self.violations(self.snapshot), [])
-
-    def test_each_waiting_input_kind_is_still_nonempty(self):
-        attempt = {"identity": {"primary": 1}, "original": {"message_id": 1}, "phase": {"kind": "prepared"}}
-        for key, value in (("items", [{"message_id": 1}]), ("head_injection", attempt),
-                           ("retained_inputs", [{"input": attempt, "reason": "composer_refused"}])):
-            with self.subTest(key=key):
-                self.assertEqual(len(self.violations({**self.snapshot, key: value})), 1)
-        unsettled = [{**self.snapshot["admission_binds"][0], "at": {"kind": "attempt"}}]
-        self.assertEqual(len(self.violations({**self.snapshot, "admission_binds": unsettled})), 1)
-        # A queued bind waits only through its item; without one it is what a cleared queue leaves (#7796).
-        cleared = [{**self.snapshot["admission_binds"][0], "at": {"kind": "queued", "index": 0, "item": "d"}}]
-        self.assertEqual(self.violations({**self.snapshot, "admission_binds": cleared}), [])
-
-    def test_unknown_shapes_stay_nonempty(self):
-        unknown = {
-            "newer version": {**self.snapshot, "version": 3},
-            "unknown field": {**self.snapshot, "pending_handoff": []},
-            "missing items": {k: v for k, v in self.snapshot.items() if k != "items"},
-            "items not a list": {**self.snapshot, "items": {}},
-            "head not an object": {**self.snapshot, "head_injection": "x"},
-            "boolean version": {**self.snapshot, "version": True},
-            "binds not a list": {**self.snapshot, "admission_binds": {}},
-            "bind without at": {**self.snapshot, "admission_binds": [{"receipt": "r"}]},
-        }
-        for name, payload in unknown.items():
-            with self.subTest(shape=name):
-                self.assertEqual(len(self.violations(payload)), 1)
-        self.assertEqual(len(self.violations([{"message_id": 1}])), 1)
-        self.assertEqual(self.violations([]), [])
-
-
 class CellResetTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -902,6 +849,9 @@ class CellResetTest(unittest.TestCase):
             for provider, channel in (("claude", 222), ("codex", 333))
         }
         self.inflight = {"222": True, "333": True}
+        self.queue_holds_input = {"222": False, "333": False}
+        self.absent_mailboxes = set()
+        self.persisted_queues = {"claude": {}, "codex": {}}
         self.sessions = []
         self.cleared = set()
         self.calls = []
@@ -953,9 +903,11 @@ class CellResetTest(unittest.TestCase):
                         {"provider": provider, "channel_id": channel,
                          "agent_turn_status": "active" if fixture.identities[provider] else "idle",
                          "has_cancel_token": fixture.identities[provider] is not None,
-                         "inflight_state_present": fixture.inflight[channel], "queue_depth": 0}
+                         "inflight_state_present": fixture.inflight[channel], "queue_depth": 0,
+                         "queue_holds_input": fixture.queue_holds_input[channel]}
                         for provider, channel in (("claude", "222"), ("codex", "333"))
-                    ]})
+                        if channel not in fixture.absent_mailboxes
+                    ], "persisted_queues": fixture.persisted_queues})
                 elif self.path == "/api/sessions":
                     self.reply({"sessions": fixture.sessions})
                 elif "/messages?" in self.path:
@@ -1031,15 +983,27 @@ class CellResetTest(unittest.TestCase):
         for action in ("allowlist", "inspect", "identity", "release", "!clear", "ack"):
             self.assertIn(action, self.output.getvalue())
 
-    def test_settled_v2_queue_metadata_leaves_preflight_idle_but_a_waiting_input_does_not(self):
+    def test_preflight_consumes_target_mailbox_queue_verdict(self):
         self.reset("claude-tui", "222")
-        target = self.root / "discord_pending_queue/claude/discord_fixture/222.json"
-        target.parent.mkdir(parents=True)
-        snapshot = json.loads(QUEUE_V2_SETTLED.read_text(encoding="utf-8"))
-        target.write_text(json.dumps(snapshot), encoding="utf-8")
-        self.assertEqual(self.preflight("claude-tui", "222"), 0, self.output.getvalue())
-        target.write_text(json.dumps({**snapshot, "items": [{"message_id": 1}]}), encoding="utf-8")
-        self.assertEqual(self.preflight("claude-tui", "222"), 1)
+        self.queue_holds_input["333"] = True
+        for verdict, expected_rc in ((False, 0), (True, 1), (None, 2)):
+            with self.subTest(verdict=verdict):
+                self.queue_holds_input["222"] = verdict
+                self.assertEqual(self.preflight("claude-tui", "222"), expected_rc, self.output.getvalue())
+        self.assertIn("queue_holds_input=true", self.output.getvalue())
+        self.assertIn("queue_holds_input unavailable", self.output.getvalue())
+        self.absent_mailboxes.add("222")
+        pending = self.root / "discord_pending_queue" / "claude" / "fixture" / "222.json"
+        pending.parent.mkdir(parents=True)
+        pending.write_text('{"version": 2, "items": [{"message_id": 1}]}', encoding="utf-8")
+        for persisted, expected_rc in (({}, 0), ({"222": False}, 0), ({"222": True}, 1), ({"222": None}, 2)):
+            with self.subTest(persisted=persisted):
+                self.persisted_queues["claude"] = persisted
+                self.assertEqual(self.preflight("claude-tui", "222"), expected_rc, self.output.getvalue())
+        del self.persisted_queues["claude"]
+        self.assertEqual(self.preflight("claude-tui", "222"), 2, self.output.getvalue())
+        self.assertIn("persisted_queues claude:222 holds_input=true", self.output.getvalue())
+        self.assertIn("persisted_queues verdict unavailable", self.output.getvalue())
 
     def test_outside_allowlist_refused_without_any_http(self):
         self.identities["claude"]["channel_id"] = 999
@@ -1268,7 +1232,7 @@ POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY=$fixture/detail.json
 POST_DEPLOY_SMOKE_SESSIONS_BODY=$fixture/sessions.json
 POST_DEPLOY_SMOKE_EVIDENCE=$fixture/evidence.log
 POST_DEPLOY_SMOKE_STAMP=fixture; POST_DEPLOY_SMOKE_TMP_DIR=$fixture
-POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S=120; POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
+POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
 POST_DEPLOY_SMOKE_E35_DEADLINE_S=900; POST_DEPLOY_SMOKE_LOG_PATH=$ADK_REL/logs/dcserver.stdout.log
 POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096; POST_DEPLOY_SMOKE_TURN_COVERAGE=''
 POST_DEPLOY_SMOKE_GATEWAY_READY_S=120; POST_DEPLOY_SMOKE_RELAY_PATH=''

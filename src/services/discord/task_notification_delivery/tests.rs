@@ -396,7 +396,7 @@ fn promotion_event(session_key: &str, task_id: &str) -> TaskCardEvent {
 
 #[tokio::test]
 async fn pane_first_then_uuid_replay_backfills_semantic_delivery_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_pane_uuid_replay_4295",
         "pane-first task card replay fingerprint backfill",
     )
@@ -491,7 +491,7 @@ async fn pane_first_then_uuid_replay_backfills_semantic_delivery_pg() {
 
 #[tokio::test]
 async fn promotion_first_edit_then_new_completion_preserves_original_replay_hash_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_promotion_edit_replay_4295",
         "promotion-first edited task card replay hash",
     )
@@ -598,7 +598,7 @@ async fn promotion_first_edit_then_new_completion_preserves_original_replay_hash
 
 #[tokio::test]
 async fn durable_terminal_identity_suppresses_restart_compaction_exact_replay_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_exact_replay_4295",
         "task card restart compaction exact replay guard",
     )
@@ -672,7 +672,7 @@ async fn durable_terminal_identity_suppresses_restart_compaction_exact_replay_pg
 
 #[tokio::test]
 async fn concurrent_new_completions_advance_distinct_revisions_and_nonces_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_concurrent_followup_4295",
         "concurrent new terminal completions use distinct nonces",
     )
@@ -815,7 +815,7 @@ fn malformed_subagent_still_has_safe_durable_identity_and_card() {
 
 #[tokio::test]
 async fn resumed_card_nonce_keeps_the_payload_that_crossed_the_post_boundary_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_payload_drift_4446",
         "task card nonce payload must stay immutable after POST begins",
     )
@@ -995,7 +995,7 @@ async fn unavailable_pinned_bot_releases_lease_for_immediate_retry() {
 
 #[tokio::test]
 async fn concurrent_ensure_card_unique_winner_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_4055",
         "task notification card concurrency",
     )
@@ -1042,7 +1042,7 @@ async fn concurrent_ensure_card_unique_winner_pg() {
 
 #[tokio::test]
 async fn durable_response_fence_is_exact_and_survives_stale_ownership_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_fence_4055",
         "task response durable fallback fence",
     )
@@ -1240,7 +1240,7 @@ async fn durable_response_fence_is_exact_and_survives_stale_ownership_pg() {
 
 #[tokio::test]
 async fn watcher_fallback_turn_key_resumes_sink_primary_key_without_second_row_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_alias_4055",
         "sink primary to watcher fallback response identity",
     )
@@ -1333,7 +1333,7 @@ async fn watcher_fallback_turn_key_resumes_sink_primary_key_without_second_row_p
 
 #[tokio::test]
 async fn recently_delivered_watcher_blocks_a_divergent_late_sink_alias_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_delivered_cross_actor_4446",
         "delayed counter-actor convergence after delivery",
     )
@@ -1420,7 +1420,7 @@ async fn recently_delivered_watcher_blocks_a_divergent_late_sink_alias_pg() {
 
 #[tokio::test]
 async fn response_chunk_journal_preserves_confirmed_prefix_and_rejects_payload_drift_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_response_chunk_prefix_4446",
         "durable response chunk confirmed prefix",
     )
@@ -1530,7 +1530,7 @@ async fn recent_post_ack_loss_retries_same_nonce_without_second_physical_message
 
 #[tokio::test]
 async fn delayed_first_chunk_does_not_age_a_later_unattempted_chunk_outside_nonce_authority_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_response_chunk_delayed_prefix_4446",
         "delayed response prefix must not age later chunks",
     )
@@ -1577,7 +1577,7 @@ async fn delayed_first_chunk_does_not_age_a_later_unattempted_chunk_outside_nonc
 
 #[tokio::test]
 async fn expiring_nonce_takeover_reconciles_history_instead_of_reposting_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_response_chunk_expiring_nonce_4446",
         "expiring nonce response takeover",
     )
@@ -1670,7 +1670,7 @@ async fn expiring_nonce_takeover_reconciles_history_instead_of_reposting_pg() {
 
 #[tokio::test]
 async fn repeated_replacement_deletion_reaches_generation_three_with_bounded_repair_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_response_chunk_repeated_card_delete_4446",
         "bounded repeated task card replacement",
     )
@@ -1797,7 +1797,7 @@ async fn repeated_replacement_deletion_reaches_generation_three_with_bounded_rep
 
 #[tokio::test]
 async fn old_posting_chunk_with_bounded_history_ambiguity_fails_closed_and_backs_off_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_response_chunk_ambiguous_4446",
         "bounded ambiguous response history",
     )
@@ -2082,7 +2082,7 @@ async fn old_posting_chunk_with_bounded_history_ambiguity_fails_closed_and_backs
 
 #[tokio::test]
 async fn response_chunk_store_outage_remains_transient_and_never_posts_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_response_chunk_store_outage_4446",
         "response chunk store outage classification",
     )
@@ -2136,7 +2136,7 @@ async fn response_chunk_store_outage_remains_transient_and_never_posts_pg() {
 
 #[tokio::test]
 async fn response_chunk_journal_is_cascade_pruned_with_bounded_response_retention_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_response_chunk_retention_4446",
         "bounded response chunk retention",
     )
@@ -2307,7 +2307,7 @@ async fn response_chunk_journal_is_cascade_pruned_with_bounded_response_retentio
 
 #[tokio::test]
 async fn sent_response_claim_never_reopens_post_authority_after_lease_expiry_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_sent_4055",
         "sent but uncommitted task response fence",
     )
@@ -2388,7 +2388,7 @@ async fn sent_response_claim_never_reopens_post_authority_after_lease_expiry_pg(
 
 #[tokio::test]
 async fn response_card_rebind_requires_exact_owner_token_and_old_card_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_rebind_4055",
         "exact task response card rebind",
     )
@@ -2461,7 +2461,7 @@ async fn response_card_rebind_requires_exact_owner_token_and_old_card_pg() {
 
 #[tokio::test]
 async fn replacement_card_cannot_partition_active_response_authority_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_replacement_partition_4446",
         "replacement card shares the active event fence",
     )
@@ -2530,7 +2530,7 @@ async fn replacement_card_cannot_partition_active_response_authority_pg() {
 
 #[tokio::test]
 async fn concurrent_response_claims_elect_one_physical_delivery_owner_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_concurrent_4055",
         "concurrent task response ownership",
     )
@@ -2586,7 +2586,7 @@ async fn concurrent_response_claims_elect_one_physical_delivery_owner_pg() {
 
 #[tokio::test]
 async fn active_first_turn_cannot_consume_a_distinct_later_sink_turn_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_active_sequential_4446",
         "active first turn does not consume a later turn",
     )
@@ -2717,7 +2717,7 @@ async fn active_first_turn_cannot_consume_a_distinct_later_sink_turn_pg() {
 
 #[tokio::test]
 async fn rotated_turn_cannot_consume_a_later_reused_numeric_start_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_rotation_epoch_4446",
         "rotated tombstone cannot alias a later numeric start",
     )
@@ -2793,7 +2793,7 @@ async fn rotated_turn_cannot_consume_a_later_reused_numeric_start_pg() {
 
 #[tokio::test]
 async fn divergent_turn_without_monotonic_coordinates_quarantines_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_response_unknown_coordinates_4446",
         "unknown divergent turn coordinates fail closed",
     )
@@ -2874,7 +2874,7 @@ async fn divergent_turn_without_monotonic_coordinates_quarantines_pg() {
 
 #[tokio::test]
 async fn bigint_update_count_above_u32_max_remains_claimable_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_bigint_4055",
         "task notification card bigint update count",
     )
@@ -2939,7 +2939,7 @@ async fn bigint_update_count_above_u32_max_remains_claimable_pg() {
 
 #[tokio::test]
 async fn old_restart_after_card_post_reconciles_history_without_nonce_replay_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_restart_4055",
         "task notification card old restart history recovery",
     )
@@ -3008,7 +3008,7 @@ async fn old_restart_after_card_post_reconciles_history_without_nonce_replay_pg(
 
 #[tokio::test]
 async fn old_card_post_boundary_without_history_fails_closed_without_repost_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_task_card_old_ambiguous_4055",
         "old task card POST boundary without history proof",
     )

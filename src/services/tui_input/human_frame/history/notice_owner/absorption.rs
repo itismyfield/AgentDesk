@@ -57,8 +57,8 @@ pub(super) fn collect(
         let Some((digest, owner)) = by_range.get(&range) else {
             continue;
         };
-        let raw_hash: [u8; 32] = Sha256::digest(evidence.raw_record()).into();
-        if *digest != raw_hash || blocked.iter().any(|(hash, _)| hashes.contains(hash)) {
+        if digest != evidence.raw_sha256() || blocked.iter().any(|(hash, _)| hashes.contains(hash))
+        {
             continue;
         }
         let prior = entries
