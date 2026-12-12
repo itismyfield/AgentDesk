@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
@@ -13,18 +14,6 @@ import cargo_test_filters as F
 
 
 class CargoTestFilters(unittest.TestCase):
-    def findings(self, workflow: str, old: str, new: str) -> list[str]:
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            for relative in F.WORKFLOWS:
-                (root / relative).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / relative, root / relative)
-            path = root / workflow
-            text = path.read_text(encoding="utf-8")
-            self.assertIn(old, text)
-            path.write_text(text.replace(old, new, 1), encoding="utf-8")
-            return F.findings(root)
-
     def test_checked_in_workflows_run_whole_targets(self) -> None:
         self.assertEqual(F.findings(ROOT), [])
 
@@ -44,12 +33,25 @@ class CargoTestFilters(unittest.TestCase):
              "\n          " + nightly_cmd.replace("--skip _pg --skip pg_ --skip postgres", '"${SKIP_ARGS[@]}"'),
              "SKIP_ARGS"),
         )
+        copies = self.enterContext(mock.patch.object(shutil, "copy2", wraps=shutil.copy2))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for relative in F.WORKFLOWS:
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, root / relative)
         for label, workflow, old, new, word in cases:
             with self.subTest(label=label):
-                errors = self.findings(workflow, old, new)
+                path = root / workflow
+                text = path.read_text(encoding="utf-8")
+                self.assertIn(old, text)
+                try:
+                    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+                    errors = F.findings(root)
+                finally:
+                    path.write_text(text, encoding="utf-8")
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn(workflow, errors[0])
                 self.assertIn(word, errors[0])
+        self.assertEqual(copies.call_count, 3)
 
     def test_values_libtest_options_and_the_allowed_doctest_are_not_filters(self) -> None:
         for script in ("cargo test --test e2e -- --test-threads=1 2>&1 | tee log",
