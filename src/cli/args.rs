@@ -667,6 +667,22 @@ mod tests {
     }
 
     #[test]
+    fn retired_offline_session_name_command_is_rejected() {
+        let Err(error) = Cli::try_parse_from([
+            "agentdesk",
+            "show",
+            "session-name",
+            "--channel",
+            "1234567890",
+            "--provider",
+            "codex",
+        ]) else {
+            panic!("the retired offline session name command still parses");
+        };
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
+    }
+
+    #[test]
     fn removed_migrate_subcommand_is_rejected() {
         let Err(error) = Cli::try_parse_from(["agentdesk", "migrate", "openclaw"]) else {
             panic!("migrate must be rejected as an unknown subcommand");
