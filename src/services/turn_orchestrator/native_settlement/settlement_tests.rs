@@ -685,9 +685,15 @@ mod store {
         assert_eq!(phase(&successor, "a"), Some("Keyed"));
     }
 
+    fn drain(file: &std::path::Path) -> serde_json::Value {
+        let raw = std::fs::read(file).unwrap();
+        let mut snapshot: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        snapshot["state"]["migration_drain"].take()
+    }
+
     #[test]
     fn protected_records_over_the_cap_survive_reopen_and_hold_only_admission() {
-        let (_dir, root, _file) = owned_root();
+        let (_dir, root, file) = owned_root();
         let roomy = Budget {
             debt: 300,
             ..Budget::default()
@@ -704,12 +710,98 @@ mod store {
             commit(&mut store, planned("new", 1_000)),
             Err(StoreError::Refused(Refusal::AdmissionHeld))
         );
+        let frozen = drain(&file);
+        assert_eq!(frozen["attempts"].as_array().unwrap().len(), 257);
+        assert_eq!(frozen["inputs"].as_array().unwrap().len(), 257);
+        for event in [
+            planned("sibling", 1),
+            on("k0", Command::BindSource(handle(1))),
+            on("k0", Command::MarkKeyed),
+            SettlementEvent::CloseSource { ordinal: 2 },
+        ] {
+            assert_eq!(
+                commit(&mut store, event),
+                Err(StoreError::Refused(Refusal::AdmissionHeld))
+            );
+        }
+        let failed = Armed::new(&file);
+        assert!(matches!(
+            commit(&mut store, on("k0", Command::MarkNotSent)),
+            Err(StoreError::PublishFailed(_))
+        ));
+        drop(failed);
+        assert_eq!(drain(&file), frozen);
+        assert_eq!(phase(&store, "k0"), Some("Planned"));
         commit(&mut store, on("k0", Command::MarkNotSent)).unwrap();
+        assert!(drain(&file).is_null());
         drop(store);
 
         let store = open(&root, Budget::default()).unwrap();
+        assert!(drain(&file).is_null());
         assert_eq!(phase(&store, "k0"), Some("NotSent"));
         assert!((1..257).all(|input| phase(&store, &format!("k{input}")) == Some("Planned")));
+    }
+
+    #[test]
+    fn migration_drain_reserves_receipts_and_reopens_without_reminting_quota() {
+        let (_dir, root, file) = owned_root();
+        let mut old = open(&root, Budget::default()).unwrap();
+        let src = SourceId {
+            path: "s".repeat(13 << 18),
+            ino: 1,
+        };
+        let wide = SourceHandle {
+            source: src.clone(),
+            ..handle(1)
+        };
+        commit(&mut old, planned("a", 1)).unwrap();
+        commit(&mut old, planned("b", 2)).unwrap();
+        commit(&mut old, on("a", Command::BindSource(wide))).unwrap();
+        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
+        drop(old);
+
+        let budget = Budget { debt: 1, ..Budget::default() };
+        let mut store = open(&root, budget).unwrap();
+        let frozen = drain(&file);
+        assert_eq!(frozen["sources"].as_array().unwrap().len(), 1);
+        let bytes = || std::fs::metadata(&file).unwrap().len();
+        assert!(bytes() < 12 << 20);
+        let row = Receipt {
+            source: src.clone(),
+            ..receipt(1, 20)
+        };
+        commit(&mut store, on("a", Command::RecordReceipt(row))).unwrap();
+        assert!(bytes() > 12 << 20);
+        assert!(bytes() <= frozen["quota"].as_u64().unwrap());
+        assert_eq!(drain(&file), frozen);
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(drain(&file), frozen);
+        assert_eq!(
+            store.settlement().provenance(&src, ReceiptKind::User, 20),
+            Provenance::Attempt(id("a"))
+        );
+        assert_eq!(
+            commit(&mut store, planned("new", 3)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        for command in [executed(20), Command::AckCleanup, Command::Retire] {
+            commit(&mut store, on("a", command)).unwrap();
+        }
+        assert_eq!(drain(&file), frozen);
+        commit(&mut store, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+        assert!(drain(&file).is_null());
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert!(drain(&file).is_null());
+        assert_eq!(
+            store.settlement().provenance(&src, ReceiptKind::User, 20),
+            Provenance::BelowFloor
+        );
+        assert_eq!(phase(&store, "b"), Some("Planned"));
+        commit(&mut store, planned("new", 3)).unwrap();
     }
 
     #[test]
