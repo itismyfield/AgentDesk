@@ -392,6 +392,8 @@ class SweepReuse(Fixture):
         self.prepare_sweep()
         docs, census = self.census_zip()
         self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
+        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+        self.assertEqual(self.invoke("census", census=census), "", self.out.getvalue())
         for kind, original in docs.items():
             carried = json.loads((self.dir / f"legacy-body-census-reused/legacy_body_census-test-{kind}.json").read_text())
             self.assertEqual(carried, {**original, "build_sha": self.LANDED, "ci_run_id": "99",
@@ -405,10 +407,12 @@ class SweepReuse(Fixture):
             with self.subTest(label=label):
                 shutil.rmtree(self.dir / "nextest-reused", ignore_errors=True)
                 self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
+                self.invoke("census", census=census)
                 self.assertFalse((self.dir / "legacy-body-census-reused").exists())
         shutil.rmtree(self.dir / "nextest-reused")
         self.base_tree = "4" * 40
         self.assertEqual(self.invoke("main", census=self.census_zip()[1]), "", self.out.getvalue())
+        self.invoke("census", census=self.census_zip()[1])
         self.assertFalse((self.dir / "legacy-body-census-reused").exists())
 
     def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
@@ -3450,10 +3454,9 @@ class CensusEvidence(Fixture):
         census = {kind: json.loads((directory / f"legacy_body_census-test-{kind}.json").read_text())
                   for kind in ("evidence", "identity")}
         rebound = self.dir / "rebound"
-        rebound.mkdir()
         origin = {"run_id": 7, "sha": self.head, "tree": "1" * 40}
         with mock.patch.dict(os.environ, GITHUB_RUN_ID="99"):
-            self.assertEqual(sweep.rebind_census(census, landed, origin, rebound), rebound)
+            sweep.rebind_census(census, landed, origin, rebound)
         with mock.patch.dict(os.environ, {**environment, "AGENTDESK_CENSUS_EVIDENCE_DIR": str(rebound)}):
             bundle = packaging.census_bundle(self.dir, self.dir / "staging-rebound", landed, False, binary)
         self.assertEqual((bundle["available"], bundle["ci_run_id"], bundle["ci_run_attempt"]), (True, "99", "1"))

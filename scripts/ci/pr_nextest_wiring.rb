@@ -27,7 +27,7 @@ module PrNextestWiring
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   CACHE_LOOKUP_SHA = "8bbee47aaee85b170569b2ebf668143cd114f662c48ddfa0190fe269f19ba629"
-  MAIN_REUSE_JOB_SHA = "d8afaec271c0e3ac0057c5fb9e573fc0e177ee3149ea6bdf51e392f9f4f49fd1"
+  MAIN_REUSE_JOB_SHA = "fdeac8e61ba47ead138b862714df1b3f1160416341005aaba9289e7b05b7bb1c"
 
   def self.proof_upload
     {
