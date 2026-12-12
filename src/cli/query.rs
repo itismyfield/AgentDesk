@@ -442,6 +442,18 @@ mod tests {
     }
 
     #[test]
+    fn url_component_encodes_utf8_and_preserves_unreserved() {
+        use crate::cli::utils::encode_url_component;
+
+        assert_eq!(
+            encode_url_component("한 /+%?#"),
+            "%ED%95%9C%20%2F%2B%25%3F%23"
+        );
+        let unreserved = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+        assert_eq!(encode_url_component(unreserved), unreserved);
+    }
+
+    #[test]
     fn apply_filters_no_filters_returns_input() {
         let items = vec![json!({"status": "a"}), json!({"status": "b"})];
         let out = apply_filters(items.clone(), &[]);
