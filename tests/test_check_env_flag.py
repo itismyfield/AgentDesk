@@ -35,6 +35,20 @@ class EnvFlagGuardTests(unittest.TestCase):
         self.assertEqual(len(guard.sites('fn f() { let raw = std::env::var("FLAG").ok(); let normalized = raw.as_deref(); matches!(normalized, Some("yes")) }')), 1)
         self.assertEqual(len(guard.sites('fn f() { std::env::var("F") == Ok("1") || std::env::var("F") == Ok("1") }')), 2)
 
+    def test_skips_idle_statement_and_keeps_aliased_read_location(self):
+        text = '''fn enabled() -> bool {
+            let idle_marker = 42;
+
+
+            let raw = std::env::var("FLAG").ok();
+            let normalized = raw.as_deref();
+            matches!(normalized, Some("yes"))
+        }'''
+        with patch.object(guard, 'BIND', wraps=guard.BIND) as bindings:
+            sites = guard.sites(text)
+        self.assertEqual(sites, [('enabled', '"FLAG"', 5)])
+        self.assertEqual(sum('idle_marker' in c.args[0] for c in bindings.finditer.call_args_list), 0)
+
     def test_import_aliases_cannot_bypass_the_reader_guard(self):
         for imports, call in [
             ('use std::env::var;', 'var'),
