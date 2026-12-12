@@ -613,6 +613,50 @@ class BaseResolution(GateFixture):
 
 
 class AnalyzerChange(GateFixture):
+    def test_code_hash_matches_individual_git_queries_in_two_processes(self):
+        repo = self.repo()
+
+        def individual_hash(rev):
+            parts = []
+            for path in gate.MEASURING_CODE:
+                if rev is None:
+                    blob = repo.git("hash-object", path) if (repo.root / path).is_file() else "missing"
+                else:
+                    args = ["git", "-C", str(repo.root), "rev-parse", "-q", "--verify", f"{rev}:{path}"]
+                    result = subprocess.run(args, capture_output=True, text=True)
+                    blob = result.stdout.strip() or "missing"
+                parts.append((path, blob))
+            return sha256(provider._json(parts).encode()).hexdigest()
+
+        empty = individual_hash(None)
+        with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as children:
+            self.assertEqual(gate.code_hash(repo.root), empty)
+        children.assert_not_called()
+
+        modified, deleted, added = gate.MEASURING_CODE[1:4]
+        for path in gate.MEASURING_CODE:
+            if path != added:
+                repo.put(path, path)
+        base = repo.commit()
+        repo.put(modified, "working tree")
+        repo.remove(deleted)
+        repo.put(added, "new file")
+        expected = {rev: individual_hash(rev) for rev in (None, base)}
+        with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as children:
+            actual = {rev: gate.code_hash(repo.root, rev) for rev in expected}
+        self.assertEqual(actual, expected)
+        self.assertLessEqual(sum(call.args[0][0] == "git" for call in children.call_args_list), 2)
+
+        for rev, digest in expected.items():
+            count = len(gate.MEASURING_CODE) - 1 if rev is None else len(gate.MEASURING_CODE)
+            row = "0" * len(base) + "\n"
+            for rc, output in ((1, row * count), (0, row * (count - 1)), (0, "bad missing\n" * count)):
+                with self.subTest(rev=rev, rc=rc, output=output[:12]), mock.patch.object(
+                        subprocess, "run", wraps=subprocess.run) as run:
+                    failure = subprocess.CompletedProcess(["git"], rc, output, "")
+                    run.side_effect = [failure] + [mock.DEFAULT] * count
+                    self.assertEqual(gate.code_hash(repo.root, rev), digest)
+
     def test_measuring_code_change_that_moves_reverse_debt_needs_approval(self):
         repo = self.repo()
         scripts = repo.root / "scripts"

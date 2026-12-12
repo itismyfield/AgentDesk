@@ -163,6 +163,37 @@ class SourceTreeStabilityTests(SourceTreeFixture):
         for rel in ("src/lib.rs", "src/reader.rs", "src/config/alpha.rs"):
             self.assertEqual(reads.count((self.root / rel).resolve()), 1, rel)
 
+    def test_read_patterns_only_scan_env_candidates(self) -> None:
+        self.write("src/unrelated.rs", "const _: u8 = 0;\n" * 4096)
+        self.write("src/gated.rs", '#[cfg(test)] fn hidden() { env::var("HIDDEN"); }\n')
+        self.write("src/names.rs", 'pub const MODE_ENV: &str = "ADK_MODE";\n')
+        self.write("src/consumer.rs", 'fn read() {\n    env::var(crate::names::MODE_ENV);\n    env::var("HOME");\n}\n')
+        self.write("src/flags.rs", 'fn flags() {\n    env_flag(crate::names::MODE_ENV, false);\n    env_flag("ADK_FLAG", true);\n}\n')
+        self.write("src/log.rs", 'fn log() {\n    EnvFilter::from_default_env();\n    EnvFilter::try_from_env("ADK_LOG");\n}\n')
+        patterns = (
+            "_LITERAL_READ_RE", "_CONST_READ_RE", "_HELPER_READ_RE",
+            "_HELPER_CONST_READ_RE", "_ENV_FILTER_DEFAULT_RE", "_ENV_FILTER_NAMED_RE",
+        )
+        readers = {name: mock.Mock(wraps=getattr(gen, name)) for name in patterns}
+        sources = {}
+        files = gen.production_rust_files(sources)
+        self.assertIn(self.root / "src/unrelated.rs", files)
+        with mock.patch.multiple(gen, **readers):
+            variables = gen.collect_variables(files, sources)
+        for name, reader in readers.items():
+            calls = reader.finditer.call_args_list
+            self.assertTrue(calls, name)
+            self.assertEqual(sum("env" not in call.args[0] for call in calls), 0, name)
+        self.assertEqual(variables["ADK_MODE"].sites, [
+            gen.Site("src/consumer.rs", 2, "read"),
+            gen.Site("src/flags.rs", 2, "helper"),
+            gen.Site("src/names.rs", 1, "const"),
+        ])
+        self.assertEqual(variables["HOME"].sites, [gen.Site("src/consumer.rs", 3, "read")])
+        self.assertEqual(variables["ADK_FLAG"].sites, [gen.Site("src/flags.rs", 3, "helper")])
+        self.assertEqual(variables["RUST_LOG"].sites, [gen.Site("src/log.rs", 2, "helper")])
+        self.assertEqual(variables["ADK_LOG"].sites, [gen.Site("src/log.rs", 3, "helper")])
+
     def test_named_helper_argument_records_the_reader_file(self) -> None:
         self.write("src/names.rs", 'pub const FLAG_ENV: &str = "AGENTDESK_DYNAMIC";')
         self.write("src/consumer.rs", 'fn read() -> bool { crate::utils::env_flag(FLAG_ENV, false) }')
