@@ -54,11 +54,11 @@ pub use decision::{
 };
 pub use message::DiscordOutboundMessage;
 pub use policy::DiscordOutboundPolicy;
-pub(super) use transport::parse_channel_id;
 pub use transport::{
     HttpOutboundClient, OutboundDedupClaim, OutboundDedupReservation, OutboundDedupWait,
     OutboundDeduper, outbound_fingerprint, post_serenity_message_with_nonce,
 };
+pub(super) use transport::{outbound_full_fingerprint, parse_channel_id};
 
 /// Process-wide in-memory outbound deduper shared by every Discord producer.
 ///
