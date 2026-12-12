@@ -1,3 +1,4 @@
+use super::super::load_failed_dispatch_outbox_rows as failures;
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use serde_json::json;
@@ -181,6 +182,22 @@ async fn health_batch_queries_preserve_main_semantics() {
         ]
     );
 
+    exec(
+        &pool,
+        "INSERT INTO dispatch_outbox (id, dispatch_id, action, status, processed_at)
+         SELECT n, 'failure-' || n, 'a', 'failed', NOW() FROM generate_series(1001, 1101) AS n",
+    )
+    .await;
+    let ids: Vec<i64> = (1001..=1101).collect();
+    for (filter, count) in [(None, 100), (Some(ids.as_slice()), 101)] {
+        let rows = failures(&pool, filter).await.unwrap();
+        assert_eq!(rows.len(), count);
+        for (row, id) in rows.iter().zip(ids.iter().rev()) {
+            assert_eq!(row["id"], *id);
+        }
+    }
+
     pool.close().await;
+    assert!(failures(&pool, Some(&[])).await.unwrap().is_empty());
     db.drop().await;
 }
