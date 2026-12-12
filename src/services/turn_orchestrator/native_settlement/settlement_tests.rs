@@ -713,6 +713,7 @@ mod store {
         let frozen = drain(&file);
         assert_eq!(frozen["attempts"].as_array().unwrap().len(), 257);
         assert_eq!(frozen["inputs"].as_array().unwrap().len(), 257);
+        assert_eq!(commit(&mut store, planned("k0", 1)), Ok(None));
         for event in [
             planned("sibling", 1),
             on("k0", Command::BindSource(handle(1))),
@@ -775,6 +776,7 @@ mod store {
         };
         commit(&mut store, on("a", Command::RecordReceipt(row))).unwrap();
         assert!(bytes() > 12 << 20);
+        assert_eq!(commit(&mut store, on("a", Command::MarkKeyed)), Ok(None));
         assert!(bytes() <= frozen["quota"].as_u64().unwrap());
         assert_eq!(drain(&file), frozen);
         drop(store);

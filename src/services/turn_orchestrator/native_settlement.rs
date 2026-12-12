@@ -108,18 +108,22 @@ impl MigrationDrain {
 
     fn permits(&self, state: &State, event: &SettlementEvent) -> bool {
         match event {
-            SettlementEvent::Plan { .. } => false,
+            SettlementEvent::Plan { attempt, ticket, .. } => {
+                self.inputs.contains(&ticket.input)
+                    && self.attempts.contains(attempt)
+                    && state.attempts.contains_key(attempt)
+            }
             SettlementEvent::Attempt { attempt, command } => {
-                self.attempts.contains(attempt)
-                    && state
-                        .attempts
-                        .get(attempt)
-                        .is_some_and(|a| self.inputs.contains(&a.ticket.input))
-                    && match command {
-                        Command::BindSource(_) | Command::MarkKeyed => false,
-                        Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
-                        _ => true,
-                    }
+                state.attempts.get(attempt).is_some_and(|held| {
+                    self.attempts.contains(attempt)
+                        && self.inputs.contains(&held.ticket.input)
+                        && match command {
+                            Command::BindSource(_) => false,
+                            Command::MarkKeyed => held.phase.may_have_sent(),
+                            Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
+                            _ => true,
+                        }
+                })
             }
             SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
             SettlementEvent::CompactDrain => true,
