@@ -45,7 +45,6 @@ seconds with content comparison, independently of native filesystem notification
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `review_mcp_allowlist` | live | `src/services/mcp_config.rs` review_mcp_allowlist via claude_mcp_config_arg (validated snapshot per Claude spawn) |
-| `mcp` | restart | `src/services/discord/runtime_bootstrap/framework_setup.rs` run_bot_framework_setup (credential watcher spawned once) |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.memory_group` | live | `src/services/discord/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |

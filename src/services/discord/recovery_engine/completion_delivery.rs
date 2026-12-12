@@ -355,15 +355,6 @@ pub(in crate::services::discord) fn carries_body(
         && text != interrupted_recovery_message(state, "")
 }
 
-/// The body-free marker Notice to show instead of a recovered body on an O-owned destination.
-fn o_recovery_marker(
-    state: &super::inflight::InflightTurnState,
-    destination: ChannelId,
-) -> Result<Option<String>, IdentityError> {
-    Ok(o_owns_recovery_body(state, destination.get())?
-        .then(|| interrupted_recovery_message(state, "")))
-}
-
 async fn relay_process_thread_body(
     shared: &Arc<SharedData>,
     state: &super::inflight::InflightTurnState,
@@ -408,28 +399,29 @@ fn relay_pinned_process_thread_body<'a>(
 
 /// Recovered-body relay: unchanged for Legacy; on an O-owned channel only the marker, and
 /// without a recovery context so no delivery evidence is recorded for O's body.
-pub(super) async fn relay_recovery_body_to_placeholder(
+pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     state: &super::inflight::InflightTurnState,
     channel_id: ChannelId,
     placeholder: Option<MessageId>,
-    text: &str,
+    payload: impl Into<state_extractors::RecoveryPayload<'a>>,
     recovery_context: Option<&RecoveryDeliveryContext>,
 ) -> RecoveryRelayOutcome {
+    let payload = payload.into();
+    let text = payload.text();
     if let Some(outcome) = relay_process_thread_body(shared, state, channel_id.get(), text).await {
         return outcome;
     }
-    let Ok(marker) = o_recovery_marker(state, channel_id) else {
+    let Ok(owned) = o_owns_recovery_body(state, channel_id.get()) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
     #[cfg(unix)]
-    if marker.is_some()
-        && let Some(provider) = state.provider_kind()
-    {
+    if owned && let Some(provider) = state.provider_kind() {
         #[cfg(unix)]
         super::super::outbound::completed_turn_ledger::o_pending::capture(&provider, state).await;
     }
+    let marker = payload.marker(state, owned);
     let claim = (marker.is_none() && carries_body(state, text))
         .then(|| recovery_body_claim(state, channel_id.get()));
     let (text, recovery_context) = match marker.as_deref() {

@@ -405,15 +405,6 @@ def _plan_digest(plan):
     return _digest({k: v for k, v in plan.items() if k != "plan_digest"})
 
 
-def adopt_identity(args):
-    """Fill the scope and build flags from an existing plan, so a rebuilt base plan is comparable."""
-    ident = load_plan(args.identity_from)["identity"]
-    build = ident["build"]
-    args.scope, args.rust_version, args.nextest_version = ident["scope"], ident["rust"], ident["nextest"]
-    args.target, args.features, args.build_option = build["target"], ",".join(build["features"]), build["options"]
-    args.cargo_profile, args.nextest_profile = build["cargo_profile"], build["nextest_profile"]
-
-
 def only_listed(universe, ignored, path):
     """Keep the exact non-PG IDs from the source classifier."""
     listed = universe | ignored
@@ -494,8 +485,6 @@ def census_artifact(args, plan, verdict, cases):
 
 
 def cmd_plan(args):
-    if args.identity_from:
-        adopt_identity(args)
     if not (args.scope or "").strip():
         raise PlanError("plan identity needs scope")
     build = build_identity(args)
@@ -509,7 +498,7 @@ def cmd_plan(args):
     timing["invalid_records"] = invalid
     phase = None
     if args.pr_scope:
-        if args.only or args.identity_from:
+        if args.only:
             raise PlanError("PR scope requires the unfiltered head universe")
         args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
         buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights)
@@ -841,7 +830,22 @@ def source_losses(path, legacy_binary):
                 destinations.add(new)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise PlanError(f"cannot read source losses {path}: {exc}") from exc
-    return removed, new_ignored, present, relocated
+    return removed, new_ignored, present, relocated, doc
+
+
+def project_ancestor(root, sources, run, ignored):
+    from rust_test_sources import platform_tests
+
+    if root is None:
+        raise PlanError("ancestor comparison requires the ancestor source tree")
+    try:
+        ancestor, _, _ = platform_tests(root.resolve())
+        base = _test_ids(sources["base_linux"])
+        base_ignored = _test_ids(sources["base_linux_ignored"])
+    except (OSError, ValueError, KeyError) as exc:
+        raise PlanError(f"cannot project ancestor tests onto the comparison base: {exc}") from exc
+    static_ids = ancestor["linux"][0] | base
+    return (run - static_ids) | (base - base_ignored), (ignored - static_ids) | base_ignored
 
 
 def cmd_base_diff(args):
@@ -872,14 +876,18 @@ def cmd_base_diff(args):
 
     run, ign = pr_nextest.base_diff_inventory(_SELF, args, plan, sets(plan))
     base_run, base_ign = sets(base)
-    head_ids, base_ids = run | ign, base_run | base_ign
-    removed, new_ignored, present_sources, relocated = source_losses(
-        args.source_removed, _single_binary(head_ids | base_ids))
+    head_ids = run | ign
+    removed, new_ignored, present_sources, relocated, sources = source_losses(
+        args.source_removed, _single_binary(head_ids | base_run | base_ign))
     ancestor = baseline_sha != args.comparison_base_sha
+    incomplete_base = ancestor and sources.get("base_missing_files")
+    if ancestor and not incomplete_base:
+        base_run, base_ign = project_ancestor(args.ancestor_root, sources, base_run, base_ign)
+    base_ids = base_run | base_ign
     linux_moves = relocated["linux"]
     for old, new in linux_moves.items():
         if (old in head_ids or new not in head_ids or new in base_ids
-                or (old not in base_ids and not ancestor)
+                or (old not in base_ids and not incomplete_base)
                 or (old in base_ids and (old in base_ign) != (new in ign))):
             raise PlanError(f"source relocation disagrees with compiled plans: {old!r} -> {new!r}")
     platform_lost = {}
@@ -953,7 +961,6 @@ def main(argv=None):
     p.add_argument("--retry-mode", choices=RETRY_MODES, default="policy",
                    help="policy: retry only the policy entries; all-once: retry every test once (FLAKY passes)")
     p.add_argument("--today", help="YYYY-MM-DD for policy expiry (default: UTC today)")
-    p.add_argument("--identity-from", help="plan.json whose scope and build flags this plan takes")
     p.add_argument("--only", help="pg_test_classifier.py JSON; plan only the tests it names under non_pg")
     p.add_argument("--pr-scope", metavar="GITHUB_OUTPUT", help="plan PR scope and write job matrices")
     p.add_argument("--output", required=True)
@@ -983,6 +990,7 @@ def main(argv=None):
     b.add_argument("--head-universe", help="unfiltered discovery JSON for the PR head")
     b.add_argument("--comparison-base-sha", required=True)
     b.add_argument("--baseline-sha", help="SHA the baseline plan must carry (default: the comparison base)")
+    b.add_argument("--ancestor-root", type=Path, help="checkout of the ancestor baseline")
     b.add_argument("--head-sha", required=True, help="SHA the head plan must have been planned for")
     b.add_argument("--head-run-id", required=True, help="run whose rust_build must have written the head plan")
     b.add_argument("--justifications", required=True, help="scripts/ci/test-removal-justifications.txt")
