@@ -190,27 +190,41 @@ async fn command(shared: &Arc<SharedData>, channel: ChannelId) {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
+#[test]
+fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
     if !isolated("owner_busy_absorbed_without_a_token_stops_the_external_turn") {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_101, None).await;
-    crate::services::claude_tui::activity::deliver_hook_for_tests(
-        &rig.session,
-        crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
-        Some("external-tool"),
-    );
-    rig.paste().await;
-    rig.command().await;
-    assert_eq!(
-        rig.escapes(),
-        1,
-        "absorbed owner input authorizes its open turn"
-    );
-    assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
+    // Test builds read and write the binding log only under a root set on the running thread.
+    let events = crate::config::runtime_root().unwrap();
+    let install =
+        move || crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&events));
+    install();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(install)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let rig = StopRig::new(7_755_101, None).await;
+        crate::services::claude_tui::activity::bind_source_for_tests(&rig.session);
+        crate::services::claude_tui::activity::deliver_hook_for_tests(
+            &rig.session,
+            crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
+            Some("external-tool"),
+        );
+        rig.paste().await;
+        rig.command().await;
+        assert_eq!(
+            rig.escapes(),
+            1,
+            "absorbed owner input authorizes its open turn"
+        );
+        assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
+    });
 }
 
 async fn replay_stop(value: Value) {

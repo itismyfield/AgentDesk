@@ -144,6 +144,20 @@ fn log_session_start(events: &std::path::Path, tmux: &str, session: &str, path: 
     std::fs::write(dir.join(format!("{CHANNEL_ID}.log")), line).unwrap();
 }
 
+/// The execution's launch context and spawn marker name this channel's session and its Claude
+/// projects root, as the launch that started it wrote them.
+fn launch_context(tmux: &str, projects: &std::path::Path) {
+    use crate::services::tui_prompt_dedupe::binding_context as launch;
+    let mut context = launch::execution_context("claude", herdr::EXECUTION).unwrap();
+    context.tmux_session = tmux.into();
+    context.channel_id = Some(CHANNEL_ID);
+    context.provider_root = Some(projects.to_path_buf());
+    std::fs::remove_file(launch::context_path("claude", herdr::EXECUTION).unwrap()).unwrap();
+    launch::PreparedIncarnation::create(context).unwrap();
+    let marker = crate::services::session_host::session_temp_path(tmux, "spawn_nonce");
+    std::fs::write(marker, herdr::EXECUTION).unwrap();
+}
+
 /// The production router's non-forced cancel of the channel, served by the harness runtime.
 async fn http_cancel(harness: &RelayE2eHarness) -> (axum::http::StatusCode, Value) {
     let registry = std::sync::Arc::new(crate::services::discord::health::HealthRegistry::new());
@@ -198,7 +212,15 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
     assert!(herdr_cancel_enabled(), "the configured switch alone");
 
     let session = uuid();
-    let transcript = harness.root.path().join(format!("{session}.jsonl"));
+    // Where the launched Claude writes its transcript: its home's project directory for the cwd.
+    let home = harness.root.path().join("claude-home");
+    let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        harness.root.path(),
+        &session,
+        Some(&home),
+    )
+    .unwrap();
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     let append = |lines: &[Value]| {
         use std::io::Write as _;
         let mut file = std::fs::OpenOptions::new()
@@ -225,6 +247,7 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
     register(&tmux, claude(&transcript, &session));
     crate::services::claude_tui::readiness::test_support::pre_source(&tmux, &transcript);
     log_session_start(events, &tmux, &session, &transcript);
+    launch_context(&tmux, &home.join("projects"));
 
     let first = recent_message_id();
     harness.seed_channel_history(&[(first, FIRST, false)]);

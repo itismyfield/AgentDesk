@@ -80,8 +80,8 @@ fn writer_state_with_busy(
     let dir = crate::config::runtime_root()
         .unwrap()
         .join(format!("c-native-{channel}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("native.jsonl");
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    let path = dir.join("project").join("persisted-sid.jsonl");
     let session = match busy {
         Some(_) => format!("native-stop-restart-{channel}"),
         None => format!("AgentDesk-claude-c-native-{channel}"),
@@ -474,7 +474,16 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
         tui_prompt_dedupe::clear_tmux_runtime_binding(state.tmux_session_name.as_deref().unwrap());
         states.push((state, case));
     }
-    let rt = runtime();
+    // Test builds read and write the binding log only under a root set on the running thread.
+    let events = crate::config::runtime_root().unwrap();
+    let install =
+        move || crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&events));
+    install();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(install)
+        .build()
+        .unwrap();
     let recovered = rt.block_on(Box::pin(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -538,6 +547,7 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
             );
             let before = std::fs::read_to_string(fixture.root.path().join("native-stop-keys"))
                 .unwrap_or_default();
+            crate::services::claude_tui::activity::bind_source_for_tests(session);
             crate::services::claude_tui::activity::deliver_hook_for_tests(
                 session,
                 crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
