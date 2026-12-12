@@ -194,6 +194,8 @@ TLC 1.7.4에서 `WriterAdoption.tla`에 걸린 81개 설정이 `expected.tsv`와
 | `AgyHistoryReceiptIsUnique` | 유지 | 유지 |
 | `AgyHistoryAdvances` | `sameMs`에서 위반(`WriterAgyHistoryConfirmLongStrictReceipt.cfg`, 상태 1,446개) | 유지(`WriterAgyHistoryConfirmLong.cfg`, 상태 1,611개) |
 
+TLC 1.7.4에서 `WriterAdoption.tla` 변경으로 선택된 85개 설정이 `expected.tsv`와 일치했다.
+
 | 경로 | POST | 불명 응답 | 이력 확인 하한 |
 |---|---|---|---|
 | 첫 조각 | `deliver`가 하한을 저장한 뒤 POST. [mod.rs:214](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L214), [mod.rs:223](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L223) | 시간 초과·`Unknown`은 `Held`. [mod.rs:231](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L231), [mod.rs:238](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L238) | 하한의 밀리초 시작. [mod.rs:290](../../../src/services/tui_o/writer/agy_delivery/mod.rs#L290) |
