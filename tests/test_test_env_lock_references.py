@@ -3,8 +3,20 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
+from scripts import check_test_env_lock_references as checker
 from scripts.check_test_env_lock_references import audit, canonical_owners, rust_text, use_paths
+
+
+class CountedAlias(str):
+    unrelated = 0
+
+    def __eq__(self, other):
+        CountedAlias.unrelated += str(self) != other
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
 
 
 TEST_ENV_GATE = '#[cfg(any(test, feature = "test-support"))]'
@@ -165,6 +177,18 @@ class FileReferencePolicy(unittest.TestCase):
 
     def test_relative_wrapper_import_and_static_receiver(self):
         path = "src/services/turn_orchestrator/registry_purge.rs"
+        decoys = ('use crate::other::lock_test_env; use crate::config::TestEnvVarGuard as Unrelated; '
+                  'mod tests { use super::super::test_support::lock_test_env; '
+                  'mod inner { use crate::other::lock_test_env; } lock_test_env();' + WRITE + '}')
+        real_use_paths = checker.use_paths
+
+        def counted_use_paths(tree):
+            return [(target, CountedAlias(alias)) for target, alias in real_use_paths(tree)]
+
+        CountedAlias.unrelated = 0
+        with mock.patch.object(checker, "use_paths", counted_use_paths):
+            self.check(decoys, True, path)
+        self.assertEqual(CountedAlias.unrelated, 0)
         self.check('mod tests { use super::super::test_support::lock_test_env; lock_test_env();' + WRITE + '}', True, path)
         self.check('use crate::services::turn_orchestrator::test_support::TEST_ENV_LOCK; TEST_ENV_LOCK.lock();' + WRITE, True, path)
 
