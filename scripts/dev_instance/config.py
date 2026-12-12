@@ -329,7 +329,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         },
         "github": {"repos": [], "repo_dirs": {}},
         "mcp_servers": {}, "review_mcp_allowlist": [],
-        "mcp": {"watch_credentials": False},
         "review": {"enabled": False},
         "memory": {
             "backend": "file", "shared_knowledge_injection": "off",

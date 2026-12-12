@@ -383,7 +383,6 @@ jobs:
               - 'src/services/discord/live_bridge.rs'
               - 'src/services/discord/mailbox_ops.rs'
               - 'src/services/discord/mailbox_probe.rs'
-              - 'src/services/discord/mcp_credential_watcher.rs'
               - 'src/services/discord/mod.rs'
               - 'src/services/discord/model_catalog/**'
               - 'src/services/discord/model_picker_interaction.rs'
