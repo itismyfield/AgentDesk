@@ -54,46 +54,45 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(native) = &mut self.native {
             native.append(source, record);
         }
-        self.owe_with_binding_log(deriver, owed, source, record, (identity_version, None));
+        let key = self.owe_key(source);
+        self.owe_with_binding_log(
+            deriver,
+            owed,
+            (source, &key),
+            record,
+            (identity_version, None),
+        );
     }
 
-    // Resume rebuilds the native seed by verifying the original file at its durable cursor.
     pub(super) fn owe_with_binding_log(
         &mut self,
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
-        source: &SourceId,
+        (source, key): (&SourceId, &str),
         record: &CapturedRecord,
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
     ) {
-        let key = self.owe_key(source);
-        let Some(link) = self.rotation.links.get(&key).cloned() else {
-            owed.owe(
-                source,
-                record,
-                self.derive_record(deriver, source, record, identity_version, bindings),
-            );
-            return;
+        let mut derive = || {
+            deriver.derive_owed((source, key), record, identity_version, || match bindings {
+                Some(events) => self.notice_origin_from(source, record, events),
+                None => self.notice_origin(source, record),
+            })
+        };
+        let Some(link) = self.rotation.links.get(key) else {
+            return owed.owe(source, record, derive());
         };
         match link.boundary {
             Boundary::Pending { .. } => {}
             Boundary::Owed { from } => {
                 if record.start >= from {
-                    match self.masked(&link, record) {
-                        Ok(false) => owed.owe(
-                            source,
-                            record,
-                            self.derive_record(deriver, source, record, identity_version, bindings),
-                        ),
-                        Ok(true) => {}
-                        Err(reason) => owed.owe(
-                            source,
-                            record,
-                            vec![Derived::Blocked {
-                                reason: reason.into(),
-                            }],
-                        ),
-                    }
+                    let derived = match self.masked(link, record) {
+                        Ok(false) => derive(),
+                        Ok(true) => return,
+                        Err(reason) => vec![Derived::Blocked {
+                            reason: reason.into(),
+                        }],
+                    };
+                    owed.owe(source, record, derived);
                 }
             }
             Boundary::Undecided => {
@@ -106,48 +105,16 @@ impl<B: BindingEvents> Sources<B> {
                 let class = row.zip(lineage).map(|(row, lineage)| lineage.class(&row));
                 match class {
                     Some(Class::Inherited) => {
-                        self.prefix_seen.insert(key);
+                        self.prefix_seen.insert(key.to_owned());
                     }
-                    Some(Class::New) if self.prefix_seen.contains(&key) => {
-                        owed.owe(
-                            source,
-                            record,
-                            self.derive_record(deriver, source, record, identity_version, bindings),
-                        );
-                        self.decide(&key, Boundary::Owed { from: record.start });
+                    Some(Class::New) if self.prefix_seen.contains(key) => {
+                        owed.owe(source, record, derive());
+                        self.decide(key, Boundary::Owed { from: record.start });
                     }
-                    _ => self.pend(&key, record.start),
+                    _ => self.pend(key, record.start),
                 }
             }
         }
-    }
-
-    fn derive_record(
-        &self,
-        deriver: &mut UnitDeriver,
-        source: &SourceId,
-        record: &CapturedRecord,
-        version: u32,
-        bindings: Option<&[BindingEvent]>,
-    ) -> Vec<Derived> {
-        deriver.enter_source(source);
-        let mut ended = deriver.restart_before(source, record);
-        let notice_origin = || match bindings {
-            Some(events) => self.notice_origin_from(source, record, events),
-            None => self.notice_origin(source, record),
-        };
-        let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
-        if !deriver.input_notices_enabled() {
-            ended.extend(deriver.derive_with_session(record, version, logical_session));
-            return ended;
-        }
-        let origin = if super::super::input_notices::needs_origin(record) {
-            notice_origin()
-        } else {
-            Err("input notice candidate absent".into())
-        };
-        ended.extend(deriver.derive_scoped(record, source, version, origin, logical_session));
-        ended
     }
 
     pub(crate) fn notice_origin(

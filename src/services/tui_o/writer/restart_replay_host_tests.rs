@@ -406,7 +406,7 @@ async fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order()
         bodies[1..].iter().collect::<Vec<_>>()
     );
     assert!(
-        builds <= sources,
+        (1..=sources).contains(&builds),
         "{builds} source keys for {sources} sources"
     );
 }
