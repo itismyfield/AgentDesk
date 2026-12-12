@@ -3,145 +3,66 @@ const assert = require("node:assert/strict");
 
 const { createExecRouter, createSqlRouter, loadPolicy } = require("./support/harness");
 
-test("review-automation immediately terminals cards when review_enabled is false", () => {
+function runReviewEntry(outcome) {
+  const calls = [];
   const { policy, state } = loadPolicy("policies/review-automation.js", {
-    config: { review_enabled: false },
-    cards: {
-      "card-1": {
-        id: "card-1",
-        status: "review",
-        review_status: null,
-        assigned_agent_id: "agent-1"
-      }
+    cards: { card: { id: "card", status: "review", assigned_agent_id: "agent" } },
+    reviewEnter(cardId) {
+      calls.push(cardId);
+      return outcome;
     }
   });
 
-  policy.onReviewEnter({ card_id: "card-1" });
+  policy.onReviewEnter({ card_id: "card" });
 
-  assert.deepEqual(state.statusCalls, [{ cardId: "card-1", status: "done", force: true }]);
+  assert.deepEqual(calls, ["card"]);
+  assert.deepEqual(state.dispatchCreates, []);
+  assert.deepEqual(state.reviewStateSyncs, []);
+  assert.deepEqual(state.queries, []);
+  return state;
+}
+
+test("review-automation requires the native review entry bridge", () => {
+  const { policy, agentdesk } = loadPolicy("policies/review-automation.js", {
+    cards: { card: { id: "card", status: "review" } }
+  });
+  agentdesk.review.entryContext = () => null;
+  assert.throws(() => policy.onReviewEnter({ card_id: "card" }), { name: "TypeError" });
+});
+
+test("review-automation completes the card and clears review status on complete", () => {
+  const state = runReviewEntry({ kind: "complete" });
+  assert.deepEqual(state.statusCalls, [{ cardId: "card", status: "done", force: true }]);
   assert.deepEqual(state.reviewStatusCalls, [
-    {
-      cardId: "card-1",
-      reviewStatus: null,
-      options: { blocked_reason: null }
-    }
+    { cardId: "card", reviewStatus: null, options: { blocked_reason: null } }
   ]);
 });
 
-test("review-automation auto-approves review entry when the assigned agent has no counter-model channel", () => {
-  const { policy, state } = loadPolicy("policies/review-automation.js", {
-    cards: {
-      "card-2": {
-        id: "card-2",
-        status: "review",
-        review_status: null,
-        assigned_agent_id: "agent-2"
-      }
-    },
-    counterChannels: {}
-  });
-
-  policy.onReviewEnter({ card_id: "card-2" });
-
-  assert.deepEqual(state.statusCalls, [{ cardId: "card-2", status: "done", force: true }]);
-  assert.deepEqual(state.reviewStatusCalls, [
-    {
-      cardId: "card-2",
-      reviewStatus: null,
-      options: { blocked_reason: null }
-    }
-  ]);
+test("review-automation forwards the native escalation reason and retained round", () => {
+  const reason = "Max review rounds (3) exceeded";
+  const state = runReviewEntry({ kind: "escalate", reason, review_round: 3 });
+  assert.deepEqual(state.manualInterventions, [{
+    cardId: "card",
+    reason,
+    options: { review: true, reviewStateSync: { review_round: 3 } }
+  }]);
+  assert.deepEqual(state.statusCalls, []);
 });
 
-test("review-automation keeps canonical review state but defers dispatch creation while active work still exists", () => {
-  const { policy, state } = loadPolicy("policies/review-automation.js", {
-    hasActiveWork: true,
-    cards: {
-      "card-3": {
-        id: "card-3",
-        status: "review",
-        review_status: null,
-        assigned_agent_id: "agent-3"
-      }
-    },
-    counterChannels: {
-      "agent-3": "discord://counter-review"
-    }
-  });
-
-  policy.onReviewEnter({ card_id: "card-3" });
-
-  assert.deepEqual(state.reviewStatusCalls, [
-    {
-      cardId: "card-3",
-      reviewStatus: "reviewing",
-      options: {
-        review_entered_at: "now",
-        blocked_reason: null,
-        exclude_status: "done"
-      }
-    }
-  ]);
-  assert.deepEqual(state.reviewStateSyncs, [
-    {
-      cardId: "card-3",
-      status: "reviewing",
-      options: { review_round: 1 }
-    }
-  ]);
-  assert.equal(state.dispatchCreates.length, 0);
+test("review-automation reports dispatch failure without completing or retrying", () => {
+  const state = runReviewEntry({ kind: "dispatch_failed", reason: "queue unavailable" });
+  assert.match(state.logs.warn[0], /queue unavailable/);
+  assert.deepEqual(state.statusCalls, []);
+  assert.deepEqual(state.reviewStatusCalls, []);
 });
 
-test("review-automation carries the completed work slot into review dispatch context", () => {
-  const { policy, state } = loadPolicy("policies/review-automation.js", {
-    cards: {
-      "card-slot-review": {
-        id: "card-slot-review",
-        status: "review",
-        review_status: null,
-        assigned_agent_id: "agent-slot"
-      }
-    },
-    counterChannels: {
-      "agent-slot": "discord://counter-review"
-    },
-    dbQuery: createSqlRouter([
-      {
-        match: "AND dispatch_type IN ('implementation', 'rework')",
-        result: [
-          {
-            id: "dispatch-work-slot",
-            dispatch_type: "implementation",
-            result: JSON.stringify({
-              completed_commit: "abc123",
-              completed_worktree_path: "/repo",
-              completed_branch: "wt/slot"
-            }),
-            context: JSON.stringify({ slot_index: 2, entry_id: "entry-slot" })
-          }
-        ]
-      }
-    ])
-  });
-
-  policy.onReviewEnter({ card_id: "card-slot-review" });
-
-  assert.deepEqual(state.dispatchCreates, [
-    {
-      cardId: "card-slot-review",
-      agentId: "agent-slot",
-      dispatchType: "review",
-      title: "[Review R1] card-slot-review",
-      context: {
-        parent_dispatch_id: "dispatch-work-slot",
-        entry_id: "entry-slot",
-        slot_index: 2,
-        reviewed_commit: "abc123",
-        worktree_path: "/repo",
-        branch: "wt/slot"
-      }
-    }
-  ]);
+test("review-automation leaves native dispatch and skipped entry state intact", () => {
+  for (const outcome of [{ kind: "dispatched", dispatch_id: "review-1" }, { kind: "skipped" }]) {
+    const state = runReviewEntry(outcome);
+    assert.deepEqual(state.statusCalls, []);
+    assert.deepEqual(state.reviewStatusCalls, []);
+    assert.deepEqual(state.manualInterventions, []);
+  }
 });
 
 test("review-automation noop verification passes go terminal without creating a PR dispatch", () => {
@@ -367,40 +288,6 @@ test("loadLatestReviewDispatchContext falls back to newest and warns when no rou
   assert.equal(ctx.review_round_at_dispatch, 1);
   assert.equal(state.logs.warn.length, 1);
   assert.ok(/no review dispatch context matched/.test(state.logs.warn[0]));
-});
-
-// #2051 Finding 26 (P2): when an active review-decision dispatch already exists
-// for the card, an auto-completed review fallback must NOT spawn another one.
-test("review-automation skips recordEntry when shouldAdvanceRound would exceed max_review_rounds", () => {
-  const { policy, state } = loadPolicy("policies/review-automation.js", {
-    cards: {
-      "card-cap": {
-        id: "card-cap",
-        status: "review",
-        review_status: null,
-        assigned_agent_id: "agent-cap"
-      }
-    },
-    counterChannels: {
-      "agent-cap": "discord://counter-cap"
-    },
-    config: { max_review_rounds: 3 },
-    reviewEntryContext: {
-      current_round: 3,
-      completed_work_count: 4,
-      should_advance_round: true,
-      next_round: 4
-    }
-  });
-
-  policy.onReviewEnter({ card_id: "card-cap" });
-
-  // recordEntry must NOT have been called — the new round (4) was never committed.
-  assert.equal(state.reviewRecordCalls.length, 0);
-  // Manual intervention must have been raised so a reopen can resume cleanly.
-  assert.equal(state.manualInterventions.length, 1);
-  assert.equal(state.manualInterventions[0].cardId, "card-cap");
-  assert.ok(/Max review rounds/.test(state.manualInterventions[0].reason));
 });
 
 // #5716 slice B: processTrackedMergeQueue was the only consumer of terminal

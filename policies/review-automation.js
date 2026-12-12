@@ -1,4 +1,3 @@
-/* giant-file-exemption: reason=review-lifecycle-pending-split ticket=#1078 */
 /**
  * review-automation.js — ADK Policy: Review Lifecycle
  * priority: 50
@@ -9,82 +8,12 @@
  *   onReviewVerdict     — 외부 API verdict 수신 처리
  */
 
-var prTracking = agentdesk.prTracking;
-var REVIEW_LOOP_CHURN_WINDOW_MS = 1800000;
-var REVIEW_LOOP_CHURN_THRESHOLD = 3;
-
 function sendDiscordReview(target, content, bot) {
   agentdesk.message.queue(target, content, bot || "announce", "system");
 }
 
 function notifyPmdPendingDecision(cardId, reason) {
   escalate(cardId, reason);
-}
-
-function reviewLoopFingerprintInfo(cardId) {
-  // #751: Prefer the latest completed work dispatch's head_sha. It is
-  // updated immediately on every implementation/rework completion. The
-  // pr_tracking.head_sha value is only refreshed by the CI recovery
-  // polling path (ci-recovery) and can lag multiple
-  // rework cycles behind during fast review/rework loops, causing the
-  // fingerprint to stay stale and trip the loop guard on genuinely
-  // different heads.
-  var headSha = loadLatestCompletedWorkHead(cardId);
-  if (!headSha) {
-    var tracking = loadPrTracking(cardId);
-    if (tracking && tracking.head_sha) {
-      headSha = String(tracking.head_sha);
-    }
-  }
-  // #2051 Finding 10 (P2): When head_sha cannot be resolved (new card before
-  // first commit, transient `git rev-parse` failure, etc.), the legacy code
-  // baked the literal "unknown-head" into the fingerprint. Three rapid
-  // review re-entries with no resolvable head then tripped
-  // REVIEW_LOOP_CHURN_THRESHOLD even though each round was on a genuinely
-  // different commit. Now: when the SHA is unknown we use a non-collapsing
-  // fingerprint so each entry counts as its own — the guard only fires when
-  // we can _confirm_ the same head is being reviewed repeatedly.
-  if (!headSha) {
-    return {
-      head_sha: "unknown-head",
-      // Per-entry timestamp guarantees the fingerprint mismatches the prior
-      // record, resetting `enter_count` instead of falsely accumulating.
-      fingerprint: String(cardId) + "::review::unknown-head::" + loopGuardNowIso()
-    };
-  }
-  return {
-    head_sha: headSha,
-    fingerprint: String(cardId) + "::review::" + headSha
-  };
-}
-
-function recordReviewLoopEntry(cardId, newRound) {
-  var info = reviewLoopFingerprintInfo(cardId);
-  var prior = loadLoopGuardRecord(cardId, "review_churn");
-  var nowMs = loopGuardNowMs();
-  var nowIso = loopGuardNowIso();
-  var priorFirstSeenMs = Number(prior.first_seen_ms || 0);
-  var withinWindow =
-    prior &&
-    prior.fingerprint === info.fingerprint &&
-    priorFirstSeenMs > 0 &&
-    (nowMs - priorFirstSeenMs) <= REVIEW_LOOP_CHURN_WINDOW_MS;
-  var enterCount = withinWindow ? (Number(prior.enter_count || 0) + 1) : 1;
-  return replaceLoopGuardRecord(cardId, "review_churn", {
-    status: enterCount >= REVIEW_LOOP_CHURN_THRESHOLD ? "threshold_reached" : "tracking",
-    fingerprint: info.fingerprint,
-    head_sha: info.head_sha,
-    enter_count: enterCount,
-    threshold: REVIEW_LOOP_CHURN_THRESHOLD,
-    window_ms: REVIEW_LOOP_CHURN_WINDOW_MS,
-    review_round: newRound,
-    first_seen_ms: withinWindow ? priorFirstSeenMs : nowMs,
-    last_seen_ms: nowMs,
-    first_seen_at: withinWindow ? (prior.first_seen_at || nowIso) : nowIso,
-    last_seen_at: nowIso,
-    escalation_reason: withinWindow ? (prior.escalation_reason || null) : null,
-    escalated_at: withinWindow ? (prior.escalated_at || null) : null
-  }, LOOP_GUARD_TTL_SEC);
 }
 
 var reviewAutomation = {
@@ -97,170 +26,24 @@ var reviewAutomation = {
     var card = agentdesk.cards.get(payload.card_id);
     if (!card) return;
     var cfg = agentdesk.pipeline.resolveForCard(card.id);
-    var terminalState = agentdesk.pipeline.terminalState(cfg);
     if (agentdesk.pipeline.isTerminal(card.status, cfg)) {
       agentdesk.reviewState.sync(card.id, "idle");
       agentdesk.kanban.setReviewStatus(card.id, null, { blocked_reason: null });
       agentdesk.log.info("[review] Card " + card.id + " already terminal — skipping OnReviewEnter");
       return;
     }
-    var outcome = typeof agentdesk.review.enter === "function" ? agentdesk.review.enter(card.id) : null;
-    if (outcome && outcome.kind !== "complete") {
-      if (outcome.kind === "escalate") {
-        escalateToManualIntervention(card.id, outcome.reason, {
-          review: true, reviewStateSync: { review_round: outcome.review_round }
-        });
-      } else if (outcome.kind === "dispatch_failed") {
-        agentdesk.log.warn("[review] Review dispatch failed: " + outcome.reason);
-      } else if (outcome.kind === "dispatched") {
-        agentdesk.log.info("[review] Counter-model review dispatched: " + outcome.dispatch_id + " to " + card.assigned_agent_id);
-      }
-      return;
-    }
-    var entry;
-    if (!outcome) {
-      entry = agentdesk.review.entryContext(card.id);
-      if (!entry) return;
-      var reviewEnabled = agentdesk.config.get("review_enabled");
-      if (reviewEnabled !== "false" && reviewEnabled !== false) {
-        if (!card.assigned_agent_id) return;
-        if (!agentdesk.agents.resolveCounterModelChannel(card.assigned_agent_id)) entry = null;
-      } else {
-        entry = null;
-      }
-    }
-    if (!entry) {
-      agentdesk.kanban.setStatus(card.id, terminalState, true);
+    var outcome = agentdesk.review.enter(card.id);
+    if (outcome.kind === "complete") {
+      agentdesk.kanban.setStatus(card.id, agentdesk.pipeline.terminalState(cfg), true);
       agentdesk.kanban.setReviewStatus(card.id, null, { blocked_reason: null });
-      return;
-    }
-    var currentRound = Number(entry.current_round || 0);
-    var completedWorkCount = Number(entry.completed_work_count || 0);
-    var shouldAdvanceRound = !!entry.should_advance_round;
-    var newRound = Number(entry.next_round || currentRound);
-
-    // #2051 Finding 21 (P2): max-round guard MUST run BEFORE
-    // `agentdesk.review.recordEntry`. The bridge commits the new
-    // review_round to the DB immediately, so escalating afterwards left the
-    // card permanently above the cap — every subsequent reopen would re-enter,
-    // bump the round again, and re-escalate without ever doing real work.
-    // Checking here keeps review_round at its previous value when the cap is
-    // hit, so an operator-driven reopen can resume the round normally.
-    var maxRoundsGuard = Number(agentdesk.config.get("max_review_rounds") || 3);
-    if (shouldAdvanceRound && newRound > maxRoundsGuard) {
-      escalateToManualIntervention(
-        card.id,
-        "Max review rounds (" + maxRoundsGuard + ") exceeded — PM decision needed",
-        {
-          review: true,
-          reviewStateSync: { review_round: currentRound }
-        }
-      );
-      agentdesk.log.warn(
-        "[review] Max review rounds (" + maxRoundsGuard + ") reached for " + card.id +
-        " before recordEntry — review_round retained at R" + currentRound + " for reopen recovery"
-      );
-      return;
-    }
-
-    agentdesk.review.recordEntry(
-      card.id,
-      shouldAdvanceRound
-        ? {review_round: newRound, exclude_status: terminalState}
-        : {exclude_status: terminalState}
-    );
-
-    var reviewLoopState = recordReviewLoopEntry(card.id, newRound);
-    if (Number(reviewLoopState.enter_count || 0) >= REVIEW_LOOP_CHURN_THRESHOLD) {
-      var shortSha = String(reviewLoopState.head_sha || "unknown").substring(0, 12);
-      var churnReason =
-        "Review loop guard: same head re-entered review " +
-        reviewLoopState.enter_count + " times within " +
-        Math.round(REVIEW_LOOP_CHURN_WINDOW_MS / 60000) + "m (head " + shortSha + ")";
-      replaceLoopGuardRecord(card.id, "review_churn", {
-        status: "escalated",
-        fingerprint: reviewLoopState.fingerprint,
-        head_sha: reviewLoopState.head_sha,
-        enter_count: reviewLoopState.enter_count,
-        threshold: REVIEW_LOOP_CHURN_THRESHOLD,
-        window_ms: REVIEW_LOOP_CHURN_WINDOW_MS,
-        review_round: newRound,
-        first_seen_ms: reviewLoopState.first_seen_ms,
-        last_seen_ms: reviewLoopState.last_seen_ms,
-        first_seen_at: reviewLoopState.first_seen_at,
-        last_seen_at: reviewLoopState.last_seen_at,
-        escalation_reason: churnReason,
-        escalated_at: loopGuardNowIso()
-      }, LOOP_GUARD_TTL_SEC);
-      escalateToManualIntervention(card.id, churnReason, {
-        review: true,
-        reviewStateSync: { review_round: newRound }
+    } else if (outcome.kind === "escalate") {
+      escalateToManualIntervention(card.id, outcome.reason, {
+        review: true, reviewStateSync: { review_round: outcome.review_round }
       });
-      agentdesk.log.warn(
-        "[review] Loop guard escalated " + card.id +
-        " after repeated same-head review re-entry (" + reviewLoopState.enter_count + ")"
-      );
-      return;
-    }
-
-    if (!shouldAdvanceRound) {
-      agentdesk.log.info(
-        "[review] Reusing review round R" + currentRound + " for " + card.id +
-        " (completed work dispatches=" + completedWorkCount + ")"
-      );
-    }
-    agentdesk.kanban.setReviewStatus(card.id, "reviewing", {
-      review_entered_at: "now",
-      blocked_reason: null,
-      exclude_status: terminalState
-    });
-
-    // #117: Update canonical card_review_state
-    agentdesk.reviewState.sync(card.id, "reviewing", { review_round: newRound });
-
-    // Guard: don't create review dispatch if implementation/rework is still active.
-    // The card has already entered review canonically, so preserve the fresh
-    // round/state while deferring only the counter-model dispatch creation.
-    if (agentdesk.review.hasActiveWork(card.id)) {
-      agentdesk.log.info("[review] Card " + card.id + " has active work dispatch — deferring review dispatch creation");
-      return;
-    }
-
-    // Reused rounds can already exceed the configured cap.
-    var maxRounds = agentdesk.config.get("max_review_rounds") || 3;
-    if (newRound > maxRounds) {
-      escalateToManualIntervention(card.id, "Max review rounds (" + maxRounds + ") exceeded — PM decision needed", {
-        review: true,
-        reviewStateSync: { review_round: newRound }
-      });
-      agentdesk.log.warn("[review] Max review rounds (" + maxRounds + ") reached for " + card.id + " → dilemma_pending");
-      return;
-    }
-    // Create review dispatch (targets same agent — counter channel picks it up)
-    // #245: Log agent_id for diagnostics — "project-agentdesk-cdx" phantom agent was traced here
-    agentdesk.log.info("[review] Creating review dispatch: card=" + card.id + " agent=" + card.assigned_agent_id + " round=" + newRound);
-    try {
-      var latestWorkDispatch = loadLatestCompletedWorkDispatch(card.id);
-      var reviewDispatchContext = buildReviewDispatchContext(latestWorkDispatch);
-      var noopReviewContext = buildNoopReviewContext(latestWorkDispatch);
-      if (noopReviewContext) {
-        reviewDispatchContext = mergeObjects(reviewDispatchContext, noopReviewContext);
-        agentdesk.log.info(
-          "[review] Card " + card.id + " entering noop_verification mode from " + latestWorkDispatch.id
-        );
-      }
-      var reviewDispatchId = agentdesk.dispatch.create(
-        card.id,
-        card.assigned_agent_id,
-        "review",
-        "[Review R" + newRound + "] " + card.id,
-        reviewDispatchContext
-      );
-      agentdesk.log.info("[review] Counter-model review dispatched: " + reviewDispatchId + " to " + card.assigned_agent_id);
-      // Discord notification is handled by the Rust handler (async send_dispatch_to_discord)
-      // to avoid ureq deadlock on tokio runtime.
-    } catch (e) {
-      agentdesk.log.warn("[review] Review dispatch failed: " + e);
+    } else if (outcome.kind === "dispatch_failed") {
+      agentdesk.log.warn("[review] Review dispatch failed: " + outcome.reason);
+    } else if (outcome.kind === "dispatched") {
+      agentdesk.log.info("[review] Counter-model review dispatched: " + outcome.dispatch_id + " to " + card.assigned_agent_id);
     }
   },
   // typed-facade-slice:end review-entry
@@ -417,174 +200,6 @@ function parseJsonObject(raw) {
   } catch (e) {
     return {};
   }
-}
-
-function firstPresent() {
-  for (var i = 0; i < arguments.length; i++) {
-    var value = arguments[i];
-    if (value === null || value === undefined) continue;
-    if (typeof value === "string" && value.trim() === "") continue;
-    return value;
-  }
-  return null;
-}
-
-function loadLatestCompletedWorkDispatch(cardId) {
-  var rows = agentdesk.db.query(
-    "SELECT id, dispatch_type, result, context FROM task_dispatches " +
-    "WHERE kanban_card_id = ? " +
-    "AND dispatch_type IN ('implementation', 'rework') " +
-    "AND status = 'completed' " +
-    "ORDER BY COALESCE(completed_at, updated_at) DESC, created_at DESC, id DESC LIMIT 1",
-    [cardId]
-  );
-  if (rows.length === 0) return null;
-
-  return {
-    id: rows[0].id,
-    dispatch_type: rows[0].dispatch_type,
-    result: parseJsonObject(rows[0].result),
-    context: parseJsonObject(rows[0].context)
-  };
-}
-
-function buildNoopReviewContext(workDispatch) {
-  if (!workDispatch || !workDispatch.result) return null;
-
-  var result = workDispatch.result;
-  if (result.work_outcome !== "noop" && result.completed_without_changes !== true) {
-    return null;
-  }
-
-  var noopReason = firstPresent(
-    result.noop_reason,
-    result.notes,
-    result.summary,
-    result.feedback
-  );
-  var reviewContext = {
-    review_mode: "noop_verification",
-    noop_reason: noopReason || "noop 사유가 제공되지 않았습니다.",
-    noop_work_outcome: result.work_outcome || "noop",
-    noop_result: result
-  };
-  if (workDispatch.id) {
-    reviewContext.parent_dispatch_id = workDispatch.id;
-  }
-  return reviewContext;
-}
-
-function mergeObjects(base, overlay) {
-  var merged = {};
-  var key;
-  base = base || {};
-  overlay = overlay || {};
-  for (key in base) {
-    if (Object.prototype.hasOwnProperty.call(base, key)) merged[key] = base[key];
-  }
-  for (key in overlay) {
-    if (Object.prototype.hasOwnProperty.call(overlay, key)) merged[key] = overlay[key];
-  }
-  return merged;
-}
-
-function normalizeSlotIndex(value) {
-  if (typeof value === "number" && isFinite(value) && Math.floor(value) === value && value >= 0) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    var parsed = Number(value);
-    if (isFinite(parsed) && Math.floor(parsed) === parsed && parsed >= 0) {
-      return parsed;
-    }
-  }
-  return null;
-}
-
-function buildReviewDispatchContext(workDispatch) {
-  var reviewContext = {};
-  if (!workDispatch) return reviewContext;
-  if (workDispatch.id) {
-    reviewContext.parent_dispatch_id = workDispatch.id;
-  }
-  var result = workDispatch.result || {};
-  var workContext = workDispatch.context || {};
-  if (workContext.entry_id) {
-    reviewContext.entry_id = workContext.entry_id;
-  }
-  var slotIndex = normalizeSlotIndex(workContext.slot_index);
-  if (slotIndex !== null) {
-    reviewContext.slot_index = slotIndex;
-  }
-  var reviewedCommit = firstPresent(
-    result.completed_commit,
-    result.reviewed_commit,
-    result.head_sha,
-    workContext.completed_commit,
-    workContext.reviewed_commit,
-    workContext.head_sha
-  );
-  if (reviewedCommit) {
-    reviewContext.reviewed_commit = reviewedCommit;
-  }
-  var worktreePath = firstPresent(
-    result.completed_worktree_path,
-    result.worktree_path,
-    workContext.completed_worktree_path,
-    workContext.worktree_path
-  );
-  if (worktreePath) {
-    reviewContext.worktree_path = worktreePath;
-  }
-  var branch = firstPresent(
-    result.completed_branch,
-    result.worktree_branch,
-    result.branch,
-    workContext.completed_branch,
-    workContext.worktree_branch,
-    workContext.branch
-  );
-  if (branch) {
-    reviewContext.branch = branch;
-  }
-  var targetRepo = firstPresent(result.target_repo, workContext.target_repo);
-  if (targetRepo) {
-    reviewContext.target_repo = targetRepo;
-  }
-  return reviewContext;
-}
-
-function loadLatestCompletedWorkHead(cardId) {
-  var latestWork = loadLatestCompletedWorkDispatch(cardId);
-  if (!latestWork) return null;
-
-  var result = latestWork.result || {};
-  var context = latestWork.context || {};
-  var worktreePath = firstPresent(
-    result.completed_worktree_path,
-    result.worktree_path,
-    context.completed_worktree_path,
-    context.worktree_path
-  );
-  var headSha = firstPresent(
-    result.completed_commit,
-    result.reviewed_commit,
-    context.completed_commit,
-    context.reviewed_commit
-  );
-
-  if (!headSha && worktreePath) {
-    var headResult = agentdesk.exec("git", ["-C", worktreePath, "rev-parse", "HEAD"]);
-    if (headResult && headResult.indexOf("ERROR") !== 0 && headResult.trim()) {
-      headSha = headResult.trim();
-    }
-  }
-
-  return headSha;
-}
-
-function loadPrTracking(cardId) {
-  return prTracking.load(cardId);
 }
 
 function loadLatestReviewDispatchContext(cardId, dispatchId) {
@@ -1104,7 +719,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     policy: reviewAutomation,
     __test: {
-      buildNoopReviewContext: buildNoopReviewContext,
       processVerdict: processVerdict,
       setNormalSuggestionPending: setNormalSuggestionPending,
       loadLatestReviewDispatchContext: loadLatestReviewDispatchContext
