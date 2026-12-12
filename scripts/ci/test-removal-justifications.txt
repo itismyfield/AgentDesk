@@ -3466,6 +3466,7 @@ adk-store provider_session_prompts::tests::system_prompt_concurrent_starts_remai
 adk-store provider_session_prompts::tests::system_prompt_sixth_session_retains_five_and_original_is_immutable_pg | removed | Refs #8462, #8463. Serial retention, immutability, provider and channel isolation, and clock rollback are covered by provider_session_prompts::tests::system_prompt_retention_serial_and_concurrent_pg.
 agentdesk cli::args::tests::global_json_reaches_text_only_commands | removed | Renamed to global_json_is_accepted_for_advance after removing the cards, queue, and terminations CLI commands.
 agentdesk cli::args::tests::legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract | removed | Removed with the legacy top-level queue CLI command.
+agentdesk cli::channel_provider::tests::onboarding_routing_cli_reads_config_and_rejects_unknown_keys | removed | #8709 Retired the offline session name command and its dedicated YAML provider lookup.
 agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_inserts_new_card_with_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
 agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_on_existing_card_replaces_only_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
 agentdesk cli::doctor::health::health_classification_tests::opencode_warm_server_reason_codes_classify_without_serve_overlap | removed | opencode provider retired (#8466 C): the warm-server degraded reason codes it classified are no longer emitted

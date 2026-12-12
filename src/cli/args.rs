@@ -120,11 +120,6 @@ pub(crate) enum Commands {
     ReleaseMigratePostgres,
     /// Provider CLI safe migration management
     ProviderCli(super::provider_cli::ProviderCliArgs),
-    /// Inspect deterministic session-binding values (epic #2285 E1).
-    Show {
-        #[command(subcommand)]
-        action: ShowAction,
-    },
     /// Show consolidated health snapshot of the current node (server status,
     /// dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
     Health,
@@ -159,24 +154,6 @@ pub(crate) enum QueryAction {
     PhaseGate,
     /// All sections in one shot (default).
     All,
-}
-
-#[derive(Subcommand)]
-pub(crate) enum ShowAction {
-    /// Print the expected tmux session name for a Discord channel.
-    SessionName {
-        /// Discord channel id (or stable channel identifier) — same value
-        /// AgentDesk uses when composing the tmux session name.
-        #[arg(long = "channel")]
-        channel: String,
-        /// Provider to encode in the session name. Required unless the channel
-        /// name ends in a registered provider suffix (`-cc`, `-cdx`, `-gm`,
-        /// `-oc`, `-qw`). The CLI deliberately does not read live channel
-        /// bindings — operator output must be reproducible from arguments
-        /// alone.
-        #[arg(long)]
-        provider: Option<String>,
-    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -653,7 +630,6 @@ mod tests {
             "doctor",
             "release-migrate-postgres",
             "provider-cli",
-            "show",
             "health",
             "machine-compare",
             "activity",

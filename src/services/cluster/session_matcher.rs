@@ -24,10 +24,6 @@
 //!   the same string would collide — by design, because the channel directory
 //!   guarantees uniqueness at the source.
 //!
-//! Operators can pre-create matching sessions with:
-//! `tmux new -s "$(agentdesk show session-name --channel <id>)"` and AgentDesk
-//! will adopt them naturally via the upcoming `SessionDiscovery` loop (E2).
-//!
 //! ## Provider fingerprint
 //!
 //! Beyond the session name, a matched session must run the *expected provider*
@@ -423,8 +419,7 @@ pub fn match_session_detailed(
 }
 
 /// Reverse function: given (channel_id, provider), produce the expected tmux
-/// session name. This is the canonical operator-facing helper backing the
-/// `agentdesk show session-name` CLI subcommand.
+/// session name.
 ///
 /// `agent_id` is not used by the current naming convention — sessions are
 /// identified by `(provider, channel_id)`. It is accepted as a parameter for
