@@ -99,11 +99,18 @@ pub(super) fn dead_watcher_rebind_structurally_reapable(
     age_secs: u64,
     current_generation: u64,
 ) -> bool {
-    if !state.rebind_origin {
-        return false;
-    }
-    let structurally_abandoned = state.turn_source == TurnSource::ExternalAdopted
-        && state.effective_relay_owner_kind() == RelayOwnerKind::Watcher
+    rebind_reapable_for_owner(state, age_secs, current_generation, RelayOwnerKind::Watcher)
+}
+
+fn rebind_reapable_for_owner(
+    state: &InflightTurnState,
+    age_secs: u64,
+    current_generation: u64,
+    required_owner: RelayOwnerKind,
+) -> bool {
+    let structurally_abandoned = state.rebind_origin
+        && state.turn_source == TurnSource::ExternalAdopted
+        && state.effective_relay_owner_kind() == required_owner
         && state.user_msg_id == 0
         && state.current_msg_id == 0
         && !state.terminal_delivery_committed
@@ -119,11 +126,10 @@ pub(super) fn dead_watcher_rebind_structurally_reapable(
     let deadline = state
         .rebind_origin_deadline_secs
         .unwrap_or_else(rebind_origin_deadline_secs_env);
-    let past_deadline = age_secs >= deadline;
-    let stale_generation = state
-        .rebind_origin_birth_generation
-        .is_some_and(|birth| birth != current_generation);
-    past_deadline || stale_generation
+    age_secs >= deadline
+        || state
+            .rebind_origin_birth_generation
+            .is_some_and(|birth| birth != current_generation)
 }
 
 /// Best-effort age (seconds) for a rebind-origin row: prefers the persisted
@@ -192,30 +198,7 @@ pub fn should_reap_abandoned_rebind_origin(
     age_secs: u64,
     current_generation: u64,
 ) -> bool {
-    if !state.rebind_origin {
-        return false;
-    }
-    let structurally_abandoned = state.turn_source == TurnSource::ExternalAdopted
-        && state.effective_relay_owner_kind() == RelayOwnerKind::None
-        && state.user_msg_id == 0
-        && state.current_msg_id == 0
-        && !state.terminal_delivery_committed
-        && state.response_sent_offset == 0
-        && state.full_response.is_empty()
-        && state.last_offset == state.turn_start_offset.unwrap_or(state.last_offset)
-        && state.restart_mode.is_none();
-    if !structurally_abandoned {
-        return false;
-    }
-
-    let deadline = state
-        .rebind_origin_deadline_secs
-        .unwrap_or_else(rebind_origin_deadline_secs_env);
-    let past_deadline = age_secs >= deadline;
-    let stale_generation = state
-        .rebind_origin_birth_generation
-        .is_some_and(|birth| birth != current_generation);
-    past_deadline || stale_generation
+    rebind_reapable_for_owner(state, age_secs, current_generation, RelayOwnerKind::None)
 }
 
 /// #3581: operator-visibility event for a reaped abandoned rebind-origin row
