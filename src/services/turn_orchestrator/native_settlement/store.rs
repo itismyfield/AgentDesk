@@ -51,7 +51,7 @@ impl Drop for Slot {
 type Worker = JoinHandle<Result<FlushStatus, String>>;
 
 pub struct ChannelStore {
-    root: OwnedRuntimeRoot,
+    _root: OwnedRuntimeRoot,
     runtime: PathBuf,
     namespace: String,
     settlement: ChannelSettlement,
@@ -93,7 +93,7 @@ impl ChannelStore {
             .map_err(StoreError::PublishFailed)?;
         confirmed(write(&runtime, &slot.0, &bytes))?;
         Ok(Self {
-            root: root.clone(),
+            _root: root.clone(),
             runtime,
             namespace: namespace.into(),
             settlement,
