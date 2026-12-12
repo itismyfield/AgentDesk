@@ -230,20 +230,8 @@ impl KvRead {
 }
 
 fn kv_delete_raw_pg(pool: &PgPool, key: &str) -> String {
-    let key = key.to_string();
-    match crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                .bind(&key)
-                .execute(&bridge_pool)
-                .await
-                .map_err(|error| format!("delete postgres kv_meta {key}: {error}"))?;
-            Ok(r#"{"ok":true}"#.to_string())
-        },
-        |error| format!(r#"{{"error":"{error}"}}"#),
-    ) {
-        Ok(result) => result,
+    match crate::services::stale_turn_reconciler::policy_io::delete_kv_pg(pool, key) {
+        Ok(()) => r#"{"ok":true}"#.to_string(),
         Err(raw) => crate::engine::ops::ensure_js_error_json(raw),
     }
 }
