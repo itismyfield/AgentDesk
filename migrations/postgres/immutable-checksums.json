@@ -1097,9 +1097,14 @@
       "version": 227
     },
     {
-      "path": "migrations/postgres/0228_decision_discussion.sql",
-      "sha256": "68214bf36de3431494e08008bd1648a8bb7de853434d6f2c88471d4c989e33cd",
+      "path": "migrations/postgres/0228_routine_command_runner_runnable.sql",
+      "sha256": "1fee32f071a237817512d2563e81f2311877464e73631fa0f8d25f0c3350e37a",
       "version": 228
+    },
+    {
+      "path": "migrations/postgres/0229_decision_discussion.sql",
+      "sha256": "68214bf36de3431494e08008bd1648a8bb7de853434d6f2c88471d4c989e33cd",
+      "version": 229
     }
   ],
   "version": 1

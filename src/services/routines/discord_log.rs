@@ -12,6 +12,7 @@ use crate::domain::outbound::{
 };
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
+use super::execution_mode::run_attention_in_routine_thread;
 use super::provider_choice::AgentProviderChannels;
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
@@ -77,10 +78,9 @@ impl RoutineDiscordLogger {
         routine: &RoutineRecord,
         event: RoutineLifecycleEvent,
     ) -> RoutineDiscordLogStatus {
-        // A headless routine has no thread of its own and announces no lifecycle event.
-        match self.headless_routine(store, routine).await {
-            Ok(false) => {}
-            Ok(true) => return RoutineDiscordLogStatus::skipped(),
+        match self.routine_attention_in_thread(store, routine).await {
+            Ok(true) => {}
+            Ok(false) => return RoutineDiscordLogStatus::skipped(),
             Err(error) => return RoutineDiscordLogStatus::failed(error),
         }
         self.log_to_routine_target(
@@ -136,11 +136,10 @@ impl RoutineDiscordLogger {
         store: &RoutineStore,
         recovered: &RecoveredRoutineRun,
     ) -> RoutineDiscordLogStatus {
-        // The claim decides: a headless run posts no recovery diagnostic, saved thread or not.
-        let headless = store.run_execution_mode(&recovered.run_id).await;
-        let headless = headless.map(|mode| mode.as_deref() == Some("headless"));
-        if !matches!(headless, Ok(false)) {
-            let status = match headless {
+        let in_thread = store.run_execution_mode(&recovered.run_id).await;
+        let in_thread = in_thread.map(|mode| run_attention_in_routine_thread(mode.as_deref()));
+        if !matches!(in_thread, Ok(true)) {
+            let status = match in_thread {
                 Err(error) => RoutineDiscordLogStatus::failed(error),
                 Ok(_) => RoutineDiscordLogStatus::skipped(),
             };
@@ -208,6 +207,11 @@ impl RoutineDiscordLogger {
             .await
         {
             return status;
+        }
+        match self.routine_attention_in_thread(store, routine).await {
+            Ok(true) => {}
+            Ok(false) => return RoutineDiscordLogStatus::skipped(),
+            Err(error) => return RoutineDiscordLogStatus::failed(error),
         }
 
         if routine

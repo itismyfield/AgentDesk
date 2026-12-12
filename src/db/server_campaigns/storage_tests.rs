@@ -1103,11 +1103,19 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "!table:kakao_calendar_bindings",
             ],
         ),
+        (227, &["constraint:routines_script_ref_runner_check"]),
+        (228, &["!constraint:routines_command_runner_inactive_check"]),
         (
-            227,
+            229,
             &[
-                "constraint:routines_script_ref_runner_check",
-                "constraint:routines_command_runner_inactive_check",
+                "validated_constraint:public.decision_publications:decision_publications_state_receipt",
+                "column:decision_publications.button_handles",
+                "column:decision_publications.reply_cursor",
+                "column:decision_input_events.request_id",
+                "column:decision_input_events.option_ordinal",
+                "column:decision_input_events.source_message_id",
+                "column:decision_input_events.pending_text",
+                "index:decision_input_events_request",
             ],
         ),
     ];
