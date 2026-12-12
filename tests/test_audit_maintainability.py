@@ -924,6 +924,69 @@ class FooterViewWritesCheck(unittest.TestCase):
             hits = list(footer_view_writes.CHECK.runner(set()))
         self.assertEqual(hits, [])
 
+    def test_masks_test_modules_only_in_files_with_footer_call_candidates(self) -> None:
+        unrelated = """
+        pub fn unrelated() -> u32 {
+            1
+        }
+
+        #[cfg(test)]
+        mod tests {
+            #[test]
+            fn noop() {}
+        }
+        """
+        test_only = """
+        pub fn product() {}
+
+        #[cfg(test)]
+        mod tests {
+            fn exercise() {
+                register_completion_footer_target(owner, target);
+            }
+        }
+        """
+        wrapped_product = """
+        pub fn product(owner: Owner, target: Target) {
+            let _ = register_completion_footer_target
+                (owner, target);
+        }
+        """
+        masked: list[str] = []
+        real_mask = footer_view_writes._strip_cfg_test_modules
+
+        def recording_mask(text: str) -> str:
+            masked.append(text)
+            return real_mask(text)
+
+        with _FakeSrcTree(
+            {
+                "src/services/unrelated.rs": unrelated,
+                "src/services/test_only.rs": test_only,
+                "src/services/wrapped_product.rs": wrapped_product,
+            }
+        ), mock.patch.object(
+            footer_view_writes, "_strip_cfg_test_modules", recording_mask
+        ):
+            hits = list(footer_view_writes.CHECK.runner(set()))
+            allowlisted = list(
+                footer_view_writes.CHECK.runner({hits[0].extra["allowlist_key"]})
+            )
+
+        self.assertFalse(any("fn unrelated()" in text for text in masked))
+        self.assertEqual(
+            [(hit.file, hit.line, hit.message) for hit in hits],
+            [
+                (
+                    "src/services/wrapped_product.rs",
+                    2,
+                    "completion-footer registry access outside reconciler: "
+                    "`register_completion_footer_target\n        (`",
+                )
+            ],
+        )
+        self.assertEqual(allowlisted, [])
+
 
 class ManualJsonMappingCheck(unittest.TestCase):
     def test_flags_serde_json_value_try_get(self) -> None:
