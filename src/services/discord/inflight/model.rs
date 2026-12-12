@@ -1147,10 +1147,8 @@ impl InflightTurnState {
             save_generation: 0,
             born_generation,
             recovery_relay_attempts: 0,
-            // #3918: never reposted / zero send-new attempts at turn birth.
             anchor_reposted: false,
             anchor_repost_attempts: 0,
-            // #3976: never confirmed-delivered at turn birth.
             session_bound_delivered: false,
             any_tool_used: false,
             has_post_tool_text: false,
@@ -1168,13 +1166,10 @@ impl InflightTurnState {
             restart_mode: None,
             restart_generation: None,
             rebind_origin: false,
-            // #3581: only the rebind-origin birth site stamps these.
             rebind_origin_created_at_unix: None,
             rebind_origin_deadline_secs: None,
             rebind_origin_birth_generation: None,
-            // #4002: only the SystemContinuation synthetic birth site sets this.
             relay_ownership_only: false,
-            // #4370: only the inflight re-adopt site sets this.
             readopted_from_inflight: false,
             long_running_placeholder_active: false,
             watcher_owns_live_relay: false,

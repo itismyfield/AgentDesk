@@ -3,7 +3,6 @@ use crate::services::turn_orchestrator::captured_ready_delivery::CapturedReadyDe
 use tokio::sync::oneshot;
 
 impl CapturedReadyDeliveryCommit {
-    /// Runs in the actor step that checked the token.
     fn commit(mut self, current: Option<&Arc<CancelToken>>) -> Option<Self> {
         if let Some(generation) = self.quiet_restart_generation {
             self.state = super::super::restore_inflight::adopt_quiet_drain_restart(
@@ -24,8 +23,6 @@ impl CapturedReadyDeliveryCommit {
         let delivered = matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered);
         let withheld = delivered && self.delivery.body_withheld;
         if withheld {
-            // The notice ends the turn, not its answer: the row is marked for receipt settlement
-            // and never claims the body or advances its cursor.
             let stamp = inflight::TerminalReceiptStamp {
                 outcome: crate::db::turns::TerminalOutcome::Failed,
                 confirmed_at: chrono::Utc::now(),
@@ -34,7 +31,6 @@ impl CapturedReadyDeliveryCommit {
         } else if delivered {
             self.state.terminal_delivery_committed = true;
             self.state.response_sent_offset = self.state.full_response.len();
-            // The scheduled outcome is stored with the commit it settles.
             let outcome = crate::services::discord::scheduled_turn::recovery_delivered_outcome(
                 &self.state,
                 &self.state.full_response,
@@ -44,8 +40,6 @@ impl CapturedReadyDeliveryCommit {
             self.state.recovery_relay_attempts =
                 self.state.recovery_relay_attempts.saturating_add(1);
         }
-        // Row writers still use the existing save-generation CAS. A failed or
-        // uncertain transport persists its retry without releasing the obligation.
         (matches!(
             inflight::save_inflight_state_if_identity_unchanged(
                 &mut self.state,

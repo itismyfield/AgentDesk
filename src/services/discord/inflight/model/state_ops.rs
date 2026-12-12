@@ -1,7 +1,6 @@
 use super::*;
 
 impl InflightTurnState {
-    /// Adopt the current external lease as one unit, including legacy/unkeyed rows.
     pub fn restamp_external_turn_lease(
         &mut self,
         lease: &crate::services::tui_prompt_dedupe::ExternalInputRelayLease,
@@ -37,22 +36,12 @@ impl InflightTurnState {
         self.base_commit = base_commit;
     }
 
-    /// FIX #6 (Codex P2): record the originating `Intervention`'s follow-up
-    /// requeue context so a PRE-submit busy-timeout requeue
-    /// (`mailbox_requeue_inflight_for_followup_retry`) can faithfully rebuild
-    /// the retry Intervention (reply context / attachments)
-    /// instead of dropping it. Called at the follow-up turn-start construction
-    /// site; non-follow-up paths leave the defaults (empty/None), which is
-    /// correct.
     pub fn set_followup_requeue_context(
         &mut self,
         reply_context: Option<String>,
         has_reply_boundary: bool,
         merge_consecutive: bool,
         pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        // #4247 FIX 2: the genuine-human intake's preserve decision, carried
-        // forward so a PRE-submit busy-timeout requeue can reconstruct a
-        // correctly marked/unmarked `Intervention` (see field doc above).
         preserve_on_cancel: bool,
     ) {
         self.followup_reply_context = reply_context;
