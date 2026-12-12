@@ -1,14 +1,14 @@
 //! Phase-gate reconcile for terminal dispatches (status writer, dispatch route, runtime) and the
 //! operator run repair. A cleared gate attempts run completion on the same tx.
 
-use super::completion::maybe_finalize_run_if_ready_pg;
+use super::completion::finalize_run_if_ready_on_pg_tx;
 use crate::db::auto_queue::phase_gates::normalize_optional_text;
 use crate::db::auto_queue::phase_gates::reconcile_write::{
     load_phase_gate_repair_remainder_on_pg_tx, lock_phase_gate_repair_candidates_on_pg_tx,
 };
 use crate::db::auto_queue::{
     PhaseGateReconciliation, PhaseGateRepairError, PhaseGateRepairOptions, PhaseGateRepairOutcome,
-    PhaseGateRepairSummary, write_phase_gate_reconcile_on_pg_tx,
+    PhaseGateRepairSummary, RunCompletionOutcome, write_phase_gate_reconcile_on_pg_tx,
 };
 use sqlx::PgPool;
 
@@ -67,11 +67,16 @@ async fn reconcile_terminal_dispatch(
     .await?;
     if let PhaseGateReconciliation::Cleared {
         run_id,
+        final_phase,
         run_finalized,
         ..
     } = &mut reconciliation
     {
-        *run_finalized = maybe_finalize_run_if_ready_pg(tx, run_id).await?;
+        *run_finalized = match finalize_run_if_ready_on_pg_tx(tx, run_id).await? {
+            RunCompletionOutcome::Completed => true,
+            RunCompletionOutcome::AlreadyTerminal => *final_phase,
+            RunCompletionOutcome::Blocked(_) => false,
+        };
     }
     Ok(reconciliation)
 }
