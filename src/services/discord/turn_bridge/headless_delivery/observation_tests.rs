@@ -965,3 +965,61 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         clear_inflight_state(&provider, ch);
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn headless_placeholder_cleanup_edit_inherits_the_w17_census_site() {
+    use crate::services::discord::gateway::HeadlessGateway;
+    use crate::services::discord::turn_bridge::terminal_outcome_delivery::{
+        delivery_epilogue_test_support::{
+            DRIVER_CHANNEL_ID, DRIVER_TIMEOUT, ReplaceBehaviour, TerminalDeliveryDriver,
+        },
+        run_terminal_outcome_delivery,
+    };
+    if recording::isolated(
+        concat!(
+            module_path!(),
+            "::headless_placeholder_cleanup_edit_inherits_the_w17_census_site"
+        )
+        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+    ) {
+        return;
+    }
+    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let mut driver = TerminalDeliveryDriver::new_on(
+        || crate::services::discord::make_shared_data_for_tests_with_storage(None),
+        ReplaceBehaviour::Edited,
+        0,
+    );
+    let log = recording::journal().await;
+    let mock =
+        recording::Mock::start((0..4).map(|n| recording::message(9_501 + n)).collect()).await;
+    let _http = crate::services::discord::shared_state::test_rest::install(Arc::new(
+        recording::client(&mock),
+    ));
+    driver.gateway = Arc::new(HeadlessGateway);
+    let (ctx, mut state) = driver.parts();
+    state.terminal_full_replay_cleanup_msg_ids.clear();
+    state.last_edit_text = "partial answer\n\n⠙ Processing...".into();
+    let output = tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))
+        .await
+        .expect("headless terminal delivery must settle");
+    assert!(output.terminal_delivery_committed);
+    recording::flushed().await;
+    let rows: Vec<Value> = records(&log)
+        .into_iter()
+        .filter(|row| row["channel"] == DRIVER_CHANNEL_ID)
+        .collect();
+    let edits: Vec<&Value> = rows.iter().filter(|row| row["op"] == "EDIT").collect();
+    assert!(!edits.is_empty(), "{rows:?}");
+    assert!(
+        edits
+            .iter()
+            .all(|row| row["census"]["site"] == "W17"
+                && row["census"]["output_class"] == "UnknownBody"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().all(|row| row["census"]["site"] == "W17"),
+        "{rows:?}"
+    );
+}

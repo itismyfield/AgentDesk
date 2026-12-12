@@ -366,3 +366,133 @@ async fn watcher_tui_long_terminal_skips_legacy_body() {
         "no delivery evidence may be synthesized"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn watcher_terminal_fallback_arms_record_their_census_sites() {
+    use crate::services::cluster::stream_relay::SourceFileIdentity;
+    use crate::services::discord::DeliveryLeaseKey;
+    use crate::services::discord::outbound::raw_output::test_support as recording;
+    use axum::http::{StatusCode, Uri};
+    if recording::isolated(
+        concat!(
+            module_path!(),
+            "::watcher_terminal_fallback_arms_record_their_census_sites"
+        )
+        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+    ) {
+        return;
+    }
+    const REFUSED: u64 = 6_737_172;
+    let log = recording::journal().await;
+    let _candidates = crate::services::tui_o::cutover::test_override::force_candidates(&[]);
+    let app = Router::new().fallback(axum::routing::any(
+        move |method: Method, uri: Uri| async move {
+            let channel = uri
+                .path()
+                .split("/channels/")
+                .nth(1)
+                .and_then(|rest| rest.split('/').next());
+            let channel: u64 = channel.and_then(|id| id.parse().ok()).unwrap_or_default();
+            if method == Method::DELETE {
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            if method == Method::PATCH && channel == REFUSED {
+                let refused = r#"{"message":"Missing Permissions","code":50013}"#;
+                return (StatusCode::FORBIDDEN, refused).into_response();
+            }
+            recorded_message(channel)
+        },
+    ));
+    let (http, server) = recording_http(app).await;
+    let long = "terminal answer\n".repeat(200);
+    let mut observed = Vec::new();
+    for (id, placeholder, controller, body, expected) in [
+        (6_737_170, false, false, "terminal answer", vec!["W01a"]),
+        (6_737_171, true, false, "terminal answer", vec!["W01b"]),
+        (
+            REFUSED,
+            true,
+            false,
+            "terminal answer",
+            vec!["W01b", "W01c"],
+        ),
+        (6_737_173, true, true, "terminal answer", vec!["W01d"]),
+        (6_737_174, true, true, long.as_str(), vec!["W01e"]),
+        (6_737_175, true, false, long.as_str(), vec!["W01f"]),
+    ] {
+        let channel = ChannelId::new(id);
+        let session = format!("census-w01-{id}");
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let turn = TurnKey::new(channel, id + 1, shared.restart.current_generation);
+        let mut placeholder = placeholder.then(|| MessageId::new(id + 10));
+        let full_body = body.len() > 2_000;
+        apply_watcher_direct_fallback_send(
+            &http,
+            &shared,
+            &ProviderKind::Antigravity,
+            channel,
+            &session,
+            body,
+            false,
+            10,
+            100,
+            10,
+            0,
+            None,
+            None,
+            None,
+            true,
+            full_body,
+            controller,
+            false,
+            &shared.delivery_lease(channel),
+            turn,
+            &DeliveryLeaseKey::from(turn),
+            1,
+            WatcherSourceAuthority::for_test(
+                SourceFileIdentity::Unavailable,
+                read_generation_file_mtime_ns(&session),
+                shared.relay_frontier_token(channel).reset_incarnation,
+                None,
+            ),
+            10,
+            100,
+            &None,
+            &None,
+            None,
+            false,
+            None,
+            false,
+            false,
+            Some(BodyClaim::tmux(id, Some(session.as_str()))),
+            WatcherDirectFallbackLocals {
+                tui_direct_anchor_terminal_body_visible: &mut false,
+                placeholder_msg_id: &mut placeholder,
+                placeholder_from_restored_inflight: &mut false,
+                last_edit_text: &mut String::new(),
+                watcher_streaming_rollover_frozen_msg_ids: &mut Vec::new(),
+                watcher_terminal_delivery_proof: &mut None,
+                completion_footer_terminal_target: &mut None,
+                retry_terminal_delivery_from_offset: &mut false,
+                terminal_delivery_landed_unproven: &mut false,
+                tui_direct_anchor_or_lease_present_for_lifecycle: &mut false,
+                watcher_direct_terminal_idle_committed: &mut false,
+                last_relayed_offset: &mut None,
+                last_observed_generation_mtime_ns: &mut None,
+                task_response_claim: &mut None,
+            },
+        )
+        .await;
+        recording::flushed().await;
+        let sites: std::collections::BTreeSet<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| row["kind"] == "target" && row["channel"] == id)
+            .map(|row| row["census"]["site"].as_str().unwrap_or("").to_owned())
+            .collect();
+        observed.push((id, sites.into_iter().collect::<Vec<_>>()));
+        assert_eq!(observed.last().unwrap().1, expected, "{observed:?}");
+    }
+    server.abort();
+}
