@@ -31,6 +31,24 @@ pub struct ActivationRows {
     pub foreign_sessions: i64,
 }
 
+async fn count_foreign_sessions<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    channel_id: &str,
+    local_instance: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sessions
+          WHERE channel_id = $1
+            AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
+            AND NULLIF(BTRIM(instance_id), '') IS NOT NULL
+            AND BTRIM(instance_id) <> $2",
+    )
+    .bind(channel_id)
+    .bind(local_instance)
+    .fetch_one(executor)
+    .await
+}
+
 /// Counts the channel's open intake rows and its live sessions owned by any instance other than
 /// `local_instance`, using the owner predicate the intake router resolves owners with.
 pub async fn activation_rows(
@@ -45,20 +63,9 @@ pub async fn activation_rows(
     .bind(channel_id)
     .fetch_one(pool)
     .await?;
-    let foreign_sessions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sessions
-          WHERE channel_id = $1
-            AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
-            AND NULLIF(BTRIM(instance_id), '') IS NOT NULL
-            AND BTRIM(instance_id) <> $2",
-    )
-    .bind(channel_id)
-    .bind(local_instance)
-    .fetch_one(pool)
-    .await?;
     Ok(ActivationRows {
         open_intake,
-        foreign_sessions,
+        foreign_sessions: count_foreign_sessions(pool, channel_id, local_instance).await?,
     })
 }
 
@@ -82,20 +89,9 @@ async fn read_activation_rows(
     .bind(local_instance)
     .fetch_one(&mut *connection)
     .await?;
-    let foreign_sessions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sessions
-          WHERE channel_id = $1
-            AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
-            AND NULLIF(BTRIM(instance_id), '') IS NOT NULL
-            AND BTRIM(instance_id) <> $2",
-    )
-    .bind(channel_id)
-    .bind(local_instance)
-    .fetch_one(&mut *connection)
-    .await?;
     Ok(ActivationRows {
         open_intake,
-        foreign_sessions,
+        foreign_sessions: count_foreign_sessions(connection, channel_id, local_instance).await?,
     })
 }
 
