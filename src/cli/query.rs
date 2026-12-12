@@ -35,7 +35,7 @@
 
 use serde_json::Value;
 
-use super::client;
+use super::{client, utils::encode_url_component};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum QuerySection {
@@ -173,7 +173,7 @@ fn fetch_queue(opts: &QueryOptions) -> Result<Value, String> {
     let mut path = String::from("/api/queue/status");
     if let Some(agent) = opts.agent.as_deref() {
         path.push_str("?agent_id=");
-        path.push_str(&urlencode(agent));
+        path.push_str(&encode_url_component(agent));
     }
     let raw = client::get_json(&path)?;
     let mut obj = raw
@@ -250,22 +250,6 @@ fn truncate(items: Vec<Value>, limit: usize) -> Vec<Value> {
         return items;
     }
     items.into_iter().take(limit).collect()
-}
-
-fn urlencode(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for b in input.bytes() {
-        let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
-        if safe {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0F) as usize] as char);
-        }
-    }
-    out
 }
 
 fn render_text(result: &serde_json::Map<String, Value>) {
@@ -437,14 +421,12 @@ mod tests {
 
     #[test]
     fn urlencode_escapes_unsafe() {
-        assert_eq!(urlencode("foo bar/baz"), "foo%20bar%2Fbaz");
-        assert_eq!(urlencode("agent-id_1.2~3"), "agent-id_1.2~3");
+        assert_eq!(encode_url_component("foo bar/baz"), "foo%20bar%2Fbaz");
+        assert_eq!(encode_url_component("agent-id_1.2~3"), "agent-id_1.2~3");
     }
 
     #[test]
     fn url_component_encodes_utf8_and_preserves_unreserved() {
-        use crate::cli::utils::encode_url_component;
-
         assert_eq!(
             encode_url_component("한 /+%?#"),
             "%ED%95%9C%20%2F%2B%25%3F%23"

@@ -54,21 +54,6 @@ fn parse_error_message(body: &str) -> Option<String> {
         })
 }
 
-fn encode_path_segment(value: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(char::from(HEX[(byte >> 4) as usize]));
-            encoded.push(char::from(HEX[(byte & 0x0f) as usize]));
-        }
-    }
-    encoded
-}
-
 /// Assemble the error message for an HTTP *status* failure — the server
 /// answered with a non-2xx code. Deliberately hint-free: the server is
 /// reachable, so a "dcserver not running" hint would only mislead.
@@ -1848,7 +1833,7 @@ pub fn cmd_diag(identifier: &str, json_output: bool) -> Result<(), String> {
         return Err("identifier must not be empty".to_string());
     }
 
-    let encoded_identifier = encode_path_segment(identifier);
+    let encoded_identifier = super::utils::encode_url_component(identifier);
     let value = get_json(&format!("/api/agents/diag/{encoded_identifier}"))?;
     if json_output {
         print_json(&value);
