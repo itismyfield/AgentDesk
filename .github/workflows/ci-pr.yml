@@ -1292,7 +1292,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 8585ba1e22ff1bfd9104a6619e8c544dca3097ade4cf8497fd809572eb3bffd3
-          pin scripts/check-ci-runner-hardening.sh fd5a3aa9dcaed2e1de2ac22b15d4306340dad5cd6882da632e3721a6e65bbb54
+          pin scripts/check-ci-runner-hardening.sh eace15153fedc8f36f8462cde0c5156f565ee16ba117f757971fe693d493cd96
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1488,13 +1488,7 @@ jobs:
     name: Non-lib tests
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}
-    runs-on: >-
-      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-lint"]' ||
-      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-24.04"]') }}
+    runs-on: ubuntu-24.04
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -1512,10 +1506,8 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Setup sccache
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/sccache-or-nothing
       - name: Cache Cargo dependencies
-        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
@@ -1523,14 +1515,7 @@ jobs:
           shared-key: cargo-dependencies-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Ensure swap for non-lib tests
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
-      - name: Disable remote compiler cache
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
 
       # The nextest workers run every lib test; this runs every non-lib test once, unfiltered,
       # and the ClaudeBinary compile-fail doctests.
@@ -1764,19 +1749,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
       - name: Large file guard
         shell: bash
-        run: |
-          set -euo pipefail
-          limit=$((10 * 1024 * 1024))
-          failed=0
-          while IFS= read -r -d '' path; do
-            [ -f "$path" ] || continue
-            size=$(git cat-file -s "HEAD:$path")
-            if [ "$size" -gt "$limit" ]; then
-              printf 'ERROR: tracked file exceeds 10 MiB: %s (%s bytes)\n' "$path" "$size"
-              failed=1
-            fi
-          done < <(git ls-files -z)
-          exit "$failed"
+        run: python3 scripts/ci/check_tracked_blob_size.py
       - name: Install shellcheck
         run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
       - name: Begin runner memory step

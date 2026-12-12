@@ -7,10 +7,8 @@ For same-repository PRs, the nextest scope and sweep workers, **Script checks ru
 and its guards, census, contracts, contracts2, contracts3, and e2e shards use the `adk-test` label on gcp3.
 Those jobs use `ubuntu-24.04` for fork PRs. Main uses `ubuntu-24.04` for nextest
 workers and script checks. **Lint runner** in PRs and **Main lint and non-lib tests**
-on main also use `ubuntu-24.04`.
-The separate **Main non-lib tests** job uses the self-hosted `adk-wsl-lint`
-label for main pushes and manual dispatches. It runs the non-lib tests and
-doctests after lint succeeds.
+on main also use `ubuntu-24.04`. The separate **Non-lib tests** (PR) and
+**Main non-lib tests** jobs also use `ubuntu-24.04`.
 
 ## Fork workflow approval
 

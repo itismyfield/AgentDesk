@@ -17,7 +17,6 @@ read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
 ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
-readonly WSL_NON_LIB_TEST_RUNNER="${WSL_RUST_BUILD_RUNNER//adk-wsl-rust/adk-wsl-lint}"
 readonly RUNNER_MEMORY_STEPS_JSON='{
   "Start runner memory sampler": {"name":"Start runner memory sampler","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh start"},
   "Save runner memory checkpoint": {"name":"Save runner memory checkpoint","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh checkpoint"},
@@ -58,7 +57,7 @@ fi
 if ! ruby - \
   "$pr_workflow" "$main_workflow" "$warm_workflow" "$nightly_workflow" "$sccache_action" \
   "$RUNNER_MEMORY_STEPS_JSON" "$REQUIRED_CHECKS_JSON" "$REQUIRED_CHECK_MIRROR_SHA256" \
-  "$WSL_RUST_BUILD_RUNNER" "$WSL_NON_LIB_TEST_RUNNER" \
+  "$WSL_RUST_BUILD_RUNNER" \
   "${early_helper_pins[@]}" <<'RUBY'
 require "yaml"
 require "json"
@@ -73,7 +72,6 @@ runner_memory_steps_json = ARGV.shift
 required_checks_json = ARGV.shift
 required_check_mirror_sha256 = ARGV.shift
 wsl_rust_build_runner = ARGV.shift
-wsl_non_lib_test_runner = ARGV.shift
 early_helper_pins = ARGV.dup
 
 def helper_hash_error(helper, expected)
@@ -997,13 +995,6 @@ tests_name = "Non-lib tests and doctests"
     errors << "#{label} must not set continue-on-error" if step.key?("continue-on-error")
     expected_if = if step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop"
       "always()"
-    elsif job_id == "test_non_lib"
-      case step["name"]
-      when "Setup sccache", "Cache Cargo dependencies", "Ensure swap for non-lib tests"
-        "runner.environment == 'github-hosted'"
-      when "Disable remote compiler cache"
-        "runner.environment == 'self-hosted'"
-      end
     end
     errors << "#{label} must retain if #{expected_if.inspect}" unless expected_if ? step["if"] == expected_if : !step.key?("if")
   end
@@ -1207,7 +1198,7 @@ end
 
 main_cache_steps = {
   "lint" => {"name" => "Setup sccache"},
-  "test_non_lib" => {"name" => "Setup sccache", "if" => "runner.environment == 'github-hosted'"},
+  "test_non_lib" => {"name" => "Setup sccache"},
   "scripts" => {"name" => "Setup sccache for lib inventory"},
 }
 main_cache_steps.each do |job_id, expected|
@@ -1322,7 +1313,7 @@ def hosted_runner?(runner, job)
   end
 end
 
-def validate_workflow_job_policy(path, main_path, pr_path, wsl_rust_build_runner, wsl_non_lib_test_runner)
+def validate_workflow_job_policy(path, main_path, pr_path, wsl_rust_build_runner)
 begin
   # Workflow aliases are intentionally unsupported. Rejecting them keeps every
   # audited job definition local and explicit instead of expanding YAML graphs.
@@ -1355,8 +1346,6 @@ jobs.each do |job_id, job|
     PrNextestWiring::WORKER_RUNNER
   elsif job_id == "rust_build" && [main_path, pr_path].include?(path)
     wsl_rust_build_runner
-  elsif job_id == "test_non_lib" && [main_path, pr_path].include?(path)
-    wsl_non_lib_test_runner
   end
   next if job.is_a?(Hash) && allowed_runner && job["runs-on"] == allowed_runner
 
@@ -1555,7 +1544,7 @@ end
 
 workflows.each do |workflow|
   run_check.call("#{workflow} violates hosted runner or job ID policy") do
-    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, wsl_rust_build_runner, wsl_non_lib_test_runner)
+    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, wsl_rust_build_runner)
   end
 end
 run_check.call("#{pr_workflow} must publish the required check only from the required_contexts judge") do
