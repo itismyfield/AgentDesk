@@ -1,9 +1,79 @@
 //! The repaired front continues through production create, attach and the owner's first write.
 use super::*;
+use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+
+const NEW_PANE: &str = "w2-1";
+
+fn restart_at_shell(fx: &Fixture, intake: &Intake, previous: &Started) {
+    use crate::db::dispatched_sessions::rebind_session_provider_pg;
+    use discord::recovery_engine::herdr_reader::{
+        reconnect_counts, reconnect_restarted_herdr_with_shared,
+    };
+    use discord::turn_presence::supervisor::{tests::LiveSupervisor, unknown_snapshots};
+
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
+    let before = fx.rig.sends().len();
+    intake.runtime.block_on(async {
+        let key = discord::adk_session::turn_session_key(
+            &intake.shared,
+            ChannelId::new(CHANNEL),
+            &ProviderKind::Claude,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rebind_session_provider_pg(
+                &fx.pool,
+                &key,
+                fx.cwd.path().to_str().unwrap(),
+                &previous.session,
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        fx.rig.show_unobserved_shell(false);
+        let shared = intake.shared.clone();
+        let counts = tokio::task::spawn_blocking(move || {
+            reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+            reconnect_counts()
+        })
+        .await
+        .unwrap();
+        let supervisor = LiveSupervisor::new(intake.shared.clone(), ProviderKind::Claude, CHANNEL);
+        supervisor
+            .tick_at(tokio::time::Instant::now() - Duration::from_secs(61))
+            .await;
+        let view = supervisor.state();
+        assert_eq!(view["activity"], "idle", "{counts:?} {view}");
+        assert_eq!(view["reason"], "no_session");
+        assert!(
+            !unknown_snapshots()
+                .iter()
+                .any(|row| row.channel_id == CHANNEL)
+        );
+    });
+    assert_eq!(fx.row(), Some(HostedState::Retired));
+    assert_eq!(fx.rig.sends().len(), before);
+}
+
+#[test]
+fn hosted_tui_reports_stopped_after_agent_exit_and_delivers_next_discord_turn_on_new_pane_pg() {
+    deliver_next_turn(true);
+}
 
 #[test]
 fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
-    let fx = Fixture::new("missing-fresh-delivery", None);
+    deliver_next_turn(false);
+}
+
+fn deliver_next_turn(shell_survives: bool) {
+    let (tag, pane) = if shell_survives {
+        ("shell-after-exit", NEW_PANE)
+    } else {
+        ("missing-fresh-delivery", PANE)
+    };
+    let fx = Fixture::new(tag, None);
     let launcher = Arc::new(Launcher::default());
     let (old_nonce, previous) = reconnect::launch(&fx, &launcher);
     let _registry = fx.rig.registry_on_this_thread();
@@ -20,22 +90,26 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
         "ping",
         json!({"type":"pong","version":"0.9.3","protocol":22}),
     );
-    fx.rig.answer("workspace.create",json!({"type":"workspace_created","root_pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":0,"cwd":fx.cwd.path()}}));
-    fx.rig.show_panes(&[]);
-    fx.rig.answer("pane.process_info", json!({"type":"ok"}));
-    let front = intake.runtime.block_on(async {
-        intake
-            .shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&ChannelId::new(CHANNEL))
-            .unwrap()
-            .session_id = None;
-        intake.front().await
-    });
+    fx.rig.answer("workspace.create",json!({"type":"workspace_created","root_pane":{"pane_id":pane,"workspace_id":"w1","tab_id":"w1:1","revision":0,"cwd":fx.cwd.path()}}));
     seed_resume_cursor(fx._root.path(), &previous);
+    if shell_survives {
+        restart_at_shell(&fx, &intake, &previous);
+    } else {
+        fx.rig.show_panes(&[]);
+        fx.rig.answer("pane.process_info", json!({"type":"ok"}));
+        intake.runtime.block_on(async {
+            intake
+                .shared
+                .core
+                .lock()
+                .await
+                .sessions
+                .get_mut(&ChannelId::new(CHANNEL))
+                .unwrap()
+                .session_id = None;
+        });
+    }
+    let front = intake.runtime.block_on(intake.front());
     let before = fx.rig.sends().len();
     let (command_sent, command_seen) = std::sync::mpsc::channel();
     let (continue_create, create_ready) = std::sync::mpsc::channel();
@@ -122,8 +196,20 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
         crate::test_support::wait::recv_within(&command_seen, LIMIT);
         // Publish the created pane before create resumes into its first evidence read.
         fx.rig.run_provider(&context_path, false);
-        fx.rig.foreground(&[20]);
-        fx.rig.show_panes(&[PANE]);
+        if shell_survives {
+            fx.rig.exists(PROVIDER, true);
+            fx.rig.answer("pane.process_info", json!({
+                "type": "pane_process_info", "process_info": {
+                    "pane_id": pane, "shell_pid": SHELL, "foreground_process_group_id": PROVIDER,
+                    "foreground_processes": [{"pid": PROVIDER}]
+                }
+            }));
+            Fixture::show_idle_pane(&fx.rig, pane);
+            fx.rig.show_panes(&[PANE, pane]);
+        } else {
+            fx.rig.foreground(&[PROVIDER]);
+            fx.rig.show_panes(&[pane]);
+        }
         continue_create.send(()).unwrap();
         fx.rt.block_on(async {
             tokio::time::timeout(LIMIT, async {
@@ -207,6 +293,7 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
     assert!(state["retained_inputs"].as_array().unwrap().is_empty());
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before + 3);
+    assert!(sends[before..].iter().all(|send| send["pane_id"] == pane));
     assert!(sends[before + 1]["text"].as_str().unwrap().contains(INPUT));
     assert_eq!(sends[before + 2]["keys"], json!(["enter"]));
     assert!(

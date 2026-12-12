@@ -204,7 +204,6 @@ async fn restart_with_shell_foreground(id: u64, provider_alive: bool) {
         HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
     };
     use crate::db::dispatched_sessions::rebind_session_provider_pg;
-    use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
 
     let rig = hosted_channel(id).await;
     let name = rig.name();
@@ -225,18 +224,7 @@ async fn restart_with_shell_foreground(id: u64, provider_alive: bool) {
     );
     std::fs::write(marker_path(&name, "spawn_nonce"), NONCE).unwrap();
     log_turn_source(&ProviderKind::Claude, id, &name, NONCE, &path);
-    herdr.answer("session.snapshot", serde_json::json!({
-        "type": "session_snapshot",
-        "snapshot": {
-            "version": "0.9.5", "protocol": 22, "workspaces": [], "tabs": [],
-            "layouts": [], "agents": [], "panes": [{
-                "pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1", "tab_id": "w1:1",
-                "focused": false, "agent_status": "unknown", "agent_session": null, "revision": 7
-            }]
-        }
-    }));
-    herdr.foreground(&[SHELL]);
-    herdr.exists(PROVIDER, provider_alive);
+    herdr.show_unobserved_shell(provider_alive);
 
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let supervisor = boot_hold(&rig).await;

@@ -464,6 +464,22 @@ impl HerdrRig {
         );
     }
 
+    pub fn show_unobserved_shell(&self, provider_alive: bool) {
+        let snapshot = json!({
+            "version": "0.9.5", "protocol": 22, "workspaces": [], "tabs": [],
+            "layouts": [], "agents": [], "panes": [{
+                "pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1", "tab_id": "w1:1",
+                "focused": false, "agent_status": "unknown", "agent_session": null, "revision": 7
+            }]
+        });
+        self.answer(
+            "session.snapshot",
+            json!({"type": "session_snapshot", "snapshot": snapshot}),
+        );
+        self.foreground(&[SHELL]);
+        self.exists(PROVIDER, provider_alive);
+    }
+
     /// Every later process read of the pane names `foreground` under its root shell.
     pub fn foreground(&self, foreground: &[u32]) {
         let listed: Vec<Value> = foreground.iter().map(|pid| json!({"pid": pid})).collect();
