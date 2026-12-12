@@ -195,12 +195,13 @@ pub(crate) fn binding_events_judged_since(
         )));
     }
     let mut replay = Writer::default();
-    let records = read.records.into_iter().map(|line| {
+    let records = read.records.iter().map(|line| {
         let reclaimed = replay.apply(&line.event, line.verified, line.published_at);
-        (line.event, reclaimed)
+        (&line.event, reclaimed)
     });
     Ok(records
         .filter(|(record, _)| record.seq > after_seq)
+        .map(|(record, reclaimed)| (record.clone(), reclaimed))
         .collect())
 }
 
@@ -216,12 +217,11 @@ pub(crate) fn verified_claude_sources(channel: u64) -> io::Result<Vec<BindingEve
     }
     Ok(read
         .records
-        .into_iter()
-        .filter_map(|record| {
-            let event = record.event;
-            (record.verified && event.channel_id == channel && event.provider == "claude")
-                .then_some(event)
-        })
+        .iter()
+        .filter(|record| record.verified)
+        .map(|record| &record.event)
+        .filter(|event| event.channel_id == channel && event.provider == "claude")
+        .cloned()
         .collect())
 }
 
