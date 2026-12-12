@@ -2,7 +2,7 @@ use super::conditional::{self, ConditionalPolicy};
 use super::*;
 use crate::services::routines::action::checkpoint;
 use crate::services::routines::execution_mode::RunnerSpec;
-use crate::services::routines::{check_window, command_runner, run_diagnostics};
+use crate::services::routines::{check_window, command_runner, run_diagnostics, store::clock};
 
 pub(super) async fn detach_command_run(
     store: &RoutineStore,
@@ -198,7 +198,7 @@ pub async fn execute_claimed_script_run(
         agent,
         checkpoint,
         trigger: trigger.clone(),
-        now: check_window::now(),
+        now: clock::now(),
         observations,
         automation_inventory,
         limits: ObservationLimits::default(),

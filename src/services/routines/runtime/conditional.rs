@@ -3,7 +3,7 @@ use crate::services::decision_gate::{
     self, DecisionRequest, DecisionResult, DecisionValue, Feature, OffReason, Question, Scope,
 };
 use crate::services::routines::{
-    action::checkpoint, check_window, loader::LoadedRoutineScript, trigger,
+    action::checkpoint, check_window, loader::LoadedRoutineScript, store::clock, trigger,
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -48,10 +48,7 @@ impl ConditionalPolicy {
         {
             return Err(skip("conditional_metadata_invalid", json!({})));
         }
-        if policy
-            .expires_at
-            .is_some_and(|end| check_window::now() >= end)
-        {
+        if policy.expires_at.is_some_and(|end| clock::now() >= end) {
             return Err(skip("expired", json!({})));
         }
         Ok(policy)
@@ -147,7 +144,7 @@ pub(super) async fn check(
     run: &ClaimedRoutineRun,
     script: LoadedRoutineScript,
 ) -> Result<Result<CheckInput, RoutineAction>> {
-    let clock_override = check_window::clock_override();
+    let clock_override = clock::clock_override();
     let previous = run.checkpoint.as_ref();
     let previous_quiet_until = checkpoint::quiet_until(previous);
     let failures = previous

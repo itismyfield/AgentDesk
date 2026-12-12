@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::routines::{action::checkpoint, check_window};
+use crate::services::routines::action::checkpoint;
 
 impl RoutineStore {
     pub(in crate::services::routines) async fn record_conditional(
@@ -23,7 +23,7 @@ impl RoutineStore {
         let Some(previous) = previous else {
             return Ok(Some("claim_lost"));
         };
-        if expires_at.is_some_and(|end| check_window::now() >= end) {
+        if expires_at.is_some_and(|end| super::clock::now() >= end) {
             return Ok(Some("expired"));
         }
         let mut state = checkpoint::engine_state(previous.as_ref());
@@ -93,6 +93,6 @@ impl RoutineStore {
         .fetch_optional(&*self.pool)
         .await?
         .flatten();
-        Ok(expiry.is_some_and(|end| check_window::now() >= end))
+        Ok(expiry.is_some_and(|end| super::clock::now() >= end))
     }
 }

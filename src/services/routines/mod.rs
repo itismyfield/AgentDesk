@@ -30,8 +30,6 @@ pub mod store;
 
 pub use action::{RoutineAction, validate_routine_action};
 pub use agent_executor::RoutineAgentExecutor;
-#[cfg(any(test, feature = "test-support"))]
-pub use check_window::CHECK_NOW;
 pub use discord_log::{RoutineDiscordLogger, RoutineLifecycleEvent};
 pub use loader::{
     RoutineScriptLoader, discover_routine_script_refs, unregistered_routine_script_refs,
@@ -44,6 +42,8 @@ pub use runtime_config::validate_routine_runtime_config;
 pub use script_refs::registered_routine_script_refs;
 pub use search::search_routines;
 pub use session_control::{RoutineSessionCommand, RoutineSessionController};
+#[cfg(any(test, feature = "test-support"))]
+pub use store::clock::CHECK_NOW;
 pub use store::{
     DeleteRoutineResult, HookClaim, NewRoutine, RoutinePatch, RoutineStore, hook_token_hash,
     is_resume_routine_requires_next_due_at, validate_routine_schedule,
