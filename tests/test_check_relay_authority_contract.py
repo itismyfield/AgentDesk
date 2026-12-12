@@ -104,11 +104,33 @@ def manifest_path(
     return temporary, path
 
 
+@functools.cache
+def pr_workflow_seed() -> dict:
+    return yaml.safe_load((REPO_ROOT / contract.PR_WORKFLOW).read_text(encoding="utf-8"))
+
+
+def mutation_workflow() -> dict:
+    return copy.deepcopy(pr_workflow_seed())
+
+
 class ManifestContract(unittest.TestCase):
+    def test_both_mutation_paths_share_one_parse_and_preserve_all_shards(self) -> None:
+        pr_workflow_seed.cache_clear()
+
+        def shards():
+            job = mutation_workflow()["jobs"][contract.RELAY_AUTHORITY_MUTATIONS_JOB]
+            return job["strategy"]["matrix"]["shard"]
+
+        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            first = shards()
+            first.pop()
+            self.assertEqual(len(first), 6)
+            self.assertEqual(shards(), list(range(7)))
+        self.assertEqual(parse.call_count, 1)
+
     def test_execution_graph_cannot_skip_contract_lanes(self) -> None:
         lanes, _ = contract.load_active_lanes(REPO_ROOT / contract.DEFAULT_MANIFEST)
-        original = yaml.safe_load((REPO_ROOT / contract.PR_WORKFLOW).read_text(encoding="utf-8"))
-        judge_needs = original["jobs"][contract.JUDGE_JOB]["needs"]
+        judge_needs = pr_workflow_seed()["jobs"][contract.JUDGE_JOB]["needs"]
         mutations = [
             (contract.JUDGE_JOB, "if", None, "must always judge"),
             (contract.JUDGE_JOB, "if", "success()", "must always judge"),
@@ -126,7 +148,7 @@ class ManifestContract(unittest.TestCase):
         ]
         for job_id, key, value, message in mutations:
             with self.subTest(job=job_id, key=key, value=value), tempfile.TemporaryDirectory() as temporary:
-                payload = copy.deepcopy(original)
+                payload = mutation_workflow()
                 job = payload["jobs"][job_id]
                 if value is None:
                     job.pop(key)
@@ -199,7 +221,6 @@ class ManifestContract(unittest.TestCase):
 
     def test_mutation_matrix_and_shard_environment_cannot_drop_rows(self) -> None:
         lanes, _ = contract.load_active_lanes(REPO_ROOT / contract.DEFAULT_MANIFEST)
-        original = yaml.safe_load((REPO_ROOT / contract.PR_WORKFLOW).read_text(encoding="utf-8"))
         mutations = [
             ("strategy", {"fail-fast": False, "matrix": {"shard": [0, 1, 2]}}),
             ("strategy", {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 5]}}),
@@ -209,7 +230,7 @@ class ManifestContract(unittest.TestCase):
         ]
         for key, value in mutations:
             with self.subTest(key=key, value=value), tempfile.TemporaryDirectory() as temporary:
-                payload = copy.deepcopy(original)
+                payload = mutation_workflow()
                 payload["jobs"][contract.RELAY_AUTHORITY_MUTATIONS_JOB][key] = value
                 root = Path(temporary)
                 workflow = root / contract.PR_WORKFLOW

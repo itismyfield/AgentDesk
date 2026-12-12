@@ -7,14 +7,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn panic_payload_to_string(payload: &(dyn Any + Send + 'static)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "unknown panic payload".to_string()
+pub fn bridge_panic_message(payload: &(dyn Any + Send + 'static)) -> String {
+    let message = if let Some(&message) = payload.downcast_ref::<&str>() {
+        message
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.as_str()
+    } else {
+        "unknown panic payload"
+    };
+    format!("tokio bridge thread panicked: {message}")
 }
 
 fn build_runtime<E>(map_runtime_error: impl Fn(String) -> E) -> Result<tokio::runtime::Runtime, E> {
@@ -97,10 +98,7 @@ where
     .join()
     {
         Ok(result) => result,
-        Err(payload) => Err(map_runtime_error(format!(
-            "tokio bridge thread panicked: {}",
-            panic_payload_to_string(payload.as_ref())
-        ))),
+        Err(payload) => Err(map_runtime_error(bridge_panic_message(payload.as_ref()))),
     }
 }
 
@@ -225,10 +223,7 @@ where
     .join()
     {
         Ok(result) => result,
-        Err(payload) => Err(map_runtime_error(format!(
-            "tokio bridge thread panicked: {}",
-            panic_payload_to_string(payload.as_ref())
-        ))),
+        Err(payload) => Err(map_runtime_error(bridge_panic_message(payload.as_ref()))),
     }
 }
 
@@ -336,6 +331,27 @@ mod tests {
     use crate::utils::bridge_deadline::ScopedBridgeDeadline;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
     use std::time::Instant;
+
+    #[test]
+    fn bridge_panic_message_preserves_join_errors() {
+        let cases: [(Box<dyn Any + Send>, &str); 3] = [
+            (
+                Box::new("borrowed"),
+                "tokio bridge thread panicked: borrowed",
+            ),
+            (
+                Box::new(String::from("owned")),
+                "tokio bridge thread panicked: owned",
+            ),
+            (
+                Box::new(42_u32),
+                "tokio bridge thread panicked: unknown panic payload",
+            ),
+        ];
+        for (payload, expected) in cases {
+            assert_eq!(bridge_panic_message(payload.as_ref()), expected);
+        }
+    }
 
     #[test]
     fn block_on_result_times_out_at_bridge_deadline() {

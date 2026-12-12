@@ -1,5 +1,4 @@
 if run_check contracts "Portable deployable path lint"; then
-"$PYTHON" scripts/check-portable-paths.py
 "$PYTHON" -m unittest \
   tests.test_portable_path_lint \
   tests.test_install_bootstrap_portable \

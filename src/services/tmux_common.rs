@@ -905,12 +905,7 @@ pub fn cleanup_session_temp_files_under_fence(
 ) -> Result<(), String> {
     fence.validate(session_name)?;
     with_tmux_source_authority(session_name, |authority| {
-        cleanup_session_temp_files_under_source_authority(
-            authority,
-            session_name,
-            #[cfg(unix)]
-            fence,
-        )
+        cleanup_session_temp_files_under_source_authority(authority, session_name, fence)
     })
 }
 

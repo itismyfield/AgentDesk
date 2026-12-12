@@ -1,12 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use super::phase::SourceId;
-use super::{AttemptId, AttemptPhase, State};
+use super::{Attempt, AttemptId, AttemptPhase, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     pub passive: usize,
     pub debt: usize,
+    pub passive_bytes: usize,
+    pub debt_bytes: usize,
+    pub candidate_bytes: usize,
 }
 
 impl Default for Budget {
@@ -14,6 +19,9 @@ impl Default for Budget {
         Self {
             passive: 1024,
             debt: 256,
+            passive_bytes: 4 << 20,
+            debt_bytes: 8 << 20,
+            candidate_bytes: 12 << 20,
         }
     }
 }
@@ -25,8 +33,9 @@ pub enum Provenance {
     Unknown,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Floor {
+    #[serde(with = "super::store::pairs")]
     sources: BTreeMap<SourceId, u64>,
     closed: BTreeSet<u64>,
     through: u64,
@@ -92,16 +101,19 @@ pub(super) fn obligation(floor: &Floor, phase: &AttemptPhase) -> Obligation {
 
 impl Budget {
     pub(super) fn admits(&self, state: &State) -> bool {
-        let held = state
+        let held: Vec<usize> = state
             .attempts
-            .values()
-            .filter(|attempt| obligation(&state.floor, &attempt.phase) != Obligation::Compressible)
-            .count();
-        held < self.debt
+            .iter()
+            .filter(|(_, attempt)| {
+                obligation(&state.floor, &attempt.phase) != Obligation::Compressible
+            })
+            .map(size)
+            .collect();
+        held.len() <= self.debt && held.iter().sum::<usize>() <= self.debt_bytes
     }
 
     pub(super) fn prune(&self, state: &mut State) {
-        let mut compressible: Vec<(bool, u64, AttemptId)> = state
+        let mut compressible: Vec<(bool, u64, AttemptId, usize)> = state
             .attempts
             .iter()
             .filter(|(_, attempt)| {
@@ -113,12 +125,18 @@ impl Budget {
                     AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. }
                 );
                 let ordinal = attempt.phase.source().map_or(0, |source| source.ordinal);
-                (no_key, ordinal, id.clone())
+                (no_key, ordinal, id.clone(), size((id, attempt)))
             })
             .collect();
         compressible.sort();
-        let excess = compressible.len().saturating_sub(self.passive);
-        for (_, _, id) in compressible.into_iter().take(excess) {
+        let mut count = compressible.len();
+        let mut bytes: usize = compressible.iter().map(|entry| entry.3).sum();
+        for (_, _, id, held) in compressible {
+            if count <= self.passive && bytes <= self.passive_bytes {
+                break;
+            }
+            count -= 1;
+            bytes -= held;
             state.attempts.remove(&id);
             state.rows.retain(|_, owner| *owner != id);
         }
@@ -136,4 +154,8 @@ impl Budget {
             kept
         });
     }
+}
+
+fn size(entry: (&AttemptId, &Attempt)) -> usize {
+    serde_json::to_vec(&entry).map_or(0, |bytes| bytes.len())
 }

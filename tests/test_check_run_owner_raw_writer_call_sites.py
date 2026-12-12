@@ -7,6 +7,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_run_owner_raw_writer_call_sites.py"
@@ -65,6 +66,15 @@ class RealTreeTests(unittest.TestCase):
 
 
 class DetectionTests(FixtureTree):
+    def test_only_lexes_candidates_and_reports_mixed_case_owner_write(self):
+        writer = rust_sql("UPDATE AuTo_QuEuE_EnTrIeS SET dispatch_id = $1 WHERE id = $2")
+        files = {"src/db/other.rs": rust_sql("UPDATE jobs SET status = $1"), PROD: writer}
+        with patch.object(guard, "lex_rust", wraps=guard.lex_rust) as lex:
+            hits = self.hits(files)
+        self.assertEqual(hits, {(PROD, guard.UPDATE_ENTRY_DISPATCH): [3]})
+        self.assertTrue(guard.violations(hits, {}))
+        lex.assert_called_once_with(writer)
+
     def test_new_production_dispatch_insert_is_red(self):
         """T9b: a raw dispatch INSERT outside the guard writes fails the gate."""
         hits = self.hits({PROD: rust_sql("INSERT INTO task_dispatches (id) VALUES ($1)")})

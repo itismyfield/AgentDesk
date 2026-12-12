@@ -1060,6 +1060,7 @@ def main(argv=None):
             print(f"ERROR base sources: {exc}", file=sys.stderr)
             return 1
         lost = _source_losses(base_root, root, base, head, base_libs, head_libs)
+        lost.update(base_linux=sorted(base["linux"][0]), base_linux_ignored=sorted(base["linux"][1]))
         if missing:
             lost["base_missing_files"] = missing
         Path(args.json_out).write_text(json.dumps(lost, indent=1, sort_keys=True) + "\n")

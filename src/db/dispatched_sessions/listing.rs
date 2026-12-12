@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Row};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, FromRow)]
 pub struct DispatchedSessionSnapshot {
     pub id: i64,
     pub session_key: Option<String>,
@@ -98,119 +98,19 @@ pub async fn list_dispatched_session_snapshots_pg(
         .await
         .map_err(|error| format!("list postgres sessions: {error}"))?;
 
-    let mut sessions = Vec::with_capacity(rows.len());
-
-    for row in rows {
-        let id: i64 = row
-            .try_get("id")
-            .map_err(|error| format!("decode postgres session id: {error}"))?;
-        let session_key: Option<String> = row
-            .try_get("session_key")
-            .map_err(|error| format!("decode postgres session_key for session {id}: {error}"))?;
-        let instance_id: Option<String> = row
-            .try_get("instance_id")
-            .map_err(|error| format!("decode postgres instance_id for session {id}: {error}"))?;
-        let agent_id: Option<String> = row
-            .try_get("agent_id")
-            .map_err(|error| format!("decode postgres agent_id for session {id}: {error}"))?;
-        let provider: Option<String> = row
-            .try_get("provider")
-            .map_err(|error| format!("decode postgres provider for session {id}: {error}"))?;
-        let status: Option<String> = row
-            .try_get("status")
-            .map_err(|error| format!("decode postgres status for session {id}: {error}"))?;
-        let active_dispatch_id: Option<String> =
-            row.try_get("active_dispatch_id").map_err(|error| {
-                format!("decode postgres active_dispatch_id for session {id}: {error}")
-            })?;
-        let model: Option<String> = row
-            .try_get("model")
-            .map_err(|error| format!("decode postgres model for session {id}: {error}"))?;
-        let tokens: i64 = row
-            .try_get("tokens")
-            .map_err(|error| format!("decode postgres tokens for session {id}: {error}"))?;
-        let cwd: Option<String> = row
-            .try_get("cwd")
-            .map_err(|error| format!("decode postgres cwd for session {id}: {error}"))?;
-        let last_heartbeat: Option<chrono::DateTime<chrono::Utc>> =
-            row.try_get("last_heartbeat").map_err(|error| {
-                format!("decode postgres last_heartbeat for session {id}: {error}")
-            })?;
-        let session_info: Option<String> = row
-            .try_get("session_info")
-            .map_err(|error| format!("decode postgres session_info for session {id}: {error}"))?;
-        let sprite_number: Option<i64> = row
-            .try_get("sprite_number")
-            .map_err(|error| format!("decode postgres sprite_number for session {id}: {error}"))?;
-        let avatar_emoji: Option<String> = row
-            .try_get("avatar_emoji")
-            .map_err(|error| format!("decode postgres avatar_emoji for session {id}: {error}"))?;
-        let thread_channel_id: Option<String> =
-            row.try_get("thread_channel_id").map_err(|error| {
-                format!("decode postgres thread_channel_id for session {id}: {error}")
-            })?;
-        let dispatch_thread_id: Option<String> =
-            row.try_get("dispatch_thread_id").map_err(|error| {
-                format!("decode postgres dispatch_thread_id for session {id}: {error}")
-            })?;
-        let dispatch_type: Option<String> = row
-            .try_get("dispatch_type")
-            .map_err(|error| format!("decode postgres dispatch_type for session {id}: {error}"))?;
-        let dispatch_row_status: Option<String> =
-            row.try_get("dispatch_row_status").map_err(|error| {
-                format!("decode postgres dispatch_row_status for session {id}: {error}")
-            })?;
-        let dispatch_created_at: Option<chrono::DateTime<chrono::Utc>> =
-            row.try_get("dispatch_created_at").map_err(|error| {
-                format!("decode postgres dispatch_created_at for session {id}: {error}")
-            })?;
-        let dispatch_sent_at: Option<chrono::DateTime<chrono::Utc>> =
-            row.try_get("dispatch_sent_at").map_err(|error| {
-                format!("decode postgres dispatch_sent_at for session {id}: {error}")
-            })?;
-        let auto_queue_entry_id: Option<String> =
-            row.try_get("auto_queue_entry_id").map_err(|error| {
-                format!("decode postgres auto_queue_entry_id for session {id}: {error}")
-            })?;
-        let auto_queue_run_id: Option<String> =
-            row.try_get("auto_queue_run_id").map_err(|error| {
-                format!("decode postgres auto_queue_run_id for session {id}: {error}")
-            })?;
-        let auto_queue_slot_index: Option<i64> =
-            row.try_get("auto_queue_slot_index").map_err(|error| {
-                format!("decode postgres auto_queue_slot_index for session {id}: {error}")
-            })?;
-        let auto_queue_thread_group: Option<i64> =
-            row.try_get("auto_queue_thread_group").map_err(|error| {
-                format!("decode postgres auto_queue_thread_group for session {id}: {error}")
-            })?;
-        sessions.push(DispatchedSessionSnapshot {
-            id,
-            session_key,
-            instance_id,
-            agent_id,
-            provider,
-            status,
-            active_dispatch_id,
-            model,
-            tokens,
-            cwd,
-            last_heartbeat,
-            session_info,
-            sprite_number,
-            avatar_emoji,
-            thread_channel_id,
-            dispatch_thread_id,
-            dispatch_type,
-            dispatch_row_status,
-            dispatch_created_at,
-            dispatch_sent_at,
-            auto_queue_entry_id,
-            auto_queue_run_id,
-            auto_queue_slot_index,
-            auto_queue_thread_group,
-        });
-    }
-
-    Ok(sessions)
+    rows.into_iter()
+        .map(|row| {
+            DispatchedSessionSnapshot::from_row(&row).map_err(|error| {
+                let Ok(id) = row.try_get::<i64, _>("id") else {
+                    return format!("decode postgres session id: {error}");
+                };
+                let field = match &error {
+                    sqlx::Error::ColumnDecode { index, .. } => index.trim_matches('"'),
+                    sqlx::Error::ColumnNotFound(name) => name.as_str(),
+                    _ => return format!("decode postgres session {id}: {error}"),
+                };
+                format!("decode postgres {field} for session {id}: {error}")
+            })
+        })
+        .collect()
 }

@@ -504,3 +504,141 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
     })
     .await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn boot_tui_recovery_skips_legacy_reader_pg() {
+    use crate::services::discord::host_teardown_gate::test_support::{Stored, seed};
+    use crate::services::discord::queue_io::{
+        cancel_backstop_test_support as wakes, input_admission,
+    };
+    use crate::services::discord::turn_bridge::cancel_backstop_test_support::BridgePause;
+    use crate::services::session_host::test_support::{
+        InjectedLivenessGuard, InjectedPresenceGuard,
+    };
+    use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _unlisted = force_channels(&[]);
+    let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+    for (id, provider, kind, channel_name) in [
+        (
+            9_425_031,
+            ProviderKind::Claude,
+            RuntimeHandoffKind::ClaudeTui,
+            "boot-reader",
+        ),
+        (
+            9_425_032,
+            ProviderKind::Codex,
+            RuntimeHandoffKind::CodexTui,
+            "boot-reader-cdx",
+        ),
+    ] {
+        let channel = ChannelId::new(id);
+        let mut shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let runtime = Arc::get_mut(&mut shared).unwrap();
+        Arc::get_mut(&mut runtime.engine).unwrap().provider = provider.clone();
+        runtime.runtime_ports.load_restart_report = |_, _| None;
+        runtime.router_ports.owner_wake = |shared, channel| {
+            if inflight::load_inflight_state_read_only(&shared.provider, channel.get()).is_none() {
+                wakes::record_owner_wake(channel);
+            }
+        };
+        shared.settings.write().await.provider = provider.clone();
+        let name = provider.build_tmux_session_name(channel_name);
+        let session = HostSessionRef::tmux(&name);
+        let _present = InjectedPresenceGuard::set(session, HostPresence::Present);
+        let _ended = InjectedLivenessGuard::set(session, HostLiveness::DeadOrAbsent);
+        let key = super::super::adk_session::build_namespaced_session_key(
+            &shared.token_hash,
+            &provider,
+            &name,
+        );
+        seed(&pool, &key, &name, id, Stored::Legacy).await;
+
+        let transcript = tempfile::NamedTempFile::new().unwrap();
+        let partial = serde_json::json!({
+            "type": "assistant", "message": {"content": [{"type": "text", "text": BODY}]}
+        });
+        std::fs::write(transcript.path(), format!("{partial}\n")).unwrap();
+        let mut row = recovery_state(id, 0, kind);
+        row.provider = provider.as_str().to_owned();
+        row.tmux_session_name = Some(name.clone());
+        row.channel_name = Some(channel_name.to_owned());
+        row.session_key = Some(key);
+        row.output_path = Some(transcript.path().display().to_string());
+        row.last_offset = 0;
+        inflight::save_inflight_state_create_new(&row).unwrap();
+
+        let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+        let next = id + 2;
+        let input = serde_json::from_value(serde_json::json!({
+            "author_id": 7, "channel_id": id, "message_id": next, "source_message_ids": [next],
+            "queued_generation": row.born_generation, "text": "next turn"
+        }))
+        .unwrap();
+        let ticket = input_admission::AdmissionTicket::new();
+        {
+            let before = ChannelMailboxRegistry::default();
+            let owner = before.handle(channel);
+            owner
+                .v2_ensure_channel(&persistence, channel)
+                .await
+                .unwrap();
+            assert_eq!(
+                input_admission::admit(&owner, &input, ticket.clone()).await,
+                input_admission::Admission::Accepted(ticket.clone())
+            );
+        }
+        let owner = shared.mailbox(channel);
+        assert!(
+            owner
+                .v2_adopt_kept_file(&persistence, channel)
+                .await
+                .unwrap()
+        );
+        let recorder = start(id).await;
+        let _bridge = BridgePause::install(channel);
+        restore_inflight_turns(&recorder.http, &shared, &provider).await;
+        let snapshot = mailbox_snapshot(&shared, channel).await;
+        assert!(
+            !snapshot
+                .cancel_token
+                .is_some_and(|token| token.native_stop.has_live_bridge()),
+            "boot started the legacy reader and bridge for {provider:?}"
+        );
+        assert!(inflight::load_inflight_state_read_only(&provider, id).is_none());
+        assert!(!owner.has_active_turn().await.unwrap());
+        restore_inflight_turns(&recorder.http, &shared, &provider).await;
+        assert_notice_without_body_evidence(
+            &recorder,
+            &provider,
+            &row,
+            vec![interrupted_recovery_message(&row, "")],
+        )
+        .await;
+        poll_within(
+            async || {
+                (wakes::owner_wakes(channel) > 0)
+                    .then_some(())
+                    .ok_or_else(|| "no wake after row removal".into())
+            },
+            WAIT_CAP,
+            "next input wake",
+        )
+        .await
+        .unwrap();
+        assert!(owner.v2_holds_source(next).await.unwrap());
+        assert_eq!(
+            input_admission::exact_turn(&owner, &ticket, &input)
+                .await
+                .unwrap(),
+            input_admission::TurnBind::NotArmed
+        );
+    }
+    pool.close().await;
+    db.drop().await;
+}

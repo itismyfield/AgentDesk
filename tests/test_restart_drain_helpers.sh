@@ -363,25 +363,26 @@ echo "== Test 5g: restart persistence waits for runtime marker consumption =="
 TMP_RUNTIME3=$(mktemp -d)
 trap 'rm -rf "$TMP_FIXTURE_DIR" "$TMP_RUNTIME" "$TMPDIR_TEST" "$TMP_RUNTIME2" "$TMP_RUNTIME3"' EXIT
 touch "$TMP_RUNTIME3/restart_pending"
-( sleep 1; printf 'nonce=test-nonce\n' >"$TMP_RUNTIME3/restart_persisted"; rm -f "$TMP_RUNTIME3/restart_pending" ) &
-BG_PID=$!
-set +e
-wait_for_restart_persistence_or_fail \
+sleep() {
+  persistence_waits+=("$*")
+  if [ "${#persistence_waits[@]}" -eq 1 ]; then
+    printf 'nonce=test-nonce\n' >"$TMP_RUNTIME3/restart_persisted"
+    command rm -f "$TMP_RUNTIME3/restart_pending"
+  fi
+}
+persistence_waits=()
+run_rc wait_for_restart_persistence_or_fail \
   "release" "$TMP_RUNTIME3" "test-nonce" 5 >/dev/null 2>&1
-rc=$?
-set -e
-wait "$BG_PID" 2>/dev/null || true
-assert_eq "persistence helper succeeds only after matching positive acknowledgement" "0" "$rc"
+assert_eq "matching acknowledgement supplied on the first wait" "1" "${persistence_waits[*]}"
+assert_eq "persistence helper succeeds only after matching positive acknowledgement" "0" "$RUN_RC"
 
 mkdir -p "$TMP_RUNTIME3/wrong-nonce"
 touch "$TMP_RUNTIME3/wrong-nonce/restart_pending"
 printf 'nonce=stale-nonce\n' >"$TMP_RUNTIME3/wrong-nonce/restart_persisted"
-set +e
-wait_for_restart_persistence_or_fail \
+run_rc wait_for_restart_persistence_or_fail \
   "release" "$TMP_RUNTIME3/wrong-nonce" "current-nonce" 1 >/dev/null 2>&1
-rc=$?
-set -e
-assert_eq "persistence helper rejects acknowledgement from another request" "1" "$rc"
+assert_eq "nonce mismatch waits once" "1 1" "${persistence_waits[*]}"
+assert_eq "persistence helper rejects acknowledgement from another request" "1" "$RUN_RC"
 if [ -e "$TMP_RUNTIME3/wrong-nonce/restart_cancelled" ]; then
   pass "nonce mismatch publishes restart cancellation"
 else
@@ -395,22 +396,19 @@ touch "$TMP_RUNTIME3/consumed-without-ack/restart_pending"
 # with a `command` prefix, so silence it explicitly.
 # shellcheck disable=SC2218
 command rm -f "$TMP_RUNTIME3/consumed-without-ack/restart_pending"
-set +e
-wait_for_restart_persistence_or_fail \
+run_rc wait_for_restart_persistence_or_fail \
   "release" "$TMP_RUNTIME3/consumed-without-ack" "test-nonce" 1 >/dev/null 2>&1
-rc=$?
-set -e
-assert_eq "marker deletion without acknowledgement is not durability proof" "1" "$rc"
+assert_eq "consumed marker waits once" "1 1 1" "${persistence_waits[*]}"
+assert_eq "marker deletion without acknowledgement is not durability proof" "1" "$RUN_RC"
 
 mkdir -p "$TMP_RUNTIME3/still-pending"
 _restart_stage_and_link_marker \
   "$TMP_RUNTIME3/still-pending" test-nonce test release test.label
-set +e
-wait_for_restart_persistence_or_fail \
+run_rc wait_for_restart_persistence_or_fail \
   "release" "$TMP_RUNTIME3/still-pending" "test-nonce" 1 >/dev/null 2>&1
-rc=$?
-set -e
-assert_eq "persistence helper refuses bootout while marker remains" "1" "$rc"
+unset -f sleep
+assert_eq "pending marker waits once" "1 1 1 1" "${persistence_waits[*]}"
+assert_eq "persistence helper refuses bootout while marker remains" "1" "$RUN_RC"
 if [ ! -e "$TMP_RUNTIME3/still-pending/restart_pending" ]; then
   pass "persistence timeout clears restart marker"
 else
@@ -483,26 +481,26 @@ set -e
 unset -f _launchd_job_state
 assert_eq "skip=0 + self-hosted self-turn = treated as drained" "0" "$rc"
 
-# 7c: skip=0 + 2 live turns + self-hosted (1 attributable to self) →
-# effective_live=1 → enters wait loop and times out → returns 1.
-mkdir -p "$TMP_FIXTURE_DIR/bin_self2"
-cat >"$TMP_FIXTURE_DIR/bin_self2/curl" <<'EOF'
-#!/usr/bin/env bash
-printf '%s' '{"global_active":2,"global_finalizing":0,"queue_depth":0}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_self2/curl"
-_launchd_job_state() { echo "running"; }
-set +e
-PATH="$TMP_FIXTURE_DIR/bin_self2:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=0 \
-  AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
-  AGENTDESK_REPORT_CHANNEL_ID=99999999999999 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 4 1 \
-  >/dev/null 2>&1
-rc=$?
-set -e
-unset -f _launchd_job_state
-assert_eq "skip=0 + extra non-self live turn → strict timeout returns 1" "1" "$rc"
+rc=0
+drain_output=$(
+  _launchd_job_state() { echo "running"; }
+  curl() {
+    printf 'curl' >&3
+    printf '%s' '{"global_active":2,"global_finalizing":0,"queue_depth":0}'
+  }
+  sleep() { printf ' sleep %s ' "$*" >&3; }
+  AGENTDESK_SKIP_TURN_DRAIN=0 AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
+    AGENTDESK_REPORT_CHANNEL_ID=99999999999999 \
+    wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 4 1 \
+    3>"$TMP_FIXTURE_DIR/drain.trace" 2>&1
+) || rc=$?
+drain_trace=$(<"$TMP_FIXTURE_DIR/drain.trace")
+if [[ "$rc" == 1 && "$drain_trace" == "curl sleep 1 curl sleep 1 curl sleep 1 curl sleep 1 curl" \
+  && "$drain_output" == *"still has 1 active/finalizing/runtime-evidence turn(s) after 4s"* ]]; then
+  pass "7c strict drain times out after four polls with one non-self turn"
+else
+  fail "7c strict drain: rc=$rc trace=$drain_trace output=$drain_output"
+fi
 
 # 7d: skip=1 + no live turns → returns 0 with normal "no active/finalizing" path.
 mkdir -p "$TMP_FIXTURE_DIR/bin_zero"

@@ -386,14 +386,13 @@ path = "library.rs"
 
     @staticmethod
     def _git(root, *args):
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout.strip()
 
     def _commit_main(self, root):
         """Commit the fixture as main; the gate measures this commit as the base."""
         self._git(root, "init", "-q")
-        self._git(root, "config", "user.name", "Fixture")
-        self._git(root, "config", "user.email", "fixture@example.invalid")
-        self._git(root, "config", "commit.gpgsign", "false")
         self._git(root, "add", "src", "scripts")
         self._git(root, "commit", "-qm", "fixture main")
         self._git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -475,7 +474,11 @@ path = "library.rs"
                     {"parameter": "[u8; {1}]"}, {"parameter": "Wrapper<{1}>"})
         for context in contexts:
             with self.subTest(context=context), self._tree(self._source("", **context)) as root:
-                self._commit_main(root)
+                with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                    self._commit_main(root)
+                commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
+                self.assertLessEqual(len(commands), 4)
+                self.assertFalse(any("config" in command for command in commands))
                 self.assertEqual(self._runner()[0], 0)
                 (root / "src/lib.rs").write_text(self._source(**context), encoding="utf-8")
                 self._git(root, "commit", "-qam", "add production dependency")

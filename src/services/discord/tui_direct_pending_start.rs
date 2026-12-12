@@ -75,9 +75,8 @@ pub use state::{
     records_for_channel, restart_orphan_independent_pane_ready, root,
 };
 use state::{
-    active_worker_guard_for_spawn, committed_foreign_complete_finalize_context,
-    foreign_inflight_matches_session, output_capture_offset, restart_orphan_evidence_at,
-    restart_orphan_pane_ready_for_input, stale_foreign_cancel_finalize_context,
+    active_worker_guard_for_spawn, foreign_finalize_context, foreign_inflight_matches_session,
+    output_capture_offset, restart_orphan_evidence_at, restart_orphan_pane_ready_for_input,
     stale_foreign_inflight_is_reclaimable_at, stale_foreign_probe, take_retired,
     update_claim_attempt_count,
 };

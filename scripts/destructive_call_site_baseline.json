@@ -54,7 +54,6 @@
         "src/services/discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs": 2,
         "src/services/discord/turn_bridge/tmux_runtime/process_table.rs": 2,
         "src/services/discord/watchers/codex_tui_restore.rs": 1,
-        "src/services/dispatched_sessions/output.rs": 1,
         "src/services/dispatched_sessions/tmux_cleanup.rs": 1,
         "src/services/herdr_launch/runtime_marker.rs": 1,
         "src/services/maintenance/jobs/worktree_orphan_sweep.rs": 2,

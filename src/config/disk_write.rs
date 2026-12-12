@@ -139,7 +139,6 @@ fn differing_section(expected: &Config, actual: &Config) -> &'static str {
         routines,
         onboarding,
         memory,
-        mcp,
         prompt_manifest_retention,
         tui_o,
         session_hosts,

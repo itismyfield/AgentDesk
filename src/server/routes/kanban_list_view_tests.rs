@@ -11,7 +11,7 @@ use tower::ServiceExt;
 
 const TOKEN: &str = "kanban-list-test-token";
 
-fn app(pool: sqlx::PgPool) -> (axum::Router, tempfile::TempDir) {
+fn app_state(pg_pool: Option<sqlx::PgPool>) -> (AppState, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = crate::config::Config::default();
     config.policies.dir = dir.path().join("policies");
@@ -22,16 +22,46 @@ fn app(pool: sqlx::PgPool) -> (axum::Router, tempfile::TempDir) {
     let state = AppState {
         engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
-        pg_pool: Some(pool),
+        pg_pool,
         broadcast_tx: crate::eventbus::new_broadcast(),
         batch_buffer: Default::default(),
         health_registry: None,
         cluster_instance_id: None,
     };
+    (state, dir)
+}
+
+fn app(pool: sqlx::PgPool) -> (axum::Router, tempfile::TempDir) {
+    let (state, dir) = app_state(Some(pool));
     (
         super::super::domains::kanban::router(state.clone()).with_state(state),
         dir,
     )
+}
+
+#[tokio::test]
+async fn hook_repo_pool_contract() {
+    use super::super::{hooks, kanban_repos, respond};
+
+    let (state, _dir) = app_state(None);
+    let errors = [
+        hooks::reset_status(State(state.clone())).await.unwrap_err(),
+        kanban_repos::list_repos(State(state.clone()))
+            .await
+            .unwrap_err(),
+    ]
+    .map(|error| (error.status(), error.to_json_value()));
+    let expected = respond::pool_unavailable_error();
+    let response = (expected.status(), expected.to_json_value());
+    assert_eq!(errors, [response.clone(), response]);
+
+    let body = kanban_repos::CreateRepoBody {
+        repo: "missing-owner".into(),
+    };
+    let error = kanban_repos::create_repo(State(state), Json(body))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
 }
 
 async fn request(app: &axum::Router, method: Method, path: &str) -> Response {

@@ -45,6 +45,8 @@ import textwrap
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
 from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -278,6 +280,87 @@ class ThirdFileReExportTest(unittest.TestCase):
             )
         self.assertEqual(_kinds(violations), ["laundered-inflight-name"])
         self.assertIn(self.SECOND_HOP, violations[0].detail)
+
+    def test_scan_reuses_tree_and_prefilter_across_reexport_rounds(self) -> None:
+        first = "pub(crate) use crate::services::discord::inflight::Row as FirstHop;\n"
+        second = "pub(crate) use crate::services::discord::rows::FirstHop as FinalHop;\n"
+        private = "use crate::services::discord::inflight::FirstHop;\n"
+        with TemporaryDirectory() as tmp:
+            root = _build_root(
+                tmp,
+                child="use crate::services::discord::ledger_view::FinalHop;\n",
+                extra_files={
+                    self.LAUNDERER: first,
+                    self.SECOND_HOP: second,
+                    "src/private.rs": private,
+                    "src/unrelated.rs": "pub use crate::other::Unrelated;\n",
+                },
+            )
+            with (
+                patch.object(GATE, "tree_files", wraps=GATE.tree_files) as trees,
+                patch.object(
+                    GATE, "REEXPORT_PREFILTER", wraps=GATE.REEXPORT_PREFILTER
+                ) as prefilter,
+            ):
+                violations, _ = GATE.scan(root)
+        self.assertEqual(_kinds(violations), ["laundered-inflight-name"])
+        self.assertIn(self.SECOND_HOP, violations[0].detail)
+        with self.subTest("tree"):
+            self.assertEqual(trees.call_count, 1)
+        with self.subTest("prefilter"):
+            self.assertCountEqual(
+                [call.args[0] for call in prefilter.search.call_args_list],
+                [first, second, private],
+            )
+
+    def test_later_hops_revisit_leaves_but_skip_rejected_sources(self) -> None:
+        rejected = {
+            "src/large.rs": "use crate::other::Thing;\n" + "const _: u8 = 0;\n" * 65536,
+            "src/no_import.rs": "pub struct Other;\n",
+            "src/private.rs": "pub struct Other;\nuse crate::inflight::Row;\n",
+        }
+        sources = {
+            **rejected,
+            self.SECOND_HOP: (
+                "pub use crate::services::discord::inflight::Row as FirstHop;\n"
+                "pub use crate::services::discord::rows::MiddleHop as FinalHop;\n"
+            ),
+            self.LAUNDERER: (
+                "pub use crate::services::discord::ledger_view::FirstHop as MiddleHop;\n"
+            ),
+        }
+        reads = []
+        searches = []
+        read_text = Path.read_text
+
+        class TrackedSource(str):
+            def __contains__(self, word: str) -> bool:
+                if word in {"FirstHop", "MiddleHop", "FinalHop"}:
+                    searches.append(word)
+                return super().__contains__(word)
+
+        def tracked_read(path: Path, *args, **kwargs) -> str:
+            raw = read_text(path, *args, **kwargs)
+            rel = path.relative_to(root).as_posix()
+            if rel in sources:
+                reads.append(rel)
+            return TrackedSource(raw) if rel in rejected else raw
+
+        with TemporaryDirectory() as tmp:
+            root = _build_root(
+                tmp,
+                child="\nuse crate::services::discord::ledger_view::FinalHop;\n",
+                extra_files=sources,
+            )
+            with patch.object(Path, "read_text", tracked_read):
+                violations = GATE.run(root)
+        self.assertEqual(_kinds(violations), ["laundered-inflight-name"])
+        self.assertEqual(violations[0].path, f"{GATE.TREE_DIR}/discovery.rs")
+        self.assertEqual(violations[0].line, 2)
+        self.assertIn("`FinalHop`", violations[0].detail)
+        self.assertIn(f"{self.SECOND_HOP}:2", violations[0].detail)
+        self.assertCountEqual(reads, sources.keys())
+        self.assertEqual(searches, [])
 
     def test_a_glob_re_export_forbids_the_laundering_module_itself(self) -> None:
         """`pub use inflight::*;` publishes a set this scan cannot enumerate, so

@@ -1,7 +1,7 @@
 use super::formatting::{BUILTIN_SKILLS, extract_skill_description};
 use crate::services::provider::ProviderKind;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Scan for provider-specific skills available to this bot.
 pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(String, String)> {
@@ -59,115 +59,54 @@ pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(
     skills
 }
 
-/// Compute a lightweight fingerprint of skill directories: (file_count, max_mtime_epoch).
-/// Used by the hot-reload poll to detect additions, modifications, and deletions.
-fn skill_dir_fingerprint(provider: &ProviderKind) -> (usize, u64) {
-    let mut count = 0usize;
-    let mut max_mtime = 0u64;
-
-    let mut dirs = collect_provider_skill_roots(provider, None);
-    if provider_supports_directory_skills(provider) {
-        if let Some(root) = crate::config::runtime_root() {
-            dirs.push(crate::runtime_layout::managed_skills_root(&root));
-        }
-    }
-
-    fn walk_mtime(dir: &Path, count: &mut usize, max_mtime: &mut u64) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk_mtime(&path, count, max_mtime);
-            } else if path.extension().map(|e| e == "md").unwrap_or(false) {
-                *count += 1;
-                if let Ok(meta) = fs::metadata(&path) {
-                    if let Ok(mt) = meta.modified() {
-                        let epoch = mt
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        if epoch > *max_mtime {
-                            *max_mtime = epoch;
-                        }
-                    }
-                }
+fn walk_mtime(dir: &Path, count: &mut usize, max_mtime: &mut u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_mtime(&path, count, max_mtime);
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            *count += 1;
+            if let Ok(modified) = fs::metadata(&path).and_then(|meta| meta.modified())
+                && let Ok(elapsed) = modified.duration_since(std::time::UNIX_EPOCH)
+            {
+                *max_mtime = (*max_mtime).max(elapsed.as_secs());
             }
         }
     }
-
-    for dir in &dirs {
-        walk_mtime(dir, &mut count, &mut max_mtime);
-    }
-
-    (count, max_mtime)
 }
 
-/// Like `skill_dir_fingerprint` but also includes project-level skill directories.
 pub fn skill_dir_fingerprint_with_projects(
     provider: &ProviderKind,
     project_paths: &[String],
 ) -> (usize, u64) {
-    let (mut count, mut max_mtime) = skill_dir_fingerprint(provider);
-
-    fn walk_mtime(dir: &Path, count: &mut usize, max_mtime: &mut u64) {
-        let Ok(entries) = fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk_mtime(&path, count, max_mtime);
-            } else if path.extension().map(|e| e == "md").unwrap_or(false) {
-                *count += 1;
-                if let Ok(meta) = fs::metadata(&path) {
-                    if let Ok(mt) = meta.modified() {
-                        let epoch = mt
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0);
-                        if epoch > *max_mtime {
-                            *max_mtime = epoch;
-                        }
-                    }
-                }
-            }
-        }
+    let mut count = 0;
+    let mut max_mtime = 0;
+    let mut dirs = collect_provider_skill_roots(provider, None);
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+        && let Some(root) = crate::config::runtime_root()
+    {
+        dirs.push(crate::runtime_layout::managed_skills_root(&root));
     }
-
+    for dir in &dirs {
+        walk_mtime(dir, &mut count, &mut max_mtime);
+    }
     for path in project_paths {
-        let Some(proj_dir) = provider_project_skill_dir(provider, path) else {
-            continue;
-        };
-        if proj_dir.is_dir() {
-            walk_mtime(&proj_dir, &mut count, &mut max_mtime);
+        if let Some(dir) = provider_skill_dir(provider, Path::new(path))
+            && dir.is_dir()
+        {
+            walk_mtime(&dir, &mut count, &mut max_mtime);
         }
     }
-
     (count, max_mtime)
 }
 
-fn provider_supports_directory_skills(provider: &ProviderKind) -> bool {
-    matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
-}
-
-fn provider_home_skill_dir(provider: &ProviderKind, home: &Path) -> Option<std::path::PathBuf> {
+fn provider_skill_dir(provider: &ProviderKind, root: &Path) -> Option<PathBuf> {
     match provider {
-        ProviderKind::Claude => Some(home.join(".claude").join("commands")),
-        ProviderKind::Codex => Some(home.join(".codex").join("skills")),
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
-    }
-}
-
-fn provider_project_skill_dir(
-    provider: &ProviderKind,
-    project_path: &str,
-) -> Option<std::path::PathBuf> {
-    let project_root = Path::new(project_path);
-    match provider {
-        ProviderKind::Claude => Some(project_root.join(".claude").join("commands")),
-        ProviderKind::Codex => Some(project_root.join(".codex").join("skills")),
+        ProviderKind::Claude => Some(root.join(".claude").join("commands")),
+        ProviderKind::Codex => Some(root.join(".codex").join("skills")),
         ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
     }
 }
@@ -175,23 +114,17 @@ fn provider_project_skill_dir(
 fn collect_provider_skill_roots(
     provider: &ProviderKind,
     project_path: Option<&str>,
-) -> Vec<std::path::PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        if let Some(path) = provider_home_skill_dir(provider, &home) {
-            roots.push(path);
-        }
-    }
-    if let Some(project_path) = project_path {
-        if let Some(path) = provider_project_skill_dir(provider, project_path) {
-            roots.push(path);
-        }
-    }
-    roots
+) -> Vec<PathBuf> {
+    dirs::home_dir()
+        .as_deref()
+        .into_iter()
+        .chain(project_path.map(Path::new))
+        .filter_map(|root| provider_skill_dir(provider, root))
+        .collect()
 }
 
 fn scan_directory_skills(
-    roots: Vec<std::path::PathBuf>,
+    roots: Vec<PathBuf>,
     seen: &mut std::collections::HashSet<String>,
     skills: &mut Vec<(String, String)>,
 ) {

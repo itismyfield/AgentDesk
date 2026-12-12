@@ -286,35 +286,51 @@ fn dispatch_result_uses_one_character_limit() {
         ("가나다라마바사아자차😀카", "가나다라마바사아자차😀카"),
         ("가나다라마바사아자차😀카타", "가나다라마바사아자차😀…"),
     ] {
-        let result = serde_json::json!({"verdict": "pass", "reviewed_commit": commit});
+        let result = serde_json::json!({
+            "verdict": "pass",
+            "repo": "  ",
+            "target_repo": " owner/project ",
+            "issue_number": 42,
+            "pr_number": 73,
+            "reviewed_commit": commit,
+        });
         let message = format_dispatch_message(
             "review-result",
             "Review result",
             None,
-            None,
+            Some(99),
             Some("review-decision"),
             Some(&result.to_string()),
         );
         let (header, body) = message.split_once("\n\n").expect("result header and body");
-        assert!(
-            header.contains(&format!("\n대상: commit={expected}\n")),
-            "{header}"
-        );
-        assert!(
-            body.contains(&format!(" 대상: commit={expected}. ")),
-            "{body}"
-        );
+        let target = format!("대상: repo=owner/project, issue=#42, pr=#73, commit={expected}");
+        assert!(header.contains(&format!("\n{target}\n")), "{header}");
+        assert!(body.contains(&format!(" {target}. ")), "{body}");
     }
 
-    let definitions = [
+    let empty = format_dispatch_message(
+        "review-result",
+        "Review result",
+        None,
+        None,
+        Some("review-decision"),
+        Some("{}"),
+    );
+    assert!(!empty.contains("대상:"), "{empty}");
+
+    let sources = [
         include_str!("result_header.rs"),
         include_str!("outbox_route.rs"),
-    ]
-    .iter()
-    .map(|source| source.matches("fn truncate_chars(").count())
-    .sum::<usize>();
-    assert_eq!(
-        definitions, 1,
-        "dispatch must share one truncate_chars definition"
-    );
+    ];
+    for (definition, expected) in [
+        ("fn truncate_chars(", 1),
+        ("fn json_string_field", 1),
+        ("fn trim_context_string", 0),
+    ] {
+        let count = sources
+            .iter()
+            .map(|source| source.matches(definition).count())
+            .sum::<usize>();
+        assert_eq!(count, expected, "{definition}");
+    }
 }
