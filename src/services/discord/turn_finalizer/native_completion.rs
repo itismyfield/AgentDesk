@@ -247,7 +247,7 @@ async fn write(
             row.channel_name.as_deref(),
         );
         let channel_text = row.channel_id.to_string();
-        let persisted = crate::db::session_transcripts::persist_turn_db_in_context(
+        let persisted = crate::db::session_transcripts::persist_native_completion_db(
             pool,
             PersistSessionTranscript {
                 turn_id: &turn_id,
@@ -267,7 +267,6 @@ async fn write(
                         MessageId::new(row.user_msg_id),
                     )),
             },
-            None,
             !isolated_run,
         )
         .instrument(crate::logging::pg_census::path(

@@ -393,6 +393,25 @@ pub(crate) async fn persist_turn_db_with_clear_fence(
     persist_turn_db_in_context(pg_pool, entry, fence, true).await
 }
 
+enum ClearPolicy {
+    Reject(Option<ChannelClearFence>),
+    PreserveCompletion,
+}
+
+pub async fn persist_native_completion_db(
+    pg_pool: Option<&PgPool>,
+    entry: PersistSessionTranscript<'_>,
+    channel_context: bool,
+) -> Result<bool> {
+    persist_turn_scoped(
+        pg_pool,
+        entry,
+        channel_context,
+        ClearPolicy::PreserveCompletion,
+    )
+    .await
+}
+
 /// `channel_context` false stores the turn as completion evidence that its channel's
 /// recent-context and snapshot reads never return; a stored exclusion is never lifted.
 pub async fn persist_turn_db_in_context(
@@ -400,6 +419,15 @@ pub async fn persist_turn_db_in_context(
     entry: PersistSessionTranscript<'_>,
     fence: Option<ChannelClearFence>,
     channel_context: bool,
+) -> Result<bool> {
+    persist_turn_scoped(pg_pool, entry, channel_context, ClearPolicy::Reject(fence)).await
+}
+
+async fn persist_turn_scoped(
+    pg_pool: Option<&PgPool>,
+    entry: PersistSessionTranscript<'_>,
+    channel_context: bool,
+    policy: ClearPolicy,
 ) -> Result<bool> {
     let Some(pool) = pg_pool else {
         return Err(anyhow!("postgres pool is required to persist transcript"));
@@ -412,7 +440,7 @@ pub async fn persist_turn_db_in_context(
     prepared.channel_context = channel_context;
 
     // Required proof never falls back to the legacy timestamp/fail-open path.
-    if let Some(captured) = fence {
+    if let ClearPolicy::Reject(Some(captured)) = &policy {
         let Some(channel_id) = prepared.channel_id.as_deref() else {
             tracing::warn!(channel_id = %captured.channel_id, reason = "missing_channel", "transcript fence rejected");
             return Ok(false);
@@ -486,7 +514,7 @@ pub async fn persist_turn_db_in_context(
     .bind(channel_id)
     .fetch_optional(&mut *tx)
     .await;
-    let should_skip = match boundary {
+    let pre_clear = match boundary {
         Ok(Some(Some(cleared_at))) => turn_started_at <= cleared_at,
         Ok(_) => false,
         Err(error) => {
@@ -504,11 +532,16 @@ pub async fn persist_turn_db_in_context(
             return Ok(true);
         }
     };
-    if should_skip {
-        tx.rollback().await.map_err(|error| {
-            anyhow!("rollback pre-clear transcript transaction failed: {error}")
-        })?;
-        return Ok(false);
+    if pre_clear {
+        match policy {
+            ClearPolicy::PreserveCompletion => prepared.channel_context = false,
+            ClearPolicy::Reject(_) => {
+                tx.rollback().await.map_err(|error| {
+                    anyhow!("rollback pre-clear transcript transaction failed: {error}")
+                })?;
+                return Ok(false);
+            }
+        }
     }
 
     persist_turn_pg_on(&mut *tx, &prepared).await?;
