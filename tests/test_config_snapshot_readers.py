@@ -353,11 +353,22 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
             return guard._production_text(path)
 
     def test_nested_cfg_test_does_not_exempt_production_line_four(self):
-        code = self.production('mod nested {\n#![cfg(test)]\n}\n'
-                               'fn bypass() { crate::config::load(); }\n')
-        refs, errors, _ = guard.scan_text('src/reader.rs', code)
-        self.assertEqual(errors, [])
-        self.assertEqual([code[:at].count('\n') + 1 for at, _ in refs], [4])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'case.rs'
+            for api in ('crate::config::load', 'crate::config::load_graceful'):
+                source = 'mod nested {\n#![cfg(test)]\n}\n' + f'fn bypass() {{ {api}(); }}\n'
+                path.write_text(source, encoding='utf-8')
+                with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                    code = guard._production_text(path)
+                self.assertEqual([call.args[0] for call in read.call_args_list].count(path), 1)
+                refs, errors, _ = guard.scan_text('src/reader.rs', code)
+                self.assertEqual(errors, [])
+                self.assertEqual(refs, [(source.index(api), api)])
+                self.assertEqual([code[:at].count('\n') + 1 for at, _ in refs], [4])
+                parsed = guard.RustSource.read(path)
+                with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                    self.assertEqual(guard._production_text(path, parsed=parsed), code)
+                read.assert_not_called()
 
     def test_file_leading_cfg_test_stays_exempt(self):
         code = self.production('#![cfg(test)]\nfn helper() { crate::config::load(); }\n')
