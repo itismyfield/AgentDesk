@@ -45,9 +45,10 @@ pub(super) fn provider_error_presentation(
     let summary = if has_account_quota_marker(&combined) {
         let mut summary =
             format!("{PROVIDER_FAILURE_SUMMARY}\n{provider_name} 계정 사용량 한도에 도달했어요.");
-        if let Some(reset) =
-            quota_reset::from_error(message, now).or_else(|| quota_reset::from_error(stderr, now))
-        {
+        let reset = [message, stderr]
+            .into_iter()
+            .find_map(|error| quota_reset::from_error(provider_name, error, now));
+        if let Some(reset) = reset {
             let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
             let _ = write!(summary, "\n재설정 시각은 {reset}입니다.");
         }
