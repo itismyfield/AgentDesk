@@ -5,6 +5,30 @@ use crate::services::message_outbox::{
 };
 use sha2::{Digest, Sha256};
 
+async fn enqueue_notice(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    channel: u64,
+    body: &str,
+    reason_code: &str,
+    session_key: &str,
+) -> Result<i64, String> {
+    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body);
+    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+        pool,
+        OutboxMessage {
+            target: &format!("channel:{channel}"),
+            content: &text,
+            bot: provider,
+            source: "retained_input_notice",
+            reason_code: Some(reason_code),
+            session_key: Some(session_key),
+        },
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
 pub async fn enqueue(
     pool: &sqlx::PgPool,
     provider: &str,
@@ -43,23 +67,12 @@ pub async fn enqueue(
             "⚠️ 이 입력은 전달 여부를 확인하지 못해 원문을 보관했습니다. 다음 입력은 계속 처리합니다. 자동으로 다시 보내지 않습니다. 같은 내용을 새 메시지로 보내면 중복 실행될 수 있습니다."
         }
     };
-    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body);
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-        pool,
-        OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &text,
-            bot: provider,
-            source: "retained_input_notice",
-            reason_code: Some(match refused {
-                true => "refused.readiness_unproven",
-                false => "retained.unconfirmed",
-            }),
-            session_key: Some(&key),
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())
+    let reason_code = if refused {
+        "refused.readiness_unproven"
+    } else {
+        "retained.unconfirmed"
+    };
+    enqueue_notice(pool, provider, channel, body, reason_code, &key).await
 }
 
 /// The one notice an original owes when its input was pasted beside a draft C-s could not park;
@@ -73,21 +86,7 @@ pub async fn draft_unproven(
     let stable = serde_json::to_vec(&(provider, channel, sources)).map_err(|e| e.to_string())?;
     let key = format!("draft-unproven:{:x}", Sha256::digest(stable));
     let body = "⚠️ 입력을 전달했지만 작성 중이던 초안은 보존 여부를 확인하지 못했습니다.";
-    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body);
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-        pool,
-        OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &text,
-            bot: provider,
-            // The owner's input-notice source; the reason code tells this notice apart.
-            source: "retained_input_notice",
-            reason_code: Some("draft.unproven"),
-            session_key: Some(&key),
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())
+    enqueue_notice(pool, provider, channel, body, "draft.unproven", &key).await
 }
 
 /// The one notice a carried turn closed without proof its input ran owes; keyed by that turn, so
@@ -102,20 +101,15 @@ pub async fn carried_unverified_closed(
         serde_json::to_vec(&(provider, channel, turn, nonce)).map_err(|e| e.to_string())?;
     let key = format!("carried-unverified:{:x}", Sha256::digest(stable));
     let body = "⚠️ 재시작 전에 받은 입력이 처리됐는지 확인하지 못한 채 그 턴을 닫았습니다. 다음 입력은 계속 처리합니다. 답을 받지 못했다면 같은 내용을 다시 보내 주세요.";
-    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body);
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+    enqueue_notice(
         pool,
-        OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &text,
-            bot: provider,
-            source: "retained_input_notice",
-            reason_code: Some("carried.unverified_closed"),
-            session_key: Some(&key),
-        },
+        provider,
+        channel,
+        body,
+        "carried.unverified_closed",
+        &key,
     )
     .await
-    .map_err(|e| e.to_string())
 }
 
 /// The one retention notice for this hold, keyed by execution and hold ID.
@@ -127,20 +121,7 @@ pub async fn input_hold(
 ) -> Result<i64, String> {
     let key = format!("input-hold:{nonce}:{hold}");
     let body = "⚠️ 앞선 입력의 전달 기록을 확인하지 못해 미전달로 처리했습니다. 원문은 보관하며 자동으로 다시 보내지 않습니다. 다음 입력은 계속 처리합니다. 필요하면 앞선 내용을 새 메시지로 보내 주세요.";
-    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(body);
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-        pool,
-        OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &text,
-            bot: provider,
-            source: "retained_input_notice",
-            reason_code: Some("input.hold"),
-            session_key: Some(&key),
-        },
-    )
-    .await
-    .map_err(|e| e.to_string())
+    enqueue_notice(pool, provider, channel, body, "input.hold", &key).await
 }
 
 #[cfg(unix)]
@@ -221,20 +202,7 @@ pub async fn hold_bound(
         ),
     };
     let key = format!("hold_bound:{channel}:{message_id}:{kind}");
-    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&body);
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-        pool,
-        OutboxMessage {
-            target: &format!("channel:{channel}"),
-            content: &text,
-            bot: provider,
-            source: "retained_input_notice",
-            reason_code: Some(reason_code),
-            session_key: Some(&key),
-        },
-    )
-    .await
-    .map_err(|error| error.to_string())
+    enqueue_notice(pool, provider, channel, &body, reason_code, &key).await
 }
 
 #[cfg(unix)]
@@ -243,24 +211,9 @@ pub async fn pending_unproven(
     channel: u64,
     nonce: &str,
 ) -> Result<i64, String> {
-    let target = format!("channel:{channel}");
     let key = format!("pending-unproven:{channel}:{nonce}");
-    let text = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-        "⚠️ Claude 세션의 시작 또는 종료를 확인하지 못해 입력을 대기열에 보관하고 있습니다. 상태가 확인되면 자동으로 이어집니다.",
-    );
-    enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-        pool,
-        OutboxMessage {
-            target: &target,
-            content: &text,
-            bot: "claude",
-            source: "retained_input_notice",
-            reason_code: Some("pending.unproven"),
-            session_key: Some(&key),
-        },
-    )
-    .await
-    .map_err(|error| error.to_string())
+    let body = "⚠️ Claude 세션의 시작 또는 종료를 확인하지 못해 입력을 대기열에 보관하고 있습니다. 상태가 확인되면 자동으로 이어집니다.";
+    enqueue_notice(pool, "claude", channel, body, "pending.unproven", &key).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
