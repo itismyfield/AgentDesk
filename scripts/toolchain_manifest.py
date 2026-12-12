@@ -8,9 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DEFAULT_MEMENTO_URL = "http://100.123.183.105:57332"
-
-
 @dataclass(frozen=True)
 class ToolSpec:
     key: str
@@ -70,6 +67,7 @@ def tool_inventory() -> tuple[ToolSpec, ...]:
     """Return the exhaustive inventory from AgentDesk issue #4555."""
 
     home = Path.home()
+    memento_url = os.environ.get("AGENTDESK_TOOLCHAIN_MEMENTO_URL", "").strip().rstrip("/")
     brew_tools = (
         ("tmux", "tmux", "approval", "tmux", "tmux/tmux", "tmux capture/paste is load-bearing"),
         ("gh", "gh", "hygiene", "gh", "cli/cli", "GitHub CLI compatibility"),
@@ -198,14 +196,14 @@ def tool_inventory() -> tuple[ToolSpec, ...]:
                 "remote-service",
                 "report-only",
                 "memento-health",
-                os.environ.get("AGENTDESK_TOOLCHAIN_MEMENTO_URL", DEFAULT_MEMENTO_URL),
+                memento_url,
                 "remote-managed",
-                "mac-mini service owner",
+                "remote service owner",
                 None,
                 None,
                 None,
-                "remote mac-mini service; local mutation is forbidden",
-                "http://100.123.183.105:57332/health",
+                "remote service managed by its owner",
+                f"{memento_url}/health" if memento_url else "",
                 report_only=True,
             ),
             ToolSpec(

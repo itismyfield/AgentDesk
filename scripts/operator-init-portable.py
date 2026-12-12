@@ -11,10 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from portable_privacy import PRIVATE_HOST
+
 
 PRIVATE_MARKERS = (
     "/Users/" "itismyfield",
-    "mac-mini-release",
     "DISCORD_BOT_TOKEN",
     "MEMENTO_ACCESS_KEY=",
 )
@@ -204,6 +205,8 @@ def build_dirs(root: Path, with_obsidian_stubs: bool) -> list[DirSpec]:
 
 def validate_no_private_markers(files: list[FileSpec]) -> None:
     rendered = "\n".join(file.content for file in files)
+    if PRIVATE_HOST.search(rendered):
+        raise SystemExit("refusing to write a private host in starter files")
     for marker in PRIVATE_MARKERS:
         if marker in rendered:
             raise SystemExit(f"refusing to write private starter marker: {marker}")

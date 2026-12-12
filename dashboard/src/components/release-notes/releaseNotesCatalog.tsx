@@ -8,7 +8,7 @@ import { z } from "zod/v3";
 import { AreaBarsBlock, DeployTimelineBlock, StatTilesBlock } from "./ReleaseNoteBlocks";
 
 /** The catalogId the release-note generator puts in `createSurface`. */
-export const RELEASE_NOTES_CATALOG_ID = "https://agentdesk.local/a2ui/catalogs/release-notes/v1/catalog.json";
+export const RELEASE_NOTES_CATALOG_ID = "https://agentdesk.example/a2ui/catalogs/release-notes/v1/catalog.json";
 
 // Each takes one data binding and nothing else, so the model can place a block but never write its numbers.
 // The schema is typed as A2UI's own ComponentApi: inferring props across the two zod builds runs tsc out of memory,

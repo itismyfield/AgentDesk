@@ -2443,7 +2443,7 @@ export function ToolCallsNetworkDemo({ variant, state }: ToolCallsNetworkDemoPro
   if (mode === "long") {
     const bigPayload = {
       suite: "agentdesk-ui-kit/r3-cleanroom-execution-traces",
-      environment: "mac-mini-remote-runner",
+      environment: "remote-runner",
       assertions: Array.from({ length: 18 }, (_, i) => ({
         index: i + 1,
         check: `viewport_touch_target_check_${i + 1}_minimum_44x44_pixels`,

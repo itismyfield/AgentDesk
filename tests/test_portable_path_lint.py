@@ -45,7 +45,7 @@ class PortablePathLintTests(unittest.TestCase):
     def test_specific_user_home_literal_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.sh"
-            path.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
+            path.write_text("echo /Users/Alice/.adk/release\n", encoding="utf-8")
 
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", tmp, str(path)],
@@ -56,7 +56,7 @@ class PortablePathLintTests(unittest.TestCase):
             )
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("/Users/itismyfield", result.stderr)
+        self.assertIn("bad.sh:1: private-path", result.stderr)
 
     def test_default_scan_includes_release_scripts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,7 +65,7 @@ class PortablePathLintTests(unittest.TestCase):
             deploy_release = scripts_dir / "deploy-release.sh"
             deploy_release.write_text("echo portable\n", encoding="utf-8")
             deploy_dashboard = scripts_dir / "deploy-dashboard.sh"
-            deploy_dashboard.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
+            deploy_dashboard.write_text("echo /Users/Alice/.adk/release\n", encoding="utf-8")
 
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", tmp],
@@ -89,7 +89,7 @@ class PortablePathLintTests(unittest.TestCase):
                 scripts_dir / "queue-stability-batch.sh",
             ]
             for path in bad_script_paths:
-                path.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
+                path.write_text("echo /Users/Alice/.adk/release\n", encoding="utf-8")
 
             policies_dir = Path(tmp) / "policies" / "lib"
             policies_dir.mkdir(parents=True)
@@ -120,8 +120,16 @@ class PortablePathLintTests(unittest.TestCase):
             (root / "src" / "services" / "home.rs").write_text(
                 'fn home() -> &str { "/Users/operatorname/.adk" }\n', encoding="utf-8"
             )
+            (root / "src" / "hosts.rs").write_text(
+                'const SIDECAR_MACS: [&str; 2] = ["mac-book", "mac-mini"];\n', encoding="utf-8"
+            )
+            (root / "scripts").mkdir()
+            (root / "scripts" / "peer.sh").write_text("target=192.168.42.17\n", encoding="utf-8")
+            terms = root / "terms"
+            terms.write_text("private-alias\n", encoding="utf-8")
             (root / "dashboard" / "src").mkdir(parents=True)
             (root / "dashboard" / "src" / "sign.ts").write_text(
+                'const host = "PRIVATE-ALIAS";\n'
                 'const id = "Developer ID Application: Jane Doe (ABCDE12345)";\n', encoding="utf-8"
             )
             (root / "dashboard" / "src" / "clean.ts").write_text(
@@ -129,7 +137,7 @@ class PortablePathLintTests(unittest.TestCase):
             )
 
             result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", tmp],
+                [sys.executable, str(SCRIPT), "--root", tmp, "--private-terms", str(terms)],
                 text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -138,7 +146,12 @@ class PortablePathLintTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("src/services/home.rs:1", result.stderr)
-        self.assertIn("dashboard/src/sign.ts:1: signing-identity", result.stderr)
+        self.assertIn("src/hosts.rs:1: host", result.stderr)
+        self.assertIn("scripts/peer.sh:1: private-ip", result.stderr)
+        self.assertIn("dashboard/src/sign.ts:1: local-private-term", result.stderr)
+        self.assertIn("dashboard/src/sign.ts:2: signing-identity", result.stderr)
+        self.assertNotIn("PRIVATE-ALIAS", result.stderr)
+        self.assertNotIn("mac-book", result.stderr)
         self.assertNotIn("Jane Doe", result.stderr)
         self.assertNotIn("clean.ts", result.stderr)
 
@@ -190,9 +203,8 @@ class PortablePathLintTests(unittest.TestCase):
             )
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("/Users/user-name", result.stderr)
-        self.assertIn("/Users/me.dev", result.stderr)
-        self.assertIn("/Users/example-prod", result.stderr)
+        for number in range(1, 4):
+            self.assertIn(f"bad.md:{number}: private-path", result.stderr)
 
 
 if __name__ == "__main__":

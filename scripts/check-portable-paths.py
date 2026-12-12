@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check portable paths in deployable files and private values in public skills."""
+"""Check deployable files and public skills for operator-specific values."""
 
 from __future__ import annotations
 
@@ -9,8 +9,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from generate_env_reference import blank_test_modules, is_test_file
+from portable_privacy import PRIVATE_HOST
+from rust_lex import LITERAL, StripState, lex_segments
+from test_only_module_skip_pin import PINNED_TEST_ONLY_MODULE_FILES
 
-SPECIFIC_USER_HOME = re.compile(r"/Users/(?!(?:user|me|example)(?![A-Za-z0-9._-]))[a-z0-9][A-Za-z0-9._-]*")
+
+SPECIFIC_USER_HOME = re.compile(r"/Users/(?!(?:REPLACE_ME|user|me|example)(?![A-Za-z0-9._-]))[A-Za-z0-9._-]+")
 SIGNING_IDENTITY = re.compile(r"Developer ID Application:\s*[A-Za-z]")
 SCANNED_TREES = ("src", "scripts", "dashboard")
 SKIPPED_PARTS = {"node_modules", "dist", "target"}
@@ -23,8 +28,6 @@ SKILL_RULES = (
     ("private-ip", r"(?<![\d.])(?:10(?:\.\d{1,3}){3}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}"
      r"|192\.168(?:\.\d{1,3}){2}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.\d{1,3}){2})(?!\.?\d)"),
     ("nickname", r"(?<![가-힣])[가-힣](?:부장|회장)(?![가-힣])"),
-    ("host", r"(?<![\w-])(?:mac-?(?:book|mini)|win-(?:desktop|wsl))(?:-[\w-]+)?(?![\w-])"
-     r"|\b[\w.-]+\.(?:ts\.net|local)\b"),
     ("email", r"[\w.+-]+@[\w.-]+\.[A-Z]{2,}\b"),
     ("discord-id", r"(?<![0-9])[0-9]{17,20}(?![0-9])"),
     ("vault-item", r"\bop://|\bop\s+item\s+get\s+[\"']?[\w-]"
@@ -35,7 +38,15 @@ SKILL_RULES = (
      r"|\bBearer[ \t]+[A-Za-z0-9._~+/-]{16,}"
      r"|(?<![A-Za-z0-9])(?:token|api[_ -]?key|secret)[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9._~+/-]{16,}"),
 )
-SKILL_PATTERNS = tuple((label, re.compile(pattern, re.IGNORECASE)) for label, pattern in SKILL_RULES)
+SKILL_PATTERNS = (("host", PRIVATE_HOST),) + tuple(
+    (label, re.compile(pattern, re.IGNORECASE)) for label, pattern in SKILL_RULES
+)
+
+DEPLOYABLE_PATTERNS = (
+    ("private-path", SPECIFIC_USER_HOME),
+    ("signing-identity", SIGNING_IDENTITY),
+    *((label, pattern) for label, pattern in SKILL_PATTERNS if label in {"host", "private-ip", "nickname"}),
+)
 
 DEFAULT_PATTERNS = (
     "policies/**/*",
@@ -70,30 +81,34 @@ def rel_display(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
-def scan_file(path: Path) -> list[tuple[int, str]]:
-    hits: list[tuple[int, str]] = []
-    try:
-        text = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return hits
-    for line_no, line in enumerate(text.splitlines(), start=1):
-        if SPECIFIC_USER_HOME.search(line):
-            hits.append((line_no, line.strip()))
-        if SIGNING_IDENTITY.search(line):
-            hits.append((line_no, "signing-identity"))
+def scan_file(path: Path, patterns, *, deployable=False) -> list[tuple[int, str]]:
+    text = path.read_text(encoding="utf-8")
+    candidates = [(label, pattern) for label, pattern in patterns if pattern.search(text)]
+    if not candidates:
+        return []
+    lines = text.split("\n")
+    source = lines
+    if deployable and path.suffix == ".rs":
+        state = StripState()
+        source = [
+            " ".join(run for kind, run in lex_segments(line, state) if kind == LITERAL)
+            for line in blank_test_modules(text, keep_comments=False).split("\n")
+        ]
+    hits = []
+    for number, line in enumerate(lines, 1):
+        for label, pattern in candidates:
+            value = line
+            if deployable and label in {"host", "nickname", "private-ip"}:
+                if line.lstrip().startswith(("#", "//")):
+                    continue
+                value = source[number - 1]
+            if pattern.search(value):
+                hits.append((number, label))
     return hits
 
 
-def scan_skills(root: Path, private_terms: Path | None) -> int:
+def scan_skills(root: Path, patterns) -> int:
     skills = root / "skills"
-    patterns = list(SKILL_PATTERNS)
-    if private_terms is not None:
-        patterns.extend(
-            ("local-private-term", re.compile(re.escape(term), re.IGNORECASE))
-            for line in private_terms.read_text(encoding="utf-8").splitlines()
-            if (term := line.strip()) and not term.startswith("#")
-        )
-
     if skills.is_symlink() or not skills.is_dir():
         print("ERROR: skills/ must be a directory in the checkout", file=sys.stderr)
         return 1
@@ -115,11 +130,9 @@ def scan_skills(root: Path, private_terms: Path | None) -> int:
             continue
         count += 1
         try:
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                for label, pattern in patterns:
-                    if pattern.search(line):
-                        hits += 1
-                        print(f"{shown}:{number}: {label}", file=sys.stderr)
+            for number, label in scan_file(path, patterns):
+                hits += 1
+                print(f"{shown}:{number}: {label}", file=sys.stderr)
         except (OSError, UnicodeError):
             hits += 1
             print(f"{shown}: cannot scan as UTF-8 text", file=sys.stderr)
@@ -136,19 +149,41 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
-    if args.paths and (args.skills_only or args.private_terms is not None):
+    if args.paths and args.skills_only:
         parser.error("explicit paths cannot be combined with a skills check")
-    skills_status = scan_skills(root, args.private_terms) if not args.paths else 0
+    terms = tuple(
+        ("local-private-term", re.compile(re.escape(term), re.IGNORECASE))
+        for line in args.private_terms.read_text(encoding="utf-8").splitlines()
+        if (term := line.strip()) and not term.startswith("#")
+    ) if args.private_terms else ()
+    skills_status = scan_skills(root, SKILL_PATTERNS + terms) if not args.paths else 0
     if args.skills_only:
         return skills_status
     paths = [path.resolve() for path in args.paths] if args.paths else iter_default_paths(root)
 
     failures: list[str] = []
+    scanned = 0
     for path in paths:
         if not path.is_file():
             continue
-        for line_no, line in scan_file(path):
-            failures.append(f"{rel_display(path, root)}:{line_no}: {line}")
+        name = rel_display(path, root)
+        fixture = not args.paths and (
+            is_test_file(path) or name in PINNED_TEST_ONLY_MODULE_FILES
+            or {"tests", "__tests__", "e2e", "fixtures", "test_support"}.intersection(Path(name).parts)
+            or ".test." in path.name or path.name.startswith("test_")
+        )
+        patterns = terms if fixture else DEPLOYABLE_PATTERNS + terms
+        if not patterns:
+            continue
+        if any(pattern.search(name) for _, pattern in terms):
+            failures.append("<redacted>: local-private-term")
+            name = "<redacted>"
+        try:
+            for line_no, label in scan_file(path, patterns, deployable=not args.paths):
+                failures.append(f"{name}:{line_no}: {label}")
+            scanned += 1
+        except UnicodeDecodeError:
+            continue
 
     if failures:
         print("ERROR: operator-specific values found in portable deployable surfaces:", file=sys.stderr)
@@ -156,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {failure}", file=sys.stderr)
         return 1
 
-    print(f"OK: scanned {len(paths)} portable deployable file(s)")
+    print(f"OK: scanned {scanned} portable deployable file(s)")
     return skills_status
 
 

@@ -6,7 +6,6 @@ use super::store::RoutineStore;
 use crate::services::{legacy_body_census as census, session_forwarding};
 
 pub const SCRIPT_REF: &str = "monitoring/legacy-body-census.js";
-const HOSTS: [&str; 2] = ["mac-mini-release", "mac-book-release"];
 const HOST_TIMEOUT: Duration = Duration::from_secs(10);
 const TICK_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -32,14 +31,28 @@ pub(super) async fn observation(store: &RoutineStore) -> Value {
     let (context, identity) = TEST_INPUT
         .try_with(|(context, identity, _)| (context.clone(), identity.clone()))
         .unwrap_or((context, identity));
-    let inputs = tokio::time::timeout(TICK_TIMEOUT, collect(store, &context))
-        .await
-        .unwrap_or_else(|_| HOSTS.map(|id| failed(id, "TICK_TIMEOUT")));
+    let mut configured = context
+        .config
+        .cluster
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.trusted_forward_origin.is_some())
+        .map(|(id, _)| id.as_str());
+    let (hosts, inputs) = match (configured.next(), configured.next(), configured.next()) {
+        (Some(first), Some(second), None) => {
+            let hosts = [first, second];
+            let inputs = tokio::time::timeout(TICK_TIMEOUT, collect(store, &context, hosts))
+                .await
+                .unwrap_or_else(|_| hosts.map(|id| failed(id, "TICK_TIMEOUT")));
+            (hosts, Vec::from(inputs))
+        }
+        _ => (["", ""], Vec::new()),
+    };
     let now = chrono::Utc::now().timestamp_millis();
     #[cfg(any(test, feature = "test-support"))]
     let now = TEST_INPUT.try_with(|(_, _, now)| *now).unwrap_or(now);
     let report = census::evaluate(
-        HOSTS,
+        hosts,
         &inputs,
         now,
         identity["build_sha"].as_str().unwrap_or_default(),
@@ -52,6 +65,7 @@ pub(super) async fn observation(store: &RoutineStore) -> Value {
 async fn collect(
     store: &RoutineStore,
     context: &session_forwarding::ForwardCallerContext,
+    hosts: [&str; 2],
 ) -> [Value; 2] {
     let nodes = tokio::time::timeout(
         HOST_TIMEOUT,
@@ -62,11 +76,11 @@ async fn collect(
     )
     .await;
     let Ok(Ok(nodes)) = nodes else {
-        return HOSTS.map(|id| failed(id, "HOST_REGISTRY_UNAVAILABLE"));
+        return hosts.map(|id| failed(id, "HOST_REGISTRY_UNAVAILABLE"));
     };
     let (first, second) = tokio::join!(
-        fetch(context, &nodes, HOSTS[0]),
-        fetch(context, &nodes, HOSTS[1]),
+        fetch(context, &nodes, hosts[0]),
+        fetch(context, &nodes, hosts[1]),
     );
     [first, second]
 }

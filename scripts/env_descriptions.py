@@ -29,6 +29,7 @@ DESCRIPTIONS = {
     'AGENTDESK_REPO_DIR': 'Priority: `AGENTDESK_REPO_DIR` env -> scan all known roots for a git workspace -> `~/AgentDesk`.',
     'AGENTDESK_ROOT_DIR': 'Write a debug message to a specific log file under $AGENTDESK_ROOT_DIR/debug/.',
     'AGENTDESK_SCHEMA_AHEAD_HOLD': 'Whether the launchd environment leaves the schema-ahead hold on (default on).',
+    'AGENTDESK_SIDECAR_HOSTS': 'Comma-separated SSH aliases for the Sidecar picker. The local hostname is always first. Unset means local only.',
     'AGENTDESK_SINGLE_MESSAGE_PANEL': 'Default ON; standard false tokens disable the live panel.',
     'AGENTDESK_STATUS_INTERVAL_SECS': 'Minimum interval between Discord placeholder progress edits (AGENTDESK_STATUS_INTERVAL_SECS, default 5s).',
     'ANTHROPIC_API_KEY': 'Priority: 1) OAuth token (Claude Code subscription), 2) ANTHROPIC_API_KEY.',

@@ -2122,7 +2122,7 @@ _deploy_to_all_peers() {
         echo "▸ --all-nodes set but no peers resolved; skipping cluster deploy."
         echo "  configure peers via:"
         echo "    - $DEPLOY_PEERS_FILE  (one SSH alias per line, '#' comments allowed)"
-        echo "    - AGENTDESK_DEPLOY_PEERS=mac-book,other-node  (comma-separated env)"
+        echo "    - AGENTDESK_DEPLOY_PEERS=peer-a,peer-b  (comma-separated env)"
         echo "    - --peer <ssh-alias>  (repeatable flag)"
         return 0
     fi

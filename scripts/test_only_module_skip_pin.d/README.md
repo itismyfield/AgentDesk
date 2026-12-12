@@ -7,7 +7,7 @@ legacy sets remain readable. Basename skips follow the `tests.rs` / `*_tests.rs`
 rule and reject production module mounts; they need no new path pins.
 
 - One file per lane slice, named `<node>-<issue>-<slice>.txt` in lowercase, for
-  example `mac-mini-6950-p1.txt`. Only this README and such files may sit in this
+  example `builder-6950-p1.txt`. Only this README and such files may sit in this
   directory; any other entry (a `.text` typo, a subdirectory, a symlink) fails the
   gates, so no row can hide in a file the reader skips.
 - One row per line, sorted by path: `resolver | src/...rs` for a production-looking

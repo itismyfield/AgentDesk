@@ -22,10 +22,12 @@ use tokio::process::Command;
 pub(super) use super::picker_components::{ephemeral_reply, selected_string_value};
 use super::{Data, Error, check_auth};
 
-/// Host Macs offered by the picker; each name is also its SSH alias.
-const SIDECAR_MACS: [&str; 2] = ["mac-book", "mac-mini"];
-/// Local Mac when this host's name matches no picker entry (previous fixed value).
-const SIDECAR_FALLBACK_LOCAL_MAC: &str = "mac-book";
+static SIDECAR_MACS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    sidecar_hosts(
+        &crate::services::platform::shell::health_hostname_short(),
+        &std::env::var("AGENTDESK_SIDECAR_HOSTS").unwrap_or_default(),
+    )
+});
 
 /// How long a posted picker stays interactive before it is considered stale.
 const SIDECAR_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
@@ -69,28 +71,30 @@ fn home_dir() -> String {
         .unwrap_or_default()
 }
 
-/// Picker entry for the host named `hostname`: case and punctuation are
-/// ignored, so `MacBook-Pro-14` is `mac-book` and `Mac-mini` is `mac-mini`.
-fn sidecar_local_mac_for(hostname: &str) -> &'static str {
-    let squash = |name: &str| -> String {
-        name.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect()
-    };
-    let host = squash(hostname);
-    SIDECAR_MACS
-        .into_iter()
-        .find(|mac| host.starts_with(&squash(mac)))
-        .unwrap_or(SIDECAR_FALLBACK_LOCAL_MAC)
+fn sidecar_hosts(hostname: &str, configured: &str) -> Vec<String> {
+    let mut hosts = vec![hostname.to_owned()];
+    for alias in configured.split(',').map(str::trim) {
+        if hosts.len() == 25 {
+            break;
+        }
+        if alias.len() <= 100
+            && alias
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && alias
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && !hosts.iter().any(|host| host.eq_ignore_ascii_case(alias))
+        {
+            hosts.push(alias.to_owned());
+        }
+    }
+    hosts
 }
 
-/// The picker entry for the Mac running this dcserver.
 pub(in crate::services::discord) fn sidecar_local_mac() -> &'static str {
-    static LOCAL: LazyLock<&'static str> = LazyLock::new(|| {
-        sidecar_local_mac_for(&crate::services::platform::shell::health_hostname_short())
-    });
-    *LOCAL
+    &SIDECAR_MACS[0]
 }
 
 /// `SidecarLauncher` on `mac`: the local binary for this host, otherwise over
@@ -106,7 +110,7 @@ fn sidecar_launcher(
         c.args(local_args);
         return Some((c, "local"));
     }
-    let host = SIDECAR_MACS.into_iter().find(|known| *known == mac)?;
+    let host = SIDECAR_MACS.iter().find(|known| known.as_str() == mac)?;
     let mut c = sidecar_command("/usr/bin/ssh");
     c.args([
         "-o",
@@ -117,7 +121,7 @@ fn sidecar_launcher(
         "ServerAliveInterval=3",
         "-o",
         "ServerAliveCountMax=3",
-        host,
+        host.as_str(),
         remote_command,
     ]);
     Some((c, "ssh"))
@@ -258,7 +262,7 @@ pub(in crate::services::discord) fn build_sidecar_components(
         "sidecar:mac",
         serenity::CreateSelectMenuKind::String {
             options: SIDECAR_MACS
-                .into_iter()
+                .iter()
                 .map(|mac| {
                     let label = if mac == sidecar_local_mac() {
                         format!("{mac} (이 머신)")
@@ -635,7 +639,7 @@ else:
             .unwrap();
         let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
             let result = runtime.block_on(await_within(
-                wait_for_sidecar_action("mac-mini", "connect", "ssh", || async {
+                wait_for_sidecar_action("office", "connect", "ssh", || async {
                     Err(io::Error::from(io::ErrorKind::TimedOut))
                 }),
                 WAIT_CAP,
@@ -661,14 +665,13 @@ else:
         assert!(!logs.contains("Sidecar execution completed"), "{logs}");
     }
 
-    /// Local/SSH routing follows the real host names of both Macs; an
-    /// unrecognised host keeps the previous mac-book default.
     #[test]
     fn local_mac_follows_this_hosts_name() {
-        assert_eq!(sidecar_local_mac_for("MacBook-Pro-14"), "mac-book");
-        assert_eq!(sidecar_local_mac_for("Mac-mini"), "mac-mini");
-        assert_eq!(sidecar_local_mac_for("mac-mini.tail9b57d2"), "mac-mini");
-        assert_eq!(sidecar_local_mac_for("WCJY-Home2"), "mac-book");
+        assert_eq!(sidecar_hosts("studio", ""), ["studio"]);
+        assert_eq!(
+            sidecar_hosts("studio", "office, Studio, office, -V, bad name, lab.local"),
+            ["studio", "office", "lab.local"]
+        );
     }
 
     #[test]

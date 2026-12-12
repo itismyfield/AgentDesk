@@ -13,11 +13,15 @@ fn render(outcome: &RoutineRunOutcome) -> String {
     } else {
         "INCONCLUSIVE"
     };
-    let count = |host: &str, field: &str| {
-        if report["hosts"][host]["status"] == "NO_TUI_BINDING" {
+    let hosts = report["hosts"].as_object();
+    let count = |index: usize, field: &str| {
+        let Some(host) = hosts.and_then(|rows| rows.values().nth(index)) else {
+            return "?".to_owned();
+        };
+        if host["status"] == "NO_TUI_BINDING" {
             return "N/A".to_owned();
         }
-        let value = &report["hosts"][host][field];
+        let value = &host[field];
         value
             .as_u64()
             .or_else(|| {
@@ -30,13 +34,13 @@ fn render(outcome: &RoutineRunOutcome) -> String {
             .unwrap_or_else(|| "?".into())
     };
     format!(
-        "Legacy body census {verdict} | TUI turns mini={}/10 book={}/10 | restarts mini={}/1 book={}/1 | O ACK mini={} book={} | complete={}",
-        count("mac-mini-release", "tui_turns"),
-        count("mac-book-release", "tui_turns"),
-        count("mac-mini-release", "restarts"),
-        count("mac-book-release", "restarts"),
-        count("mac-mini-release", "o_ack"),
-        count("mac-book-release", "o_ack"),
+        "Legacy body census {verdict} | TUI turns A={}/10 B={}/10 | restarts A={}/1 B={}/1 | O ACK A={} B={} | complete={}",
+        count(0, "tui_turns"),
+        count(1, "tui_turns"),
+        count(0, "restarts"),
+        count(1, "restarts"),
+        count(0, "o_ack"),
+        count(1, "o_ack"),
         report["complete"] == true
     )
 }

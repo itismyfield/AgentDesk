@@ -737,7 +737,7 @@ export function ToolActivityDemo({ variant, state }: { variant?: string; state?:
   const baseTools: ActivityTool[] =
     mode === "long"
       ? [
-          { id: "bash", name: "원격 셸 실행 · run_command (mac-mini)" },
+          { id: "bash", name: "원격 셸 실행 · run_command (mac-runner)" },
           { id: "memento", name: "Memento 기억 회수 · recall/remember" },
           { id: "git", name: "Git 워크트리 검증 · diff/status" },
           { id: "search", name: "코드베이스 탐색 · ripgrep" },

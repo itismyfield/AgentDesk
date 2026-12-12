@@ -32,7 +32,7 @@ if [ $# -lt 1 ]; then
 usage: $0 <peer-ssh-host>
 
 example:
-  $0 mac-book   # SSH into mac-book and copy its binary onto this host
+  $0 peer-host
 EOF
   exit 2
 fi

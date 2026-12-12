@@ -124,8 +124,6 @@ pub(crate) enum Commands {
     /// dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
     Health,
     /// Compare release/main/dev state across every registered worker node
-    /// (`mac-mini`, `mac-book`, …). Renders a side-by-side table with
-    /// dcserver pid, last deploy, queue lag, and a `diff` column.
     MachineCompare,
     /// Time-windowed activity report: commits / closed issues / merged PRs /
     /// deploys / incidents in a single table. Uses gh + git + AgentDesk API.

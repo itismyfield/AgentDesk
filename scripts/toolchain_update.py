@@ -133,6 +133,8 @@ def _command_probe(
 
 
 def _memento_probe(runner: Runner, base_url: str) -> ValueProbe:
+    if not base_url:
+        return ValueProbe(False, "not-configured", "Set AGENTDESK_TOOLCHAIN_MEMENTO_URL")
     headers: dict[str, str] = {}
     token = os.environ.get("MEMENTO_ACCESS_KEY", "").strip()
     if token:

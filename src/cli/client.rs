@@ -1417,34 +1417,16 @@ struct MachineRow {
 }
 
 fn classify_machine_label(node: &Value) -> String {
-    let labels = node
-        .get("labels")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for label in &labels {
-        if let Some(text) = label.as_str() {
-            let lower = text.to_ascii_lowercase();
-            if lower.contains("mac-mini") || lower.contains("mac_mini") {
-                return "mac-mini".to_string();
-            }
-            if lower.contains("mac-book") || lower.contains("macbook") {
-                return "mac-book".to_string();
-            }
-        }
-    }
-    if let Some(host) = node.get("hostname").and_then(Value::as_str) {
-        let lower = host.to_ascii_lowercase();
-        if lower.contains("mac-mini") || lower.contains("macmini") {
-            return "mac-mini".to_string();
-        }
-        if lower.contains("mac-book") || lower.contains("macbook") {
-            return "mac-book".to_string();
-        }
-        return host.to_string();
-    }
-    node.get("instance_id")
-        .and_then(Value::as_str)
+    node["labels"]
+        .as_array()
+        .and_then(|labels| {
+            labels
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|s| !s.is_empty())
+        })
+        .or_else(|| node["hostname"].as_str().filter(|s| !s.is_empty()))
+        .or_else(|| node["instance_id"].as_str())
         .unwrap_or("unknown")
         .to_string()
 }
@@ -1516,15 +1498,9 @@ fn diff_marker(left: &str, right: &str) -> &'static str {
 }
 
 fn render_machine_compare_table(rows: &[MachineRow]) -> String {
-    // Build a transposed table: each row is a metric, columns are machines.
-    // Always present at least two slots (mac-mini left, mac-book right) even
-    // if one side has no live heartbeat, so the diff column stays meaningful.
-    let mut left = rows
-        .iter()
-        .find(|row| row.label == "mac-mini")
-        .cloned()
-        .unwrap_or_else(|| MachineRow {
-            label: "mac-mini".to_string(),
+    let slot = |index: usize| {
+        rows.get(index).cloned().unwrap_or_else(|| MachineRow {
+            label: format!("node {}", index + 1),
             hostname: "-".to_string(),
             instance_id: "(no heartbeat)".to_string(),
             role: "-".to_string(),
@@ -1534,23 +1510,10 @@ fn render_machine_compare_table(rows: &[MachineRow]) -> String {
             started_at: None,
             last_heartbeat_at: None,
             active_dispatches: 0,
-        });
-    let mut right = rows
-        .iter()
-        .find(|row| row.label == "mac-book")
-        .cloned()
-        .unwrap_or_else(|| MachineRow {
-            label: "mac-book".to_string(),
-            hostname: "-".to_string(),
-            instance_id: "(no heartbeat)".to_string(),
-            role: "-".to_string(),
-            status: "offline".to_string(),
-            pid: "-".to_string(),
-            version: "-".to_string(),
-            started_at: None,
-            last_heartbeat_at: None,
-            active_dispatches: 0,
-        });
+        })
+    };
+    let mut left = slot(0);
+    let mut right = slot(1);
     // Normalise empty markers for clarity.
     if left.hostname.is_empty() {
         left.hostname = "-".to_string();
@@ -1634,20 +1597,22 @@ fn render_machine_compare_table(rows: &[MachineRow]) -> String {
         .map(|row| row[1].chars().count())
         .max()
         .unwrap_or(8)
+        .max(left.label.chars().count())
         .clamp(10, 80);
     let right_w = metric_rows
         .iter()
         .map(|row| row[2].chars().count())
         .max()
         .unwrap_or(8)
+        .max(right.label.chars().count())
         .clamp(10, 80);
 
     let mut out = String::new();
     out.push_str(&format!(
         "{}  {}  {}  diff\n",
         pad_to("metric", metric_w),
-        pad_to("mac-mini", left_w),
-        pad_to("mac-book", right_w),
+        pad_to(&left.label, left_w),
+        pad_to(&right.label, right_w),
     ));
     out.push_str(&format!(
         "{}  {}  {}  ----\n",
@@ -1664,12 +1629,7 @@ fn render_machine_compare_table(rows: &[MachineRow]) -> String {
             row[3],
         ));
     }
-    // Report any other registered nodes that didn't fit mac-mini / mac-book.
-    let extras: Vec<&MachineRow> = rows
-        .iter()
-        .filter(|row| row.label != "mac-mini" && row.label != "mac-book")
-        .collect();
-    if !extras.is_empty() {
+    if let Some(extras) = rows.get(2..).filter(|rows| !rows.is_empty()) {
         out.push_str("\nOther nodes:\n");
         for extra in extras {
             out.push_str(&format!(
@@ -2170,23 +2130,21 @@ mod health_compare_tests {
     #[test]
     fn classify_machine_label_prefers_explicit_labels() {
         let node = json!({
-            "labels": ["mac-mini", "release"],
-            "hostname": "mac-book.local",
+            "labels": ["worker-a", "release"],
+            "hostname": "worker-b.local",
         });
-        assert_eq!(classify_machine_label(&node), "mac-mini");
+        assert_eq!(classify_machine_label(&node), "worker-a");
     }
 
     #[test]
     fn classify_machine_label_falls_back_to_hostname() {
-        let node = json!({"hostname": "mac-book"});
-        assert_eq!(classify_machine_label(&node), "mac-book");
+        let node = json!({"hostname": "worker-b"});
+        assert_eq!(classify_machine_label(&node), "worker-b");
     }
 
     #[test]
     fn classify_machine_label_falls_back_to_instance_id_for_unknown_hosts() {
         let node = json!({"instance_id": "worker-x", "hostname": "linux-build-01"});
-        // hostname doesn't match either alias, but isn't empty — we expose
-        // it so operators can still see the row.
         assert_eq!(classify_machine_label(&node), "linux-build-01");
         let node = json!({"instance_id": "worker-x"});
         assert_eq!(classify_machine_label(&node), "worker-x");
@@ -2216,9 +2174,9 @@ mod health_compare_tests {
         // Only one machine has a live heartbeat — the other side should be
         // rendered as `(no heartbeat)` so the diff column is meaningful.
         let rows = vec![MachineRow {
-            label: "mac-mini".to_string(),
-            hostname: "mac-mini.local".to_string(),
-            instance_id: "mac-mini-rel-1".to_string(),
+            label: "worker-a".to_string(),
+            hostname: "worker-a.local".to_string(),
+            instance_id: "worker-a-rel-1".to_string(),
             role: "leader".to_string(),
             status: "online".to_string(),
             pid: "1234".to_string(),
@@ -2228,8 +2186,8 @@ mod health_compare_tests {
             active_dispatches: 3,
         }];
         let table = render_machine_compare_table(&rows);
-        assert!(table.contains("mac-mini"));
-        assert!(table.contains("mac-book"));
+        assert!(table.contains("worker-a"));
+        assert!(table.contains("node 2"));
         assert!(table.contains("(no heartbeat)"));
         // The single-side row must still surface its pid so operators can
         // distinguish leader-only deployments from full clusters.

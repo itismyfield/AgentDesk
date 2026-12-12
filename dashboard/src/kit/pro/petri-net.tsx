@@ -1283,7 +1283,7 @@ const DEMO_TRANSITIONS: PetriTransition[] = [
     row: 0.5,
     inputs: ["api-ready", "ui-ready"],
     outputs: ["reviewed"],
-    person: { name: "오부장" },
+    person: { name: "담당자" },
   },
   {
     id: "deploy",

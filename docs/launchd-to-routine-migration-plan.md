@@ -273,8 +273,8 @@ agentdesk.routines.register({
 });
 ```
 
-Memory-state jobs also require the resolved
-`AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR` directory.
+For a required working directory, add a `required_paths` entry with
+`kind: "dir"` to the routine metadata or checkpoint.
 
 If a migrated routine depends on an operator-specific vault, prompt,
 connector, or workdir, declare the stable contract in routine metadata
