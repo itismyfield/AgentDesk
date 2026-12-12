@@ -81,7 +81,8 @@ async fn suppressed_task_notification_strips_the_stale_streaming_footer_under_w0
         "type": "system", "subtype": "task_notification", "task_id": "adk8917-w01",
         "status": "completed", "summary": "background work", "task_notification_kind": "background"
     });
-    h.append(format!("{notification}\n{}", stop()).as_bytes());
+    let result = serde_json::json!({"type": "result", "subtype": "success", "result": ""});
+    h.append(format!("{notification}\n{result}\n").as_bytes());
     let shown = |h: &Harness| {
         let discord = h.discord.lock().unwrap();
         discord.visible.get(&placeholder.get()).cloned()
