@@ -105,6 +105,27 @@ class RepositoryTests(unittest.TestCase):
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-qm", "reader fixture")
 
+    def test_changed_path_is_split_once_across_readers(self) -> None:
+        class CountedPath(str):
+            splits = 0
+
+            def split(self, sep: str | None = None, maxsplit: int = -1) -> list[str]:
+                if sep == "/":
+                    self.splits += 1
+                return super().split(sep, maxsplit)
+
+        changed = CountedPath("docs/guide.md")
+        (self.repo / "src/b.rs").write_text('\nstd::fs::read("docs/guide.md");')
+        (self.repo / "src/a.rs").write_text('std::fs::read_to_string("docs/guide.md");')
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "two readers of one document")
+        blockers = readers.runtime_readers(str(self.repo), "HEAD", {changed}, set())
+        self.assertEqual(blockers, [
+            "src/a.rs:1 runtime reader may read docs/guide.md",
+            "src/b.rs:2 runtime reader may read docs/guide.md",
+        ])
+        self.assertEqual(changed.splits, 1)
+
     def test_allowtable_source_and_parse_only_shape_are_pinned(self) -> None:
         pin = readers.PARSE_ONLY_READERS[readers.SCENARIO_READER]
         source = (ROOT / readers.SCENARIO_READER).read_bytes()

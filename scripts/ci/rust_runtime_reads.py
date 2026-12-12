@@ -152,11 +152,34 @@ class LiteralIndex:
         return entry and entry[1:]
 
 
+@dataclass(frozen=True)
+class _ChangedPath:
+    name: str
+    parts: list[str]
+    basename: str
+    directory: list[str]
+    ancestors: tuple[str, ...]
+
+
+def _prepare_paths(changed: set[str]) -> list[_ChangedPath]:
+    prepared = []
+    for name in sorted(changed):
+        parts = name.split("/")
+        ancestors = tuple("/".join(parts[:end]) for end in range(1, len(parts)))
+        prepared.append(_ChangedPath(name, parts, parts[-1], parts[:-1], ancestors))
+    return prepared
+
+
 def scan(path: str, text: str, changed: set[str], path_changes: set[str] | None = None) -> list[str]:
     path_changes = path_changes or set()
+    return _scan(path, text, _prepare_paths(changed | path_changes), path_changes)
+
+
+def _scan(path: str, text: str, candidates: list[_ChangedPath], path_changes: set[str]) -> list[str]:
     toks = runtime_tokens(text)
     names = {value for kind, value, _ in toks if kind == CODE}
-    if not path_changes and not names & READ_NAMES:
+    can_read = bool(names & READ_NAMES)
+    if not path_changes and not can_read:
         return []
     literals = [(literal_path(value), line) for kind, raw, line in toks
                 if kind == LITERAL and (value := decode(raw)) is not None]
@@ -165,16 +188,15 @@ def scan(path: str, text: str, changed: set[str], path_changes: set[str] | None 
     enumerated = enumeration_literals(toks) if "read_dir" in names else set()
     index = LiteralIndex(literals)
     hits = []
-    for changed_path in sorted(changed | path_changes):
-        parts = changed_path.split("/")
-        basename = parts[-1]
-        direct = index.direct(parts)
-        joined = basename in values and joined_directory(parts[:-1], values)
-        ancestors = ("/".join(parts[:end]) for end in range(1, len(parts)))
-        directory = index.earliest(value for value in ancestors if "/" in value or value in enumerated) if "read_dir" in names else None
-        if (changed_path in path_changes and (direct or joined)) or (names & READ_NAMES and (direct or joined or directory)):
-            _value, line = direct or directory or index.earliest([basename])
-            hits.append(f"{path}:{line} runtime reader may read {changed_path}")
+    for candidate in candidates:
+        direct = index.direct(candidate.parts)
+        joined = candidate.basename in values and joined_directory(candidate.directory, values)
+        directory = None
+        if "read_dir" in names:
+            directory = index.earliest(value for value in candidate.ancestors if "/" in value or value in enumerated)
+        if (candidate.name in path_changes and (direct or joined)) or (can_read and (direct or joined or directory)):
+            _value, line = direct or directory or index.earliest([candidate.basename])
+            hits.append(f"{path}:{line} runtime reader may read {candidate.name}")
     return hits
 
 
@@ -207,16 +229,19 @@ def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[st
     if pinned:
         present = git_bytes(root, "ls-tree", "-z", "--name-only", rev, "--", *pinned)
         paths.update(item.decode() for item in present.split(b"\0") if item)
+    prepared = _prepare_paths(changed)
     blockers = []
     for path, text in read_blobs(root, rev, sorted(paths)).items():
-        candidates = changed
+        candidates = prepared
+        candidate_changes = path_changes
         if pin := PARSE_ONLY_READERS.get(path):
             scoped = {name for name in changed if name.startswith(pin.directory + "/")}
             if scoped:
                 if hashlib.sha256(text.encode()).hexdigest() != pin.sha256:
                     blockers.append(f"{path}:{pin.read_line} parse-only reader source pin mismatch")
                     continue
-                candidates = changed - {name for name in scoped
-                                        if not name.endswith(".yaml") or name in yaml_inplace}
-        blockers.extend(scan(path, text, candidates, path_changes & candidates))
+                excluded = {name for name in scoped if not name.endswith(".yaml") or name in yaml_inplace}
+                candidates = [item for item in prepared if item.name not in excluded]
+                candidate_changes = path_changes - excluded
+        blockers.extend(_scan(path, text, candidates, candidate_changes))
     return blockers
