@@ -11,15 +11,15 @@ import tempfile
 import unittest
 
 import yaml
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
-AGGREGATE = ROOT / "scripts/ci-script-checks.sh"
 TEST_TITLE = "Low-level accessor ratchet tests"
 
 
 def check_body(title: str) -> str:
-    text = AGGREGATE.read_text()
+    text = registry_text(ROOT)
     match = re.search(rf'^if run_check (\w+) "{re.escape(title)}"; then\n', text, re.M)
     if not match:
         raise AssertionError(f"unregistered script check: {title}")
@@ -37,7 +37,7 @@ class LowLevelAccessorWiringTests(unittest.TestCase):
         self.assertIn("audit_maintainability.checks.low_level_accessors", modules)
 
     def test_fixture_suite_is_in_guards_and_failure_is_fatal(self) -> None:
-        text = AGGREGATE.read_text()
+        text = registry_text(ROOT)
         self.assertIn(f'if run_check guards "{TEST_TITLE}"; then', text)
         body = check_body(TEST_TITLE)
         modules = ("tests.test_low_level_accessors", "tests.test_low_level_accessor_baseline",

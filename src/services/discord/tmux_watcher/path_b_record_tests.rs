@@ -26,10 +26,10 @@ fn row(user_msg_id: u64, turn_start_offset: u64) -> InflightTurnState {
 }
 
 async fn create_pool() -> (
-    crate::dispatch::test_support::DispatchPostgresTestDb,
+    crate::db::dispatch_test_db::DispatchPostgresTestDb,
     sqlx::PgPool,
 ) {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_path_b_dispatch_5707",
         "watcher path b dispatch attribution",
     )

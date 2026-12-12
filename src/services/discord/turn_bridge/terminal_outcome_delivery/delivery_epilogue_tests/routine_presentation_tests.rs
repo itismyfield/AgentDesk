@@ -27,7 +27,7 @@ async fn i8372_process_ack_failure_keeps_response_and_no_reply_stays_quiet_pg() 
     assert!(record_thread_child(&thread, false));
 
     let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "i8372_ack",
         "routine process visible acknowledgement",
     )
@@ -197,4 +197,32 @@ fn i8117_restart_preserves_policy_evidence_and_raw_coordinates() {
             .get("routine_presentation")
             .is_none()
     );
+}
+
+#[test]
+fn i8216_restart_keeps_final_only_pin_and_final_message() {
+    use crate::services::discord::routine_presentation::RoutinePresentation;
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    driver.inflight.full_response = "보고\n\n완료".into();
+    let mut pin = RoutinePresentation::at_start(&ProviderKind::Claude, Some("routine"), true)
+        .show_final_only(&ProviderKind::Claude, true);
+    pin.observe_message("보고");
+    pin.observe_message("\n\n완료");
+    pin.observe_terminal("완료");
+    driver.inflight.routine_presentation = pin.clone();
+    crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
+    let restored = crate::services::discord::inflight::load_inflight_state_read_only(
+        &ProviderKind::Claude,
+        DRIVER_CHANNEL_ID,
+    )
+    .unwrap();
+    assert_eq!(restored.routine_presentation, pin);
+    assert!(restored.routine_presentation.holds_body());
+    assert_eq!(
+        restored
+            .routine_presentation
+            .final_body(&restored.full_response),
+        "완료"
+    );
+    assert_eq!(restored.full_response, "보고\n\n완료");
 }

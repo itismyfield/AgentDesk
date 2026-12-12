@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
 
 #[test]
@@ -23,7 +24,7 @@ fn a_replaced_rollout_defers_production_rehydration_without_consuming_startup() 
     )
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce"),
+        session_host::session_temp_path(&tmux, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();

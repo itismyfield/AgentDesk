@@ -287,10 +287,10 @@ F4/F5 활성화 전 다음 실제 소비자까지 배타 소유권을 통합해�
 | phase gate 우회/후속 생성 | `policies/lib/auto-queue-phase-gate.js:430,601` |
 | 리뷰/PR/수리/한도 알림 | `policies/review-automation.js:134,285,318,335,593,1635,1654,1786,1837,1873` |
 | 직접 review 보강 | `src/kanban/transition_core.rs:215`, `src/server/routes/kanban.rs:1670`, `src/server/routes/resume.rs:456` |
-| GitHub close의 직접 dispatch 취소 | `src/github/sync.rs:1093`, `src/engine/transition_executor_pg.rs:167` |
+| terminal 카드의 dispatch 취소 | `src/engine/transition_executor_pg.rs:167` |
 | terminal queue/rework 취소·worktree 정리 | `src/kanban/terminal_cleanup.rs:17,110`; 같은 helper를 호출하는 JS kanban facade도 포함 |
 
-공용 dispatch 활성화 시 GitHub-sync close와 terminal-card의 실제 진입점 시험으로 campaign 소유
+공용 dispatch 활성화 시 terminal-card의 실제 진입점 시험으로 campaign 소유
 attempt·세션 연결·필요 worktree 보존을 확인한다. 공통 mutation/cleanup 경계의 소유권 분기를 제거하면
 시험이 실패해야 하며, 일반 legacy 항목의 정리 동작은 유지한다.
 

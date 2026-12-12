@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{self, ResumeStart};
 use std::os::unix::fs::MetadataExt;
 
@@ -63,7 +64,7 @@ fn codex_herdr_prepare_resumes_only_with_exact_restart_source() {
         prepare_codex_herdr_launch(&prepared, &launchable(), &options, &overlay, root.path())
             .expect("an exact restart resume must reach the actual Herdr argv preparation");
     assert_eq!(command.cwd, root.path());
-    let script = crate::services::tmux_common::session_temp_path("restart-argv", "sh");
+    let script = session_host::session_temp_path("restart-argv", "sh");
     let rendered = std::fs::read_to_string(script).unwrap();
     let exec = rendered
         .lines()

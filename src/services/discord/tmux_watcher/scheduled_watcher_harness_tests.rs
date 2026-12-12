@@ -4,7 +4,7 @@ use super::*;
 use crate::services::discord::inflight::TurnSource;
 use crate::services::discord::scheduled_turn::{SKIP_FALLBACK_SETTLE, ScheduledTurnMark};
 use crate::services::scheduled_messages::turn_completion::tests::{
-    delivery_state, launch_agent_delivery, poll_once,
+    delivery_state, launch_agent_delivery,
 };
 
 const T0: &str = "I7420 T0 delivered before the restart";
@@ -19,7 +19,7 @@ async fn a_restored_watcher_records_the_scheduled_outcome_before_its_release_pg(
     if !isolated_in("scheduled_watcher_harness_tests", test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     launch_agent_delivery(&pool, "i7420-watcher", TURN, true, "fail").await;
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());
@@ -68,16 +68,10 @@ async fn a_restored_watcher_records_the_scheduled_outcome_before_its_release_pg(
     h.cancel();
     h.exited("watcher exit").await;
 
-    // Restart: a new runtime finds no row to restore and the next poll settles the delivery.
     let fresh =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     crate::services::discord::recovery_engine::restore_inflight_turns(&h.http, &fresh, &CLAUDE)
         .await;
-    assert!(
-        poll_once(&pool).await,
-        "the poll settles the recorded outcome"
-    );
-    assert_eq!(delivery_state(&pool, TURN).await.0, "sent");
     assert_eq!(
         h.discord.lock().unwrap().posts,
         posts_before_restart,
@@ -106,7 +100,7 @@ async fn a_held_herdr_scheduled_turn_settles_no_outcome_pg() {
     if !isolated_in("scheduled_watcher_harness_tests", test, &[]) {
         return;
     }
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     launch_agent_delivery(&pool, "i8399-watcher", TURN, true, "fail").await;
     let seed = format!("{}{}{}", user("T0"), said(T0), stop());

@@ -1,6 +1,7 @@
 //! Cold deferred attach, stale retry and terminal release through the actual watcher loop.
 
 use super::*;
+use crate::services::session_host;
 use discord::router::message_handler::incident_attach;
 use discord::turn_completion_events::{TurnCompletionEvent, TurnCompletionPhase};
 use poise::serenity_prelude::{MessageId, UserId};
@@ -164,7 +165,7 @@ impl Incident {
         let pane = ProbePane::new(&h, &tmux);
         let source = h.root.path().join("cold-source.jsonl");
         std::fs::write(&source, "").unwrap();
-        let generation = crate::services::tmux_common::session_temp_path(&tmux, "generation");
+        let generation = session_host::session_temp_path(&tmux, "generation");
         std::fs::create_dir_all(Path::new(&generation).parent().unwrap()).unwrap();
         std::fs::write(generation, "cold-incident-generation").unwrap();
         let mut row = seed_row(&h, active, &token, Some(&tmux), Some(&source));

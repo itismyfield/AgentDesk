@@ -7,7 +7,7 @@ async fn auto_queue_dispatched_completion_tick_recovers_and_advances_pg() {
         .with_max_level(tracing::Level::INFO)
         .with_test_writer()
         .try_init();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate_with_max_connections(16).await;
     let policy_pool = pg_db.connect_and_migrate_with_max_connections(16).await;
     let engine = test_engine_with_pg(policy_pool.clone());
@@ -378,7 +378,7 @@ async fn seed_completed_queue_work(pool: &sqlx::PgPool, name: &str, kind: &str, 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn periodic_queue_review_recovery_preserves_operator_wait_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(16).await;
     let policy_pool = db.connect_and_migrate_with_max_connections(16).await;
     let engine = test_engine_with_pg(policy_pool.clone());
@@ -454,7 +454,7 @@ async fn periodic_queue_review_recovery_preserves_operator_wait_pg() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn periodic_queue_review_recovery_precedes_orphan_timeout_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(16).await;
     let policy_pool = db.connect_and_migrate_with_max_connections(16).await;
     let engine = test_engine_with_pg(policy_pool.clone());
@@ -483,7 +483,7 @@ async fn periodic_queue_review_recovery_precedes_orphan_timeout_pg() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boot_queue_recovery_preserves_impl_but_resumes_completed_plan_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(16).await;
     let policy_pool = db.connect_and_migrate_with_max_connections(16).await;
     let engine = test_engine_with_pg(policy_pool.clone());
@@ -560,7 +560,7 @@ async fn boot_queue_recovery_preserves_impl_but_resumes_completed_plan_pg() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn periodic_queue_review_recovery_does_not_reopen_issued_reviews_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate_with_max_connections(16).await;
     let policy_pool = db.connect_and_migrate_with_max_connections(16).await;
     let engine = test_engine_with_pg(policy_pool.clone());

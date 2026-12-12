@@ -35,7 +35,7 @@ async fn usage_footer_pg_requires_fixture_base() {
         "PG writer test passed without a fixture base:\n{stdout}\n{stderr}"
     );
     assert!(
-        stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests"),
+        stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for shared PG tests"),
         "{stdout}\n{stderr}"
     );
 }
@@ -43,7 +43,7 @@ async fn usage_footer_pg_requires_fixture_base() {
 #[test]
 fn usage_footer_slash_reaches_remote_o_writer_after_restart_pg() {
     isolated(async {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
 
         let db = TestPostgresDb::create().await;
         let gateway_pool = db.connect_and_migrate().await;
@@ -126,7 +126,7 @@ async fn usage_footer_requires_postgres_fixture() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !output.status.success()
-            && stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for db::auto_queue tests"),
+            && stderr.contains("POSTGRES_TEST_DATABASE_URL_BASE required for shared PG tests"),
         "expected a missing PostgreSQL fixture failure, got {}\n{}\n{stderr}",
         output.status,
         String::from_utf8_lossy(&output.stdout)

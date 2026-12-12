@@ -2,7 +2,7 @@
 //! canonical Source and the descriptor its replay reads; it never becomes a pinned range.
 
 use super::*;
-use crate::services::provider::CancelToken;
+use crate::services::{provider::CancelToken, session_host};
 
 /// What a Herdr reader's typed terminal frame claims; admission trusts none of it on its own.
 pub(super) struct HerdrFrame {
@@ -89,7 +89,7 @@ impl HerdrFrame {
         let channel = local.channel_id;
         // The Source is judged and the kind committed under one source authority, so no clear or
         // rebind lands between them.
-        crate::services::tmux_common::with_tmux_source_authority(&self.logical, |_| {
+        session_host::with_tmux_source_authority(&self.logical, |_| {
             // Herdr exists only on unix; elsewhere no pane is Herdr's.
             #[cfg(unix)]
             let herdr = crate::services::discord::turn_bridge::herdr_marked(&self.logical);
@@ -309,7 +309,7 @@ pub(in crate::services::discord) fn observed_own_terminal(
     actor: &std::sync::Arc<CancelToken>,
 ) -> Option<()> {
     let start = state.turn_start.get()?;
-    crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+    session_host::with_tmux_source_authority(logical, |_| {
         if !crate::services::discord::turn_bridge::herdr_marked(logical) {
             return None;
         }
