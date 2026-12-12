@@ -521,8 +521,7 @@ async fn boot_tui_recovery_skips_legacy_reader_pg() {
 
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let _unlisted = force_channels(&[]);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
     for (id, provider, kind, channel_name) in [
         (
             9_425_031,
