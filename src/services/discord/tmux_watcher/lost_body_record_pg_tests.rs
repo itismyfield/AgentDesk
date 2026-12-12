@@ -31,7 +31,7 @@ async fn the_production_call_site_hands_the_seam_the_lost_body_5941() {
     // the consumed JSONL end, not merely some non-empty body and some offset.
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_terminal_lost_body",
         "terminal relay plan lost body",
     )

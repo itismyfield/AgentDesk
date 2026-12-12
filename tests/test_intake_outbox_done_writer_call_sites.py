@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from scripts import check_durable_frontier_writer_call_sites as durable
 from scripts import skip_pin_registry
+from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_intake_outbox_done_writer_call_sites.py"
@@ -47,7 +48,7 @@ class SourceContractTests(unittest.TestCase):
 
     def test_ci_script_checks_runs_the_gate(self):
         """Check the gate command's wiring; this module's own invocation is not checkable here."""
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn("scripts/check_intake_outbox_done_writer_call_sites.py", wiring)
 
     def test_allowlisted_symbol_is_imported_by_its_owner_function_file(self):

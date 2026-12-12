@@ -3,8 +3,9 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 pub fn redact_sensitive_for_placeholder(input: &str) -> String {
-    static OPENAI_KEY_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"sk-[A-Za-z0-9][A-Za-z0-9_-]{8,}").expect("valid key regex"));
+    static OPENAI_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9][A-Za-z0-9_-]{8,}").expect("valid key regex")
+    });
     static BEARER_RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\bBearer\s+\S+").expect("valid bearer token regex"));
     static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -15,7 +16,7 @@ pub fn redact_sensitive_for_placeholder(input: &str) -> String {
     // details after the token remain visible), while sharing the common
     // whole-value Cookie/Set-Cookie contract with logs and recent output.
     let redacted = crate::utils::redact::redact_cookie_headers(input, "***");
-    let redacted = OPENAI_KEY_RE.replace_all(&redacted, "***");
+    let redacted = OPENAI_KEY_RE.replace_all(&redacted, "${1}***");
     let redacted = BEARER_RE.replace_all(&redacted, "Bearer ***");
     let redacted = crate::utils::redact::redact_assignments(&redacted);
     EMAIL_RE.replace_all(&redacted, "***@***").into_owned()
@@ -131,6 +132,18 @@ mod tests {
             (
                 "api_key_id=public-id\n한글 🙂 safe text\n",
                 "api_key_id=public-id\n한글 🙂 safe text\n",
+            ),
+            (
+                "<task-notification> agentdesk-release-20261211 risk-assessment_v2",
+                "<task-notification> agentdesk-release-20261211 risk-assessment_v2",
+            ),
+            (
+                "sk-ant-fixture0001 \"sk-fixture00002\" k=sk-fixture00003 k:sk-fixture00004",
+                "*** \"***\" k=*** k:***",
+            ),
+            (
+                "sk-fixture00005 sk-fixture00006,sk-fixture00007",
+                "*** ***,***",
             ),
         ] {
             assert_eq!(

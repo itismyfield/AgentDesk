@@ -8,6 +8,7 @@ from pathlib import Path
 
 from scripts import check_config_snapshot_readers as guard
 from scripts import check_writer_gate_ci_wiring as wiring
+from scripts.ci.script_check_registry import registry_text
 
 
 class ConfigSnapshotReadersTests(unittest.TestCase):
@@ -397,7 +398,7 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
 
     def test_guard_and_unit_invocations_are_protected_outside_aggregate(self):
         root = Path(__file__).resolve().parents[1]
-        aggregate = (root / 'scripts/ci-script-checks.sh').read_text()
+        aggregate = registry_text(root)
         self.assertEqual(wiring.check_text(aggregate), [])
         for command in ('"$PYTHON" scripts/check_config_snapshot_readers.py',
                         '"$PYTHON" -m unittest tests.test_config_snapshot_readers'):

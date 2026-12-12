@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use sqlx::PgPool;
 use std::{
     process::{Command, Output},
@@ -10,7 +11,7 @@ use super::{
     herdr_terminate::{test_queue, test_turn},
     session_locator::{RegistrationScope, observe_old_for_tests},
 };
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
@@ -155,7 +156,7 @@ impl PromotionRig {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: rig.name.clone(),
             channel_id: Some(channel),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -200,7 +201,7 @@ with os.fdopen(fd) as stream:
             .success()
         );
         crate::services::tmux_common::write_tmux_owner_marker(&rig.name).unwrap();
-        crate::services::tmux_common::host_marker::record_tmux_host_marker(&rig.name);
+        session_host::record_tmux_host_marker(&rig.name);
         prepared
             .finish_spawn(
                 crate::services::tmux_common::spawn_markers::stamp_spawn_markers(

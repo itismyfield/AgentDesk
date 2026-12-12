@@ -8,6 +8,7 @@ pub(super) struct Boundary {
     key: Key,
     source: SourceId,
     stamp: Fingerprint,
+    open_after: u64,
 }
 
 impl Boundary {
@@ -36,7 +37,7 @@ pub fn capture(channel: ChannelId, session: &str) -> Option<Captured> {
         Outcome::Tail(reader) => &reader.facts,
         _ => return None,
     };
-    facts.open_window()?;
+    let (open_after, _) = facts.open_window()?;
     let source = facts.binding().source.clone();
     let stamp = Fingerprint::path(&source)
         .ok()
@@ -45,7 +46,12 @@ pub fn capture(channel: ChannelId, session: &str) -> Option<Captured> {
         watch: watch.clone(),
         generation: view.generation,
         revision: view.revision,
-        boundary: Boundary { key, source, stamp },
+        boundary: Boundary {
+            key,
+            source,
+            stamp,
+            open_after,
+        },
     })
 }
 
@@ -80,15 +86,20 @@ pub(super) fn observe(
     ports: &dyn Ports,
     boundary: Boundary,
 ) -> Answer {
-    let mut answer = ask_pane(watch, guard, key, strict, || {
-        if key.provider == ShadowProvider::Claude
-            && ports.final_ready(&key.session)
-            && boundary.current()
-        {
-            observed(Activity::Idle, "operator_released")
-        } else {
-            observed(Activity::Unknown, "operator_released")
+    let mut answer = claude_activity::observe(watch, guard, key, strict, || {
+        if key.provider == ShadowProvider::Claude {
+            let (activity, token) = claude_activity::turn_activity(
+                ports.claude_busy(&key.session),
+                key,
+                &boundary.source,
+                Some(boundary.open_after..boundary.stamp.len),
+                true,
+            );
+            if boundary.current() {
+                return (observed(activity, "operator_released"), token);
+            }
         }
+        (observed(Activity::Unknown, "operator_released"), None)
     });
     if let Some(stamp) = &mut answer.1 {
         stamp.released = Some(boundary);

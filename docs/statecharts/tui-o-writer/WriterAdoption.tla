@@ -1505,4 +1505,49 @@ LateFrontierSpec == LateFrontierInit /\ [][LateFrontierNext]_<<vars, lateVars, a
 
 LateFrontierNoRepost == agy.legacyPosts \cap agy.oPosts = {}
 LateFrontierAdopts == (agy.adoption = "Deferred") ~> (agy.adoption = "Committed")
+
+ChildDeliveryInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E actual \in {"saved", "current"} :
+        agy = [state |-> "Halted", saved |-> "saved", actual |-> actual,
+               savedExists |-> (actual = "saved"), verified |-> "none",
+               fenceReady |-> FALSE, adopted |-> "none", posted |-> "none"]
+
+ChildDeliveryVerify ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.verified = "none"
+    /\ agy' = [agy EXCEPT !.verified = agy.actual]
+
+ChildDeliveryFenceReady ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ ~agy.fenceReady
+    /\ agy' = [agy EXCEPT !.fenceReady = TRUE]
+
+ChildDeliveryRelease ==
+    LET source == IF Fix = "observedChildSource" THEN agy.verified ELSE agy.saved IN
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.state = "Halted" /\ agy.fenceReady
+    /\ source # "none" /\ source = agy.verified
+    /\ (source # agy.saved \/ agy.savedExists)
+    /\ agy' = [agy EXCEPT !.state = "Owned", !.adopted = source]
+
+ChildDeliveryPost ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.state = "Owned" /\ agy.posted = "none"
+    /\ agy' = [agy EXCEPT !.posted = agy.adopted]
+
+ChildDeliveryNext ==
+    ChildDeliveryVerify \/ ChildDeliveryFenceReady \/ ChildDeliveryRelease \/ ChildDeliveryPost
+    \/ UNCHANGED <<vars, lateVars, agy>>
+
+ChildDeliverySpec == ChildDeliveryInit /\ [][ChildDeliveryNext]_<<vars, lateVars, agy>>
+    /\ WF_agy(ChildDeliveryVerify) /\ WF_agy(ChildDeliveryFenceReady)
+    /\ WF_agy(ChildDeliveryRelease) /\ WF_agy(ChildDeliveryPost)
+
+ChildDeliveryVerifiedSource ==
+    /\ (agy.state = "Owned" => agy.fenceReady /\ agy.adopted = agy.verified)
+    /\ (agy.posted # "none" => agy.posted = agy.actual)
+
+ChildDeliveryHeldEventuallyReleased == (agy.state = "Halted") ~> (agy.state = "Owned")
+ChildDeliveryEventuallyAnswered == <>(agy.posted = agy.actual)
 ====

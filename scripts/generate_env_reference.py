@@ -15,17 +15,14 @@ rows for variables nothing reads). This generator derives the table from
 * ``tracing_subscriber::EnvFilter::from_default_env()`` (reads ``RUST_LOG``)
   and ``EnvFilter::from_env("NAME")``.
 
-The one-line description comes, in order of preference, from a comment in the
-same file that names the variable (nearest to the site), the comment adjacent
-to the site, or the doc comment of the enclosing ``fn``.
+One-line descriptions are keyed by variable name in ``env_descriptions.py``.
 
 Test-only code is excluded: ``tests.rs`` / ``integration_tests.rs`` modules,
 ``src/**/tests/`` directories, and ``#[cfg(test)]`` items
 (blanked in place so line numbers stay stable). ``target/`` is never scanned.
 
 Output is deterministic: files are visited in sorted order, rows are sorted by
-variable name, and the description is a single sentence chosen by a fixed
-preference order. Locations are file paths without line numbers, so edits that
+variable name. Locations are file paths without line numbers, so edits that
 only shift lines leave the document unchanged. CI regenerates the document and
 fails on ``git diff`` drift (see ``scripts/ci-script-checks.sh``).
 """
@@ -40,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from env_descriptions import DESCRIPTIONS
 from generate_inventory_docs import (  # noqa: E402
     cfg_requires_test,
     is_test_file,
@@ -55,7 +53,6 @@ GENERATOR_COMMAND = "python3 scripts/generate_env_reference.py"
 
 PROJECT_PREFIXES = ("AGENTDESK_", "ADK_")
 ENV_NAME = r"[A-Z][A-Z0-9_]*"
-MAX_DESCRIPTION_CHARS = 160
 
 # `env::var("NAME")`, `env::var_os("NAME")`, `std::env::var("NAME")`.
 _LITERAL_READ_RE = re.compile(
@@ -97,7 +94,6 @@ class Site:
     path: str
     line: int
     kind: str  # "const" | "read" | "helper"
-    comment: str = field(compare=False, default="")
 
 
 @dataclass
@@ -120,21 +116,6 @@ class Variable:
 
         primary = self.primary_site().path
         return [primary, *sorted({site.path for site in self.sites} - {primary})]
-
-    def description(self) -> str:
-        ordered = sorted(self.sites)
-        candidates = [site.comment for site in ordered if site.comment]
-        if not candidates:
-            return ""
-        for comment in candidates:
-            if self.name in comment:
-                return comment
-        for comment in candidates:
-            if re.search(r"\benv(?:ironment)?\b", comment, re.IGNORECASE):
-                return comment
-        primary = self.primary_site()
-        return primary.comment or candidates[0]
-
 
 def rel_posix(path: Path) -> str:
     return path.relative_to(REPO_ROOT).as_posix()
@@ -163,12 +144,12 @@ def production_rust_files(sources: dict[Path, str] | None = None) -> list[Path]:
     return [path for path in files if path not in test_only]
 
 
-def blank_test_modules(text: str) -> str:
+def blank_test_modules(text: str, *, keep_comments: bool = True) -> str:
     """Blank test-only items while preserving source offsets and line numbers."""
     state = StripState()
     code = "\n".join(strip_line(line, state).ljust(len(line)) for line in text.split("\n"))
     (view,) = blank_segments(text, {COMMENT})  # cfg predicates with their literals, which `code` blanks
-    result = list(text)
+    result = list(text if keep_comments else view)
     cursor = 0
     for match in _CFG_ITEM_RE.finditer(code):
         if match.start() < cursor:
@@ -182,130 +163,6 @@ def blank_test_modules(text: str) -> str:
         result[match.start():index] = ["\n" if c == "\n" else " " for c in text[match.start():index]]
         cursor = index
     return "".join(result)
-
-
-def _clean_comment_line(line: str) -> str:
-    stripped = line.strip()
-    for prefix in ("///", "//!", "//"):
-        if stripped.startswith(prefix):
-            stripped = stripped[len(prefix) :]
-            break
-    return " ".join(stripped.split())
-
-
-_FN_LINE_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+\"C\"\s+)?fn\s")
-
-
-def _comment_block_above(lines: list[str], index: int) -> str:
-    """Join the contiguous ``//`` comment block ending right above ``index``.
-
-    Attribute lines (``#[...]``) between the block and the statement are
-    skipped so ``/// doc`` + ``#[arg]`` + ``field`` still resolves the doc.
-    """
-
-    cursor = index - 1
-    while cursor >= 0 and lines[cursor].strip().startswith("#["):
-        cursor -= 1
-    block: list[str] = []
-    while cursor >= 0:
-        stripped = lines[cursor].strip()
-        if stripped.startswith("//"):
-            block.append(_clean_comment_line(stripped))
-            cursor -= 1
-            continue
-        break
-    block.reverse()
-    return " ".join(text for text in block if text)
-
-
-def _trailing_comment(line: str) -> str:
-    code, _, trailing = line.partition("//")
-    if trailing and '"' not in trailing and code.strip():
-        return _clean_comment_line("//" + trailing)
-    return ""
-
-
-def _sentence_mentioning(text: str, name: str) -> str:
-    for sentence in re.split(r"(?<=[.!?])\s+", text):
-        if name in sentence:
-            return sentence
-    return first_sentence(text)
-
-
-def _nearest_mention(lines: list[str], index: int, name: str) -> str:
-    """Nearest comment line in the file that names the variable."""
-
-    best: tuple[int, int] | None = None
-    for cursor, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped.startswith("//"):
-            continue
-        if name not in _clean_comment_line(stripped):
-            continue
-        distance = abs(cursor - index)
-        if best is None or distance < best[0]:
-            best = (distance, cursor)
-    if best is None:
-        return ""
-    # Expand to the contiguous comment block around the hit and pick the
-    # sentence that mentions the variable.
-    top = best[1]
-    while top > 0 and lines[top - 1].strip().startswith("//"):
-        top -= 1
-    bottom = best[1]
-    while bottom + 1 < len(lines) and lines[bottom + 1].strip().startswith("//"):
-        bottom += 1
-    joined = " ".join(
-        text for text in (_clean_comment_line(lines[i]) for i in range(top, bottom + 1)) if text
-    )
-    return _sentence_mentioning(joined, name)
-
-
-def _enclosing_fn_doc(lines: list[str], index: int) -> str:
-    cursor = index
-    while cursor >= 0:
-        if _FN_LINE_RE.match(lines[cursor]):
-            return _comment_block_above(lines, cursor)
-        cursor -= 1
-    return ""
-
-
-def describe_site(lines: list[str], line_number: int, name: str) -> str:
-    """Return a one-line description for the variable read at ``line_number``.
-
-    Preference: a comment in the same file that names the variable (nearest to
-    the site), then the trailing/preceding comment adjacent to the site, then
-    the doc comment of the enclosing ``fn``. Only one sentence is kept so the
-    table stays one row per variable.
-    """
-
-    index = line_number - 1
-    mention = _nearest_mention(lines, index, name)
-    if mention:
-        return truncate(mention)
-    trailing = _trailing_comment(lines[index])
-    if trailing:
-        return truncate(first_sentence(trailing))
-    above = _comment_block_above(lines, index)
-    if above:
-        return truncate(first_sentence(above))
-    fn_doc = _enclosing_fn_doc(lines, index)
-    if fn_doc:
-        return truncate(first_sentence(fn_doc))
-    return ""
-
-
-def first_sentence(text: str) -> str:
-    match = re.search(r"[.!?](?:\s|$)", text)
-    if match is None:
-        return text
-    return text[: match.start() + 1]
-
-
-def truncate(text: str) -> str:
-    if len(text) <= MAX_DESCRIPTION_CHARS:
-        return text
-    return text[: MAX_DESCRIPTION_CHARS - 1].rstrip() + "…"
 
 
 def offset_to_line(text: str, offset: int) -> int:
@@ -324,39 +181,37 @@ def collect_variables(files: list[Path], sources: dict[Path, str] | None = None)
         variables.setdefault(name, Variable(name)).sites.append(site)
 
     for path in files:
-        source = (sources or {}).get(path.resolve())
-        text = blank_test_modules(path.read_text(encoding="utf-8") if source is None else source)
+        source = sources.get(path.resolve()) if sources is not None else None
+        text = blank_test_modules(path.read_text(encoding="utf-8") if source is None else source, keep_comments=False)
         texts[path] = text
-        lines = text.splitlines()
         consts: dict[str, str] = {}
         rel = rel_posix(path)
         for match in _CONST_DEF_RE.finditer(text):
             line = offset_to_line(text, match.start())
             consts[match.group("ident")] = match.group("name")
-            add(match.group("name"), Site(rel, line, "const", describe_site(lines, line, match.group("name"))))
+            add(match.group("name"), Site(rel, line, "const"))
         per_file_consts[path] = consts
         for ident, name in consts.items():
             global_consts.setdefault(ident, name)
 
     for path in files:
         text = texts[path]
-        lines = text.splitlines()
         rel = rel_posix(path)
         for match in _LITERAL_READ_RE.finditer(text):
             line = offset_to_line(text, match.start())
-            add(match.group("name"), Site(rel, line, "read", describe_site(lines, line, match.group("name"))))
+            add(match.group("name"), Site(rel, line, "read"))
         for match in _CONST_READ_RE.finditer(text):
             ident = match.group("ident")
             name = per_file_consts[path].get(ident) or global_consts.get(ident)
             if name is None:
                 continue
             line = offset_to_line(text, match.start())
-            add(name, Site(rel, line, "read", describe_site(lines, line, name)))
+            add(name, Site(rel, line, "read"))
         for match in _HELPER_READ_RE.finditer(text):
             if match.group("helper") in _HELPER_EXCLUDE:
                 continue
             line = offset_to_line(text, match.start())
-            add(match.group("name"), Site(rel, line, "helper", describe_site(lines, line, match.group("name"))))
+            add(match.group("name"), Site(rel, line, "helper"))
         for match in _HELPER_CONST_READ_RE.finditer(text):
             if match.group("helper") in _HELPER_EXCLUDE:
                 continue
@@ -364,16 +219,16 @@ def collect_variables(files: list[Path], sources: dict[Path, str] | None = None)
             name = per_file_consts[path].get(ident) or global_consts.get(ident)
             if name is not None:
                 line = offset_to_line(text, match.start())
-                add(name, Site(rel, line, "helper", describe_site(lines, line, name)))
+                add(name, Site(rel, line, "helper"))
         for match in _ENV_FILTER_DEFAULT_RE.finditer(text):
             line = offset_to_line(text, match.start())
             add(
                 ENV_FILTER_DEFAULT_VARIABLE,
-                Site(rel, line, "helper", describe_site(lines, line, ENV_FILTER_DEFAULT_VARIABLE)),
+                Site(rel, line, "helper"),
             )
         for match in _ENV_FILTER_NAMED_RE.finditer(text):
             line = offset_to_line(text, match.start())
-            add(match.group("name"), Site(rel, line, "helper", describe_site(lines, line, match.group("name"))))
+            add(match.group("name"), Site(rel, line, "helper"))
 
     for variable in variables.values():
         variable.sites = sorted(set(variable.sites))
@@ -389,7 +244,7 @@ def render_table(variables: list[Variable]) -> list[str]:
     for variable in variables:
         location = ", ".join(f"`{path}`" for path in variable.site_paths())
         lines.append(
-            f"| `{variable.name}` | {location} | {markdown_cell(variable.description())} |"
+            f"| `{variable.name}` | {location} | {markdown_cell(DESCRIPTIONS.get(variable.name, ''))} |"
         )
     return lines
 
@@ -408,8 +263,8 @@ def render(variables: dict[str, Variable]) -> str:
         "lists each source file once: the file defining the name constant first when",
         "one exists, then the other files that read the variable, in path order.",
         "Line numbers are left out so edits that only shift lines do not change this",
-        "file. `Description` is the comment adjacent to the variable's site (blank",
-        "when the code has none).",
+        "file. `Description` comes from the variable-name table in",
+        "`scripts/env_descriptions.py` and is blank when the table has no entry.",
         "",
         f"Regenerate with `{GENERATOR_COMMAND}`; CI fails when this file drifts.",
         "",

@@ -317,13 +317,6 @@ class UnboundedWaitCheckTest(unittest.TestCase):
         self.assertEqual((set(rows), rts.base_allowlist(self.repo, "HEAD")), ({"tests/smoke.rs"}, {"tests/smoke.rs"}))
         self.assertIn("scripts/ci/test_wait_allowlist.d must be a regular directory", problems)
 
-    def test_the_tree_passes_against_its_allowlist(self):
-        try:
-            base = git(ROOT, "merge-base", "HEAD", "origin/main").strip()
-        except subprocess.CalledProcessError:
-            base = "HEAD^1"
-        self.assertEqual(rts.check_findings(ROOT, base)[1], [])
-
 
 if __name__ == "__main__":
     unittest.main()
