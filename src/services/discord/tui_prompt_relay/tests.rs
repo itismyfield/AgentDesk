@@ -372,7 +372,6 @@ fn task_notification_repeat_lease_clear_preserves_newer_turn() {
 #[derive(Default)]
 struct S3Gateway {
     local_delivery: bool,
-    terminal_barrier: Option<Arc<synthetic_terminal_ordering_tests::TerminalBarrier>>,
     bodies: std::sync::Mutex<Vec<String>>,
     // #5965: parallel `--lib` sweeps report `bodies` assertions by count alone,
     // which names neither the caller nor the payload. Record the gateway method
@@ -463,10 +462,6 @@ impl TurnGateway for S3Gateway {
         Result<super::super::formatting::ReplaceLongMessageOutcome, String>,
     > {
         Box::pin(async move {
-            if let Some(barrier) = self.terminal_barrier.as_ref() {
-                barrier.entered.notify_one();
-                barrier.release.notified().await;
-            }
             self.record("replace_message_with_outcome", content);
             Ok(super::super::formatting::ReplaceLongMessageOutcome::EditedOriginal)
         })
