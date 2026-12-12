@@ -67,14 +67,23 @@ class ClippyAllowRatchetTest(unittest.TestCase):
                 RATCHET.REPO_ROOT = original_root
 
     def test_only_attributes_are_counted(self) -> None:
-        actual = self._collect_source(
-            "// clippy::too_many_arguments\n"
-            "#[allow(\n    clippy::too_many_arguments,\n    clippy::type_complexity\n)]\n"
-            "fn sample() {}\n"
-        )
+        allow = "#[allow(\n    clippy::too_many_arguments,\n)]"
+        expect = "#[cfg_attr(test, expect(clippy::type_complexity))]"
+        with mock.patch.object(
+            RATCHET, "suppression_bodies", wraps=RATCHET.suppression_bodies
+        ) as analyze:
+            actual = self._collect_source(
+                "// clippy::too_many_arguments\n"
+                "#[inline]\n"
+                '#[doc = "allow(clippy::all) expect(clippy::all)"]\n'
+                "#[cfg(unix)]\n"
+                f"{allow}\n{expect}\n"
+                "fn sample() {}\n"
+            )
         self.assertEqual(actual[("sample.rs", "too_many_arguments")], 1)
         self.assertEqual(actual[("sample.rs", "type_complexity")], 1)
         self.assertEqual(sum(actual.values()), 2)
+        self.assertEqual(analyze.call_args_list, [mock.call(allow), mock.call(expect)])
 
     def test_clippy_all_group_allow_is_ratchet_visible(self) -> None:
         actual = self._collect_source("#![allow(clippy::all)]\nfn sample() {}\n")

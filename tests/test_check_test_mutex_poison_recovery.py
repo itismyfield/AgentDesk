@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts/check_test_mutex_poison_recovery.py"
@@ -272,6 +272,31 @@ fn case() {
 
 
 class LexerRegression(GateCase):
+    def test_skips_unrelated_source_and_reports_multiline_lock(self) -> None:
+        unrelated = "pub fn unrelated() {}\n"
+        self.write(unrelated, "src/unrelated.rs")
+        self.write(
+            "pub static SHARED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());\n",
+            "src/lib.rs",
+        )
+        source = """fn case() {
+    let _guard = crate::SHARED_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+}
+"""
+        self.write(source)
+        rc, out, _ = self.run_gate()
+        self.assertEqual(rc, 0)
+        self.assertIn("3 file(s) scanned", out)
+
+        self.write(source.replace("unwrap_or_else(|p| p.into_inner())", "unwrap()"))
+        with patch.object(gate, "_lex_rust_tokens", wraps=gate._lex_rust_tokens) as lexer:
+            rc, _, error = self.run_gate()
+        self.assertEqual(rc, 1)
+        self.assertIn("src/service.rs:2: SHARED_TEST_LOCK.lock().unwrap()", error)
+        self.assertNotIn(call(unrelated), lexer.call_args_list)
+
     def test_urls_and_raw_strings_do_not_desynchronize_discard_detection(self) -> None:
         fixtures = (
             ("d1_no_slashes", '"https:_example.com/docs"'),
