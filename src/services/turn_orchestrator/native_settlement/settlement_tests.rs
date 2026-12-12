@@ -549,7 +549,7 @@ mod store {
     use super::*;
     use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
     use crate::services::discord::runtime_store::durable_publish::flush_probe::{
-        Gate, Plan, Watch,
+        Gate, Plan, Step, Watch,
     };
     use crate::services::discord::runtime_store::rename_fault::Armed;
     use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
@@ -701,5 +701,76 @@ mod store {
         let store = open(&root, Budget::default()).unwrap();
         assert_eq!(phase(&store, "k0"), Some("NotSent"));
         assert!((1..257).all(|input| phase(&store, &format!("k{input}")) == Some("Planned")));
+    }
+
+    #[test]
+    fn a_reopen_without_a_commit_never_reuses_the_previous_epoch() {
+        let (_dir, root, _file) = owned_root();
+        let first = open(&root, Budget::default()).unwrap();
+        let stale = first.settlement().epoch();
+        drop(first);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(
+            store.apply(stale, planned("a", 1)),
+            Err(StoreError::Refused(Refusal::StaleEpoch))
+        );
+    }
+
+    #[test]
+    fn the_store_keeps_the_singleton_root_until_its_worker_joined() {
+        let (dir, root, _file) = owned_root();
+        let store = open(&root, Budget::default()).unwrap();
+        drop(root);
+        let acquire = || adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path());
+        assert!(acquire().is_err());
+        drop(store);
+        assert!(acquire().is_ok());
+    }
+
+    #[test]
+    fn an_unconfirmed_rename_is_not_committed_by_a_reopen() {
+        let (dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let unsynced = Watch::new(
+            &dir.path().canonicalize().unwrap(),
+            Plan {
+                fail: vec![Step::ParentSync],
+                ..Plan::default()
+            },
+        );
+        assert!(matches!(
+            commit(&mut store, on("a", Command::MarkKeyed)),
+            Err(StoreError::Unconfirmed(_))
+        ));
+        drop(store);
+        assert!(matches!(
+            open(&root, Budget::default()),
+            Err(StoreError::Unconfirmed(_))
+        ));
+        drop(unsynced);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "a"), Some("Keyed"));
+    }
+
+    #[test]
+    fn an_admission_over_the_byte_budget_is_held_and_debt_still_settles() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let huge = "k".repeat(9 << 20);
+        assert_eq!(
+            commit(&mut store, planned(&huge, 2)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on("a", Command::MarkNotSent)).unwrap();
+        drop(store);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "a"), Some("NotSent"));
+        assert_eq!(phase(&store, &huge), None);
+        assert!(std::fs::metadata(&file).unwrap().len() < 1 << 20);
     }
 }
