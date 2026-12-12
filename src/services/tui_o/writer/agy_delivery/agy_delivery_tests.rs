@@ -337,6 +337,11 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     .unwrap();
     let path = fixture.dir().join("100.json");
     let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    let restore = || {
+        serde_json::from_slice::<State>(&fs::read(&path).unwrap())
+            .unwrap()
+            .restore_plan()
+    };
     let wire = Wire::default();
     let effects = Effects::default();
     let mut store = fixture.open_store();
@@ -361,13 +366,16 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     drop(store);
     let handed = read();
     assert_eq!(handed["version"], 3);
+    let restored = restore().unwrap();
+    assert_eq!(restored, plan);
     let mut store = fixture.open_store();
-    let mut replay = Replay::recover(&mut store, gate, epoch, &plan).unwrap();
+    let mut replay = Replay::recover(&mut store, gate, epoch, &restored).unwrap();
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(wire.calls.load(Ordering::Relaxed), 2);
     drop(replay);
     let complete = read();
     assert_eq!(complete["ended"], "Complete");
+    assert_eq!(restore().unwrap(), plan);
     let stale = TurnLease {
         revision: id(2),
         ..lease
@@ -378,8 +386,12 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     ));
     for (snapshot, pointer, replacement) in [
         (&handed, "/attempt", json!("HandedOff")),
+        (&handed, "/ended", json!("Footer")),
+        (&complete, "/version", json!(2)),
         (&complete, "/recorded", Value::Null),
         (&complete, "/key/nonce", json!(Uuid::new_v4())),
+        (&complete, "/key/id", json!(101)),
+        (&complete, "/key/destination", json!(8)),
         (&complete, "/recorded/output_origin/generation", json!(4)),
         (
             &complete,
@@ -402,6 +414,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
         let mut damaged = snapshot.clone();
         *damaged.pointer_mut(pointer).unwrap() = replacement;
         fs::write(&path, serde_json::to_vec(&damaged).unwrap()).unwrap();
+        assert!(matches!(restore(), Err(StoreError::Halt(_))), "{pointer}");
         assert!(
             matches!(
                 Replay::recover(&mut store, gate, epoch, &plan),
@@ -429,6 +442,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
         ]);
         let bytes = serde_json::to_vec_pretty(&legacy).unwrap();
         fs::write(&path, &bytes).unwrap();
+        assert!(restore().is_err());
         let mut replay = Replay::recover(&mut store, gate, epoch, &plan).unwrap();
         if version == 1 {
             assert_eq!(
