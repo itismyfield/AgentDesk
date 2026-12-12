@@ -73,6 +73,7 @@ fn a_resumed_quiet_stop_without_a_live_proof_delivers_once_after_restart_pg() {
             "preventedContinuation":false,"hookErrors":[],"hookAdditionalContext":[],"stopReason":""}),
         );
         forget_readiness(fx, true);
+        assert!(readiness::observe_restored(fx.logical(), Some(&started.path)).is_none());
     });
 }
 

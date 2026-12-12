@@ -28,7 +28,7 @@ ManualReading ==
     ELSE "Idle"
 Observed == IF ResumeCase THEN
                 IF r.newPrompt THEN "Busy"
-                ELSE IF r.marker /\ ResumeIdle /\ Policy = "Fixed" THEN "Idle" ELSE "Unknown"
+                ELSE IF r.marker /\ ResumeIdle /\ Policy \in {"TranscriptOnly", "Fixed"} THEN "Idle" ELSE "Unknown"
             ELSE IF MonitorCase THEN IF MonitorParentClosed THEN "Idle" ELSE "Busy"
             ELSE IF Manual THEN ManualReading
             ELSE IF Turn = "stop-continuation"
@@ -40,16 +40,18 @@ Observed == IF ResumeCase THEN
             ELSE IF Turn \in {"closed", "closed-beyond-window"} /\ Policy = "Fixed" THEN "Idle"
             ELSE IF Turn = "bracket-unlisted" /\ Policy = "Fixed" /\ Mutant # "ListedOnly" THEN "Idle"
             ELSE IF Turn = "tool" THEN "Busy" ELSE "Held"
-WriterObserved == IF Observed = "Unknown" THEN IF Policy = "Before" THEN "Held" ELSE "Busy"
+WriterObserved == IF ResumeCase /\ Policy = "Fixed" /\ ~r.submitProof THEN "Busy"
+                  ELSE IF Observed = "Unknown" THEN IF Policy = "Before" THEN "Held" ELSE "Busy"
                   ELSE IF BeyondDecidingWindow THEN "Held" ELSE Observed
 \* Idle readiness returns before source capture. A previously captured busy operation
 \* therefore refuses, then its shared probe wakes the owner to take the Idle route.
 \* The long metadata cases leave the independent 256 KiB readiness scan without a reply.
 IdleVerified == MonitorParentClosed \/
-                (Observed = "Idle" /\ ~BeyondDecidingWindow
-                 /\ (Policy \in {"Fixed", "BroadStop"} \/ Mutant = "AnyMetaIdle"))
+                (Observed = "Idle" /\ ~BeyondDecidingWindow /\ (~ResumeCase \/ r.submitProof)
+                 /\ (Policy \in {"Fixed", "TranscriptOnly", "BroadStop"} \/ Mutant = "AnyMetaIdle"))
 MonitorInWindow == Turn # "monitor-parent-wide" \/ Policy = "Fixed"
-ReadSource == IF MonitorCase THEN MonitorEvidence /\ MonitorInWindow
+ReadSource == IF ResumeCase THEN WriterObserved = "Busy"
+              ELSE IF MonitorCase THEN MonitorEvidence /\ MonitorInWindow
                                     /\ Policy \in {"NarrowMonitor", "Fixed"}
               ELSE ~IdleVerified
 Admitted(source) == WriterObserved \in {"Idle", "Busy"} /\ source
@@ -61,13 +63,16 @@ Init == r = [output |-> FALSE, marker |-> FALSE, phase |-> "before-tail", queued
     route |-> "none", delivered |-> FALSE, explainedEnd |-> FALSE,
     idlePastes |-> 0, busyFrames |-> 0,
     continuingStop |-> FALSE, openerVisible |-> FALSE, continuationComplete |-> FALSE,
-    resumeEnd |-> "none", newPrompt |-> FALSE,
+    resumeEnd |-> "none", newPrompt |-> FALSE, submitProof |-> FALSE,
     monitorCall |-> "none", monitorResult |-> "none", monitorClosed |-> FALSE]
 ResumeTerminal == /\ ResumeCase /\ r.resumeEnd = "none"
                   /\ \E identity \in {"duration", "quiet-stop", "continuing-stop", "foreign", "result"}:
-                        r' = [r EXCEPT !.resumeEnd = identity]
+                        r' = [r EXCEPT !.resumeEnd = identity,
+                              !.submitProof = identity \in {"duration", "quiet-stop"}]
+LoseSubmitProof == /\ ResumeCase /\ r.phase = "tail" /\ r.submitProof
+                   /\ r' = [r EXCEPT !.submitProof = FALSE]
 InterveningPrompt == /\ ResumeCase /\ r.resumeEnd # "none" /\ ~r.marker /\ ~r.newPrompt
-                     /\ r' = [r EXCEPT !.newPrompt = TRUE]
+                     /\ r' = [r EXCEPT !.newPrompt = TRUE, !.submitProof = FALSE]
 AppendResumeTail == /\ ResumeCase /\ r.resumeEnd # "none" /\ ~r.marker
                     /\ r' = [r EXCEPT !.phase = "tail", !.marker = TRUE]
 AppendNeutralTail == /\ r.phase = "before-tail" /\ ~StopCase /\ ~MonitorCase /\ ~ResumeCase
@@ -101,7 +106,7 @@ OwnerInput == /\ r.phase = "tail"
 CheckAdmits == /\ r.phase = "queued"
                /\ LET source == ReadSource
                       admits == Admitted(source)
-                      idle == ResumeCase /\ IdleVerified
+                      idle == ResumeCase /\ WriterObserved = "Idle"
                   IN r' = [r EXCEPT !.observed = Observed, !.source = source,
                        !.idleVerified = IdleVerified, !.admits = admits,
                        !.phase = IF idle THEN "idle-ready" ELSE IF admits THEN "busy-ready" ELSE "held",
@@ -122,11 +127,12 @@ BusyFrame == /\ r.phase = "busy-ready" /\ r.source /\ Admitted(ReadSource)
              /\ r' = [r EXCEPT !.phase = "done", !.delivered = TRUE,
                                !.busyFrames = @ + 1]
 RevalidateIdle == /\ r.phase = "idle-ready" /\ ~IdleVerified
-                  /\ r' = [r EXCEPT !.phase = "held", !.idleVerified = FALSE]
+                  /\ r' = [r EXCEPT !.phase = IF ResumeCase THEN "done" ELSE "held",
+                                !.explainedEnd = ResumeCase, !.idleVerified = FALSE]
 RevalidateBusy == /\ r.phase = "busy-ready" /\ ~Admitted(ReadSource)
                   /\ r' = [r EXCEPT !.phase = "held", !.idleVerified = IdleVerified]
 Done == /\ r.phase = "done" /\ UNCHANGED vars
-Next == ResumeTerminal \/ InterveningPrompt \/ AppendResumeTail
+Next == ResumeTerminal \/ InterveningPrompt \/ AppendResumeTail \/ LoseSubmitProof
         \/ CompactOutput \/ SessionStateBlock \/ AppendNeutralTail \/ AppendStopOutput \/ ContinuationOpener \/ ContinuationFinishes \/ OwnerInput \/ CheckAdmits \/ HeldWatch
         \/ OwnerRetry \/ IdlePaste \/ BusyFrame \/ RevalidateIdle \/ RevalidateBusy \/ Done
         \/ AppendMonitorCall \/ AppendMonitorResult \/ AppendMonitorClose
@@ -157,6 +163,8 @@ WakeRequiresReady == r.verdict = "Wake" => r.probe = "Ready"
 WideReplyNeedsReadiness == BeyondDecidingWindow => r.idlePastes + r.busyFrames = 0
 BeyondCapStaysHeld == Turn = "closed-beyond-cap" => r.observed \in {"none", "Held"}
 ResumeNeedsTerminal == (ResumeCase /\ (r.observed = "Idle" \/ r.idlePastes > 0)) => ResumeIdle
+ResumeRouteNeedsProof == (ResumeIdle /\ r.delivered) =>
+    IF r.submitProof THEN r.idlePastes = 1 ELSE r.busyFrames = 1
 IdleInputEventuallyDelivered == (r.queued /\ ResumeIdle) ~> r.delivered
 ResumeIdleEventuallyObserved == (r.queued /\ ResumeIdle) ~> (r.observed = "Idle")
 ScenarioReached == <> r.queued

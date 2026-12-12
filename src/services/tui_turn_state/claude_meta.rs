@@ -5,25 +5,54 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 pub(super) fn observe(path: &Path) -> TuiTurnState {
-    let Some((window, open, _)) = window(path, decides) else {
-        return TuiTurnState::Unknown;
-    };
-    let state = match walk(
-        &window,
+    observe_tail(path, false)
+}
+
+pub(super) fn observe_running(path: &Path) -> TuiTurnState {
+    observe_tail(path, true)
+}
+
+pub(crate) fn claude_idle_without_marker(path: &Path) -> bool {
+    crate::services::claude::herdr_unanswered_stop::or_idle(path, |path| {
+        window(path, decides_running)
+            .map(|(window, open, _)| direct_state(&window, open))
+            .unwrap_or(TuiTurnState::Unknown)
+    }) == TuiTurnState::Idle
+}
+
+fn direct_state(window: &JsonlTailWindow, open: bool) -> TuiTurnState {
+    match walk(
+        window,
         claude_envelope_turn_state,
         claude_partial_turn_state,
     ) {
-        // A terminal beneath an unfinished compaction proves nothing.
         TuiTurnState::Idle if open => TuiTurnState::Unknown,
         state => state,
-    };
-    if !open && state != TuiTurnState::Idle && completed_tail_at_path(path, &window, false) {
-        return TuiTurnState::Idle;
     }
-    if state != TuiTurnState::Unknown {
+}
+
+fn observe_tail(path: &Path, running: bool) -> TuiTurnState {
+    let Some((window, open, compacted)) =
+        window(path, if running { decides_running } else { decides })
+    else {
+        return TuiTurnState::Unknown;
+    };
+    let state = direct_state(&window, open);
+    if state == TuiTurnState::Idle || (running && state.is_busy()) {
         return state;
     }
-    match walk(&window, past_marker_envelope, past_marker_partial) {
+    if !(open || running && compacted) && completed_tail_at_path(path, &window, running) {
+        return TuiTurnState::Idle;
+    }
+    if state.is_busy() {
+        return state;
+    }
+    let past_marker = if running {
+        past_marker_running
+    } else {
+        past_marker_envelope
+    };
+    match walk(&window, past_marker, past_marker_partial) {
         state if state.is_busy() => state,
         _ => TuiTurnState::Unknown,
     }
@@ -145,7 +174,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         if claude_sidechain_record(&record) {
             continue;
         }
-        let confirmed = measured_turn_duration(&record) || quiet_stop_summary(&record).is_some();
+        let confirmed = confirmed_terminal(&record);
         if let Some(id) = record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())
@@ -176,10 +205,10 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
     window.window_covers_file.then_some(false)
 }
 
-pub(crate) fn measured_turn_duration(record: &Value) -> bool {
+pub(crate) fn confirmed_terminal(record: &Value) -> bool {
     record["type"] == "system"
-        && record["subtype"] == "turn_duration"
-        && record["durationMs"].as_u64().is_some()
+        && ((record["subtype"] == "turn_duration" && record["durationMs"].as_u64().is_some())
+            || quiet_stop_summary(record).is_some())
 }
 
 pub(crate) fn quiet_stop_summary(record: &Value) -> Option<&str> {
@@ -504,35 +533,6 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
                 )
         }
         _ => false,
-    }
-}
-
-/// For a writer that adds input to a running turn: past the markers Claude writes after each
-/// prompt, a typed prompt or tool result is also still running. A reply with closing evidence
-/// can prove Idle through the markers.
-pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    let Some((window, open, compacted)) = window(path, decides_running) else {
-        return TuiTurnState::Unknown;
-    };
-    let state = match walk(
-        &window,
-        claude_envelope_turn_state,
-        claude_partial_turn_state,
-    ) {
-        TuiTurnState::Idle if open => TuiTurnState::Unknown,
-        state => state,
-    };
-    if state != TuiTurnState::Unknown {
-        return state;
-    }
-    // Completion before a compaction is still usable by the readiness proof with a live
-    // composer check. The busy writer cannot delegate on that historical reply alone.
-    if !open && !compacted && completed_tail_at_path(path, &window, true) {
-        return TuiTurnState::Idle;
-    }
-    match walk(&window, past_marker_running, past_marker_partial) {
-        state if state.is_busy() => state,
-        _ => TuiTurnState::Unknown,
     }
 }
 

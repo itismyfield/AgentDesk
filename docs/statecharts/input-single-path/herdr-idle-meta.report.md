@@ -259,10 +259,16 @@ Monitor 판독은 `src/services/tui_turn_state/claude_meta.rs:573`에서 첫 64 
 
 | 전이 | 코드 및 범위 |
 |---|---|
-| `ResumeTerminal`, `InterveningPrompt`, `AppendResumeTail` | `src/services/tui_turn_state/claude_meta.rs`의 `completed_tail`이 정리 기록을 역순으로 읽는다. 세션 ID가 일치하는 마커와 마지막 종결 기록 사이에 새 입력이 없어야 한다. `measured_turn_duration` 또는 `quiet_stop_summary`가 종결을 확인한다. 다른 세션, 계속되는 Stop, 이전 `result`와 중간 사용자 입력은 이 근거를 제공하지 않는다. 범주 ② `a_resumed_stop_must_be_quiet_and_still_close_the_current_session`에서 이 중 Stop과 세션·입력 경계를 확인한다. |
-| `Observed`, `WriterObserved` | `tui_turn_state.rs`의 `claude_envelope_turn_state`는 마커만으로는 여전히 Unknown이다. `claude_meta.rs`의 `observe`와 `observe_running`이 공통 꼬리 근거를 읽는다. 모델은 새 입력이 있으면 running의 UserSubmitted를 Busy로 표시한다. `claude_tui/host_input/busy/herdr/observation.rs`의 `Context::transcript`가 이 값을 소비한다. |
+| `ResumeTerminal`, `InterveningPrompt`, `AppendResumeTail` | `src/services/tui_turn_state/claude_meta.rs`의 `completed_tail`이 정리 기록을 역순으로 읽는다. 세션 ID가 일치하는 마커와 마지막 종결 기록 사이에 새 입력이 없어야 한다. `confirmed_terminal`이 측정된 duration과 후속 문맥 없는 quiet Stop을 확인한다. `claude_tui/readiness/evidence.rs`도 이 함수를 써서 완료된 답변 뒤의 종결을 판별한다. 다른 세션, 계속되는 Stop, 이전 `result`와 중간 사용자 입력은 이 근거를 제공하지 않는다. 범주 ② `a_resumed_stop_must_be_quiet_and_still_close_the_current_session`에서 이 중 Stop과 세션·입력 경계를 확인한다. |
+| `Observed`, `WriterObserved` | `tui_turn_state.rs`의 `claude_envelope_turn_state`는 마커만으로는 여전히 Unknown이다. `claude_meta.rs`의 `observe`와 `observe_running`이 공통 꼬리 근거를 읽는다. 모델은 새 입력이 있으면 running의 UserSubmitted를 Busy로 표시한다. `claude_tui/host_input/busy/herdr/observation.rs`의 `Context::read`가 `idle_ready`로 제출 예약을 확인한다. 실패하면 `Context::transcript`는 같은 `direct_state` 판독에서 마커를 넘어가기 전의 결과를 사용한다. 재개 마커로 미결인 소스는 앞뒤로 동일한 바인딩이 확인돼야 Busy 프레임을 쓸 수 있다. |
 | `OwnerInput`, `CheckAdmits`, `HeldWatch` | `discord/router/message_handler/intake_turn/owned_busy.rs`의 `early`와 `late`, `discord/queue_io/input_owner/held_watch.rs`의 재관측이다. 과거 판정은 `c9fda79f00^`의 `HeldReason::JsonlUnknown`에 대응한다. 현재 생성되지 않는 이 사유의 보류 예외는 제거했다. |
-| `IdlePaste`, `BusyFrame` | `claude/herdr_turn/composer.rs`의 `when_idle`과 `claude_tui/host_input/busy/herdr.rs`의 `submit` 경로다. 모델은 유효한 소스, 정상 출력, 모달 없는 실행, 유휴 제출 때 독립적인 준비 증명의 성공과 약한 공정성을 가정한다. 화면 판독이나 전송 시한을 모델로 보장하지 않는다. |
+| `IdlePaste`, `BusyFrame` | `claude/herdr_turn/composer.rs`의 `when_idle`과 `claude_tui/host_input/busy/herdr.rs`의 `submit` 경로다. 모델은 유효한 소스, 정상 출력, 모달 없는 실행, 약한 공정성을 가정한다. `LoseSubmitProof`는 원본 수락 전에 제출 증명만 사라지는 경우를 추가한다. 화면 판독이나 전송 시한을 모델로 보장하지 않는다. |
+
+### P1-1 재시작 뒤 quiet Stop
+
+`5e7c27d695`에서 빠진 경우를 시험 커밋 `4ecc866c8d`로 재현했다. 범주 ① `a_resumed_quiet_stop_without_a_live_proof_delivers_once_after_restart_pg`는 `turn_duration` 없이 quiet Stop과 재개 기록을 붙이고 기존 재시작 fixture로 휘발성 준비 증명을 잃는다. 이 답변에는 마지막 Stop을 인증하는 훅 증거가 없다. GCP 공통 컴파일 성공 후 단독 1건이 `NotSent`로 실패했다(exit 101). 첫 키 전에 `herdr_composer_not_ready`와 `Unproven(Retained)`가 관측됐다. `front_delivers_once`가 원본 정산, 거절·보관 없음, paste와 Enter 각 1회를 검사한다.
+
+`readiness/mod.rs`의 `End::Summary`에는 현재 턴을 덮는 final Stop이 필요하다. 재시작 뒤에도 현재 실행의 고정된 완료 답변과 quiet relay 출력·요약 ID가 맞으면 기존 `RestoredReply`로 예약할 수 있다. 범주 ② `a_pinned_reply_with_matching_quiet_stop_reserves_once_after_resume`가 이를 확인한다. 재개 꼬리의 Idle만으로 예약을 발급하지 않는다. 제출 증명이 없으면 기존 Busy 경로에서 소스를 첫 키 전에 다시 검증한다. `idle_reading`의 별도 Hard 판정은 세션 ID와 측정값이 없는 과거 형식에서도 표준 Unknown과 제출 준비를 구분하는 기존 `tmux_owned_start_delivers_after_permission_mode` 계약에 필요하다.
 
 `IdleInputEventuallyDelivered`는 유휴 입력 수락 뒤 실제 전달을 요구한다. 거절이나 사유 통지로는 만족할 수 없다. `ResumeIdleEventuallyObserved`는 판독 자체도 Idle에 도달하는지 확인한다. `ResumeNeedsTerminal`과 `AtMostOneDelivery`는 잘못된 유휴 위임과 중복 전달을 검사한다.
 
@@ -270,6 +276,7 @@ Monitor 판독은 `src/services/tui_turn_state/claude_meta.rs:573`에서 첫 64 
 |---|---|
 | `HerdrIdleMetaResumeBefore.cfg` | `IdleInputEventuallyDelivered` 위반. 종결 → 재개 → 입력 → Unknown → Held → Keep 반복. |
 | `HerdrIdleMetaResumeVerified.cfg` | `ResumeIdleEventuallyObserved`만 위반. #8691 이후 검증된 소스에서는 Unknown이어도 Busy 프레임으로 전달한다. |
-| `HerdrIdleMetaResumeFixed.cfg` | 위반 없음. 같은 세션의 유휴 실행은 Idle 경로로 한 번 전달한다. 새 입력이 끼면 유휴 경로로 가지 않는다. |
+| `HerdrIdleMetaResumeTranscriptOnly.cfg` | `IdleInputEventuallyDelivered` 위반. 리뷰 전 동작에서 제출 증명 소실 → Idle 위임 → 예약 실패 → 미전송으로 끝난다. |
+| `HerdrIdleMetaResumeFixed.cfg` | 위반 없음. `ResumeRouteNeedsProof`는 독립적인 제출 증명이 있으면 Idle로, 사라지면 검증된 소스의 Busy 프레임으로 한 번 전달하는지 확인한다. |
 
-`scripts/ci/statecharts_tlc.py`에 이 모델과 새 cfg 세 개 및 해당 기대 행만 담은 임시 root를 지정했다. 3/3 기대집합 일치, TLC 11회, 미완료 0건, STEP_RC=0.
+`scripts/ci/statecharts_tlc.py`에 이 모델과 재개 cfg 네 개 및 해당 기대 행만 담은 임시 root를 지정했다. 4/4 기대집합 일치, TLC 15회, 미완료 0건, STEP_RC=0.
