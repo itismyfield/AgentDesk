@@ -574,14 +574,10 @@ async fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_op
         capture.poll(&shared).await;
     }
 
-    let old_receipts: Vec<String> = old
+    let old_settled = old
         .history
-        .native_evidence_registrations_for_test()
-        .unwrap()
-        .iter()
-        .filter(|r| r.ticket == old.ticket)
-        .flat_map(|r| r.receipts.clone())
-        .collect();
+        .native_settlement(&namespace, &old.ticket)
+        .unwrap();
     let settled = next
         .history
         .native_settlement(&namespace, &next.ticket)
@@ -589,7 +585,14 @@ async fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_op
     let cancel_token = shared.mailbox(channel).snapshot().await.cancel_token;
     pool.close().await;
     db.drop().await;
-    assert_eq!(old_receipts, ["own-command"]);
+    let old_outcome = old_settled
+        .outcome
+        .expect("the old receipt beside the NotSent sibling is accepted");
+    assert_eq!(old_outcome.disposition, Disposition::Executed);
+    assert_eq!(
+        old_outcome.extra["native_proof"]["membership_row"],
+        "own-command"
+    );
     let outcome = settled
         .outcome
         .expect("the next turn completes behind the old receipt");
