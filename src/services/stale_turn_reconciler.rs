@@ -10,13 +10,16 @@ use crate::services::provider::ProviderKind;
 /// The registry an automatic sweep asks for its destructive warrant, as a caller passes it in.
 pub(crate) type SweepWarrantPort<'a> = &'a dyn StaleSweepPort<AxisBSite>;
 
+pub mod host_repair;
 mod inflight_episode;
 #[cfg(test)]
 pub(crate) mod owner_boundary_tests;
+pub(crate) mod policy_io;
 mod policy_maintenance;
 #[cfg(any(test, feature = "test-support"))]
 mod test_barriers;
 pub use inflight_episode::{InflightEpisodeIdentity, InflightEpisodeLookup, InflightEpisodeProbe};
+pub use policy_io::maintain_policy_sessions_pg;
 pub(crate) use policy_maintenance::{PolicyMaintenanceIo, maintain_policy_sessions};
 #[cfg(any(test, feature = "test-support"))]
 use test_barriers::await_stale_sweep_apply_barrier;
