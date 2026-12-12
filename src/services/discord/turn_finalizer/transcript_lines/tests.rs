@@ -24,6 +24,31 @@ fn parse_lines(
 }
 
 #[test]
+fn thinking_redaction_keeps_private_text_out_of_transcript_and_response() {
+    let private = "private-thinking-8705";
+    let start = serde_json::json!({
+        "type": "content_block_start",
+        "content_block": {"type": "thinking", "thinking": ""}
+    });
+    let delta = serde_json::json!({
+        "type": "content_block_delta",
+        "delta": {"type": "thinking_delta", "thinking": private}
+    });
+    let stop = serde_json::json!({"type": "content_block_stop"});
+    let (_, full_response, tool_state, _) = parse_lines(&format!("{start}\n{delta}\n{stop}\n"));
+    let events = &tool_state.transcript_events;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.kind, SessionTranscriptEventKind::Thinking);
+    assert_eq!(event.status.as_deref(), Some("info"));
+    assert!(event.summary.is_none());
+    assert!(event.content.is_empty());
+    assert!(event.tool_name.is_none());
+    assert!(!serde_json::to_string(events).unwrap().contains(private));
+    assert!(full_response.is_empty());
+}
+
+#[test]
 fn generic_auth_and_overload_error_results_remain_hard_results() {
     for diagnostic in [
         "oauth token expired while explaining an error code",
