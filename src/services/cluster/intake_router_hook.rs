@@ -18,8 +18,6 @@ use crate::db::intake_outbox::{
     IntakeInsertConflict, classify_insert_pending_error, insert_pending,
 };
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-#[cfg(test)]
-use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use sqlx::PgPool;
 
@@ -1449,6 +1447,8 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn distinct_open_route_never_executes_local_pg() {
+        use crate::db::intake_outbox_status::IntakeOutboxStatus;
+
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
