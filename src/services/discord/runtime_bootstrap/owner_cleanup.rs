@@ -522,7 +522,13 @@ mod tests {
 
     const DESTINATION: u64 = 8339401;
 
-    async fn restart(body: &str, sent_footer: bool, restored: Option<&sqlx::PgPool>) {
+    enum BootFault {
+        None,
+        Sessions,
+        Directory,
+    }
+
+    async fn restart(body: &str, sent_footer: bool, fault: BootFault) {
         let root = crate::config::TestRuntimeRootGuard::new();
         assert!(!crate::services::agy_acp::ENABLED.load(Ordering::Relaxed));
         let turn = Scenario::new(root.path(), DESTINATION, 8339402, body, None);
@@ -577,6 +583,11 @@ mod tests {
         drop(port);
         let _rest = rest_for_test(http);
         let provider = ProviderKind::Antigravity;
+        let database = match fault {
+            BootFault::Sessions => Some(Fixture::with_native(DESTINATION + 100, None).await),
+            _ => None,
+        };
+        let restored = database.as_ref().map(|fx| &fx.pool);
         let mut shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(restored.cloned());
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
@@ -597,6 +608,19 @@ mod tests {
                 1,
                 "session DB failure hid the journal"
             );
+            refresh_writers(&shared, &provider, None).await;
+        } else if matches!(fault, BootFault::Directory) {
+            let dir = root.path().join("o_store");
+            let offline = root.path().join("offline");
+            std::fs::rename(&dir, &offline).unwrap();
+            std::os::unix::fs::symlink(&offline, &dir).unwrap();
+            assert!(
+                inflight::removal::discover_before_reap(None, &provider)
+                    .await
+                    .is_err()
+            );
+            std::fs::remove_file(&dir).unwrap();
+            std::fs::rename(&offline, &dir).unwrap();
             refresh_writers(&shared, &provider, None).await;
         } else {
             super::super::owner_execution::prepare(&provider, None).await;
@@ -629,18 +653,22 @@ mod tests {
         let _drain = crate::services::stream_json_cli::child_ownership::drain_for_restart()
             .await
             .unwrap();
-        restart("already posted", true, None).await;
+        restart("already posted", true, BootFault::None).await;
     }
 
     #[tokio::test]
     async fn rowless_journal_discovery_survives_session_db_failure() {
-        let fx = Fixture::with_native(DESTINATION + 100, None).await;
-        restart(&"rowless answer ".repeat(180), false, Some(&fx.pool)).await;
+        restart(&"rowless answer ".repeat(180), false, BootFault::Sessions).await;
+    }
+
+    #[tokio::test]
+    async fn rowless_journal_discovery_reopens_after_directory_failure() {
+        restart("posted before outage", true, BootFault::Directory).await;
     }
 
     #[tokio::test]
     async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repost() {
-        restart(&"긴 답입니다.\n".repeat(750), false, None).await;
+        restart(&"긴 답입니다.\n".repeat(750), false, BootFault::None).await;
     }
 
     #[tokio::test]
