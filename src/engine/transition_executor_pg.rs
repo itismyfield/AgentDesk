@@ -1,51 +1,26 @@
 use sqlx::{Postgres, Row};
 
+use crate::services::session_cleanup::run_cleanup::card_rollback;
+
 pub async fn execute_pg_transition_intent(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     intent: &crate::engine::transition::TransitionIntent,
 ) -> Result<(), String> {
     match intent {
         crate::engine::transition::TransitionIntent::UpdateStatus { card_id, to, .. } => {
-            sqlx::query(
-                "UPDATE kanban_cards
-                 SET status = $1, updated_at = NOW()
-                 WHERE id = $2",
-            )
-            .bind(to)
-            .bind(card_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| format!("update status for {card_id}: {error}"))?;
+            card_rollback::update_status(tx, card_id, to).await?;
         }
         crate::engine::transition::TransitionIntent::SetLatestDispatchId {
             card_id,
             dispatch_id,
         } => {
-            sqlx::query(
-                "UPDATE kanban_cards
-                 SET latest_dispatch_id = $1, updated_at = NOW()
-                 WHERE id = $2",
-            )
-            .bind(dispatch_id.as_deref())
-            .bind(card_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| format!("set latest_dispatch_id for {card_id}: {error}"))?;
+            card_rollback::set_latest_dispatch_id(tx, card_id, dispatch_id.as_deref()).await?;
         }
         crate::engine::transition::TransitionIntent::SetReviewStatus {
             card_id,
             review_status,
         } => {
-            sqlx::query(
-                "UPDATE kanban_cards
-                 SET review_status = $1, updated_at = NOW()
-                 WHERE id = $2",
-            )
-            .bind(review_status.as_deref())
-            .bind(card_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| format!("set review_status for {card_id}: {error}"))?;
+            card_rollback::set_review_status(tx, card_id, review_status.as_deref()).await?;
         }
         crate::engine::transition::TransitionIntent::ApplyClock { card_id, clock, .. } => {
             if let Some(clock) = clock {

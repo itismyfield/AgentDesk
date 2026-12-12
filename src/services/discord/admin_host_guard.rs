@@ -495,6 +495,6 @@ pub(crate) mod tests;
 pub(crate) mod verified_reset_tests;
 
 #[cfg(test)]
-pub(crate) use crate::services::auto_queue::runtime::verified_clear_probe_tests::{
+pub(crate) use crate::services::session_cleanup::run_cleanup::slots::verified_clear_probe_tests::{
     before_verified_clear_recheck_for_tests, run_before_verified_clear_recheck_for_tests,
 };

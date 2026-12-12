@@ -5,6 +5,7 @@ use sqlx::{Postgres, Row, Transaction};
 
 use crate::dispatch::CancelTransitionMeta;
 use crate::services::auto_queue::transactions;
+use crate::services::session_cleanup::run_cleanup::{card_rollback, store};
 
 /// State changes applied by [`terminalize_selected_runs_on_pg_tx`] before commit.
 pub(super) struct TerminalizeTxOutcome {
@@ -165,7 +166,7 @@ pub(super) async fn terminalize_selected_runs_on_pg_tx(
             let slot_index = row
                 .try_get::<i64, _>("slot_index")
                 .map_err(|error| format!("decode released slot index: {error}"))?;
-            Ok(crate::services::auto_queue::cleanup_tasks::ReleasedSlot {
+            Ok(store::ReleasedSlot {
                 agent_id,
                 slot_index,
             })
@@ -221,10 +222,7 @@ pub(super) async fn terminalize_selected_runs_on_pg_tx(
                     replay_safe_tasks.push((card_id, Some(dispatch_id)));
                 }
                 None => {
-                    crate::services::auto_queue::cleanup_tasks::perform_card_rollback_on_tx(
-                        tx, &card_id, None, reason,
-                    )
-                    .await?;
+                    card_rollback::perform_card_rollback_on_tx(tx, &card_id, None, reason).await?;
                 }
             }
         }
@@ -232,17 +230,16 @@ pub(super) async fn terminalize_selected_runs_on_pg_tx(
     } else {
         Vec::new()
     };
-    let cleanup_task_id =
-        crate::services::auto_queue::cleanup_tasks::enqueue_run_cleanup_task_on_tx(
-            tx,
-            &locked_run_ids,
-            &cancelled_dispatch_ids,
-            &released_slot_keys,
-            &cancel_metas,
-            &card_rollback_tasks,
-            Some(reason),
-        )
-        .await?;
+    let cleanup_task_id = store::enqueue_run_cleanup_task_on_tx(
+        tx,
+        &locked_run_ids,
+        &cancelled_dispatch_ids,
+        &released_slot_keys,
+        &cancel_metas,
+        &card_rollback_tasks,
+        Some(reason),
+    )
+    .await?;
     let remaining_live_dispatches =
         super::remaining_live_census::count_live_dispatches_associated_with_runs_on_pg_tx(
             tx,

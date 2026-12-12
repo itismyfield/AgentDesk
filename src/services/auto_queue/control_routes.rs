@@ -62,7 +62,7 @@ pub async fn reset_slot_thread<R>(
     let Some(pool) = state.pg_pool_ref() else {
         return Err(auto_queue_tuple_error(pg_unavailable_response()));
     };
-    match crate::services::auto_queue::runtime::reset_slot_thread_bindings_pg(
+    match crate::services::session_cleanup::run_cleanup::slots::reset_slot_thread_bindings_pg(
         state.engine.slot_row_guard(),
         pool,
         &agent_id,

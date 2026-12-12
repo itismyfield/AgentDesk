@@ -726,7 +726,7 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
         && let Some(binding) = slot_binding.clone()
         && binding.thread_id.is_some()
     {
-        crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg(
+        crate::services::session_cleanup::run_cleanup::slots::reset_slot_thread_bindings_excluding_pg(
             transport.slot_row_guard,
             pool,
             &binding.agent_id,

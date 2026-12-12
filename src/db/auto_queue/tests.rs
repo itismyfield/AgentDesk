@@ -847,7 +847,7 @@ mod dispatch_terminal_sync_pg_tests {
         .await
         .expect("seed pending review dispatch");
 
-        let err = crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg(
+        let err = crate::services::session_cleanup::run_cleanup::slots::reset_slot_thread_bindings_excluding_pg(
             crate::services::discord::health::slot_row_host_refusal,
             &pool,
             "agent-1",

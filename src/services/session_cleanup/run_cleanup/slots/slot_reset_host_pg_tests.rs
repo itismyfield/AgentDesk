@@ -2,7 +2,7 @@
 
 use crate::services::discord::health::health_port::SlotResetOutcome;
 
-use crate::services::auto_queue::runtime::test_support::take_runtime_clears_after_done;
+use crate::services::session_cleanup::run_cleanup::slots::test_support::take_runtime_clears_after_done;
 
 /// The runtime clears recorded for `slot_threads` once their spawned loop signalled it finished.
 pub(crate) async fn runtime_clears_after_done(
@@ -32,16 +32,16 @@ pub(crate) mod host {
     use crate::config::TestEnvVarGuard;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::ke_assembly_test_host::archive_fixture::ArchiveFixture;
-    use crate::services::auto_queue::runtime::{
-        clear_slot_threads_for_slot_pg, reset_slot_thread_bindings_excluding_pg,
-        test_support::{runtime_clear_completion_count, runtime_target_session_keys},
-    };
     use crate::services::discord::host_teardown_gate::test_support::{
         Stored, busy_turn, channel_key, inflight_needing_backfill, mailbox_turn_active,
         nameless_turn, running_session, runtime_state, seed,
     };
     use crate::services::discord::{
         health::slot_row_host_refusal, host_teardown_fixture_test_host,
+    };
+    use crate::services::session_cleanup::run_cleanup::slots::{
+        clear_slot_threads_for_slot_pg, reset_slot_thread_bindings_excluding_pg,
+        test_support::{runtime_clear_completion_count, runtime_target_session_keys},
     };
 
     /// Where `tmux` resolves: a live isolated server, a missing binary, or no server socket.

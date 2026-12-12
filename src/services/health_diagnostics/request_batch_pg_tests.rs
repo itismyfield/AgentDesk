@@ -28,7 +28,7 @@ async fn cleanup_oracle(pool: &sqlx::PgPool) -> [i64; 2] {
         count("SELECT COUNT(*)::BIGINT FROM auto_queue_run_cleanup_tasks WHERE dead_lettered_at IS NULL")
             .await
             .unwrap(),
-        crate::services::auto_queue::cleanup_tasks::dead_lettered_run_cleanup_task_count_pg(pool)
+        crate::services::session_cleanup::run_cleanup::store::dead_lettered_run_cleanup_task_count_pg(pool)
             .await
             .unwrap(),
     ]

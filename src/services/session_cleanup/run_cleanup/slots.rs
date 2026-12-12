@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use sqlx::{PgPool, Row as SqlxRow};
 
+use super::store::ReleasedSlot;
 use crate::db::auto_queue::slot_predicate::{
     DispatchSlotPolarity, active_dispatch_on_slot_predicate,
 };
@@ -8,6 +9,71 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::discord::health::health_port::{
     ManagedResetPort, SlotResetVerdict, SlotRowGuard, SlotRuntimeHealth,
 };
+
+#[derive(Debug, Default)]
+pub struct SlotCleanupResult {
+    pub released_slots: usize,
+    pub cleared_slot_sessions: usize,
+    pub warnings: Vec<String>,
+}
+
+pub async fn clear_sessions_for_dispatches_pg(
+    pool: &PgPool,
+    dispatch_ids: &[String],
+) -> Result<usize, String> {
+    let mut cleared_sessions = 0usize;
+    for dispatch_id in dispatch_ids {
+        let result = sqlx::query(
+            "UPDATE sessions
+             SET status = 'idle',
+                 active_dispatch_id = NULL,
+                 session_info = $1,
+                 claude_session_id = NULL,
+                 tokens = 0,
+                 last_heartbeat = NOW()
+             WHERE active_dispatch_id = $2
+               AND status IN ('turn_active', 'awaiting_bg', 'awaiting_user', 'working', 'idle')",
+        )
+        .bind("Dispatch cancelled")
+        .bind(dispatch_id)
+        .execute(pool)
+        .await
+        .map_err(|error| {
+            format!("clear postgres sessions for cancelled dispatch {dispatch_id}: {error}")
+        })?;
+        cleared_sessions += result.rows_affected() as usize;
+    }
+    Ok(cleared_sessions)
+}
+
+/// Skip known foreign owners early; the session UPDATE also checks ownership
+/// so reassignment after this probe cannot clear the successor's sessions.
+pub async fn slot_taken_by_foreign_run_pg(
+    pool: &PgPool,
+    run_ids: &[String],
+    slot: &ReleasedSlot,
+) -> Result<bool, String> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*)
+         FROM auto_queue_slots
+         WHERE agent_id = $1
+           AND slot_index = $2
+           AND assigned_run_id IS NOT NULL
+           AND NOT (assigned_run_id = ANY($3))",
+    )
+    .bind(&slot.agent_id)
+    .bind(slot.slot_index)
+    .bind(run_ids)
+    .fetch_one(pool)
+    .await
+    .map(|count| count > 0)
+    .map_err(|error| {
+        format!(
+            "check slot ownership for {}:{}: {error}",
+            slot.agent_id, slot.slot_index
+        )
+    })
+}
 
 const SLOT_THREAD_RESET_SESSION_INFO: &str = "Slot thread reset";
 
@@ -592,9 +658,9 @@ async fn slot_thread_host_refusal(
 pub mod test_support;
 
 #[cfg(test)]
-#[path = "runtime/clear_slot_sessions_pg_tests.rs"]
+#[path = "slots/clear_slot_sessions_pg_tests.rs"]
 mod clear_slot_sessions_pg_tests;
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "runtime/verified_clear_probe_tests.rs"]
+#[path = "slots/verified_clear_probe_tests.rs"]
 pub mod verified_clear_probe_tests;

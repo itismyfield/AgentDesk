@@ -8,7 +8,7 @@ async fn create_cleanup_test_db() -> TestPostgresDb {
     TestPostgresDb::create().await
 }
 
-#[path = "../../auto_queue/cleanup_tasks_pg_tests.rs"]
+#[path = "../../session_cleanup/run_cleanup/cleanup_tasks_pg_tests.rs"]
 mod auto_queue_cleanup_tasks_pg;
 #[path = "../../maintenance/jobs/db_retention/record_caps_reader_pg_tests.rs"]
 mod db_retention_record_caps_reader_pg;

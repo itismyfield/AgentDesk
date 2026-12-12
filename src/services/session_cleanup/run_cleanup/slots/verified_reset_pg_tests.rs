@@ -1,10 +1,10 @@
 use crate::config::TestEnvVarGuard;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::auto_queue::runtime::clear_slot_threads_for_slot_pg;
 use crate::services::discord::SharedData;
 use crate::services::discord::admin_host_guard;
 use crate::services::discord::health::{HealthRegistry, slot_row_host_refusal};
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_cleanup::run_cleanup::slots::clear_slot_threads_for_slot_pg;
 use crate::services::session_host;
 use crate::services::tui_prompt_dedupe as dedupe;
 use poise::serenity_prelude::ChannelId;

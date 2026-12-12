@@ -198,6 +198,7 @@ pub mod services {
     pub mod scheduled_messages;
     pub mod scheduling;
     pub mod session_activity;
+    pub mod session_cleanup;
     pub mod session_resume;
     pub mod session_selector_validity;
     pub mod slo;

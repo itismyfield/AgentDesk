@@ -6,8 +6,8 @@ mod pg_tests {
     use crate::services::auto_queue::cancel_run::{
         cancel_live_dispatches_for_runs_pg, cancel_selected_runs_with_pg,
     };
-    use crate::services::auto_queue::cleanup_tasks::*;
     use crate::services::discord::health::slot_row_host_refusal;
+    use crate::services::session_cleanup::run_cleanup::{drain::*, store::*};
     use sqlx::PgPool;
 
     const SLOT_THREAD_ID: &str = "7142";

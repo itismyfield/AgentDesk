@@ -5,6 +5,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 
 use crate::db::auto_queue::run_status::is_live_run_status;
 use crate::services::discord::health::health_port::{SlotRowGuard, SlotRuntimeHealth};
+use crate::services::session_cleanup::run_cleanup::{drain, slots::SlotCleanupResult, store};
 
 mod remaining_live_census;
 mod terminalize_tx;
@@ -93,13 +94,6 @@ impl AutoQueueService {
 }
 
 #[derive(Debug, Default)]
-pub struct SlotCleanupResult {
-    pub released_slots: usize,
-    pub cleared_slot_sessions: usize,
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Default)]
 pub(crate) struct LiveRunCleanupResult {
     pub(crate) cancelled_dispatches: usize,
     pub(crate) slot_cleanup: SlotCleanupResult,
@@ -184,7 +178,7 @@ pub async fn cancel_live_dispatches_for_runs_pg(
     // durable and the cleanup lost.
     // Note: cancel_live_dispatches_for_runs_pg does not involve card rollback,
     // so we pass empty card_rollback_tasks.
-    let cleanup_task_id = super::cleanup_tasks::enqueue_run_cleanup_task_on_tx(
+    let cleanup_task_id = store::enqueue_run_cleanup_task_on_tx(
         &mut tx,
         run_ids,
         &dispatch_ids,
@@ -211,35 +205,6 @@ pub async fn cancel_live_dispatches_for_runs_pg(
 pub struct CancelledDispatchesWithCleanup {
     pub dispatch_ids: Vec<String>,
     pub cleanup_task_id: i64,
-}
-
-pub async fn clear_sessions_for_dispatches_pg(
-    pool: &PgPool,
-    dispatch_ids: &[String],
-) -> Result<usize, String> {
-    let mut cleared_sessions = 0usize;
-    for dispatch_id in dispatch_ids {
-        let result = sqlx::query(
-            "UPDATE sessions
-             SET status = 'idle',
-                 active_dispatch_id = NULL,
-                 session_info = $1,
-                 claude_session_id = NULL,
-                 tokens = 0,
-                 last_heartbeat = NOW()
-             WHERE active_dispatch_id = $2
-               AND status IN ('turn_active', 'awaiting_bg', 'awaiting_user', 'working', 'idle')",
-        )
-        .bind("Dispatch cancelled")
-        .bind(dispatch_id)
-        .execute(pool)
-        .await
-        .map_err(|error| {
-            format!("clear postgres sessions for cancelled dispatch {dispatch_id}: {error}")
-        })?;
-        cleared_sessions += result.rows_affected() as usize;
-    }
-    Ok(cleared_sessions)
 }
 
 async fn self_heal_orphan_dispatched_entries_without_slot_pg(
@@ -343,7 +308,7 @@ pub(crate) async fn cancel_and_release_runs_with_pg(
     // now run out of the durable cleanup row committed with the cancel, and a
     // step that fails leaves that row behind for the replay sweep instead of
     // degrading into a warning string.
-    let slot_cleanup = super::cleanup_tasks::drain_run_cleanup_task_by_id_pg(
+    let slot_cleanup = drain::drain_run_cleanup_task_by_id_pg(
         row_guard,
         health_registry,
         pool,
@@ -517,13 +482,9 @@ async fn terminalize_selected_runs_with_pg(
         .await
         .map_err(|error| format!("commit postgres run cancel transaction: {error}"))?;
 
-    let drained = super::cleanup_tasks::drain_run_cleanup_task_by_id_pg(
-        row_guard,
-        health_registry,
-        pool,
-        cleanup_task_id,
-    )
-    .await;
+    let drained =
+        drain::drain_run_cleanup_task_by_id_pg(row_guard, health_registry, pool, cleanup_task_id)
+            .await;
     let cleanup = LiveRunCleanupResult {
         cancelled_dispatches: cancel_metas.len(),
         slot_cleanup: SlotCleanupResult {

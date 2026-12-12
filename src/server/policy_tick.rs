@@ -265,7 +265,7 @@ impl MaintenanceEpoch<'_> {
             }
         }
 
-        match crate::services::auto_queue::cleanup_tasks::replay_pending_run_cleanup_tasks_pg(
+        match crate::services::session_cleanup::run_cleanup::drain::replay_pending_run_cleanup_tasks_pg(
             self.slot_guard,
             slot_runtime_health(self.health_registry.clone()),
             pool,

@@ -427,7 +427,7 @@ pub async fn reset_stale_slot_thread_if_needed(
     let pool = transport.pg_pool().ok_or_else(|| {
         format!("postgres pool required while resetting stale slot thread for {dispatch_id}")
     })?;
-    crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg(
+    crate::services::session_cleanup::run_cleanup::slots::reset_slot_thread_bindings_excluding_pg(
         transport.slot_row_guard,
         pool,
         &slot_binding.agent_id,

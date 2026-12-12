@@ -446,7 +446,7 @@ pub async fn activate_with_deps_pg(
         let clear_slot_session_before_dispatch = reset_slot_thread_before_reuse;
         let slot_key = (agent_id.clone(), allocation.slot_index);
         if clear_slot_session_before_dispatch && !cleared_slots.contains(&slot_key) {
-            match crate::services::auto_queue::runtime::clear_slot_threads_for_slot_pg(
+            match crate::services::session_cleanup::run_cleanup::slots::clear_slot_threads_for_slot_pg(
                 deps.slot_row_guard,
                 deps.health_registry.clone(),
                 pool,

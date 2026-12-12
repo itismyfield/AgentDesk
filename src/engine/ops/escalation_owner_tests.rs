@@ -172,7 +172,7 @@ async fn rollback_cleanup_uses_callers_transaction_pg() {
     );
     for commit in [false, true] {
         let mut tx = pool.begin().await.unwrap();
-        crate::services::auto_queue::cleanup_tasks::perform_card_rollback_on_tx(
+        crate::services::session_cleanup::run_cleanup::card_rollback::perform_card_rollback_on_tx(
             &mut tx,
             "card",
             None,
