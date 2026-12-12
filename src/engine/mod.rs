@@ -16,14 +16,13 @@ use std::thread::{self, JoinHandle, ThreadId};
 use std::time::Duration;
 
 use anyhow::Result;
-use rquickjs::{Context, Function, Persistent, Runtime};
+use rquickjs::{Context, Runtime};
 
 use crate::config::Config;
 use crate::services::discord::health::health_port::SlotRowGuard;
 
-use hooks::Hook;
+use hooks::{Hook, HookExecution};
 use loader::PolicyStore;
-use slow_hook_warn::should_emit;
 
 const POLICY_HOOK_WARN_THRESHOLD: Duration = Duration::from_millis(100);
 /// Tick hooks routinely run 500-600ms sweeps, so use the server-aligned higher
@@ -87,15 +86,11 @@ struct PolicyEngineActor {
 }
 
 enum EngineCommand {
-    FireHook {
-        hook: Hook,
-        payload: serde_json::Value,
-        reply: mpsc::Sender<Result<()>>,
-    },
     FireHookByName {
         hook_name: String,
         payload: serde_json::Value,
-        reply: mpsc::Sender<Result<()>>,
+        required_policy: Option<&'static str>,
+        reply: mpsc::Sender<Result<HookExecution>>,
     },
     DrainPendingTransitions {
         reply: mpsc::Sender<Vec<(String, String, String)>>,
@@ -190,19 +185,17 @@ impl PolicyEngineActor {
             };
 
             match command {
-                EngineCommand::FireHook {
-                    hook,
-                    payload,
-                    reply,
-                } => {
-                    let _ = reply.send(engine.fire_hook_inline(hook, payload));
-                }
                 EngineCommand::FireHookByName {
                     hook_name,
                     payload,
+                    required_policy,
                     reply,
                 } => {
-                    let _ = reply.send(engine.fire_hook_by_name_inline(&hook_name, payload));
+                    let _ = reply.send(engine.fire_hook_by_name_inline(
+                        &hook_name,
+                        payload,
+                        required_policy,
+                    ));
                 }
                 EngineCommand::DrainPendingTransitions { reply } => {
                     let _ = reply.send(engine.drain_pending_transitions_inline());
@@ -499,11 +492,11 @@ impl PolicyEngine {
             .map_err(|_| anyhow::anyhow!("policy engine actor response channel dropped"))
     }
 
-    fn empty_intent_result() -> intent::IntentExecutionResult {
+    fn failed_intent_result() -> intent::IntentExecutionResult {
         intent::IntentExecutionResult {
             transitions: Vec::new(),
             created_dispatches: Vec::new(),
-            errors: 0,
+            errors: 1,
         }
     }
 
@@ -511,29 +504,7 @@ impl PolicyEngine {
     /// for this hook are called in priority order.
     /// Calls are serialized through the actor queue instead of deferring to DB.
     pub fn try_fire_hook(&self, hook: Hook, payload: serde_json::Value) -> Result<()> {
-        if self.actor.is_actor_thread() {
-            return self.fire_hook_inline(hook, payload);
-        }
-        self.roundtrip(|reply| EngineCommand::FireHook {
-            hook,
-            payload,
-            reply,
-        })?
-    }
-
-    fn fire_hook_inline(&self, hook: Hook, payload: serde_json::Value) -> Result<()> {
-        let hook_name = hook.to_string();
-        let span = crate::logging::hook_span(&hook_name, &payload);
-        let _guard = span.enter();
-        {
-            let inner = self
-                .inner
-                .lock()
-                .map_err(|e| anyhow::anyhow!("engine lock poisoned: {e}"))?;
-            Self::fire_hook_with_guard(&inner, hook, payload)?;
-        }
-        self.flush_hook_side_effects_inline();
-        Ok(())
+        self.try_fire_hook_by_name(hook.js_name(), payload)
     }
 
     /// Stamp `kv_meta.server_boot_at` once per boot; orphan recovery and the kanban
@@ -575,15 +546,23 @@ impl PolicyEngine {
     /// Fire a dynamic hook by name string. Used for pipeline-defined hooks
     /// that aren't in the fixed Hook enum (e.g. custom on_exit hooks).
     pub fn try_fire_hook_by_name(&self, hook_name: &str, payload: serde_json::Value) -> Result<()> {
-        if let Some(h) = Hook::from_str(hook_name) {
-            return self.try_fire_hook(h, payload);
-        }
+        self.fire_hook_by_name_checked(hook_name, payload, None)
+            .map(|_| ())
+    }
+
+    pub(crate) fn fire_hook_by_name_checked(
+        &self,
+        hook_name: &str,
+        payload: serde_json::Value,
+        required_policy: Option<&'static str>,
+    ) -> Result<HookExecution> {
         if self.actor.is_actor_thread() {
-            return self.fire_hook_by_name_inline(hook_name, payload);
+            return self.fire_hook_by_name_inline(hook_name, payload, required_policy);
         }
         self.roundtrip(|reply| EngineCommand::FireHookByName {
             hook_name: hook_name.to_string(),
             payload,
+            required_policy,
             reply,
         })?
     }
@@ -597,146 +576,6 @@ impl PolicyEngine {
         payload: serde_json::Value,
     ) -> Result<()> {
         self.try_fire_hook_by_name(hook_name, payload)
-    }
-
-    fn fire_hook_by_name_inline(&self, hook_name: &str, payload: serde_json::Value) -> Result<()> {
-        if let Some(h) = Hook::from_str(hook_name) {
-            return self.fire_hook_inline(h, payload);
-        }
-        let span = crate::logging::hook_span(hook_name, &payload);
-        let _guard = span.enter();
-        {
-            let inner = self
-                .inner
-                .lock()
-                .map_err(|e| anyhow::anyhow!("engine lock poisoned: {e}"))?;
-            Self::fire_dynamic_hook_with_guard(&inner, hook_name, payload)?;
-        }
-        self.flush_hook_side_effects_inline();
-        Ok(())
-    }
-
-    fn flush_hook_side_effects_inline(&self) {
-        loop {
-            let intent_result = self.drain_pending_intents_inline();
-            let mut transitions = intent_result.transitions;
-            transitions.extend(self.drain_pending_transitions_inline());
-
-            if transitions.is_empty() {
-                break;
-            }
-
-            for (card_id, old_status, new_status) in &transitions {
-                crate::kanban::fire_transition_hooks_with_backends(
-                    self.pg_pool(),
-                    self,
-                    card_id,
-                    old_status,
-                    new_status,
-                );
-            }
-        }
-    }
-
-    /// Fire a dynamic (non-enum) hook by looking up `dynamic_hooks` on each
-    /// loaded policy, in priority order. Mirrors `fire_hook_with_guard` for
-    /// the well-known Hook enum variants.
-    fn fire_dynamic_hook_with_guard(
-        inner: &std::sync::MutexGuard<'_, PolicyEngineInner>,
-        hook_name: &str,
-        payload: serde_json::Value,
-    ) -> Result<()> {
-        let policies = inner
-            .policies
-            .lock()
-            .map_err(|e| anyhow::anyhow!("policy store lock poisoned: {e}"))?;
-
-        let hook_fns: Vec<(String, String, Persistent<Function<'static>>)> = policies
-            .iter()
-            .filter_map(|p| {
-                p.dynamic_hooks
-                    .get(hook_name)
-                    .map(|f| (p.name.clone(), p.policy_version.clone(), f.clone()))
-            })
-            .collect();
-        drop(policies);
-
-        if hook_fns.is_empty() {
-            return Ok(());
-        }
-
-        let names: Vec<&str> = hook_fns.iter().map(|(n, _, _)| n.as_str()).collect();
-        tracing::info!(policy_count = hook_fns.len(), policies = ?names, "firing dynamic hook");
-
-        inner.context.with(|ctx| -> Result<()> {
-            let js_payload = json_to_js(&ctx, &payload)?;
-
-            for (policy_name, policy_version, persistent_fn) in &hook_fns {
-                let func = match persistent_fn.clone().restore(&ctx) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        tracing::error!(
-                            "Failed to restore dynamic hook {hook_name} for policy '{policy_name}': {e}"
-                        );
-                        continue;
-                    }
-                };
-
-                let _deadline_guard = inner
-                    .hook_timeout
-                    .map(|budget| loader::ArmedDeadline::new(&inner.eval_deadline, budget));
-                let effects_before = Self::count_pending_effects(&ctx);
-                let policy_start = std::time::Instant::now();
-                let result: rquickjs::Result<rquickjs::Value> = func.call((js_payload.clone(),));
-                let elapsed = policy_start.elapsed();
-                let effects_after = Self::count_pending_effects(&ctx);
-                let effects_count = effects_after.saturating_sub(effects_before);
-                if should_emit(policy_name, hook_name, elapsed >= POLICY_HOOK_WARN_THRESHOLD) {
-                    tracing::warn!(
-                        policy_name,
-                        hook_name,
-                        elapsed_ms = elapsed.as_millis(),
-                        "policy hook slow"
-                    );
-                } else {
-                    tracing::debug!(
-                        policy_name,
-                        hook_name,
-                        elapsed_ms = elapsed.as_millis(),
-                        "policy hook completed"
-                    );
-                }
-                let exec_result_str: &str;
-                if let Err(ref e) = result {
-                    exec_result_str = "err";
-                    let exception_detail = ctx.catch().into_exception()
-                        .map(|ex| {
-                            let msg = ex.message().unwrap_or_default();
-                            let stack = ex.stack().unwrap_or_default();
-                            format!("{msg}\n{stack}")
-                        })
-                        .unwrap_or_else(|| format!("{e}"));
-                    tracing::error!(
-                        policy_name,
-                        error = %exception_detail,
-                        "dynamic hook execution failed"
-                    );
-                } else {
-                    exec_result_str = "ok";
-                }
-
-                Self::record_policy_hook_event(
-                    policy_name,
-                    hook_name,
-                    policy_version,
-                    elapsed,
-                    exec_result_str,
-                    effects_count,
-                );
-            }
-
-            Ok(())
-        })
     }
 
     /// Sample effect accumulators on the JS side (pending intents + pending
@@ -783,127 +622,6 @@ impl PolicyEngine {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn fire_hook(&self, hook: Hook, payload: serde_json::Value) -> Result<()> {
         self.try_fire_hook(hook, payload)
-    }
-
-    fn fire_hook_with_guard(
-        inner: &std::sync::MutexGuard<'_, PolicyEngineInner>,
-        hook: Hook,
-        payload: serde_json::Value,
-    ) -> Result<()> {
-        // Collect the persistent functions for this hook
-        let policies = inner
-            .policies
-            .lock()
-            .map_err(|e| anyhow::anyhow!("policy store lock poisoned: {e}"))?;
-
-        let hook_fns: Vec<(String, String, Persistent<Function<'static>>)> = policies
-            .iter()
-            .filter_map(|p| {
-                p.hooks.get(&hook).map(|f: &Persistent<Function<'static>>| {
-                    (p.name.clone(), p.policy_version.clone(), f.clone())
-                })
-            })
-            .collect();
-        drop(policies);
-
-        if hook_fns.is_empty() {
-            return Ok(());
-        }
-
-        let names: Vec<&str> = hook_fns.iter().map(|(n, _, _)| n.as_str()).collect();
-        tracing::info!(
-            policy_count = hook_fns.len(),
-            policies = ?names,
-            hook = %hook,
-            "firing hook"
-        );
-
-        let hook_name_str = hook.to_string();
-
-        // Execute each hook function in the QuickJS context
-        inner.context.with(|ctx| -> Result<()> {
-            // Convert serde_json::Value to a JS value
-            let js_payload = json_to_js(&ctx, &payload)?;
-
-            for (policy_name, policy_version, persistent_fn) in &hook_fns {
-                let func = match persistent_fn.clone().restore(&ctx) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        tracing::error!(
-                            "Failed to restore hook {} for policy '{}': {e}",
-                            hook,
-                            policy_name
-                        );
-                        continue;
-                    }
-                };
-
-                let _deadline_guard = inner
-                    .hook_timeout
-                    .map(|budget| loader::ArmedDeadline::new(&inner.eval_deadline, budget));
-                let effects_before = Self::count_pending_effects(&ctx);
-                let policy_start = std::time::Instant::now();
-                let result: rquickjs::Result<rquickjs::Value> = func.call((js_payload.clone(),));
-                let elapsed = policy_start.elapsed();
-                let effects_after = Self::count_pending_effects(&ctx);
-                let effects_count = effects_after.saturating_sub(effects_before);
-                let warn_threshold = if matches!(
-                    hook,
-                    Hook::OnTick | Hook::OnTick30s | Hook::OnTick1min | Hook::OnTick5min
-                ) {
-                    POLICY_TICK_HOOK_WARN_THRESHOLD
-                } else {
-                    POLICY_HOOK_WARN_THRESHOLD
-                };
-                if should_emit(policy_name, &hook_name_str, elapsed >= warn_threshold) {
-                    tracing::warn!(
-                        policy_name,
-                        hook = %hook,
-                        elapsed_ms = elapsed.as_millis(),
-                        "policy hook slow"
-                    );
-                } else {
-                    tracing::debug!(
-                        policy_name,
-                        hook = %hook,
-                        elapsed_ms = elapsed.as_millis(),
-                        "policy hook completed"
-                    );
-                }
-                let exec_result_str: &str;
-                if let Err(ref e) = result {
-                    exec_result_str = "err";
-                    let exception_detail = ctx
-                        .catch()
-                        .into_exception()
-                        .map(|ex| {
-                            let msg = ex.message().unwrap_or_default();
-                            let stack = ex.stack().unwrap_or_default();
-                            format!("{msg}\n{stack}")
-                        })
-                        .unwrap_or_else(|| format!("{e}"));
-                    tracing::error!(
-                        policy_name,
-                        hook = %hook,
-                        error = %exception_detail,
-                        "hook execution failed"
-                    );
-                } else {
-                    exec_result_str = "ok";
-                }
-
-                Self::record_policy_hook_event(
-                    policy_name,
-                    &hook_name_str,
-                    policy_version,
-                    elapsed,
-                    exec_result_str,
-                    effects_count,
-                );
-            }
-
-            Ok(())
-        })
     }
 
     fn take_pending_transitions_with_guard(
@@ -980,7 +698,7 @@ impl PolicyEngine {
         self.roundtrip(|reply| EngineCommand::DrainPendingIntents { reply })
             .unwrap_or_else(|e| {
                 tracing::warn!("drain_pending_intents roundtrip failed: {e}");
-                Self::empty_intent_result()
+                Self::failed_intent_result()
             })
     }
 
@@ -989,10 +707,10 @@ impl PolicyEngine {
             Ok(g) => g,
             Err(e) => {
                 tracing::warn!(error = %e, "failed to lock engine for pending intents");
-                return Self::empty_intent_result();
+                return Self::failed_intent_result();
             }
         };
-        let json_str: String = inner.context.with(|ctx| {
+        let json_str = inner.context.with(|ctx| {
             let code = r#"
                 var arr = agentdesk.__pendingIntents || [];
                 agentdesk.__pendingIntents = [];
@@ -1000,10 +718,10 @@ impl PolicyEngine {
             "#;
             let result: rquickjs::Result<String> = ctx.eval(code);
             match result {
-                Ok(json) => json,
+                Ok(json) => Some(json),
                 Err(e) => {
                     tracing::warn!(error = %e, "failed to eval pending intents");
-                    "[]".to_string()
+                    None
                 }
             }
         });
@@ -1011,11 +729,11 @@ impl PolicyEngine {
         // because intent execution may need DB access that could deadlock.
         drop(inner);
 
-        let intents: Vec<intent::Intent> = serde_json::from_str(&json_str).unwrap_or_default();
-        if intents.is_empty() {
-            Self::empty_intent_result()
-        } else {
-            intent::execute_intents_with_backends(self.pg_pool(), Some(self), intents)
+        match json_str.as_deref().map(serde_json::from_str).transpose() {
+            Ok(Some(intents)) => {
+                intent::execute_intents_with_backends(self.pg_pool(), Some(self), intents)
+            }
+            _ => Self::failed_intent_result(),
         }
     }
 

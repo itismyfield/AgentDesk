@@ -1,16 +1,16 @@
 //! Phase-gate reconcile for terminal dispatches (status writer, dispatch route, runtime) and the
 //! operator run repair. A cleared gate attempts run completion on the same tx.
 
-use super::completion::maybe_finalize_run_if_ready_pg;
+use super::completion::finalize_run_if_ready_on_pg_tx;
 use crate::db::auto_queue::phase_gates::normalize_optional_text;
 use crate::db::auto_queue::phase_gates::reconcile_write::{
     load_phase_gate_repair_remainder_on_pg_tx, lock_phase_gate_repair_candidates_on_pg_tx,
 };
 use crate::db::auto_queue::{
     PhaseGateReconciliation, PhaseGateRepairError, PhaseGateRepairOptions, PhaseGateRepairOutcome,
-    PhaseGateRepairSummary, write_phase_gate_reconcile_on_pg_tx,
+    PhaseGateRepairSummary, RunCompletionOutcome, write_phase_gate_reconcile_on_pg_tx,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 /// #1980: durable reconciliation for phase-gate sidecar dispatches.
 ///
@@ -68,10 +68,20 @@ async fn reconcile_terminal_dispatch(
     if let PhaseGateReconciliation::Cleared {
         run_id,
         run_finalized,
+        final_phase,
         ..
     } = &mut reconciliation
     {
-        *run_finalized = maybe_finalize_run_if_ready_pg(tx, run_id).await?;
+        if *final_phase {
+            sqlx::query("UPDATE auto_queue_runs SET phase_gate_grace_until = NULL WHERE id = $1")
+                .bind(run_id.as_str())
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| format!("clear final gate grace for {run_id}: {error}"))?;
+        }
+        let outcome = finalize_run_if_ready_on_pg_tx(tx, run_id).await?;
+        *run_finalized = outcome.is_completed()
+            || (*final_phase && outcome == RunCompletionOutcome::AlreadyTerminal);
     }
     Ok(reconciliation)
 }
@@ -234,35 +244,81 @@ pub enum CompletionEffect {
     Obsolete,
 }
 
+pub(crate) async fn claim_completion_marker(
+    tx: &mut Transaction<'_, Postgres>,
+    dispatch_id: &str,
+) -> anyhow::Result<bool> {
+    Ok(sqlx::query(
+        "SELECT value FROM kv_meta WHERE key = 'reconcile_dispatch:' || $1 AND value = $1
+         FOR UPDATE SKIP LOCKED",
+    )
+    .bind(dispatch_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some())
+}
+
+impl CompletionEffect {
+    pub(crate) async fn finish(
+        self,
+        mut tx: Transaction<'_, Postgres>,
+        dispatch_id: &str,
+    ) -> anyhow::Result<Self> {
+        match self {
+            Self::CompatibilityPending | Self::NotClaimed => tx.rollback().await?,
+            Self::NativeFinalized | Self::CompatibilitySubmitted | Self::Obsolete => {
+                sqlx::query("DELETE FROM kv_meta WHERE key = 'reconcile_dispatch:' || $1 AND value = $1 RETURNING key")
+                    .bind(dispatch_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+        }
+        Ok(self)
+    }
+}
+
 pub async fn consume_native_dispatch_completion_pg(
     pool: &PgPool,
     dispatch_id: &str,
 ) -> anyhow::Result<CompletionEffect> {
     use sqlx::Row;
 
-    let key = format!("reconcile_dispatch:{dispatch_id}");
     let mut tx = pool.begin().await?;
     let row = sqlx::query(
-        "SELECT d.dispatch_type, d.context::text AS context, d.result::text AS result,
-                d.kanban_card_id
-         FROM task_dispatches d JOIN kv_meta m ON m.value = d.id
-         WHERE d.id = $1 AND d.status = 'completed' AND m.key = $2
-         FOR UPDATE OF d, m SKIP LOCKED",
+        "SELECT status, dispatch_type, context, result, kanban_card_id
+         FROM task_dispatches WHERE id = $1 FOR UPDATE SKIP LOCKED",
     )
     .bind(dispatch_id)
-    .bind(&key)
     .fetch_optional(&mut *tx)
     .await?;
+    if !claim_completion_marker(&mut tx, dispatch_id).await? {
+        return CompletionEffect::NotClaimed.finish(tx, dispatch_id).await;
+    }
     let Some(row) = row else {
-        tx.rollback().await?;
-        return Ok(CompletionEffect::NotClaimed);
+        let locked = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM task_dispatches WHERE id = $1)",
+        )
+        .bind(dispatch_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let effect = if locked {
+            CompletionEffect::NotClaimed
+        } else {
+            CompletionEffect::Obsolete
+        };
+        return effect.finish(tx, dispatch_id).await;
     };
+    if row.try_get::<Option<&str>, _>("status")? != Some("completed") {
+        return CompletionEffect::Obsolete.finish(tx, dispatch_id).await;
+    }
     let context: Option<String> = row.try_get("context")?;
     let gate = crate::db::auto_queue::parse_phase_gate_context(context.as_deref());
     let kind: Option<&str> = row.try_get("dispatch_type")?;
     let Some(gate) = gate.filter(|g| g.final_phase && kind == Some("phase-gate")) else {
-        tx.rollback().await?;
-        return Ok(CompletionEffect::CompatibilityPending);
+        return CompletionEffect::CompatibilityPending
+            .finish(tx, dispatch_id)
+            .await;
     };
     let anchor = sqlx::query_scalar::<_, Option<String>>(
         "SELECT anchor_card_id FROM auto_queue_phase_gates
@@ -293,8 +349,9 @@ pub async fn consume_native_dispatch_completion_pg(
             ..
         }
     ) {
-        tx.rollback().await?;
-        return Ok(CompletionEffect::CompatibilityPending);
+        return CompletionEffect::CompatibilityPending
+            .finish(tx, dispatch_id)
+            .await;
     }
     if let Some(card_id) = anchor {
         sqlx::query("DELETE FROM kv_meta WHERE key = $1")
@@ -302,11 +359,7 @@ pub async fn consume_native_dispatch_completion_pg(
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("DELETE FROM kv_meta WHERE key = $1 AND value = $2 RETURNING key")
-        .bind(&key)
-        .bind(dispatch_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(CompletionEffect::NativeFinalized)
+    CompletionEffect::NativeFinalized
+        .finish(tx, dispatch_id)
+        .await
 }

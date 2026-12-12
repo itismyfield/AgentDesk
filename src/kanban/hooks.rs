@@ -19,7 +19,8 @@ pub(super) fn fire_dynamic_hooks(
     old_status: &str,
     new_status: &str,
     source: Option<&str>,
-) {
+) -> usize {
+    let mut errors = 0;
     let mut payload = json!({
         "card_id": card_id,
         "from": old_status,
@@ -30,37 +31,40 @@ pub(super) fn fire_dynamic_hooks(
         payload["source"] = json!(source);
     }
 
-    // Fire on_exit hooks for the state being LEFT
-    if let Some(bindings) = pipeline.hooks_for_state(old_status) {
-        for hook_name in &bindings.on_exit {
-            let _ = engine.try_fire_hook_by_name(hook_name, payload.clone());
-        }
+    let exit = pipeline
+        .hooks_for_state(old_status)
+        .into_iter()
+        .flat_map(|h| &h.on_exit);
+    let enter = pipeline
+        .hooks_for_state(new_status)
+        .into_iter()
+        .flat_map(|h| &h.on_enter);
+    for hook_name in exit.chain(enter) {
+        errors += engine
+            .fire_hook_by_name_checked(hook_name, payload.clone(), None)
+            .map_or(1, |execution| execution.errors);
     }
-    // Fire on_enter hooks for the state being ENTERED
-    if let Some(bindings) = pipeline.hooks_for_state(new_status) {
-        for hook_name in &bindings.on_enter {
-            let _ = engine.try_fire_hook_by_name(hook_name, payload.clone());
-        }
-    }
-    // No fallback — YAML is the sole source of truth for hook bindings.
+    errors
 }
 
 /// Drain deferred side-effects produced while hooks were executing.
 ///
 /// Hooks cannot re-enter the engine, so transition requests and dispatch
 /// creations are accumulated for post-hook replay.
-pub fn drain_hook_side_effects_with_backends(engine: &PolicyEngine) {
+pub fn drain_hook_side_effects_with_backends(engine: &PolicyEngine) -> usize {
+    let mut errors = 0;
     loop {
         let intent_result = engine.drain_pending_intents();
+        errors += intent_result.errors;
         let mut transitions = intent_result.transitions;
         transitions.extend(engine.drain_pending_transitions());
 
         if transitions.is_empty() {
-            break;
+            return errors;
         }
 
         for (card_id, old_status, new_status) in &transitions {
-            fire_transition_hooks_with_backends(
+            errors += fire_transition_hooks_with_backends(
                 engine.pg_pool(),
                 engine,
                 card_id,
@@ -203,19 +207,10 @@ pub fn fire_transition_hooks_with_backends(
     card_id: &str,
     from: &str,
     to: &str,
-) {
-    if from == to {
-        return;
-    }
-
-    if let Some(pg_pool) = pg_pool {
-        fire_transition_hooks_pg(pg_pool, engine, card_id, from, to);
-        return;
-    }
-
-    {
-        let _ = (engine, card_id, from, to);
-        return;
+) -> usize {
+    match pg_pool {
+        Some(pool) if from != to => fire_transition_hooks_pg(pool, engine, card_id, from, to),
+        _ => 0,
     }
 }
 
@@ -225,7 +220,7 @@ fn fire_transition_hooks_pg(
     card_id: &str,
     from: &str,
     to: &str,
-) {
+) -> usize {
     let card_id_owned = card_id.to_string();
     let from_owned = from.to_string();
     let to_owned = to.to_string();
@@ -352,7 +347,7 @@ fn fire_transition_hooks_pg(
             },
             |_error| (),
         );
-        fire_dynamic_hooks(engine, pipeline, card_id, from, to, Some("hook"));
+        let errors = fire_dynamic_hooks(engine, pipeline, card_id, from, to, Some("hook"));
 
         if pipeline.is_terminal(to)
             && record_true_negative_if_pass_with_backends(Some(pg_pool), card_id)
@@ -361,5 +356,8 @@ fn fire_transition_hooks_pg(
                 pg_pool.clone(),
             ));
         }
+        errors
+    } else {
+        1
     }
 }

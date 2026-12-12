@@ -450,7 +450,7 @@ async fn completion_replay_retries_hook_and_deferred_activation_errors_pg() -> a
 #[tokio::test]
 async fn completion_replay_skips_locked_marker_and_retires_unowned_pg() -> anyhow::Result<()> {
     let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let pool = db.connect_and_migrate_with_max_connections(2).await;
     let engine = tick_engine(&pool, "")?;
     sqlx::raw_sql(
         "INSERT INTO task_dispatches (id,status,dispatch_type)
