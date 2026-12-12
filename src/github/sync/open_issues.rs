@@ -51,16 +51,24 @@ async fn refresh(pool: &PgPool, repo: &str, adapter: &dyn GitHubAdapter) -> Resu
         return Err(format!("open issue list truncated at {OPEN_ISSUE_LIMIT}"));
     }
     let repo_id = repo.to_lowercase();
-    let mut numbers = Vec::with_capacity(issues.len());
-    let mut titles = Vec::with_capacity(issues.len());
-    let mut urls = Vec::with_capacity(issues.len());
-    for issue in issues {
-        numbers.push(issue.number);
-        titles.push(issue.title);
-        urls.push(issue.url);
-    }
+    let numbers: Vec<_> = issues.iter().map(|issue| issue.number).collect();
+    let titles: Vec<_> = issues.iter().map(|issue| issue.title.as_str()).collect();
+    let urls: Vec<_> = issues.iter().map(|issue| issue.url.as_str()).collect();
     let db = |error: sqlx::Error| format!("replace open issue snapshot: {error}");
     let mut tx = pool.begin().await.map_err(db)?;
+    let claimed = sqlx::query(
+        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+         WHERE kv_meta.value::TIMESTAMPTZ < EXCLUDED.value::TIMESTAMPTZ",
+    )
+    .bind(format!("{OPEN_ISSUES_REFRESHED_AT_KEY}{repo_id}"))
+    .bind(read_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    if claimed.rows_affected() == 0 {
+        return Ok(());
+    }
     sqlx::query("DELETE FROM github_open_issues WHERE repo_id = $1 AND issue_number <> ALL($2)")
         .bind(&repo_id)
         .bind(&numbers)
@@ -79,15 +87,6 @@ async fn refresh(pool: &PgPool, repo: &str, adapter: &dyn GitHubAdapter) -> Resu
     .bind(&titles)
     .bind(&urls)
     .bind(read_at)
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
-    sqlx::query(
-        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-    )
-    .bind(format!("{OPEN_ISSUES_REFRESHED_AT_KEY}{repo_id}"))
-    .bind(read_at.to_rfc3339())
     .execute(&mut *tx)
     .await
     .map_err(db)?;

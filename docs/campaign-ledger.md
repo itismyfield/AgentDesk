@@ -213,9 +213,6 @@ change, are read by number together with the closing event.
 
 The contract is
 [docs/design/9061-issue-state-single-node.md](design/9061-issue-state-single-node.md).
-The node fields and `stale.nodes` are live; the open issue comparison
-(`open_issues_without_node`, `github_open_issues`) and judging `issue` waits are not
-implemented yet.
 
 The nodes of `open-issues-dag-20261025` become the only record of an issue's
 state. Conditions are typed node fields, never free text in `blocker` or `stage`:
