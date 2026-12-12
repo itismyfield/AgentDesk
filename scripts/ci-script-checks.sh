@@ -147,11 +147,11 @@ trap - EXIT
 
 CURRENT_CHECK=""
 # PR and main CI run one shard per job; an unset SCRIPT_CHECK_SHARD runs every check.
-SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 contracts3 cargo)
+SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 contracts3 e2e cargo)
 SCRIPT_CHECK_SHARD="${SCRIPT_CHECK_SHARD:-}"
 if [ "$#" -gt 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --shard ] || [ -z "$2" ]; then
-    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|contracts3|cargo>]" >&2
+    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|contracts3|e2e|cargo>]" >&2
     exit 2
   fi
   SCRIPT_CHECK_SHARD="$2"
@@ -613,7 +613,7 @@ if run_check guards "Relay recovery targeted-lane wiring contract (#4423)"; then
 "$PYTHON" -m unittest tests.test_relay_recovery_ci_wiring
 fi
 
-if run_check guards "TUI relay e2e harness unit tests (#5065/#5997)"; then
+if run_check e2e "TUI relay e2e harness unit tests (#5065/#5997)"; then
 # #5997: only test_assertions was wired here, so eight sibling modules covering
 # the same scenario machinery compiled in review and executed nowhere.
 "$PYTHON" -m unittest \

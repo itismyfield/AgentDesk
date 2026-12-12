@@ -39,6 +39,7 @@ JOB_NAMES = {
     "scripts_contracts": r"Script checks runner \(contracts\)",
     "scripts_contracts2": r"Script checks runner \(contracts2\)",
     "scripts_contracts3": r"Script checks runner \(contracts3\)",
+    "scripts_e2e": r"Script checks runner \(e2e\)",
     "relay_authority_mutations": r"Relay authority mutations \(\d+\)",
     "check_fast_cross_os": r"Fast check \+ non-PG tests \(windows-latest\)",
     "check_fast_cross_os_targets": r"Windows exact targets \(windows-latest\)",

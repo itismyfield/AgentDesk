@@ -40,9 +40,9 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 9cc215102bc91f691c056426a6b83b3c7b540bba760238b11dc658744a3f5b5b || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py a79ba7309ebabce3c90b1dedc24ad223d979c1a4395179a5e05db6f86ab45f89 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 3e74da8c9f92ab91c88830a3bd9b80f3538832c44d714dfb5911874f3acf9a32 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 88161472dab38b7624221482b9bcf5dfb6d15b1ad39156a13d76b028a6d6ba84 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py a0d2eb0efa4496a02b7fa26847293bcc961506ef984c9351df4a4dc27d099f79 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb fed22042c3e6977066f06e7c50890f36759f00a62a7314234b85e9910ae1ad91 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 8db2f228c7a8eaf632753af7c19b6db6e89125c30411c157222d2e2337703010 || exit 1
@@ -418,6 +418,7 @@ script_check_shard_jobs = {
   "scripts_contracts" => "contracts",
   "scripts_contracts2" => "contracts2",
   "scripts_contracts3" => "contracts3",
+  "scripts_e2e" => "e2e",
 }
 script_checks_job = jobs["scripts"]
 unless script_checks_job.is_a?(Hash)
@@ -448,12 +449,13 @@ expected_closure_if = {
   "scripts" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_guards" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_census" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_contracts" => "${{ !github.event.pull_request.draft && !cancelled() }}",
   "scripts_contracts2" => "${{ !github.event.pull_request.draft && !cancelled() }}",
   "scripts_contracts3" => "${{ !github.event.pull_request.draft && !cancelled() }}",
+  "scripts_e2e" => "${{ !github.event.pull_request.draft && !cancelled() }}",
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 }
-%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 scripts_contracts3 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
+%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 scripts_contracts3 scripts_e2e dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
 end
 changes_job = jobs.fetch("changes")
@@ -527,7 +529,7 @@ end
 required_key_node = jobs_node.children.each_slice(2).find { |key_node, _| key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "required_contexts" }&.first
 required_source = required_key_node && raw_job_source(path, required_key_node).gsub(/\b[0-9a-f]{64}\b/, "<sha256>")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "b9a2a4c26f41dd8bf326b37efa76b98e6cfd551538a0de2dd8587d383d5fae97"
+unless required_source_sha256 == "9c4c113aff895eac9ba83ff6b8f0e7dd94dd7fb44d4e5637d098fd75f6da5639"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end

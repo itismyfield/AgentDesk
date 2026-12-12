@@ -4,7 +4,7 @@ The **Rust tests build and plan** job uses the self-hosted `adk-wsl-rust` label
 for pushes to main, manual dispatches, and pull requests from branches in this
 repository. The workflow routes fork pull requests to `ubuntu-24.04`.
 For same-repository PRs, the nextest scope and sweep workers, **Script checks runner**,
-and its guards, census, contracts, contracts2, and contracts3 shards use the `adk-test` label on gcp3.
+and its guards, census, contracts, contracts2, contracts3, and e2e shards use the `adk-test` label on gcp3.
 Those jobs use `ubuntu-24.04` for fork PRs. Main uses `ubuntu-24.04` for nextest
 workers and script checks. **Lint runner** in PRs and **Main lint and non-lib tests**
 on main also use `ubuntu-24.04`.
