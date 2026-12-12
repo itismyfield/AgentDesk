@@ -33,6 +33,7 @@ import os, sys
 args = sys.argv[1:]
 if args[:1] == ["build"]:
     args.append("--message-format=json")
+os.environ["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if p != os.path.dirname(__file__))
 os.execv({cargo!r}, [{cargo!r}, *args])
 """)
             driver.chmod(0o700)
