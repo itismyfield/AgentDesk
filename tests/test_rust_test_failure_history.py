@@ -134,7 +134,17 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         with mock.patch.object(history.gzip, "compress", side_effect=AssertionError("full-response gzip compression")):
             fetched = online.get(endpoint)
 
-        replayed = offline.get(endpoint)
+        read_bytes = Path.read_bytes
+
+        def read_non_gzip(path):
+            self.assertNotEqual(path.suffix, ".gz", "full gzip cache read")
+            return read_bytes(path)
+
+        with (
+            mock.patch.object(Path, "read_bytes", read_non_gzip),
+            mock.patch.object(history.gzip, "decompress", side_effect=AssertionError("one-shot gzip decompression")),
+        ):
+            replayed = offline.get(endpoint)
         self.assertEqual(fetched, raw)
         self.assertEqual(replayed, raw)
         self.assertEqual(history.rust_log(replayed), ({("agentdesk", "m::broken"): ("failed", 2.0)}, None, True))

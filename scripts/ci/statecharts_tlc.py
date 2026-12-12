@@ -416,11 +416,18 @@ def module_dependencies(text: str) -> set[str]:
     return names
 
 
+def configs_on_disk(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")}
+
+
 def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
                    changed_paths: list[str] | None,
-                   previous_expected: dict[str, str] | None = None) -> list[str]:
+                   previous_expected: dict[str, str] | None = None, *,
+                   on_disk: set[str] | None = None) -> list[str]:
     """Select existing configs from repository-relative changed paths; None means all."""
-    configs = {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")} & set(expected)
+    if on_disk is None:
+        on_disk = configs_on_disk(root)
+    configs = on_disk.intersection(expected)
     if changed_paths is None or CHECKER_PATHS.intersection(changed_paths):
         return sorted(configs)
     changed = set()
@@ -606,13 +613,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         expected = read_expected(root / EXPECTED_DIR)
         paths, previous = git_selection(args.base, args.head) if args.base else (None, None)
-        selected = select_configs(root, expected, paths, previous)
+        on_disk = configs_on_disk(root)
+        selected = select_configs(root, expected, paths, previous, on_disk=on_disk)
     except (CheckError, OSError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
-    on_disk = {p.relative_to(root).as_posix() for p in root.rglob("*.cfg")}
-    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - set(expected))]
-    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(set(expected) - on_disk)]
+    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - expected.keys())]
+    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(expected.keys() - on_disk)]
     if not selected and (paths is None or any(
         is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH))
         for path in paths

@@ -36,6 +36,7 @@ class RepoCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        self._initialized = False
         for rel, body in TREE.items():
             self.write(rel, body)
 
@@ -49,7 +50,9 @@ class RepoCase(unittest.TestCase):
 
     def findings(self, doc_body: str, doc: str = "docs/page.md") -> list[str]:
         self.write(doc, doc_body)
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        if not self._initialized:
+            subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+            self._initialized = True
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         return [f.render() for f in CHECKER.scan_repo(self.root)]
 
@@ -61,8 +64,13 @@ class PathExistenceTest(RepoCase):
         self.assertIn("src/services/kanban.rs -> path missing", found[0])
 
     def test_extensionless_token_outside_code_is_prose(self) -> None:
-        self.assertEqual(self.findings("Route via the dashboard/API layer.\n"), [])
-        found = self.findings("Lives under `src/nowhere/`.\n")
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.assertEqual(self.findings("Route via the dashboard/API layer.\n"), [])
+            found = self.findings("Lives under `src/nowhere/`.\n")
+        commands = [call.args[0] for call in run.call_args_list
+                    if call.args[0][0] == "git" and str(self.root) in call.args[0]]
+        self.assertEqual(sum("init" in command for command in commands), 1)
+        self.assertEqual(sum("add" in command for command in commands), 2)
         self.assertIn("src/nowhere -> path missing", found[0])
 
     def test_glob_needs_its_literal_directory(self) -> None:

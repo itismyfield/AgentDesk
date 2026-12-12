@@ -1,124 +1,69 @@
 //! Agent read.
 
 use super::*;
+use crate::services::discord::org_schema::api_agent_identity;
 
 pub(super) async fn list_agents_pg(pool: &sqlx::PgPool) -> Result<Vec<serde_json::Value>, String> {
     let rows = crate::db::agent_read::list_agent_rows(pool).await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let provider = row.try_get::<Option<String>, _>("provider").ok().flatten();
-            let status = row.try_get::<Option<String>, _>("status").ok().flatten();
-            let (visual_status, visual_status_emoji, visual_status_code) =
-                visual_status_fields(&row, status.as_deref());
-            let discord_channel_alt = row
-                .try_get::<Option<String>, _>("discord_channel_alt")
-                .ok()
-                .flatten();
-            let discord_channel_cdx = row
-                .try_get::<Option<String>, _>("discord_channel_cdx")
-                .ok()
-                .flatten();
-            let agent_id = row.try_get::<String, _>("id").unwrap_or_default();
-            let name = row.try_get::<String, _>("name").unwrap_or_default();
-            json!({
-                "id": agent_id.clone(),
-                "name": name.clone(),
-                "name_ko": row.try_get::<Option<String>, _>("name_ko").ok().flatten(),
-                "provider": provider.clone(),
-                "cli_provider": provider.clone(),
-                "identity": crate::services::discord::org_schema::api_agent_identity(
-                    &agent_id,
-                    provider.as_deref(),
-                    Some(name.as_str()),
-                ),
-                "avatar_emoji": row.try_get::<Option<String>, _>("avatar_emoji").ok().flatten(),
-                "discord_channel_id": row.try_get::<Option<String>, _>("discord_channel_id").ok().flatten(),
-                "discord_channel_alt": discord_channel_alt,
-                "discord_channel_cc": row.try_get::<Option<String>, _>("discord_channel_cc").ok().flatten(),
-                "discord_channel_cdx": discord_channel_cdx.clone(),
-                "discord_channel_id_codex": discord_channel_cdx,
-                "status": status,
-                "visual_status": visual_status,
-                "visual_status_emoji": visual_status_emoji,
-                "visual_status_code": visual_status_code,
-                "stats_tasks_done": row.try_get::<Option<i64>, _>("tasks_done").ok().flatten().unwrap_or(0),
-                "stats_tokens": row.try_get::<Option<i64>, _>("total_tokens").ok().flatten().unwrap_or(0),
-                "sprite_number": row.try_get::<Option<i64>, _>("sprite_number").ok().flatten(),
-                "created_at": row.try_get::<Option<String>, _>("created_at").ok().flatten(),
-                "alias": serde_json::Value::Null,
-                "role_id": row.try_get::<Option<String>, _>("id").ok().flatten(),
-                "personality": serde_json::Value::Null,
-                "current_task_id": row.try_get::<Option<String>, _>("current_task").ok().flatten(),
-                "current_thread_channel_id": row.try_get::<Option<String>, _>("current_thread_channel_id").ok().flatten(),
-                "pipeline_config": parse_pipeline_config_json(
-                    row.try_get::<Option<String>, _>("pipeline_config").ok().flatten()
-                ),
-            })
-        })
-        .collect())
+    Ok(rows.iter().map(|row| agent_row_json(row, None)).collect())
 }
 
 pub(super) async fn load_agent_pg(
     pool: &sqlx::PgPool,
     id: &str,
 ) -> Result<Option<serde_json::Value>, String> {
-    let rows = crate::db::agent_read::load_agent_row(pool, id).await?;
+    let row = crate::db::agent_read::load_agent_row(pool, id).await?;
+    Ok(row.as_ref().map(|row| agent_row_json(row, Some(id))))
+}
 
-    let Some(row) = rows else {
-        return Ok(None);
+fn agent_row_json(row: &PgRow, request_id: Option<&str>) -> Value {
+    let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
+    let number = |key: &str| row.try_get::<Option<i64>, _>(key).ok().flatten();
+    let role_id = text("id");
+    let id = role_id.as_deref().unwrap_or_default();
+    let decoded_name = text("name");
+    let name = decoded_name.as_deref().unwrap_or_default();
+    let (identity_id, identity_name) = match request_id {
+        Some(request_id) => (request_id, decoded_name.as_deref()),
+        None => (id, Some(name)),
     };
-
-    let provider = row.try_get::<Option<String>, _>("provider").ok().flatten();
-    let status = row.try_get::<Option<String>, _>("status").ok().flatten();
+    let provider = text("provider");
+    let status = text("status");
     let (visual_status, visual_status_emoji, visual_status_code) =
-        visual_status_fields(&row, status.as_deref());
-    let discord_channel_alt = row
-        .try_get::<Option<String>, _>("discord_channel_alt")
-        .ok()
-        .flatten();
-    let discord_channel_cdx = row
-        .try_get::<Option<String>, _>("discord_channel_cdx")
-        .ok()
-        .flatten();
-    let fields = load_agent_management_fields(&id, provider.as_deref());
-
-    Ok(Some(attach_management_fields(
-        json!({
-            "id": row.try_get::<String, _>("id").unwrap_or_default(),
-            "name": row.try_get::<String, _>("name").unwrap_or_default(),
-            "name_ko": row.try_get::<Option<String>, _>("name_ko").ok().flatten(),
-            "provider": provider.clone(),
-            "cli_provider": provider.clone(),
-            "identity": crate::services::discord::org_schema::api_agent_identity(
-                &id,
-                provider.as_deref(),
-                row.try_get::<String, _>("name").ok().as_deref(),
-            ),
-            "avatar_emoji": row.try_get::<Option<String>, _>("avatar_emoji").ok().flatten(),
-            "discord_channel_id": row.try_get::<Option<String>, _>("discord_channel_id").ok().flatten(),
-            "discord_channel_alt": discord_channel_alt,
-            "discord_channel_cc": row.try_get::<Option<String>, _>("discord_channel_cc").ok().flatten(),
-            "discord_channel_cdx": discord_channel_cdx.clone(),
-            "discord_channel_id_codex": discord_channel_cdx,
-            "status": status,
-            "visual_status": visual_status,
-            "visual_status_emoji": visual_status_emoji,
-            "visual_status_code": visual_status_code,
-            "stats_tasks_done": row.try_get::<Option<i64>, _>("tasks_done").ok().flatten().unwrap_or(0),
-            "stats_tokens": row.try_get::<Option<i64>, _>("total_tokens").ok().flatten().unwrap_or(0),
-            "sprite_number": row.try_get::<Option<i64>, _>("sprite_number").ok().flatten(),
-            "created_at": row.try_get::<Option<String>, _>("created_at").ok().flatten(),
-            "alias": serde_json::Value::Null,
-            "role_id": row.try_get::<Option<String>, _>("id").ok().flatten(),
-            "personality": serde_json::Value::Null,
-            "current_task_id": row.try_get::<Option<String>, _>("current_task").ok().flatten(),
-            "current_thread_channel_id": row.try_get::<Option<String>, _>("current_thread_channel_id").ok().flatten(),
-            "pipeline_config": parse_pipeline_config_json(
-                row.try_get::<Option<String>, _>("pipeline_config").ok().flatten()
-            ),
-        }),
-        fields,
-    )))
+        visual_status_fields(row, status.as_deref());
+    let discord_channel_cdx = text("discord_channel_cdx");
+    let agent = json!({
+        "id": id,
+        "name": name,
+        "name_ko": text("name_ko"),
+        "provider": provider,
+        "cli_provider": provider,
+        "identity": api_agent_identity(identity_id, provider.as_deref(), identity_name),
+        "avatar_emoji": text("avatar_emoji"),
+        "discord_channel_id": text("discord_channel_id"),
+        "discord_channel_alt": text("discord_channel_alt"),
+        "discord_channel_cc": text("discord_channel_cc"),
+        "discord_channel_cdx": discord_channel_cdx,
+        "discord_channel_id_codex": discord_channel_cdx,
+        "status": status,
+        "visual_status": visual_status,
+        "visual_status_emoji": visual_status_emoji,
+        "visual_status_code": visual_status_code,
+        "stats_tasks_done": number("tasks_done").unwrap_or(0),
+        "stats_tokens": number("total_tokens").unwrap_or(0),
+        "sprite_number": number("sprite_number"),
+        "created_at": text("created_at"),
+        "alias": Value::Null,
+        "role_id": role_id,
+        "personality": Value::Null,
+        "current_task_id": text("current_task"),
+        "current_thread_channel_id": text("current_thread_channel_id"),
+        "pipeline_config": parse_pipeline_config_json(text("pipeline_config")),
+    });
+    match request_id {
+        Some(id) => {
+            attach_management_fields(agent, load_agent_management_fields(id, provider.as_deref()))
+        }
+        None => agent,
+    }
 }

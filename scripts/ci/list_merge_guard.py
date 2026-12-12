@@ -11,8 +11,10 @@ Legacy MERGE_BASE OURS THEIRS [--repo DIR] [--result REF] remains supported.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -70,10 +72,45 @@ def relocation_files_at(repo: Path, ref: str) -> dict[str, str]:
             for path in paths if path}
 
 
+def expectation_blobs(repo: Path, entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    requests = "".join(f"{oid}\n" for _, oid in entries).encode("ascii")
+    result = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"], input=requests,
+                            capture_output=True, check=True)
+    batch = io.BytesIO(result.stdout)
+    files = []
+    for source, oid in entries:
+        header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", batch.readline())
+        if not header or header[1] != oid.encode("ascii"):
+            raise InputError(f"{source}: expected git cat-file blob {oid}")
+        try:
+            size = int(header[2])
+            body = batch.read(size)
+        except (ValueError, OverflowError) as error:
+            raise InputError(f"{source}: invalid git cat-file size") from error
+        if len(body) != size or batch.read(1) != b"\n":
+            raise InputError(f"{source}: incomplete git cat-file blob {oid}")
+        with io.TextIOWrapper(io.BytesIO(body)) as text:
+            files.append((source, text.read()))
+    if batch.read(1):
+        raise InputError("unexpected trailing git cat-file output")
+    return files
+
+
 def expectations_at(repo: Path, ref: str) -> dict[str, tuple[str, set[str]]]:
-    paths = git(repo, "ls-tree", "-rz", "--name-only", ref, "--", EXPECTATIONS).split("\0")
-    return parse_expected_files((f"{ref}:{path}", git(repo, "show", f"{ref}:{path}"))
-                                for path in paths if is_expected_file(path))
+    tree = git(repo, "ls-tree", "-rz", ref, "--", EXPECTATIONS)
+    if tree and not tree.endswith("\0"):
+        raise InputError(f"{ref}: incomplete git ls-tree output")
+    entries = []
+    for record in tree.split("\0")[:-1]:
+        metadata, _, path = record.partition("\t")
+        if not path:
+            raise InputError(f"{ref}: invalid git ls-tree entry")
+        if is_expected_file(path):
+            blob = re.fullmatch(r"[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})", metadata)
+            if not blob:
+                raise InputError(f"{ref}:{path}: expected a git ls-tree blob")
+            entries.append((f"{ref}:{path}", blob[1]))
+    return parse_expected_files(expectation_blobs(repo, entries)) if entries else {}
 
 
 def main(argv=None) -> int:

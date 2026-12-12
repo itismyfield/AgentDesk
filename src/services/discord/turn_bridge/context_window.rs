@@ -65,33 +65,14 @@ fn done_result_supersedes_streamed_partial(full_response: &str, result: &str) ->
         && (terminal.ends_with(streamed) || terminal.starts_with(streamed))
 }
 
-pub(super) fn total_context_tokens(
-    input_tokens: u64,
-    cache_create_tokens: u64,
-    cache_read_tokens: u64,
-    _output_tokens: u64,
-) -> u64 {
-    // Context occupancy is the prompt presented to the model. Claude reports
-    // uncached input, cache writes, and cache reads as separate usage fields;
-    // cached prefixes still occupy the context window. Adding output_tokens
-    // would double-count generated text and inflate the percentage.
-    input_tokens
-        .saturating_add(cache_create_tokens)
-        .saturating_add(cache_read_tokens)
-}
-
 pub(super) fn persisted_context_tokens(
     input_tokens: u64,
     cache_create_tokens: u64,
     cache_read_tokens: u64,
-    output_tokens: u64,
+    _output_tokens: u64,
 ) -> Option<u64> {
-    let total = total_context_tokens(
-        input_tokens,
-        cache_create_tokens,
-        cache_read_tokens,
-        output_tokens,
-    );
+    let total =
+        super::total_model_input_tokens(input_tokens, cache_create_tokens, cache_read_tokens);
     (total > 0).then_some(total)
 }
 
@@ -103,20 +84,18 @@ pub(super) fn apply_context_token_update(
     cache_create_tokens: Option<u64>,
     cache_read_tokens: Option<u64>,
 ) -> bool {
-    let current_total = total_context_tokens(
+    let current_total = super::total_model_input_tokens(
         *accumulated_input_tokens,
         *accumulated_cache_create_tokens,
         *accumulated_cache_read_tokens,
-        0,
     );
     let next_input_tokens = input_tokens.unwrap_or(*accumulated_input_tokens);
     let next_cache_create_tokens = cache_create_tokens.unwrap_or(*accumulated_cache_create_tokens);
     let next_cache_read_tokens = cache_read_tokens.unwrap_or(*accumulated_cache_read_tokens);
-    let next_total = total_context_tokens(
+    let next_total = super::total_model_input_tokens(
         next_input_tokens,
         next_cache_create_tokens,
         next_cache_read_tokens,
-        0,
     );
 
     if next_total < current_total {
@@ -131,10 +110,43 @@ pub(super) fn apply_context_token_update(
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_done_response;
+    use super::super::total_model_input_tokens;
+    use super::{apply_context_token_update, persisted_context_tokens, resolve_done_response};
     use crate::services::discord::turn_bridge::chunk_compose::body_mutation_telemetry::body_mutation_telemetry_tests::captured_logs;
 
     const SITE: &str = "site=\"context_window::resolve_done_response\"";
+
+    #[test]
+    fn context_total_matches_model_input() {
+        let (mut input, mut created, mut read) = (0, 0, 0);
+        let max = u64::MAX;
+        for (update, expected, total, increased) in [
+            ([Some(0); 3], [0, 0, 0], None, false),
+            ([Some(2), Some(3), Some(5)], [2, 3, 5], Some(10), true),
+            ([None, None, Some(1)], [2, 3, 5], Some(10), false),
+            ([Some(4), Some(1), None], [4, 1, 5], Some(10), false),
+            ([Some(max), None, None], [max, 1, 5], Some(max), true),
+            ([None, Some(0), None], [max, 0, 5], Some(max), false),
+        ] {
+            let [next_input, next_created, next_read] = update;
+            let changed = apply_context_token_update(
+                &mut input,
+                &mut created,
+                &mut read,
+                next_input,
+                next_created,
+                next_read,
+            );
+            assert_eq!(changed, increased, "{update:?}");
+            assert_eq!([input, created, read], expected, "{update:?}");
+            let model_input = total_model_input_tokens(input, created, read);
+            for output in [0, max] {
+                let persisted = persisted_context_tokens(input, created, read, output);
+                assert_eq!(persisted.unwrap_or_default(), model_input, "{update:?}");
+                assert_eq!(persisted, total, "{update:?}, output={output}");
+            }
+        }
+    }
 
     /// #5938 r3 P0-1, the verdict-inversion arm. When the streamed body is blank
     /// the terminal `Done` result becomes the WHOLE turn body, and on the
