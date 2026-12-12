@@ -3,6 +3,7 @@ use serde_json::json;
 use sqlx::{PgPool, Row};
 
 use super::dispatch_query::query_dispatch_row_pg;
+use crate::db::cluster::task_semaphores;
 use crate::services::auto_queue::transactions;
 use crate::{db::auto_queue::phase_gate_verdict, engine::PolicyEngine};
 
@@ -787,7 +788,7 @@ async fn set_dispatch_status_on_pg_tx_with_sync(
         }
 
         if plan.is_terminal {
-            crate::db::dispatch_semaphores::release_dispatch_semaphores_on_pg_tx(tx, dispatch_id)
+            task_semaphores::release_dispatch_semaphores_on_pg_tx(tx, dispatch_id)
                 .await
                 .map_err(|error| {
                     anyhow::anyhow!(
