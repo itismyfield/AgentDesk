@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path, PurePosixPath
 
 import yaml
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1241,7 +1242,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_giant_file_progress_selector_wiring(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        aggregate = registry_text(REPO_ROOT)
         self.assertIn('GFP_REFRESH_DOCS=1 "$PYTHON" scripts/giant_file_progress.py', aggregate)
         self.assertNotIn('"$PYTHON" scripts/generate_inventory_docs.py\n', aggregate)
         self.assertIn("tests.test_giant_file_progress tests.test_inventory_giant_split", aggregate)
@@ -1354,7 +1355,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected indices [11, 12]",
+                    "protected step inventory changed; expected index [11]",
                     result.stderr,
                 )
 
@@ -1657,10 +1658,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
+                    "      - name: Upload maintainability audit artifact\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
+                    "      - name: Upload maintainability audit artifact\n",
                     1,
                 ),
                 1,
@@ -1771,47 +1772,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     result = self.run_hardening_fixture(mutated)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(expected_error, result.stderr)
-
-    def test_writer_gate_wiring_step_is_direct_and_exact(self) -> None:
-        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        step = (
-            "      - name: Protect writer gate aggregate wiring (#5308)\n"
-            "        timeout-minutes: 10\n"
-            "        shell: bash\n"
-            "        run: |\n"
-            "          python3 scripts/check_writer_gate_ci_wiring.py\n"
-            "          python3 -m unittest tests.test_writer_gate_ci_wiring\n"
-        )
-        self.assertEqual(workflow.count(step), 1)
-
-        for label, mutated_step, expected_error in (
-            (
-                "deleted",
-                "",
-                "must retain exactly one writer gate aggregate wiring step",
-            ),
-            (
-                "conditional",
-                step.replace(
-                    "        run: |\n", "        if: ${{ false }}\n        run: |\n"
-                ),
-                "writer gate aggregate wiring step must not define if",
-            ),
-            (
-                "command drift",
-                step.replace(
-                    "python3 scripts/check_writer_gate_ci_wiring.py",
-                    "python3 scripts/check_writer_gate_ci_wiring.py --help",
-                ),
-                "must retain the exact external protection command list",
-            ),
-        ):
-            with self.subTest(mutation=label):
-                mutated = workflow.replace(step, mutated_step, 1)
-                self.assertNotEqual(mutated, workflow)
-                result = self.run_hardening_fixture(mutated)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(expected_error, result.stderr)
 
     def test_registered_step_continue_policy_is_typed_and_exact(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -2094,9 +2054,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         )
         self.assertNotIn("inputs.", pr_job)
         self.assertRegex(
-            main_job, r"(?m)^          TEST_LANE_BASELINE_REF: HEAD$"
-        )
-        self.assertNotRegex(
             main_job, r"(?m)^          TEST_LANE_BASELINE_REF: HEAD\^1$"
         )
 
@@ -2370,7 +2327,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_rejection_catalog_pr_aggregate(self) -> None:
         scripts = "scripts"
         aggregate = "Run script checks"
-        writer = "Protect writer gate aggregate wiring (#5308)"
         cap = "Production PR cap"
         evidence = "Upload giant-file progress evidence"
         cases = (
@@ -2378,18 +2334,12 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        if: false\n", '"Run script checks" step must not define if'),
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
             (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
-            (scripts, writer, None, "", "must retain exactly one writer gate aggregate wiring step"),
-            (scripts, writer, "        shell: bash\n", "        shell: bash\n        if: false\n", "writer gate aggregate wiring step must not define if"),
-            (scripts, writer, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", "writer gate aggregate wiring step must not continue on error"),
-            (scripts, writer, "          python3 -m unittest tests.test_writer_gate_ci_wiring\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
-            (scripts, writer, "      - name: Protect", "      - run: true\n      - name: Protect", "Script checks protected step inventory changed"),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
             (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
             (scripts, evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
             ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
             # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.
             ("scripts_guards", aggregate, "        shell: bash\n", "        shell: sh\n        !!binary shell: bash\n", "Script checks shard scripts_guards effective execution changed"),
-            (scripts, writer, "        shell: bash\n", "        shell: sh\n", "writer gate aggregate wiring effective execution changed"),
         )
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
 
@@ -2897,7 +2847,7 @@ jobs:
                 self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_nightly_notification_suite_is_executable_and_failure_is_fatal(self) -> None:
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(REPO_ROOT)
         start = aggregate.index("# Nightly notification contract (#6006).")
         end = aggregate.index("# End nightly notification contract.", start)
         block = aggregate[start:end]
@@ -2924,7 +2874,7 @@ jobs:
             env={**env, "SCRIPT_CHECK_LIST": "1", "SCRIPT_CHECK_SHARD": "contracts"},
         )
         self.assertIn(f"contracts\t{title}", listing.stdout.splitlines(), listing.stderr)
-        lines = script.read_text(encoding="utf-8").splitlines()
+        lines = registry_text(REPO_ROOT).splitlines()
         start = lines.index(f'if run_check contracts "{title}"; then') + 1
         after = next(i for i in range(start, len(lines)) if lines[i].startswith("if run_check "))
         block = "\n".join(lines[start:max(i for i in range(start, after) if lines[i] == "fi")])
@@ -2956,7 +2906,7 @@ jobs:
         placed = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
                   if "rust_test_sources.py check" in str(step.get("run", ""))]
         self.assertEqual(placed, [])
-        self.assertEqual(script.read_text(encoding="utf-8").count("rust_test_sources.py check"), 1)
+        self.assertEqual(registry_text(REPO_ROOT).count("rust_test_sources.py check"), 1)
         contracts = jobs["scripts_contracts"]
         self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
         self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")

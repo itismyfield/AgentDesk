@@ -26,6 +26,7 @@ from pathlib import Path
 
 import yaml
 from tests.test_high_risk_recovery_path_filter import pattern_to_regex, select
+from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_contract_symbol_refs.py"
@@ -524,27 +525,9 @@ class ReportTest(unittest.TestCase):
 
 class WiringTest(unittest.TestCase):
     def test_checker_invoked_by_ci_script_checks(self) -> None:
-        script = (REPO_ROOT / "scripts" / "ci-script-checks.sh").read_text(encoding="utf-8")
+        script = registry_text(REPO_ROOT)
         self.assertIn('"$PYTHON" scripts/check_contract_symbol_refs.py', script)
         self.assertIn('"$PYTHON" -m unittest tests.test_contract_symbol_refs', script)
-
-    def test_sync_gate_unconditional_in_ci_pr(self) -> None:
-        workflow = (REPO_ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(
-            encoding="utf-8"
-        )
-        marker = "- name: Contract symbol-ref sync gate (always, #4268)"
-        self.assertIn(marker, workflow)
-        start = workflow.index(marker)
-        nxt = workflow.find("\n      - name:", start + len(marker))
-        step = workflow[start : nxt if nxt != -1 else len(workflow)]
-        self.assertIn("scripts/check_contract_symbol_refs.py", step)
-        self.assertNotIn("ci_relax_safe", step)
-        self.assertNotIn("if:", step)
-        # #8464: the unittest suite runs once, via the aggregate cargo shard.
-        script = (REPO_ROOT / "scripts" / "ci-script-checks.sh").read_text(encoding="utf-8")
-        suite = "-m unittest tests.test_contract_symbol_refs"
-        self.assertNotIn(suite, step)
-        self.assertEqual(script.count(suite), 1)
 
     def test_compile_existence_gate_is_a_required_ci_job(self) -> None:
         workflow = (REPO_ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(

@@ -13,6 +13,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import generate_inventory_docs as inventory
 from check_generated_doc_drift import GENERATED_DOCS as DOCS
+from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -88,7 +89,7 @@ class GateReviewWiring(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
 
     def test_audit_shard_runs_severity_harness_regressions(self):
-        source = (ROOT / "scripts/ci-script-checks.sh").read_text().splitlines()
+        source = registry_text(ROOT).splitlines()
         start = source.index('if run_check cargo "Maintainability audit tests"; then') + 1
         body = "\n".join(source[start:source.index("fi", start)])
         self.write("tests/__init__.py", "")

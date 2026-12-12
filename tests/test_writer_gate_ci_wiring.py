@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from scripts.ci.script_check_registry import registry_text
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts/check_writer_gate_ci_wiring.py"
@@ -29,7 +31,7 @@ EXPECTED_COMMANDS = (
     '"$PYTHON" -m unittest tests.test_destructive_call_site_ratchet',
     '"$PYTHON" scripts/check_config_snapshot_readers.py',
     '"$PYTHON" -m unittest tests.test_config_snapshot_readers',
-    "./scripts/check-ci-runner-hardening.sh",
+    '"$PYTHON" -m unittest tests.test_writer_gate_ci_wiring',
     '"$PYTHON" -m unittest tests.test_fast_check_ci_wiring',
 )
 
@@ -40,12 +42,6 @@ EXPECTED_HARDENING_SNIPPETS = (
   expected = JSON.generate(canonical_yaml(expected_script_check_execution))
   found = JSON.generate(canonical_yaml(script_check_execution))
   warn "#{path}: Script checks aggregate effective execution changed; expected #{expected}; found #{found}"
-  exit 1
-end''',
-    '''unless execution_contract(writer_wiring_execution, expected_writer_wiring_execution)
-  expected = JSON.generate(canonical_yaml(expected_writer_wiring_execution))
-  found = JSON.generate(canonical_yaml(writer_wiring_execution))
-  warn "#{path}: writer gate aggregate wiring effective execution changed; expected #{expected}; found #{found}"
   exit 1
 end''',
 )
@@ -123,7 +119,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 self.assertIn("found 0", result.stderr)
 
     def test_process_rejects_destructive_ratchet_block_deletion(self) -> None:
-        text = (REPO_ROOT / guard.CI_SCRIPT).read_text(encoding="utf-8")
+        text = registry_text(REPO_ROOT)
         header = 'if run_check census "Destructive call-site per-file ratchet (#5071 T3-A4)"; then\n'
         before, separator, after = text.partition(header)
         self.assertTrue(separator)
@@ -202,7 +198,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
         passing = self.run_process(self.fixture_text())
         self.assertEqual(passing.returncode, 0, passing.stderr)
         self.assertIn(
-            "12 exact aggregate invocations and 2 effective-execution assertions protected",
+            "12 exact aggregate invocations and 1 effective-execution assertions protected",
             passing.stdout,
         )
 

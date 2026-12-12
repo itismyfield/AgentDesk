@@ -70,8 +70,21 @@ witness는 `instance_id`, `head`, `applied_env`, `features`, `host`, `execution_
 credential은 stdin만 받는다. 운영 credential을 복사하지 않는다. 공급자가 준비된
 시험 비밀을 pipe로 보내도록 연결하며 값은 argv·env·manifest·receipt에 넣지 않는다.
 
+시험 봇 토큰 출처는 1Password 금고 `AgentDesk`의 아래 항목이다.
+
+| credential 이름 | 1Password 항목 |
+|---|---|
+| `claude_bot_token` | `Test-ClaudeCode` |
+| `codex_bot_token` | `Test-Codex` |
+| `announce_bot_token` | `Test-Announce` |
+| `notify_bot_token` | `Test-Notify` |
+| `antigravity_bot_token`(agy 프로필) | `Test-Antigravity` |
+
+필드 라벨은 한글('자격 증명')이지만 CLI가 한글 라벨을 거부하므로 필드 ID `credential`로 읽는다.
+값은 화면·로그·인자·파일에 남기지 않고 stdin 파이프로만 넘긴다.
+
 ```sh
-scripts/dev-instance.sh credential --instance <uuid> --name claude_bot_token < /secure/test-input
+agent-op read "op://AgentDesk/Test-Codex/credential" | scripts/dev-instance.sh credential --instance <uuid> --name codex_bot_token
 scripts/dev-instance.sh validate --instance <uuid> --require-credentials
 ```
 

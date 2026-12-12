@@ -619,3 +619,67 @@ async fn postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg(
 async fn postgres_live_status_keeps_older_worker_with_latest_completed_sidecar_pg() {
     assert_live_status_keeps_older_worker("completed", "awaiting_bg").await;
 }
+
+#[tokio::test]
+async fn postgres_issue_sync_rewrite_of_a_ledger_without_attempts_stores_no_null_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut legacy = input();
+    legacy.nodes[1].issue_url = Some("https://github.com/itismyfield/AgentDesk/issues/8249".into());
+    create(&pool, "legacy-sync".into(), legacy)
+        .await
+        .expect("create");
+    sqlx::query(
+        "UPDATE campaigns SET document = document #- '{nodes,0,attempts}' #- '{nodes,1,attempts}' \
+         WHERE id = 'legacy-sync'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let now = Utc::now();
+    let facts = [(
+        8249,
+        issue_sync::IssueFact {
+            open: false,
+            state_reason: Some("COMPLETED".into()),
+            closed_at: Some(now),
+            closing: Some(issue_sync::ClosingEvent {
+                at: now,
+                closer: issue_sync::Closer::Nobody {
+                    actor: Some("fixture".into()),
+                },
+            }),
+            fetched_at: Some(now),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let sync = issue_sync::apply_issue_facts(
+        &pool,
+        "itismyfield/AgentDesk",
+        &facts,
+        &["legacy-sync".into()],
+    )
+    .await;
+    assert_eq!((sync.errors, sync.changed_nodes), (0, 1));
+    let null_counts: Vec<i64> = sqlx::query_scalar(
+        "SELECT COUNT(*) FILTER (WHERE n->'attempts' = 'null'::jsonb) FROM ( \
+             SELECT document FROM campaigns WHERE id = 'legacy-sync' \
+             UNION ALL SELECT document FROM campaign_revisions \
+             WHERE campaign_id = 'legacy-sync' AND revision = 2) d, \
+         jsonb_array_elements(d.document->'nodes') n",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(null_counts, vec![0]);
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM campaign_revisions WHERE campaign_id = 'legacy-sync' AND revision = 2",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 1);
+    pool.close().await;
+    fixture.drop().await;
+}

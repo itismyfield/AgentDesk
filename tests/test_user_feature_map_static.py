@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
+from scripts.ci.script_check_registry import check_files, registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +41,7 @@ def feature_map_base(env: Mapping[str, str]) -> str:
 
 
 def block(title: str, shard: str) -> str:
-    source = RUNNER.read_text(encoding="utf-8")
+    source = registry_text(ROOT)
     start = source.index(f'if run_check {shard} "{title}"; then\n')
     next_check = source.find('\nif run_check ', start + 1)
     return source[start:next_check if next_check >= 0 else len(source)]
@@ -89,7 +90,7 @@ class UserFeatureMapStatic(unittest.TestCase):
     def test_guards_single_line_is_extracted_by_native_static_precheck(self) -> None:
         extracted = subprocess.run([
             "awk", '/^if run_check /{g=($3=="guards")} g && /^"\\$PYTHON" -m unittest [A-Za-z_0-9.]+ *$/ {print $NF}',
-            str(RUNNER),
+            str(RUNNER), *map(str, check_files(ROOT)),
         ], cwd=ROOT, capture_output=True, text=True, timeout=30)
         self.assertEqual(extracted.returncode, 0, extracted.stderr)
         self.assertEqual(extracted.stdout.splitlines().count("tests.test_user_feature_map_static"), 1)
