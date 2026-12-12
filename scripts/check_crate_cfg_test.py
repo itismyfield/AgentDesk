@@ -37,6 +37,7 @@ CANDIDATE = re.compile(
     r"#\s*(?P<inner>!)?\s*\[\s*cfg\s*\("
     r"|\b(?P<macro>cfg|stringify)\s*!\s*[([{]"
 )
+ATTR_END = re.compile(r"\s*\]")
 NEXT_ATTR = re.compile(r"\s*#\s*\[")
 VISIBILITY = r"(?:pub\s*(?:\([^)]*\)\s*)?)?"
 IDENT = r"(?:r#)?[^\W\d]\w*"
@@ -152,6 +153,7 @@ def file_findings(path: str, source: str):
     code, comments_removed = blank_segments(source, {COMMENT, LITERAL}, {COMMENT})
     allowances = allowed_lines(source)
     skip_until = 0
+    line, line_offset = 1, 0
     for match in CANDIDATE.finditer(code):
         if match.start() < skip_until:
             continue
@@ -169,10 +171,9 @@ def file_findings(path: str, source: str):
         if match["macro"]:
             kind, target = "cfg-bang-test", ""
         else:
-            after = re.match(r"\s*\]", code[end:])
-            if not after:
+            if not (after := ATTR_END.match(code, end)):
                 continue
-            end += after.end()
+            end = after.end()
             start = target_start(code, end)
             if match["inner"]:
                 kind, target = "cfg-not-test" if negated else "cfg-test-item", ""
@@ -187,7 +188,8 @@ def file_findings(path: str, source: str):
                 if kind == "cfg-test-item" and item["head"] in {"fn", "const", "static", "struct", "enum", "type", "use"}:
                     stop = item_end(code, item, HEADER_DELIMITER, end_group)
                     digest = sha256(source[match.start():stop].encode()).hexdigest()
-        line = source.count("\n", 0, match.start()) + 1
+        line += source.count("\n", line_offset, match.start())
+        line_offset = match.start()
         signature = normalized(comments_removed[match.start():end])
         if target:
             signature += " " + target

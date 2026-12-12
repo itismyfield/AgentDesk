@@ -8,7 +8,8 @@ tui-o-writer/WriterAdoptionD02Before.cfg	WriterAdoption	NoLegacyBodyOnTui,Answer
 tui-o-writer/WriterAdoptionD07.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAdoptionD07Before.cfg	WriterAdoption	D07NoTuiBridgeWrites	-
 tui-o-writer/WriterAdoptionD07Reviewed.cfg	WriterAdoption	D07StatusAtBoundAnchor	-
-tui-o-writer/WriterAdoptionD08LongAfter.cfg	WriterAdoption	-	AdoptionSettles
+tui-o-writer/WriterAdoptionD08LongAfter.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAdoptionD08LongAfterUncaptured.cfg	WriterAdoption	NoLegacyBodyOnTui	-
 tui-o-writer/WriterAdoptionD08LongBefore.cfg	WriterAdoption	NoLegacyBodyOnTui	AdoptionSettles
 tui-o-writer/WriterAdoptionExemptAll.cfg	WriterAdoption	OtherCustodyBlocks	-
 tui-o-writer/WriterAdoptionFooterAfter.cfg	WriterAdoption	-	-
@@ -37,6 +38,8 @@ tui-o-writer/WriterAgyEarlyPurge.cfg	WriterAdoption	AgyNoSilentLoss	-
 tui-o-writer/WriterAgyFailed.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHeadless.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryConfirm.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryConfirmLong.cfg	WriterAdoption	-	-
+tui-o-writer/WriterAgyHistoryConfirmLongStrictReceipt.cfg	WriterAdoption	-	AgyHistoryAdvances
 tui-o-writer/WriterAgyHistoryConfirmStrictFloor.cfg	WriterAdoption	-	AgyHistoryAdvances
 tui-o-writer/WriterAgyHistoryFloor.cfg	WriterAdoption	-	-
 tui-o-writer/WriterAgyHistoryFloorNoAnchor.cfg	WriterAdoption	AgyFirstPostHasHistory	-
