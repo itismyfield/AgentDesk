@@ -337,52 +337,63 @@ def parse_variants(body: str, base_line: int) -> list[Variant]:
     return variants
 
 
-def collect_items() -> dict[str, Item]:
+_STR_CONST_RE = re.compile(
+    r"const\s+(?P<ident>[A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*\"(?P<value>(?:[^\"\\]|\\.)*)\""
+)
+
+
+def collect_sources() -> tuple[dict[str, Item], dict[str, str]]:
     items: dict[str, Item] = {}
+    consts: dict[str, str] = {}
     for path in production_rust_files():
         text = blank_test_modules(path.read_text(encoding="utf-8"))
-        if not any(f"{derive}" in text for derive in CLAP_DERIVES):
+        collect_items(path, text, items)
+        if "cli" in path.parts or "discord" in path.parts:
+            for match in _STR_CONST_RE.finditer(text):
+                consts.setdefault(match.group("ident"), unescape(match.group("value")))
+    return items, consts
+
+
+def collect_items(path: Path, text: str, items: dict[str, Item]) -> None:
+    if not any(derive in text for derive in CLAP_DERIVES):
+        return
+    for match in _DERIVE_RE.finditer(text):
+        derives = {part.strip() for part in match.group("list").split(",")}
+        if not derives & set(CLAP_DERIVES):
             continue
-        for match in _DERIVE_RE.finditer(text):
-            derives = {part.strip() for part in match.group("list").split(",")}
-            if not derives & set(CLAP_DERIVES):
-                continue
-            # Walk backwards over docs; forwards over sibling attributes to
-            # the item head.
-            head_cursor = Cursor(text, 1)
-            head_cursor.index = match.end()
-            _docs_after, attrs_after = head_cursor.take_docs_and_attrs()
-            head = _ITEM_HEAD_RE.match(text, head_cursor.index)
-            if head is None:
-                continue
-            docs, attrs_before = _docs_and_attrs_before(text, match.start())
-            attrs = attrs_before + attrs_after
-            kind = head.group("kind")
-            name = head.group("name")
-            body_open = head.end()
-            if body_open >= len(text) or text[body_open] != "{":
-                continue
-            body, _after = scan_balanced(text, body_open, "{", "}")
-            body_line = text.count("\n", 0, body_open) + 1
-            item = Item(
-                kind=kind,
-                name=name,
-                derives=derives & set(CLAP_DERIVES),
-                docs=docs,
-                attrs=attrs,
-                path=rel_posix(path),
-                line=text.count("\n", 0, head.start()) + 1,
+        head_cursor = Cursor(text, 1)
+        head_cursor.index = match.end()
+        _docs_after, attrs_after = head_cursor.take_docs_and_attrs()
+        head = _ITEM_HEAD_RE.match(text, head_cursor.index)
+        if head is None:
+            continue
+        docs, attrs_before = _docs_and_attrs_before(text, match.start())
+        attrs = attrs_before + attrs_after
+        kind = head.group("kind")
+        name = head.group("name")
+        body_open = head.end()
+        if body_open >= len(text) or text[body_open] != "{":
+            continue
+        body, _after = scan_balanced(text, body_open, "{", "}")
+        body_line = text.count("\n", 0, body_open) + 1
+        item = Item(
+            kind=kind,
+            name=name,
+            derives=derives & set(CLAP_DERIVES),
+            docs=docs,
+            attrs=attrs,
+            path=rel_posix(path),
+            line=text.count("\n", 0, head.start()) + 1,
+        )
+        if kind == "enum":
+            item.variants = parse_variants(body, body_line)
+        else:
+            item.fields = parse_fields(body, body_line)
+        if name in items:
+            raise ParseError(
+                f"duplicate clap item name {name} in {item.path} and {items[name].path}"
             )
-            if kind == "enum":
-                item.variants = parse_variants(body, body_line)
-            else:
-                item.fields = parse_fields(body, body_line)
-            if name in items:
-                raise ParseError(
-                    f"duplicate clap item name {name} in {item.path} and {items[name].path}"
-                )
-            items[name] = item
-    return items
+        items[name] = item
 
 
 def _docs_and_attrs_before(text: str, offset: int) -> tuple[list[str], list[Attribute]]:
@@ -469,9 +480,9 @@ def doc_summary(docs: list[str]) -> tuple[str, str]:
 
 
 class Renderer:
-    def __init__(self, items: dict[str, Item]) -> None:
+    def __init__(self, items: dict[str, Item], consts: dict[str, str]) -> None:
         self.items = items
-        self.consts = _collect_str_consts()
+        self.consts = consts
 
     def value_enum_choices(self, type_name: str) -> list[str] | None:
         item = self.items.get(last_segment(type_name))
@@ -689,22 +700,6 @@ class Renderer:
         return parser, args, self.commands_from_enum(subcommand_type, [])
 
 
-def _collect_str_consts() -> dict[str, str]:
-    """``pub const NAME: &str = "..."`` literals used as ``help = path::NAME``."""
-
-    pattern = re.compile(
-        r"const\s+(?P<ident>[A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*\"(?P<value>(?:[^\"\\]|\\.)*)\""
-    )
-    consts: dict[str, str] = {}
-    for path in production_rust_files():
-        if "cli" not in path.parts and "discord" not in path.parts:
-            continue
-        text = blank_test_modules(path.read_text(encoding="utf-8"))
-        for match in pattern.finditer(text):
-            consts.setdefault(match.group("ident"), unescape(match.group("value")))
-    return consts
-
-
 # --------------------------------------------------------------------------- #
 # Markdown rendering
 # --------------------------------------------------------------------------- #
@@ -829,7 +824,7 @@ def render(parser: Item, global_args: list[ArgSpec], commands: list[CommandSpec]
 
 
 def generate() -> tuple[str, list[CommandSpec]]:
-    renderer = Renderer(collect_items())
+    renderer = Renderer(*collect_sources())
     parser, global_args, commands = renderer.root()
     return render(parser, global_args, commands), commands
 
