@@ -167,10 +167,15 @@ def _seconds(element):
     return value if math.isfinite(value) and value >= 0 else None
 
 
-def case_seconds(case):
+def _retry_children(case):
+    return [child for tag in RETRY_TAGS for child in case.findall(tag)]
+
+
+def case_seconds(case, retry_children=None):
     """(wall seconds of the reported attempt, seconds summed over every attempt); None when unreadable."""
     wall = _seconds(case)
-    retries = [_seconds(child) for tag in RETRY_TAGS for child in case.findall(tag)]
+    children = _retry_children(case) if retry_children is None else retry_children
+    retries = [_seconds(child) for child in children]
     if wall is None or None in retries:
         return None, None
     return wall, wall + sum(retries)
@@ -338,17 +343,22 @@ def _replace_ci_line(lines, old, new):
     lines[hits[0]] = new
 
 
-def worker_config(base_text, tests, policy, mode="policy"):
-    """Base config with this worker's exact default-filter and its retries: the policy overrides, or
-    one retry with a passing flaky result for every test under all-once."""
-    base = tomllib.loads(base_text)
-    _check_base_config(base)
+def base_config(base_text):
+    _check_base_config(tomllib.loads(base_text))
     lines = base_text.splitlines()
     hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
     if len(hits) != 1:
         raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
+    return tuple(lines), hits[0]
+
+
+def worker_config(base, tests, policy, mode="policy"):
+    """Checked base config with this worker's exact default-filter and its retries: the policy overrides, or
+    one retry with a passing flaky result for every test under all-once."""
+    base_lines, filter_line = base
+    lines = list(base_lines)
     expr = default_filter(tests)
-    lines[hits[0]] = f'default-filter = "{expr}"'
+    lines[filter_line] = f'default-filter = "{expr}"'
     if mode == "all-once":
         _replace_ci_line(lines, "retries = 0", "retries = 1")
         _replace_ci_line(lines, 'flaky-result = "fail"', 'flaky-result = "pass"')
@@ -508,12 +518,12 @@ def cmd_plan(args):
     if len({archive.parent for archive in archives}) != 1:
         raise PlanError("archives must share one directory")
     digests = [{"file": archive.name, "sha256": _sha256_file(archive)} for archive in archives]
-    base_text = Path(args.base_config).read_text()
+    base = base_config(Path(args.base_config).read_text())
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     workers = []
     for index, tests in enumerate(buckets):
-        text = worker_config(base_text, tests, policy, args.retry_mode)
+        text = worker_config(base, tests, policy, args.retry_mode)
         (out / f"worker-{index}.toml").write_bytes(text.encode())
         workers.append({"index": index, "tests": [list(t) for t in tests],
                         "expected_seconds": round(loads[index], 3),
@@ -605,11 +615,11 @@ def cmd_verify_archive(args):
     return 0
 
 
-def classify(case):
+def classify(case, retry_children=None):
     """(outcome, attempts) for one nextest JUnit testcase."""
     if case.find("skipped") is not None:
         return "skipped", 0
-    retries = sum(len(case.findall(tag)) for tag in RETRY_TAGS)
+    retries = len(_retry_children(case) if retry_children is None else retry_children)
     failed = case.find("failure") is not None or case.find("error") is not None
     return ("failed" if failed else "passed"), 1 + retries
 
@@ -658,7 +668,8 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     executed, cases, all_once = set(), [], retry_mode(plan) == "all-once"
     for binary_id, case in _cases(root):
         test_id = (binary_id, case.get("name"))
-        outcome, attempts = classify(case)
+        retry_children = _retry_children(case)
+        outcome, attempts = classify(case, retry_children)
         if outcome == "skipped":
             bad("unexpected-skip", "testcase reported as skipped", test_id)
             continue
@@ -666,7 +677,7 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
             bad("duplicate", "testcase reported twice", test_id)
             continue
         executed.add(test_id)
-        seconds, total = case_seconds(case)
+        seconds, total = case_seconds(case, retry_children)
         if total is None:
             bad("bad-time", "testcase or retry time is missing or invalid", test_id)
             seconds = total = 0.0

@@ -2595,6 +2595,70 @@ mod sentinel_tests {
         let _ = std::fs::remove_dir_all(&tdir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn agentdesk_temp_dir_ensures_sessions_dir_once_per_runtime_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let _lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mode = |dir: &Path| std::fs::metadata(dir).unwrap().permissions().mode() & 0o777;
+        let first_root = tempfile::tempdir().expect("first root");
+        let second_root = tempfile::tempdir().expect("second root");
+
+        {
+            let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                first_root.path(),
+            );
+            let dir = PathBuf::from(session_host::agentdesk_temp_dir());
+            assert_eq!(dir, first_root.path().join("runtime/sessions"));
+            assert_eq!(mode(&dir), 0o700);
+
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for _ in 0..8 {
+                let _ = session_temp_path("issue-8385-sess", "jsonl");
+                let _ = session_host::agentdesk_temp_dir();
+            }
+            assert_eq!(
+                mode(&dir),
+                0o755,
+                "repeat path builds for the same runtime root must not redo the sessions dir ensure"
+            );
+        }
+
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            second_root.path(),
+        );
+        let dir = PathBuf::from(session_host::agentdesk_temp_dir());
+        assert_eq!(dir, second_root.path().join("runtime/sessions"));
+        assert_eq!(mode(&dir), 0o700, "a new runtime root must be ensured");
+
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(second_root.path()).unwrap().uid() == 0 {
+            return;
+        }
+        let failing_root = tempfile::tempdir().expect("failing root");
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            failing_root.path(),
+        );
+        let dir = failing_root.path().join("runtime/sessions");
+        std::fs::create_dir(failing_root.path().join("runtime")).unwrap();
+        std::os::unix::fs::symlink("/", &dir).unwrap();
+        let _ = session_host::agentdesk_temp_dir();
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = session_host::agentdesk_temp_dir();
+        assert_eq!(
+            mode(&dir),
+            0o700,
+            "a sessions dir whose permission setup failed must not count as ensured"
+        );
+    }
+
     #[test]
     fn claude_prompt_draft_detector_blocks_active_operator_draft() {
         let capture = "\

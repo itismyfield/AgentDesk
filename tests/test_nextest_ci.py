@@ -527,6 +527,20 @@ class Plan(Fixture):
             self.assertEqual((ci["retries"], ci["test-threads"], ci["flaky-result"]), (0, 4, "fail"))
         self.assertEqual(plan["retry_mode"], "policy")
 
+    def test_plan_parses_the_base_config_once_for_every_worker(self):
+        import tomllib
+        for mode, retry in (("policy", (0, "fail", 1)), ("all-once", (1, "pass", 0))):
+            with self.subTest(mode), mock.patch.object(nci.tomllib, "loads", wraps=tomllib.loads) as loads:
+                plan = self.plan_ok(self.NAMES, workers=3, mode=mode, out=f"plan-{mode}")
+                self.assertEqual([c.args[0] for c in loads.call_args_list].count(BASE_CONFIG), 1)
+            self.assertEqual(len(plan["workers"]), 3)
+            for w in plan["workers"]:
+                ci = tomllib.loads((self.dir / f"plan-{mode}/worker-{w['index']}.toml").read_text())["profile"]["ci"]
+                self.assertEqual({s.split(")")[0] for s in ci["default-filter"].split("test(=")[1:]},
+                                 {t[1] for t in w["tests"]})
+                overrides = [o for o in ci["overrides"] if "retries" in o]
+                self.assertEqual((ci["retries"], ci["flaky-result"], len(overrides)), retry)
+
     def test_all_once_config_retries_every_test_once_and_passes_flaky(self):
         plan = self.plan_ok(self.NAMES, workers=2, mode="all-once")
         self.assertEqual((plan["retry_mode"], len(plan["retry_policy"])), ("all-once", 1))
@@ -715,6 +729,33 @@ class Audit(Fixture):
         self.assertEqual(row["total_attempt_seconds"] - row["seconds"], 120.0)
         timings, invalid = nci.load_timings([self.write("t.xml", junit(cases))])
         self.assertEqual((timings[(BIN, FLAKY)], invalid), (121.0, 0))
+
+    def test_audit_reads_each_retry_tag_once_per_testcase(self):
+        i = self.flaky_worker
+        body = '<flakyFailure time="2"/><rerunError time="3"/>'
+        self.worker_artifacts(self.p, overrides={i: self.cases_for(i, **{FLAKY: body})})
+        lookups, cases = [], nci._cases
+
+        class Counted:
+            def __init__(self, case):
+                self.case = case
+
+            def __getattr__(self, name):
+                return getattr(self.case, name)
+
+            def findall(self, tag):
+                if self.case.get("name") == FLAKY:
+                    lookups.append(tag)
+                return self.case.findall(tag)
+
+        counted = lambda root: ((b, Counted(c)) for b, c in cases(root))  # noqa: E731
+        with mock.patch.object(nci, "_cases", counted):
+            rc, verdict, _ = self.audit()
+        self.assertEqual((rc, self.kinds(verdict)), (1, {"retry-over-limit"}))
+        flaky = [p for p in verdict["problems"] if p["kind"] == "retry-over-limit"]
+        self.assertEqual(flaky[0]["detail"], "3 attempts; at most one retry is allowed")
+        self.assertEqual(verdict["workers"][i]["total_attempt_seconds"] - verdict["workers"][i]["seconds"], 5.0)
+        self.assertEqual(sorted(lookups), sorted(nci.RETRY_TAGS))
 
     def test_unreadable_retry_time_is_red(self):
         i = self.flaky_worker
@@ -1015,6 +1056,15 @@ class BaseDiff(Fixture):
                 nci.load_justifications(self.write("justify.txt", rows))
         scoped = prefix.replace("module retired", "[platform=linux] module retired")
         self.assertEqual(len(nci.load_justifications(self.write("justify.txt", scoped + individual))), 2)
+
+    def test_disjoint_rows_enumerate_module_ancestors_once_per_row(self):
+        rows = {(f"{BIN} {name}", "removed", None): "r" for name in
+                [f"a{i}::t" for i in range(20)] + [f"p{i}::*" for i in range(20)] + [f"b{i}::t" for i in range(20)]}
+        removal = sys.modules["nextest_removal"]
+        with mock.patch.object(removal, "_module_targets", wraps=removal._module_targets) as ancestors:
+            parsed = nci.load_justifications(self.write("justify.txt", "".join(f"{t} | removed | r\n" for t, _, _ in rows)))
+        self.assertEqual(parsed, rows)
+        self.assertLessEqual(ancestors.call_count, 2 * len(rows))
 
     def test_stale_rows_warn_but_wrong_kind_leaves_the_loss_unjustified(self):
         self.plan_ok(["m::a", "m::b"], workers=1, out="base")

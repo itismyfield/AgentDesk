@@ -278,9 +278,10 @@ def load_selectors(path):
 def cmd_selector_audit(ci, args):
     plan = ci.load_plan(args.plan)
     names = [name for w in plan["workers"] for _, name in w["tests"]]
+    exact = set(names)
     rows = load_selectors(args.selectors)
     missing = [(section, sel) for section, sel in rows
-               if not any(name == sel[1:] if sel.startswith("=") else sel in name for name in names)]
+               if not (sel[1:] in exact if sel.startswith("=") else any(sel in name for name in names))]
     for section, sel in missing:
         print(f"::error::targeted selector {sel!r} ({section}) matches no planned test")
     print(f"{len(rows) - len(missing)}/{len(rows)} targeted selectors match planned tests")
