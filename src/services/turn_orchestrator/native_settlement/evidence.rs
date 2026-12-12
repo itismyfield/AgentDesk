@@ -50,10 +50,19 @@ impl ChannelStore {
         if original.channel_id != Some(state.channel) {
             return Err(StoreError::Refused(Refusal::ForeignSource));
         }
-        let input = original.message_id;
-        let held = state.committed.inputs.get(&input);
-        if held.is_some_and(|record| record.may_have_sent) {
-            return Err(StoreError::Refused(Refusal::KeyAlreadyIssued));
+        let others = key
+            .identity
+            .sources
+            .iter()
+            .map(|s| s.message_id)
+            .filter(|&input| input != original.message_id);
+        for input in std::iter::once(original.message_id).chain(others) {
+            if state.committed.input(input).may_have_sent {
+                return Err(StoreError::Refused(Refusal::KeyAlreadyIssued));
+            }
+            if state.committed.fenced(input) {
+                return Err(StoreError::Refused(Refusal::BelowFloor));
+            }
         }
         let namespace = self.namespace.clone();
         let inspect = || mailbox.v2_native_reservation(key, original, &namespace);

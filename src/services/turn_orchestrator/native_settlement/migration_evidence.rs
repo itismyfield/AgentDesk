@@ -24,6 +24,7 @@ pub struct LegacyEvidence {
     pub not_sent: bool,
     pub source: Option<SourceHandle>,
     pub verified_receipts: Vec<Receipt>,
+    pub barrier: Option<Barrier>,
     pub outcome: Option<Outcome>,
     pub withdrawal_notice: bool,
     pub cleanup_complete: bool,
@@ -38,7 +39,15 @@ impl LegacyEvidence {
             || self.namespace.split('/').next() != Some(key.attempt.provider.as_str())
             || key.attempt.nonce.trim().is_empty()
             || identity.primary == 0
-            || identity.sources.is_empty()
+            || !identity
+                .sources
+                .iter()
+                .any(|s| s.message_id == identity.primary)
+            || identity.sources.iter().any(|s| {
+                s.message_id == 0
+                    || (s.message_id == identity.primary
+                        && s.queued_generation != identity.queued_generation)
+            })
             || self.owning_episode.as_ref().is_some_and(|episode| {
                 episode.user_message_id != identity.primary || episode.turn_nonce.is_empty()
             })
@@ -71,6 +80,14 @@ impl LegacyEvidence {
         if mismatch {
             return Err(Refusal::ImportBlocked);
         }
+        let settled = !self.verified_receipts.is_empty()
+            || self.barrier.is_some()
+            || self.outcome.is_some()
+            || self.withdrawal_notice
+            || self.cleanup_complete;
+        if settled && (!self.any_key || self.source.is_none()) {
+            return Err(Refusal::ImportBlocked);
+        }
         let uncertain = matches!(
             self.queue,
             Some((_, HeadPhase::Unknown | HeadPhase::MayHaveSent))
@@ -91,15 +108,19 @@ impl LegacyEvidence {
         &self,
         mut apply: impl FnMut(Command) -> Result<bool, Refusal>,
     ) -> Result<(), Refusal> {
-        for receipt in &self.verified_receipts {
-            if receipt.row < self.frame.offset || !apply(Command::RecordReceipt(receipt.clone()))? {
-                return Err(Refusal::ImportBlocked);
-            }
+        if let Some(barrier) = &self.barrier {
+            apply(Command::RecordBarrier(barrier.clone()))?;
         }
         if let Some(outcome) = self.outcome {
             let command = match outcome.disposition {
                 Disposition::Cancelled if outcome.range.is_none() => {
-                    Command::CommitControl(Control::Cancelled)
+                    match self.barrier.as_ref().and_then(|b| b.superseded_by.clone()) {
+                        Some(proof) => Command::CommitSuperseded(proof),
+                        None => Command::CommitControl(Control::Cancelled),
+                    }
+                }
+                Disposition::Abstained if outcome.range.is_none() => {
+                    Command::CommitAbstain { source_idle: true }
                 }
                 Disposition::OperatorReleased if outcome.range.is_none() => {
                     Command::CommitControl(Control::OperatorReleased)
@@ -158,6 +179,15 @@ impl ChannelSettlement {
             }
             replay(next, &id, command)?;
             staged.insert(id, record);
+        }
+        for (id, record) in &staged {
+            for receipt in &record.verified_receipts {
+                if receipt.row < record.frame.offset
+                    || !replay(next, id, Command::RecordReceipt(receipt.clone()))?
+                {
+                    return Err(Refusal::ImportBlocked);
+                }
+            }
         }
         for (id, record) in &staged {
             record.restore_settlement(|command| replay(next, id, command))?;

@@ -425,6 +425,13 @@ impl AttemptPhase {
             (
                 Self::Receipted { .. },
                 Command::CommitOutcome(Outcome {
+                    disposition: Disposition::Cancelled,
+                    range: Some(_),
+                }),
+            )
+            | (
+                Self::Receipted { .. },
+                Command::CommitOutcome(Outcome {
                     disposition:
                         Disposition::Executed | Disposition::Withdrawn | Disposition::Transferred,
                     ..

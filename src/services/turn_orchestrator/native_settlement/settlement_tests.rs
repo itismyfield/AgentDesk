@@ -861,14 +861,22 @@ mod store {
         root: &Root,
         channel: u64,
     ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
+        reserve_sources(root, channel, &[42]).await
+    }
+
+    async fn reserve_sources(
+        root: &Root,
+        channel: u64,
+        sources: &'static [u64],
+    ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
         let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(channel));
         let path = root.1.join(format!("runtime/queue-{channel}.json"));
         mailbox.v2_adopt(path, NS.into()).await.unwrap();
         let (key, original) = mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().unwrap();
             let item = serde_json::from_value(serde_json::json!({
-                "author_id":7,"message_id":42,"channel_id":channel,"text":"original",
-                "queued_generation":5,"source_message_ids":[42]
+                "author_id":7,"message_id":sources[0],"channel_id":channel,"text":"original",
+                "queued_generation":5,"source_message_ids":sources
             })).unwrap();
             assert!(owner.enqueue(&item)?);
             let attempt = serde_json::from_value(serde_json::json!({
@@ -901,16 +909,26 @@ mod store {
 
     #[tokio::test]
     async fn legacy_unknown_blocks_a_fresh_nonce_after_reload() {
+        let cases: [(u64, &'static [u64]); 3] =
+            [(905404, &[42]), (905405, &[43]), (905406, &[44, 43])];
+        for (channel, sources) in cases {
+            assert_no_replay(channel, sources).await;
+        }
+    }
+
+    async fn assert_no_replay(channel: u64, sources: &'static [u64]) {
         use crate::services::turn_orchestrator::queued_head::{
             HeadPhase, v2::Owner, v2_types::InputAttempt,
         };
 
         let (_dir, root, _) = owned_root();
         let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-        let channel = 905404;
-        let (mailbox, fresh, original) = reserve(&root, channel).await;
+        let (mailbox, fresh, original) = reserve_sources(&root, channel, sources).await;
         let mut legacy = Owner::adopt(root.1.join("runtime/legacy.json"), NS.into()).unwrap();
-        assert!(legacy.enqueue(&original).unwrap());
+        let mut merged = original.clone();
+        merged.message_id = 42;
+        merged.source_message_ids = vec![42, 43];
+        assert!(legacy.enqueue(&merged).unwrap());
         let mut prior = fresh.attempt.clone();
         prior.nonce = "prior".into();
         let old = legacy
@@ -921,7 +939,7 @@ mod store {
         let head: InputAttempt =
             serde_json::from_value(legacy.json().unwrap()["head_injection"].clone()).unwrap();
         assert_eq!(head.phase, HeadPhase::Unknown);
-        assert_eq!(head.identity, fresh.identity);
+        assert_eq!(head.identity, old.identity);
         let mut store = native(&root, channel);
         let frame = Frame::from_prepared(&old, &head.payload.unwrap().frame);
         let mut evidence = migration::legacy(NS, channel, old.clone(), frame);
@@ -941,7 +959,7 @@ mod store {
         };
         assert_eq!(attempt.phase, expected);
         let attribution = attempt.attribution.as_ref().unwrap();
-        assert_eq!(attribution.identity, fresh.identity);
+        assert_eq!(attribution.identity, old.identity);
         let epoch = reopened.settlement().epoch();
         let mut keys = 0;
         let result = reopened
@@ -1073,6 +1091,7 @@ mod migration {
             not_sent: false,
             source: None,
             verified_receipts: vec![],
+            barrier: None,
             outcome: None,
             withdrawal_notice: false,
             cleanup_complete: false,
@@ -1099,11 +1118,30 @@ mod migration {
         record
     }
 
+    fn single(nonce: &str, input: u64) -> LegacyEvidence {
+        let mut item = record(nonce);
+        let identity = &mut item.registration.identity;
+        identity.primary = input;
+        identity.sources.remove(0);
+        identity.sources[0].message_id = input;
+        identity.queued_generation = identity.sources[0].queued_generation;
+        item.owning_episode = None;
+        item
+    }
+
+    fn receipted(nonce: &str, input: u64, row: u64) -> LegacyEvidence {
+        let mut item = single(nonce, input);
+        item.any_key = true;
+        item.source = Some(handle(1));
+        item.verified_receipts.push(receipt(1, row));
+        item
+    }
+
     #[test]
     fn may_have_sent_suppresses_not_sent_and_preserves_all_source_generations() {
         let mut uncertain = record("uncertain");
         uncertain.queue = Some((uncertain.registration.clone(), HeadPhase::MayHaveSent));
-        let mut sibling = record("refused");
+        let mut sibling = single("refused", 43);
         sibling.not_sent = true;
         let mut state = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
         let batch = ImportEvidence(vec![sibling, uncertain.clone()]);
@@ -1120,6 +1158,7 @@ mod migration {
             AttemptPhase::NotSent { .. }
         ));
         assert!(!state.input_not_sent(42));
+        assert!(!state.input_not_sent(43));
         run(&mut state, "uncertain", Command::BindSource(handle(1))).unwrap();
         let claim = Command::RecordReceipt(receipt(1, 20));
         run(&mut state, "uncertain", claim).unwrap();
@@ -1173,7 +1212,16 @@ mod migration {
         });
         let mut orphan = record("orphan");
         orphan.cleanup_complete = true;
+        let mut zero = record("zero");
+        zero.registration.identity.sources[1].message_id = 0;
+        let mut missing = record("missing");
+        missing.registration.identity.sources.remove(0);
+        let mut generation = record("generation");
+        generation.registration.identity.sources[0].queued_generation += 1;
         let conflicts = [
+            zero,
+            missing,
+            generation,
             changed,
             unnamed,
             foreign,
@@ -1204,19 +1252,16 @@ mod migration {
         settled.outcome = Some(outcome);
         settled.cleanup_complete = true;
         let mut state = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
-        let mut duplicate = settled.clone();
-        duplicate.registration.attempt.nonce = "other".into();
-        duplicate.frame.hash += 1;
-        duplicate.registration.identity.primary = 9;
-        duplicate.registration.identity.sources[0].message_id = 9;
-        duplicate.owning_episode = None;
-        let conflict = ImportEvidence(vec![settled.clone(), duplicate]);
-        assert_eq!(state.apply(EPOCH, conflict), Err(Refusal::ImportBlocked));
+        for duplicate in [receipted("row", 9, 20), receipted("source", 43, 30)] {
+            let conflict = ImportEvidence(vec![settled.clone(), duplicate]);
+            assert_eq!(state.apply(EPOCH, conflict), Err(Refusal::ImportBlocked));
+        }
         assert_eq!(
             state.provenance(&source(1), ReceiptKind::User, 20),
             Provenance::Unknown
         );
-        let unresolved = record("same-frame");
+        let mut unresolved = single("same-frame", 43);
+        unresolved.source = Some(handle(1));
         durable(&mut state, ImportEvidence(vec![settled, unresolved])).unwrap();
         let phase = &state.attempt(&id("owner")).unwrap().phase;
         assert!(matches!(phase, AttemptPhase::CleanupDone { .. }));
@@ -1225,10 +1270,98 @@ mod migration {
             state.provenance(&source(1), ReceiptKind::User, 20),
             Provenance::Attempt(id("owner"))
         );
-        plan(&mut state, "retry", 42, 8).unwrap();
+        for (key, input) in [("retry", 42), ("split", 43)] {
+            plan(&mut state, key, input, 8).unwrap();
+            assert_eq!(
+                run(&mut state, key, Command::MarkKeyed),
+                Err(Refusal::InputDelivered("owner".into()))
+            );
+        }
+        let claim = Command::RecordReceipt(receipt(1, 31));
         assert_eq!(
-            run(&mut state, "retry", Command::MarkKeyed),
+            run(&mut state, "same-frame", claim),
             Err(Refusal::InputDelivered("owner".into()))
         );
+    }
+
+    #[test]
+    fn uncertain_send_cannot_authorize_a_terminal_result() {
+        for disposition in [
+            Disposition::Withdrawn,
+            Disposition::Transferred,
+            Disposition::Cancelled,
+            Disposition::OperatorReleased,
+        ] {
+            for (any_key, source) in [(false, Some(handle(1))), (true, None)] {
+                let mut item = record("uncertain");
+                item.any_key = any_key;
+                item.source = source;
+                item.outcome = Some(Outcome {
+                    disposition,
+                    range: (disposition == Disposition::Withdrawn).then_some([20, 21]),
+                });
+                let mut state = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+                assert_eq!(
+                    state.apply(EPOCH, ImportEvidence(vec![item])),
+                    Err(Refusal::ImportBlocked)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn restored_barriers_require_exact_ownership_before_settlement() {
+        let mut state = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
+        let barrier = Barrier {
+            superseded_by: None,
+        };
+        let mut held = receipted("held", 1, 10);
+        held.barrier = Some(barrier.clone());
+        let mut closed = receipted("closed", 2, 20);
+        let cancelled = Outcome {
+            disposition: Disposition::Cancelled,
+            range: Some([20, 21]),
+        };
+        closed.outcome = Some(cancelled);
+        closed.cleanup_complete = true;
+        let mut idle = receipted("idle", 3, 30);
+        idle.barrier = Some(barrier);
+        idle.outcome = Some(Outcome {
+            disposition: Disposition::Abstained,
+            range: None,
+        });
+        let mut prior = receipted("a", 4, 40);
+        prior.barrier = Some(Barrier {
+            superseded_by: Some(Supersession {
+                by: id("z"),
+                receipt: receipt(1, 50),
+            }),
+        });
+        prior.outcome = Some(Outcome {
+            disposition: Disposition::Cancelled,
+            range: None,
+        });
+        let owner = receipted("z", 5, 50);
+        let batch = ImportEvidence(vec![prior.clone(), held, closed, idle.clone(), owner]);
+        durable(&mut state, batch).unwrap();
+        assert_eq!(outcome(&state, "a"), prior.outcome);
+        assert_eq!(outcome(&state, "idle"), idle.outcome);
+        assert_eq!(outcome(&state, "closed"), Some(cancelled));
+        assert!(matches!(
+            state.attempt(&id("closed")).unwrap().phase,
+            AttemptPhase::CleanupDone { .. }
+        ));
+        for command in [executed(10), Command::CommitOutcome(cancelled)] {
+            assert!(matches!(
+                run(&mut state, "held", command),
+                Err(Refusal::Illegal { .. })
+            ));
+        }
+        run(
+            &mut state,
+            "held",
+            Command::CommitAbstain { source_idle: true },
+        )
+        .unwrap();
     }
 }
