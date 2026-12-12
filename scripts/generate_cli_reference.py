@@ -391,15 +391,24 @@ def clap_doc_lines(text: str, path: str) -> set[int]:
     return lines
 
 
-def collect_items() -> dict[str, Item]:
+_STR_CONST_RE = re.compile(
+    r"const\s+(?P<ident>[A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*\"(?P<value>(?:[^\"\\]|\\.)*)\""
+)
+
+
+def collect_sources() -> tuple[dict[str, Item], dict[str, str]]:
     items: dict[str, Item] = {}
+    consts: dict[str, str] = {}
     for path in production_rust_files():
         text = blank_test_modules(path.read_text(encoding="utf-8"))
         for item in source_items(text, rel_posix(path)):
             if item.name in items:
                 raise ParseError(f"duplicate clap item name {item.name} in {item.path} and {items[item.name].path}")
             items[item.name] = item
-    return items
+        if "cli" in path.parts or "discord" in path.parts:
+            for match in _STR_CONST_RE.finditer(text):
+                consts.setdefault(match.group("ident"), unescape(match.group("value")))
+    return items, consts
 
 
 def _docs_and_attrs_before(text: str, offset: int, doc_lines: set[int] | None = None) -> tuple[list[str], list[Attribute]]:
@@ -488,9 +497,9 @@ def doc_summary(docs: list[str]) -> tuple[str, str]:
 
 
 class Renderer:
-    def __init__(self, items: dict[str, Item]) -> None:
+    def __init__(self, items: dict[str, Item], consts: dict[str, str]) -> None:
         self.items = items
-        self.consts = _collect_str_consts()
+        self.consts = consts
 
     def value_enum_choices(self, type_name: str) -> list[str] | None:
         item = self.items.get(last_segment(type_name))
@@ -708,22 +717,6 @@ class Renderer:
         return parser, args, self.commands_from_enum(subcommand_type, [])
 
 
-def _collect_str_consts() -> dict[str, str]:
-    """``pub const NAME: &str = "..."`` literals used as ``help = path::NAME``."""
-
-    pattern = re.compile(
-        r"const\s+(?P<ident>[A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*\"(?P<value>(?:[^\"\\]|\\.)*)\""
-    )
-    consts: dict[str, str] = {}
-    for path in production_rust_files():
-        if "cli" not in path.parts and "discord" not in path.parts:
-            continue
-        text = blank_test_modules(path.read_text(encoding="utf-8"))
-        for match in pattern.finditer(text):
-            consts.setdefault(match.group("ident"), unescape(match.group("value")))
-    return consts
-
-
 # --------------------------------------------------------------------------- #
 # Markdown rendering
 # --------------------------------------------------------------------------- #
@@ -848,7 +841,7 @@ def render(parser: Item, global_args: list[ArgSpec], commands: list[CommandSpec]
 
 
 def generate() -> tuple[str, list[CommandSpec]]:
-    renderer = Renderer(collect_items())
+    renderer = Renderer(*collect_sources())
     parser, global_args, commands = renderer.root()
     return render(parser, global_args, commands), commands
 
