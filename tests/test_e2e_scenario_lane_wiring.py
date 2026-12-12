@@ -12,10 +12,10 @@ import unittest
 from pathlib import Path
 
 import yaml
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CI_SCRIPT_CHECKS = REPO_ROOT / "scripts/ci-script-checks.sh"
 CI_PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 TUI_RELAY_TESTS = REPO_ROOT / "scripts/e2e/tui_relay"
 CENSUS_TARGET = "services::discord::tui_prompt_relay::tests::scenario_census_e2e"
@@ -43,7 +43,7 @@ def discovered_test_modules() -> set[str]:
 
 class E2eScenarioLaneWiring(unittest.TestCase):
     def setUp(self) -> None:
-        self.script = CI_SCRIPT_CHECKS.read_text(encoding="utf-8")
+        self.script = registry_text(REPO_ROOT)
         self.workflow = CI_PR_WORKFLOW.read_text(encoding="utf-8")
 
     def test_every_tui_relay_test_module_is_wired_into_ci_script_checks(self) -> None:

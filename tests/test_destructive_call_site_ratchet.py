@@ -13,6 +13,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,11 +133,11 @@ class SourceContractTests(unittest.TestCase):
         self.assertEqual(ratchet.pairing_errors(self.actual), [])
 
     def test_ci_wiring_runs_scanner(self) -> None:
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn("check_destructive_call_site_ratchet.py --check", wiring)
 
     def test_ci_wiring_checks_baseline_against_head(self) -> None:
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn(
             '"$PYTHON" scripts/check_destructive_call_site_ratchet.py --check\n'
             "git diff --exit-code HEAD -- scripts/destructive_call_site_baseline.json\n",
