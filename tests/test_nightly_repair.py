@@ -1,10 +1,12 @@
 """Nightly job profiles, tmux and platform test selection."""
 from __future__ import annotations
 
+import copy
 import importlib.util
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -57,7 +59,7 @@ def statements(run: str) -> list[str]:
             if line.strip() and not line.strip().startswith("#")]
 
 
-def nightly_contract_problems(text: str) -> list[str]:
+def nightly_contract_problems(document: dict) -> list[str]:
     """Every structural rule N1 owns, as data a mutant test can falsify."""
     problems: list[str] = []
 
@@ -65,7 +67,6 @@ def nightly_contract_problems(text: str) -> list[str]:
         if not condition:
             problems.append(message)
 
-    document = yaml.safe_load(text)
     jobs = document["jobs"]
     carrying = sorted(name for name, job in jobs.items()
                       if all((job.get("env") or {}).get(key) == "0" for key in DEBUG_KEYS))
@@ -105,6 +106,12 @@ def nightly_contract_problems(text: str) -> list[str]:
     need(job_budget > step_budgets, "the PG job cannot fit its bounded steps plus setup and cleanup")
     need(lines.count(PG_CARGO) == 1, "the e2e cargo statement is not one direct line")
     return problems
+
+
+def missing_profile_problems(document: dict, job: str, key: str) -> list[str]:
+    changed = copy.deepcopy(document)
+    del changed["jobs"][job]["env"][key]
+    return nightly_contract_problems(changed)
 
 
 def filter_rule_commands(text: str) -> list[str]:
@@ -167,15 +174,16 @@ class NightlyRepairWiringTests(unittest.TestCase):
         self.text = NIGHTLY.read_text(encoding="utf-8")
 
     def test_workflow_satisfies_the_repair_contract(self) -> None:
-        self.assertEqual(nightly_contract_problems(self.text), [])
+        self.assertEqual(nightly_contract_problems(yaml.safe_load(self.text)), [])
 
     def test_structural_mutants_are_rejected(self) -> None:
         for name, mutate in STRUCTURAL_MUTANTS:
             with self.subTest(mutant=name):
                 mutated = mutate(self.text)
                 self.assertNotEqual(mutated, self.text, "mutation did not apply")
-                self.assertIsInstance(yaml.safe_load(mutated), dict)
-                self.assertNotEqual(nightly_contract_problems(mutated), [])
+                document = yaml.safe_load(mutated)
+                self.assertIsInstance(document, dict)
+                self.assertNotEqual(nightly_contract_problems(document), [])
 
     def test_filter_rule_sees_the_direct_cargo_command(self) -> None:
         self.assertIn(PG_CARGO, filter_rule_commands(self.text))
@@ -187,14 +195,19 @@ class NightlyRepairWiringTests(unittest.TestCase):
                 self.assertNotEqual(mutated, self.text)
                 self.assertIn(PG_CARGO, filter_rule_commands(mutated))
 
+    def test_missing_debug_profile_reports_the_remaining_jobs_after_one_parse(self) -> None:
+        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            problems = missing_profile_problems(yaml.safe_load(self.text), "rust_build", "CARGO_PROFILE_TEST_DEBUG")
+        remaining = sorted(set(DEBUG_JOBS) - {"rust_build"})
+        self.assertEqual(problems, [f"job-level debug profiles cover {remaining}"])
+        self.assertEqual(parse.call_count, 1)
+
     def test_each_job_profile_entry_is_required(self) -> None:
+        document = yaml.safe_load(self.text)
         for job in DEBUG_JOBS:
             for key in DEBUG_KEYS:
                 with self.subTest(job=job, key=key):
-                    document = yaml.safe_load(self.text)
-                    del document["jobs"][job]["env"][key]
-                    self.assertNotEqual(
-                        nightly_contract_problems(yaml.safe_dump(document)), [])
+                    self.assertNotEqual(missing_profile_problems(document, job, key), [])
 
 
 if __name__ == "__main__":
