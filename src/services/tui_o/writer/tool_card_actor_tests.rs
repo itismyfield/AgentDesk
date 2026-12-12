@@ -205,3 +205,104 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
         Some(message)
     );
 }
+
+async fn short_turn_posts_and_edits(
+    channel: u64,
+    result_before_body: bool,
+) -> (Vec<String>, Vec<(u64, String)>) {
+    use std::time::Duration;
+    use tokio::time::advance;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, source) = switched_over_on(channel, &[]);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = harness.channel_id;
+    bindings.commit(binding);
+    let results = || {
+        for id in ["one", "two"] {
+            append(
+                &path,
+                &native(serde_json::json!({
+                    "type": "user", "uuid": format!("result-{id}"),
+                    "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": false, "content": "private"}]},
+                })),
+            );
+        }
+    };
+    let step = || async {
+        crate::services::tui_o::store::wake::wake(harness.channel_id);
+        tokio::task::yield_now().await;
+        advance(Duration::from_millis(500)).await;
+        tokio::task::yield_now().await;
+    };
+
+    harness.gate.acquired();
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    tokio::task::yield_now().await;
+    for (key, name) in [("one", "Bash"), ("two", "Read")] {
+        append(
+            &path,
+            &native(serde_json::json!({
+                "type": "assistant", "uuid": key, "apiBlockIndex": 0,
+                "message": {"id": key, "content": [{"type": "tool_use", "id": key, "name": name, "input": {}}]},
+            })),
+        );
+    }
+    step().await;
+    if result_before_body {
+        results();
+        step().await;
+    }
+    append(&path, &row("body", "answer"));
+    step().await;
+    if !result_before_body {
+        results();
+        step().await;
+    }
+    append(
+        &path,
+        &native(serde_json::json!({"type": "system", "subtype": "stop_hook_summary"})),
+    );
+    for _ in 0..20 {
+        step().await;
+    }
+    halt(stop, task).await;
+    let edits = harness.port.edits.lock().unwrap().clone();
+    (harness.port.posts(), edits)
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_turn_with_results_before_body_posts_card_then_body_without_edits() {
+    let (posts, edits) = short_turn_posts_and_edits(8_800_003, true).await;
+    assert_eq!(
+        posts,
+        ["-# ▸ Bash  ✓\n-# ▸ Read  ✓", "answer", "-# ✅ 완료"]
+    );
+    assert!(edits.is_empty(), "{edits:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_turn_with_results_after_body_posts_card_then_body() {
+    let (posts, _) = short_turn_posts_and_edits(8_800_004, false).await;
+    assert_eq!(
+        posts,
+        ["-# ▸ Bash  ?\n-# ▸ Read  ?", "answer", "-# ✅ 완료"]
+    );
+}

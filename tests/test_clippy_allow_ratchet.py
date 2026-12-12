@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -66,14 +67,23 @@ class ClippyAllowRatchetTest(unittest.TestCase):
                 RATCHET.REPO_ROOT = original_root
 
     def test_only_attributes_are_counted(self) -> None:
-        actual = self._collect_source(
-            "// clippy::too_many_arguments\n"
-            "#[allow(\n    clippy::too_many_arguments,\n    clippy::type_complexity\n)]\n"
-            "fn sample() {}\n"
-        )
+        allow = "#[allow(\n    clippy::too_many_arguments,\n)]"
+        expect = "#[cfg_attr(test, expect(clippy::type_complexity))]"
+        with mock.patch.object(
+            RATCHET, "suppression_bodies", wraps=RATCHET.suppression_bodies
+        ) as analyze:
+            actual = self._collect_source(
+                "// clippy::too_many_arguments\n"
+                "#[inline]\n"
+                '#[doc = "allow(clippy::all) expect(clippy::all)"]\n'
+                "#[cfg(unix)]\n"
+                f"{allow}\n{expect}\n"
+                "fn sample() {}\n"
+            )
         self.assertEqual(actual[("sample.rs", "too_many_arguments")], 1)
         self.assertEqual(actual[("sample.rs", "type_complexity")], 1)
         self.assertEqual(sum(actual.values()), 2)
+        self.assertEqual(analyze.call_args_list, [mock.call(allow), mock.call(expect)])
 
     def test_clippy_all_group_allow_is_ratchet_visible(self) -> None:
         actual = self._collect_source("#![allow(clippy::all)]\nfn sample() {}\n")
@@ -213,6 +223,17 @@ class ClippyAllowRatchetTest(unittest.TestCase):
         )
         self.assertFalse(ambiguous)
         self.assertEqual(cleaned, "let c = 1; let cr = 2; let sync = 3; let incr = c + cr;\n")
+
+    def test_raw_string_probe_runs_only_at_raw_prefix_starts(self) -> None:
+        text = 'let x = (r"(", br#"]"#, cr"[");\nlet y = r#"open\n'
+        starts = [text.index(s) for s in ('r"(', 'br#', 'cr"', 'r#"o')]
+        with mock.patch.object(
+            RATCHET, "_raw_string_end", wraps=RATCHET._raw_string_end
+        ) as probe:
+            cleaned, ambiguous = RATCHET.neutralize_source(text)
+        self.assertEqual([call.args[1] for call in probe.call_args_list], starts)
+        self.assertTrue(ambiguous)
+        self.assertEqual(cleaned, "let x = (    ,        ,      );\nlet y =        \n")
 
     # ------------------------------------------------------------------
     # Lexical pre-pass: char / byte-char literals and the lifetime split

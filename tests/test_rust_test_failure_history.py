@@ -123,6 +123,33 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         assert proc.returncode == 0 and cached["tests"] == result["tests"]
         assert (tmp_path / "calls").read_text() == before
 
+    def test_large_response_replays_from_gzip_cache(self):
+        endpoint = "jobs/11/logs"
+        raw = (b"compile output " * 40 + b"\n") * 4_000
+        raw += b"FAIL [ 2.0s] agentdesk m::broken\nSummary [2s] 1 test run: 0 passed, 1 failed\n"
+        install(self.tmp, {endpoint: raw})
+        cache = self.tmp / "cache"
+        online = history.GitHub("itismyfield/AgentDesk", cache, 1)
+        offline = history.GitHub("itismyfield/AgentDesk", cache, 0)
+        with mock.patch.object(history.gzip, "compress", side_effect=AssertionError("full-response gzip compression")):
+            fetched = online.get(endpoint)
+
+        read_bytes = Path.read_bytes
+
+        def read_non_gzip(path):
+            self.assertNotEqual(path.suffix, ".gz", "full gzip cache read")
+            return read_bytes(path)
+
+        with (
+            mock.patch.object(Path, "read_bytes", read_non_gzip),
+            mock.patch.object(history.gzip, "decompress", side_effect=AssertionError("one-shot gzip decompression")),
+        ):
+            replayed = offline.get(endpoint)
+        self.assertEqual(fetched, raw)
+        self.assertEqual(replayed, raw)
+        self.assertEqual(history.rust_log(replayed), ({("agentdesk", "m::broken"): ("failed", 2.0)}, None, True))
+        self.assertEqual((online.calls, offline.calls, offline.hits), (1, 0, 1))
+        self.assertEqual((self.tmp / "calls").read_text().splitlines(), [REPO + endpoint])
 
     def test_missing_log_and_exhausted_budget_cannot_report_complete(self):
         tmp_path = self.tmp

@@ -32,8 +32,11 @@ pub use failure_escalation::incident_content;
 use observation_values::{
     bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
 };
-pub use records::{RoutineMetrics, RoutineRecord, RoutineRunRecord, RoutineRunSearchRecord};
+pub use records::{
+    RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
+};
 pub use retirement::DeleteRoutineResult;
+pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -440,7 +443,8 @@ impl RoutineStore {
         let mut tx = self.pool.begin().await?;
         let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
             r#"
-            SELECT id, agent_id, fallback_agent_id, max_retries, script_ref, name,
+            SELECT id, agent_id, fallback_agent_id, max_retries,
+                   COALESCE(script_ref, runner->>'program') AS script_ref, name,
                    execution_strategy, checkpoint, discord_thread_id, timeout_secs
             FROM routines
             WHERE id = $1

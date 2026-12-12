@@ -44,7 +44,7 @@ import yaml
 
 parser = argparse.ArgumentParser()
 for flag in ("--base-url", "--cell", "--channel-id", "--scenarios", "--filter", "--output",
-             "--queue-runtime-root", "--phase-deadline-s", "--required-agent-mode",
+             "--queue-runtime-root", "--phase-deadline-s", "--phase-deadline-per-turn-s", "--required-agent-mode",
              "--required-coverage-class", "--run-id"):
     parser.add_argument(flag)
 parser.add_argument("--no-reset-before-each", action="store_true")
@@ -114,13 +114,13 @@ run_case() {
     (
         for assignment in "$@"; do export "${assignment?}"; done
         export FAKE_ARGV_LOG="$root/argv" FAKE_SERVER_LOG="$root/release/logs/dcserver.stdout.log" FIXTURES
-        ADK_REL="$root/release"; REPO="$REPO_ROOT"; ADK_DEFAULT_LOOPBACK=127.0.0.1; REL_PORT=1
+        ADK_REL="$root/release"; REPO="$REPO_ROOT"; ADK_DEFAULT_LOOPBACK=127.0.0.1; REL_PORT="${FAKE_REL_PORT:-1}"
         POST_DEPLOY_SMOKE_STAMP=fixture; POST_DEPLOY_SMOKE_EVIDENCE="$root/evidence"
         POST_DEPLOY_SMOKE_TMP_DIR="$root/tmp"; POST_DEPLOY_SMOKE_LOG_PATH="$ADK_REL/logs/dcserver.stdout.log"
         POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
         POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$relay_channel"
         POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
-        POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S=120; POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
+        POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
         POST_DEPLOY_SMOKE_FAILURES=(); POST_DEPLOY_SMOKE_KNOWN_GAPS=(); POST_DEPLOY_SMOKE_UNEXPECTED_PASSES=()
         POST_DEPLOY_SMOKE_TURN_COVERAGE='not run'
         POST_DEPLOY_SMOKE_CREATE_ISSUE=off
@@ -201,7 +201,7 @@ grep -q '^COVERAGE=E-50=pass E-51=pass$' "$root/out" || fail_test "clean: covera
 grep -q '^relay E-50 cell=claude-tui result=pass path=tui deliveries T1=1 T2=1 AFTER_CLEAR=1 composer_not_detected=0 warm_followup_kill=0 cold_resume=0 steps: unrecorded$' "$root/evidence" \
     || fail_test "clean: E-50 pass line missing"
 grep -q '^relay E-51 cell=codex-tui result=pass ' "$root/evidence" || fail_test "clean: E-51 pass line missing"
-grep -q -- '--cell claude-tui --channel-id 1000000000000047611 .*--filter E-50 --run-id fixture-E-50-claude-tui --no-reset-before-each --phase-deadline-s 120 ' "$root/argv" \
+grep -q -- '--cell claude-tui --channel-id 1000000000000047611 .*--filter E-50 --run-id fixture-E-50-claude-tui --no-reset-before-each --phase-deadline-per-turn-s 60 ' "$root/argv" \
     || fail_test "clean: E-50 driver args $(cat "$root/argv")"
 grep -q -- '--cell codex-tui --channel-id 1000000000000084751 .*--filter E-51 --run-id fixture-E-51-codex-tui --no-reset-before-each --phase-deadline-s 150 ' "$root/argv" \
     || fail_test "clean: E-51 driver args"
@@ -245,6 +245,50 @@ grep -q '^COVERAGE=E-50=skipped E-51=skipped$' "$root/out" || fail_test "standby
 root=$(run_case busy 1000000000000047611 "$two_cells" 1)
 grep -q '^COVERAGE=E-50=skipped E-51=skipped$' "$root/out" || fail_test "busy: coverage $(cat "$root/out")"
 [ ! -s "$root/argv" ] || fail_test "busy: driver ran"
+
+QUOTA_ROOT="$TMP_ROOT/quota-server"
+mkdir -p "$QUOTA_ROOT"
+mkfifo "$QUOTA_ROOT/port"
+python3 - "$QUOTA_ROOT" <<'PY' &
+import http.server, json, pathlib, sys, time
+root = pathlib.Path(sys.argv[1])
+
+class Quota(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}":
+            return self.send_error(401)
+        if self.path != "/api/rate-limits?channel_id=1000000000000084751":
+            return self.send_error(404)
+        payload = {"channel_profiles": {"codex": ["default"]}, "providers": [
+            {"provider": "codex", "profile_id": "default", "stale": (root / "stale").exists(),
+             "buckets": [{"name": "7d", "remaining": 0, "reset": int(time.time()) + 3600}]}]}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(payload).encode())
+        if payload["providers"][0]["stale"]:
+            (root / "served-stale").touch()
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Quota)
+(root / "port").write_text(f"{server.server_port}\n")
+server.serve_forever()
+PY
+QUOTA_SERVER_PID=$!
+trap 'kill "$QUOTA_SERVER_PID" 2>/dev/null; rm -rf "$TMP_ROOT"' EXIT
+read -r quota_port < "$QUOTA_ROOT/port"
+root=$(run_case quota_exhausted 1000000000000047611 "$two_cells" 0 "FAKE_REL_PORT=$quota_port" FAKE_MODE_E_51=withheld)
+grep -q '^RC=0$' "$root/out" || fail_test "quota_exhausted: rc $(cat "$root/out")"
+grep -q '^COVERAGE=E-50=pass E-51=skipped$' "$root/out" || fail_test "quota_exhausted: coverage $(cat "$root/out")"
+grep -Eq '^relay E-51=skipped: provider quota exhausted \(codex 7d reset=[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} KST\)$' "$root/evidence" \
+    || fail_test "quota_exhausted: note $(cat "$root/evidence")"
+! grep -q -- '--filter E-51 ' "$root/argv" || fail_test "quota_exhausted: E-51 driver ran"
+! grep -q '^FAIL:' "$root/evidence" || fail_test "quota_exhausted: FAIL recorded"
+[ ! -f "$root/alert" ] || fail_test "quota_exhausted: false alarm"
+
+touch "$QUOTA_ROOT/stale"
+root=$(run_case quota_stale 1000000000000047611 "$two_cells" 0 "FAKE_REL_PORT=$quota_port")
+[ -f "$QUOTA_ROOT/served-stale" ] || fail_test "quota_stale: response not served"
+grep -q '^COVERAGE=E-50=pass E-51=pass$' "$root/out" || fail_test "quota_stale: coverage $(cat "$root/out")"
+grep -q -- '--filter E-51 ' "$root/argv" || fail_test "quota_stale: E-51 did not run"
 
 herdr_cells="$two_cells
 session_hosts:

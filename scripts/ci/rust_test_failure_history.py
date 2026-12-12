@@ -68,7 +68,8 @@ class GitHub:
         key = hashlib.sha256(f"{url}\n{snapshot}".encode()).hexdigest()
         path = self.cache / f"{key}.gz"
         try:
-            contents = gzip.decompress(path.read_bytes())
+            with gzip.open(path, "rb") as compressed:
+                contents = compressed.read()
         except (FileNotFoundError, EOFError, OSError):
             pass
         else:
@@ -94,10 +95,20 @@ class GitHub:
                 raise FetchError(self.stopped)
             status = re.search(r"HTTP (\d+)", problem)
             raise FetchError(f"HTTP {status[1]}" if status else f"gh exit {result.returncode}")
-        with tempfile.NamedTemporaryFile(dir=self.cache, delete=False) as tmp:
-            tmp.write(gzip.compress(result.stdout, compresslevel=3))
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        tmp = tempfile.NamedTemporaryFile(dir=self.cache, delete=False)
+        tmp_path = Path(tmp.name)
+        try:
+            with tmp, gzip.GzipFile(
+                filename="", mode="wb", fileobj=tmp, compresslevel=3
+            ) as compressed:
+                response = memoryview(result.stdout)
+                chunk_size = 1 << 20
+                for offset in range(0, len(response), chunk_size):
+                    compressed.write(response[offset:offset + chunk_size])
+            tmp_path.replace(path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
         return result.stdout
 
     def data(self, endpoint, **kwargs):

@@ -363,6 +363,12 @@ def parse_args() -> argparse.Namespace:
         help="Hard wall-clock limit from lease acquisition through selected scenario execution.",
     )
     parser.add_argument(
+        "--phase-deadline-per-turn-s",
+        type=float,
+        default=None,
+        help="Phase deadline per send_discord_prompt step of the selected scenarios.",
+    )
+    parser.add_argument(
         "--required-agent-mode",
         choices=AGENT_MODES,
         default=os.environ.get("AGENTDESK_E2E_REQUIRED_AGENT_MODE"),
@@ -5416,6 +5422,11 @@ def main() -> int:
         if unmatched and not args.filter_skip_other_cells:
             print(f"[e2e] --filter id(s) not applicable to {cell}: {', '.join(unmatched)}", file=sys.stderr)
             return 2
+    if getattr(args, "phase_deadline_per_turn_s", None):
+        args.phase_deadline_s = args.phase_deadline_per_turn_s * sum(
+            "send_discord_prompt" in step for scenario in scenarios for step in scenario.get("steps") or []
+        )
+        print(f"[e2e] phase deadline {args.phase_deadline_s:g}s")
     print(f"[e2e] {len(scenarios)} scenarios applicable to {cell}")
     if not scenarios:
         print(f"[e2e] WARNING: no scenarios matched cell {cell}", file=sys.stderr)

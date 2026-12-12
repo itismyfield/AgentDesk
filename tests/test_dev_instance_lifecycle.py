@@ -336,6 +336,51 @@ sys.exit({exit_code})
         self.assertEqual(payload["binary"]["sha256"], digest)
         self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux verified executable")
+    def test_linux_verified_up_runs_umask_0002_copy_by_its_pinned_fd(self):
+        from scripts.dev_instance import identity, keeper
+        digest = self.binary_fixture()
+        script = self.binary.read_bytes()
+        self.binary.unlink()
+        previous = os.umask(0o002)
+        try:
+            with os.fdopen(os.open(self.binary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o777), "wb") as output:
+                output.write(script)
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
+        process = mock.Mock()
+        process.wait.return_value = 0
+        ready = {"state": "RUNNING", "sockets": {}}
+        closed = {"state": "STOPPED", "known_resources_closed": True}
+
+        def spawn(argv, **kwargs):
+            run = json.loads(kwargs["env"][identity.RUN_ENV])["binary"]
+            image = Path(argv[0])
+            self.assertEqual(image, self.root / "runtime/agentdesk")
+            self.assertIn(run["fd"], kwargs["pass_fds"])
+            self.assertEqual(stat.S_IMODE(image.stat().st_mode), 0o755)
+            self.assertTrue(os.path.samestat(image.stat(), os.fstat(run["fd"])))
+            image.rename(image.with_suffix(".saved"))
+            self.assertTrue(os.path.exists(kwargs.get("executable", argv[0])))
+            with subprocess.Popen(argv, **kwargs) as child:
+                child.wait(timeout=5)
+            return child
+
+        with (
+            mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
+            mock.patch.object(identity, "probe", return_value=[]),
+            mock.patch("scripts.dev_instance.manifest.resource_spec", return_value={"startup_timeout": 1, "stop_grace": .1}),
+            mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
+            mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
+            mock.patch.object(keeper, "send"),
+            mock.patch.object(identity, "wait_health", return_value={"live_ready": True}),
+        ):
+            result = self.supervise(digest, spawn=spawn, resources={})
+        self.assertEqual((result["status"], result["verified"], result["child_exit"]), ("STOPPED", True, 0))
+        self.assertEqual(json.loads((self.root / "child-capture.json").read_text())["argv"], ["dcserver"])
+        self.assertEqual(stat.S_IMODE(self.binary.stat().st_mode), 0o775)
+
     def test_bounds_and_source_mismatch_refuse_before_spawn_or_lease(self):
         digest = self.binary_fixture()
         variants = [{"max_gateway": 2}, {"max_gateway": True}, {"wall_timeout": 0},
@@ -634,7 +679,9 @@ class ResourceFixture(unittest.TestCase):
         git("config", "user.email", "resource@example.invalid")
         git("config", "commit.gpgsign", "false")
         (self.worktree / "fixture").write_text("synthetic resource declaration\n")
-        git("add", "fixture")
+        (self.worktree / "policies").mkdir()
+        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
+        git("add", "fixture", "policies")
         git("commit", "-qm", "resource fixture")
         self.instance_id = str(uuid.uuid4())
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
