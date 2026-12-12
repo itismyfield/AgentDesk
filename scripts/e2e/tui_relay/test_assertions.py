@@ -1660,7 +1660,8 @@ class TargetHealthContract(unittest.TestCase):
             ("agent_turn_status", value) for value in ("active", "residual", "residual_held")
         ] + [(key, True) for key in (
             "has_cancel_token", "inflight_state_present", "recovery_started", "active_dispatch_present",
-        )] + [("queue_depth", 1), ("active_user_message_id", 7), ("relay_stall_state", "tmux_alive_relay_dead")]
+        )] + [("queue_depth", 1), ("queue_holds_input", True), ("active_user_message_id", 7),
+              ("relay_stall_state", "tmux_alive_relay_dead")]
         relay_mutations = [("active_turn", "foreground"), ("active_turn", "explicit_background")]
         relay_mutations += [(key, True) for key in (
             "bridge_inflight_present", "mailbox_has_cancel_token", "pending_thread_proof", "stale_thread_proof", "desynced",
