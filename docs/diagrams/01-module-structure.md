@@ -225,7 +225,7 @@ package "Support Services" as SupportPkg #Ivory {
         [dump_tool.rs] as DumpTool
     }
 
-    [auto_queue/runtime.rs] as AQRuntime
+    [session_cleanup/run_cleanup/slots.rs] as AQRuntime
     [dispatches/] as SvcDispatches
     [kanban.rs] as SvcKanban
     [retrospectives.rs] as Retro

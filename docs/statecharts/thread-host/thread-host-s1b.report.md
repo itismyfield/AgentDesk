@@ -28,13 +28,13 @@ Placement, launch, the first input and Herdr fresh threads are S2 and are not mo
 | `SlotGc` | Slot thread under a Herdr parent whose `sessions` rows `thread_gc` deleted (`db/dispatched_sessions/thread_gc.rs:92-118`); `thread_id_map` still names it |
 | `LegacyKey` | Thread under a Herdr parent, live tmux, a legacy `host:tmux` key that `SessionIdentity::parse` reads with no token (`domain/session_identity.rs:59-64`) |
 
-`SlotGc` and `LegacyKey` come from the key holders in the entry table: A2 `session_resume.rs:408`, A6 `inflight/host_recovery_guard.rs:105`, A9 `auto_queue/runtime.rs:487`. At `9e28c137ae` the `token_hash_of` callers were `session_resume.rs:406`, `host_recovery_guard.rs:104` and `auto_queue/runtime.rs:552`.
+`SlotGc` and `LegacyKey` come from the key holders in the entry table: A2 `session_resume.rs:408`, A6 `inflight/host_recovery_guard.rs:105`, A9 `session_cleanup/run_cleanup/slots.rs:556`. At `9e28c137ae` the `token_hash_of` callers were `session_resume.rs:406`, `host_recovery_guard.rs:104` and `auto_queue/runtime.rs:552` (removed).
 
 | Transition | Code |
 |---|---|
 | `CmdRestart` | `discord/commands/restart.rs` `restart_channel` (A1, matches all three decisions) |
-| `CmdTmuxOp` (key holders) | `S1bFirst`: `auto_queue/runtime.rs:552` gave `token_hash_of(None)`, then `host_decision.rs:119` `ProviderUnknown` (SlotGc); a legacy key gave no token, then `host_decision.rs:152` "no database or token" (LegacyKey). After: `host_decision.rs:105-117` reads every row of the thread, and none at all means `:203` Nothing, so Tmux; `:86` uses the key in hand, `:250` finds the row by key, and the tmux probe gives Tmux. The slot binding is released at `auto_queue/runtime.rs:380` |
-| `CmdTmuxOp` | A2 `session_resume.rs`, A3/A4 `admin_host_guard.rs`, A5 `session_locator.rs`, A6 `inflight/host_recovery_guard.rs`, A7 `session_idle_cleanup.rs`, A8 `tmux_watcher/host_gate.rs`, A9 `auto_queue/runtime.rs`: `HostDecision::tmux_refusal` |
+| `CmdTmuxOp` (key holders) | `S1bFirst`: `auto_queue/runtime.rs:552` (removed) gave `token_hash_of(None)`, then `host_decision.rs:119` `ProviderUnknown` (SlotGc); a legacy key gave no token, then `host_decision.rs:152` "no database or token" (LegacyKey). After: `host_decision.rs:105-117` reads every row of the thread, and none at all means `:203` Nothing, so Tmux; `:86` uses the key in hand, `:250` finds the row by key, and the tmux probe gives Tmux. The slot binding is released at `session_cleanup/run_cleanup/slots.rs:447` |
+| `CmdTmuxOp` | A2 `session_resume.rs`, A3/A4 `admin_host_guard.rs`, A5 `session_locator.rs`, A6 `inflight/host_recovery_guard.rs`, A7 `session_idle_cleanup.rs`, A8 `tmux_watcher/host_gate.rs`, A9 `session_cleanup/run_cleanup/slots.rs`: `HostDecision::tmux_refusal` |
 | `CmdRelaunch` | `commands/config/provider_settings.rs` `claude_local_tui_relaunch_applies` via R1-R4 |
 | `Input` | `router/herdr_consent/admission.rs` `check` (W2) |
 | `Turn` | `turn_host.rs` `for_turn` → `recorded_execution` → `thread_host::record_judged` |
@@ -129,7 +129,7 @@ It models where a thread's new execution under a Herdr parent runs, and what res
 | `Idle` | The turn ends and the thread stays idle past an hour (`db/dispatched_sessions/thread_gc.rs:69`) |
 | `ReleaseIdle` | `discord/session_idle_cleanup.rs:75-81` skips a Herdr decision; `:87` skips a channel with a queued turn |
 | `Gc` | `dispatched_sessions/hosted_cleanup/thread_gc.rs:78-89`, migration 0131 `agentdesk_hosted_execution_deletable` (legacy or retired rows only) |
-| `SlotReset` | `auto_queue/runtime.rs:498-507` `host_decision_for_rows`: Bound → Herdr, Pending → Hold, both skipped |
+| `SlotReset` | `session_cleanup/run_cleanup/slots.rs:556-565` `host_decision_for_rows`: Bound → Herdr, Pending → Hold, both skipped |
 
 ### Rules
 
@@ -183,7 +183,7 @@ The configs of §7.1 keep their results; the new entries and rules live in new c
 | Unsent successor | `unsent`: an unplaced run retired before its create lets the next nonce take a permit | `herdr_launch.rs:684-715` (design Q3) |
 | Resolve split | `Resolve` adopts to `Placed`; `Bind` binds after own SessionStart and source | `herdr_launch/unplaced.rs:229-311`; `tui_prompt_relay/herdr_source.rs:185,267` |
 | Current seed vs plan | `judged`: set only at `Bind`, cleared at release and restart (S2 seeds a Bound row at boot) | `thread_host.rs:87-97`; `turn_host.rs:165,171-187`; design C9 `runtime_bootstrap.rs:302-311` |
-| Slot reads the release state | A Retired row is reset whatever its next host | `auto_queue/runtime.rs:498-507,553-595`, `host_teardown_gate.rs:223-251` (main admits a confirmed legacy row only) |
+| Slot reads the release state | A Retired row is reset whatever its next host | `session_cleanup/run_cleanup/slots.rs:556-565,612-653`, `host_teardown_gate.rs:223-251` (main admits a confirmed legacy row only) |
 | Replay unknown | `receipt`: a restart between the key and the receipt keeps the input Unconfirmed; `Settle` | `queued_head/v2/retained.rs:77,122-146` |
 
 New rules: `LiveTmuxStaysTmux`, `RetiredFollowsHerdr`, `SeedMatchesBound`; liveness `FirstInputClassified`, `FirstInputSettles`.

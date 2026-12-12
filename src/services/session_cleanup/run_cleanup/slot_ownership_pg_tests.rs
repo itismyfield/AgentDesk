@@ -53,7 +53,6 @@ async fn slot_cleanup_preserves_successor_session_after_ownership_probe_pg() {
             .await
             .expect("ownership probe passes") // agentdesk-audit: allow-unwrap — test assertion
     );
-    // Reassign only after the real probe has returned, before the real clear.
     sqlx::query(
         "UPDATE auto_queue_slots SET assigned_run_id = 'cleanup-new'
          WHERE agent_id = 'cleanup-owner' AND slot_index = 7",

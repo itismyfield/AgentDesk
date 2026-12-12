@@ -1937,18 +1937,13 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   finalize) under #3038 — the added doc-commented scaffolding nets a small
   file-LoC increase while shrinking the god-function from ~1158 to ~559 lines.
   Further growth requires a split issue.
-  `src/services/auto_queue/cleanup_tasks.rs` (giant review surface, #5142) is the
-  canonical run-cleanup transactional outbox: `enqueue_run_cleanup_task_on_tx`
-  writes the task in the same transaction that commits the cancel/end state
-  change, `drain_run_cleanup_task_pg` only deletes a row once every step
-  succeeded, and `replay_pending_run_cleanup_tasks_pg` resumes the backlog after
-  a restart. Enqueue, claim/drain, replay, attempt-cap dead-lettering, and the
-  backlog gauge are one durable row-lifecycle contract over
-  `auto_queue_run_cleanup_tasks`; the at-most-once emit invariant is only
-  checkable while they sit together, so this surface is registered
-  `decision = "keep"` in `scripts/giant_file_registry.toml` rather than carrying
-  a shrink deadline. Split only behind a scoped issue that moves the invariant
-  and its enforcement together.
+  `src/services/session_cleanup/run_cleanup/store.rs` owns the durable cleanup
+  outbox. `enqueue_run_cleanup_task_on_tx` records the task in the transaction
+  that commits cancellation or run completion. In
+  `src/services/session_cleanup/run_cleanup/drain.rs`, `drain_run_cleanup_task_pg`
+  marks notifications before emitting them and deletes a task only after all
+  steps succeed. `replay_pending_run_cleanup_tasks_pg` resumes pending tasks
+  after a restart.
 - legacy_modules: none; retired route fallback history is documented in
   `known-legacy.md`.
 - do_not_edit_without_migration_plan (giant-file routes):
@@ -2467,7 +2462,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/server/routes/resume.rs`
 - `src/services/auto_queue.rs`
 - `src/services/auto_queue/activate_command.rs`
-- `src/services/auto_queue/cleanup_tasks.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`

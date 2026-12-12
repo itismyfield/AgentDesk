@@ -312,6 +312,7 @@ jobs:
               - 'src/services/dispatches/**'
               - 'src/services/krx_config_tests/**'
               - 'src/services/legacy_body_census/**'
+              - 'src/services/session_cleanup/run_cleanup/slots/slot_reset_host_pg_tests.rs'
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
               - 'src/services/session_forwarding/acp_cancel.rs'

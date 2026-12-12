@@ -88,7 +88,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 | 12 | turn_finalizer (DL host) | 6 | 1 (pub(crate) 1) | 0 | 가시성 변경 필요(최소: 1항목) | 항목: `src/services/discord/admin_host_guard.rs:438`(`tests` 모듈) · `super`: `src/services/discord/turn_finalizer/native_input_tests.rs:5066` |
 | 13 | herdr_terminate (DL host) | 19 | 8 (private 2, pub(crate) 2, pub(in discord) 2, …) | 0 | 가시성 변경 필요(소량) | 비공개 host: `src/lib.rs:336`(`krx_session_host_tests`) · pub(super): `src/services/discord/admin_host_guard.rs:97` |
 | 14 | queue_io (DL host) | 7 | 9 (pub(crate) 3, pub(in discord) 3, pub 2, private 1) | 0 | 가시성 변경 필요(소량) | 항목: `src/services/discord/agent_handoff.rs:507`(`start_agent_handoff_turn`) · `super`: `src/services/discord/queue_io/input_owner/claude_handoff/tests/custody_tests.rs:3` |
-| 15 | auto_queue (KE host) | 4 | 3 (private 1, pub(crate) 1, pub 1) | 0 | 가시성 변경 필요(최소) | 비공개 host: `src/lib.rs:308`(`ke_assembly_test_host`) · `super`: `src/services/auto_queue/cleanup_tasks_pg_tests.rs:5` |
+| 15 | auto_queue (KE host) | 4 | 3 (private 1, pub(crate) 1, pub 1) | 0 | 가시성 변경 필요(최소) | 비공개 host: `src/lib.rs:308`(`ke_assembly_test_host`) · `super`: `src/services/session_cleanup/run_cleanup/cleanup_tasks_pg_tests.rs:5` |
 
 **표 읽는 법:**
 - **루트 항목**에 다른 영역의 **시험 모듈**이 섞여 있다(예: `relay_e2e`, `admin_host_guard::tests`, `ke_engine_test_host`). 이는 비공개 `cfg(test)` 헬퍼 의존이다. 그 헬퍼를 함께 옮기거나 `test-support` 뒤에서 루트에 남겨 열어야 한다(§2.1 harness 규칙).

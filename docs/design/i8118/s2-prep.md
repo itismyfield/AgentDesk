@@ -168,8 +168,8 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E75 | 재시작 probe | `recovery_engine/tmux_probe.rs` (removed); `herdr_row_end.rs:78`; `herdr_reader.rs:189` | `hosted_provider` | provider 스위치만 | 채널 무관 | B | — |
 | E76 | thread_gc | `dispatched_sessions/hosted_cleanup/thread_gc.rs:50-96`; `src/db/dispatched_sessions/thread_gc.rs:55-75,92-118`; `migrations/postgres/0131_sessions_hosted_execution.sql:7` | `gc_stale_thread_sessions_retiring_pg` | tmux Missing ∧ deletable(NULL 또는 retired) | Bound/Pending 행은 지우지 않음 | B(Retired만 지움) | S2 `Gc` |
 | E77 | selector 지움 | `src/db/dispatched_sessions.rs,2123` | `clear_stale_session_id_pg`/`clear_session_id_by_key_pg` | 설정 채널 목록 vs 행 채널 | 행 모양에 따라 다름 | Q2(selector 출처) | 모델 밖 |
-| E78 | 슬롯 리셋 | `auto_queue/runtime.rs:389-392,498-507`(호출 `:248`; `dispatches/discord_delivery/transport.rs`의 `reset_stale_slot_thread_if_needed`; `orchestration.rs:758,775`; `auto_queue/control_routes.rs:65`) | `filter_safe_slot_thread_reset_targets` | `host_decision_for_rows` | Bound → Herdr → **건너뜀**, Pending → Hold → 건너뜀 | A?: Bound 자식 슬롯 회전(Q6) | S2 `SlotReset` |
-| E79 | 슬롯 리셋 | `auto_queue/runtime.rs:555-590` → `host_teardown_gate.rs:223` | `slot_thread_host_refusal` | keyed row gate | 행 기준 | B | S2 `SlotReset` |
+| E78 | 슬롯 리셋 | `session_cleanup/run_cleanup/slots.rs:440-445,556-565`(호출 `:307`; `dispatches/discord_delivery/transport.rs`의 `reset_stale_slot_thread_if_needed`; `orchestration.rs:758,775`; `auto_queue/control_routes.rs:65`) | `filter_safe_slot_thread_reset_targets` | `host_decision_for_rows` | Bound → Herdr → **건너뜀**, Pending → Hold → 건너뜀 | A?: Bound 자식 슬롯 회전(Q6) | S2 `SlotReset` |
+| E79 | 슬롯 리셋 | `session_cleanup/run_cleanup/slots.rs:612-653` → `host_teardown_gate.rs:223` | `slot_thread_host_refusal` | keyed row gate | 행 기준 | B | S2 `SlotReset` |
 | E80 | 출력 | `discord/tui_prompt_relay.rs:754` | `owner_channel_for_tmux_session` | `runs_herdr` | JUDGED | D | S1 `SyncRead` |
 | E81 | 출력 | `discord/tui_prompt_relay/synthetic_start/admission_fence.rs:168` | `read_current` | `current_execution_cached` | 미판정 → None | D | 〃 |
 | E82 | 출력 | `tui_prompt_dedupe/hosted_source.rs:63` | `herdr_evidence` | `runs_herdr` ∨ 목록 ∨ marker ∨ 행 | 보완됨 | B | — |
@@ -270,7 +270,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 - **Q6. 해제(liveness).**
   - idle 정리는 Herdr를 건너뛴다(`session_idle_cleanup.rs:75-81`).
   - thread_gc는 Legacy·Retired 행만 지운다(0131).
-  - 슬롯 리셋은 Bound 자식을 건너뛴다(`auto_queue/runtime.rs:498-507`).
+  - 슬롯 리셋은 Bound 자식을 건너뛴다(`session_cleanup/run_cleanup/slots.rs:556-565`).
   - 이대로 활성화하면 idle Herdr 자식 pane이 남고 슬롯 회전이 영구히 멈춘다(`S2NaiveAll` `EventuallyReleased`·`SlotRotates`).
   - idle 해제를 S2에서 할지, #7583 후속으로 넘기고 S2는 슬롯 리셋 경로만 열지 정해야 한다.
 - **Q7.** `host_decision.rs:200-202`의 `Observed::Nothing → Tmux`를 `next_host`에 연결할 때, 실행 없는 Herdr 부모 스레드에서 /restart·reset·locator(E51·E52·E66)가 어떻게 답하는가?

@@ -46,8 +46,6 @@ pub async fn clear_sessions_for_dispatches_pg(
     Ok(cleared_sessions)
 }
 
-/// Skip known foreign owners early; the session UPDATE also checks ownership
-/// so reassignment after this probe cannot clear the successor's sessions.
 pub async fn slot_taken_by_foreign_run_pg(
     pool: &PgPool,
     run_ids: &[String],

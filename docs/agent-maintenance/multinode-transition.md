@@ -552,7 +552,7 @@
   through `src/db/auto_queue/claim.rs` (`allocate_slot_for_group_agent_pg`) and
   release ownership through `src/db/auto_queue/slots.rs` (`release_run_slots_pg`);
   slot cleanup clears local runtime state through
-  `src/services/auto_queue/runtime.rs` (`clear_slot_sessions_pg`); #880 owns the missing
+  `src/services/session_cleanup/run_cleanup/slots.rs` (`clear_slot_sessions_pg`); #880 owns the missing
   resource-lock table and API.
 - Enablement condition: two workers contending for the same Unreal editor/test
   resource cannot run the exclusive phase concurrently.

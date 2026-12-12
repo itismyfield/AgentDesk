@@ -18,7 +18,7 @@
 | 3 | **확인.** implementation·review·rework 기본 전략은 `reset_provider_state=true`다. 새 자식이 Herdr로 판정되면 reset 가드가 거절하고, intake는 입력을 돌려준 뒤 `Executed`로 끝나 `for_turn`에 가지 않는다. I3 재사용 사전 판정은 counter-model provider 확정(`:788-797`) 전에 돈다 | I3 라우팅에서 **자식 ID·실행 provider·정규 owner를 먼저 고정**하고 원본 mailbox는 따로 유지한다. **확인된 vacant**(S2a 공통 관측의 확인된 실행 없음)에서 내부 provider reset은 fresh 의도로 처리하고 거절하지 않는다. 명시 tmux 재생성(`recreate_tmux`)과 live/미확인 대상은 기존 가드 또는 원본을 보존하는 typed 결과다. (수정 채택: vacant 판정은 S2a 공통 관측만 쓰고 Unknown은 Hold다) | `src/dispatch/dispatch_context.rs:205-212`; `discord/router/message_handler/intake_turn.rs:788-797,867-888`; `discord/admin_host_guard.rs:96-142`(`managed_reset_refusal` → `configured_refusal`); `intake_turn/adk_thread.rs:166-205` | S2c(관측 기반은 S2a-2) | T-S2-20(신규): 실제 I2/I3 기본 dispatch → tab 1·제출 1·tmux reset 0. 두 provider의 행이 다른 재사용 사례 포함. 뮤턴트 vacant reset 거절(모델 `MutW1ResetRefuses` → `NoInputRefused`·`FirstInputResolves` RED) |
 | 4 | **확인.** `create_checked`는 소유 기록 실패·cwd 불일치·두 번째 fence 거절·command 전송 결과(확정 미전송 포함)를 모두 `CreatedUnconfirmed`로 합친다. launch는 위치만 기록하고 실행 증거(`expected`)가 없다. 주기 복구는 unplaced만 다루고 `NeverStartedTerminate`는 `expected`를 요구한다 | `launch_host`가 command의 **확정 미전송**과 **전송 불명**을 구분해 보존한다. 확정 미전송: exact nonce·marker·root를 확인하고 잔재를 닫은 뒤 retire하고, 같은 원본을 재개한다(Q3 fresh successor 증거로 쓴다). 전송 불명: 기존 pane의 증거를 다시 확인한다. (수정 채택: 기존 채널 workspace 경로에도 생산 호출자가 있는 결함이라 **S2b**로 당긴다. S2c tab 경로는 같은 구분을 소비한다) | `session_host/herdr/launch_host.rs:625-655`(`unconfirmed(format!("command input: {other:?}"))` `:654`); `herdr_launch.rs:608-650`(위치 기록); `claude/herdr_turn/pending.rs:15-35`; `discord/herdr_terminate/never_started.rs:23-25` | S2b | T-S2-21(신규): create ACK → command 미전송 → 재시작, 그리고 명령은 실행됐지만 응답이 유실된 대조군. 생존 tab·최초 제출 각 1회. 뮤턴트 두 결과 합치기 |
 | 5 | **확인.** 사라진 pane retire와 root-replaced 정산은 relay가 시작한 rehydrate pass 안의 Herdr reconnect가 한다. w1 Q10은 relay spawn 앞에서 Bound 검증을 기다린다 | 부팅에서 **소비자 시작 전에 기존 종료 판정으로 끝난 행을 exact retire**하고, 남은 미확인은 그 owner에만 Hold를 게시한 뒤 소비자를 시작한다. 실제 Bound만 seed한다. 독립 부팅 복구를 새로 짓지 않고 기존 reconnect·종료 판정을 재사용한다 | `discord/runtime_bootstrap.rs:298-340`(native boot `:302` 뒤 relay spawn `:311`); `discord/tui_prompt_relay/rehydration.rs:270-274`; `discord/recovery_engine/herdr_reader.rs:273-304`(root replaced), `:436-470`(`retire::observed(.., Scope::Missing)`) | S2b | T-S2-9 개정: 옛 root 또는 사라진 pane을 가리키는 행과 정상 tmux 채널을 함께 부팅 → 정상 채널은 작업을 받고 미확인 자식에는 키·create 0. 뮤턴트 seed gate가 stale Bound를 기다림(모델 `MutW1BootGateBlocks` → `BootServesOthers` RED) |
-| 6 | **확인.** slot reset은 Discord archive(`:390`)를 DB 정산(`:391`)·map 해제보다 먼저 한다. 등록 runtime 경로의 `managed_reset_verdict`(`:511-519`)가 Retired를 거절한다. 종료 엔진은 `retire_confirmed`를 `settle_and_release`보다 먼저 기록한다. dispatch 재사용 실패·중복 스레드 archive는 슬롯 판정을 우회한다 | 슬롯 해제를 **하나의 해제 판정**으로 묶는다: exact 실행의 종료 + 정산 완료(`settle_and_release` 뒤 증거) + slot map 전이. archive는 그 판정이 확보된 뒤에만 한다. Herdr 해제 경로는 managed tmux·mailbox reset을 부르지 않는다. dispatch 재사용 실패·중복 archive 경로도 같은 판정을 거친다. `Retired` 상태만으로 정산 완료를 추정하지 않는다 | `auto_queue/runtime.rs:387-445`(archive `:390`), `:498-526`(`managed_reset_verdict`); `discord/herdr_terminate.rs:617-642`(`retire_confirmed` `:623`, `settle_and_release` `:630`); `dispatches/discord_delivery/orchestration.rs:847-904` | S2b | T-S2-8 개정: 자동·수동 reset과 dispatch 재사용 각각에 successor 설치, Retired CAS 직후 정산 지연, Discord 조회 실패를 넣어 기존 map·출력 보존과 archive 0회. 뮤턴트 archive를 판정 앞에 둠 / Herdr 해제에서 managed reset 호출 |
+| 6 | **확인.** slot reset은 Discord archive(`:443`)를 DB 정산(`:444`)·map 해제보다 먼저 한다. 등록 runtime 경로의 `managed_reset_verdict`(`:569-579`)가 Retired를 거절한다. 종료 엔진은 `retire_confirmed`를 `settle_and_release`보다 먼저 기록한다. dispatch 재사용 실패·중복 스레드 archive는 슬롯 판정을 우회한다 | 슬롯 해제를 **하나의 해제 판정**으로 묶는다: exact 실행의 종료 + 정산 완료(`settle_and_release` 뒤 증거) + slot map 전이. archive는 그 판정이 확보된 뒤에만 한다. Herdr 해제 경로는 managed tmux·mailbox reset을 부르지 않는다. dispatch 재사용 실패·중복 archive 경로도 같은 판정을 거친다. `Retired` 상태만으로 정산 완료를 추정하지 않는다 | `session_cleanup/run_cleanup/slots.rs:440-468`(archive `:443`), `:556-585`(`managed_reset_verdict`); `discord/herdr_terminate.rs:617-642`(`retire_confirmed` `:623`, `settle_and_release` `:630`); `dispatches/discord_delivery/orchestration.rs:847-904` | S2b | T-S2-8 개정: 자동·수동 reset과 dispatch 재사용 각각에 successor 설치, Retired CAS 직후 정산 지연, Discord 조회 실패를 넣어 기존 map·출력 보존과 archive 0회. 뮤턴트 archive를 판정 앞에 둠 / Herdr 해제에서 managed reset 호출 |
 | 7 | **확인.** restart는 mailbox를 가져오기만 하고, `Seed::of`는 V2 owner가 없으면 `"V2 not adopted"`로 실패한다. 기존 vacant 시험은 fixture에서 `install_owner`를 부른다. restart 경로에 `ingress::adopt` 호출이 없다 | restart gate 아래에서 **기존 local TUI `ingress::adopt`를 부른 뒤** 같은 deterministic seed를 접수한다 | `discord/commands/restart/herdr.rs:279-310`; `discord/queue_io/input_owner/restart_seed.rs:38-64`(`:56-58`); `discord/herdr_terminate/http_force_tests/restart_channel_tests.rs:838-866` | S2c | T-S2-22(신규): owner를 미리 설치하지 않은 rowless·FreshAfterKill 스레드에서 실제 `/restart`와 같은 명령 재생 → 원본·tab·제출 각 1. 뮤턴트 adopt 생략(모델 `MutW1RestartNoSeed` → `FirstInputResolves` RED). **T0 겹침**: 두 파일 모두 `refs/review/i8399-s3b2-w4` |
 | 8 | **확인.** `JUDGED`는 `BTreeMap<u64, bool>`, 곧 채널당 bool 하나다. 같은 스레드에 counter-model Codex 턴이 들어와 Tmux를 기록하면, watcher 없는 Claude prompt 경로(`owner_channel_for_tmux_session`의 `runs_herdr`)와 notice fence가 Claude Bound를 놓친다 | 현재 실행 캐시와 seed·무효화를 **(channel, provider, 정규 owner)**로 구분하고 해당 nonce의 변경만 반영한다. E80·E81·E85·E86(필요하면 E82·E83)에는 이미 가진 provider·source identity를 넘긴다 | `session_host/thread_host.rs:87-116`; `discord/tui_prompt_relay.rs:726-795`(`:754`); `tui_o/writer/input_notices/admission.rs:131-144` | **S2a**(S2a-2) | T-S2-23(신규): 같은 채널의 두 provider 행을 두 순서로 seed하고, Codex의 Tmux 판정·retire 뒤에도 Claude prompt·notice fence가 유지된다. 뮤턴트 채널 단위 bool 복원 |
 
@@ -112,7 +112,7 @@ S2는 Claude 자식의 부모 workspace 내 tab 배치, 첫 입력과 출력 보
 | 분할 | S2a: 현재 소비자·판정 정합 → S2b: 부팅·복구·해제 → S2c: tab 배치·첫 입력·활성화. 활성화는 S2c에만 둔다. |
 
 
-현재 코드에서 이 결정을 요구하는 지점은 turn_host.rs:219–243, host_decision.rs:197–204, herdr_reader.rs:207–218,363–366, session_idle_cleanup.rs:25–42,75–81, auto_queue/runtime.rs:498–507,555–590이다.
+현재 코드에서 이 결정을 요구하는 지점은 turn_host.rs:219–243, host_decision.rs:197–204, herdr_reader.rs:207–218,363–366, session_idle_cleanup.rs:25–42,75–81, session_cleanup/run_cleanup/slots.rs:556–565,612–653이다.
 
 2. Q1~Q16 답
 Q1. FreshAfterKill은 Herdr인가, tmux인가?
@@ -302,7 +302,7 @@ active turn·owner front·queued input·dispatch·active child 없음;
 
 슬롯이 직접 Bound pane을 종료하지 않는다. 주기 해제로 Retired가 된 뒤 다음 reset 시 회전한다.
 
-> **[w2-P1-6]** 슬롯 해제는 "exact 실행 종료 + 정산 완료(`settle_and_release` 뒤 증거) + slot map 전이"를 하나로 묶은 판정 뒤에만 archive한다(`auto_queue/runtime.rs:387-445`의 archive → DB 순서를 뒤집는다). Herdr 해제 경로는 `managed_reset_verdict`(`:511-519`)와 managed tmux·mailbox reset을 거치지 않는다. dispatch 재사용 실패·중복 archive(`dispatches/discord_delivery/orchestration.rs:847-904`)도 같은 판정을 쓴다. `Retired`만으로 정산 완료를 추정하지 않는다(종료 엔진은 retire를 정산보다 먼저 기록한다, `herdr_terminate.rs:623,630`).
+> **[w2-P1-6]** 슬롯 해제는 "exact 실행 종료 + 정산 완료(`settle_and_release` 뒤 증거) + slot map 전이"를 하나로 묶은 판정 뒤에만 archive한다(`session_cleanup/run_cleanup/slots.rs:440-468`의 archive → DB 순서를 뒤집는다). Herdr 해제 경로는 `managed_reset_verdict`(`:569-579`)와 managed tmux·mailbox reset을 거치지 않는다. dispatch 재사용 실패·중복 archive(`dispatches/discord_delivery/orchestration.rs:847-904`)도 같은 판정을 쓴다. `Retired`만으로 정산 완료를 추정하지 않는다(종료 엔진은 retire를 정산보다 먼저 기록한다, `herdr_terminate.rs:623,630`).
 
 | 실제 상태 | 슬롯 처리 |
 |---|---|
@@ -545,11 +545,11 @@ tab 배치만 먼저 착지시키지 않는다. S2a·S2b는 기존 생산 소비
 | C8 | 원본 identity별 첫 payload는 최대 1회. 불명 전송은 자동 재제출하지 않는다. | owner v2 attempt/retained, Q12 좌표 |
 | C9 | 부팅 후 Bound를 처음 읽는 D 소비자보다 관계 복원·seed가 앞선다. | runtime_bootstrap.rs:302–340, o_writer_host.rs:523–562 — [w2-P1-5] 끝난 것이 확인된 행은 소비자 앞에서 exact retire, 미확인은 owner 단위 Hold. 전체 부팅을 막지 않는다. |
 | C10 | 자동 idle 종료는 새 입력과 경합하면 중단하며 정확한 자식 nonce만 종료한다. | herdr_terminate.rs:498–581,617–642, 신규 idle.rs |
-| C11 | 슬롯의 해제 가능성은 미래 호스트와 별개다. Retired 정산은 successor를 수정하지 않는다. | auto_queue/runtime.rs:176–191,498–590 — [w2-P1-6] 해제 판정(종료 + 정산 완료 + map 전이) 뒤에만 archive. |
+| C11 | 슬롯의 해제 가능성은 미래 호스트와 별개다. Retired 정산은 successor를 수정하지 않는다. | session_cleanup/run_cleanup/slots.rs:239–253,556–565,612–653 — [w2-P1-6] 해제 판정(종료 + 정산 완료 + map 전이) 뒤에만 archive. |
 | C12 | 부모 endpoint를 상속해도 custody·consent intent·HostedOwner identity는 바꾸지 않는다. | herdr_consent/admission.rs, intake_turn/adk_thread.rs |
 | L1 | 지원되는 입력에서 부모·admission·O 준비가 회복되면 첫 입력이 진행된다. | configured_plan, owner wait, Pending attach |
 | L2 | 종료가 허가되고 idle·증거 조건이 지속되면 자식은 Retired에 도달한다. | 기존 주기 pass → 신규 idle 종료 |
-| L3 | L2 뒤 슬롯 reset이 공정하게 실행되면 슬롯 binding이 해제된다. | auto_queue/runtime.rs:387–414 |
+| L3 | L2 뒤 슬롯 reset이 공정하게 실행되면 슬롯 binding이 해제된다. | session_cleanup/run_cleanup/slots.rs:440–468 |
 
 
 C7의 구현에서는 첫 키 직전 body fence/source authority 아래 관계·owner·root·native ID·nonce·source policy와 이전 출력 정산을 다시 확인한다. 예약 실패는 키 0회, 원본 보존이다.
@@ -652,7 +652,7 @@ E65~E93 — 정리·복구·출력·배치
 | E75 | hosted_provider 소비자 | 남김. provider switch 의미 유지 |
 | E76 | hosted thread GC·migration 0131 | 남김. Legacy/Retired만 삭제, live Pending/Bound 보존 |
 | E77 | src/db/dispatched_sessions.rs (`clear_session_id_by_key_pg`) | 남김. 기존 Legacy selector 삭제 의미; 조회 정본은 Q2에서 확장 |
-| E78 | auto_queue/runtime.rs:498–507 | 바꿈. future-host가 아닌 actual-release clearance — [w2-P1-6] 해제 판정 뒤 archive. |
+| E78 | session_cleanup/run_cleanup/slots.rs:556–565 | 바꿈. future-host가 아닌 actual-release clearance — [w2-P1-6] 해제 판정 뒤 archive. |
 | E79 | 같은 파일 :555–590 | 바꿈. Retired 전용 exact 정산, Legacy gate 유지 — [w2-P1-6] `managed_reset_verdict` 분기 포함. |
 | E80 | tui_prompt_relay.rs:754 | 남김. boot seed 이후 current 소비 — [w2-P1-8] provider·source identity를 넘겨 provider별 현재 실행 조회. |
 | E81 | synthetic_start/admission_fence.rs:168 | 남김. boot gate·source 보호 아래 동작 — [w2-P1-8] 같음. |
@@ -682,7 +682,7 @@ E1~E93 모두 처분했다. S4로 남기는 것은 E20·E87의 Codex 신규 자�
 |---|---|---|---|---|
 | 1 | S2a 첫 커밋 | clear_teardown.rs, resume_fence.rs, turn_host.rs, effort.rs, tui_passthrough.rs | 5파일, +70~120 | 요청된 세 수리와 필수 뮤턴트 |
 | 2 | S2a 나머지: 현재 소비자·판정 정합 | DB hosted_execution.rs; thread_host.rs, host_decision.rs; 신규 session_host/thread_launch.rs; typed 생성 gate와 기존 Claude/Codex 호출부; channel_policy.rs, children.rs, cutover.rs; 공통 consent endpoint | 첫 커밋 포함 약 22~26파일, +350~600 | 현재 관측을 공통화. 새 fresh 분기는 아직 켜지 않음 |
-| 3 | S2b: 부팅·복구·해제 | runtime_bootstrap.rs, runtime_bootstrap/o_writer_host.rs; herdr_reader.rs, 신규 herdr_reader/thread_lifecycle.rs; herdr_source.rs; herdr_terminate.rs, 신규 herdr_terminate/idle.rs; auto_queue/runtime.rs; 필요한 DB 후보 조회 | 약 9~12파일, +350~600 | 실제 시작 gate와 주기 생산 caller에 연결. 신규 활성화 없음 |
+| 3 | S2b: 부팅·복구·해제 | runtime_bootstrap.rs, runtime_bootstrap/o_writer_host.rs; herdr_reader.rs, 신규 herdr_reader/thread_lifecycle.rs; herdr_source.rs; herdr_terminate.rs, 신규 herdr_terminate/idle.rs; session_cleanup/run_cleanup/slots.rs; 필요한 DB 후보 조회 | 약 9~12파일, +350~600 | 실제 시작 gate와 주기 생산 caller에 연결. 신규 활성화 없음 |
 | 4 | S2c: 배치·첫 입력·활성화 | turn_host/`thread_launch`; herdr_launch.rs, prepared.rs, policy.rs, unplaced.rs; Herdr model.rs, contract.rs, launch_host.rs; herdr_gate residue 추출; Claude herdr_turn·`handoff`·`pending`·`first_input`; claude_thread.rs; 두 dispatch/handoff 전달부; redirect·headless admission | 약 25~29파일, +650~1100 | tab create부터 새 fresh 판정까지 원자 착지. 유일한 활성화 조각 |
 
 

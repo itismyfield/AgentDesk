@@ -1,7 +1,5 @@
 use sqlx::{PgPool, Postgres, Transaction};
 
-/// Open and commit a transaction around the shared rollback body for an outbox
-/// card. Only Some generation tokens are permitted to reach this wrapper.
 pub(super) async fn perform_card_rollback_on_pg(
     pool: &PgPool,
     card_id: &str,
@@ -18,13 +16,6 @@ pub(super) async fn perform_card_rollback_on_pg(
         .map_err(|error| format!("commit card rollback for {card_id}: {error}"))
 }
 
-/// Apply the complete card rollback inside the caller's transaction.
-///
-/// The cancel path uses this directly for a NULL generation, while the outbox
-/// wrapper uses it for a replay-safe Some generation. Keeping the status and
-/// generation guards, active-dispatch check, state transition, review/clock/PM
-/// reset, audit, and worktree scrub in this single body prevents the two paths
-/// from drifting.
 pub(crate) async fn perform_card_rollback_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     card_id: &str,
@@ -47,8 +38,6 @@ pub(crate) async fn perform_card_rollback_on_tx(
         return Ok(());
     }
 
-    // A Some token that already rolled back now sees NULL and self-invalidates;
-    // any other mismatch skips without claiming what lifecycle produced it.
     if expected_dispatch_id != current_dispatch_id.as_deref() {
         return Ok(());
     }
@@ -65,8 +54,6 @@ pub(crate) async fn perform_card_rollback_on_tx(
     .await
     .map_err(|error| format!("check active dispatches for card {card_id}: {error}"))?;
     if has_active_dispatch {
-        // Quiet permanent give-up: the outbox caller treats this as success and
-        // deletes the row, so this card rollback receives no retry.
         return Ok(());
     }
 

@@ -48,7 +48,7 @@
 | F28 | Codex absence 분류가 생성 gate bool을 쓴다(E20) | `discord/codex_absence.rs:28-48` | 확인 | — |
 | F29 | 부모 Bound는 동의 proof를 생략한다(Q15) | `discord/router/herdr_consent/admission.rs:150-159` | 확인 | S2c(redirect) 범위 |
 | F30 | 자식 입력 동의는 `relation` Child면 부모 endpoint + `input_runs_herdr`(E33) | `herdr_consent/admission.rs:36-50` | 확인 | — |
-| F31 | 슬롯 후단 gate는 확정 legacy 행만 통과시킨다(E79, S2b) | `auto_queue/runtime.rs:553-595` → `discord/host_teardown_gate.rs:223-251` | 확인 | S2b 범위. 모델 근거로만 썼다 |
+| F31 | 슬롯 후단 gate는 확정 legacy 행만 통과시킨다(E79, S2b) | `session_cleanup/run_cleanup/slots.rs:612-653` → `discord/host_teardown_gate.rs:223-251` | 확인 | S2b 범위. 모델 근거로만 썼다 |
 | F32 | ordinary fresh는 owner WRITER_HELD로 기다린다(Q3) | `discord/router/message_handler/provider_dispatch/owner_input.rs:192-224` | 확인 | 모델 `OrdinaryReady` 근거 |
 | F33 | Bind는 source·nonce 확인 뒤 `bind_pg`(C6) | `discord/tui_prompt_relay/herdr_source.rs:185,267` | 확인 | S2b·S2c 범위. 모델 근거 |
 | F34 | 재생 불명은 Unconfirmed로 보관된다(Q12) | `turn_orchestrator/queued_head/v2/retained.rs:77` | 확인 | 모델 `Restart2` 근거 |
