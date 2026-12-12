@@ -503,6 +503,40 @@ fn format_duration(duration_seconds: Option<i64>) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shared_pg_bridge_preserves_factory_error_pg() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+        let definitions = |source: &str| {
+            source
+                .lines()
+                .take_while(|line| *line != "#[cfg(test)]")
+                .filter(|line| line.contains("fn run_async_bridge_pg<"))
+                .count()
+        };
+        let local_definitions = [
+            include_str!("../engine/ops/auto_queue_ops.rs"),
+            include_str!("../engine/ops/db_ops.rs"),
+            include_str!("../engine/ops/dm_reply_ops.rs"),
+            include_str!("../engine/ops/kanban_ops.rs"),
+            include_str!("retrospectives.rs"),
+        ]
+        .into_iter()
+        .map(definitions)
+        .sum::<usize>();
+        assert_eq!(local_definitions, 0);
+        assert_eq!(definitions(include_str!("../utils/async_bridge.rs")), 1);
+
+        let options = PgConnectOptions::new().host("127.0.0.1").port(1);
+        let pool = PgPoolOptions::new().connect_lazy_with(options);
+        let result: Result<(), String> = tokio::spawn(async move {
+            run_async_bridge_pg(&pool, |_| async { Err(" 회고 실패\n".to_owned()) })
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, Err(" 회고 실패\n".to_owned()));
+    }
+
     #[test]
     fn reports_and_memento_share_whitespace_normalization() {
         assert_eq!(
