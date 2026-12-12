@@ -263,18 +263,18 @@ def audit(root: Path) -> tuple[list[str], int, list[str]]:
     errors, dynamic = [], []
     candidates = 0
     for path, text in sources.items():
-        constants = set(re.findall(rf"\bconst\s+(\w+)\s*:[^;=]+=\s*{ROOT}\s*;", text))
-        constants.add("AGENTDESK_ROOT_DIR_ENV")
-        keys = re.findall(r"\b(?:std::)?env::(?:set_var|remove_var)\s*\(\s*([^,)]*)", text)
-        direct = any(key.strip() == ROOT or key.strip() in constants for key in keys)
-        dynamic_key = any(
-            key.strip() not in ("__LITERAL__", ROOT, TEST_SUPPORT_FEATURE) and key.strip() not in constants
-            for key in keys
-        )
-        root_evidence = ROOT in text or "AGENTDESK_ROOT_DIR_ENV" in text
-        if dynamic_key and not root_evidence:
-            dynamic.append(str(path))
-        direct |= dynamic_key and root_evidence
+        direct = False
+        if "env::set_var" in text or "env::remove_var" in text:
+            root_keys = set(re.findall(rf"\bconst\s+(\w+)\s*:[^;=]+=\s*{ROOT}\s*;", text))
+            root_keys.update((ROOT, "AGENTDESK_ROOT_DIR_ENV"))
+            keys = re.findall(r"\b(?:std::)?env::(?:set_var|remove_var)\s*\(\s*([^,)]*)", text)
+            writes = {key.strip() for key in keys}
+            direct = bool(writes & root_keys)
+            if writes - root_keys - {"__LITERAL__", TEST_SUPPORT_FEATURE}:
+                if ROOT in text or "AGENTDESK_ROOT_DIR_ENV" in text:
+                    direct = True
+                else:
+                    dynamic.append(str(path))
         references = calls(path, text) if direct or "TestRuntimeRootGuard" in text or "TestEnvVarGuard" in text or "set_agentdesk_root_for_test" in text or "after_shared_test_env_lock" in text else []
         borrowed = bool(re.search(r"\b(?:set_path|set_value|capture)_after_shared_test_env_lock\b", text)) or any(
             "after_shared_test_env_lock" in name for name in references

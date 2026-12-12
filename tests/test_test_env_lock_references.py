@@ -109,6 +109,23 @@ class FileReferencePolicy(unittest.TestCase):
     def test_borrowed_after_helper_is_not_an_owner(self):
         self.check(BORROWED, False)
 
+    def test_borrowed_only_skips_write_scans_but_still_requires_owner(self):
+        self.write("src/borrowed.rs", BORROWED)
+        self.write("src/constant.rs", 'const KEY: &str = "AGENTDESK_ROOT_DIR"; env::remove_var(KEY);')
+        self.write("src/dynamic.rs", "std::env::set_var(name, value);")
+        borrowed = rust_text(BORROWED)
+        with mock.patch.object(checker.re, "findall", wraps=checker.re.findall) as findall:
+            errors, _, dynamic = audit(self.root)
+
+        self.assertEqual(len(errors), 2)
+        self.assertIn("UNKNOWN src/borrowed.rs:", errors[0])
+        self.assertIn("UNKNOWN src/constant.rs:", errors[1])
+        self.assertEqual(dynamic, ["src/dynamic.rs"])
+        scans = [pattern for pattern, text in (call.args for call in findall.call_args_list)
+                 if text == borrowed]
+        self.assertEqual((sum(r"\bconst" in p for p in scans),
+                          sum("set_var|remove_var" in p for p in scans)), (0, 0))
+
     def test_removing_last_owner_turns_file_red(self):
         self.check(RAW + WRITE, True)
         self.check(WRITE, False)
