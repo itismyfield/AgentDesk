@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -16,7 +17,16 @@ MANIFEST = ROOT / 'docs/e2e-continuous/bundles.schema1.json'
 REGENERATE = 'python3 scripts/e2e/generate_continuous_catalog.py --write'
 
 
-def validate(plan, root=ROOT):
+def read_sources(root):
+    sources = {}
+    for path in (root / 'tests/e2e/tui_relay/scenarios').glob('*.yaml'):
+        raw = path.read_bytes()
+        scenario = yaml.safe_load(raw)
+        sources[scenario['id']] = (path, scenario, hashlib.sha256(raw).hexdigest())
+    return sources
+
+
+def validate(plan, root=ROOT, sources=None):
     def require(condition, reason):
         if not condition:
             raise ValueError(reason)
@@ -34,15 +44,13 @@ def validate(plan, root=ROOT):
         require(bundle['measured'] == dict(runs=0, elapsed_s=None, native_turns=None, tokens=None),
                 'zero samples cannot imply zero cost or a measured run')
     catalog = plan['scenario_catalog']
-    sources = {}
-    for path in (root / 'tests/e2e/tui_relay/scenarios').glob('*.yaml'):
-        scenario = yaml.safe_load(path.read_text())
-        sources[scenario['id']] = (path, scenario)
+    if sources is None:
+        sources = read_sources(root)
     require(set(catalog) == set(sources), f'catalog differs from active YAML inventory; run {REGENERATE}')
-    for key, (path, scenario) in sources.items():
+    for key, (path, scenario, digest) in sources.items():
         entry = catalog[key]
         require(entry['path'] == str(path.relative_to(root)), f'wrong scenario path; run {REGENERATE}')
-        require(entry['sha256'] == hashlib.sha256(path.read_bytes()).hexdigest(), f'YAML drift; run {REGENERATE}')
+        require(entry['sha256'] == digest, f'YAML drift; run {REGENERATE}')
         require(entry['cells'] == scenario['cells'], f'unsupported cell declared; run {REGENERATE}')
         require(entry['coverage_class'] == scenario['coverage_class'], f'coverage reclassified; run {REGENERATE}')
     full = plan['bundles']['F']
@@ -134,8 +142,20 @@ class ContinuousManifestTests(unittest.TestCase):
                        coverage_scenario='R-inject-managed',
                        operations=['inject_before_turn_end', 'injection_latency', 'exactly_once'],
                        preconditions=['managed_active_claim_or_inflight', 'human_branch_entered'])
-        for change in ('missing_control', 'missing_rotation', 'missing_full', 'native_accounting',
-                       'native_basis', 'native_regression', 'duplicate_full', 'missing_busy_discriminator'):
+        reasons = {
+            'missing_control': 'missing managed control',
+            'missing_rotation': 'managed control assignment drift',
+            'missing_full': 'managed control assignment drift',
+            'native_accounting': 'managed control merged with native result',
+            'native_basis': 'managed control merged with native result',
+            'native_regression': 'control merged into native regressions',
+            'duplicate_full': 'managed control assignment drift',
+            'missing_busy_discriminator': 'result key merges distinct cohorts',
+        }
+        count = len(list((self.root / 'tests/e2e/tui_relay/scenarios').glob('*.yaml')))
+        loaded = self.enterContext(mock.patch.object(yaml, 'safe_load', wraps=yaml.safe_load))
+        sources = read_sources(self.root)
+        for change, reason in reasons.items():
             with self.subTest(change=change):
                 plan = copy.deepcopy(self.plan)
                 plan['control_occurrences'] = {'R-inject-managed': copy.deepcopy(control)}
@@ -159,8 +179,9 @@ class ContinuousManifestTests(unittest.TestCase):
                     plan['bundles']['F']['control_occurrences'].append('R-inject-managed')
                 else:
                     plan['execution_contract']['occurrence_key_fields'].remove('busy_basis')
-                with self.assertRaises(ValueError):
-                    validate(plan, self.root)
+                with self.assertRaisesRegex(ValueError, reason):
+                    validate(plan, self.root, sources)
+        self.assertEqual(loaded.call_count, count)
 
     def test_mutant_rejects_missing_witness_pass_contract(self):
         plan = copy.deepcopy(self.plan)
@@ -187,12 +208,13 @@ class ContinuousManifestTests(unittest.TestCase):
             validate(isolated, self.root)
 
     def test_mutants_reject_omission_duplicate_and_fixture_in_live(self):
+        sources = read_sources(self.root)
         for bad_ids in ([], ['E-50', 'E-51', 'E-11', 'E-13', 'E-36', 'E-1'],
                         ['E-50', 'E-51', 'E-11', 'E-13', 'E-24']):
             plan = copy.deepcopy(self.plan)
             plan['bundles']['F']['additional_scenarios'] = bad_ids
-            with self.assertRaises(ValueError):
-                validate(plan, self.root)
+            with self.assertRaisesRegex(ValueError, 'full bundle loses or repeats live scenarios'):
+                validate(plan, self.root, sources)
 
     def test_mutants_reject_deploy_hold_and_fixture_core(self):
         plan = copy.deepcopy(self.plan)
