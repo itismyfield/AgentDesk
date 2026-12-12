@@ -1,8 +1,18 @@
 //! Production code must not discard a sqlx result inside a transaction: a failed statement
 //! aborts it, and COMMIT then rolls back while sqlx still returns `Ok`.
 
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::test_support::rust_code_mask;
 use regex::Regex;
+use sqlx::AssertSqlSafe;
 use std::path::{Path, PathBuf};
+
+const SQL_CALL: &str =
+    r"\bsqlx::(?:query|query_as|query_scalar|query_with|query_as_with|query_scalar_with|raw_sql)\b";
+const UNTYPED_PARAMETER: [&str; 3] = ["42P08", "42P18", "42725"];
+const PREPARABLE: [&str; 7] = [
+    "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "VALUES", "MERGE",
+];
 
 #[test]
 fn transaction_statements_never_discard_their_result() {
@@ -34,7 +44,7 @@ fn transaction_statements_never_discard_their_result() {
     );
 }
 
-pub(super) fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
+fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read source dir") {
         let path = entry.expect("source dir entry").path();
         if path.is_dir() {
@@ -46,7 +56,7 @@ pub(super) fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 /// Whole-file test modules by naming convention; inline `#[cfg(test)]` code is blanked instead.
-pub(super) fn is_test_file(path: &Path) -> bool {
+fn is_test_file(path: &Path) -> bool {
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
@@ -63,7 +73,7 @@ pub(super) fn is_test_file(path: &Path) -> bool {
 
 /// Blanks `#[cfg(test)]` items (rustfmt layout: a braced item closes at its own indent) and
 /// keeps line numbers.
-pub(super) fn production_text(text: &str) -> String {
+fn production_text(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let indent = |line: &str| line.len() - line.trim_start().len();
     let mut keep = vec![true; lines.len()];
@@ -94,4 +104,157 @@ pub(super) fn production_text(text: &str) -> String {
         .map(|(line, keep)| if keep { *line } else { "" })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+struct StaticSql {
+    site: String,
+    sql: String,
+}
+
+fn static_sql(text: &str, file: &str, call: &Regex, out: &mut Vec<StaticSql>) -> usize {
+    let code = rust_code_mask(text).unwrap_or_else(|error| panic!("{file}: {error}"));
+    let mut dynamic = 0;
+    for found in call.find_iter(&code) {
+        let mut cursor = found.end();
+        if code[cursor..].starts_with("::<") {
+            let mut depth = 0usize;
+            for (offset, byte) in code.bytes().enumerate().skip(cursor + 2) {
+                match byte {
+                    b'<' => depth += 1,
+                    b'>' => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    cursor = offset + 1;
+                    break;
+                }
+            }
+        }
+        let Some(open) = code[cursor..].strip_prefix('(').map(|_| cursor + 1) else {
+            continue;
+        };
+        let start = open + text[open..].len() - text[open..].trim_start().len();
+        let end = start + code[start..].len() - code[start..].trim_start().len();
+        let literal = text[start..end].trim_end();
+        match literal_value(literal).filter(|_| code[end..].starts_with([',', ')'])) {
+            Some(sql) => out.push(StaticSql {
+                site: format!("{file}:{}", text[..start].matches('\n').count() + 1),
+                sql,
+            }),
+            None => dynamic += 1,
+        }
+    }
+    dynamic
+}
+
+fn literal_value(literal: &str) -> Option<String> {
+    if let Some(raw) = literal.strip_prefix('r') {
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        return raw
+            .get(hashes + 1..raw.len().checked_sub(hashes + 1)?)
+            .map(str::to_string);
+    }
+    let mut chars = literal
+        .strip_prefix('"')?
+        .strip_suffix('"')?
+        .chars()
+        .peekable();
+    let mut out = String::new();
+    while let Some(next) = chars.next() {
+        if next != '\\' {
+            out.push(next);
+            continue;
+        }
+        match chars.next()? {
+            '\n' => while chars.next_if(|c| c.is_whitespace()).is_some() {},
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            escaped @ ('\\' | '"' | '\'') => out.push(escaped),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn preparable(sql: &str) -> bool {
+    let body = sql
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let keyword = body
+        .trim_start_matches('(')
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    PREPARABLE.contains(&keyword.as_str()) && !body.trim_end_matches(';').contains(';')
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rust_sql_prepares_against_migrated_schema_pg() {
+    let repo = Path::new(crate::runtime_layout::REPO_ROOT);
+    let mut files = Vec::new();
+    collect_rs_files(&repo.join("src"), &mut files);
+    files.sort();
+    let call = Regex::new(SQL_CALL).expect("sql call regex");
+    let mut statements = Vec::new();
+    let mut dynamic = 0;
+    for path in files.iter().filter(|path| !is_test_file(path)) {
+        let text = production_text(&std::fs::read_to_string(path).expect("read Rust source"));
+        let rel = path.strip_prefix(repo).expect("repo-relative path");
+        dynamic += static_sql(&text, &rel.to_string_lossy(), &call, &mut statements);
+    }
+    let test_db = TestPostgresDb::create().await;
+    let pool = test_db.connect_and_migrate().await;
+    let mut conn = pool.acquire().await.expect("acquire probe connection");
+    let (mut prepared, mut skipped, mut untyped) = (0usize, 0usize, 0usize);
+    let mut failures = Vec::new();
+    for statement in statements.iter().filter(|statement| {
+        let keep = preparable(&statement.sql);
+        skipped += usize::from(!keep);
+        keep
+    }) {
+        let probe = format!("PREPARE adk_rust_sql_probe AS {}", statement.sql);
+        match sqlx::raw_sql(AssertSqlSafe(probe))
+            .execute(&mut *conn)
+            .await
+        {
+            Ok(_) => {
+                prepared += 1;
+                sqlx::raw_sql("DEALLOCATE adk_rust_sql_probe")
+                    .execute(&mut *conn)
+                    .await
+                    .expect("deallocate rust sql probe");
+            }
+            Err(error)
+                if error
+                    .as_database_error()
+                    .and_then(|db| db.code())
+                    .is_some_and(|code| UNTYPED_PARAMETER.contains(&code.as_ref())) =>
+            {
+                untyped += 1
+            }
+            Err(error) => failures.push(format!("{}: {error}", statement.site)),
+        }
+    }
+    drop(conn);
+    pool.close().await;
+    test_db.drop().await;
+
+    println!(
+        "rust sql probe: prepared={prepared} skipped_kind={skipped} untyped={untyped} dynamic={dynamic} failed={}",
+        failures.len()
+    );
+    assert!(
+        prepared >= 1846,
+        "prepared only {prepared} Rust SQL statements"
+    );
+    assert!(
+        failures.is_empty(),
+        "Rust SQL that does not PREPARE on the migrated schema:\n{}",
+        failures.join("\n")
+    );
 }
