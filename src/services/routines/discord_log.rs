@@ -378,23 +378,43 @@ impl RoutineDiscordLogger {
             }
         }
 
-        let target = match resolve_agent_channel_target(&self.pool, agent_id).await {
-            Ok(target) => target,
-            Err(error) => {
-                return Err(error);
-            }
-        };
+        self.resolve_primary_log_target(agent_id).await.map(Some)
+    }
 
-        let bot = match resolve_agent_log_bot(&self.pool, self.bot_http.as_deref(), agent_id).await
-        {
-            Ok(bot) => bot,
-            Err(error) => {
-                tracing::warn!("routine log bot resolution failed for {agent_id}: {error}");
-                return Err(error);
-            }
-        };
-
-        Ok(Some(RoutineLogTarget { target, bot }))
+    async fn resolve_primary_log_target(&self, agent_id: &str) -> Result<RoutineLogTarget, String> {
+        let bindings = crate::db::agents::load_agent_channel_bindings_pg(&self.pool, agent_id)
+            .await
+            .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
+            .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
+        let primary_channel = bindings
+            .primary_channel()
+            .ok_or_else(|| format!("agent {agent_id} has no primary channel for routine log"))?;
+        let channel_id = crate::config::resolve_channel_alias(&primary_channel)
+            .or_else(|| primary_channel.parse::<u64>().ok())
+            .ok_or_else(|| {
+                format!(
+                    "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
+                )
+            })?;
+        let provider = bindings.resolved_primary_provider_kind();
+        if provider.is_none() {
+            tracing::warn!(
+                "agent {agent_id} has no primary provider for routine log; trying fallback bots"
+            );
+        }
+        let candidates = routine_log_bot_candidates(
+            provider.as_ref().map(|provider| provider.as_str()),
+            Some(agent_id),
+        );
+        let bot = resolve_available_log_bot(self.bot_http.as_deref(), &candidates)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!("routine log bot resolution failed for {agent_id}: {error}")
+            })?;
+        Ok(RoutineLogTarget {
+            target: format!("channel:{channel_id}"),
+            bot,
+        })
     }
 
     async fn send_or_edit_run_log(
@@ -805,53 +825,6 @@ pub(crate) const STALE_PAUSED_REASON_CODE: &str = "routine_paused_stale";
 
 pub(crate) fn stale_paused_session_key(routine_id: &str) -> String {
     format!("routine:{routine_id}:paused_stale")
-}
-
-async fn resolve_agent_channel_target(pool: &PgPool, agent_id: &str) -> Result<String, String> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id)
-        .await
-        .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
-        .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
-    let primary_channel = bindings
-        .primary_channel()
-        .ok_or_else(|| format!("agent {agent_id} has no primary channel for routine log"))?;
-    let channel_id = crate::config::resolve_channel_alias(&primary_channel)
-        .or_else(|| primary_channel.parse::<u64>().ok())
-        .ok_or_else(|| {
-            format!(
-                "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
-            )
-        })?;
-    Ok(format!("channel:{channel_id}"))
-}
-
-async fn resolve_agent_provider_bot(pool: &PgPool, agent_id: &str) -> Result<String, String> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id)
-        .await
-        .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
-        .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
-    bindings
-        .resolved_primary_provider_kind()
-        .map(|provider| provider.as_str().to_string())
-        .ok_or_else(|| format!("agent {agent_id} has no primary provider for routine log"))
-}
-
-async fn resolve_agent_log_bot(
-    pool: &PgPool,
-    bot_http: Option<&dyn RoutineBotHttpPort>,
-    agent_id: &str,
-) -> Result<String, String> {
-    let provider_bot = match resolve_agent_provider_bot(pool, agent_id).await {
-        Ok(bot) => Some(bot),
-        Err(error) => {
-            tracing::warn!(
-                "routine log provider bot lookup failed for {agent_id}: {error}; trying fallback bots"
-            );
-            None
-        }
-    };
-    let candidates = routine_log_bot_candidates(provider_bot.as_deref(), Some(agent_id));
-    resolve_available_log_bot(bot_http, &candidates).await
 }
 
 async fn resolve_available_log_bot(
@@ -1555,5 +1528,61 @@ mod tests {
     fn checkpoint_state_summary_empty_checkpoint() {
         let cp = serde_json::json!({});
         assert_eq!(checkpoint_state_summary(&cp), "비어 있음");
+    }
+
+    struct AgentBindingSelects(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AgentBindingSelects {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = String::new();
+            event.record(
+                &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    fields.push_str(&format!("{value:?}"));
+                },
+            );
+            if event.metadata().target() == "sqlx::query" && fields.contains("discord_channel_cdx")
+            {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn primary_channel_log_target_reads_agent_bindings_once_pg() {
+        use tracing::instrument::WithSubscriber as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cdx)
+             VALUES ('log-agent', 'log agent', 'codex', '6552001', '6552002')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+        let selects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        crate::logging::test_capture::pin_callsite_interest();
+
+        let target = logger
+            .resolve_routine_log_target(None, "routine-1", "Routine", Some("log-agent"), None)
+            .with_subscriber(
+                tracing_subscriber::registry().with(AgentBindingSelects(selects.clone())),
+            )
+            .await;
+        pool.close().await;
+        db.drop().await;
+
+        let target = target.unwrap().unwrap();
+        assert_eq!(
+            (target.target.as_str(), target.bot.as_str()),
+            ("channel:6552002", "codex")
+        );
+        assert_eq!(selects.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }
