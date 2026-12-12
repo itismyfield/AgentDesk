@@ -20,6 +20,7 @@ import nextest_ci as nextest
 PR_WORKFLOW = ".github/workflows/ci-pr.yml"
 MAIN_WORKFLOW = ".github/workflows/ci-main.yml"
 PROOF_PREFIX = "nextest-reuse-"
+CENSUS_KINDS = ("evidence", "identity")
 PROTECTED_PATHS = (".github", ".cargo", ".config", "scripts", "build.rs")
 MAX_ZIP_BYTES = 32 * 1024 * 1024
 MAX_EXPANDED_BYTES = 4 * MAX_ZIP_BYTES
@@ -211,11 +212,39 @@ def lookup_pr(repo, sha):
     return hit
 
 
-def publish_baseline(destination, sha, tree, plan, results):
+def source_census(repo, run):
+    name = f"legacy-body-census-test-evidence-{run['run_attempt']}"
+    try:
+        found = [artifact for artifact in api(repo, f"actions/runs/{run['id']}/artifacts?name={name}")["artifacts"]
+                 if artifact.get("name") == name and artifact.get("expired") is False]
+        require(len(found) == 1 and valid_id(found[0]["id"])
+                and 0 < found[0]["size_in_bytes"] <= MAX_ZIP_BYTES, "census evidence artifact unavailable")
+        data = api_bytes(repo, f"actions/artifacts/{found[0]['id']}/zip")
+        require(found[0]["digest"] == f"sha256:{hashlib.sha256(data).hexdigest()}", "census evidence digest differs")
+        with ZipFile(BytesIO(data)) as bundle:
+            return {kind: json.loads(bundle.read(f"legacy_body_census-test-{kind}.json")) for kind in CENSUS_KINDS}
+    except MISS as exc:
+        print(f"Census evidence from run {run['id']} not carried: {exc}")
+        return None
+
+
+def rebind_census(census, sha, origin, scratch):
+    if not census or any(doc.get("build_sha") != origin["sha"] or doc.get("ci_run_id") != str(origin["run_id"])
+                         for doc in census.values()):
+        return None
+    for kind, doc in census.items():
+        doc.update(build_sha=sha, ci_run_id=os.environ["GITHUB_RUN_ID"], reused_from=origin)
+        (scratch / f"legacy_body_census-test-{kind}.json").write_text(json.dumps(doc, sort_keys=True) + "\n")
+    return scratch
+
+
+def publish_baseline(destination, sha, tree, plan, results, census=None):
     ident = plan["identity"]
-    # Bind the inventory to landed main while retaining the execution identity.
-    plan["reused_from"] = {"run_id": int(ident["run_id"]), "sha": ident["sha"], "tree": tree,
-                           "plan_digest": plan["plan_digest"]}
+    origin = {"run_id": int(ident["run_id"]), "sha": ident["sha"], "tree": tree}
+    plan["reused_from"] = {**origin, "plan_digest": plan["plan_digest"]}
+    carried = results.parent / "census"
+    carried.mkdir()
+    carried = rebind_census(census, sha, origin, carried)
     ident["sha"] = sha
     plan["plan_digest"] = nextest._plan_digest(plan)
     publish = results.parent / "publish"
@@ -227,6 +256,8 @@ def publish_baseline(destination, sha, tree, plan, results):
         target.mkdir()
         shutil.move(results / f"worker-{index}" / "junit.xml", target / "junit.xml")
     publish.rename(destination)
+    if carried:
+        carried.rename(destination.parent / "legacy-body-census-reused")
 
 
 def lookup_main(repo, sha, destination):
@@ -242,9 +273,9 @@ def lookup_main(repo, sha, destination):
     for run_id, proof in source_artifacts(repo, tree):
         try:
             with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
-                _, plan, results, _, _ = verify_source(repo, run_id, proof, tree, base_tree, Path(directory))
+                run, plan, results, _, _ = verify_source(repo, run_id, proof, tree, base_tree, Path(directory))
                 tested = plan["identity"]["sha"]
-                publish_baseline(destination, sha, tree, plan, results)
+                publish_baseline(destination, sha, tree, plan, results, source_census(repo, run))
             return landed[0]["number"], run_id, tree, tested
         except MISS as exc:
             print(f"Main reuse candidate {run_id}: {exc}")
