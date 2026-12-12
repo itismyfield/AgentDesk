@@ -5,7 +5,13 @@ use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
 const NEW_PANE: &str = "w2-1";
 
 fn restart_at_shell(fx: &Fixture, intake: &Intake, previous: &Started) {
-    use crate::db::dispatched_sessions::rebind_session_provider_pg;
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, upsert_hook_session_with_identity_pg,
+    };
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+    };
+    use crate::krx_db_tests::canonical_identity_pg;
     use discord::recovery_engine::herdr_reader::{
         reconnect_counts, reconnect_restarted_herdr_with_shared,
     };
@@ -14,23 +20,42 @@ fn restart_at_shell(fx: &Fixture, intake: &Intake, previous: &Started) {
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
     let before = fx.rig.sends().len();
     intake.runtime.block_on(async {
-        let key = discord::adk_session::turn_session_key(
-            &intake.shared,
-            ChannelId::new(CHANNEL),
+        let key = discord::adk_session::build_namespaced_session_key(
+            &intake.shared.token_hash,
             &ProviderKind::Claude,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            rebind_session_provider_pg(
-                &fx.pool,
-                &key,
-                fx.cwd.path().to_str().unwrap(),
-                &previous.session,
-            )
+            fx.logical(),
+        );
+        let channel = CHANNEL.to_string();
+        let identity = CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &intake.shared.token_hash,
+            channel_id: &channel,
+        };
+        let mut params = canonical_identity_pg::params(&key, &channel);
+        params.instance_id = Some(NODE);
+        params.cwd = fx.cwd.path().to_str();
+        params.claude_session_id = Some(&previous.session);
+        params.raw_provider_session_id = Some(&previous.session);
+        let saved = upsert_hook_session_with_identity_pg(&fx.pool, params, Some(identity))
             .await
-            .unwrap(),
-            1
+            .unwrap();
+        assert!(saved.applied && !saved.inserted);
+        let exact = HostedLookupKey::SessionKey(&key);
+        let canonical = HostedLookupKey::Canonical {
+            provider: "claude",
+            identity,
+        };
+        let row = load_hosted_execution_pg(&fx.pool, exact).await;
+        assert_eq!(row, load_hosted_execution_pg(&fx.pool, canonical).await);
+        let HostedLookup::Found(row) = row else {
+            panic!("missing launched session")
+        };
+        assert_eq!(
+            row.claude_session_id(),
+            Some(Some(previous.session.as_str()))
+        );
+        assert!(
+            matches!(row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
         );
         fx.rig.show_unobserved_shell(false);
         let shared = intake.shared.clone();
@@ -45,13 +70,13 @@ fn restart_at_shell(fx: &Fixture, intake: &Intake, previous: &Started) {
             .tick_at(tokio::time::Instant::now() - Duration::from_secs(61))
             .await;
         let view = supervisor.state();
-        assert_eq!(view["activity"], "idle", "{counts:?} {view}");
+        let held = unknown_snapshots()
+            .into_iter()
+            .find(|row| row.channel_id == CHANNEL);
+        let leaf = held.as_ref().and_then(|row| row.hold_leaf.as_deref());
+        assert_eq!(view["activity"], "idle", "{counts:?} {leaf:?} {view}");
         assert_eq!(view["reason"], "no_session");
-        assert!(
-            !unknown_snapshots()
-                .iter()
-                .any(|row| row.channel_id == CHANNEL)
-        );
+        assert!(held.is_none());
     });
     assert_eq!(fx.row(), Some(HostedState::Retired));
     assert_eq!(fx.rig.sends().len(), before);
