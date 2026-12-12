@@ -10,7 +10,7 @@ VARIABLE codexSource
 restartVars == <<vars, restartNotices, restartState, codexSource>>
 Episodes == 1..2
 WatcherProviders == {"claude", "codex", "agy"}
-NoticeSources == IF Mut \in {"none", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
+NoticeSources == IF Mut \in {"none", "beforeD20", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
 D11 == Mut \in {"d11Before", "d11After"}
 CodexCanLook == codexSource \in {"ready", "watcherReady"}
 W35 == Mut \in {"w35Before", "w35After"}
@@ -112,12 +112,23 @@ FinishCommittedMailbox ==
     /\ committedAnchor' = "mailboxDone"
     /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, owner, liveHandoff, watchdogTick>>
 
-(* The idle tick encounters an unpinned Claude TUI partial without a receipt.
-   The lifecycle sweep and its wake still run under their own authority. *)
+IdleCaptured == CB.native = "idle" /\ CB.phase = "open" /\ CB.row
+
 IdlePartialTick ==
-    /\ idlePartial = "unseen" /\ CB.native = "idle" /\ CB.phase = "open" /\ CB.row
-    /\ idlePartial' = "kept"
+    /\ IdleCaptured /\ idlePartial = "unseen"
+    /\ \E provider \in {"claude", "codex"} :
+        idlePartial' = IF provider = "codex" /\ Mut = "beforeD20" THEN "legacyRequest" ELSE "kept"
     /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, owner, liveHandoff, watchdogTick>>
+
+ConfirmIdleReceipt ==
+    /\ IdleCaptured /\ idlePartial \in {"unseen", "kept"}
+    /\ idlePartial' = "confirmed"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, owner, liveHandoff, watchdogTick>>
+
+SettleIdleReceipt ==
+    /\ IdleCaptured /\ idlePartial = "confirmed" /\ CBCloseRow
+    /\ idlePartial' = "settled"
+    /\ UNCHANGED <<restartNotices, boots, bodyProbe, committedAnchor, owner, liveHandoff, watchdogTick>>
 
 (* D13: a live Claude/Codex TUI turn's RuntimeReady arrives after its terminal read. It may
    name the existing run or a new one, find the row re-owned by a successor (the stamp is
@@ -146,7 +157,7 @@ Live == LiveRuntimeReady \/ LiveEndsBeforeReady \/ BridgeSettlesReceipt \/ Watch
 
 \* Queue drive and sweep leave marker and partial publication independent.
 QueueStep(A) == LiveReceiptSettled /\ A /\ UNCHANGED <<restartNotices, restartState>>
-Queue == IdlePartialTick \/ QueueStep(CBSweepNext)
+Queue == IdlePartialTick \/ ConfirmIdleReceipt \/ SettleIdleReceipt \/ QueueStep(CBSweepNext)
 DropInput ==
     /\ Mut = "dropInput" /\ CB.pending /\ CB.pastes = 0
     /\ observer' = [CB EXCEPT !.pending = FALSE]
@@ -247,6 +258,7 @@ NoCommittedAnchorRepost == committedAnchor # "reposted"
 OriginalKept == owner \in {"session", "tried"}
 NextInputEventuallyProcessed == <>(CB.pastes = 1 /\ ~CB.pending)
 IdleLegacyBodyNotPosted == idlePartial # "legacyRequest"
+IdleReceiptRetiresRow == idlePartial = "settled" => ~CB.row
 NoticesEventuallyClosed == <>(\A e \in Episodes : restartNotices[e].phase = "closed")
 (* Every intent ends delivered or as a kept unknown; only a decisive port promises closed. *)
 NoticesEventuallySettled ==

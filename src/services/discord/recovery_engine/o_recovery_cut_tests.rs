@@ -15,6 +15,144 @@ use crate::test_support::wait::{WAIT_CAP, poll_within};
 
 const BODY: &str = "ADK-A14B-recovered-body";
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn codex_idle_partial_requires_pinned_body() {
+    use super::restore_inflight::ready_without_output_fixture_tests::Fixture;
+    use crate::services::discord::outbound::delivery_record as dr;
+    use crate::services::discord::queue_io::input_owner::{
+        admission::{self, Admission, AdmissionTicket},
+        drive,
+    };
+    use crate::services::tui_prompt_dedupe::ExternalInputRelayLease;
+    use crate::services::turn_orchestrator::PendingQueueItem;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _unowned = force_channels(&[]);
+    let provider = ProviderKind::Codex;
+    let channel = ChannelId::new(9_425_016);
+    let mut shared = crate::services::discord::make_shared_data_for_tests();
+    let ports = &mut Arc::get_mut(&mut shared).unwrap().router_ports;
+    ports.owner_wake = |_, _| {};
+    ports.capture_dormant_partial = |shared, row, _| {
+        Box::pin(async move {
+            let actor = mailbox_snapshot(shared, ChannelId::new(row.channel_id))
+                .await
+                .cancel_token?;
+            Some(inflight::synthetic_claim::DormantSyntheticClaim {
+                row: row.clone(),
+                actor,
+                lease: ExternalInputRelayLease::unassigned(Some(row.channel_id)),
+                _lease: None,
+                _serial: Some(Arc::new(tokio::sync::Mutex::new(())).lock_owned().await),
+            })
+        })
+    };
+    let mut fixture = Fixture::with_root(channel.get(), root.path(), shared.clone());
+    let tmux = provider.build_tmux_session_name("idle-captured-9425016");
+    let output = std::fs::canonicalize(fixture.state.output_path.as_ref().unwrap()).unwrap();
+    let line = serde_json::json!({"type":"result","subtype":"success","result":BODY});
+    std::fs::write(&output, format!("{line}\n")).unwrap();
+    let generation =
+        crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(&tmux)
+            .unwrap();
+    let state = &mut fixture.state;
+    state.provider = provider.as_str().into();
+    state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+    state.tmux_session_name = Some(tmux.clone());
+    state.turn_nonce = Some("idle-codex".into());
+    state.output_path = Some(output.display().to_string());
+    state.last_offset = std::fs::metadata(&output).unwrap().len();
+    state.full_response = extract_response_from_output(output.to_str().unwrap(), 0);
+    state.response_sent_offset = 0;
+    state.tui_terminal_generation_mtime_ns = Some(generation);
+    crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
+        &tmux,
+        &output,
+        state.session_id.as_deref(),
+        Some(0),
+    )
+    .unwrap();
+    fixture.claim().await;
+    let row = fixture.load().unwrap();
+    assert_eq!(row.full_response, BODY);
+    assert!(!row.requires_pinned_terminal_recovery());
+    let mailbox = shared.mailbox(channel);
+    let persistence = queue_persistence_context(&shared, &provider, channel);
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let original: PendingQueueItem = serde_json::from_value(serde_json::json!({
+        "author_id": 7, "message_id": 9425017, "channel_id": channel.get(),
+        "source_message_ids": [9425017], "queued_generation": 1, "text": "next original",
+    }))
+    .unwrap();
+    let ticket = AdmissionTicket::new();
+    assert_eq!(
+        admission::admit(&mailbox, &original, ticket.clone()).await,
+        Admission::Accepted(ticket.clone())
+    );
+
+    let discord = start(channel.get()).await;
+    let gateway = DiscordGateway::new(discord.http.clone(), shared.clone(), provider.clone(), None);
+    let recover = || {
+        recover_idle_partial_response_from_ready_source(
+            &discord.http,
+            &shared,
+            &row,
+            &output,
+            &gateway,
+        )
+    };
+    let recovered = Box::pin(recover()).await;
+    let writes = || {
+        discord
+            .calls()
+            .into_iter()
+            .filter(|call| call.route.starts_with("POST ") || call.route.starts_with("PATCH "))
+            .collect::<Vec<_>>()
+    };
+    assert!(writes().is_empty(), "{:?}", writes());
+    assert!(!recovered);
+    assert_eq!(fixture.load().unwrap().save_generation, row.save_generation);
+    assert!(mailbox.v2_holds_source(original.message_id).await.unwrap());
+
+    let source = dr::ExactJsonlSourceIdentity {
+        provider: row.provider.clone(),
+        tmux_session_name: tmux,
+        turn_nonce: row.turn_nonce.clone().unwrap(),
+        range: (0, row.last_offset),
+        generation_mtime_ns: row.tui_terminal_generation_mtime_ns.unwrap(),
+        offset_authority_channel_id: row.delivery_record_owner_channel_id(),
+        delivery_channel_id: row.channel_id,
+    };
+    dr::record_current_pinned_delivery(&source, 9_425_018).unwrap();
+    assert!(Box::pin(recover()).await);
+    assert!(writes().is_empty(), "{:?}", writes());
+    assert!(fixture.load().is_none());
+    assert!(
+        mailbox_snapshot(&shared, channel)
+            .await
+            .cancel_token
+            .is_none()
+    );
+    let restarted = crate::services::discord::make_shared_data_for_tests();
+    let restored = restarted.mailbox(channel);
+    assert!(
+        restored
+            .v2_adopt_kept_file(&persistence, channel)
+            .await
+            .unwrap()
+    );
+    let front = drive::grant_stalled_for_tests(restored, channel.get())
+        .await
+        .unwrap();
+    assert_eq!(front.1.message_id, original.message_id);
+    assert_eq!(front.1.text, original.text);
+    assert_eq!(front.1.source_message_ids, original.source_message_ids);
+}
+
 fn recovery_state(
     channel: u64,
     current_msg_id: u64,
