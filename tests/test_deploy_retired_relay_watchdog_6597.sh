@@ -49,7 +49,7 @@ if grep -Eq 'relay_watchdog\.py|WATCHDOG_CONFIG|WATCHDOG_BIN|_install_relay_watc
     echo 'FAIL: watchdog installation or arm wiring remains' >&2
     exit 1
 fi
-if ! sed -n '/^required_shell_suites=(/,/^)/p' "$REPO_ROOT/scripts/ci-script-checks.sh" | grep -Fxq '  tests/test_deploy_retired_relay_watchdog_6597.sh'; then
+if ! sed -n '/^required_shell_suites=(/,/^)/p' "$REPO_ROOT"/scripts/ci/checks.d/*.sh | grep -Fxq '  tests/test_deploy_retired_relay_watchdog_6597.sh'; then
     echo 'FAIL: retirement regression is not a required CI shell suite' >&2
     exit 1
 fi

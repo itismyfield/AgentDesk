@@ -444,7 +444,8 @@ fn native_8148_p2_receipt_adoption_keeps_facts_and_rejects_foreign_owners() {
         assert_eq!(
             registration
                 .receipts
-                .into_iter()
+                .iter()
+                .cloned()
                 .collect::<std::collections::BTreeSet<_>>(),
             ["receipt-a".to_owned(), "receipt-b".to_owned()]
                 .into_iter()

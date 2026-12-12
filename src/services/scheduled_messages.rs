@@ -36,7 +36,7 @@ use timing::{MAX_FIRE_RETRIES, compute_resume, fire_retry_next_at};
 
 use crate::db::scheduled_messages as db;
 use crate::db::scheduled_messages::{ClaimedFire, RunningAgentDelivery, ScheduledMessageRow};
-use crate::services::engine_runtime::health_port::{
+use crate::services::discord::health::health_port::{
     HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
 };
 use crate::services::message_outbox::{
@@ -303,8 +303,7 @@ async fn start_agent_turn<R: HeadlessTurnPort>(
         .map_err(|error| anyhow!("load agent bindings for {agent_id}: {error}"))?
         .ok_or_else(|| anyhow!("agent {agent_id} not found"))?;
     let resolve_channel = |value: &str| {
-        crate::services::dispatches::outbox_route::resolve_channel_alias_pub(value)
-            .or_else(|| value.parse::<u64>().ok())
+        crate::config::resolve_channel_alias(value).or_else(|| value.parse::<u64>().ok())
     };
     let provider = message
         .target_channel_id

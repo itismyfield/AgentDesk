@@ -1,6 +1,7 @@
 //! Restored input crosses the real readiness, intake, cold provider and hook boundaries.
 
 use super::*;
+use crate::services::session_host;
 use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, QueueIdentity, QueuePersistenceContext,
 };
@@ -265,9 +266,9 @@ async fn restored_head_reaches_provider_with_capture(
             dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX),
             SpawnNonceMarker::Known(fixture.context.execution_nonce.clone())
         );
-        let rollout_marker = crate::services::tmux_common::session_temp_path(
+        let rollout_marker = session_host::session_temp_path(
             CANARY_TMUX,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         );
         let owned: serde_json::Value =
             serde_json::from_slice(&fs::read(rollout_marker).unwrap()).unwrap();

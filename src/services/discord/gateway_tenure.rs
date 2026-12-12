@@ -229,13 +229,6 @@ pub async fn sweep_allowed_at(
     history_allowed(shared, provider, sample).await.is_ok()
 }
 
-/// [`sweep_allowed_at`] on the system clock.
-pub async fn sweep_allowed(shared: &SharedData, provider: &ProviderKind) -> bool {
-    history_allowed(shared, provider, system_sample())
-        .await
-        .is_ok()
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn age_for_test(shared: &SharedData, by: Duration) {
     if let Some(tenure) = cell(shared).as_mut() {

@@ -138,6 +138,29 @@ Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. 
 
 `WriterAdoptionProviderSwitch.cfg` checks boot progress, peer independence, pane readoption and first activation, shadow isolation, and preservation of the two stores.
 
+## 상태 차트
+
+지연 채택 대기 상태에서 바인딩과 transcript EOF가 안정됐고 활성 응답의 소유권이 없다고 가정한다. 모델은 Discord에 실제 게시된 턴과 Legacy가 기억하는 frontier를 독립적으로 기록한다. frontier가 EOF와 같으면 기존 경로로 채택한다. 불일치하면 현재 EOF를 시작점으로 채택한다. 이전 미전달분은 건너뛸 수 있다.
+
+| TLC 1.7.4 설정 | `LateFrontierAdopts` | `LateFrontierNoRepost` |
+|---|---|---|
+| `WriterAdoptionLateFrontierBefore.cfg` | RED. frontier 0, EOF 2에서 대기 상태가 지속된다. | 통과 |
+| `WriterAdoptionLateFrontierAfter.cfg` | GREEN. frontier 0과 EOF 모두에서 결국 채택한다. | 통과 |
+
+두 cfg만 선택한 `scripts/ci/statecharts_tlc.py` 결과는 `STEP_RC=0`이다.
+
+`src/services/discord/outbound/o_writer_legacy.rs:71`은 메모리 오프셋과 영속 전달 기록을 합친 값을 `Some`으로 반환한다. `delivery_record/frontier.rs:50–84,210–225`에서 기록이 없거나 세대·EOF 검증을 통과하지 못하면 메모리 값만 남는다. 재시작 뒤 확인된 새 전달이 없으면 이 값은 0이다.
+
+| 규칙 또는 진입점 | 코드 확인 |
+|---|---|
+| 지연 채택의 EOF 초기화 | `writer/deferred.rs:340–366`에서 안정된 소스를 대상으로 pin한다. `writer/adoption.rs:622–635`에서 frontier를 한 번 읽어 불일치를 판정하고, `At::Cleared`와 같은 분기로 EOF까지의 prefix를 고정한다. |
+| 게시 직전 재검사 | `writer/adoption.rs:795–824`에서 바인딩, 파일 버전, 커서, Legacy tail을 다시 검사한다. EOF 초기화에서는 frontier를 다시 읽지 않는다. EOF가 일치한 pin은 기존 frontier 재검사를 거친다. |
+| 채택 후 게시 및 로그 | `writer/adoption.rs:336–343`에서 고정한 EOF가 O의 전달 시작점이 된다. 일반 지연 채택과 Herdr prelaunch는 커밋 뒤 `Snapshot::log_skipped`로 건너뛴 범위를 한 번 기록한다. 이후 턴은 같은 provider 세션의 EOF 뒤에서 읽으므로 provider 종료가 필요 없다. |
+| Herdr prelaunch | `writer/host/first_init.rs:369–431`은 같은 EOF 초기화 pin을 사용한다. 기존 intake fence와 로컬 custody 검사, 바인딩 재검사를 통과한 뒤 init을 커밋한다. |
+| 스레드 실행 경계 | `writer/late_adopt/child_run.rs:193–202`는 실제 전달 완료가 확인된 settled pin을 사용한다. `writer/deferred.rs:711–729`는 초기화 pin을 전달 완료의 증거로 샘플링하지 않는다. |
+
+수정 전 `late_adopt_zero_frontier_starts_at_eof_without_reposting`은 `Deferred`에 머물러 실패했다. 1건 실행, 0건 통과, 종료 101.
+
 ## W04 완료 푸터 (#7651 D06)
 
 완료 메시지의 저장된 provider, 출처의 binding, 본문 유무가 후속 편집을 결정한다.
@@ -198,6 +221,15 @@ TLC 1.7.4에서 `WriterAdoptionFooterBefore.cfg`는 등록 → 요청 → 본문
 | `WriterAdoptionD07.cfg` | 176개 상태에서 TUI 브리지 본문 0, 바인딩된 앵커의 상태 edit, 실행 중 인수 제약, O 게시 가능, 비TUI 미리보기 확인 |
 | `WriterAdoptionD07Before.cfg` | 삭제 전 `f6ed5c5ae4`의 반례. legacy TUI 턴 시작 → tick이 본문 경로에 들어가 `D07NoTuiBridgeWrites` 위반 |
 | `WriterAdoptionD07Reviewed.cfg` | 리뷰 대상 `1eba338262`의 반례. 바인딩된 legacy TUI 턴 시작 → 상태 edit 없이 tick을 끝내 `D07StatusAtBoundAnchor` 위반 |
+
+## #8118 스레드 자식의 채택 대기
+
+저장 세션의 transcript가 없고 `/clear` 뒤 다른 세션이 관측되는 경우를 모델링합니다. 소스 검증과 전달 펜스 준비는 독립적으로 진행합니다. 둘 다 끝나면 writer가 검증된 세션을 채택하고 그 본문을 게시해야 합니다.
+
+| cfg | `ChildDeliveryHeldEventuallyReleased` | `ChildDeliveryEventuallyAnswered` | `ChildDeliveryVerifiedSource` |
+|---|---|---|---|
+| `WriterAdoptionChildDeliveryBefore.cfg` | RED | RED | 통과 |
+| `WriterAdoptionChildDeliveryAfter.cfg` | GREEN | GREEN | 통과 |
 
 아래 그림은 회전 결과와 실행 신원의 세부 변형을 접고 Discord에서 관찰되는 전이를 표시한다.
 

@@ -134,17 +134,6 @@ impl AgentChannel {
             Self::Detailed(config) => config.isolate_override,
         }
     }
-
-    /// Returns the configured prompt-cache TTL selector in minutes, but only
-    /// for the retained 5/60 buckets. Subscription Claude automatically
-    /// requests the 1h TTL without an env override, so this value is currently
-    /// inert for native sessions.
-    pub fn cache_ttl_minutes(&self) -> Option<u32> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Detailed(config) => normalize_cache_ttl_minutes(config.cache_ttl_minutes),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -265,16 +254,6 @@ pub struct AgentChannelConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub isolate_override: Option<bool>,
-    /// Retained Anthropic prompt-cache TTL selector (#1088). Only `5` or `60`
-    /// minutes are valid. Subscription Claude automatically requests the 1h
-    /// TTL without an env override, so this field is currently inert for
-    /// native sessions.
-    #[serde(
-        default,
-        alias = "cacheTtlMinutes",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub cache_ttl_minutes: Option<u32>,
 }
 
 impl Default for AgentChannelConfig {
@@ -294,7 +273,6 @@ impl Default for AgentChannelConfig {
             peer_agents: None,
             dispatch_profile: None,
             isolate_override: None,
-            cache_ttl_minutes: None,
             aliases: Vec::new(),
             thread_inherit: true,
             a2ui_enabled: false,
@@ -334,15 +312,6 @@ impl AgentChannelConfig {
             }
         }
         names
-    }
-}
-
-/// Validate the cache TTL minutes config value (#1088).
-/// Only `Some(5)` and `Some(60)` are accepted; other values return `None`.
-pub fn normalize_cache_ttl_minutes(value: Option<u32>) -> Option<u32> {
-    match value {
-        Some(5) | Some(60) => value,
-        _ => None,
     }
 }
 

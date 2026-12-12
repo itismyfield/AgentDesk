@@ -9,8 +9,8 @@ use crate::db::dispatched_sessions::{
 use crate::db::session_agent_resolution::parse_thread_channel_id_from_session_key;
 use crate::domain::host_observation::{HostKind, HostKindMarker};
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::platform::tmux::{SessionPresence, session_presence};
-use crate::services::session_host::{HostLiveness, HostSessionRef, host_for};
+use crate::services::session_host::{self, HostLiveness, HostSessionRef, host_for};
+use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
 
 use crate::services::tui_o::store::thread_children::ChildStore;
 
@@ -37,7 +37,7 @@ pub async fn gc_stale_fixed_working_sessions_filtered_pg(
         }
         let tmux = identity.tmux_name;
         let dead = tokio::task::spawn_blocking(move || {
-            let marker = crate::services::tmux_common::host_marker::read_host_kind_marker(&tmux);
+            let marker = session_host::read_host_kind_marker(&tmux);
             matches!(
                 marker,
                 HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux | HostKind::Process)
@@ -70,7 +70,7 @@ async fn probe_locally_owned_tmux(key: String) -> SessionPresence {
             return SessionPresence::ProbeFailed;
         };
         // Missing on this host says nothing about a remote owner's tmux.
-        let marker = crate::services::tmux_common::current_tmux_owner_marker();
+        let marker = session_host::current_tmux_owner_marker();
         if !std::fs::read_to_string(crate::services::tmux_common::tmux_owner_path(&tmux_name))
             .is_ok_and(|owner| owner.trim() == marker)
         {

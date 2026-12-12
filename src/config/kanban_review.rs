@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 pub struct KanbanConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager_channel_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deadlock_manager_channel_id: Option<String>,
     /// #3561 — operator override for the relay-signal alert threshold. When
     /// set, every per-hour relay invariant signal (terminal-ack timeout,
     /// uncommitted-inflight-cleared, owner-unknown, offset invariant
@@ -20,9 +18,7 @@ pub struct KanbanConfig {
 
 impl KanbanConfig {
     pub fn is_empty(&self) -> bool {
-        self.manager_channel_id.is_none()
-            && self.deadlock_manager_channel_id.is_none()
-            && self.relay_alert_threshold.is_none()
+        self.manager_channel_id.is_none() && self.relay_alert_threshold.is_none()
     }
 }
 

@@ -28,7 +28,7 @@ pub mod inline_contract_test_support {
     use sqlx::Row;
 
     use super::*;
-    use crate::dispatch::test_support::DispatchPostgresTestDb;
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 
     pub const CHANNEL: u64 = 72_280_100;
 

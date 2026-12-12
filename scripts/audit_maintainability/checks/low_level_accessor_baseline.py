@@ -74,6 +74,25 @@ def write_baselines(repo, rows):
         path.write_text(encode(rule, grouped[rule]), "utf-8")
 
 
+def _read_blobs(repo, oids):
+    data = subprocess.check_output(["git", "-C", str(repo), "cat-file", "--batch"],
+                                   input="".join(oid + "\n" for oid in oids).encode(), stderr=subprocess.PIPE)
+    texts, cursor = [], 0
+    for oid in oids:
+        end = data.index(b"\n", cursor)
+        observed, kind, size = data[cursor:end].decode().split()
+        if observed != oid or kind != "blob":
+            raise ValueError("invalid base baseline blob")
+        start = end + 1
+        cursor = start + int(size) + 1
+        if data[cursor - 1:cursor] != b"\n":
+            raise ValueError("truncated base baseline blob")
+        texts.append(data[start:cursor - 1].decode("utf-8"))
+    if cursor != len(data):
+        raise ValueError("unexpected base baseline bytes")
+    return texts
+
+
 def baseline_growth(repo, rows, *, base_ref=None):
     """Reject hand-edited approval growth against the PR base as well as generator growth."""
     if not (repo / ".git").exists():
@@ -82,15 +101,19 @@ def baseline_growth(repo, rows, *, base_ref=None):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True, stderr=subprocess.PIPE).strip()
     try:
         base = base_ref or os.environ.get("GFP_BASE_SHA") or git("merge-base", "HEAD", "origin/main")
-        files = git("ls-tree", "-r", "--name-only", base, "--", str(DIRECTORY)).splitlines()
-        if not files:
-            return []  # The approved first corpus has no predecessor.
-        expected = {str(DIRECTORY / (rule + ".json")) for rule in RULES}
-        if set(files) != expected:
+        entries = {}
+        for row in git("ls-tree", "-r", "-z", base, "--", str(DIRECTORY)).split("\0"):
+            if row:
+                metadata, path = row.split("\t", 1)
+                entries[path] = metadata.split()
+        if not entries:
+            return []
+        paths = {rule: str(DIRECTORY / (rule + ".json")) for rule in sorted(RULES)}
+        if set(entries) != set(paths.values()) or any(kind != "blob" for _, kind, _ in entries.values()):
             return ["PR base contains an incomplete accessor baseline"]
         old = []
-        for rule in RULES:
-            payload = json.loads(git("show", f"{base}:{DIRECTORY / (rule + '.json')}"))
+        for rule, text in zip(paths, _read_blobs(repo, [entries[path][2] for path in paths.values()])):
+            payload = json.loads(text)
             if {key: payload.get(key) for key in _header(rule)} != _header(rule):
                 return ["PR base accessor/owner metadata changed"]
             old.extend(payload["sites"])

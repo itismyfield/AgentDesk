@@ -127,7 +127,8 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
         };
         candidate.session_key = Some(key);
         let safe = tokio::task::spawn_blocking(move || {
-            use crate::services::platform::tmux::{SessionPresence, session_presence};
+            use crate::services::platform::tmux::session_presence;
+            use crate::services::session_host::SessionPresence;
             match session_presence(&tmux_name) {
                 SessionPresence::Missing => true,
                 SessionPresence::Present => {
@@ -471,7 +472,7 @@ mod recap_cleanup_tests {
 
     #[tokio::test]
     async fn next_claim_deletes_recorded_idle_card_and_clears_pointer_pg() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "recap_cleanup",
             "last idle card cleanup",
         )
@@ -506,7 +507,7 @@ mod recap_cleanup_tests {
 
     #[tokio::test]
     async fn cleanup_preserves_normal_messages_and_a_successor_pointer_pg() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "recap_cleanup_guard",
             "idle card deletion boundary",
         )

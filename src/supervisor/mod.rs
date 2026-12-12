@@ -493,7 +493,7 @@ mod tests {
 
     #[tokio::test]
     async fn orphan_recovery_returns_card_to_dispatchable_without_notification_pg() {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::query("INSERT INTO kanban_cards (id, title, status, latest_dispatch_id) VALUES ('orphan-card', '고아 작업', 'in_progress', 'orphan-dispatch')")
             .execute(&pool).await.unwrap();

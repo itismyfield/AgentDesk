@@ -7,6 +7,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
 };
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
 use crate::services::provider::{CancelToken, cancel_requested};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::codex_verified::{self, DeliveryPermission};
 use crate::services::tui_prompt_dedupe::*;
 use crate::services::tui_prompt_dedupe::{
@@ -72,7 +73,7 @@ impl Fixture {
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("verified-{}", uuid::Uuid::new_v4().simple())),
             channel_id: Some(channel),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: expected.map(str::to_owned),
             launch_mode: mode.into(),
@@ -82,8 +83,7 @@ impl Fixture {
             resume_start: None,
         };
         PreparedIncarnation::create(context.clone()).unwrap();
-        let marker =
-            crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&context.tmux_session, "spawn_nonce");
         fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &context.execution_nonce).unwrap();
         register_tmux_channel(&context.tmux_session, channel);
@@ -148,9 +148,9 @@ impl Fixture {
         })
     }
     fn marker(&self) -> PathBuf {
-        PathBuf::from(crate::services::tmux_common::session_temp_path(
+        PathBuf::from(session_host::session_temp_path(
             &self.context.tmux_session,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ))
     }
     fn absent(&self) {
@@ -198,8 +198,7 @@ fn restart_restores_native_and_relay_checkpoints_in_their_own_namespaces() {
         h.header(ID, false);
         h.send("session-start", ID, Value::Null, None);
         let n = fs::metadata(h.path(ID)).unwrap().len();
-        let relay =
-            crate::services::tmux_common::session_temp_path(&h.context.tmux_session, "jsonl");
+        let relay = session_host::session_temp_path(&h.context.tmux_session, "jsonl");
         fs::write(&relay, "delivered\nunread relay bytes\n").unwrap();
         let mut candidate = h.binding();
         candidate.relay_output_path = Some(relay.clone());
