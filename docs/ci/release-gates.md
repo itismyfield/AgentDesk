@@ -237,10 +237,8 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 - `ci-nightly.yml`의 `scripts` job은 `Generated tracked-doc drift (warn)` step에서
   `python3 scripts/generate_inventory_docs.py`를 실행하고 inventory docs가 stale이면
   명시적으로 GitHub warning을 내보낸다. 이 step은 `--check`를 사용하지 않는다.
-- `.github/workflows/regen-docs.yml` owns the scheduled refresh path. It runs
-  weekly, commits regenerated `ARCHITECTURE.md` / `docs/generated/**` output to a
-  maintenance branch, and opens a reviewable PR. This keeps generated docs useful
-  without forcing unrelated feature/fix PRs to carry mechanical report churn.
+- PR CI는 생성 문서 최신을 요구하지 않는다. 머지 뒤 재생성은 착지 도구가
+  `scripts/landing/regen_after_merge.py`를 main에서 돌려 재생성 PR을 연다(사용자 결정 regen-docs-token-1212).
 
 ### Script checks Python runtime
 
