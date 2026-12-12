@@ -5,7 +5,8 @@ use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark};
 use crate::services::tui_o::store::rotation::{Boundary, Rotation, SourceLink, Successor};
 use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::boot;
-use crate::services::tui_o::writer::pieces::PieceWork;
+use crate::services::tui_o::writer::pieces::{PieceWork, SummaryInputs};
+use crate::services::tui_o::writer::rotation::Sources;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
@@ -288,12 +289,12 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
     let mut rotation = Rotation::default();
     let mut log = Vec::new();
     let chain_len = source_count / 2;
-    let per_source = bodies.len() / source_count;
     let mut old = None;
     for index in 0..source_count {
         let (chain, depth) = (index / chain_len, index % chain_len);
-        let first = (depth * 2 + chain) * per_source;
-        let raw: Vec<_> = bodies[first..first + per_source]
+        let rank = depth * 2 + chain;
+        let range = rank * bodies.len() / source_count..(rank + 1) * bodies.len() / source_count;
+        let raw: Vec<_> = bodies[range]
             .iter()
             .flat_map(|body| row(body, body))
             .collect();
@@ -346,6 +347,68 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
     p5_log(harness._runtime.path(), CHANNEL, &log);
     *harness.port.ledger.lock().unwrap() = None;
     harness
+}
+
+fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    let provider = ShadowProvider::Claude;
+    let mut deriver = UnitDeriver::new(CHANNEL, provider).with_turn_summary(SummaryInputs {
+        turn_marks: ledger.summary_turn_marks(),
+        disposed: ledger.disposed_unit_hashes(),
+        context_window: None,
+    });
+    p5::set_test_root(Some(harness._runtime.path()));
+    let log = Arc::new(ChannelBindingLog::new(CHANNEL, provider));
+    let mut sources = Sources::new(CHANNEL, provider, log);
+    let mut owed = VecDeque::new();
+    boot::capture();
+    let result = sources.resume(&mut writer, &mut deriver, &mut owed);
+    p5::set_test_root(None);
+    result.unwrap();
+    let event = boot::events()
+        .into_iter()
+        .find(|event| event.stage == "resume_replay" && event.status == "ok")
+        .unwrap();
+    (owed, sources.owe_key_builds, event)
+}
+
+#[tokio::test]
+async fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
+    let sources = 16;
+    let bodies: Vec<_> = (0..128).map(|i| format!("body {i:03}")).collect();
+    let harness = linked_spools(sources, &bodies);
+    harness.gate.acquired();
+    let (mut expected, _, _) = replay_linked(&harness);
+    let mut writer = harness.writer();
+    for item in expected.drain(..2) {
+        assert_eq!(writer.deliver(&item).await, Step::Done);
+    }
+    drop(writer);
+    assert_eq!(harness.port.posts(), ["body 000"]);
+    let (owed, builds, event) = replay_linked(&harness);
+    let summary = event.details.replay;
+    assert_eq!(event.details.records, bodies.len() as u64);
+    assert_eq!(summary.before, bodies.len() + sources);
+    assert_eq!(
+        (summary.posted, summary.excluded, summary.kept),
+        (1, 1, expected.len())
+    );
+    assert!(!summary.deferred);
+    assert_eq!(owed, expected);
+    assert_eq!(
+        owed.iter()
+            .filter_map(|item| match item {
+                Derived::Piece(piece) => Some(&piece.payload),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        bodies[1..].iter().collect::<Vec<_>>()
+    );
+    assert!(
+        builds <= sources,
+        "{builds} source keys for {sources} sources"
+    );
 }
 
 #[tokio::test]

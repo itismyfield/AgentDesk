@@ -66,7 +66,7 @@ impl<B: BindingEvents> Sources<B> {
         record: &CapturedRecord,
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
     ) {
-        let key = source_key(source);
+        let key = self.owe_key(source);
         let Some(link) = self.rotation.links.get(&key).cloned() else {
             owed.owe(
                 source,
