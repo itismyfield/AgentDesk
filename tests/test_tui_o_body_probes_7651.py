@@ -39,8 +39,10 @@ class BodyProbeManifestTests(unittest.TestCase):
 
         fixture = json.loads((ROOT / "tests/fixtures/legacy_body_census_evidence.json").read_text())
         base = copy.deepcopy(data)
+        linked = {**base, **{group: [row for row in base[group] if row["verified_by"]]
+                             for group in ("probes", "transport_probes", "claim_probes")}}
         names = {name for group in ("probes", "transport_probes", "claim_probes")
-                 for row in base[group] for name in row["verified_by"]}
+                 for row in linked[group] for name in row["verified_by"]}
         def edit(target, edits):
             for path, value in edits:
                 keys = path.lstrip("/").split("/")
@@ -51,18 +53,24 @@ class BodyProbeManifestTests(unittest.TestCase):
         identity = dict(fixture["identity"], required_test_ids=sorted(names),
                         binary_sha256=fixture["binary_sha256"])
         for case in fixture["cases"]:
-            with self.subTest(case=case["name"]):
-                current = copy.deepcopy(base)
-                edit(current, case["manifest_edits"])
-                proof = dict(schema_version=1, policy_version=1, **fixture["identity"],
-                             census_hash=hashlib.sha256(json.dumps(current).encode()).hexdigest(),
-                             binary_sha256=fixture["binary_sha256"], required_test_ids=sorted(names),
-                             tests=[dict(id=name, executed=1, failed=0, skipped=0,
-                                         binary_sha256=fixture["binary_sha256"]) for name in sorted(names)])
-                edit(proof, case["edits"])
-                result = self.snapshot(current, None if case["missing"] else proof, identity)
-                self.assertEqual(result["coverage"], case["coverage"])
-                self.assertEqual(result.get("evidence_linked", False), case["linked"])
+            for source, independent in ((base, False), (linked, True)):
+                with self.subTest(case=case["name"], independent=independent):
+                    current = copy.deepcopy(source)
+                    edit(current, case["manifest_edits"])
+                    digest = hashlib.sha256(json.dumps(current).encode()).hexdigest()
+                    proof = dict(schema_version=1, policy_version=1, **fixture["identity"],
+                                 census_hash=digest,
+                                 binary_sha256=fixture["binary_sha256"], required_test_ids=sorted(names),
+                                 tests=[dict(id=name, executed=1, failed=0, skipped=0,
+                                             binary_sha256=fixture["binary_sha256"]) for name in sorted(names)])
+                    edit(proof, case["edits"])
+                    proof = None if case["missing"] else proof
+                    if independent:
+                        self.assertEqual(CENSUS._evidence_linked(current, digest, proof, identity), case["linked"])
+                    else:
+                        result = self.snapshot(current, proof, identity)
+                        self.assertFalse(result["coverage"])
+                        self.assertFalse(result.get("evidence_linked", False))
 
     def test_empty_missing_duplicate_and_unknown_states_fail_closed(self):
         self.assertFalse(self.snapshot({"schema_version": 1, "probes": []})["coverage"])

@@ -280,9 +280,12 @@ fn manifest_coverage_and_hash_follow_the_same_embedded_bytes() {
     ))
     .unwrap();
     let base: Value = serde_json::from_str(raw).unwrap();
+    let mut linked = base.clone();
     let mut names = std::collections::BTreeSet::new();
     for group in ["probes", "transport_probes", "claim_probes"] {
-        for row in base[group].as_array().unwrap() {
+        let rows = linked[group].as_array_mut().unwrap();
+        rows.retain(|row| !row["verified_by"].as_array().unwrap().is_empty());
+        for row in rows.iter() {
             for id in row["verified_by"].as_array().unwrap() {
                 names.insert(id.as_str().unwrap().to_owned());
             }
@@ -292,29 +295,34 @@ fn manifest_coverage_and_hash_follow_the_same_embedded_bytes() {
     identity["required_test_ids"] = json!(names);
     identity["binary_sha256"] = fixture["binary_sha256"].clone();
     for case in fixture["cases"].as_array().unwrap() {
-        let mut data = base.clone();
-        for edit in case["manifest_edits"].as_array().unwrap() {
-            *data.pointer_mut(edit[0].as_str().unwrap()).unwrap() = edit[1].clone();
+        for (input, independent) in [(&base, false), (&linked, true)] {
+            let mut data = input.clone();
+            for edit in case["manifest_edits"].as_array().unwrap() {
+                *data.pointer_mut(edit[0].as_str().unwrap()).unwrap() = edit[1].clone();
+            }
+            let raw = data.to_string();
+            let hash = hex::encode(sha2::Sha256::digest(raw.as_bytes()));
+            let mut proof = json!({"schema_version":1,"policy_version":1,"build_sha":fixture["identity"]["build_sha"],
+                "dependency_hash":fixture["identity"]["dependency_hash"],"census_hash":hash,
+                "binary_sha256":fixture["binary_sha256"],"required_test_ids":names,
+                "tests":names.iter().map(|id|json!({"id":id,"executed":1,"failed":0,"skipped":0,"binary_sha256":fixture["binary_sha256"]})).collect::<Vec<_>>()});
+            for edit in case["edits"].as_array().unwrap() {
+                *proof.pointer_mut(edit[0].as_str().unwrap()).unwrap() = edit[1].clone();
+            }
+            let proof = (case["missing"] != true).then_some(&proof);
+            if independent {
+                assert_eq!(
+                    super::evidence::verify(&data, &hash, proof, Some(&identity)),
+                    case["linked"] == true,
+                    "{}",
+                    case["name"]
+                );
+            } else {
+                let result = inspect_with_evidence_for_test(&raw, proof, Some(&identity));
+                assert_eq!(result["coverage"], false, "{}", case["name"]);
+                assert_eq!(result["evidence_linked"], false, "{}", case["name"]);
+            }
         }
-        let raw = data.to_string();
-        let mut proof = json!({"schema_version":1,"policy_version":1,"build_sha":fixture["identity"]["build_sha"],
-            "dependency_hash":fixture["identity"]["dependency_hash"],"census_hash":hex::encode(sha2::Sha256::digest(raw.as_bytes())),
-            "binary_sha256":fixture["binary_sha256"],"required_test_ids":names,
-            "tests":names.iter().map(|id|json!({"id":id,"executed":1,"failed":0,"skipped":0,"binary_sha256":fixture["binary_sha256"]})).collect::<Vec<_>>()});
-        for edit in case["edits"].as_array().unwrap() {
-            *proof.pointer_mut(edit[0].as_str().unwrap()).unwrap() = edit[1].clone();
-        }
-        let result = inspect_with_evidence_for_test(
-            &raw,
-            (case["missing"] != true).then_some(&proof),
-            Some(&identity),
-        );
-        assert_eq!(result["coverage"], case["coverage"], "{}", case["name"]);
-        assert_eq!(
-            result["evidence_linked"], case["linked"],
-            "{}",
-            case["name"]
-        );
     }
     #[cfg(unix)]
     {
@@ -336,6 +344,7 @@ fn manifest_coverage_and_hash_follow_the_same_embedded_bytes() {
         let bytes = hex::decode(bundle["runtime_binary"].as_str().unwrap()).unwrap();
         std::fs::write(&binary, &bytes).unwrap();
         for case in [
+            "valid",
             "missing",
             "wrong-head",
             "wrong-binary",
@@ -390,6 +399,15 @@ fn manifest_coverage_and_hash_follow_the_same_embedded_bytes() {
             let result =
                 packaged_for_test(dir.path(), bundle["raw"].as_str().unwrap(), &binary, &head);
             assert_eq!(result["coverage"], false, "{case}");
+            assert_eq!(
+                result["evidence_error"],
+                if case == "valid" {
+                    "execution_evidence_invalid_or_unlinked"
+                } else {
+                    "execution_evidence_missing"
+                },
+                "{case}"
+            );
         }
     }
 }

@@ -6,6 +6,14 @@
   "binary_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "cases": [
     {
+      "name": "valid",
+      "edits": [],
+      "missing": false,
+      "manifest_edits": [],
+      "coverage": true,
+      "linked": true
+    },
+    {
       "name": "missing",
       "edits": [],
       "missing": true,
@@ -181,6 +189,19 @@
       ],
       "coverage": false,
       "linked": false
+    },
+    {
+      "name": "pending",
+      "edits": [],
+      "missing": false,
+      "manifest_edits": [
+        [
+          "/probes/0/status",
+          "PENDING_0b1"
+        ]
+      ],
+      "coverage": false,
+      "linked": true
     },
     {
       "name": "recording_null",
