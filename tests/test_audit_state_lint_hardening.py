@@ -248,7 +248,12 @@ class AuditRepoCase(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
 
     def run_audit(
-        self, added: dict[str, str], *, base: bool = True, base_files: dict[str, str] | None = None
+        self,
+        added: dict[str, str],
+        *,
+        base: bool = True,
+        base_files: dict[str, str] | None = None,
+        command: list[str] | None = None,
     ) -> tuple[int, str]:
         """``base=False`` is a one-commit clone: no main, no origin/main and no HEAD^."""
         with tempfile.TemporaryDirectory() as directory:
@@ -266,7 +271,7 @@ class AuditRepoCase(unittest.TestCase):
             if base:
                 env["AGENTDESK_AUDIT_BASE"] = base_sha
             result = subprocess.run(
-                [sys.executable, str(SCRIPT_PATH)], cwd=root, env=env, capture_output=True, text=True
+                command or [sys.executable, str(SCRIPT_PATH)], cwd=root, env=env, capture_output=True, text=True
             )
         return result.returncode, result.stdout + result.stderr
 
@@ -509,6 +514,34 @@ class SourceTextGuardAuditTests(AuditRepoCase):
             {"scripts/ci/source_text_guard_allowlist.txt": ALLOWLIST_HEADER + KEPT_GUARD_ROW + stale},
             "`removed_guard` names no fn",
         )
+
+    def test_cli_reads_each_rust_file_once_for_stale_rows_and_sql_escapes(self) -> None:
+        counted_cli = (
+            "import collections, pathlib, runpy, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "reads = collections.Counter()\n"
+            "read_text = pathlib.Path.read_text\n"
+            "def counted(self, *args, **kwargs):\n"
+            "    reads[self.as_posix()] += 1\n"
+            "    return read_text(self, *args, **kwargs)\n"
+            "pathlib.Path.read_text = counted\n"
+            "try:\n"
+            "    runpy.run_path(sys.argv[2], run_name='__main__')\n"
+            "finally:\n"
+            "    print(f'READS {reads[sys.argv[3]]}')\n"
+        )
+        stale = "agentdesk gone::tests::removed_guard | direct | fixture reason\n"
+        rc, output = self.run_audit(
+            {"scripts/ci/source_text_guard_allowlist.txt": ALLOWLIST_HEADER + KEPT_GUARD_ROW + stale},
+            base_files={"src/escape.rs": "const Q: &str = \"SELECT E'\\\\v'\";\n"},
+            command=[sys.executable, "-c", counted_cli, str(SCRIPT_PATH.parent), str(SCRIPT_PATH), "src/escape.rs"],
+        )
+        self.assertEqual(rc, 1, output)
+        lines = output.splitlines()
+        self.assertEqual(lines[-1], "READS 1", output)
+        stale_line = next(i for i, line in enumerate(lines) if "`removed_guard` names no fn" in line)
+        escape_line = next(i for i, line in enumerate(lines) if "src/escape.rs:1: E'' literal uses \\v" in line)
+        self.assertLess(stale_line, escape_line, output)
 
 
 class TestInflowAuditTests(AuditRepoCase):

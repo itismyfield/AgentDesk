@@ -735,14 +735,9 @@ def audit_source_text_guards(lines: list[AddedLine], allowlist: Path = SOURCE_GU
     return findings
 
 
-def audit_source_guard_rows(root: Path, allowlist: Path = SOURCE_GUARD_ALLOWLIST) -> list[str]:
+def audit_source_guard_rows(root: Path, declared: set[str], allowlist: Path = SOURCE_GUARD_ALLOWLIST) -> list[str]:
     """Every allowlisted name is still a fn under src/ or tests/; a stale row would admit a new guard."""
     allowed, _ = load_source_guard_allowlist(root / allowlist)
-    declared: set[str] = set()
-    for base in SQL_ESCAPE_RUST_ROOTS:
-        if (root / base).is_dir():
-            for path in (root / base).rglob("*.rs"):
-                declared.update(FN_DECLARATION_RE.findall(path.read_text(encoding="utf-8", errors="replace")))
     return [f"{allowlist}: `{name}` names no fn under src/ or tests/; drop its row" for name in sorted(allowed - declared)]
 
 # PostgreSQL 17 reads E'\v' as U+000B; 16 and older read it as the letter v.
@@ -914,16 +909,11 @@ def sql_escape_targets(root: Path) -> tuple[list[Path], list[Path]]:
     return rust, migrations
 
 
-def audit_sql_version_dependent_escapes(root: Path) -> tuple[list[str], int]:
+def audit_sql_version_dependent_escapes(root: Path, declared: set[str] | None = None) -> tuple[list[str], int]:
     """Scan runtime Rust SQL and PostgreSQL migrations; return findings and files scanned."""
 
     rust, migrations = sql_escape_targets(root)
     findings: list[str] = []
-    if not rust or not migrations:
-        return [
-            f"SQL escape audit found {len(rust)} Rust and {len(migrations)} migration files under {root}; "
-            "run it from the repository root"
-        ], 0
 
     def report(rel: str, line_no: int, letter: str) -> None:
         findings.append(
@@ -942,19 +932,27 @@ def audit_sql_version_dependent_escapes(root: Path) -> tuple[list[str], int]:
             report(rel, sql.count("\n", 0, offset) + 1, letter)
     for path in rust:
         source = path.read_text(encoding="utf-8", errors="replace")
+        if declared is not None:
+            declared.update(FN_DECLARATION_RE.findall(source))
         if not SQL_ESCAPE_PREFILTER_RE.search(source):
             continue
         rel = path.relative_to(root).as_posix()
         for text, lines in rust_string_literals(source):
             for offset, letter in sql_version_dependent_escapes(text):
                 report(rel, lines[offset], letter)
+    if not rust or not migrations:
+        return [
+            f"SQL escape audit found {len(rust)} Rust and {len(migrations)} migration files under {root}; "
+            "run it from the repository root"
+        ], 0
     return findings, len(rust) + len(migrations)
 
 
 def main() -> int:
     base = merge_base()
     lines = collect_added_lines()
-    sql_findings, sql_files = audit_sql_version_dependent_escapes(Path("."))
+    declared: set[str] = set()
+    sql_findings, sql_files = audit_sql_version_dependent_escapes(Path("."), declared)
     findings = (
         audit_unwrap_panic(lines)
         + audit_migration_integers(lines)
@@ -962,7 +960,7 @@ def main() -> int:
         + audit_source_text_guards(lines)
         + audit_test_files(base, lambda source: bool(inline_test_region(source))
                            or any(test for *_, test in rust_test_functions(source)))
-        + audit_source_guard_rows(Path("."))
+        + audit_source_guard_rows(Path("."), declared)
         + sql_findings
     )
     if findings:
