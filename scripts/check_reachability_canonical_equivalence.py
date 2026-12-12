@@ -89,7 +89,6 @@ SANCTIONED_TREE_CONSUMERS: set[str] = set()
 #     making the file invisible to this scan — the outcome the tier exists to
 #     prevent.
 #   * `health/mailbox.rs` — carries the published report as a detail field.
-#   * `health/stall_verdict.rs` — its detail-serialization test builds that field.
 #   * `health/recovery.rs` — #5464 T5 S5's watchdog witness imports the ledger,
 #     discovery identity, and verdict needed to build both axis-B fixtures.
 #   * `relay_recovery.rs` — #5464 T5 S5's alias-invariant witness enumerates the
@@ -101,7 +100,6 @@ JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/snapshot/relay_probe.rs",
     "src/services/discord/health/mailbox.rs",
     "src/services/discord/health/recovery.rs",
-    "src/services/discord/health/stall_verdict.rs",
     "src/services/discord/relay_recovery.rs",
     "src/services/discord/relay_recovery/destructive_warrant.rs",
     "src/services/discord/health/stale_sweep.rs",

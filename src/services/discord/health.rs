@@ -80,7 +80,6 @@ pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_a
 mod session_enrichment;
 mod snapshot;
 mod stall_liveness;
-mod stall_verdict;
 pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
