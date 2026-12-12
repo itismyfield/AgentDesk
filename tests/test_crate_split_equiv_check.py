@@ -365,6 +365,24 @@ class AllowListTest(RepoCase):
         self.assert_c(base, head, "impl method namesake")
 
 
+class CloseOfTest(unittest.TestCase):
+    def test_close_of_skips_strings_without_copying_suffixes(self):
+        from scripts.crate_split.equiv_check import close_of
+
+        class TrackedText(str):
+            suffixes = 0
+
+            def __getitem__(self, key):
+                if isinstance(key, slice) and key.stop is None:
+                    self.suffixes += 1
+                return super().__getitem__(key)
+
+        statement = r'    borrow(buffer, ["}", "\"]"], b")", r#""("#, br##""#]"##);'
+        text = TrackedText("fn run() {\n" + (statement + "\n") * 64 + "}\nfn next() {}")
+        self.assertEqual(close_of(text, text.index("{")), text.index("}\n"))
+        self.assertEqual(text.suffixes, 0)
+
+
 class WindowsAutoTest(RepoCase):
     """KR-C1 review P2-4: platform cfgs that span lines or gate the changed body."""
 
