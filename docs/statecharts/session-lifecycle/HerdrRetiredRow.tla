@@ -12,7 +12,7 @@
 \* tool frame record no tool mark or background child (stream_loop/tool_arms/session_activity.rs).
 \* For repeated live end settlement and restart eligibility, see HerdrRetiredRowNotice.
 EXTENDS Naturals
-CONSTANTS Path, Fence, FenceNonce, Cleanup, NewTurns, Restarts, ReaderStops, FlushObserves, ToolGuard
+CONSTANTS Path, Fence, FenceNonce, Cleanup, NewTurns, Restarts, ReaderStops, FlushObserves, ToolGuard, ManualCleanup
 VARIABLES exec, row, nonce, fresh, bridge, ended, refused, turns, restarts, pres, phase,
           lost, seen, lostWrite, oldOverNew, originalMirror, manualMirror
 
@@ -22,14 +22,19 @@ mirrorVars == <<originalMirror, manualMirror>>
 readerVars == <<lost, seen, lostWrite, oldOverNew>>
 Ended == {"disconnected", "idle"}
 
-Mirror(k, c, n) == [logical |-> k, channel |-> c, execution |-> n]
+Mirror(k, c, n) == [logical |-> k, channel |-> c, execution |-> n, shape |-> "source"]
 NoMirror == Mirror(0, 0, 0)
 RetiringMirror == Mirror(1, 1, 1)
 SuccessorMirror == Mirror(1, 1, 2)
+PartialMirrors == {[RetiringMirror EXCEPT !.shape = k] :
+                    k \in {"pending", "clear", "missingFile", "placeholder", "channel"}}
+OwnedMirrors == PartialMirrors \cup {RetiringMirror}
+Owns(m) == m.logical = 1 /\ m.channel = 1 /\ m.execution = 1
 
 Init ==
     /\ originalMirror \in {NoMirror, RetiringMirror, SuccessorMirror,
                            Mirror(1, 1, 0), Mirror(1, 2, 1), Mirror(2, 1, 1)}
+                         \cup (IF Path = "manual" THEN PartialMirrors ELSE {})
     /\ manualMirror = originalMirror
     /\ exec = "bound" /\ row = "turn_active" /\ nonce = 1 /\ fresh = TRUE /\ bridge = "alive"
     /\ ended = FALSE /\ refused = FALSE /\ turns = 0 /\ restarts = 0 /\ pres = "busy"
@@ -60,8 +65,8 @@ ReaderWrite(s) ==
 \* cancel removes the reader's inflight row; the reader's first guarded save to read that is either
 \* its tick preflight (stream_tick/runtime.rs) or its dirty flush (stream_tick.rs dirty_flush).
 Retire ==
-    /\ UNCHANGED originalMirror
-    /\ manualMirror' = IF manualMirror = RetiringMirror THEN NoMirror ELSE manualMirror
+    /\ Path \in {"force", "live_end"}
+    /\ UNCHANGED mirrorVars
     /\ phase = "run" /\ exec' = "retired"
     /\ phase' = IF Path = "force" THEN "postlude" ELSE "liveend"
     /\ seen' = (Path = "force")
@@ -180,12 +185,22 @@ PresenceStale ==
     /\ pres = "busy" /\ exec # "bound" /\ nonce = 1 /\ pres' = "unknown"
     /\ UNCHANGED <<exec, row, nonce, fresh, bridge, ended, refused, turns, restarts, phase, readerVars>>
 
+CanEvict(m) == IF ManualCleanup THEN Owns(m) ELSE m = RetiringMirror
+
+ManualRetire ==
+    /\ Path = "manual" /\ phase = "run"
+    /\ exec' = "retired" /\ phase' = "done" /\ lost' = TRUE /\ seen' = TRUE
+    /\ manualMirror' = IF CanEvict(manualMirror) THEN NoMirror ELSE manualMirror
+    /\ UNCHANGED <<row, nonce, fresh, bridge, ended, refused, turns, restarts, pres,
+                   lostWrite, oldOverNew, originalMirror>>
+
 Next ==
-    \/ Retire \/ ForcePostlude \/ LiveEnd \/ Heartbeat \/ BridgeExit \/ BridgeFinal
+    \/ ManualRetire \/ Retire \/ ForcePostlude \/ LiveEnd \/ Heartbeat \/ BridgeExit \/ BridgeFinal
     \/ StaleTick \/ Sweep \/ Install \/ NewTurn \/ NewTurnEnd \/ Restart \/ PresenceStale
     \/ NextPreflight \/ ToolUse
 
 Fair ==
+    /\ WF_vars(ManualRetire)
     /\ WF_vars(Retire) /\ WF_vars(ForcePostlude) /\ WF_vars(LiveEnd) /\ WF_vars(Heartbeat)
     /\ WF_vars(BridgeExit) /\ WF_vars(BridgeFinal) /\ WF_vars(StaleTick) /\ WF_vars(Sweep)
     /\ WF_vars(NewTurnEnd) /\ WF_vars(PresenceStale) /\ WF_vars(Restart) /\ WF_vars(NextPreflight)
@@ -196,10 +211,12 @@ Spec == Init /\ [][Next]_vars /\ Fair
 NoRevival == ~(ended /\ row = "turn_active" /\ nonce = 1)
 \* Once the cancel or row end finished, the cancel selection (status = 'turn_active') skips the
 \* retired turn's row.
-EndedTurnNotSelectable ==
-    /\ ((phase = "done" /\ nonce = 1) => row # "turn_active")
-    /\ ((turns = 0 /\ exec # "bound" /\ originalMirror = RetiringMirror) => manualMirror = NoMirror)
-    /\ ((turns = 0 /\ originalMirror # RetiringMirror) => manualMirror = originalMirror)
+EndedTurnNotSelectable == (phase = "done" /\ nonce = 1) => row # "turn_active"
+
+OwnedMirrorCleared ==
+    (phase = "done" /\ turns = 0 /\ originalMirror \in OwnedMirrors) => manualMirror = NoMirror
+OtherMirrorsPreserved ==
+    (turns = 0 /\ originalMirror \notin OwnedMirrors) => manualMirror = originalMirror
 \* A turn start under a new nonce is never refused.
 NewTurnNotRefused == ~refused
 \* The reader whose guarded save read its inflight row as gone never writes the session row again.
