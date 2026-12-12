@@ -20,6 +20,17 @@ fn render(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
     })
 }
 
+#[test]
+fn internal_and_http_not_found_receipts_share_only_the_body() {
+    let outcome = CommandOutcome::NotFound;
+    let internal = super::render_internal_receipt(&outcome).unwrap();
+    let http = render(&outcome).unwrap();
+    assert_eq!(internal.status, 200);
+    assert_eq!(http.status, 404);
+    assert_eq!(internal.body, http.body);
+    assert_eq!(internal.body, serde_json::to_value(outcome).unwrap());
+}
+
 fn edit(key: &str, revision: u64, title: &str) -> CommandEnvelope {
     let mut definition = domain::input();
     definition.title = title.into();
