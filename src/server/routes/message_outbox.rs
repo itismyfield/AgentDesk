@@ -356,39 +356,63 @@ mod tests {
 
     #[tokio::test]
     async fn protected_message_outbox_routes_are_registered_contract() {
-        let config = crate::config::Config::default();
-        let get_response = app(config.clone())
-            .oneshot(request(
-                "GET",
-                "/message-outbox/failed?ids=13651,13652,13653",
-                "",
-                "127.0.0.1:8791",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(get_response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        async fn status_and_json(
+            response: axum::response::Response,
+        ) -> (StatusCode, serde_json::Value) {
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&body).unwrap())
+        }
 
-        let post_response = app(config)
-            .oneshot(request(
+        let unavailable = status_and_json(super::pg_pool_unavailable()).await;
+        assert_eq!(
+            unavailable,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({"ok": false, "error": "pg pool unavailable"}),
+            )
+        );
+
+        let router = app(crate::config::Config::default());
+        let peer = "127.0.0.1:8791";
+        for (method, uri, body) in [
+            ("GET", "/message-outbox/failed?ids=13651,13652,13653", ""),
+            (
                 "POST",
                 "/message-outbox/failed/redrive",
                 r#"{"ids":[13651],"idempotency_key":"issue-4424-v1","reason":"verified"}"#,
-                "127.0.0.1:8791",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(post_response.status(), StatusCode::SERVICE_UNAVAILABLE);
-
-        let monitor_response = app(crate::config::Config::default())
-            .oneshot(request(
+            ),
+            (
                 "POST",
                 "/message-outbox/monitor-alerts",
                 r#"{"target":"channel:123","content":"alert","action_id":"0123456789abcdef0123456789abcdef","action":"alert","kind":"STUCK"}"#,
-                "127.0.0.1:8791",
-            ))
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(method, uri, body, peer))
+                .await
+                .unwrap();
+            assert_eq!(
+                status_and_json(response).await,
+                unavailable,
+                "{method} {uri}"
+            );
+        }
+
+        let invalid = router
+            .oneshot(request("GET", "/message-outbox/failed?ids=0", "", peer))
             .await
             .unwrap();
-        assert_eq!(monitor_response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status_and_json(invalid).await,
+            (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"ok": false, "error": "ids must contain only positive message_outbox ids"}),
+            )
+        );
     }
 
     #[tokio::test]
