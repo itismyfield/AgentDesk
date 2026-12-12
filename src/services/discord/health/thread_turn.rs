@@ -77,6 +77,10 @@ impl ThreadTurnRuntime {
 
     /// Reads the child's current execution before the routes can reserve an original.
     pub(crate) async fn check_live(&self) -> Result<HostKind, &'static str> {
+        self.live_host().await?.ok_or("thread_cold")
+    }
+
+    pub(super) async fn live_host(&self) -> Result<Option<HostKind>, &'static str> {
         let shared = &self.shared;
         let channel = self.channel.get();
         let restart = &shared.restart;
@@ -103,7 +107,9 @@ impl ThreadTurnRuntime {
         self.check_owner(pool).await?;
         let (logical, session_id) = {
             let core = shared.core.lock().await;
-            let session = core.sessions.get(&self.channel).ok_or("thread_cold")?;
+            let Some(session) = core.sessions.get(&self.channel) else {
+                return Ok(None);
+            };
             let name = session
                 .channel_name
                 .as_deref()
@@ -194,7 +200,33 @@ impl ThreadTurnRuntime {
             }
             _ => None,
         };
-        live.ok_or("thread_execution_unverified")
+        live.map(Some).ok_or("thread_execution_unverified")
+    }
+
+    pub(super) async fn cold_start_name(&self) -> Result<String, HumanInputError> {
+        use crate::services::discord::session_runtime::{
+            resolve_thread_parent_and_record, synthetic_thread_channel_name,
+        };
+        let ctx = self.shared.http.cached_serenity_ctx.get().ok_or_else(|| {
+            HumanInputError::RuntimeUnavailable("thread_runtime_unavailable".into())
+        })?;
+        let (parent, name) = resolve_thread_parent_and_record(&ctx.http, self.channel)
+            .await
+            .filter(|(parent, _)| *parent == self.parent && self.parent_consistent())
+            .ok_or_else(|| HumanInputError::InvalidTarget("thread_parent_conflict".into()))?;
+        if !super::decision_target::supports_start(
+            parent.get(),
+            self.channel.get(),
+            &self.shared.provider,
+        ) {
+            return Err(HumanInputError::InvalidTarget(
+                "thread_start_unavailable".into(),
+            ));
+        }
+        Ok(synthetic_thread_channel_name(
+            &name.unwrap_or_else(|| parent.to_string()),
+            self.channel,
+        ))
     }
 
     async fn check_owner(&self, pool: &sqlx::PgPool) -> Result<(), &'static str> {

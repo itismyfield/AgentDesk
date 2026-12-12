@@ -8,11 +8,17 @@ stateDiagram-v2
 
     state "Delivery per approved event" as Delivery {
         [*] --> Approved
-        Approved --> Waiting: Reserve workflow
-        Waiting --> Retry: Confirmed refusal
+        Approved --> Resolving: Move pending text to workflow
+        Resolving --> Waiting: Queue original
+        Resolving --> Retry: Confirmed refusal
+        Resolving --> Journaled: Reserve start
+        Resolving --> Failed: Interrupted before handoff
+        Retry --> Waiting: Queue original
+        Waiting --> Failed: Confirmed refusal
         Waiting --> Journaled: Reserve write
         Retry --> Journaled: Reserve write
         Retry --> Failed: Confirmed refusal
+        Journaled --> Failed: Confirmed refusal
         Journaled --> Written: Apply input
         Written --> Delivered: Delivery evidence
         Written --> Unknown: Restart without receipt

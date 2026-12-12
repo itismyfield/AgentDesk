@@ -12,6 +12,19 @@ use crate::db::decisions::{self, AttemptState, DecisionProvenance};
 use crate::domain::human_input::HumanInputError;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 
+pub(in crate::services::discord) fn supports_start(
+    logical: u64,
+    target: u64,
+    provider: &ProviderKind,
+) -> bool {
+    use crate::services::session_host::thread_host::next_is_herdr;
+    if logical != target {
+        !next_is_herdr(logical) && !next_is_herdr(target)
+    } else {
+        !next_is_herdr(target) || crate::services::turn_host::herdr_turn_switched_on_for(provider)
+    }
+}
+
 /// How the first attempt of an event ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum FirstAttempt {
@@ -179,15 +192,15 @@ impl Workflow<'_> {
 
 /// Reserves the event and makes its first attempt on the ports `resolve` finds at that moment.
 /// A confirmed refusal continues through one normalization; every other failure ends here.
-pub(super) async fn first_attempt<P, R, RF>(
+async fn first_attempt<P, R, RF>(
     pool: &PgPool,
     (event_id, text): (Uuid, &str),
     resolve: R,
-    normalizer: &dyn Normalizer,
+    normalizer: Option<&dyn Normalizer>,
 ) -> Result<FirstAttempt, sqlx::Error>
 where
     P: DeliveryPorts,
-    R: Fn(&DecisionProvenance) -> RF,
+    R: Fn(&DecisionProvenance, bool) -> RF,
     RF: Future<Output = Result<P, HumanInputError>>,
 {
     use AttemptState::{MayHaveSent, Normalizing, Resolving};
@@ -213,8 +226,9 @@ where
         event: event_id,
         approved: &event,
     };
+    let mut start_if_cold = false;
     loop {
-        let refusal = match resolve(&event).await {
+        let refusal = match resolve(&event, start_if_cold).await {
             Ok(ports) => match workflow.try_once(&ports).await? {
                 Tried::Done(outcome) => return Ok(outcome),
                 Tried::NotSent(reason) => reason,
@@ -227,25 +241,30 @@ where
         if !workflow.step((Resolving, Normalizing), None, None).await? {
             return workflow.fail(Resolving, refusal).await;
         }
-        match normalizer.normalize_once().await {
-            Normalized::FirstPrompt(turn_id) => {
-                workflow
-                    .step((Normalizing, MayHaveSent), Some(&turn_id), None)
-                    .await?;
-                return Ok(FirstAttempt::Started { turn_id });
-            }
-            Normalized::Started => {
-                if !workflow.step((Normalizing, Resolving), None, None).await? {
-                    return Ok(FirstAttempt::AlreadyReserved);
+        if let Some(normalizer) = normalizer {
+            match normalizer.normalize_once().await {
+                Normalized::FirstPrompt(turn_id) => {
+                    workflow
+                        .step((Normalizing, MayHaveSent), Some(&turn_id), None)
+                        .await?;
+                    return Ok(FirstAttempt::Started { turn_id });
+                }
+                Normalized::Started => {}
+                Normalized::NotSentRefused(reason) => {
+                    return workflow.fail(Normalizing, reason).await;
+                }
+                Normalized::Unknown(detail) => {
+                    workflow
+                        .step((Normalizing, MayHaveSent), None, Some(&detail))
+                        .await?;
+                    return Ok(FirstAttempt::Unknown(detail));
                 }
             }
-            Normalized::NotSentRefused(reason) => return workflow.fail(Normalizing, reason).await,
-            Normalized::Unknown(detail) => {
-                workflow
-                    .step((Normalizing, MayHaveSent), None, Some(&detail))
-                    .await?;
-                return Ok(FirstAttempt::Unknown(detail));
-            }
+        } else {
+            start_if_cold = true;
+        }
+        if !workflow.step((Normalizing, Resolving), None, None).await? {
+            return Ok(FirstAttempt::AlreadyReserved);
         }
     }
 }
@@ -259,7 +278,15 @@ pub async fn deliver_once(
     provider: &ProviderKind,
     normalizer: &dyn Normalizer,
 ) -> Result<FirstAttempt, sqlx::Error> {
-    deliver_once_on(registry, pool, input, provider, None, normalizer).await
+    let resolve = |event: &DecisionProvenance, _| {
+        registry.live_ports(
+            request_of(event, provider.clone(), input.1),
+            None,
+            None,
+            false,
+        )
+    };
+    first_attempt(pool, input, resolve, Some(normalizer)).await
 }
 
 pub(crate) async fn deliver_once_on(
@@ -268,12 +295,16 @@ pub(crate) async fn deliver_once_on(
     (event_id, text): (Uuid, &str),
     provider: &ProviderKind,
     thread: Option<&super::super::ThreadTurnRuntime>,
-    normalizer: &dyn Normalizer,
 ) -> Result<FirstAttempt, sqlx::Error> {
-    let resolve = |event: &DecisionProvenance| {
-        registry.live_ports(request_of(event, provider.clone(), text), None, thread)
+    let resolve = |event: &DecisionProvenance, start_if_cold| {
+        registry.live_ports(
+            request_of(event, provider.clone(), text),
+            None,
+            thread,
+            start_if_cold,
+        )
     };
-    first_attempt(pool, (event_id, text), resolve, normalizer).await
+    first_attempt(pool, (event_id, text), resolve, None).await
 }
 
 #[cfg(test)]

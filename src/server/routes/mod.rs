@@ -21,7 +21,7 @@ pub mod cron_api;
 mod decision_api;
 mod decisions;
 #[cfg(test)]
-mod decisions_tests;
+pub(crate) mod decisions_tests;
 mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;

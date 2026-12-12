@@ -14,7 +14,11 @@ use tower::ServiceExt;
 const OWNER: &str = "x-agentdesk-decision-owner";
 const CHANNEL: &str = "8211300001";
 
-fn app(root: &std::path::Path, pool: sqlx::PgPool) -> Router {
+fn app(
+    root: &std::path::Path,
+    pool: sqlx::PgPool,
+    health_registry: Option<Arc<crate::services::discord::health::HealthRegistry>>,
+) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = "127.0.0.1".into();
     config.policies.hot_reload = false;
@@ -27,7 +31,7 @@ fn app(root: &std::path::Path, pool: sqlx::PgPool) -> Router {
         pg_pool: Some(pool),
         broadcast_tx: crate::eventbus::new_broadcast(),
         batch_buffer: Default::default(),
-        health_registry: None,
+        health_registry,
         cluster_instance_id: None,
     };
     let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
@@ -69,6 +73,40 @@ fn ask_body(title: &str) -> Value {
     ]})
 }
 
+async fn bind_agent(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id)
+         VALUES ('decision-asker', 'decision-asker', 'claude', $1)",
+    )
+    .bind(CHANNEL)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+pub(crate) async fn ask_before_gateway(
+    root: &std::path::Path,
+    pool: &sqlx::PgPool,
+    registry: Arc<crate::services::discord::health::HealthRegistry>,
+) -> (uuid::Uuid, u64) {
+    bind_agent(pool).await;
+    let router = app(root, pool.clone(), Some(registry));
+    let (status, body) = call(
+        &router,
+        ("POST", "/api/decisions"),
+        Some(&"ab".repeat(32)),
+        &ask_body("질문"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["publication"], "pending");
+    (
+        body["request_id"].as_str().unwrap().parse().unwrap(),
+        CHANNEL.parse().unwrap(),
+    )
+}
+
 async fn count(pool: &sqlx::PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
 }
@@ -82,15 +120,8 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::query(
-        "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('decision-asker', 'decision-asker', 'claude', $1)",
-    )
-    .bind(CHANNEL)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let app = app(root.path(), pool.clone());
+    bind_agent(&pool).await;
+    let app = app(root.path(), pool.clone(), None);
     let (mine, other) = ("ab".repeat(32), "cd".repeat(32));
     let post = ("POST", "/api/decisions");
 

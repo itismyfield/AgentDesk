@@ -101,6 +101,74 @@ async fn channel(State(d): State<Discord>, Path(id): Path<u64>) -> Response {
     }
 }
 
+async fn starter(State(d): State<Discord>, Path(forum): Path<u64>) -> Json<Value> {
+    let number = d.posts.fetch_add(1, SeqCst) as u64;
+    let thread = (
+        800 + number,
+        serenity::ChannelType::PublicThread,
+        forum,
+        "question".into(),
+    );
+    d.channels.lock().unwrap().push(thread.clone());
+    Json(channel_json(&thread))
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_pending_ask_posts_once_after_gateway_ready_pg() {
+    use crate::db::decisions::requests::{self, PublicationState};
+    use crate::domain::bot_role::UtilityBotRole;
+    use crate::services::discord::{
+        self, health::HealthRegistry, tui_prompt_relay::relay_e2e::discord_mock,
+    };
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let d = Discord::default();
+    let (db, pool, http) = pg_with(&d).await;
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared.settings.write().await.owner_user_id = Some(100);
+    let registry = Arc::new(HealthRegistry::new());
+    registry.register("claude".into(), shared.clone()).await;
+    let (id, channel) = crate::server::routes::decisions_tests::ask_before_gateway(
+        root.path(),
+        &pool,
+        registry.clone(),
+    )
+    .await;
+    assert!(
+        crate::db::decisions::discussion::publication(&pool, id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    d.add(channel, serenity::ChannelType::Text, CATEGORY, "agent");
+    d.add(711, serenity::ChannelType::Forum, CATEGORY, "decision");
+    shared.settings.write().await.allowed_channel_ids = vec![channel];
+    let (_, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+    http.set_application_id(serenity::ApplicationId::new(discord_mock::BOT_ID));
+    let ctx = discord::gateway_context_for_test(http.clone(), gateway).await;
+    registry
+        .set_utility_bot_http_for_tests(UtilityBotRole::Announce, http)
+        .await;
+    discord::ready_gateway_for_test(&shared, ctx.clone());
+    shared.bot_connected.store(true, SeqCst);
+    for _ in 0..2 {
+        discord::decisions::worker::sweep(&pool, &registry, &ctx, &shared)
+            .await
+            .unwrap();
+        let saved = requests::load(&pool, id, None)
+            .await
+            .unwrap()
+            .unwrap()
+            .publication;
+        assert_eq!(saved.publication, PublicationState::Open);
+        assert_eq!(saved.forum_thread_id.as_deref(), Some("800"));
+        assert_eq!(d.posts.load(SeqCst), 1);
+    }
+    server.abort();
+    pool.close().await;
+    db.drop().await;
+}
+
 async fn fake_discord(d: Discord) -> serenity::Http {
     let mut me = serenity::User::default();
     me.id = serenity::UserId::new(1);
@@ -117,6 +185,18 @@ async fn fake_discord(d: Discord) -> serenity::Http {
     };
     let app = Router::new()
         .route("/api/v10/guilds/{g}/channels", get(list).post(create))
+        .route(
+            "/api/v10/channels/{id}/threads",
+            axum::routing::post(starter),
+        )
+        .route(
+            "/api/v10/channels/{id}/messages/{message}",
+            axum::routing::patch(|| async { Json(serenity::Message::default()) }),
+        )
+        .route(
+            "/api/v10/channels/{id}/messages",
+            get(|| async { Json(json!([])) }),
+        )
         .route("/api/v10/channels/{id}", get(channel))
         .route("/api/v10/users/@me", get(move || async move { Json(me) }))
         .route(

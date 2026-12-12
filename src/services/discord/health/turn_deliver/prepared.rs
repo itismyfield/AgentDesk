@@ -19,7 +19,7 @@ impl HealthRegistry {
         impl std::future::Future<Output = Result<HumanInputDelivery, HumanInputError>> + Send + 'static,
         HumanInputError,
     > {
-        let ports = self.live_ports(request, reply, thread).await?;
+        let ports = self.live_ports(request, reply, thread, false).await?;
         Ok(Self::deliver_prepared(ports))
     }
 
@@ -29,6 +29,7 @@ impl HealthRegistry {
         mut request: HumanInputRequest,
         reply: Option<crate::services::imsg_reply::ReplyObligation>,
         thread: Option<&ThreadTurnRuntime>,
+        start_if_cold: bool,
     ) -> Result<LivePorts, HumanInputError> {
         let shared = match thread {
             Some(thread) => thread.shared.clone(),
@@ -39,17 +40,22 @@ impl HealthRegistry {
         authorize_on_shared(&shared, request.author_id).await?;
         let prepared_herdr = match thread {
             Some(thread) => {
-                thread
-                    .check_live()
+                request.metadata = Some(thread.scope_metadata(request.metadata.take()));
+                match thread
+                    .live_host()
                     .await
-                    .map_err(|detail| HumanInputError::RuntimeUnavailable(detail.to_owned()))?
-                    == crate::services::session_host::HostKind::Herdr
+                    .map_err(|detail| HumanInputError::RuntimeUnavailable(detail.into()))?
+                {
+                    Some(host) => host == crate::services::session_host::HostKind::Herdr,
+                    None if start_if_cold => {
+                        request.channel_name_hint = Some(thread.cold_start_name().await?);
+                        false
+                    }
+                    None => return Err(HumanInputError::RuntimeUnavailable("thread_cold".into())),
+                }
             }
             None => super::preflight::host(&shared, &request.provider, request.channel_id).await?,
         };
-        if let Some(thread) = thread {
-            request.metadata = Some(thread.scope_metadata(request.metadata.take()));
-        }
         let runtime = match shared.http.cached_serenity_ctx.get().cloned() {
             None => Err("provider runtime is not ready".to_string()),
             Some(ctx) => shared

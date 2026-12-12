@@ -43,15 +43,19 @@ pub async fn thread_request(
     .await
 }
 
-pub async fn live_items(pool: &PgPool, bot: u64) -> Result<Vec<Thread>, sqlx::Error> {
-    sqlx::query_as(
-        "SELECT p.* FROM decision_publications p WHERE p.provider_bot_id = $1
-         AND (p.state IN ('posting', 'disabled', 'activating', 'open', 'selected')
+pub async fn live_items(pool: &PgPool, bot: u64, app: u64) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT r.request_id FROM decision_requests r
+         LEFT JOIN decision_publications p USING (request_id)
+         WHERE p.request_id IS NULL OR
+           (p.provider_bot_id = $1 AND p.provider_application_id = $2 AND
+             (p.state IN ('posting', 'disabled', 'activating', 'open', 'selected')
               OR (p.state = 'closed' AND EXISTS (SELECT 1 FROM decision_input_events e
-                  WHERE e.request_id = p.request_id AND e.pending_text IS NOT NULL)))
-         ORDER BY p.started_at",
+                  WHERE e.request_id = p.request_id AND e.pending_text IS NOT NULL))))
+         ORDER BY r.created_at",
     )
     .bind(bot.to_string())
+    .bind(app.to_string())
     .fetch_all(pool)
     .await
 }

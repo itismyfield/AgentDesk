@@ -92,22 +92,25 @@ fn decision_ask_caches_its_capability_before_it_sends() {
 fn decision_get_presents_the_capability_its_request_was_asked_under() {
     let root = tempfile::tempdir().unwrap();
     let body = json!({"agent_id": "asker", "target": {"channel_id": "7"}, "ref": "r1"});
-    let asked = ask(root.path(), &body, |capability| Ok(capability.to_string())).unwrap();
     let id = uuid::Uuid::new_v4();
-    remember(root.path(), &json!({"request_id": id}), Some(&asked)).unwrap();
-    let sent = get(root.path(), id, |path, capability| {
-        Ok((path.to_string(), capability.to_string()))
-    });
-    assert_eq!(
-        sent.unwrap(),
-        (format!("/api/decisions/{id}"), asked.clone())
-    );
+    let mut asked = String::new();
+    submit(root.path(), &body, |capability| {
+        asked = capability.to_owned();
+        Ok((201, json!({"request_id": id, "publication": "open"})))
+    })
+    .unwrap();
+    get(root.path(), id, |path, capability| {
+        assert_eq!(path, format!("/api/decisions/{id}"));
+        assert_eq!(capability, asked);
+        Ok(())
+    })
+    .unwrap();
     let stranger = get(root.path(), uuid::Uuid::new_v4(), |_, _| Ok(()));
     assert!(
         stranger.is_err(),
         "a request this host did not ask is not read"
     );
-    assert!(remember(root.path(), &json!({"ok": false}), Some(&asked)).is_err());
+    assert!(submit(root.path(), &body, |_| Ok((202, json!({"ok": false})))).is_err());
 }
 
 /// One channel is one scope however its id is spelled, and a name that is no id is refused

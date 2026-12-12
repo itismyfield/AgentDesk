@@ -17,7 +17,6 @@ pub(crate) struct DecisionArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum DecisionCommand {
-    /// Store a Decision request from a JSON body; nothing is posted until publication is wired
     Ask {
         /// Path of the request JSON, or `-` for stdin
         #[arg(long)]
@@ -37,18 +36,11 @@ pub(crate) fn run(args: DecisionArgs) -> Result<(), String> {
     match args.command {
         DecisionCommand::Ask { json_file } => {
             let body = read_body(&json_file)?;
-            let mut presented = None;
-            let (status, reply) = ask(&root, &body, |capability| {
-                presented = Some(capability.to_string());
+            submit(&root, &body, |capability| {
                 let owner = Some((HEADER, capability));
                 super::client::post_local_with(&base, "/api/decisions", &body, read, owner)
                     .map_err(unanswered)
-            })?;
-            print(&reply);
-            if status != 202 {
-                return Err(format!("decision ask: HTTP {status}"));
-            }
-            remember(&root, &reply, presented.as_deref())
+            })
         }
         DecisionCommand::Get { id } => {
             let id = uuid::Uuid::parse_str(id.trim())
@@ -78,13 +70,23 @@ fn ask<T>(
     send(&capability)
 }
 
-/// Links the request an ask's answer names to the capability it was asked under.
-fn remember(root: &std::path::Path, reply: &Value, capability: Option<&str>) -> Result<(), String> {
-    let id = reply["request_id"].as_str().map(uuid::Uuid::parse_str);
-    match (id, capability) {
-        (Some(Ok(id)), Some(capability)) => owner_cache::remember(root, id, capability),
-        _ => Err("decision ask: the answer names no request".into()),
-    }
+fn submit(
+    root: &std::path::Path,
+    body: &Value,
+    send: impl FnOnce(&str) -> Result<(u16, Value), String>,
+) -> Result<(), String> {
+    ask(root, body, |capability| {
+        let (status, reply) = send(capability)?;
+        print(&reply);
+        if !matches!(status, 201 | 202) {
+            return Err(format!("decision ask: HTTP {status}"));
+        }
+        let id = reply["request_id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .ok_or("decision ask: the answer names no request")?;
+        owner_cache::remember(root, id, capability)
+    })
 }
 
 /// Reads a request this host asked: its capability comes from the private cache and goes in the

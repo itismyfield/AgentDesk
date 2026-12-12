@@ -15,6 +15,14 @@ use crate::services::provider::ProviderKind;
 
 pub(super) const BUTTON: &str = "decision:";
 
+fn can_start(request: &RequestRow, provider: &ProviderKind) -> Result<bool, Error> {
+    Ok(super::super::health::decision_target::supports_start(
+        request.logical_channel_id.parse()?,
+        request.target_channel_id.parse()?,
+        provider,
+    ))
+}
+
 pub(crate) async fn publish(
     pool: &PgPool,
     registry: &HealthRegistry,
@@ -76,9 +84,14 @@ pub(crate) async fn publish(
             .iter()
             .map(|_| ActionHandle::generate().to_namespaced_id(BUTTON))
             .collect();
+        let status = if can_start(&request, provider)? {
+            "게시 준비 중"
+        } else {
+            "세션 기동을 지원하지 않아 선택을 받을 수 없습니다."
+        };
         if requests::begin_publication(pool, id, forum.id, bot, app, &handles).await? {
             let message = discord::CreateMessage::new()
-                .content(content(&request, owner, "게시 준비 중"))
+                .content(content(&request, owner, status))
                 .allowed_mentions(mentions(owner, true))
                 .components(buttons(&request, &handles, true));
             let title: String = request.title.chars().take(100).collect();
@@ -120,7 +133,7 @@ pub(crate) async fn publish(
                 PublicationState::Disabled | PublicationState::Activating
             )
         {
-            project(pool, registry, ctx, &thread, &request, owner).await?;
+            project(pool, registry, ctx, &thread, &request, (owner, provider)).await?;
         }
         let saved = requests::load(pool, id, None)
             .await?
@@ -234,10 +247,13 @@ pub(super) async fn project(
     ctx: &discord::Context,
     item: &Thread,
     request: &RequestRow,
-    owner: discord::UserId,
+    (owner, provider): (discord::UserId, &ProviderKind),
 ) -> Result<(), Error> {
     use PublicationState::{Activating, Closed, Disabled, Open, Selected};
     let mut from = item.state;
+    if matches!(from, Disabled | Activating) && !can_start(request, provider)? {
+        return Ok(());
+    }
     if from == Disabled {
         discussion::rendered(pool, item.request_id, Disabled, Activating).await?;
         from = Activating;

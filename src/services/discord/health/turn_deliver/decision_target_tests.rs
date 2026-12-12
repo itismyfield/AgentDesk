@@ -101,8 +101,8 @@ impl Pg {
     }
 
     async fn attempt(&self, fake: &Ports, event: Uuid, normalizer: &Normalizes) -> FirstAttempt {
-        let resolve = |_: &DecisionProvenance| async move { Ok(fake) };
-        first_attempt(&self.pool, (event, TEXT), resolve, normalizer)
+        let resolve = |_: &DecisionProvenance, _| async move { Ok(fake) };
+        first_attempt(&self.pool, (event, TEXT), resolve, Some(normalizer))
             .await
             .unwrap()
     }
@@ -290,19 +290,19 @@ async fn decision_unapproved_event_or_text_reserves_and_sends_nothing_pg() {
     let fake = ports([]);
     let none = normalizes([]);
     let event = pg.event().await;
-    let resolve = |_: &DecisionProvenance| async { Ok(&fake) };
+    let resolve = |_: &DecisionProvenance, _| async { Ok(&fake) };
     for (id, text) in [(event, "다른 문장"), (Uuid::new_v4(), TEXT)] {
-        let outcome = first_attempt(&pg.pool, (id, text), resolve, &none).await;
+        let outcome = first_attempt(&pg.pool, (id, text), resolve, Some(&none)).await;
         assert_eq!(outcome.unwrap(), FirstAttempt::NotApproved);
     }
     assert_eq!(pg.row(event).await.0, "not_started");
     assert_eq!(fake.started.load(SeqCst) + fake.enqueued.load(SeqCst), 0);
     // A runtime that no longer exists is the absent session: one normalization, then closed.
-    let gone = |_: &DecisionProvenance| async {
+    let gone = |_: &DecisionProvenance, _| async {
         Err::<&Ports, _>(HumanInputError::RuntimeUnavailable("no runtime".into()))
     };
     let normalizer = normalizes([Normalized::NotSentRefused("start refused".into())]);
-    let outcome = first_attempt(&pg.pool, (event, TEXT), gone, &normalizer).await;
+    let outcome = first_attempt(&pg.pool, (event, TEXT), gone, Some(&normalizer)).await;
     assert_eq!(
         outcome.unwrap(),
         FirstAttempt::Failed("start refused".into())
@@ -311,12 +311,72 @@ async fn decision_unapproved_event_or_text_reserves_and_sends_nothing_pg() {
     // An actor the channel does not allow is refused outright.
     let event = pg.event().await;
     let denied =
-        |_: &DecisionProvenance| async { Err::<&Ports, _>(HumanInputError::AuthorNotAllowed) };
-    let outcome = first_attempt(&pg.pool, (event, TEXT), denied, &none).await;
+        |_: &DecisionProvenance, _| async { Err::<&Ports, _>(HumanInputError::AuthorNotAllowed) };
+    let outcome = first_attempt(&pg.pool, (event, TEXT), denied, Some(&none)).await;
     assert_eq!(
         outcome.unwrap(),
         FirstAttempt::Failed("author_not_allowed".into())
     );
     assert_eq!(none.0.load(SeqCst), 0);
+    pg.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
+    use super::super::inject::test_hook;
+    use crate::services::discord::{
+        self, health::ThreadTurnRuntime, tui_prompt_relay::relay_e2e::discord_mock,
+    };
+    use poise::serenity_prelude::ChannelId;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let pg = Pg::new().await;
+    let parent = ChannelId::new(8211000901);
+    let child = ChannelId::new(8211000902);
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
+    {
+        let mut settings = shared.settings.write().await;
+        settings.allowed_channel_ids = vec![parent.get()];
+        settings.owner_user_id = Some(200);
+    }
+    let mock = discord_mock::DiscordMockState::new();
+    mock.name_channel(parent.get(), "decision-agent");
+    mock.add_thread(child.get(), parent.get());
+    let (proxy, gateway, server) = discord_mock::start(mock).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    discord::ready_gateway_for_test(&shared, ctx);
+    shared.bot_connected.store(true, SeqCst);
+    let registry = HealthRegistry::new();
+    registry.register("claude".into(), shared).await;
+    let provider = ProviderKind::Claude;
+    let (observed, thread) = ThreadTurnRuntime::read(&registry, parent, &provider, child)
+        .await
+        .unwrap();
+    assert_eq!(observed, Some(parent.get()));
+    assert_eq!(thread.check_live().await, Err("thread_cold"));
+    let event = crate::db::decisions::test_support::insert_event(
+        &pg.pool,
+        (EventKind::Selection, child.get(), 200),
+        TEXT,
+        "not_started",
+    )
+    .await;
+    let _start = test_hook::start_without_gateway(child.get());
+    let attempt = || deliver_once_on(&registry, &pg.pool, (event, TEXT), &provider, Some(&thread));
+    let outcome = attempt().await.unwrap();
+    let FirstAttempt::Started { turn_id } = outcome else {
+        panic!("cold thread start: {outcome:?}");
+    };
+    assert!(turn_id.starts_with(&format!("discord:{child}:")));
+    assert_eq!(attempt().await.unwrap(), FirstAttempt::AlreadyReserved);
+    assert_eq!(test_hook::started_inputs(child.get()), [TEXT]);
+    test_hook::clear(child.get());
+    assert!(test_hook::starts_seen(parent.get()).is_empty());
+    let (state, normalized, _, turn) = pg.row(event).await;
+    assert_eq!(
+        (state.as_str(), normalized, turn),
+        ("may_have_sent", true, Some(turn_id))
+    );
+    server.abort();
     pg.close().await;
 }

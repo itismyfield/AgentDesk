@@ -108,7 +108,7 @@ pub(crate) struct StartSeen {
     pub contract: Option<String>,
 }
 
-static STARTS_SEEN: Mutex<Vec<(u64, StartSeen)>> = Mutex::new(Vec::new());
+static STARTS_SEEN: Mutex<Vec<(u64, StartSeen, String)>> = Mutex::new(Vec::new());
 
 async fn see_start(
     shared: &crate::services::discord::SharedData,
@@ -129,13 +129,22 @@ async fn see_start(
         contract: lead(None, Some(request.source.as_str()), metadata.as_ref()),
     };
     let mut starts = STARTS_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    starts.push((request.channel_id.get(), seen));
+    starts.push((request.channel_id.get(), seen, request.text.clone()));
 }
 
 pub(crate) fn starts_seen(channel_id: u64) -> Vec<StartSeen> {
     let starts = STARTS_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let mine = starts.iter().filter(|(channel, _)| *channel == channel_id);
-    mine.map(|(_, seen)| seen.clone()).collect()
+    let mine = starts.iter().filter(|(channel, ..)| *channel == channel_id);
+    mine.map(|(_, seen, _)| seen.clone()).collect()
+}
+
+pub(crate) fn started_inputs(channel_id: u64) -> Vec<String> {
+    let starts = STARTS_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    starts
+        .iter()
+        .filter(|(channel, ..)| *channel == channel_id)
+        .map(|(_, _, text)| text.clone())
+        .collect()
 }
 
 /// Parks the channel's next owner before its reservation: `(reached, resume)`.
