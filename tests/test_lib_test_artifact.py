@@ -1,6 +1,7 @@
 """Exercise shared libtest and fallback without compiling or running Rust."""
 
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -333,6 +334,42 @@ class LibTestArtifactTests(unittest.TestCase):
             self.assertEqual((target / "plain.list").read_text(), plain)
             self.assertEqual((target / "ignored.list").read_text(), ignored)
         self.assertCountEqual(parse.call_args_list, [call(text) for text in (PLAIN, IGNORED, *self.member)])
+
+    def test_consumers_reuse_the_root_list_only_after_workspace_validation(self):
+        self.import_nextest(*self.workspace_nextest_source())
+        self.mutate_metadata("root", str(artifact.ROOT))
+        args = ["list", "--directory", str(self.directory)]
+        paths = [folder / name for folder in (self.directory, self.directory / "packages/adk-runtime")
+                 for name in ("plain.list", "ignored.list")]
+        for cli in (False, True):
+            for ignored, expected in ((False, PLAIN), (True, IGNORED)):
+                with (
+                    self.subTest(cli=cli, ignored=ignored),
+                    patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as reads,
+                    patch.object(Path, "open", autospec=True, side_effect=Path.open) as opens,
+                ):
+                    if cli:
+                        with patch.object(sys, "stdout", StringIO()) as output:
+                            self.assertEqual(artifact.main(args + (["--ignored"] if ignored else [])), 0)
+                        self.assertEqual(output.getvalue(), expected)
+                    else:
+                        self.assertEqual(artifact.validated_inventory(artifact.ROOT, ignored), expected)
+                    self.assertCountEqual([c.args[0] for c in opens.call_args_list
+                                           if c.args[0] in paths and c.args[1:] == ("rb",)], paths)
+                    self.assertCountEqual([c.args[0] for c in reads.call_args_list if c.args[0] in paths], paths)
+
+        member = self.member
+        self.member = (member[0], IGNORED)
+        with patch.object(sys, "stderr", StringIO()) as errors, patch.object(sys, "stdout", StringIO()) as output:
+            self.assertIsNone(artifact.validated_inventory(artifact.ROOT))
+            self.assertIn("inventory fallback: live binary inventory differs", errors.getvalue())
+            self.assertEqual(artifact.main(args + ["--ignored"]), 1)
+            self.assertEqual(output.getvalue(), "")
+        self.member = member
+        (self.directory / "plain.list").write_text(PLAIN + "\n")
+        with patch.object(sys, "stderr", StringIO()) as errors:
+            self.assertIsNone(artifact.validated_inventory(artifact.ROOT))
+            self.assertIn("inventory fallback: artifact checksum mismatch", errors.getvalue())
 
     def test_member_artifact_run_resolves_package_dir_once(self):
         source, listing = self.workspace_nextest_source()
