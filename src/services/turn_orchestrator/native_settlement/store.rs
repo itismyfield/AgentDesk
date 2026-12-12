@@ -252,7 +252,7 @@ fn opening_snapshot(
         }
         return Ok(bytes);
     }
-    if settlement.budget.normal(state, bytes.len()) {
+    if settlement.budget.normal(state, bytes.len() as u128) {
         return Ok(bytes);
     }
     state.migration_drain =
@@ -283,7 +283,12 @@ fn candidate(
                 bytes = snapshot(state)?;
             }
         }
-        if bytes.len() as u64 <= drain.quota && budget.normal(state, bytes.len() + epoch_room) {
+        let reserve = drain
+            .completion_reserve(state)
+            .map_err(StoreError::PublishFailed)?;
+        if bytes.len() as u64 <= drain.quota
+            && budget.normal(state, (bytes.len() + epoch_room) as u128 + reserve)
+        {
             return Ok(bytes);
         }
         let quota = drain.quota;

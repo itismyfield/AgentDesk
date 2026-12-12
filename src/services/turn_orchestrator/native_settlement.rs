@@ -101,8 +101,11 @@ impl MigrationDrain {
             quota: u64::MAX,
         };
         let metadata = serde_json::to_vec(&frozen).map_err(|error| error.to_string())?;
-        let total =
-            normalized_bytes as u128 + metadata.len() as u128 + state.completion_reserve()?;
+        let envelope_and_counters = 128 + 21 * frozen.sources.len() as u128;
+        let total = normalized_bytes as u128
+            + metadata.len() as u128
+            + envelope_and_counters
+            + frozen.completion_reserve(state)?;
         frozen.quota = u64::try_from(total).map_err(|error| error.to_string())?;
         Ok(frozen)
     }
@@ -121,7 +124,10 @@ impl MigrationDrain {
                     self.attempts.contains(attempt)
                         && self.inputs.contains(&held.ticket.input)
                         && match command {
-                            Command::BindSource(_) => false,
+                            Command::BindSource(handle) => {
+                                matches!(held.phase, AttemptPhase::Keyed { source: None, .. })
+                                    && self.sources.get(&handle.source) == Some(&handle.ordinal)
+                            }
                             Command::MarkKeyed => held.phase.may_have_sent(),
                             Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
                             _ => true,

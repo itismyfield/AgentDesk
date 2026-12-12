@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::phase::SourceId;
-use super::{Attempt, AttemptId, AttemptPhase, State};
+use super::{Attempt, AttemptId, AttemptPhase, MigrationDrain, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
@@ -99,28 +99,44 @@ pub(super) fn obligation(floor: &Floor, phase: &AttemptPhase) -> Obligation {
     }
 }
 
-impl State {
-    pub(super) fn completion_reserve(&self) -> Result<u128, String> {
-        const ENVELOPE_AND_COUNTERS: u128 = 128;
+impl MigrationDrain {
+    pub(super) fn completion_reserve(&self, state: &State) -> Result<u128, String> {
         const PHASE_AND_ROW_FIELDS: u128 = 1024;
-        const TWO_RECEIPTS_AND_ROW_KEYS: u128 = 4;
-        let mut bytes = ENVELOPE_AND_COUNTERS + 21 * self.floor.sources.len() as u128;
+        fn width(value: &impl Serialize) -> Result<u128, String> {
+            serde_json::to_vec(value)
+                .map(|v| v.len() as u128)
+                .map_err(|e| e.to_string())
+        }
+        let mut widest = 0;
+        for (source, ordinal) in &self.sources {
+            if state.floor.admits(*ordinal) {
+                widest = widest.max(width(source)?);
+            }
+        }
+        let mut bytes = 0;
         let mut largest_rival = 0;
         let mut remaining_barriers = 0;
-        for (id, attempt) in &self.attempts {
-            bytes += PHASE_AND_ROW_FIELDS;
-            let Some(source) = attempt.phase.source() else {
-                continue;
+        for (id, attempt) in &state.attempts {
+            let phase = &attempt.phase;
+            if obligation(&state.floor, phase) == Obligation::Debt {
+                bytes += PHASE_AND_ROW_FIELDS;
+            }
+            let source = match phase.source() {
+                Some(handle) => width(&handle.source)?,
+                None if widest > 0 && matches!(phase, AttemptPhase::Keyed { .. }) => {
+                    bytes += widest;
+                    widest
+                }
+                None => continue,
             };
-            let pair =
-                serde_json::to_vec(&(id, &source.source)).map_err(|error| error.to_string())?;
-            let width = pair.len() as u128;
-            largest_rival = largest_rival.max(width);
+            let pair = width(id)? + source;
+            largest_rival = largest_rival.max(pair);
             if matches!(
-                attempt.phase,
+                phase,
                 AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
             ) {
-                bytes += TWO_RECEIPTS_AND_ROW_KEYS * width;
+                let remaining = 2 - phase.receipts().map_or(0, BTreeMap::len);
+                bytes += 2 * remaining as u128 * pair;
                 remaining_barriers += 1;
             }
         }
@@ -129,8 +145,8 @@ impl State {
 }
 
 impl Budget {
-    pub(super) fn normal(&self, state: &State, bytes: usize) -> bool {
-        if bytes > self.candidate_bytes || !self.admits(state) {
+    pub(super) fn normal(&self, state: &State, bytes: u128) -> bool {
+        if bytes > self.candidate_bytes as u128 || !self.admits(state) {
             return false;
         }
         let passive = state

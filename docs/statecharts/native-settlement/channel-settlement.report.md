@@ -1,4 +1,4 @@
-# Native settlement: Before and After models (native-redesign P1, P2, P3a)
+# Native settlement: Before and After models (native-redesign P1, P2, P3a, P3b1)
 
 Code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
 
@@ -72,6 +72,38 @@ After: 14,151 states, 3,720 distinct.
 
 StoreAfter: 10,997 states, 2,725 distinct.
 
+### P3b1 migration drain
+
+On 2026-12-13, `scripts/ci/statecharts_tlc.py` ran `check_cfg` with TLC2 2.19
+(revision `5a47802`) on `ChannelSettlement.tla` (Git blob
+`22508dcfc464e1bbf12c92d5fdfeca87415fadf6`). Both configurations matched
+`expected/native-settlement/ChannelSettlement.tsv`.
+
+| Rule | `ChannelSettlementDrainBefore.cfg` | `ChannelSettlementDrainAfter.cfg` |
+|---|---|---|
+| `NoDebtLost` | GREEN | GREEN |
+| `NoNewDrainSource` | RED | GREEN |
+| `NoHeldCompletion` | RED | GREEN |
+| `FrozenAcrossRestart` | RED | GREEN |
+| `NormalInSameSnapshot` | GREEN | GREEN |
+| `DrainReachesNormal` | RED | GREEN |
+
+Before took five runs. TLC found three invariant violations, then explored 126 states
+(56 distinct) for the remaining invariants and found a counterexample in the liveness run.
+After took two runs, one for safety and one for liveness. Each generated 158 states
+(88 distinct) from two initial states and exhausted its queue without errors.
+
+The model counts space in units. Attempt 1 starts bound or awaits a frozen source.
+Its binding and receipt bring its total cost to four units against a normal cap of three.
+If attempt 2 finishes first without sending a key, the remaining snapshot fits today
+but cannot fit attempt 1's receipt. `Finish` keeps the original quota of seven units.
+If attempt 1 finishes first, attempt 2 can finish within three units. `DrainSettle`
+continues after the return to normal, and `DrainReachesNormal` requires every imported
+debt to settle under weak fairness for settlement and publication. The Rust tests
+`migration_drain_reserves_receipts_and_reopens_without_reminting_quota` and
+`migration_drain_binds_unbound_keyed_only_to_a_frozen_source_and_ordinal` cover
+serialized byte sizes and source identity across reopen.
+
 ## Counterexamples
 
 - R1: `c1` takes the lock (`Lock`) and stalls in fsync (`StallIo`). `c2` arrives and waits in
@@ -108,6 +140,18 @@ After: `src/services/turn_orchestrator/native_settlement.rs` is not wired into t
 | byte budgets (not modelled) | `Budget::admits` holds a Plan over the debt count or `debt_bytes`; `Budget::prune` drops compressible passive over the count or `passive_bytes`; `ChannelStore::apply` refuses `OverBudget` for a growing candidate over `candidate_bytes` |
 | P1 regressions | tests `a_reopen_without_a_commit_never_reuses_the_previous_epoch`, `an_unconfirmed_rename_is_not_committed_by_a_reopen`, `the_store_keeps_the_singleton_root_until_its_worker_joined`, `an_admission_over_the_byte_budget_is_held_and_debt_still_settles` |
 | `Crash` | tests `a_crash_before_rename_reopens_at_the_last_durable_revision`, `a_successor_opens_only_after_the_late_rename_of_its_predecessor_joined` |
+
+P3b1 paths are relative to `src/services/turn_orchestrator/`. The store and retention
+files are under `native_settlement/`.
+
+| Drain transition | Implementation |
+|---|---|
+| `DrainInit` | `store.rs:240–260` checks the opened snapshot. `native_settlement.rs:95–111` freezes identities and sets the initial quota. |
+| `DrainSettle` / `DrainBind` | `native_settlement.rs:113–141` checks the frozen source and ordinal. `native_settlement.rs:298–365` checks the owner and floor and applies the phase transition. |
+| `Stage` | `native_settlement.rs:177–223` stages one revision. `store.rs:263–305` encodes the candidate and checks the applicable limit. |
+| `Finish` | `retention.rs:103–159` calculates remaining completion space and checks the normal budget. `store.rs:275–296` includes or removes the frozen metadata in that same candidate. |
+| `DrainPublish` | `store.rs:118–141,166–183` publishes and confirms the write. `native_settlement.rs:225–235` commits the matching revision. |
+| `DrainRestart` | `store.rs:100–102,307–340` reloads the durable state without a pending candidate. `store.rs:249–254` enforces the stored quota on reopen. |
 
 | Model (Before) | Code (at the Before SHA) |
 |---|---|

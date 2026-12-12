@@ -109,15 +109,21 @@ Imported == {1, 2}
 
 CandidateCap == 3
 
-Footprint(s) == Cardinality(s.debt) + 2 * Cardinality(s.rows) + Cardinality(s.sources \ Imported)
+ReceiptSpace(ids) == Cardinality(ids) + Cardinality(ids \cap {1})
 
-FitsNormal(s) == Cardinality(s.debt) <= 1 /\ Footprint(s) <= CandidateCap
+Footprint(s) == Cardinality(s.debt) + Cardinality(s.bound) + ReceiptSpace(s.rows)
+                + Cardinality(s.sources \ Imported)
 
-MigrationQuota == 3 * Cardinality(Imported)
+CompletionReserve(s) == Cardinality(s.debt \ s.bound) + ReceiptSpace(s.debt \ s.rows)
+
+FitsNormal(s) == Cardinality(s.debt) <= 1 /\ Footprint(s) + CompletionReserve(s) <= CandidateCap
+
+MigrationQuota == 2 * Cardinality(Imported) + ReceiptSpace(Imported)
 
 DrainInit ==
-    /\ ledger = [debt |-> Imported, rows |-> {}, settled |-> {}, sources |-> Imported,
-                  frozen |-> IF After THEN Imported ELSE {}, quota |-> IF After THEN MigrationQuota ELSE 0]
+    /\ \E bound \in {{}, {1}} :
+          ledger = [debt |-> Imported, bound |-> bound, rows |-> {}, settled |-> {}, sources |-> Imported,
+                    frozen |-> IF After THEN Imported ELSE {}, quota |-> IF After THEN MigrationQuota ELSE 0]
     /\ staged = {}
     /\ refused = FALSE
     /\ restarted = FALSE
@@ -384,7 +390,6 @@ Finish(s) == IF FitsNormal(s) THEN [s EXCEPT !.frozen = {}, !.quota = 0] ELSE s
 
 Stage(s) ==
     /\ staged = {}
-    /\ ~FitsNormal(ledger)
     /\ UNCHANGED <<ledger, restarted, oldVars, ioVars>>
     /\ IF Footprint(s) <= DrainLimit(ledger)
           THEN /\ staged' = {Finish(s)}
@@ -394,11 +399,18 @@ Stage(s) ==
 
 DrainSettle ==
     \E i \in ledger.debt :
-        IF i \in ledger.rows
-           THEN Stage([ledger EXCEPT !.debt = @ \ {i}, !.rows = @ \ {i}, !.settled = @ \cup {i}])
-           ELSE Stage([ledger EXCEPT !.rows = @ \cup {i}])
+        \/ /\ i \in ledger.rows \/ (i = 2 /\ i \notin ledger.bound)
+           /\ Stage([ledger EXCEPT !.debt = @ \ {i}, !.bound = @ \ {i},
+                                   !.rows = @ \ {i}, !.settled = @ \cup {i}])
+        \/ /\ i \notin ledger.bound
+           /\ i \in ledger.sources
+           /\ ledger.quota > 0 => i \in ledger.frozen
+           /\ Stage([ledger EXCEPT !.bound = @ \cup {i}])
+        \/ /\ i \in ledger.bound \ ledger.rows
+           /\ Stage([ledger EXCEPT !.rows = @ \cup {i}])
 
 DrainBind ==
+    /\ ~FitsNormal(ledger)
     /\ ledger.frozen = {}
     /\ 3 \notin ledger.sources
     /\ Stage([ledger EXCEPT !.sources = @ \cup {3}])
@@ -425,7 +437,8 @@ NoDebtLost ==
     \A s \in staged \cup {ledger} :
         /\ s.debt \cup s.settled = Imported
         /\ s.debt \cap s.settled = {}
-        /\ s.rows \subseteq s.debt
+        /\ s.rows \subseteq s.bound
+        /\ s.bound \subseteq s.debt
         /\ Footprint(s) <= DrainLimit(s)
 
 NoNewDrainSource == ledger.sources = Imported
@@ -438,7 +451,7 @@ FrozenAcrossRestart ==
 NormalInSameSnapshot ==
     \A s \in staged \cup {ledger} : FitsNormal(s) => s.quota = 0 /\ s.frozen = {}
 
-DrainReachesNormal == <>FitsNormal(ledger)
+DrainReachesNormal == <>(FitsNormal(ledger) /\ ledger.debt = {})
 
 Free == Channels \ Stuck
 
