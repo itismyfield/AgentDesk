@@ -131,6 +131,7 @@ pub(super) async fn activate<I: HostIo>(
                     changed = admission_changes.changed() => { if changed.is_err() { return false; } }
                 }
             }
+            let sampled = baseline.map_or_else(|| takeover.baseline(), Ok);
             let parts = ((store, log), candidate, gate);
             if let Ok(events) = takeover.events()
                 && let Some(done) =
@@ -156,7 +157,6 @@ pub(super) async fn activate<I: HostIo>(
                     }
                 }
             }
-            let sampled = baseline.map_or_else(|| takeover.baseline(), Ok);
             let mut used = None;
             let outcome = match sampled {
                 Ok(at) => {
