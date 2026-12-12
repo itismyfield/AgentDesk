@@ -13,7 +13,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     list_local_herdr_rows_pg, list_local_unplaced_pending_pg,
 };
 use crate::services::discord::herdr_terminate::root_replaced::{
-    self, Recovery, RootReplacedCandidate, missing_marker,
+    self, Recovery, RootReplacedCandidate,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrExecutionMatch;
@@ -444,11 +444,7 @@ pub fn reconnect_unless_pending(
                 }
             };
         }
-        if let Some(candidate) =
-            missing_marker::MissingMarkerCandidate::from_refusal(row, &attached)
-            && missing_marker::recover(shared, pool, &candidate, &_transition).await
-                == Recovery::Retired
-        {
+        if root_replaced::retire_refused(shared, pool, row, &attached, &_transition).await {
             return (Reconnect::Retired, None);
         }
         (

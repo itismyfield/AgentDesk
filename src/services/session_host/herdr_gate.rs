@@ -3,7 +3,9 @@
 
 #[cfg(unix)]
 #[path = "herdr_gate/root_replaced.rs"]
-pub(crate) mod root_replaced;
+mod root_replaced;
+#[cfg(unix)]
+pub use root_replaced::RecoveryCause;
 
 #[path = "herdr_gate/legacy_return.rs"]
 pub mod legacy_return;
@@ -884,11 +886,11 @@ impl HerdrPaneView {
             Ok(witness) => witness,
             Err(why) => return unreadable(&why),
         };
-        self.read_execution_on(&witness)
+        self.read_execution_on(&witness, false)
     }
 
-    fn read_execution_on(&self, witness: &ServerWitness) -> PaneReading {
-        self.read_execution_on_checked(witness)
+    fn read_execution_on(&self, witness: &ServerWitness, require_unobserved: bool) -> PaneReading {
+        self.read_execution_on_checked(witness, require_unobserved)
             .unwrap_or_else(|change| {
                 let why = match change {
                     WitnessChanged::Snapshot => "snapshot from another server",
@@ -901,6 +903,7 @@ impl HerdrPaneView {
     fn read_execution_on_checked(
         &self,
         witness: &ServerWitness,
+        require_unobserved: bool,
     ) -> Result<PaneReading, WitnessChanged> {
         let unreadable = |why: &dyn std::fmt::Debug| PaneReading::Unreadable(format!("{why:?}"));
         let reads = Reads {
@@ -915,8 +918,9 @@ impl HerdrPaneView {
             Err(why) => return Ok(unreadable(why)),
             _ => {}
         }
-        match contract::snapshot_observation(&call, outcome, &self.pane).presence() {
-            HostPresence::Present => {}
+        let snapshot = contract::snapshot_observation(&call, outcome, &self.pane);
+        match snapshot.presence() {
+            HostPresence::Present if !require_unobserved || snapshot.agent_unobserved => {}
             HostPresence::Missing => return Ok(PaneReading::Missing),
             other => return Ok(unreadable(&other)),
         }

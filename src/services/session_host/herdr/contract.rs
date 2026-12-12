@@ -153,6 +153,7 @@ pub(crate) fn snapshot_observation(
         } else {
             PaneState::Missing
         },
+        agent_unobserved: pane.and_then(|p| p.agent_status.as_deref()) == Some("unknown"),
         revision: pane.map(|pane| pane.revision),
         ..HerdrObservation::failed(ControlPlane::Reachable)
     }

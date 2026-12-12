@@ -185,6 +185,7 @@ pub(crate) enum ExecutionState {
 pub(crate) struct HerdrObservation {
     pub control_plane: ControlPlane,
     pub pane: PaneState,
+    pub agent_unobserved: bool,
     pub execution: ExecutionState,
     pub revision: Option<u64>,
     pub shell_pid: Option<u32>,
@@ -195,6 +196,7 @@ impl HerdrObservation {
         Self {
             control_plane,
             pane: PaneState::Unknown,
+            agent_unobserved: false,
             execution: ExecutionState::Unknown,
             revision: None,
             shell_pid: None,

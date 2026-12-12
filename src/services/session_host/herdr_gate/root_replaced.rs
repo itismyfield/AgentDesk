@@ -1,6 +1,13 @@
 //! Strict read-only evidence for retiring one recorded execution.
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryCause {
+    RootReplaced,
+    MarkerLost,
+    NotObserved,
+}
+
 #[derive(Debug)]
 pub struct ReplacedRootEnd {
     record: HostedExecution,
@@ -9,19 +16,20 @@ pub struct ReplacedRootEnd {
 
 impl HerdrTarget {
     /// E7, pane and original process absence must all belong to the same server.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn replaced_root_end(
         &self,
         record: &HostedExecution,
         previous: Option<&ReplacedRootEnd>,
     ) -> Result<ReplacedRootEnd, String> {
-        self.recovery_end(record, previous, false)
+        self.recovery_end(record, previous, RecoveryCause::RootReplaced)
     }
 
     pub fn recovery_end(
         &self,
         record: &HostedExecution,
         previous: Option<&ReplacedRootEnd>,
-        marker_missing: bool,
+        cause: RecoveryCause,
     ) -> Result<ReplacedRootEnd, String> {
         let expected = self.0.expected.as_ref().ok_or("missing launch evidence")?;
         if record.state != HostedState::Bound
@@ -30,7 +38,7 @@ impl HerdrTarget {
         {
             return Err("stored launch evidence differs".into());
         }
-        let witness = if marker_missing {
+        let witness = if cause == RecoveryCause::MarkerLost {
             self.missing_marker_witness()?
         } else {
             self.revalidate_termination_reads()
@@ -47,40 +55,33 @@ impl HerdrTarget {
             os: self.0.os.clone(),
             next_id: AtomicU64::new(1),
         };
-        match view.read_execution_on(&witness) {
-            PaneReading::Missing => {}
+        let unobserved = cause == RecoveryCause::NotObserved;
+        let root = match view.read_execution_on(&witness, unobserved) {
+            PaneReading::Missing => None,
             PaneReading::Present {
                 root,
                 provider: PaneProvider::Exited,
-            } if marker_missing && root == expected.root => {}
-            PaneReading::Present {
-                root,
-                provider: PaneProvider::Exited,
-            } if root != expected.root => {
-                if marker_missing {
-                    pane_probe::original_gone(
-                        self.0.os.as_ref(),
-                        &expected.root,
-                        self.0.rebooted(&witness),
-                    )
-                    .map_err(|read| format!("original root is not proven absent: {read:?}"))?;
-                }
-            }
+            } => Some(root),
             other => return Err(format!("replaced pane is not a lone shell: {other:?}")),
+        };
+        let original_shell = root.as_ref() == Some(&expected.root);
+        let replaced = cause == RecoveryCause::RootReplaced;
+        if (unobserved && !original_shell) || (replaced && original_shell) {
+            return Err(format!("unexpected shell for {cause:?}"));
         }
-        if marker_missing {
-            if !self.provider_absent()? {
-                return Err("original provider is still alive".into());
-            }
-        } else {
+        if replaced || (root.is_some() && !original_shell) {
             let rebooted = self.0.rebooted(&witness);
-            for (name, stamp) in [
-                ("root", &expected.root),
-                ("provider", &expected.provider_process),
-            ] {
+            let gone = |name: &str, stamp: &ProcessStamp| {
                 pane_probe::original_gone(self.0.os.as_ref(), stamp, rebooted)
-                    .map_err(|read| format!("original {name} is not proven absent: {read:?}"))?;
+                    .map_err(|read| format!("original {name} is not proven absent: {read:?}"))
+            };
+            gone("root", &expected.root)?;
+            if replaced {
+                gone("provider", &expected.provider_process)?;
             }
+        }
+        if !replaced && !self.provider_absent()? {
+            return Err("original provider is still alive".into());
         }
         if self.0.transport.server_witness().as_ref() != Ok(&witness) {
             return Err("server changed after process observations".into());

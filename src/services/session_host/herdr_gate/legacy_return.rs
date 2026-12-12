@@ -146,7 +146,7 @@ impl RetiredEnd {
             .server_witness()
             .map_err(|_| ReturnEndRefusal::ReadUnavailable)?;
         let pane = view
-            .read_execution_on_checked(&witness)
+            .read_execution_on_checked(&witness, false)
             .map_err(|_| ReturnEndRefusal::EndpointMismatch)?;
         Self::from_reads(record, pane, os.as_ref())
     }

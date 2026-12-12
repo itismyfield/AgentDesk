@@ -81,6 +81,11 @@ impl Stamp {
         else {
             return false;
         };
+        if let HostedLookup::Found(found) = &snapshot.canonical
+            && herdr_bound::admitted_owner(found).is_some()
+        {
+            return false;
+        }
         let fresh = observe_inventory(self.channel.get());
         namespace.same_namespace(&fresh)
             && namespace.inventory == fresh.inventory

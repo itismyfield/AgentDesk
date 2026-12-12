@@ -1,33 +1,4 @@
 //! Retires only a proved-ended recorded execution; never writes or closes a pane.
-pub(in crate::services::discord) mod missing_marker {
-    //! An exact marker-loss refusal is a candidate, never proof that its provider ended.
-    use super::*;
-    use crate::services::session_host::HerdrUnknown;
-
-    pub(in crate::services::discord) struct MissingMarkerCandidate(HostedObservation);
-    impl MissingMarkerCandidate {
-        pub(in crate::services::discord) fn from_refusal(
-            row: &HostedObservation,
-            attach: &HerdrSourceAttach,
-        ) -> Option<Self> {
-            matches!((&row.record, attach),
-                (HostedRecord::Known(record), HerdrSourceAttach::Refused(HostReconcile::Herdr(
-                    HerdrExecutionMatch::Unknown(HerdrUnknown::MarkerLost))))
-                    if record.state == HostedState::Bound
-            )
-            .then(|| Self(row.clone()))
-        }
-    }
-
-    pub(in crate::services::discord) async fn recover(
-        shared: &Arc<SharedData>,
-        pool: &PgPool,
-        candidate: &MissingMarkerCandidate,
-        transition: &SessionTransitionLease<'_, SharedData>,
-    ) -> Recovery {
-        recover_report(shared, pool, &candidate.0, Some(transition), true).await
-    }
-}
 #[cfg(unix)]
 pub mod preclaim;
 
@@ -39,7 +10,8 @@ use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
 use crate::services::discord::recovery_engine::host_reconcile::HostReconcile;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::retired_hold::{self, RetiredHoldOutcome};
-use crate::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
+use crate::services::session_host::herdr_gate::RecoveryCause::{self, RootReplaced};
+use crate::services::session_host::{HerdrExecutionMatch, HerdrMismatch, HerdrUnknown};
 use crate::services::tui_prompt_dedupe as dedupe;
 use std::collections::BTreeMap;
 
@@ -266,20 +238,24 @@ fn local(
     }
     Ok((provider, ChannelId::new(channel)))
 }
-pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), String> {
+fn channel_identity(record: &HostedExecution) -> CanonicalSessionIdentity<'_> {
+    CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: &record.owner.discord_token_hash,
+        channel_id: &record.owner.channel_id,
+    }
+}
+pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<HostedObservation, String> {
     #[cfg(any(test, feature = "test-support"))]
     CURRENT_READS.with(|count| count.set(count.get() + 1));
     let HostedRecord::Known(record) = &row.record else {
         return Err("unknown record".into());
     };
     let owner = &record.owner;
+    let identity = channel_identity(record);
     let canonical = HostedLookupKey::Canonical {
         provider: &owner.provider,
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        },
+        identity,
     };
     if hosted_execution::load_hosted_execution_pg(pool, canonical).await
         != HostedLookup::Found(row.clone())
@@ -290,11 +266,7 @@ pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), Strin
         pool,
         None,
         Some(&owner.provider),
-        Some(CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &owner.discord_token_hash,
-            channel_id: &owner.channel_id,
-        }),
+        Some(identity),
     )
     .await
     .map_err(|e| format!("exact session key: {e:?}"))?
@@ -302,12 +274,11 @@ pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), Strin
     if id != row.session_id() {
         return Err("exact session id differs".into());
     }
-    if hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
-        != HostedLookup::Found(row.clone())
+    match hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
     {
-        return Err("exact execution changed or unreadable".into());
+        HostedLookup::Found(exact) if exact == *row => Ok(exact),
+        _ => Err("exact execution changed or unreadable".into()),
     }
-    Ok(())
 }
 async fn quiet(
     shared: &SharedData,
@@ -341,6 +312,26 @@ async fn quiet(
     }
     Ok(())
 }
+pub(in crate::services::discord) async fn retire_refused(
+    shared: &Arc<SharedData>,
+    pool: &PgPool,
+    row: &HostedObservation,
+    attach: &HerdrSourceAttach,
+    transition: &SessionTransitionLease<'_, SharedData>,
+) -> bool {
+    let HerdrSourceAttach::Refused(HostReconcile::Herdr(HerdrExecutionMatch::Unknown(why))) =
+        attach
+    else {
+        return false;
+    };
+    let cause = match why {
+        HerdrUnknown::MarkerLost => RecoveryCause::MarkerLost,
+        HerdrUnknown::NotObserved => RecoveryCause::NotObserved,
+        _ => return false,
+    };
+    recover_report(shared, pool, row, Some(transition), cause).await == Recovery::Retired
+}
+
 pub async fn recover(
     shared: &Arc<SharedData>,
     pool: &PgPool,
@@ -348,7 +339,7 @@ pub async fn recover(
     transition: Option<&SessionTransitionLease<'_, SharedData>>,
 ) -> Recovery {
     remember_candidate(candidate);
-    recover_report(shared, pool, &candidate.0, transition, false).await
+    recover_report(shared, pool, &candidate.0, transition, RootReplaced).await
 }
 pub async fn recover_retired(
     shared: &Arc<SharedData>,
@@ -376,7 +367,7 @@ pub async fn recover_retired(
     {
         return Recovery::Retired;
     }
-    recover_report(shared, pool, row, transition, false).await
+    recover_report(shared, pool, row, transition, RootReplaced).await
 }
 fn transition<'a>(
     shared: &'a SharedData,
@@ -400,9 +391,9 @@ async fn recover_report(
     pool: &PgPool,
     row: &HostedObservation,
     transition: Option<&SessionTransitionLease<'_, SharedData>>,
-    marker_missing: bool,
+    cause: RecoveryCause,
 ) -> Recovery {
-    let result = recover_inner(shared, pool, row, transition, marker_missing).await;
+    let result = recover_inner(shared, pool, row, transition, cause).await;
     let reported_retired = cache(|entries| {
         entries
             .get(&row.session_id())
@@ -426,7 +417,7 @@ async fn recover_inner(
     pool: &PgPool,
     row: &HostedObservation,
     borrowed: Option<&SessionTransitionLease<'_, SharedData>>,
-    marker_missing: bool,
+    cause: RecoveryCause,
 ) -> Recovery {
     let held = Recovery::Held;
     if !shared
@@ -483,17 +474,12 @@ async fn recover_inner(
     let Some(target) = herdr_endpoints().target(record) else {
         return held("registered target unavailable".into());
     };
-    let proof_target = target.clone();
-    let proof_record = record.clone();
-    let first = match tokio::task::spawn_blocking(move || {
-        if marker_missing {
-            proof_target.recovery_end(&proof_record, None, true)
-        } else {
-            proof_target.replaced_root_end(&proof_record, None)
-        }
-    })
-    .await
-    {
+    let prove = |previous: Option<_>| {
+        let target = target.clone();
+        let record = record.clone();
+        tokio::task::spawn_blocking(move || target.recovery_end(&record, previous.as_ref(), cause))
+    };
+    let first = match prove(None).await {
         Ok(Ok(proof)) => proof,
         other => return held(format!("initial strict proof: {other:?}")),
     };
@@ -511,42 +497,40 @@ async fn recover_inner(
         local(shared, record)?;
         current(pool, row).await?;
         quiet(shared, &provider, channel, &record.owner.logical_key).await?;
-        let proof_target = target.clone();
-        let proof_record = record.clone();
-        tokio::task::spawn_blocking(move || {
-            if marker_missing {
-                proof_target.recovery_end(&proof_record, Some(&first), true)
-            } else {
-                proof_target.replaced_root_end(&proof_record, Some(&first))
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        prove(Some(first)).await.map_err(|e| e.to_string())??;
         #[cfg(any(test, feature = "test-support"))]
         run_probe(&AFTER_FINAL_PROOF).await;
-        current(pool, row).await?;
-        quiet(shared, &provider, channel, &record.owner.logical_key).await
+        let exact = current(pool, row).await?;
+        quiet(shared, &provider, channel, &record.owner.logical_key).await?;
+        Ok(exact)
     }
     .await;
-    if let Err(e) = checks {
-        fence.reopen();
-        return held(e);
-    }
+    let exact = match checks {
+        Ok(exact) => exact,
+        Err(e) => {
+            fence.reopen();
+            return held(e);
+        }
+    };
     // Once CAS is attempted, its result may be uncertain: the nonce never reopens.
     #[cfg(any(test, feature = "test-support"))]
     CAS_ATTEMPTS.with(|count| count.set(count.get() + 1));
     if let Err(e) = retire_confirmed(pool, row, record).await {
         return held(format!("{e:?}"));
     }
+    if cause == RecoveryCause::NotObserved {
+        tracing::warn!(
+            channel_id = channel.get(), provider = provider.as_str(), pane_id = target.pane_id(),
+            session_id = ?exact.claude_session_id().flatten().unwrap_or("-"),
+            detected_at = %chrono::Utc::now().to_rfc3339(),
+            "herdr_agent_exited_to_shell: capture ps now and /usr/bin/log show around detected_at"
+        );
+    }
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CAS).await;
     let identity = HostedLookupKey::Canonical {
         provider: &record.owner.provider,
-        identity: CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &record.owner.discord_token_hash,
-            channel_id: &record.owner.channel_id,
-        },
+        identity: channel_identity(record),
     };
     let retired = match hosted_execution::load_hosted_execution_pg(pool, identity).await {
         HostedLookup::Found(retired) => retired,

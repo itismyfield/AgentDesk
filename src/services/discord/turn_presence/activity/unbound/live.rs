@@ -335,6 +335,23 @@ pub struct Snapshot {
     db_digest: Option<publication::UnboundDbDigest>,
     ports: Arc<LivePorts>,
 }
+pub(super) async fn canonical(
+    pool: &sqlx::PgPool,
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel: ChannelId,
+) -> HostedLookup {
+    let key = HostedLookupKey::Canonical {
+        provider: provider.as_str(),
+        identity: CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: token_hash,
+            channel_id: &channel.to_string(),
+        },
+    };
+    load_hosted_execution_pg(pool, key).await
+}
+
 impl Snapshot {
     pub async fn collect(
         shared: &Arc<SharedData>,
@@ -365,20 +382,7 @@ impl Snapshot {
         #[cfg(any(test, feature = "test-support"))]
         live_snapshot_hook_test_support::after_files(channel.get()).await;
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
-        let channel_text = channel.to_string();
-        let identity = CanonicalSessionIdentity {
-            kind: SessionIdentityKind::DiscordChannel,
-            discord_token_hash: &shared.token_hash,
-            channel_id: &channel_text,
-        };
-        let canonical = load_hosted_execution_pg(
-            pool,
-            HostedLookupKey::Canonical {
-                provider: provider.as_str(),
-                identity,
-            },
-        )
-        .await;
+        let canonical = canonical(pool, provider, &shared.token_hash, channel).await;
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
             && files.binding_only()
             && registered_tui(&config, registration, provider)
@@ -585,7 +589,23 @@ impl Snapshot {
     pub fn verdict(&self, shared: &SharedData, inventory: &Inventory) -> Verdict {
         let mut candidates = self.files.candidates.clone();
         let mut inventory = inventory.clone();
-        if matches!(self.scope(shared).result, Scope::LocalInventory)
+        let scope = self.scope(shared);
+        if matches!(scope.result, Scope::HerdrRetired)
+            && let (HostedLookup::Found(found), Ok(set)) = (&self.exact, &mut candidates)
+            && let HostedRecord::Known(record) = &found.record
+        {
+            set.names.retain(|candidate| {
+                let Origin::Binding(seq) = candidate.origin else {
+                    return true;
+                };
+                !self.files.bindings.iter().any(|event| {
+                    event.seq == seq
+                        && event.tmux_session == record.owner.logical_key
+                        && event.execution_nonce == record.execution_nonce
+                })
+            });
+        }
+        if matches!(scope.result, Scope::LocalInventory)
             && let (Some(owners), Ok(candidates)) = (&self.ownership, &mut candidates)
             && !candidates.inflight
         {
@@ -624,12 +644,7 @@ impl Snapshot {
             // Conflicting exact claims keep the existing watcher Hold for every consumer.
             Verdict::Hold("watcher_unbound")
         } else {
-            decide_unbound(
-                candidates,
-                self.scope(shared),
-                &inventory,
-                &self.effective_owners(),
-            )
+            decide_unbound(candidates, scope, &inventory, &self.effective_owners())
         };
         if matches!(verdict, Verdict::Absent(_))
             && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
