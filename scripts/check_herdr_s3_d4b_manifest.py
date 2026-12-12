@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,10 +40,9 @@ def linux_lib_tests(root: Path) -> set[str]:
 def structure_errors(manifest: dict, inventory: set[str]) -> list[str]:
     errors: list[str] = []
     for key in ("required_cases", "required_mutants"):
-        roster = manifest.get(key) or []
-        if not roster:
+        if not (counts := Counter(manifest.get(key) or [])):
             errors.append(f"{key} is empty")
-        for name in sorted({name for name in roster if roster.count(name) > 1}):
+        for name in sorted(name for name, count in counts.items() if count > 1):
             errors.append(f"{key} lists {name} twice")
     rows: dict[str, dict] = {}
     for case in manifest.get("cases", []):

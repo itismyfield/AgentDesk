@@ -14,6 +14,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts.check_herdr_s3_d4b_manifest import structure_errors
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_herdr_s3_d4b_manifest.py"
 MANIFEST = ROOT / "scripts/herdr_s3_d4b_manifest.json"
@@ -117,6 +119,26 @@ class ManifestGateTests(unittest.TestCase):
         rc, out = self.run_gate(repeated, None)
         self.assertEqual(rc, 1)
         self.assertIn("required_mutants lists m_now twice", out)
+
+    def test_sorted_roster_duplicates_without_count_calls(self) -> None:
+        class Roster(list):
+            count_calls = 0
+
+            def count(self, name):
+                self.count_calls += 1
+                return super().count(name)
+
+        manifest = complete()
+        cases = Roster(["S", "A", "S", "N", "A", "S"])
+        mutants = Roster(["m_slow", "m_now", "m_slow", "m_now", "m_now"])
+        manifest.update(required_cases=cases, required_mutants=mutants)
+        self.assertEqual(structure_errors(manifest, {TEST}), [
+            "required_cases lists A twice",
+            "required_cases lists S twice",
+            "required_mutants lists m_now twice",
+            "required_mutants lists m_slow twice",
+        ])
+        self.assertEqual((cases.count_calls, mutants.count_calls), (0, 0))
 
     def test_require_without_results_accepts_nothing(self) -> None:
         (self.dir / "manifest.json").write_text(json.dumps(complete()))
