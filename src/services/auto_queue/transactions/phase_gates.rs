@@ -223,3 +223,106 @@ pub async fn repair_phase_gates_for_run_on_pg(
 
     Ok(summary)
 }
+
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub enum CompletionEffect {
+    NotClaimed,
+    NativeFinalized,
+    CompatibilityPending,
+    CompatibilitySubmitted,
+    Obsolete,
+}
+
+pub async fn consume_native_dispatch_completion_pg(
+    pool: &PgPool,
+    dispatch_id: &str,
+) -> anyhow::Result<CompletionEffect> {
+    use sqlx::Row;
+
+    let key = format!("reconcile_dispatch:{dispatch_id}");
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT d.dispatch_type, d.context::text AS context, d.result::text AS result,
+                d.kanban_card_id
+         FROM task_dispatches d JOIN kv_meta m ON m.value = d.id
+         WHERE d.id = $1 AND d.status = 'completed' AND m.key = $2
+         FOR UPDATE OF d, m SKIP LOCKED",
+    )
+    .bind(dispatch_id)
+    .bind(&key)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(CompletionEffect::NotClaimed);
+    };
+    let context: Option<String> = row.try_get("context")?;
+    let gate = crate::db::auto_queue::parse_phase_gate_context(context.as_deref());
+    let kind: Option<&str> = row.try_get("dispatch_type")?;
+    let Some(gate) = gate.filter(|g| g.final_phase && kind == Some("phase-gate")) else {
+        tx.rollback().await?;
+        return Ok(CompletionEffect::CompatibilityPending);
+    };
+    let anchor = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT anchor_card_id FROM auto_queue_phase_gates
+         WHERE run_id = $1 AND phase = $2 AND dispatch_id = $3",
+    )
+    .bind(&gate.run_id)
+    .bind(gate.phase)
+    .bind(dispatch_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .flatten()
+    .or(row.try_get("kanban_card_id")?);
+    let result: Option<String> = row.try_get("result")?;
+    let reconciliation = reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
+        &mut tx,
+        dispatch_id,
+        "completed",
+        context.as_deref(),
+        result.as_deref(),
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    if !matches!(
+        reconciliation,
+        PhaseGateReconciliation::Cleared {
+            final_phase: true,
+            run_finalized: true,
+            ..
+        }
+    ) {
+        tx.rollback().await?;
+        return Ok(CompletionEffect::CompatibilityPending);
+    }
+    if let Some(card_id) = anchor {
+        sqlx::query("DELETE FROM kv_meta WHERE key = $1")
+            .bind(format!("phase_gate_failure:{card_id}:{}", gate.phase))
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM kv_meta WHERE key = $1 AND value = $2 RETURNING key")
+        .bind(&key)
+        .bind(dispatch_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(CompletionEffect::NativeFinalized)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn nonfinal_gate_keeps_replay_pg() -> anyhow::Result<()> {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(r#"INSERT INTO task_dispatches (id,status,dispatch_type,context) VALUES ('d','completed','phase-gate','{"phase_gate":{"run_id":"r","batch_phase":0,"next_phase":1}}');
+            INSERT INTO kv_meta (key,value) VALUES ('reconcile_dispatch:d','d')"#).execute(&pool).await?;
+    for _ in 0..2 {
+        let effect = consume_native_dispatch_completion_pg(&pool, "d").await?;
+        assert_eq!(effect, CompletionEffect::CompatibilityPending);
+    }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
