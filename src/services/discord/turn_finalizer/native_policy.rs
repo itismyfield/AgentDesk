@@ -174,22 +174,22 @@ impl NativePrepared {
         let Some((settlement, intent)) = self.control_settlement()? else {
             return Ok(None);
         };
-        let ticket = settlement.ticket;
+        let ticket = &settlement.ticket;
         let outcome = settlement
             .outcome
             .as_ref()
             .ok_or("native control outcome absent")?;
-        if intent.namespace != self.namespace || intent.ticket != ticket {
+        if intent.namespace != self.namespace || intent.ticket != *ticket {
             return Err("native control settlement identity changed".into());
         }
         if !outcome.extra.contains_key("native_proof")
-            && !intent.validates(&self.namespace, &ticket, outcome)
+            && !intent.validates(&self.namespace, ticket, outcome)
         {
             return Err("native control proof invalid".into());
         }
         history.try_native_control_with_notice(
             &self.namespace,
-            &ticket,
+            ticket,
             intent.disposition.clone(),
             intent.row.clone(),
             intent.hold_bound_notice,
@@ -226,6 +226,17 @@ impl NativePrepared {
                 if slot.cancel_token.is_some() {
                     return Err("native control row authority changed".into());
                 }
+                if outcome.disposition == Disposition::Executed {
+                    super::super::native_prepare::record_saved_completion(
+                        shared,
+                        &self.namespace,
+                        &settlement,
+                        self.key,
+                        self.row_witness.as_ref(),
+                        self.actor.as_deref(),
+                    )
+                    .await?;
+                }
                 if super::record_native_terminal(shared, &row, &outcome.disposition)
                     .await
                     .is_none()
@@ -255,8 +266,8 @@ impl NativePrepared {
                 .unwrap_or(true);
         }
         publish_hold_bound_notice(&intent.namespace, outcome)?;
-        history.try_ack_native_cleanup(&self.namespace, &ticket, outcome)?;
-        let record = history.try_native_boot_record(&self.namespace, &ticket)?;
+        history.try_ack_native_cleanup(&self.namespace, ticket, outcome)?;
+        let record = history.try_native_boot_record(&self.namespace, ticket)?;
         let root = crate::services::discord::runtime_store::runtime_root()
             .ok_or("native control root unavailable")?;
         crate::services::discord::inflight::persist_native_boot_record_off_worker(root, record)

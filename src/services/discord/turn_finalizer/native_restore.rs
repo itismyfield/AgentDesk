@@ -4,7 +4,7 @@ use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurn
 use crate::services::discord::recovery_engine::host_reconcile as host;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
-    native::{Disposition, RestoredRecord},
+    native::{Disposition, RestoredRecord, Settlement},
 };
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use serde::Deserialize;
@@ -224,27 +224,16 @@ impl RestoredInput {
             history, namespace, ticket, shared,
         )
         .await?;
-        let mut current = self.record.clone();
-        current.settlement = settlement;
-        validate_record(&current)?;
-        if let Some(proof) = current
-            .settlement
-            .outcome
-            .as_ref()
-            .and_then(|outcome| outcome.extra.get("native_proof"))
-        {
-            let evidence = Evidence::deserialize(proof).map_err(|error| error.to_string())?;
-            super::super::terminal_handler::native_supply::native_completion::record(
-                shared,
-                &current.settlement,
-                &evidence,
-                self.key,
-                self.row.as_ref(),
-                None,
-            )
-            .await;
-        }
-        Ok(current.settlement.outcome.is_some())
+        record_saved_completion(
+            shared,
+            namespace,
+            &settlement,
+            self.key,
+            self.row.as_ref(),
+            None,
+        )
+        .await?;
+        Ok(settlement.outcome.is_some())
     }
 
     fn proof(&self) -> Result<(), String> {
@@ -690,28 +679,48 @@ impl TurnFinalizer {
 #[path = "native_restore_gc_tests.rs"]
 mod gc_tests;
 
+pub(in crate::services::discord::turn_finalizer) async fn record_saved_completion(
+    shared: &Arc<SharedData>,
+    namespace: &str,
+    settlement: &Settlement,
+    key: TurnKey,
+    captured: Option<&InflightTurnState>,
+    actor: Option<&CancelToken>,
+) -> Result<(), String> {
+    if let Some(evidence) = verified_evidence(namespace, settlement)? {
+        super::super::terminal_handler::native_supply::native_completion::record(
+            shared, settlement, &evidence, key, captured, actor,
+        )
+        .await;
+    }
+    Ok(())
+}
+
 pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
-    let Some(outcome) = record.settlement.outcome.as_ref() else {
-        record.settlement.barrier(&record.namespace)?;
-        return Ok(());
+    verified_evidence(&record.namespace, &record.settlement).map(drop)
+}
+
+fn verified_evidence(namespace: &str, settlement: &Settlement) -> Result<Option<Evidence>, String> {
+    let Some(outcome) = settlement.outcome.as_ref() else {
+        settlement.barrier(namespace)?;
+        return Ok(None);
     };
     if let Some(value) = outcome.extra.get("control_proof") {
         let intent: crate::services::tui_input::human_frame::history::v2::native::control::Intent =
             serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        if !intent.validates(&record.namespace, &record.settlement.ticket, outcome)
-            || record.settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+        if !intent.validates(namespace, &settlement.ticket, outcome)
+            || settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
             || intent.row.as_ref().is_some_and(|row| !intent.owns_row(row))
         {
             return Err("native boot control proof mismatch".into());
         }
-        return Ok(());
+        return Ok(None);
     }
-    let evidence: Evidence = serde_json::from_value(
+    let evidence = Evidence::deserialize(
         outcome
             .extra
             .get("native_proof")
-            .ok_or("native boot result proof missing")?
-            .clone(),
+            .ok_or("native boot result proof missing")?,
     )
     .map_err(|e| e.to_string())?;
     let source = evidence
@@ -724,8 +733,8 @@ pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
         || source.file == [0, 0]
         || (outcome.disposition == Disposition::Executed
             && evidence.membership_row.as_deref().is_none_or(str::is_empty))
-        || evidence.namespace != record.namespace
-        || evidence.ticket != record.settlement.ticket
+        || evidence.namespace != namespace
+        || evidence.ticket != settlement.ticket
         || evidence.disposition != outcome.disposition
         || outcome.range != Some([evidence.range.0, evidence.range.1])
         || evidence.range.0 < source.offset
@@ -734,7 +743,7 @@ pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
         || source.target["execution_nonce"]
             .as_str()
             .is_none_or(str::is_empty)
-        || record.settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
+        || settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
         || evidence
             .raw
             .as_ref()
@@ -742,9 +751,7 @@ pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
     {
         return Err("native boot result proof mismatch".into());
     }
-    record
-        .settlement
-        .admits_native(&record.namespace, outcome)?;
+    settlement.admits_native(namespace, outcome)?;
     match outcome.disposition {
         Disposition::Executed | Disposition::Cancelled => {
             let member = evidence
@@ -775,5 +782,5 @@ pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {
             return Err("native boot control proof unavailable".into());
         }
     }
-    Ok(())
+    Ok(Some(evidence))
 }
