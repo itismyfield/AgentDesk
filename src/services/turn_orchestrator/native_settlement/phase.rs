@@ -145,6 +145,7 @@ pub enum Refusal {
     StaleEpoch,
     UnknownAttempt,
     AttemptExists,
+    KeyAlreadyIssued,
     AdmissionHeld,
     OverBudget,
     ForeignSource,

@@ -11,7 +11,9 @@ import tempfile
 import unittest
 from collections import Counter
 from collections.abc import Mapping
+from functools import cache
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 from scripts.ci.script_check_registry import check_files, registry_text
@@ -45,6 +47,11 @@ def block(title: str, shard: str) -> str:
     start = source.index(f'if run_check {shard} "{title}"; then\n')
     next_check = source.find('\nif run_check ', start + 1)
     return source[start:next_check if next_check >= 0 else len(source)]
+
+
+@cache
+def workflow_jobs(name: str) -> dict:
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())["jobs"]
 
 
 class UserFeatureMapStatic(unittest.TestCase):
@@ -108,27 +115,51 @@ class UserFeatureMapStatic(unittest.TestCase):
         self.assertIn("origin/main", source)
         self.assertIn("exit 1", source)
 
+    def test_ci_consumers_read_and_parse_each_workflow_once(self) -> None:
+        workflow_jobs.cache_clear()
+        directory = ROOT / ".github/workflows"
+        reads = []
+        read_text = Path.read_text
+
+        def record(path, *args, **kwargs):
+            text = read_text(path, *args, **kwargs)
+            if path.parent == directory:
+                reads.append((path.name, text))
+            return text
+
+        with (
+            patch.object(Path, "read_text", record),
+            patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse,
+        ):
+            self.assert_registered_job("scripts_contracts", "contracts")
+            self.test_pr_and_main_publish_full_coverage_and_main_checks_landed_markdown()
+        self.assertCountEqual([name for name, _ in reads], ["ci-pr.yml", "ci-main.yml"])
+        self.assertCountEqual([call.args[0] for call in parse.call_args_list], [text for _, text in reads])
+
+    def assert_registered_job(self, job_id: str, shard: str) -> None:
+        jobs = workflow_jobs("ci-pr.yml")
+        job = jobs[job_id]
+        run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
+        self.assertEqual(run["run"], "./scripts/ci-script-checks.sh")
+        self.assertEqual(run["env"]["SCRIPT_CHECK_SHARD"], shard)
+        self.assertTrue(run["env"].get("TEST_LANE_BASELINE_REF") or run["env"].get("GFP_BASE_SHA"))
+        self.assertIn(job_id, jobs["required_contexts"]["needs"])
+        self.assertTrue(any("pyyaml" in str(step.get("run", "")) for step in job["steps"]))
+
     def test_ci_jobs_select_registered_shards_and_supply_explicit_base(self) -> None:
-        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
         for job_id, shard, title in (("scripts_guards", "guards", GUARD_TITLE),
                                      ("scripts_contracts", "contracts", CONTRACT_TITLE)):
             with self.subTest(job=job_id):
-                job = jobs[job_id]
-                run = next(step for step in job["steps"] if step.get("name") == "Run script checks")
-                self.assertEqual(run["run"], "./scripts/ci-script-checks.sh")
-                self.assertEqual(run["env"]["SCRIPT_CHECK_SHARD"], shard)
-                self.assertTrue(run["env"].get("TEST_LANE_BASELINE_REF") or run["env"].get("GFP_BASE_SHA"))
-                self.assertIn(job_id, jobs["required_contexts"]["needs"])
+                self.assert_registered_job(job_id, shard)
                 done = subprocess.run(["bash", str(RUNNER), "--shard", shard], cwd=ROOT,
                                       env={**os.environ, "PYTHON": sys.executable, "SCRIPT_CHECK_LIST": "1"},
                                       capture_output=True, text=True, timeout=60)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(done.stdout.splitlines().count(f"{shard}\t{title}"), 1)
-                self.assertTrue(any("pyyaml" in str(step.get("run", "")) for step in job["steps"]))
 
     def test_pr_and_main_publish_full_coverage_and_main_checks_landed_markdown(self) -> None:
         for workflow in ("ci-pr.yml", "ci-main.yml"):
-            steps = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]["scripts_contracts"]["steps"]
+            steps = workflow_jobs(workflow)["scripts_contracts"]["steps"]
             upload = next(step for step in steps if step.get("name") == "Upload user feature map")
             self.assertEqual(upload["with"]["path"], "target/generated-contracts/user-feature-map/")
             self.assertEqual(upload["with"]["if-no-files-found"], "error")
