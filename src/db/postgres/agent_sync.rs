@@ -44,6 +44,53 @@ pub async fn sync_agents_from_config_pg(
     Ok(agents.len())
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn sync_agents_ignores_retired_department() {
+    use super::tests::{TestDatabase, postgres_test_config};
+
+    let mut config: crate::config::Config = serde_yaml::from_str(
+        "
+        server: {}
+        agents:
+          - {id: existing, name: Updated, department: legacy, avatar_emoji: star}
+          - {id: new, name: New, department: legacy, avatar_emoji: moon}
+        ",
+    )
+    .unwrap();
+    assert_eq!(config.agents[0].department.as_deref(), Some("legacy"));
+
+    let db = TestDatabase::create().await;
+    config.database = postgres_test_config(&db).database;
+    let label = "db::postgres department sync test pool";
+    let pool = super::connect_test_pool_and_migrate_config(&config, label)
+        .await
+        .unwrap()
+        .expect("postgres pool");
+    sqlx::query("INSERT INTO agents (id, name, department) VALUES ('existing', 'Old', 'stored')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sync_agents_from_config_pg(&pool, &config.agents)
+        .await
+        .unwrap();
+    let rows: Vec<(String, Option<String>, String)> =
+        sqlx::query_as("SELECT name, department, avatar_emoji FROM agents ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    super::close_test_pool(pool, label).await.unwrap();
+    db.drop().await;
+    assert_eq!(
+        rows,
+        [
+            ("Updated".into(), Some("stored".into()), "star".into()),
+            ("New".into(), None, "moon".into()),
+        ]
+    );
+}
+
 /// Deletes an agent removed from config; one still referenced by a row that can't drop
 /// it (an agent-kind scheduled message) is kept, and boot continues.
 async fn retire_agent_pg(tx: &mut Transaction<'_, Postgres>, agent_id: &str) -> Result<(), String> {
