@@ -22,7 +22,6 @@ impl StopRig {
         Self::build(id, marker, false, false).await
     }
 
-    /// As `new`, with the source its launch pinned at SessionStart before the external turn.
     async fn pinned(id: u64) -> Self {
         Self::build(id, None, false, true).await
     }
@@ -56,7 +55,6 @@ impl StopRig {
         if idle {
             fs::write(&intake.transcript, IDLE).unwrap();
         } else if pinned {
-            // SessionStart pins the source before the external turn's prompt is written.
             let start = json!({"type":"mode","sessionId":sid});
             fs::write(&intake.transcript, format!("{start}\n")).unwrap();
             crate::services::claude_tui::activity::bind_source_for_tests(&session);
@@ -215,7 +213,6 @@ fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    // Test builds read and write the binding log only under a root set on the running thread.
     let events = crate::config::runtime_root().unwrap();
     let install =
         move || crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&events));

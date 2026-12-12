@@ -37,7 +37,6 @@ impl Source {
     ) -> Option<Self> {
         Self::checked(session, binding).ok()
     }
-    /// The bound source, or the first check it fails.
     pub(super) fn checked(
         session: &str,
         binding: impl FnOnce() -> Option<dedupe::TuiRuntimeBinding>,

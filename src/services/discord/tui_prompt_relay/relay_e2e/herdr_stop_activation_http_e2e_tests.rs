@@ -112,8 +112,6 @@ fn an_http_cancel_settles_through_the_bridge_and_starts_the_queued_input_once_pg
         .block_on(scenario(rig));
 }
 
-/// The execution's launch context and spawn marker name this channel's session and its Claude
-/// projects root, as the launch that started it wrote them.
 fn launch_context(tmux: &str, projects: &std::path::Path) {
     use crate::services::tui_prompt_dedupe::binding_context as launch;
     let mut context = launch::execution_context("claude", herdr::EXECUTION).unwrap();
@@ -180,7 +178,6 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     assert!(herdr_cancel_enabled(), "the configured switch alone");
 
     let session = uuid();
-    // Where the launched Claude writes its transcript: its home's project directory for the cwd.
     let home = harness.root.path().join("claude-home");
     let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
         harness.root.path(),

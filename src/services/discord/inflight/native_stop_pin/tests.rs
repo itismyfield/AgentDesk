@@ -435,7 +435,6 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
         "AGENTDESK_INSTANCE_ID",
         std::ffi::OsStr::new("native-stop-busy-fixture"),
     );
-    // Test builds read and write the binding log only under a root set on the running thread.
     let events = crate::config::runtime_root().unwrap();
     let install =
         move || crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&events));

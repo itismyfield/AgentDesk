@@ -146,8 +146,6 @@ pub fn deliver_hook_for_tests(session: &str, kind: HookEventKind, tool_use_id: O
     note_hook(true, &headers, "claude", &kind, &payload, false);
 }
 
-/// Logs the SessionStart pin a launched Claude's hook records for `session`'s registered binding,
-/// under the binding-event root set on this thread.
 #[cfg(any(test, feature = "test-support"))]
 pub fn bind_source_for_tests(session: &str) {
     let binding = dedupe::runtime_binding_for_tmux_session(session)
