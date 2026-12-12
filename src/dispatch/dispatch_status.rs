@@ -918,11 +918,6 @@ pub async fn set_dispatch_status_on_pg_tx_async(
     .await
 }
 
-/// Variant for callers that will themselves invoke the `OnDispatchCompleted`
-/// JS policy hook (currently `complete_dispatch_inner_with_backends`). The JS
-/// hook owns the phase-gate row lifecycle plus the run finalize/activate side
-/// effects after a passing gate, so the durable Rust path must NOT clear the
-/// gate row beneath it.
 async fn set_dispatch_status_on_pg_with_external_phase_gate(
     pool: &PgPool,
     dispatch_id: &str,
