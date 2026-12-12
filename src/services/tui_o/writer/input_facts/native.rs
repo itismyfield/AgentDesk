@@ -21,7 +21,7 @@ pub(crate) use receipt::MembershipReceipt;
 
 /// What one record says about the queue.
 pub enum QueueRecord {
-    Enqueue(String),
+    Enqueue(Option<String>),
     /// Removed without running (`remove` other than mid-turn absorption).
     Withdraw(String),
     /// Handed to another agent (`remove`, `delivered_to_agent`); Claude writes no dequeue for it.
@@ -44,7 +44,7 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
     let text = |key: &str| value.get(key).and_then(body);
     match value["type"].as_str()? {
         "queue-operation" => match value["operation"].as_str()? {
-            "enqueue" => Some(QueueRecord::Enqueue(text("content")?)),
+            "enqueue" => Some(QueueRecord::Enqueue(text("content"))),
             "remove" if value["reason"] == "absorbed_mid_turn" => {
                 Some(QueueRecord::Absorbed(text("content")?))
             }
@@ -88,14 +88,24 @@ fn body(value: &Value) -> Option<String> {
 
 #[cfg(unix)]
 pub use crate::services::tui_input::human_frame::history::v2::native::{
-    EvidenceRegistration as Registration, registrations_fingerprint,
+    EvidenceRegistration, Shared as Registration, registrations_fingerprint,
 };
 
 #[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::same_registered_file;
 
 #[cfg(unix)]
-impl Registration {
+pub fn with_devices(mut registration: Registration, devices: &[u64]) -> Registration {
+    if !devices.is_empty() {
+        std::sync::Arc::make_mut(&mut registration)
+            .devices
+            .extend_from_slice(devices);
+    }
+    registration
+}
+
+#[cfg(unix)]
+impl EvidenceRegistration {
     pub fn matches(&self, binding: &SourceBinding) -> bool {
         self.ticket.matches_binding(binding, &self.devices)
     }
@@ -201,7 +211,7 @@ mod projection {
     use crate::services::tui_o::shadow::capture::{
         MAX_PARTIAL_BYTES, PrefixConsumer, SourceCapture,
     };
-    use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
+    use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
     use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
     use std::io;
 
@@ -379,6 +389,7 @@ mod projection {
                 let (kind, row, range, _) = receipt.record();
                 let mut scoped = registrations.to_vec();
                 for registration in &mut scoped {
+                    let registration = std::sync::Arc::make_mut(registration);
                     registration.candidate =
                         registration.namespace == namespace && registration.ticket == *ticket;
                     registration.barrier = None;
@@ -438,10 +449,13 @@ mod projection {
                 return Ok(());
             }
             let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
-            terminal::gate(&self.binding, &value)?;
+            // A child row advances the captured offset without opening or closing a root turn.
+            if !terminal::parent_row(&self.binding, &value)? {
+                return Ok(());
+            }
             let row = row_key(&value);
             let mut boundaries = Vec::new();
-            let facts = classify(self.binding.provider, &value);
+            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
             let strict = terminal::strict(&facts);
             for fact in facts {
                 if let (
@@ -490,7 +504,7 @@ mod projection {
                         _ if self.state != super::super::TurnState::Idle => {
                             boundaries.push(Edge::Closed {
                                 range,
-                                aborted: value["type"] == "user",
+                                aborted: super::super::aborted(self.binding.provider, &value),
                             })
                         }
                         _ => {}
@@ -500,7 +514,9 @@ mod projection {
             }
             let queued = (!strict).then(|| super::classify(&value)).flatten();
             let event = queued.map(|event| match event {
-                QueueRecord::Enqueue(b) => Event::Enqueue(frame_hashes(&b)),
+                QueueRecord::Enqueue(b) => {
+                    Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
+                }
                 QueueRecord::Withdraw(b) => Event::Withdraw(frame_hashes(&b)),
                 QueueRecord::Delivered(b) => Event::Delivered(frame_hashes(&b)),
                 QueueRecord::WithdrawAll => Event::WithdrawAll,

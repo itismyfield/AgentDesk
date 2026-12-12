@@ -7,7 +7,14 @@ use crate::test_support::wait::await_within;
 
 #[test]
 fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
-    for case in ["missing", "old", "foreign", "unknown", "prompt"] {
+    for case in [
+        "missing",
+        "old",
+        "foreign",
+        "unknown",
+        "prompt",
+        "capture-unavailable",
+    ] {
         let fx = Fixture::with_root(
             &format!("busy-active-rebind-{case}"),
             None,
@@ -100,7 +107,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                     .as_deref(),
             )
             .await;
-            let expected = if matches!(case, "foreign" | "unknown") {
+            let expected = if case == "foreign" {
                 BusyState::Held
             } else {
                 BusyState::Busy
@@ -121,6 +128,9 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                 "{case}: {:?}",
                 observation.held_reason()
             );
+            if case == "capture-unavailable" {
+                fx.rig.answer("pane.read", json!({"type":"ok"}));
+            }
             let result = await_within(
                 dispatch::hand_busy(
                     (intake.mailbox.clone(), Some(fx.pool.clone())),
@@ -160,10 +170,15 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                     );
                     assert_eq!(head["attempt"]["source"]["file"], json!([pin.dev, pin.ino]));
                 }
-                assert!(
-                    crate::services::tui_turn_state::observe_claude_jsonl_running_turn_state(&path)
-                        .is_busy()
-                );
+                use crate::services::tui_turn_state::{
+                    TuiTurnState, observe_claude_jsonl_running_turn_state,
+                };
+                let turn = observe_claude_jsonl_running_turn_state(&path);
+                if case == "unknown" {
+                    assert_eq!(turn, TuiTurnState::Unknown);
+                } else {
+                    assert!(turn.is_busy(), "{case}: {turn:?}");
+                }
             }
             assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
         });
@@ -329,11 +344,17 @@ pub(super) async fn ready_writer(
 #[test]
 fn stale_herdr_turn_releases_only_after_the_pinned_turn_closes_pg() {
     for mode in ["ready", "unreadable", "unclassified"] {
-        check_stale_release(mode);
+        check_stale_release(mode, true);
     }
 }
 
-fn check_stale_release(mode: &str) {
+/// A closed pinned turn is released on its own proof, before its row ages past the stale window.
+#[test]
+fn idle_herdr_turn_releases_before_its_row_goes_stale_pg() {
+    check_stale_release("ready", false);
+}
+
+fn check_stale_release(mode: &str, aged: bool) {
     use crate::services::discord::router::thread_guard_test_api;
     use std::os::unix::fs::MetadataExt;
 
@@ -389,8 +410,9 @@ fn check_stale_release(mode: &str) {
             CHANNEL,
         );
         let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let age = chrono::Duration::minutes(if aged { 6 } else { 0 });
         saved["updated_at"] = json!(
-            (chrono::Local::now() - chrono::Duration::minutes(6))
+            (chrono::Local::now() - age)
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string()
         );

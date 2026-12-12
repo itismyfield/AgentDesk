@@ -48,7 +48,7 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
         let routine = store.attach_routine_with_choice(
             NewRoutine {
                 name: "persistent antigravity".into(),
-                script_ref: "provider.js".into(),
+                script_ref: Some("provider.js".into()),
                 execution_strategy: "persistent".into(),
                 agent_id: Some("agy-fixture".into()),
                 fallback_agent_id: None,
@@ -276,7 +276,7 @@ async fn routine_lifecycle_thread_uses_the_selected_provider_parent_pg() {
                 agent_id: Some("duo".into()),
                 fallback_agent_id: None,
                 max_retries: Some(0),
-                script_ref: "provider.js".into(),
+                script_ref: Some("provider.js".into()),
                 name: "provider".into(),
                 status: None,
                 execution_strategy: "persistent".into(),

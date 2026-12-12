@@ -67,12 +67,13 @@ pub async fn recover_idle_partial_response(
         || row.terminal_delivery_completed()
         || row.current_msg_id == 0
         || shared.relay_emission_in_flight(ChannelId::new(row.channel_id))
-        || !crate::services::provider::tmux_session_fallback_ready_for_input(
-            tmux,
-            &provider,
-            row.runtime_kind,
-        )
-        .is_some_and(crate::services::pane_readiness::FallbackPaneReadiness::is_ready)
+        || (!row.requires_pinned_terminal_recovery()
+            && !crate::services::provider::tmux_session_fallback_ready_for_input(
+                tmux,
+                &provider,
+                row.runtime_kind,
+            )
+            .is_some_and(crate::services::pane_readiness::FallbackPaneReadiness::is_ready))
     {
         return false;
     }

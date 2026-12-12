@@ -21,11 +21,11 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 | Deliver, origin, obligations OFF | `src/server/routes/agents_turn_deliver.rs:208`; `agents_turn_deliver/legacy_origin.rs:18`, `:23`, `:26`, `:35` | preflight, existing replay, race replay, winner |
 | Deliver, no origin, obligations OFF | `src/server/routes/agents_turn_deliver.rs:227` | accepted request enqueues; per-request identity delegated to tests |
 | Deliver, no origin, obligations ON | `src/server/routes/agents_turn_deliver.rs:148` | existing 400 remains a rejection |
-| Handoff | `src/server/routes/agents.rs:1014`, `:1045`, `:1050` | same accepted-start abstraction; resolved channel delegated to tests |
-| Scheduled message creation | `src/server/routes/scheduled_messages/create.rs:206`; `src/services/scheduled_messages.rs:435`; `scheduled_messages/owner_input.rs:211` | metadata source becomes scheduled_message execution source; outside echo |
+| Handoff | `src/server/routes/agents.rs` `agent_handoff`, `settle_delegation_route` | same accepted-start abstraction; resolved channel delegated to tests |
+| Scheduled message creation (removed in #8710) | Former scheduled REST and owner-input paths | Metadata supplied the scheduled execution source, outside echo |
 | Discord send | `src/services/discord/outbound/send_api.rs:57` | outbound producer source, outside native input |
 | Send-to-agent / send-DM | `src/server/routes/domains/ops.rs:43`, `:46` | outbound routes; no native input source contract |
-| Agent message | `src/server/routes/agents.rs:74`, `:966` | no source-bearing input DTO |
+| Agent message | `src/server/routes/agents/message.rs` `AgentMessageBody`, `agent_message` | no source-bearing input DTO |
 | Messages | `src/server/routes/messages.rs:36` | message storage DTO has no source |
 | Stop/cancel/resume/queue | `src/server/routes/domains/runtime.rs:90`, `:122` | no new source-bearing prompt; no new model action |
 

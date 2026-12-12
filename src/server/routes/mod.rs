@@ -13,8 +13,8 @@ pub mod analytics;
 mod api_transport_tests;
 pub mod auth;
 pub mod auto_queue;
-pub mod automation_candidates;
 pub mod campaigns;
+mod channel_clear_api;
 pub mod claude_accounts_api;
 pub mod cluster;
 pub mod cron_api;
@@ -22,6 +22,7 @@ mod decision_api;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
+mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
 pub mod dispatches;
@@ -66,7 +67,6 @@ pub mod reviews;
 pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
-pub mod scheduled_messages;
 mod search;
 mod server_campaigns;
 pub(crate) mod session_activity;

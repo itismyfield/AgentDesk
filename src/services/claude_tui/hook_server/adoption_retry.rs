@@ -4,7 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
-use crate::services::tmux_common::with_tmux_source_authority;
+use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{
     CapturedContext, HookBindingEnvelope, SpawnNonceMarker, observe_spawn_nonce_marker,
 };
@@ -273,7 +273,7 @@ pub(crate) fn observe_launch_hook(
         // A termination that chose this execution takes no start of it any more.
         if nonce
             .as_deref()
-            .is_some_and(crate::services::session_host::execution_closing)
+            .is_some_and(session_host::execution_closing)
         {
             return Err(NotDurableReason::ExecutionChanged);
         }
@@ -483,7 +483,7 @@ fn settle(tmux: &str, request: &DeferredAdoption, queued: bool) -> SettleOutcome
 /// Queues a Pending restored from the log as recorded, so the poll adopts it once its transcript
 /// is verified and a hook naming another session replaces it. The restore holds the pane's authority.
 pub(crate) fn seed_restored(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     command_session_id: &str,
     payload_session_id: &str,
     hook: &HookSignal,

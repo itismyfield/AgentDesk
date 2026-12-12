@@ -1,0 +1,5 @@
+catch-up-frontier/CatchUpFrontier.cfg	CatchUpFrontier	-	-
+catch-up-frontier/CatchUpFrontierBefore.cfg	CatchUpFrontier	ClosedRetentionDoesNotSeal	DeliveredInputsAdvanceCursor
+catch-up-frontier/CatchUpFrontierFilterOnly.cfg	CatchUpFrontier	ClosedRetentionDoesNotSeal,NoClosedRetentionReinjection	DeliveredInputsAdvanceCursor
+catch-up-frontier/CatchUpFrontierMain.cfg	CatchUpFrontier	-	DeliveredInputsAdvanceCursor
+catch-up-frontier/CatchUpFrontierPendingPass.cfg	CatchUpFrontier	NoDeadlock,NoUndeliveredBehindCursor	-

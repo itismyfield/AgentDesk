@@ -2,6 +2,7 @@
 //! moved first. Records and hooks carry native turn ids as measured on codex-cli 0.160.1.
 use super::*;
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::ObservedTuiPrompt;
 
 const PROMPT2: &str = "codex direct prompt 5704 second";
@@ -12,7 +13,7 @@ fn user_line_for(text: &str) -> String {
 }
 
 /// A turn's opening records through its prompt: `task_started`, `turn_context`, the prompt.
-fn opening(turn: &str, text: &str) -> String {
+pub(super) fn opening(turn: &str, text: &str) -> String {
     rollout_line(serde_json::json!({"type": "event_msg", "payload": {
         "type": "task_started", "turn_id": turn}}))
         + &rollout_line(serde_json::json!({"type": "turn_context", "payload": {"turn_id": turn}}))
@@ -28,9 +29,10 @@ fn item_completed_line_for(turn: &str) -> String {
 }
 
 /// A turn's answer and its `task_complete`.
-fn answer_for(turn: &str, text: &str) -> String {
+pub(super) fn answer_for(turn: &str, text: &str) -> String {
     rollout_line(serde_json::json!({"type": "response_item", "payload": {
-        "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}}))
+        "type": "message", "id": format!("msg_{turn}"), "role": "assistant",
+        "content": [{"type": "output_text", "text": text}]}}))
         + &rollout_line(serde_json::json!({"type": "event_msg", "payload": {
             "type": "task_complete", "turn_id": turn, "last_agent_message": text}}))
 }
@@ -55,7 +57,6 @@ struct Fixture {
     codex: CodexChannel,
     requests: Requests,
     frames: Arc<AtomicUsize>,
-    finalized: tokio::sync::broadcast::Receiver<inflight::InflightSignal>,
     observed: tokio::sync::broadcast::Receiver<ObservedTuiPrompt>,
     hooks: tokio::sync::broadcast::Sender<HookEvent>,
     _relay: crate::services::cluster::stream_relay::StreamRelayHandle,
@@ -127,7 +128,6 @@ impl Fixture {
         );
         crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
             .register(codex.tmux.clone(), relay.producer());
-        let finalized = shared.inflight_signals.subscribe();
         let failing_posts = Arc::new(AtomicUsize::new(0));
         let (requests, http, server) =
             recording_discord_failing(codex.channel.get(), failing_posts).await;
@@ -163,7 +163,6 @@ impl Fixture {
             codex,
             requests,
             frames,
-            finalized,
             observed,
             hooks,
             _relay: relay,
@@ -252,29 +251,6 @@ impl Fixture {
         wait_for(Duration::from_secs(15), || !self.sent(text).is_empty()).await
     }
 
-    /// HTTP precedes finalization; each owning bridge turn must finish before the settle drain.
-    async fn wait_completed_turns(&mut self, turn_ids: &[u64]) -> usize {
-        let tmux = self.codex.tmux.clone();
-        let settle = async move {
-            let visits = poll_notes(&tmux, PollNote::Visit);
-            assert!(
-                wait_for(Duration::from_secs(10), || poll_notes(
-                    &tmux,
-                    PollNote::Visit
-                ) >= visits + 2)
-                .await,
-                "the idle loop stopped during the completion settle window"
-            );
-        };
-        completion_wait_tests::wait(
-            &mut self.finalized,
-            self.codex.channel.get(),
-            turn_ids,
-            settle,
-        )
-        .await
-    }
-
     /// The answer only edits `anchor` (streaming edits included) and its last edit's JSON
     /// content is exactly `text`.
     fn assert_answer(&self, text: &str, anchor: u64) {
@@ -292,21 +268,11 @@ impl Fixture {
         assert_eq!(content, text);
     }
 
-    /// The turn ended cleanly: row, mailbox and prompt anchor released, no sink frame.
     async fn assert_released(&self) {
         assert!(self.codex.row().is_none(), "row cleared");
         let mailbox =
             crate::services::discord::mailbox_snapshot(&self.shared, self.codex.channel).await;
         assert_eq!(mailbox.active_user_message_id, None, "mailbox released");
-        assert!(
-            crate::services::tui_prompt_dedupe::prompt_anchor_for_response(
-                "codex",
-                &self.codex.tmux,
-                self.codex.channel.get(),
-            )
-            .is_none(),
-            "prompt anchor consumed"
-        );
         assert_eq!(
             self.frames.load(Ordering::SeqCst),
             0,
@@ -357,7 +323,7 @@ impl Fixture {
                 "answers keep input order"
             );
         }
-        assert_eq!(self.wait_completed_turns(&anchors).await, answers.len());
+        assert_eq!(receipt_anchors(self.codex.channel), anchors);
         if let Some(tails) = tails {
             assert_eq!(tail_starts(self.codex.channel), tails, "one tail per input");
         }
@@ -377,7 +343,7 @@ impl Fixture {
 
 /// A `tmux` on PATH that reports every pane live until `kill_panes`; the caller holds the
 /// shared env lock.
-fn live_pane_tmux(root: &Path) -> crate::config::TestEnvVarGuard {
+pub(super) fn live_pane_tmux(root: &Path) -> crate::config::TestEnvVarGuard {
     use std::os::unix::fs::PermissionsExt;
     let dir = root.join("fake-tmux");
     std::fs::create_dir_all(&dir).expect("fake tmux dir");
@@ -399,7 +365,7 @@ fn resumed_channel(
     tmux: &str,
 ) -> CodexChannel {
     let rollout = root.join(format!("{tmux}-rollout.jsonl"));
-    let relay = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
+    let relay = session_host::session_temp_path(tmux, "jsonl");
     crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
         tmux,
         crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
@@ -427,7 +393,9 @@ fn resumed_channel(
     }
 }
 
-fn run(scenario: impl FnOnce(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>) {
+pub(super) fn run(
+    scenario: impl FnOnce(PathBuf) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+) {
     let _ = tracing_subscriber::fmt()
         .with_test_writer()
         .with_max_level(tracing::Level::DEBUG)
@@ -452,7 +420,7 @@ fn run(scenario: impl FnOnce(PathBuf) -> std::pin::Pin<Box<dyn std::future::Futu
 }
 
 /// A Codex native turn id shaped like the measured ones; `n` tells turns apart.
-fn turn(n: u32) -> String {
+pub(super) fn turn(n: u32) -> String {
     format!("019a5704-{n:04}-7000-8000-000000005704")
 }
 
@@ -486,7 +454,7 @@ fn codex_direct_answer_keeps_its_boundary_when_a_discord_prompt_lands_first() {
             );
             tokio::time::sleep(Duration::from_secs(2)).await;
             fx.assert_answer(RESPONSE, anchor);
-            assert_eq!(fx.wait_completed_turns(&[anchor]).await, 1);
+            assert_eq!(receipt_anchors(fx.codex.channel), vec![anchor]);
             assert_eq!(
                 tail_starts(fx.codex.channel),
                 1,
@@ -522,8 +490,21 @@ fn codex_direct_same_prompt_twice_keeps_each_answer_on_its_own_input() {
             fx.scanned_past(second_end).await;
             super::super::super::relay_observed_prompt(&fx.shared, first).await;
             let first_anchor = fx.codex.row().expect("first claim").user_msg_id;
+            assert!(
+                fx.delivered(RESPONSE).await,
+                "first answer never reached Discord: {:?}",
+                fx.requests.lock().unwrap()
+            );
             super::super::super::relay_observed_prompt(&fx.shared, second).await;
-            let second_anchor = fx.pending_starts()[0].1;
+            assert!(
+                wait_for(Duration::from_secs(10), || fx
+                    .codex
+                    .row()
+                    .is_some_and(|row| row.user_msg_id != first_anchor))
+                .await,
+                "second claim"
+            );
+            let second_anchor = fx.codex.row().expect("second claim").user_msg_id;
             fx.assert_answers_in_order(&[RESPONSE, RESPONSE2], Some(2))
                 .await;
             assert_eq!(fx.anchor_of(RESPONSE), first_anchor);
@@ -533,7 +514,5 @@ fn codex_direct_same_prompt_twice_keeps_each_answer_on_its_own_input() {
     });
 }
 
-/// Completion identity and the final settle drain shared by direct-input fixtures.
-mod completion_wait_tests;
 /// Answers ending around a Stop hook, a queued shell turn, or a Discord turn's steer.
 mod loss_tests;

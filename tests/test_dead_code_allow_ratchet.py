@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -117,6 +119,21 @@ class DeadCodeAdmissionTest(unittest.TestCase):
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 1)
         self.write_baselines({"src/a.rs": 1}, {})
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 0)
+
+    def test_cli_reports_total_and_inner_from_one_source_read(self):
+        self.write_baselines({"src/a.rs": 2}, {"src/a.rs": 1})
+        reads = []
+        original = Path.read_text
+
+        def tracked(path, *args, **kwargs):
+            reads.append(path.name)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", tracked), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 0)
+        self.assertEqual(out.getvalue().splitlines()[:2], [
+            "dead-code suppression ratchet PASS: 2/2", "inner suppression allocation: 1/1"])
+        self.assertEqual(reads.count("a.rs"), 1)
 
     def test_missing_or_malformed_current_inner_baseline_fails(self):
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 1)

@@ -3,11 +3,9 @@
 
 use clap::Args;
 
-use crate::services::discord::outbound::notification_policy::NoticeClass;
-
 use super::{
     AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
-    PhaseAction, QueryAction, ReportProvider,
+    QueryAction, ReportProvider,
 };
 
 #[derive(Args)]
@@ -80,9 +78,6 @@ pub(crate) struct SendArgs {
     /// Preferred Discord bot name
     #[arg(long)]
     pub(crate) bot: Option<String>,
-    /// Purpose of the message (answer|progress|unrequested|reminder); without it the source decides
-    #[arg(long)]
-    pub(crate) notice_class: Option<NoticeClass>,
     /// Message body
     #[arg(long)]
     pub(crate) content: String,
@@ -117,63 +112,6 @@ pub(crate) struct SendToAgentArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct ReviewVerdictArgs {
-    /// Review dispatch ID
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: String,
-    /// Verdict: pass, improve, rework, reject, approved
-    #[arg(long = "verdict")]
-    pub(crate) verdict: String,
-    /// Optional verdict notes
-    #[arg(long)]
-    pub(crate) notes: Option<String>,
-    /// Optional detailed feedback
-    #[arg(long)]
-    pub(crate) feedback: Option<String>,
-    /// Reviewer provider id for counter-model reviews
-    #[arg(long)]
-    pub(crate) provider: Option<String>,
-    /// Reviewed commit SHA
-    #[arg(long)]
-    pub(crate) commit: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct ReviewDecisionArgs {
-    /// Kanban card ID
-    #[arg(long = "card")]
-    pub(crate) card_id: String,
-    /// Decision: approve, rework, escalate, accept, dispute, dismiss, requeue, resume
-    #[arg(long = "decision")]
-    pub(crate) decision: String,
-    /// Optional decision comment
-    #[arg(long)]
-    pub(crate) comment: Option<String>,
-    /// Optional dispatch scope for agent reply decisions
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct ReviewRecoverTargetArgs {
-    /// Review dispatch ID
-    #[arg(long = "dispatch")]
-    pub(crate) dispatch_id: Option<String>,
-    /// Kanban card ID, used to resolve the latest review dispatch when --dispatch is omitted
-    #[arg(long = "card")]
-    pub(crate) card_id: Option<String>,
-    /// Reviewed commit SHA to pin
-    #[arg(long = "commit")]
-    pub(crate) target_commit: Option<String>,
-    /// Worktree path whose HEAD must match the reviewed commit
-    #[arg(long = "worktree")]
-    pub(crate) worktree_path: Option<String>,
-    /// Operator reason stored in the audit event
-    #[arg(long)]
-    pub(crate) reason: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct DocsArgs {
     /// Optional docs category
     pub(crate) category: Option<String>,
@@ -190,13 +128,6 @@ pub(crate) struct ForceKillArgs {
     /// Requeue card after force-kill
     #[arg(long)]
     pub(crate) retry: bool,
-}
-
-#[derive(Args)]
-pub(crate) struct GithubSyncArgs {
-    /// Repository in owner/repo form. Omit to sync all registered sync-enabled repos.
-    #[arg(long)]
-    pub(crate) repo: Option<String>,
 }
 
 #[derive(Args)]
@@ -323,25 +254,6 @@ pub(crate) struct AddmcptoolArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct CardsArgs {
-    /// Filter by status (e.g. ready, in_progress, done)
-    #[arg(long)]
-    pub(crate) status: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct ResumeArgs {
-    /// Card ID or GitHub issue number
-    pub(crate) card_id: String,
-    /// Force resume (bypass guards for manual-intervention states)
-    #[arg(long)]
-    pub(crate) force: bool,
-    /// Reason for audit log
-    #[arg(long)]
-    pub(crate) reason: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct AdvanceArgs {
     /// GitHub issue number
     pub(crate) issue_number: String,
@@ -364,15 +276,6 @@ pub(crate) struct QueryArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct PhaseArgs {
-    #[command(subcommand)]
-    pub(crate) action: Option<PhaseAction>,
-    /// Show full per-entry detail.
-    #[arg(long, global = true)]
-    pub(crate) detailed: bool,
-}
-
-#[derive(Args)]
 pub(crate) struct DiagArgs {
     /// Agent ID or Discord channel ID
     pub(crate) identifier: String,
@@ -386,22 +289,6 @@ pub(crate) struct ApiArgs {
     pub(crate) path: String,
     /// Optional JSON body
     pub(crate) body: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct TerminationsArgs {
-    /// Filter by kanban card ID
-    #[arg(long)]
-    pub(crate) card_id: Option<String>,
-    /// Filter by dispatch ID
-    #[arg(long)]
-    pub(crate) dispatch_id: Option<String>,
-    /// Filter by session key
-    #[arg(long)]
-    pub(crate) session: Option<String>,
-    /// Max number of events to show
-    #[arg(long, default_value = "50")]
-    pub(crate) limit: u32,
 }
 
 #[derive(Args)]

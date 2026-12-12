@@ -29,7 +29,7 @@ use crate::services::herdr_launch::{
 use crate::services::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::session_host::{
-    EvidenceGap, PaneProvider, PaneReading, RestoreResume, ServerWitness, herdr_endpoints,
+    self, EvidenceGap, PaneProvider, PaneReading, RestoreResume, ServerWitness, herdr_endpoints,
 };
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::turn_host::force_switch_for_test;
@@ -195,7 +195,7 @@ impl HerdrTurnPorts for Ports<'_> {
         &self,
         owner: &HostedOwner,
         record: &HostedExecution,
-        target: &crate::services::session_host::HerdrTarget,
+        target: &session_host::HerdrTarget,
     ) -> Result<(), String> {
         self.boot.confirm_bound(owner, record, target)
     }
@@ -218,7 +218,7 @@ impl HerdrTurnPorts for Ports<'_> {
 struct Fixture {
     ingress: Ingress,
     rt: tokio::runtime::Runtime,
-    db: Option<crate::db::auto_queue::test_support::TestPostgresDb>,
+    db: Option<crate::db::test_postgres_db::TestPostgresDb>,
     pool: PgPool,
     owner: HostedOwner,
     rig: HerdrRig,
@@ -269,7 +269,7 @@ impl Fixture {
             runtime_root: crate::config::runtime_root().unwrap().display().to_string(),
         };
         let (db, pool) = rt.block_on(async {
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
@@ -340,7 +340,7 @@ impl Fixture {
     /// A Bound execution of `NONCE` on the rig's pane, its `.host_kind` marker and attached source,
     /// as a launched turn leaves them.
     fn bound(&self) -> HostedExecution {
-        let marker = crate::services::tmux_common::session_temp_path(self.logical(), "host_kind");
+        let marker = session_host::session_temp_path(self.logical(), "host_kind");
         std::fs::write(marker, "herdr").unwrap();
         let session = uuid();
         let transcript = self.ingress.transcript(&session);
@@ -477,6 +477,7 @@ impl Fixture {
         let nonce = launcher.nonces.lock().unwrap()[0].clone();
         let context = context_of(&nonce);
         self.rig.run_provider(&context, false);
+        self.rig.show_panes(&[PANE]);
         let launched = crate::services::tui_prompt_dedupe::binding_context::execution_context(
             "claude", &nonce,
         )
@@ -819,6 +820,7 @@ mod reconnect;
 
 #[path = "provider_dispatch_herdr_busy_entry_tests.rs"]
 mod busy_entry_tests;
+pub(in crate::services::discord::router::message_handler) use busy_entry_tests::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
 #[path = "provider_dispatch_herdr_tmux_launch_tests.rs"]
@@ -844,7 +846,7 @@ impl Fixture {
             "stop_reason": "end_turn", "content": [{"type": "text", "text": "alpha"}]}});
         let done = json!({"type":"system","subtype":"turn_duration","sessionId":session});
         append(&path, &[said, answered, done]);
-        let marker = crate::services::tmux_common::session_temp_path(self.logical(), "host_kind");
+        let marker = session_host::session_temp_path(self.logical(), "host_kind");
         std::fs::write(marker, "tmux").unwrap();
         crate::services::tui_prompt_dedupe::register_tmux_channel(self.logical(), CHANNEL);
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
@@ -881,7 +883,7 @@ impl Fixture {
 
     fn launch_script(&self) -> String {
         let ext = crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT;
-        let path = crate::services::tmux_common::session_temp_path(self.logical(), ext);
+        let path = session_host::session_temp_path(self.logical(), ext);
         std::fs::read_to_string(path).unwrap()
     }
 }
@@ -938,7 +940,6 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         compact_percent: None,
         compact_lower_bound_tokens: 0,
         compact_token_limit: None,
-        cache_ttl_minutes: None,
         dispatch_type: None,
         force_fresh: false,
         submission: None,

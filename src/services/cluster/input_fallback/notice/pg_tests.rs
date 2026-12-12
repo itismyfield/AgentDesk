@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::message_outbox::{
     LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage,
     enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx,

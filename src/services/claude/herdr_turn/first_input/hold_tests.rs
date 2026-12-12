@@ -6,6 +6,7 @@ use crate::services::claude::herdr_turn::{
 use crate::services::claude_tui::guarded_outcome;
 use crate::services::claude_tui::host_input::InputRun;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
+use crate::services::session_host;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -58,7 +59,7 @@ fn screen(composer: &str, case: Left) -> serde_json::Value {
     let text = format!(
         "✻ Baked for 2s\n{status}\n{border}\n❯ {composer}\n{border}\n  🤖 Opus(H) │ 7% │ MCP: 2\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
     );
-    serde_json::json!({"type":"pane_read","read":{"pane_id":crate::services::session_host::herdr_socket_rig_tests::PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false}})
+    serde_json::json!({"type":"pane_read","read":{"pane_id":session_host::herdr_socket_rig_tests::PANE,"source":"recent_unwrapped","text":text,"revision":1,"truncated":false}})
 }
 
 fn crash_then_next_input(case: Left) {
@@ -88,7 +89,7 @@ fn crash_then_next_input(case: Left) {
         Left::UnreadAfterKeys => (727490, "herdr-hold-unread-after"),
         Left::Unread => (727488, "herdr-hold-resolve"),
     };
-    let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
+    let marker = session_host::session_temp_path(logical, "host_kind");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
     let transcript = root.path().join("not-created.jsonl");

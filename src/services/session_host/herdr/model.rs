@@ -11,7 +11,7 @@ use crate::config::session_hosts::EndpointMode;
 
 use crate::services::session_host::model::{HostError, HostKind, HostLiveness, HostPresence};
 
-pub(crate) const HERDR_PROTOCOL: u32 = 22;
+pub const HERDR_PROTOCOL: u32 = 22;
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 pub(crate) const LAUNCH_TOKEN: &str = "adk_launch";
 /// Oldest release whose restore-on-start behavior was measured; protocol 22 alone cannot tell

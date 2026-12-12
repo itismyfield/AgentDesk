@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{
     self as p5, BindingCause, BindingEvent, BindingEvidence, BindingTarget,
@@ -98,9 +99,13 @@ impl Fixture {
         };
         std::fs::create_dir_all(PathBuf::from(tc::tmux_owner_path(tmux)).parent().unwrap())
             .unwrap();
-        std::fs::write(tc::tmux_owner_path(tmux), tc::current_tmux_owner_marker()).unwrap();
         std::fs::write(
-            tc::session_temp_path(tmux, "spawn_nonce"),
+            tc::tmux_owner_path(tmux),
+            session_host::current_tmux_owner_marker(),
+        )
+        .unwrap();
+        std::fs::write(
+            session_host::session_temp_path(tmux, "spawn_nonce"),
             &context.execution_nonce,
         )
         .unwrap();
@@ -169,7 +174,7 @@ impl Fixture {
         shared
     }
     fn observe(&self, prepared: &Prepared) -> Result<model::Inputs, String> {
-        tc::with_tmux_source_authority(&prepared.tmux, |authority| {
+        session_host::with_tmux_source_authority(&prepared.tmux, |authority| {
             prepared.observer.observe(authority)
         })
     }
@@ -245,7 +250,7 @@ fn codex_refresh_rechecks_host_inventory_and_final_publication() {
         Some("Codex host inventory changed after preparation")
     );
     std::fs::write(
-        tc::session_temp_path(&prepared.tmux, "spawn_nonce"),
+        session_host::session_temp_path(&prepared.tmux, "spawn_nonce"),
         "b".repeat(32),
     )
     .unwrap();
@@ -260,7 +265,7 @@ fn pg_configured_herdr_production_prepare_is_complete_and_extra_pane_is_unknown(
     let fixture = Fixture::new(true);
     let _node =
         crate::config::session_hosts::force_for_test(Some("test-node"), &[(CHANNEL, "test-node")]);
-    let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
     rig.show_panes(&["w1-1"]);
     let _registry = rig.registry_as_on_this_thread(
         "test-node",
@@ -273,7 +278,7 @@ fn pg_configured_herdr_production_prepare_is_complete_and_extra_pane_is_unknown(
         .build()
         .unwrap();
     runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = fixture.shared(Some(pool.clone()));
         let mut owner = crate::db::dispatched_sessions::hosted_execution::test_support::owner(&CHANNEL.to_string());
@@ -343,7 +348,7 @@ fn verified_fresh_durable_claim_and_marker_reach_actual_codex_sweep() {
     PreparedIncarnation::create(next.clone()).unwrap();
     fixture.context = next;
     std::fs::write(
-        tc::session_temp_path(&fixture.context.tmux_session, "spawn_nonce"),
+        session_host::session_temp_path(&fixture.context.tmux_session, "spawn_nonce"),
         &fixture.context.execution_nonce,
     )
     .unwrap();
@@ -370,7 +375,7 @@ fn verified_fresh_durable_claim_and_marker_reach_actual_codex_sweep() {
             first_prompt_digest: None,
         },
     };
-    let fold = tc::with_tmux_source_authority(&fixture.context.tmux_session, |_| {
+    let fold = session_host::with_tmux_source_authority(&fixture.context.tmux_session, |_| {
         p5::codex::commit_claim(
             &fixture.context,
             &claim,
@@ -397,9 +402,9 @@ fn verified_fresh_durable_claim_and_marker_reach_actual_codex_sweep() {
         history.events[1].new,
         BindingTarget::Source(fixture.source.clone())
     );
-    let marker = tc::session_temp_path(
+    let marker = session_host::session_temp_path(
         &fixture.context.tmux_session,
-        tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     );
     std::fs::write(&marker, serde_json::to_vec(&json!({"rollout_path": proof.source.path, "session_id": fresh_id,
         "codex_ownership": {"execution_nonce": fixture.context.execution_nonce, "proof_seq": proof.seq,
@@ -462,7 +467,7 @@ fn same_source_resume_keeps_p5_bytes_and_reaches_actual_codex_sweep() {
     PreparedIncarnation::create(resumed.clone()).unwrap();
     fixture.context = resumed;
     std::fs::write(
-        tc::session_temp_path(&fixture.context.tmux_session, "spawn_nonce"),
+        session_host::session_temp_path(&fixture.context.tmux_session, "spawn_nonce"),
         &fixture.context.execution_nonce,
     )
     .unwrap();

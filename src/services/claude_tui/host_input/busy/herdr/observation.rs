@@ -1,21 +1,22 @@
 use super::*;
+use crate::services::session_host::try_with_tmux_source_authority;
 
 impl Context {
     pub(in crate::services::claude_tui::host_input::busy) fn read(&self) -> Reading {
         if !self.target.execution_alive() {
             return Reading::held(HeldReason::ExecutionDead);
         }
+        // The recorded process can still be alive after Herdr drops its pane.
+        if !self.target.present() {
+            return Reading::held(HeldReason::PaneUnproven);
+        }
         if self.cleared() || self.idle_ready() {
             return Reading::idle();
         }
-        if !(self.output_ready)(self.channel) {
+        if !self.accepts_output() {
             return Reading::held(HeldReason::OutputNotReady);
         }
-        // A failed read is no hold by itself; a pane no complete snapshot shows is unproven.
-        if self.target.capture_ansi(-80).is_none() && !self.target.present() {
-            return Reading::held(HeldReason::PaneUnproven);
-        }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+        try_with_tmux_source_authority(&self.logical, |authority| {
             // A clear delegates before a new file exists; no pane socket is read under this lock.
             if self.cleared() {
                 return Reading::idle();
@@ -33,7 +34,7 @@ impl Context {
         if !self.target.execution_alive() {
             return Reading::held(HeldReason::ExecutionDead);
         }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+        try_with_tmux_source_authority(&self.logical, |authority| {
             self.transcript(|| {
                 let (_, history) = binding_events::published_claude_history(
                     self.channel,
@@ -60,14 +61,15 @@ impl Context {
         if current().is_none_or(|again| again.id != source.id) {
             return Reading::held(HeldReason::SourceChanged);
         }
-        let (state, held_reason) = match state {
-            TuiTurnState::Idle => (BusyState::Idle, None),
-            state if state.is_busy() => (BusyState::Busy, None),
-            _ => (BusyState::Held, Some(HeldReason::JsonlUnknown)),
+        // Route an undecided turn through the same receipt-tracked write as an active turn.
+        let state = if state == TuiTurnState::Idle {
+            BusyState::Idle
+        } else {
+            BusyState::Busy
         };
         Reading {
             state,
-            held_reason,
+            held_reason: None,
             source: Some(source),
             idle_verified: false,
         }
@@ -113,7 +115,7 @@ impl Context {
         valid
     }
 
-    fn cleared(&self) -> bool {
+    pub(in crate::services::claude_tui::host_input::busy) fn cleared(&self) -> bool {
         crate::services::claude::herdr_turn::awaited_clear(self.channel, &self.logical, &self.nonce)
             .is_some()
     }

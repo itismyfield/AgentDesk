@@ -12,6 +12,7 @@ use tower::ServiceExt;
 mod internal_start;
 #[path = "provider_dispatch_herdr_http_start_tests/thread_ingress_tests.rs"]
 mod thread_ingress;
+pub(in crate::services::discord::router::message_handler) use thread_ingress::run_persistent_thread_routine;
 
 pub(super) async fn app(fx: &Fixture, intake: &Intake) -> Router {
     let exists: bool =
@@ -108,7 +109,7 @@ async fn call_target(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
-fn finish_answer(path: &Path, session: &str, n: usize) {
+pub(super) fn finish_answer(path: &Path, session: &str, n: usize) {
     answer_with_body(path, session, &format!("HTTP session answered {n}"));
 }
 
@@ -129,7 +130,7 @@ fn answer_input(fx: &Fixture, intake: &Intake, started: &Started) -> Arc<Mutex<V
     answer_on_enter(fx, intake, started, false)
 }
 
-fn answer_on_enter(
+pub(super) fn answer_on_enter(
     fx: &Fixture,
     intake: &Intake,
     started: &Started,
@@ -457,7 +458,7 @@ fn external_herdr_http_refusals_do_not_claim_the_guid_pg() {
     drop(registry_guard);
 }
 
-fn native_busy(started: &Started) {
+pub(super) fn native_busy(started: &Started) {
     append(
         &started.path,
         &[

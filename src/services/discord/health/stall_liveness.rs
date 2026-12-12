@@ -7,7 +7,7 @@ use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::relay_health::RelayActiveTurn;
 use crate::services::provider::ProviderKind;
 
-use super::{liveness_authority, snapshot::WatcherStateSnapshot, stall_verdict};
+use super::{liveness_authority, snapshot::WatcherStateSnapshot};
 
 mod redrive_grace;
 #[cfg(test)]
@@ -203,7 +203,6 @@ pub(super) struct StallWatchdogJudgmentBasis {
     pub(super) turn_age_secs: Option<u64>,
     pub(super) last_relay_age_secs: Option<u64>,
     pub(super) last_outbound_activity_age_secs: Option<u64>,
-    pub(super) restart_grace_active: bool,
 }
 
 impl StallWatchdogJudgmentBasis {
@@ -231,11 +230,6 @@ impl StallWatchdogJudgmentBasis {
             last_outbound_activity_age_secs: unix_millis_age_secs(
                 snapshot.relay_health.last_outbound_activity_ms,
                 now_unix_secs,
-            ),
-            restart_grace_active: super::stall_verdict::restart_grace_active(
-                snapshot.inflight_state_present,
-                now_unix_secs,
-                boot_unix_secs,
             ),
         }
     }
@@ -395,12 +389,6 @@ pub(super) fn log_stall_watchdog_liveness_deferred(
 ) {
     let ts = chrono::Local::now().format("%H:%M:%S");
     let progress = decision.evidence.composite_progress(freshness_secs);
-    let (shadow_verdict, shadow_reasons) = stall_verdict::judgment_log_fields(
-        snapshot,
-        Some(decision),
-        freshness_secs,
-        basis.restart_grace_active,
-    );
     tracing::warn!(
         event = "stall_watchdog_force_cleanup_deferred",
         reason_code = "1446_stall_watchdog",
@@ -449,10 +437,8 @@ pub(super) fn log_stall_watchdog_liveness_deferred(
         open_tool_execution_age_secs = ?decision.evidence.open_tool_execution_age_secs,
         deferral_count = ?decision.deferral_count(),
         max_deferrals = decision.max_deferrals,
-        shadow_verdict,
         existing_decision = "defer_for_liveness",
-        shadow_reasons,
-        "  [{ts}] 🌱 STALL-WATCHDOG: shadow_verdict={shadow_verdict} existing_decision=defer_for_liveness; deferred forced cleanup for desynced channel {} (provider={}) due to positive liveness evidence",
+        "  [{ts}] 🌱 STALL-WATCHDOG: existing_decision=defer_for_liveness; deferred forced cleanup for desynced channel {} (provider={}) due to positive liveness evidence",
         channel_id,
         provider.as_str(),
     );
@@ -477,12 +463,6 @@ pub(super) fn log_stall_watchdog_page_judgment(
     let liveness_reasons = decision
         .map(|decision| decision.evidence.reason_codes_csv(freshness_secs))
         .unwrap_or_else(|| "not_evaluated".to_string());
-    let (shadow_verdict, shadow_reasons) = stall_verdict::judgment_log_fields(
-        snapshot,
-        decision,
-        freshness_secs,
-        basis.restart_grace_active,
-    );
     tracing::warn!(
         event = "stall_watchdog_page_judgment",
         reason_code = "1446_stall_watchdog",
@@ -520,10 +500,8 @@ pub(super) fn log_stall_watchdog_page_judgment(
         open_tool_execution_age_secs = ?decision.and_then(|decision| decision.evidence.open_tool_execution_age_secs),
         deferral_count = ?decision.and_then(StallWatchdogLivenessDecision::deferral_count),
         max_deferrals = decision.map(|decision| decision.max_deferrals).unwrap_or(0),
-        shadow_verdict,
         existing_decision = "page_suspected_stall",
-        shadow_reasons,
-        "  [{ts}] ⚡ STALL-WATCHDOG: shadow_verdict={shadow_verdict} existing_decision=page_suspected_stall; suspected stall, page-only, no cleanup for channel {}",
+        "  [{ts}] ⚡ STALL-WATCHDOG: existing_decision=page_suspected_stall; suspected stall, page-only, no cleanup for channel {}",
         channel_id,
     );
 }

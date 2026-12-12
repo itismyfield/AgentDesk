@@ -4,26 +4,35 @@ EXTENDS InputOwnership, FiniteSets
 (* Retain the exact owner-drive and sweep transitions from the first design leg.
    Each bound interrupted episode has a durable notice identity. The queue's
    progress is independent of Discord recovering a notice receipt. *)
-VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial
-restartState == <<boots, bodyProbe, committedAnchor, idlePartial>>
-restartVars == <<vars, restartNotices, restartState>>
+VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick
+restartState == <<boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
+VARIABLE codexSource
+restartVars == <<vars, restartNotices, restartState, codexSource>>
 Episodes == 1..2
 WatcherProviders == {"claude", "codex", "agy"}
 NoticeSources == IF Mut \in {"none", "beforeD20", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
+D11 == Mut \in {"d11Before", "d11After"}
+CodexCanLook == codexSource \in {"ready", "watcherReady"}
 W35 == Mut \in {"w35Before", "w35After"}
+D13 == Mut \in {"d13Before", "d13After"}
+D15 == Mut \in {"beforeD15", "d15After"}
+LiveReceiptSettled == liveHandoff \in {"outside", "settled", "restartCut"}
 
 CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
 CBSweepClear == CBCloseRow \/ CBLifecycleClears
 CBSweepRecover == IF Mut = "cbNoSweep" THEN FALSE ELSE CBSweepClear \/ CBCloseBarrier
 SweepReady == committedAnchor \in {"outside", "mailboxDone"}
-CBSweepNext == CBLook \/ CBNativeEnds \/ CBPaste \/ CBSettle \/ CBNothingLeft
+CBSweepNext == (CodexCanLook /\ CBLook) \/ CBNativeEnds \/ CBPaste \/ CBSettle \/ CBNothingLeft
         \/ (SweepReady /\ CBSweepRecover)
 
-RestartInit == /\ CBSweepInit /\ boots = 0
-        /\ bodyProbe = (IF W35 THEN "outside" ELSE "ready")
+RestartInit == /\ CBSweepInit /\ boots = 0 /\ owner = "session"
+        /\ codexSource = (IF D11 THEN "bootPending" ELSE "ready")
+        /\ bodyProbe = (IF W35 \/ D11 THEN "outside" ELSE "ready")
         /\ committedAnchor = (IF W35 THEN "committed" ELSE "outside")
-        /\ idlePartial = (IF W35 THEN "outside" ELSE "unseen")
-        /\ \E interrupted \in SUBSET Episodes, source \in NoticeSources :
+        /\ idlePartial = (IF W35 \/ D11 THEN "outside" ELSE "unseen")
+        /\ liveHandoff = (IF D13 THEN "running" ELSE "outside")
+        /\ watchdogTick = (IF D15 THEN "ready" ELSE "outside")
+        /\ \E interrupted \in (IF D11 THEN {{}} ELSE SUBSET Episodes), source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
                  partialPosted |-> FALSE]]
@@ -88,19 +97,20 @@ Reboot ==
         ELSE IF restartNotices[e].phase = "prepared"
              THEN [restartNotices[e] EXCEPT !.phase = "owed"]
              ELSE restartNotices[e]]
-    /\ UNCHANGED <<vars, bodyProbe, committedAnchor, idlePartial>>
+    /\ liveHandoff' = IF LiveReceiptSettled THEN liveHandoff ELSE "restartCut"
+    /\ UNCHANGED <<vars, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
 
 (* W35 models an already committed TUI row with a matching Gone anchor after boot.
    In both versions mailbox completion precedes the guarded clear and queue wake. *)
 DecideCommittedAnchor ==
     /\ boots = 1 /\ committedAnchor = "committed"
     /\ committedAnchor' = (IF Mut = "w35Before" THEN "reposted" ELSE "skipped")
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, owner, liveHandoff, watchdogTick>>
 
 FinishCommittedMailbox ==
     /\ committedAnchor \in {"reposted", "skipped"}
     /\ committedAnchor' = "mailboxDone"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial, owner, liveHandoff, watchdogTick>>
 
 IdleCaptured == CB.native = "idle" /\ CB.phase = "open" /\ CB.row
 
@@ -108,24 +118,60 @@ IdlePartialTick ==
     /\ IdleCaptured /\ idlePartial = "unseen"
     /\ \E provider \in {"claude", "codex"} :
         idlePartial' = IF provider = "codex" /\ Mut = "beforeD20" THEN "legacyRequest" ELSE "kept"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, owner, liveHandoff, watchdogTick>>
 
 ConfirmIdleReceipt ==
     /\ IdleCaptured /\ idlePartial \in {"unseen", "kept"}
     /\ idlePartial' = "confirmed"
-    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor>>
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, owner, liveHandoff, watchdogTick>>
 
 SettleIdleReceipt ==
     /\ IdleCaptured /\ idlePartial = "confirmed" /\ CBCloseRow
     /\ idlePartial' = "settled"
-    /\ UNCHANGED <<restartNotices, boots, bodyProbe, committedAnchor>>
+    /\ UNCHANGED <<restartNotices, boots, bodyProbe, committedAnchor, owner, liveHandoff, watchdogTick>>
 
-Queue == IdlePartialTick \/ ConfirmIdleReceipt \/ SettleIdleReceipt
-         \/ (CBSweepNext /\ UNCHANGED <<restartNotices, restartState>>)
+(* D13: a live Claude/Codex TUI turn's RuntimeReady arrives after its terminal read. It may
+   name the existing run or a new one, find the row re-owned by a successor (the stamp is
+   refused), or never come because the run ended right after start. Before the cut, an owned
+   stamp claims an output watcher that holds the terminal receipt and may resume past the body,
+   so nothing promises it ends. After the cut the stamp only records the locator and the bridge
+   settles the receipt itself; the queue moves on that receipt. *)
+LiveRuntimeReady ==
+    /\ liveHandoff = "running"
+    /\ \E run \in {"existingRun", "newRun", "reowned"} :
+         liveHandoff' = IF run = "reowned" \/ Mut # "d13Before" THEN "ready" ELSE "watcherOwned"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
+LiveEndsBeforeReady ==
+    /\ liveHandoff = "running"
+    /\ liveHandoff' = "ready"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
+BridgeSettlesReceipt ==
+    /\ liveHandoff = "ready"
+    /\ liveHandoff' = "settled"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
+WatcherSettlesReceipt ==
+    /\ liveHandoff = "watcherOwned"
+    /\ liveHandoff' = "settled"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, watchdogTick>>
+Live == LiveRuntimeReady \/ LiveEndsBeforeReady \/ BridgeSettlesReceipt \/ WatcherSettlesReceipt
+
+\* Queue drive and sweep leave marker and partial publication independent.
+QueueStep(A) == LiveReceiptSettled /\ A /\ UNCHANGED <<restartNotices, restartState>>
+Queue == IdlePartialTick \/ ConfirmIdleReceipt \/ SettleIdleReceipt \/ QueueStep(CBSweepNext)
 DropInput ==
     /\ Mut = "dropInput" /\ CB.pending /\ CB.pastes = 0
     /\ observer' = [CB EXCEPT !.pending = FALSE]
     /\ UNCHANGED <<ObserverLegacy, restartNotices, restartState>>
+
+Reattach ==
+    /\ owner = "session"
+    /\ owner' = IF Mut = "reattachReclaim" THEN "ownerless" ELSE "tried"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, liveHandoff, watchdogTick>>
+LegacyPost ==
+    /\ owner = "ownerless" /\ CB.pending /\ CB.pastes = 0
+    /\ observer' = [CB EXCEPT !.pending = FALSE]
+    /\ owner' = "posted"
+    /\ UNCHANGED <<ObserverLegacy, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, liveHandoff, watchdogTick>>
 
 (* One tick finds a Claude/Codex TUI backlog past grace. These actions neither
    settle the exact episode nor consume the waiting input; the sweep and owner
@@ -133,42 +179,72 @@ DropInput ==
 ProbeTick ==
     /\ bodyProbe = "ready" /\ CB.row
     /\ bodyProbe' = "stalled"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 NudgeExisting ==
     /\ bodyProbe = "stalled"
     /\ bodyProbe' = "nudged"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 NudgeUnavailable ==
     /\ bodyProbe = "stalled"
     /\ bodyProbe' = "declined"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 SettleProbe(allowReattach) ==
     /\ bodyProbe = "declined"
     /\ bodyProbe' = IF allowReattach THEN "reattachRequested" ELSE "kept"
-    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial>>
+    /\ UNCHANGED <<vars, restartNotices, boots, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
+WatchdogNativeCandidate ==
+    /\ watchdogTick = "ready" /\ CB.row
+    /\ watchdogTick' = IF Mut = "beforeD15" THEN "reattachRequested" ELSE "kept"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff>>
 
-RestartNext(allowReattach) == Queue \/ Reboot \/ DropInput
+RestartCore(allowReattach) == Queue \/ Live \/ Reboot \/ DropInput \/ Reattach \/ LegacyPost
         \/ DecideCommittedAnchor \/ FinishCommittedMailbox
-        \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
+        \/ WatchdogNativeCandidate \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
         \/ \E e \in Episodes : RecoverNotice(e) \/ Prepare(e) \/ Create(e) \/ MissBeforeCreate(e) \/ Resolve(e)
             \/ GiveUp(e)
+(* Boot restore sees no transcript. Late discovery publishes the local owner and source;
+   before D11 only a subsequent watcher retry lets presence admit the queued head. *)
+CodexBootRestore ==
+    /\ codexSource = "bootPending"
+    /\ codexSource' = "watcherUnbound"
+    /\ UNCHANGED <<vars, restartNotices, restartState>>
+CodexRehydrate ==
+    /\ codexSource = "watcherUnbound"
+    /\ codexSource' = (IF Mut = "d11Before" THEN "retryPending" ELSE "ready")
+    /\ UNCHANGED <<vars, restartNotices, restartState>>
+CodexWatcherRetry ==
+    /\ Mut = "d11Before" /\ codexSource = "retryPending"
+    /\ codexSource' = "watcherReady"
+    /\ UNCHANGED <<vars, restartNotices, restartState>>
+RestartNext(allowReattach) == (RestartCore(allowReattach) /\ UNCHANGED codexSource)
+        \/ CodexBootRestore \/ CodexRehydrate \/ CodexWatcherRetry
+NoCodexWatcherRetry == codexSource \notin {"retryPending", "watcherReady"}
+
 RestartFairness ==
-    /\ WF_restartVars(CBLook /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ WF_restartVars(CBNativeEnds /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ WF_restartVars(CBPaste /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ WF_restartVars(CBSettle /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ WF_restartVars(SweepReady /\ CBSweepRecover /\ UNCHANGED <<restartNotices, restartState>>)
-    /\ (W35 => WF_restartVars(Reboot))
-    /\ WF_restartVars(DecideCommittedAnchor)
-    /\ WF_restartVars(FinishCommittedMailbox)
-    /\ \A e \in Episodes : WF_restartVars(RecoverNotice(e))
-                          /\ WF_restartVars(Prepare(e))
-                          /\ WF_restartVars(Create(e))
-                          /\ WF_restartVars(Resolve(e) \/ GiveUp(e))
+    /\ WF_restartVars(CodexBootRestore)
+    /\ WF_restartVars(CodexRehydrate)
+    /\ WF_restartVars(CodexWatcherRetry)
+    /\ WF_restartVars(QueueStep(CodexCanLook /\ CBLook) /\ UNCHANGED codexSource)
+    /\ WF_restartVars(QueueStep(CBNativeEnds) /\ UNCHANGED codexSource)
+    /\ WF_restartVars(QueueStep(CBPaste) /\ UNCHANGED codexSource)
+    /\ WF_restartVars(QueueStep(CBSettle) /\ UNCHANGED codexSource)
+    /\ WF_restartVars(QueueStep(SweepReady /\ CBSweepRecover) /\ UNCHANGED codexSource)
+    /\ WF_restartVars((LiveRuntimeReady \/ LiveEndsBeforeReady) /\ UNCHANGED codexSource)
+    /\ WF_restartVars(BridgeSettlesReceipt /\ UNCHANGED codexSource)
+    /\ (W35 => WF_restartVars(Reboot /\ UNCHANGED codexSource))
+    /\ WF_restartVars(DecideCommittedAnchor /\ UNCHANGED codexSource)
+    /\ WF_restartVars(FinishCommittedMailbox /\ UNCHANGED codexSource)
+    /\ \A e \in Episodes : WF_restartVars(RecoverNotice(e) /\ UNCHANGED codexSource)
+                          /\ WF_restartVars(Prepare(e) /\ UNCHANGED codexSource)
+                          /\ WF_restartVars(Create(e) /\ UNCHANGED codexSource)
+                          /\ WF_restartVars((Resolve(e) \/ GiveUp(e)) /\ UNCHANGED codexSource)
 
 RestartBeforeD22 == RestartInit /\ [][RestartNext(TRUE)]_restartVars /\ RestartFairness
 RestartSpec == RestartInit /\ [][RestartNext(FALSE)]_restartVars /\ RestartFairness
 NoProbeBodyReattach == bodyProbe # "reattachRequested"
+NoWatchdogBodyReattach == watchdogTick # "reattachRequested"
+NoLiveRuntimeWatcher == liveHandoff # "watcherOwned"
+LiveReceiptEventuallySettled == <>LiveReceiptSettled
 
 (* P2-1: duplicate suppression holds in every state; delivery is claimed only when closed. *)
 NoticeAtMostOnce == \A e \in Episodes :
@@ -179,6 +255,7 @@ ClosedNoticeWasDelivered == \A e \in Episodes :
     restartNotices[e].phase = "closed" /\ restartNotices[e].interrupted => restartNotices[e].copies = 1
 NoInputLoss == CB.pending \/ CB.pastes = 1
 NoCommittedAnchorRepost == committedAnchor # "reposted"
+OriginalKept == owner \in {"session", "tried"}
 NextInputEventuallyProcessed == <>(CB.pastes = 1 /\ ~CB.pending)
 IdleLegacyBodyNotPosted == idlePartial # "legacyRequest"
 IdleReceiptRetiresRow == idlePartial = "settled" => ~CB.row

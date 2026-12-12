@@ -234,7 +234,7 @@ pub(in crate::services::discord) fn owner_drive(
                     held_watch::arm(channel, probe);
                 }
                 hold_start(&mailbox, id, &front).await;
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 crate::services::discord::queue_io::cancel_backstop_test_support::owner_boot_hold_finished(
                     id, front.1.message_id,
                 );
@@ -333,7 +333,7 @@ pub(in crate::services::discord) fn owner_drive(
                     }
                 }
             };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             owned_busy::note_drive_result(channel, &result);
             let refusal = result.as_ref().err().map(String::as_str);
             let held_grant = grant.filter(|_| {
@@ -363,8 +363,12 @@ pub(in crate::services::discord) fn owner_drive(
                 let shared = (shared, &provider);
                 held_effects::settle(shared, &mailbox, channel, &original, &result).await;
             }
-            #[cfg(test)]
-            tests::idle::observe_root_recovery_handoff(channel, original.1.message_id, &result);
+            #[cfg(any(test, feature = "test-support"))]
+            root_recovery_probe::observe_root_recovery_handoff(
+                channel,
+                original.1.message_id,
+                &result,
+            );
             result
         };
         #[cfg(unix)]
@@ -393,9 +397,11 @@ pub(in crate::services::discord) fn owner_drive(
         });
         settled
     });
-    #[cfg(test)]
-    let settled =
-        owned_busy::observe_settlement(channel, tests::idle::observe_settlement(channel, settled));
+    #[cfg(any(test, feature = "test-support"))]
+    let settled = owned_busy::observe_settlement(
+        channel,
+        root_recovery_probe::observe_settlement(channel, settled),
+    );
     let drive = Drive {
         mailbox,
         channel,
@@ -465,7 +471,7 @@ pub(in crate::services::discord) async fn hand_busy(
             if effect::surely_unsent(&error) {
                 error
             } else {
-                effect::unsent(format!("busy_source_unavailable: {error}"))
+                effect::unsent(format!("busy_target_identity_unavailable: {error}"))
             }
         })?;
     if owner.phase != target::Phase::Busy {
@@ -476,6 +482,9 @@ pub(in crate::services::discord) async fn hand_busy(
     // The running turn's token learns the attempt before its paste can land a row.
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
+        && owner.observation.as_ref().is_none_or(|source| {
+            source.state() != crate::services::claude_tui::host_input::busy::BusyState::Idle
+        })
         && active
             .turn_nonce()
             .is_some_and(|nonce| row.turn_nonce.as_deref() == Some(nonce))
@@ -712,9 +721,9 @@ fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
 
 /// Wakes the channel's owner drive.
 pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     crate::services::discord::queue_io::cancel_backstop_test_support::record_owner_wake(channel);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if crate::services::discord::queue_io::cancel_backstop_test_support::run_owner_wake_for_tests(
         channel,
     ) {
@@ -723,7 +732,7 @@ pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn wake_drive_for_test(shared: &Shared, channel: ChannelId) {
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
@@ -1047,8 +1056,9 @@ async fn start_idle(
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
     let join = crate::services::turn_orchestrator::pending_queue_persistence::joined_intervention;
     let intervention = join(front.1, owner.claim.followers(), now);
-    #[cfg(test)]
-    let owner = match tests::idle::root_recovery_launch(channel, owner, &intervention.text) {
+    #[cfg(any(test, feature = "test-support"))]
+    let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)
+    {
         Ok(owner) => owner,
         Err(result) => return result,
     };
@@ -1214,7 +1224,7 @@ async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) async fn start_idle_for_test(
     shared: Shared,
     channel: ChannelId,
@@ -1223,11 +1233,14 @@ pub(in crate::services::discord) async fn start_idle_for_test(
     start_idle(shared, channel, front).await
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) use tests::idle::{
-    RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
-    install_root_recovery_launch,
+#[cfg(any(test, feature = "test-support"))]
+mod root_recovery_probe;
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) use root_recovery_probe::{
+    RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
 };
+#[cfg(test)]
+pub(in crate::services::discord) use tests::idle::claimed_root_recovery_launch;
 
 /// An owner front's turn, registered from this turn's own host and pane: a running Claude pane
 /// takes it through the busy entry, an idle pane's AI turn is read on this turn's sender.
@@ -1252,8 +1265,7 @@ pub(super) fn execute_owned(
         ..turn
     };
     let session = turn.tmux_session_name.unwrap_or_default();
-    // A start never joins a running or unreadable native turn: read once before it registers, it
-    // waits unsent with a watch of that pane.
+    // Read before registration so a verified active turn or unresolved pane can be watched.
     let synthetic = !origin.joins_running_turn()
         && matches!(turn.host, TurnHost::Tmux)
         && matches!(turn.provider, ProviderKind::Claude | ProviderKind::Codex);
@@ -1351,7 +1363,7 @@ fn late_probe(
     owned_busy::unwound(kind, read, mailbox, (channel, nonce))
 }
 
-/// The transcript of a Claude tmux pane whose turn is running now, resolved by the pane's identity.
+/// The bound Claude tmux transcript when it proves a turn is running.
 fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<String> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());
@@ -1436,11 +1448,11 @@ fn reply_once(settled: Option<Settled>) -> Reply {
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static REGISTERED: Mutex<Vec<(u64, Registration)>> = Mutex::new(Vec::new());
 
 /// The next turn on `channel` goes to the owner.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn register(channel: u64, registration: Registration) {
     let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     registered.retain(|(id, _)| *id != channel);
@@ -1457,7 +1469,7 @@ pub(super) enum Taken {
 
 /// `None` leaves the turn to its driver: the channel is not registered, or its execution is not
 /// one the owner takes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn take(turn: &StreamingTurn<'_>) -> Option<Taken> {
     let registration = {
         let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
