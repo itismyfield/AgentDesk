@@ -119,25 +119,26 @@ fn delivery_message_id(result: DeliveryResult) -> Result<Option<MessageId>, Stri
     }
 }
 
-impl DiscordOutboundClient for SerenityReferenceOutboundClient {
-    async fn post_message(
+impl SerenityReferenceOutboundClient {
+    async fn post_plain_or_reply(
         &self,
-        target_channel: &str,
+        channel_id: ChannelId,
         content: &str,
+        reference: Option<(ChannelId, MessageId)>,
     ) -> Result<String, DispatchMessagePostError> {
-        let channel_id = parse_channel_id(target_channel)?;
         rate_limit_wait(&self.shared, channel_id).await;
+        let mut message = serenity::CreateMessage::new()
+            .content(content)
+            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
+        if let Some(reference) = reference {
+            message = message.reference_message(
+                serenity::MessageReference::from(reference).fail_if_not_exists(false),
+            );
+        }
         super::raw_output::request(
             channel_id,
             super::raw_output::Operation::Post,
-            channel_id.send_message(
-                &self.http,
-                serenity::CreateMessage::new()
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
+            channel_id.send_message(&self.http, message),
         )
         .await
         .inspect(|message| {
@@ -145,6 +146,17 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
         })
         .map(|message| message.id.get().to_string())
         .map_err(dispatch_post_error)
+    }
+}
+
+impl DiscordOutboundClient for SerenityReferenceOutboundClient {
+    async fn post_message(
+        &self,
+        target_channel: &str,
+        content: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        let channel_id = parse_channel_id(target_channel)?;
+        self.post_plain_or_reply(channel_id, content, None).await
     }
 
     async fn post_message_with_reference(
@@ -155,34 +167,9 @@ impl DiscordOutboundClient for SerenityReferenceOutboundClient {
         reference_message: &str,
     ) -> Result<String, DispatchMessagePostError> {
         let channel_id = parse_channel_id(target_channel)?;
-        let (reference_channel_id, reference_message_id) =
-            parse_reference(reference_channel, reference_message)?;
-        rate_limit_wait(&self.shared, channel_id).await;
-        super::raw_output::request(
-            channel_id,
-            super::raw_output::Operation::Post,
-            channel_id.send_message(
-                &self.http,
-                serenity::CreateMessage::new()
-                    .reference_message(
-                        serenity::MessageReference::from((
-                            reference_channel_id,
-                            reference_message_id,
-                        ))
-                        .fail_if_not_exists(false),
-                    )
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .inspect(|message| {
-            super::body_census::note_legacy_created(channel_id.get(), message.id.get())
-        })
-        .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
+        let reference = parse_reference(reference_channel, reference_message)?;
+        self.post_plain_or_reply(channel_id, content, Some(reference))
+            .await
     }
 
     async fn post_message_with_nonce(

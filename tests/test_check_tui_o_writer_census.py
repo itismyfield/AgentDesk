@@ -123,6 +123,21 @@ pub fn deliver(ch: u64) {{
         self.write("src/services/discord/sink.rs", CUT_FILE + "fn more() { edit_channel_message(1); }\n")
         self.assert_fails_with("primitive edit_channel_message*: sink.rs has 1x, expected 0x")
 
+    def test_plain_and_reply_share_one_post_and_reject_a_second_request(self) -> None:
+        rel = "src/services/discord/outbound/serenity_reference.rs"
+        posts = {
+            (entrypoint, occurrence)
+            for (path, entrypoint, occurrence), op in census.TRANSPORT_REQUESTS.items()
+            if path == rel and op == "POST"
+        }
+        self.assertEqual(posts, {("post_plain_or_reply", 1)})
+
+        request = "raw_output::request(channel_id, Operation::Post, send()).await;"
+        text = f"async fn post_plain_or_reply() {{ {request} {request} }}"
+        _, problems = census._transport_requests(rel, text, census._fn_bodies(text))
+        duplicate = (rel, "post_plain_or_reply", 2)
+        self.assertEqual(problems, [f"transport request: {duplicate} op=POST, expected None"])
+
     def test_send_in_new_file_needs_a_census_row(self) -> None:
         self.write("src/services/discord/new_path.rs", "fn f() { ctx.say(\"hi\"); }\n")
         self.maps["EXPECTED_PRIMITIVES"]["new_path.rs"] = {".say": 1}
