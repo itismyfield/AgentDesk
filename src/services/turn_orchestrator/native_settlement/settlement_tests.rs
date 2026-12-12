@@ -560,18 +560,21 @@ mod store {
     use crate::services::discord::runtime_store::rename_fault::Armed;
     use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 
-    fn owned_root() -> (tempfile::TempDir, OwnedRuntimeRoot, std::path::PathBuf) {
+    type Root = (OwnedRuntimeRoot, std::path::PathBuf);
+
+    fn owned_root() -> (tempfile::TempDir, Root, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("runtime")).unwrap();
         let root =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path()).unwrap();
         let file = (dir.path().canonicalize().unwrap())
             .join(format!("runtime/native-settlement/codex/{CHANNEL}.json"));
-        (dir, root, file)
+        let path = dir.path().to_path_buf();
+        (dir, (root, path), file)
     }
 
-    fn open(root: &OwnedRuntimeRoot, budget: Budget) -> Result<ChannelStore, StoreError> {
-        ChannelStore::open(root, "codex", CHANNEL, budget)
+    fn open(root: &Root, budget: Budget) -> Result<ChannelStore, StoreError> {
+        ChannelStore::open(&root.0, &root.1, "codex", CHANNEL, budget)
     }
 
     fn planned(key: &str, input: u64) -> SettlementEvent {
@@ -726,6 +729,11 @@ mod store {
     #[test]
     fn the_store_keeps_the_singleton_root_until_its_worker_joined() {
         let (dir, root, _file) = owned_root();
+        let foreign = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            ChannelStore::open(&root.0, foreign.path(), "codex", CHANNEL, Budget::default()),
+            Err(StoreError::ForeignRoot)
+        ));
         let store = open(&root, Budget::default()).unwrap();
         drop(root);
         let acquire = || adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path());

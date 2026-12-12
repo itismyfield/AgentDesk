@@ -19,6 +19,7 @@ static OPEN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default)
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
     InvalidNamespace,
+    ForeignRoot,
     PredecessorLive,
     Unreadable(String),
     Corrupt(String),
@@ -51,6 +52,7 @@ type Worker = JoinHandle<Result<FlushStatus, String>>;
 
 pub struct ChannelStore {
     root: OwnedRuntimeRoot,
+    runtime: PathBuf,
     namespace: String,
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
@@ -61,6 +63,7 @@ pub struct ChannelStore {
 impl ChannelStore {
     pub fn open(
         root: &OwnedRuntimeRoot,
+        runtime_root: &Path,
         namespace: &str,
         channel: u64,
         budget: Budget,
@@ -71,7 +74,13 @@ impl ChannelStore {
         if namespace.is_empty() || !named {
             return Err(StoreError::InvalidNamespace);
         }
-        let dir = root.path().join("runtime/native-settlement");
+        let runtime = runtime_root
+            .canonicalize()
+            .map_err(|error| StoreError::Unreadable(error.to_string()))?;
+        if !root.covers(&runtime) {
+            return Err(StoreError::ForeignRoot);
+        }
+        let dir = runtime.join("runtime/native-settlement");
         let path = dir.join(namespace).join(format!("{channel}.json"));
         let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
         if !open.insert(path.clone()) {
@@ -82,9 +91,10 @@ impl ChannelStore {
         let settlement = load(&slot.0, namespace, channel, budget)?;
         let bytes = encode(namespace, channel, settlement.epoch, &settlement.committed)
             .map_err(StoreError::PublishFailed)?;
-        confirmed(write(root.path(), &slot.0, &bytes))?;
+        confirmed(write(&runtime, &slot.0, &bytes))?;
         Ok(Self {
             root: root.clone(),
+            runtime,
             namespace: namespace.into(),
             settlement,
             flight: None,
@@ -113,7 +123,7 @@ impl ChannelStore {
             ),
             None => Err("candidate missing".into()),
         };
-        let (root, path) = (self.root.path().to_path_buf(), self.slot.0.clone());
+        let (root, path) = (self.runtime.clone(), self.slot.0.clone());
         let refused = match encoded {
             Ok(bytes)
                 if bytes.len() > self.settlement.budget.candidate_bytes
