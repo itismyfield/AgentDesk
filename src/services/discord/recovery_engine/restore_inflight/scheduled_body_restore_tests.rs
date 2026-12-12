@@ -261,14 +261,12 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         let id = 1_479_765_100_000_000_100 + u64::from(result.is_empty());
         let channel = ChannelId::new(id);
         let name = provider.build_tmux_session_name(&format!("downtime-{id}"));
-        seed(
-            &pool,
-            &channel_key(&shared, &name),
+        let key = crate::services::discord::adk_session::build_namespaced_session_key(
+            &shared.token_hash,
+            &provider,
             &name,
-            id,
-            Stored::Legacy,
-        )
-        .await;
+        );
+        seed(&pool, &key, &name, id, Stored::Legacy).await;
         let session = HostSessionRef::tmux(&name);
         let _dead = InjectedLivenessGuard::set(session, HostLiveness::DeadOrAbsent);
         let _missing = InjectedPresenceGuard::set(session, HostPresence::Missing);
