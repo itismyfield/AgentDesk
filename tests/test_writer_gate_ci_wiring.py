@@ -115,6 +115,8 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 'test "$(git rev-parse HEAD^1)" = "$TEST_LANE_BASELINE_REF"\n'
                 'test "$(git rev-parse HEAD^2)" = "$GFP_HEAD_SHA"\nfi\n')
             for shard in ("contracts2", "cargo"):
+                (checks / f"0015-{shard}.sh").write_text(
+                    f'if run_check {shard} "{shard} output"; then\nmkdir target\nfi\n')
                 (checks / f"0020-{shard}.sh").write_text(
                     f'if run_check {shard} "{shard} test"; then\n'
                     '# self-test-inputs: changed/**\nfalse\necho unreachable\nfi\n')
@@ -136,9 +138,9 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 result = run_runner(root, "--gate", TEST_LANE_BASELINE_REF=base, GFP_EVENT_NAME="pull_request",
                                     SCRIPT_CHECK_CHANGES_RESULT="success", SCRIPT_CHECK_CHANGED_FILES=f'["{path}"]')
                 self.assertEqual(result.returncode, int(status == "FAIL"), result.stderr)
-                first, second, third, last = result.stdout.splitlines()
-                self.assertTrue(first.startswith("PASS\tguards\t"), result.stderr)
-                self.assertEqual([line.split("\t")[0] for line in (second, third)], [status, status])
+                *rows, last = result.stdout.splitlines()
+                self.assertCountEqual([row.split("\t")[0] for row in rows],
+                                      ["PASS"] * 3 + [status] * 2, result.stderr)
                 self.assertEqual(last, summary)
                 self.assertEqual(git("worktree", "list", "--porcelain").count("worktree "), 1)
 

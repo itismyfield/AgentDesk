@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -21,13 +23,9 @@ def inventory(root, env):
             yield shard, title
 
 
-def run_checks(root, env):
-    skipped = gate_skips(env, root)
+def run_shard(root, env, shard, titles):
     failures = []
-    for shard, title in inventory(root, env):
-        if title in skipped:
-            print(f"SKIP\t{shard}\t{title}", flush=True)
-            continue
+    for title in titles:
         start = time.monotonic()
         with tempfile.TemporaryFile() as log:
             result = subprocess.run([RUNNER, "--check", title], cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -52,21 +50,43 @@ def gate(env, temp):
     tree = git("merge-tree", "--write-tree", base, head)
     candidate = git("-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
                     "commit-tree", tree, "-p", base, "-p", head, "-m", "CI gate")
-    root = temp / "candidate"
     event = temp / "event.json"
     event.write_text(json.dumps({"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}))
     env.update(GFP_CANDIDATE_SHA=candidate, GFP_BASE_SHA=base, GFP_HEAD_SHA=head,
                GFP_REPOSITORY="itismyfield/AgentDesk", GFP_HEAD_REPOSITORY="itismyfield/AgentDesk",
                TEST_LANE_BASELINE_REF=base, GITHUB_EVENT_NAME=env["GFP_EVENT_NAME"], GITHUB_EVENT_PATH=str(event),
-               GITHUB_RUN_ID=temp.name, GITHUB_RUN_ATTEMPT="1", RUNNER_TEMP=str(temp), PR_CAP_MODE="enforce",
+               GITHUB_RUN_ID=temp.name, GITHUB_RUN_ATTEMPT="1", PR_CAP_MODE="enforce",
                CARGO_PROFILE_TEST_DEBUG="0", CARGO_PROFILE_DEV_DEBUG="0",
                CARGO_TARGET_DIR=str(Path(env.get("CARGO_TARGET_DIR", "target")).resolve()),
                ADK_LIB_TEST_ARTIFACT=str(temp / "lib-test-artifact"))
-    git("worktree", "add", "-q", "--detach", str(root), candidate)
-    try:
-        return run_checks(root, env)
-    finally:
-        git("worktree", "remove", "--force", str(root))
+    with ExitStack() as worktrees, ThreadPoolExecutor() as workers:
+        def checkout(name):
+            root = temp / name
+            git("worktree", "add", "-q", "--detach", str(root), candidate)
+            worktrees.callback(git, "worktree", "remove", "--force", str(root))
+            return root
+
+        first = checkout("candidate")
+        skipped = gate_skips(env, first)
+        checks = list(inventory(first, env))
+        shards = {}
+        for shard, title in checks:
+            if title in skipped:
+                print(f"SKIP\t{shard}\t{title}", flush=True)
+            else:
+                shards.setdefault(shard, []).append(title)
+        results = []
+        for shard, titles in shards.items():
+            root = checkout(shard) if results else first
+            runner_temp = temp / f"{shard}-tmp"
+            runner_temp.mkdir()
+            shard_env = dict(env, RUNNER_TEMP=str(runner_temp))
+            if shard != "cargo":
+                shard_env.pop("CARGO_TARGET_DIR")
+                shard_env.pop("ADK_LIB_TEST_ARTIFACT")
+            results.append(workers.submit(run_shard, root, shard_env, shard, titles))
+        failures = {title for result in results for title in result.result()}
+        return [title for _, title in checks if title in failures]
 
 
 def main():
