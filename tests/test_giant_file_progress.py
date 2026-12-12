@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import copy
+import functools
 import importlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -272,21 +274,31 @@ class GiantRealSnapshotTest(unittest.TestCase):
     git, put, commit = (GiantFileCandidateBaseTest.git, GiantFileCandidateBaseTest.put,
                         GiantFileCandidateBaseTest.commit)
 
+    @staticmethod
+    @functools.cache
+    def _template():
+        temp = tempfile.TemporaryDirectory()
+        unittest.addModuleCleanup(temp.cleanup)
+        unittest.addModuleCleanup(GiantRealSnapshotTest._template.cache_clear)
+        seed = GiantRealSnapshotTest()
+        seed.repo = Path(temp.name)
+        seed.git("init", "-q", "-b", "main")
+        seed.git("config", "user.email", "snapshot@example.invalid")
+        seed.git("config", "user.name", "Snapshot Fixture")
+        seed.put("src/fixture.rs", "pub fn fixture() {}\n" * 1200)
+        seed.put(P.EVALUATOR, Path(P.__file__).read_text())
+        seed.put(P.REGISTRY, 'grandfathered=[]\ngrandfathered_baseline_paths=[]\n'
+            '[[entry]]\nfile="src/fixture.rs"\ndecision="shrink"\nowner="team"\n'
+            'deadline="2026-08-31"\ndecompose_issue="#4712"\n')
+        seed.put(P.TRANSITION, "# no transitions\n")
+        return seed.repo
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name) / "repo"
-        self.repo.mkdir()
+        shutil.copytree(GiantRealSnapshotTest._template(), self.repo)
         self.evidence = Path(self.temp.name) / "evidence.json"
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "user.email", "snapshot@example.invalid")
-        self.git("config", "user.name", "Snapshot Fixture")
-        self.put("src/fixture.rs", "pub fn fixture() {}\n" * 1200)
-        self.put(P.EVALUATOR, Path(P.__file__).read_text())
-        self.put(P.REGISTRY, 'grandfathered=[]\ngrandfathered_baseline_paths=[]\n'
-            '[[entry]]\nfile="src/fixture.rs"\ndecision="shrink"\nowner="team"\n'
-            'deadline="2026-08-31"\ndecompose_issue="#4712"\n')
-        self.put(P.TRANSITION, "# no transitions\n")
         self.put(P.METADATA, json.dumps({"schema_version": 2,
             "refreshed_at": G.now_utc().isoformat(timespec="seconds").replace("+00:00", "Z"),
             "ratchets": {"closed_deadline_entries": 0, "transition_list_entries": 0},
@@ -296,6 +308,31 @@ class GiantRealSnapshotTest(unittest.TestCase):
         patch = mock.patch.object(P, "ROOT", self.repo)
         patch.start()
         self.addCleanup(patch.stop)
+
+    def test_snapshot_copies_keep_metadata_commits_and_evidence_independent(self):
+        original = P.ROOT
+        repeated = []
+        for _ in range(2):
+            case = type(self)()
+            try:
+                with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run, \
+                        mock.patch.object(G, "now_utc", wraps=G.now_utc) as now:
+                    case.setUp()
+                commands = [c.args[0] for c in run.call_args_list]
+                repeated.extend(cmd for cmd in commands if cmd[1] in ("init", "config"))
+                now.assert_called_once_with()
+                self.assertIn(["git", "commit", "-qm", "base"], commands)
+                self.assertEqual(case.git("show", f"{case.base}:{P.METADATA}"),
+                                 (case.repo / P.METADATA).read_text())
+                self.assertEqual(P.ROOT, case.repo)
+                self.assertFalse(case.evidence.exists())
+                self.assertEqual((case.repo / "src/fixture.rs").read_text(), "pub fn fixture() {}\n" * 1200)
+                case.put("src/fixture.rs", "changed")
+                case.evidence.write_text("{}")
+            finally:
+                case.doCleanups()
+            self.assertEqual(P.ROOT, original)
+        self.assertEqual(repeated, [])
 
     def run_pr(self, files):
         self.git("checkout", "-qf", "--detach", self.base)
