@@ -1,7 +1,6 @@
 use anyhow::{Result, anyhow};
 mod agent_start;
 mod automation_inventory;
-pub(super) mod clock;
 mod conditional;
 mod definition_reads;
 mod definition_writes;

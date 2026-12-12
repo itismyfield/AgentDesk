@@ -147,6 +147,7 @@ impl RoutineStore {
         ticket: &str,
         result: &Value,
     ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
         let updated = sqlx::query("UPDATE routine_runs SET result_json=$4,
             attempts=CASE WHEN $4->>'status'='started' AND result_json->>'status' IS DISTINCT FROM 'started'
                 THEN COALESCE(attempts,'[]'::jsonb)||jsonb_build_array(jsonb_build_object('event','started','agent_id',$4->>'agent_id','kind',$4->>'attempt_kind','turn_id',$2::text,'execution_mode',$4->'execution_mode','provider',$4->'provider','channel_id',$4->'channel_id','owner_input',$4->'owner_input','at',NOW()))
@@ -157,7 +158,12 @@ impl RoutineStore {
               AND ((result_json->'owner_input')-'bind'::text)=(($4::jsonb->'owner_input')-'bind'::text)
               AND (result_json#>'{owner_input,bind}' IS NULL OR result_json#>'{owner_input,bind}'='null'::jsonb
                    OR result_json#>'{owner_input,bind}'=$4#>'{owner_input,bind}')")
-            .bind(run_id).bind(turn_id).bind(ticket).bind(result).execute(&*self.pool).await?;
-        Ok(updated.rows_affected() == 1)
+            .bind(run_id).bind(turn_id).bind(ticket).bind(result).execute(&mut *tx).await?;
+        let projected = updated.rows_affected() == 1;
+        if projected && result["status"] == "started" && result["owner_input"]["bind"].is_object() {
+            Self::apply_conditional(&mut tx, run_id, Some(turn_id), None).await?;
+        }
+        tx.commit().await?;
+        Ok(projected)
     }
 }

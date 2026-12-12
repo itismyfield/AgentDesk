@@ -55,11 +55,7 @@ pub(in crate::services::routines) fn preserve_engine_state(
         state.insert("quiet_until".into(), json!(until));
     }
     let checkpoint = checkpoint.or_else(|| previous.and_then(script_checkpoint));
-    if state.is_empty() {
-        checkpoint
-    } else {
-        Some(with_engine_state(checkpoint, state))
-    }
+    with_engine_state(checkpoint, state)
 }
 
 pub(in crate::services::routines) fn engine_state(
@@ -73,31 +69,22 @@ pub(in crate::services::routines) fn engine_state(
     state
 }
 
-pub(in crate::services::routines) fn with_quiet_until(
-    checkpoint: Option<Value>,
-    until: DateTime<Utc>,
-) -> Value {
-    with_engine_state(
-        checkpoint,
-        Map::from_iter([("quiet_until".into(), json!(until))]),
-    )
-}
-
 pub(in crate::services::routines) fn with_engine_state(
     checkpoint: Option<Value>,
     mut state: Map<String, Value>,
-) -> Value {
-    match checkpoint {
+) -> Option<Value> {
+    if state.is_empty() {
+        return checkpoint;
+    }
+    Some(match checkpoint {
         Some(Value::Object(mut object)) => {
             object.insert("$adk".into(), Value::Object(state));
             Value::Object(object)
         }
         payload => {
-            state.insert(
-                "checkpoint".into(),
-                json!(payload.into_iter().collect::<Vec<_>>()),
-            );
+            let values = payload.into_iter().collect();
+            state.insert("checkpoint".into(), Value::Array(values));
             json!({"$adk": state})
         }
-    }
+    })
 }

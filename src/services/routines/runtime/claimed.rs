@@ -1,8 +1,8 @@
-use super::conditional::{self, ConditionalPolicy};
+use super::conditional::ConditionalPolicy;
 use super::*;
 use crate::services::routines::action::checkpoint;
 use crate::services::routines::execution_mode::RunnerSpec;
-use crate::services::routines::{check_window, command_runner, run_diagnostics, store::clock};
+use crate::services::routines::{check_window, command_runner, run_diagnostics};
 
 pub(super) async fn detach_command_run(
     store: &RoutineStore,
@@ -60,33 +60,12 @@ pub async fn execute_claimed_script_run(
             fresh_context_guaranteed: false,
         }));
     }
-    let policy = match ConditionalPolicy::read(script.as_ref().ok()) {
-        Ok(policy) => policy,
-        Err(action) => {
-            return close_action(
-                store,
-                agent_executor,
-                claimed,
-                action,
-                pause_on_terminal_failure,
-            )
-            .await;
-        }
-    };
     let from_hook = hook_trigger.is_some();
-    let mut trigger = hook_trigger;
-    let mut hash = None;
-    let mut quiet_until = None;
-    if !from_hook
-        && let Ok(script) = &script
-        && script.metadata.get("check").is_some()
-    {
-        match conditional::check(store, &claimed, script.clone()).await? {
-            Ok(check) => {
-                trigger = Some(check.trigger);
-                hash = check.hash;
-                quiet_until = check.quiet_until;
-            }
+    let policy =
+        match ConditionalPolicy::prepare(store, &claimed, script.as_ref().ok(), hook_trigger)
+            .await?
+        {
+            Ok(input) => input,
             Err(action) => {
                 return close_action(
                     store,
@@ -97,8 +76,7 @@ pub async fn execute_claimed_script_run(
                 )
                 .await;
             }
-        }
-    }
+        };
     let checkpoint = claimed
         .checkpoint
         .clone()
@@ -179,7 +157,7 @@ pub async fn execute_claimed_script_run(
         observation_count,
         automation_inventory_count,
         checkpoint.as_ref(),
-        trigger.as_ref(),
+        policy.trigger.as_ref(),
     )
     .await;
     let context = RoutineTickContext {
@@ -197,8 +175,8 @@ pub async fn execute_claimed_script_run(
         },
         agent,
         checkpoint,
-        trigger: trigger.clone(),
-        now: clock::now(),
+        trigger: policy.trigger.clone(),
+        now: check_window::now(),
         observations,
         automation_inventory,
         limits: ObservationLimits::default(),
@@ -254,9 +232,7 @@ pub async fn execute_claimed_script_run(
         }
     };
     if matches!(action, RoutineAction::Agent { .. })
-        && let Some(skip) = policy
-            .authorize(store, &claimed, trigger.as_ref(), hash.as_deref())
-            .await?
+        && let Some(skip) = policy.authorize(store, &claimed).await?
     {
         action = skip;
     }
@@ -270,7 +246,7 @@ pub async fn execute_claimed_script_run(
     )
     .await;
 
-    check_window::stage_agent_checkpoint(&mut action, quiet_until);
+    check_window::stage_agent_checkpoint(&mut action, policy.quiet_until);
     close_action(
         store,
         agent_executor,

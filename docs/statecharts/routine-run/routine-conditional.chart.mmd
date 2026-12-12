@@ -2,17 +2,20 @@ stateDiagram-v2
     [*] --> Idle
     Idle --> Checking: Eligible scheduled or manual claim
     Idle --> Skipped: Expired or failed check cap
-    Checking --> Skipped: Check failure or reserved hash
+    Checking --> Skipped: Check failure or confirmed hash
     Checking --> Decision: Detection proposed by JS
     Decision --> Skipped: No or unavailable verdict
     Decision --> Admission: Yes or no gate configured
     Admission --> Skipped: Deadline reached
-    Admission --> Reserved: Persist hash and consume one-shot
-    Reserved --> Skipped: Deadline reached before start
-    Reserved --> TurnOpened: Hand off before deadline
+    Admission --> Pending: Store intent on the current run
+    Pending --> Recovering: Restart with the same ticket
+    Pending --> Accepted: Owner admits before deadline
+    Recovering --> Accepted: Owner admits before deadline
+    Pending --> Skipped: Withdrawn or expired
+    Recovering --> Skipped: Withdrawn or expired
+    Accepted --> Skipped: Rejected or withdrawn before dispatch
+    Accepted --> TurnOpened: Confirm handoff and consume hash and one-shot
     TurnOpened --> Settlement
     Skipped --> Settlement
-    Settlement --> Idle: Recurring routine
+    Settlement --> Idle: Recurring or unconsumed
     Settlement --> Ended: One-shot consumed
-    Reserved --> Idle: Restart of recurring routine
-    Reserved --> Ended: Restart after one-shot admission

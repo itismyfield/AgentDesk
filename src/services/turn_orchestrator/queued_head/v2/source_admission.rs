@@ -1037,6 +1037,14 @@ impl Owner {
         if self.snapshot.knows_receipt(&receipt) {
             return Custody::with_ticket(original, ticket).advance(self);
         }
+        if expected
+            .execution
+            .as_ref()
+            .and_then(|context| context["routine_expires_at_ms"].as_u64())
+            .is_some_and(|end| origin::now_ms() >= end)
+        {
+            return Err(AdmitError::NotCommitted("routine expired".into()));
+        }
         let seed = ChannelMailboxHandle::restart_seed_input(expected.execution.as_ref());
         if seed && let Some(joined) = self.join_seed(&ticket)? {
             return Ok(joined);

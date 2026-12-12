@@ -1,7 +1,5 @@
 # Conditional routine runs
 
-Code SHA `055f354cc0af11c5658a3eaf5d4263eb267c46ce`.
-
 [`RoutineRunConditional.cfg`](RoutineRunConditional.cfg) selects the conditional trigger projection of [`RoutineRun.tla`](RoutineRun.tla). The model explores two arbitrary detection hashes, both one-shot settings, optional gating, and the clock advancing while a run is active.
 
 | Invariant | Contract |
@@ -11,7 +9,9 @@ Code SHA `055f354cc0af11c5658a3eaf5d4263eb267c46ce`.
 | `OneShotOpensOnce` | At most one turn opens across both hashes when one-shot mode is enabled. |
 | `ConditionalFailuresCapped` | The check stops after three consecutive failures until an operator resets it. |
 | `ConditionalGateAllowsOpen` | Only a positive verdict or an omitted gate reaches admission. |
+| `NoLateAdmission` | A new owner admission must precede expiry, including recovery from a pending intent. |
+| `ConsumptionRequiresTurn` | The set of confirmed hashes equals the set of opened turns. A one-shot is consumed exactly when it has opened a turn. |
 
-`ConditionalReserve` models the transaction in `store/conditional.rs`. Script settlement and PATCH affect the script payload independently, and restart preserves the reservation. `ConditionalOpen` models handing the turn to the executor at the start boundary. Provider delivery and completion after handoff are covered by the other routine-run projections. The existing check-window projection covers KST windows and quiet-period settlement.
+`ConditionalReserve` pins the proposed detection on the current run. `ConditionalRestart` preserves the pending ticket for recovery. `ConditionalAdmit` accepts it into the queue. Refusal or withdrawal before dispatch leaves both the hash and the one-shot available. `ConditionalOpen` models the confirmed start, including the owner attempt that the observer can bind. The model treats an unresolved delivery as outstanding until a definitive result. It does not model the duration of that uncertainty.
 
-The scoped GCP TLC run selected one config. All five invariants passed in 2.3 seconds with `STEP_RC=0` on `46f7fab181560c153e94d3f68059da41e888f8f8`.
+The scoped TLC check of `RoutineRunConditional.cfg` passed all seven invariants in 2.0 seconds with `STEP_RC=0`.

@@ -452,7 +452,7 @@ ConditionalInit ==
     \E once \in BOOLEAN, gated \in BOOLEAN:
         s = [now |-> 0, phase |-> "idle", once |-> once, gated |-> gated,
              consumed |-> FALSE, failures |-> 0, candidate |-> 1, verdict |-> "none",
-             reserved |-> {}, turns |-> [h \in ConditionalHashes |-> 0],
+             confirmed |-> {}, admittedAt |-> {}, turns |-> [h \in ConditionalHashes |-> 0],
              openedAt |-> {}, scriptCheckpoint |-> 0]
 
 ConditionalAdvance == s.now < 4 /\ s' = [s EXCEPT !.now = @ + 1]
@@ -471,7 +471,7 @@ ConditionalDetect ==
     /\ s.phase = "checking"
     /\ \E h \in ConditionalHashes:
         s' = [s EXCEPT !.candidate = h, !.failures = 0,
-                      !.phase = IF h \in s.reserved THEN "skipped" ELSE "gate"]
+                      !.phase = IF h \in s.confirmed THEN "skipped" ELSE "gate"]
 
 ConditionalGate ==
     /\ s.phase = "gate"
@@ -481,17 +481,25 @@ ConditionalGate ==
 
 ConditionalReserve ==
     /\ s.phase = "approved" /\ s.now < ConditionalDeadline
-    /\ s.candidate \notin s.reserved /\ ~s.consumed
-    /\ s' = [s EXCEPT !.phase = "reserved", !.reserved = @ \cup {s.candidate},
-                      !.consumed = s.once]
+    /\ s.candidate \notin s.confirmed /\ ~s.consumed
+    /\ s' = [s EXCEPT !.phase = "pending"]
+
+ConditionalAdmit ==
+    /\ s.phase \in {"pending", "recovering"} /\ s.now < ConditionalDeadline
+    /\ s' = [s EXCEPT !.phase = "accepted", !.admittedAt = @ \cup {s.now}]
+
+ConditionalReject ==
+    /\ s.phase \in {"pending", "recovering", "accepted"}
+    /\ s' = [s EXCEPT !.phase = "skipped"]
 
 ConditionalOpen ==
-    /\ s.phase = "reserved" /\ s.now < ConditionalDeadline
+    /\ s.phase = "accepted" /\ s.now < ConditionalDeadline
     /\ s' = [s EXCEPT !.phase = "opened", !.turns[s.candidate] = @ + 1,
+                      !.confirmed = @ \cup {s.candidate}, !.consumed = s.once,
                       !.openedAt = @ \cup {s.now}]
 
 ConditionalExpire ==
-    /\ s.phase \in {"approved", "reserved"} /\ s.now >= ConditionalDeadline
+    /\ s.phase \in {"approved", "pending", "recovering", "accepted"} /\ s.now >= ConditionalDeadline
     /\ s' = [s EXCEPT !.phase = "skipped"]
 
 ConditionalSettle ==
@@ -499,12 +507,14 @@ ConditionalSettle ==
     /\ s' = [s EXCEPT !.phase = "idle",
                       !.scriptCheckpoint = IF s.phase = "opened" THEN s.candidate ELSE @]
 
-ConditionalRestart == s.phase # "idle" /\ s' = [s EXCEPT !.phase = "idle"]
+ConditionalRestart ==
+    /\ s.phase \notin {"idle", "recovering", "accepted"}
+    /\ s' = [s EXCEPT !.phase = IF s.phase = "pending" THEN "recovering" ELSE "idle"]
 ConditionalPatch == s.scriptCheckpoint # 0 /\ s' = [s EXCEPT !.scriptCheckpoint = 0]
 
 ConditionalNext ==
     ConditionalAdvance \/ ConditionalClaim \/ ConditionalCheckFailed \/ ConditionalDetect
-    \/ ConditionalGate \/ ConditionalReserve \/ ConditionalOpen \/ ConditionalExpire
+    \/ ConditionalGate \/ ConditionalReserve \/ ConditionalAdmit \/ ConditionalReject \/ ConditionalOpen \/ ConditionalExpire
     \/ ConditionalSettle \/ ConditionalRestart \/ ConditionalPatch
 
 ConditionalSpec == ConditionalInit /\ [][ConditionalNext]_vars
@@ -513,6 +523,10 @@ SameHashOpensOnce == \A h \in ConditionalHashes: s.turns[h] <= 1
 NoTurnAfterExpiry == \A t \in s.openedAt: t < ConditionalDeadline
 OneShotOpensOnce == s.once => s.turns[1] + s.turns[2] <= 1
 ConditionalFailuresCapped == s.failures <= ConditionalFailureCap
-ConditionalGateAllowsOpen == s.phase \in {"reserved", "opened"} => s.verdict = "yes"
+ConditionalGateAllowsOpen == s.phase \in {"pending", "recovering", "accepted", "opened"} => s.verdict = "yes"
+NoLateAdmission == \A t \in s.admittedAt: t < ConditionalDeadline
+ConsumptionRequiresTurn ==
+    /\ s.confirmed = {h \in ConditionalHashes : s.turns[h] > 0}
+    /\ s.consumed = (s.once /\ s.confirmed # {})
 
 =============================================================================

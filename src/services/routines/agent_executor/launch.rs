@@ -276,9 +276,6 @@ impl RoutineAgentExecutor {
             execution_mode,
             ..start
         };
-        if store.conditional_expired(&claimed.run_id).await? {
-            return Err(start_deferral::ConditionalExpired.into());
-        }
         if let Some(started) = owner_input::custody::owned(self, store, &start, &planned).await? {
             return Ok(started);
         }
@@ -340,6 +337,12 @@ impl RoutineAgentExecutor {
         }
         let disposition = owner_input::disposition(outcome.status);
         let started = disposition == AgentStartDisposition::Started;
+        if started {
+            store
+                .settle_conditional(&claimed.run_id, Some(&turn_id), None)
+                .await
+                .map_err(|error| run_policy::SubmittedStartError(error.to_string()))?;
+        }
         let provider_fresh_context = fresh_context_guaranteed(&claimed.execution_strategy, started);
         if !started && let Some(object) = result_json.as_object_mut() {
             object.insert(

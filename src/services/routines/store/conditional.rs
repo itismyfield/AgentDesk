@@ -2,97 +2,88 @@ use super::*;
 use crate::services::routines::action::checkpoint;
 
 impl RoutineStore {
-    pub(in crate::services::routines) async fn record_conditional(
+    pub(in crate::services::routines) async fn reserve_conditional(
         &self,
-        run: &ClaimedRoutineRun,
-        failures: Option<u64>,
-        hash: Option<&str>,
-        once: bool,
-        expires_at: Option<DateTime<Utc>>,
-        gate: Option<Value>,
-    ) -> Result<Option<&'static str>> {
-        let mut tx = self.pool.begin().await?;
-        let previous: Option<Option<Value>> = sqlx::query_scalar(
-            "SELECT r.checkpoint FROM routines r JOIN routine_runs rr ON rr.id = r.in_flight_run_id
-             WHERE r.id = $1 AND rr.id = $2 AND rr.status = 'running' FOR UPDATE OF rr, r",
+        run_id: &str,
+        policy: Value,
+    ) -> Result<bool> {
+        let updated = sqlx::query(
+            "UPDATE routine_runs rr SET run_spec = rr.run_spec || $2::jsonb
+             FROM routines r WHERE rr.id = $1 AND rr.status = 'running'
+               AND r.in_flight_run_id = rr.id AND r.id = rr.routine_id
+               AND NOT EXISTS (
+                   SELECT 1 FROM routine_runs prior WHERE prior.routine_id = r.id
+                     AND prior.result_json->>'status' = 'completion_unconfirmed'
+                     AND (prior.run_spec->>'conditional_once' = 'true'
+                          OR prior.run_spec->>'conditional_hash' = $2->>'conditional_hash'))",
         )
-        .bind(&run.routine_id)
-        .bind(&run.run_id)
-        .fetch_optional(&mut *tx)
+        .bind(run_id)
+        .bind(policy)
+        .execute(&*self.pool)
         .await?;
-        let Some(previous) = previous else {
-            return Ok(Some("claim_lost"));
+        Ok(updated.rows_affected() == 1)
+    }
+
+    pub(in crate::services::routines) async fn settle_conditional(
+        &self,
+        run_id: &str,
+        turn_id: Option<&str>,
+        failures: Option<u64>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::apply_conditional(&mut tx, run_id, turn_id, failures).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn apply_conditional(
+        tx: &mut Transaction<'_, Postgres>,
+        run_id: &str,
+        turn_id: Option<&str>,
+        failures: Option<u64>,
+    ) -> Result<()> {
+        let row: Option<(String, Option<Value>, Value)> = sqlx::query_as(
+            "SELECT r.id, r.checkpoint, rr.run_spec FROM routines r JOIN routine_runs rr ON rr.id = r.in_flight_run_id
+             WHERE rr.id = $1 AND rr.routine_id = r.id AND rr.status = 'running' AND rr.turn_id IS NOT DISTINCT FROM $2
+               AND ($2 IS NULL OR rr.run_spec->>'conditional_hash' IS NOT NULL
+                    OR rr.run_spec->>'conditional_once' = 'true') FOR UPDATE OF rr, r",
+        ).bind(run_id).bind(turn_id).fetch_optional(&mut **tx).await?;
+        let Some((routine_id, previous, spec)) = row else {
+            return Ok(());
         };
-        if expires_at.is_some_and(|end| super::clock::now() >= end) {
-            return Ok(Some("expired"));
-        }
         let mut state = checkpoint::engine_state(previous.as_ref());
-        if state.get("once_completed").and_then(Value::as_bool) == Some(true) {
-            return Ok(Some("once_completed"));
-        }
-        if let Some(hash) = hash {
-            let hashes = state.entry("detection_hashes").or_insert_with(|| json!([]));
-            let hashes = hashes
+        if let Some(hash) = spec["conditional_hash"].as_str() {
+            let hashes = state
+                .entry("detection_hashes")
+                .or_insert_with(|| json!([]))
                 .as_array_mut()
                 .ok_or_else(|| anyhow!("invalid detection hash state"))?;
-            if hashes.iter().any(|value| value == hash) {
-                return Ok(Some("duplicate_detection"));
-            }
-            hashes.push(json!(hash));
-        }
-        if let Some(failures) = failures {
-            if failures == 0 {
-                state.remove("check_failures");
-            } else {
-                state.insert("check_failures".into(), json!(failures));
+            if !hashes.iter().any(|value| value == hash) {
+                hashes.push(json!(hash));
             }
         }
+        let once = spec["conditional_once"] == true;
         if once {
             state.insert("once_completed".into(), json!(true));
         }
-        if failures.is_some() || hash.is_some() || once {
-            let payload = previous.and_then(checkpoint::script_checkpoint);
-            let checkpoint = if state.is_empty() {
-                payload
-            } else {
-                Some(checkpoint::with_engine_state(payload, state))
-            };
-            sqlx::query(
-                "UPDATE routines SET checkpoint = $2,
-                   status = CASE WHEN $3 THEN 'paused' ELSE status END,
-                   pause_reason = CASE WHEN $3 THEN 'once_completed' ELSE pause_reason END,
-                   updated_at = NOW() WHERE id = $1",
-            )
-            .bind(&run.routine_id)
-            .bind(checkpoint)
-            .bind(once)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        if hash.is_some() || once || expires_at.is_some() || gate.is_some() {
-            let policy = json!({"retry_after_start": false, "conditional_expires_at": expires_at, "gate": gate});
-            sqlx::query("UPDATE routine_runs SET run_spec = run_spec || $2 WHERE id = $1")
-                .bind(&run.run_id)
-                .bind(policy)
-                .execute(&mut *tx)
-                .await?;
-        }
-        tx.commit().await?;
-        Ok(None)
-    }
-
-    pub(in crate::services::routines) async fn conditional_expired(
-        &self,
-        run_id: &str,
-    ) -> Result<bool> {
-        let expiry: Option<DateTime<Utc>> = sqlx::query_scalar(
-            "SELECT (run_spec->>'conditional_expires_at')::timestamptz FROM routine_runs WHERE id = $1",
+        match failures {
+            Some(0) => state.remove("check_failures"),
+            Some(count) => state.insert("check_failures".into(), json!(count)),
+            None => None,
+        };
+        let payload = previous.and_then(checkpoint::script_checkpoint);
+        let checkpoint = checkpoint::with_engine_state(payload, state);
+        sqlx::query(
+            "UPDATE routines SET checkpoint = $2,
+               status = CASE WHEN $3 THEN 'paused' ELSE status END,
+               pause_reason = CASE WHEN $3 THEN 'once_completed' ELSE pause_reason END,
+               updated_at = NOW() WHERE id = $1",
         )
-        .bind(run_id)
-        .fetch_optional(&*self.pool)
-        .await?
-        .flatten();
-        Ok(expiry.is_some_and(|end| super::clock::now() >= end))
+        .bind(routine_id)
+        .bind(checkpoint)
+        .bind(once)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
     }
 }

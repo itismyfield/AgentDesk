@@ -2,7 +2,24 @@ use chrono::{DateTime, Datelike, FixedOffset, NaiveTime, Utc, Weekday};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::action::{RoutineAction, checkpoint::with_quiet_until};
+use super::action::{RoutineAction, checkpoint::preserve_engine_state};
+
+#[cfg(any(test, feature = "test-support"))]
+tokio::task_local! {
+    pub static CHECK_NOW: DateTime<Utc>;
+}
+
+pub(super) fn clock_override() -> Option<DateTime<Utc>> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(now) = CHECK_NOW.try_with(|now| *now) {
+        return Some(now);
+    }
+    None
+}
+
+pub(super) fn now() -> DateTime<Utc> {
+    clock_override().unwrap_or_else(Utc::now)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,6 +95,6 @@ fn open_window_end(
 
 pub(super) fn stage_agent_checkpoint(action: &mut RoutineAction, until: Option<DateTime<Utc>>) {
     if let (RoutineAction::Agent { checkpoint, .. }, Some(until)) = (action, until) {
-        *checkpoint = Some(with_quiet_until(checkpoint.take(), until));
+        *checkpoint = preserve_engine_state(checkpoint.take(), Some(until), None);
     }
 }

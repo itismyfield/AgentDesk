@@ -14,6 +14,7 @@ pub(super) fn pin_delivery_deadline(
     executor: &RoutineAgentExecutor,
     run: &ClaimedRoutineRun,
     context: &mut Value,
+    expiry: Option<DateTime<Utc>>,
 ) {
     let seconds = run
         .timeout_secs
@@ -21,8 +22,13 @@ pub(super) fn pin_delivery_deadline(
         .filter(|seconds| *seconds > 0)
         .unwrap_or(executor.default_completion_timeout_secs);
     let now = u64::try_from(Utc::now().timestamp_millis()).unwrap_or_default();
-    context[ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE] =
-        json!(now.saturating_add(seconds.saturating_mul(1000)));
+    let mut deadline = now.saturating_add(seconds.saturating_mul(1000));
+    if let Some(expiry) = expiry {
+        let cutoff = u64::try_from(expiry.timestamp_millis()).unwrap_or_default();
+        context["routine_expires_at_ms"] = json!(cutoff);
+        deadline = deadline.min(cutoff);
+    }
+    context[ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE] = json!(deadline);
 }
 
 async fn settle(
@@ -59,7 +65,7 @@ pub(super) async fn delivery_deadline(
     if !raw["bind"].is_null() {
         return Ok(Deadline::Proceed);
     }
-    let now = Utc::now();
+    let now = crate::services::routines::check_window::now();
     let due = raw["context"][ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE]
         .as_u64()
         .map_or_else(
@@ -151,6 +157,11 @@ impl RoutineAgentExecutor {
                     continue;
                 }
             };
+            if matches!(&settled, Ok(RoutineInputSettlement::Submitted)) {
+                store
+                    .settle_conditional(&run_id, Some(run.identity().1), None)
+                    .await?;
+            }
             match store.finish_owner_recovery(run, (status, error)).await {
                 Ok(Some(run)) => recovered.push(run),
                 Ok(None) => {}
