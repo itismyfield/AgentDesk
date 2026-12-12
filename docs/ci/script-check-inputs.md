@@ -60,7 +60,7 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | guards: Dead-code suppression ratchet | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 46.184 | `scripts/ci-script-checks.sh:430`; 현재 전체 Rust source collection |
 | guards: Discord log field-key drift guard (#4218) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 13.527 | `scripts/ci-script-checks.sh:435`; 현재 Rust log-key scan |
 | guards: Inflight blind-save ratchet guard (#4259) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 17.377 | `scripts/ci-script-checks.sh:440`; 현재 Rust blind-save scan + 운영 script 자체 시험 혼합 |
-| guards: CI runner hardening guard | a | `.github/**`; `scripts/**`; `tests/**` | 45.924 | `scripts/ci-script-checks.sh:448`; 현재 workflow hardening 검사 + 자체 시험 혼합 |
+| guards: CI runner hardening guard | a | `.github/**`; `scripts/**`; `tests/**` | 45.924 | `scripts/ci-script-checks.sh:448`; 자체 시험만, hardening 검사는 `CI required`가 실행 |
 | guards: PR infrastructure failure rerun classifier (#4392/#5207) | b | `scripts/**`; `tests/**`; `.config/nextest.toml` | 40.438 | `scripts/ci-script-checks.sh:456`; test_known_flaky_retry.py:128,139 |
 | guards: Lib test build and clippy swap + memory probe contract | b | `scripts/**`; `tests/**`; `.github/actions/ensure-swap/**` | 9.259 | `scripts/ci-script-checks.sh:472`; test_ensure_swap_ci_wiring.py:22,120,148 |
 | guards: CI timeout wrapper tests (#4413) | b | `scripts/ci-timeout.py`; `tests/test_ci_timeout.py` | 0.648 | `scripts/ci-script-checks.sh:476`; test_ci_timeout.py:17,166 |

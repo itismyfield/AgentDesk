@@ -1097,9 +1097,14 @@
       "version": 227
     },
     {
-      "path": "migrations/postgres/0228_github_open_issues.sql",
-      "sha256": "bed059f43e19754d3bfbfffa9257d5582f1c4c8e1b256e6a6506dcde7628deba",
+      "path": "migrations/postgres/0228_routine_command_runner_runnable.sql",
+      "sha256": "1fee32f071a237817512d2563e81f2311877464e73631fa0f8d25f0c3350e37a",
       "version": 228
+    },
+    {
+      "path": "migrations/postgres/0229_github_open_issues.sql",
+      "sha256": "bed059f43e19754d3bfbfffa9257d5582f1c4c8e1b256e6a6506dcde7628deba",
+      "version": 229
     }
   ],
   "version": 1

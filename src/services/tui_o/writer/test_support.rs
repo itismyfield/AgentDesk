@@ -531,6 +531,7 @@ pub async fn post_codex_records_for_test(channel: u64, raw: &str) -> (Vec<String
 
 pub fn piece(native_key: &str, payload: &str) -> Derived {
     Derived::Piece(PieceWork {
+        tool_card_members: Vec::new(),
         output_origin: None,
         unit_key: unit(native_key),
         index: 0,
