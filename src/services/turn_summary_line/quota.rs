@@ -201,7 +201,7 @@ struct Selection {
 
 static CACHE: LazyLock<RwLock<Cache>> = LazyLock::new(RwLock::default);
 
-pub(crate) fn record_launch(
+pub fn record_launch(
     channel: Option<u64>,
     overlay: ProviderAuthOverlay,
 ) -> Result<ProviderAuthOverlay, String> {
