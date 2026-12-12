@@ -87,6 +87,15 @@ def enclosing(spans, offset):
     return [label for start, end, label in spans if start < offset < end]
 
 
+def caller_index(path, code, items):
+    spans = scope_spans(code)
+    names = {}
+    for name, start, _end, _signature in items:
+        scope = ''.join(label[1] + '::' for label in enclosing(spans, start) if label)
+        names[start] = f'{path}::{scope}{name}'
+    return names, Counter(names.values())
+
+
 def functions(code):
     items = []
     for match in FN.finditer(code):
@@ -421,19 +430,19 @@ def audit(sources, entries, *, required=ANCHORS):
             continue
         errors.extend(issues)
         reference_count += sum(not api.startswith('wrapper:') for _offset, api in refs)
-        owned, spans = defaultdict(Counter), None
+        owned, caller_names = defaultdict(Counter), None
         for offset, api in refs:
             owner = [item for item in items if item[1] <= offset < item[2]]
             owner.sort(key=lambda item: item[2] - item[1])
             if not owner:
                 errors.append(f'{path}:{code[:offset].count(chr(10)) + 1}: unowned {api}')
                 continue
-            name, _start, _end, _signature = owner[0]
+            name, start, _end, _signature = owner[0]
             if api.startswith('wrapper:'):
-                spans = scope_spans(code) if spans is None else spans
-                scope = lambda item: ''.join(label[1] + '::' for label in enclosing(spans, item[1]) if label)
-                caller = f'{path}::{scope(owner[0])}{name}'
-                if sum(f'{path}::{scope(item)}{item[0]}' == caller for item in items) != 1:
+                if caller_names is None:
+                    caller_names, caller_counts = caller_index(path, code, items)
+                caller = caller_names[start]
+                if caller_counts[caller] != 1:
                     errors.append(f'{caller}: ambiguous caller of {api[8:]}')
                 observed_callers[api[8:]][caller] += 1
                 continue
