@@ -303,6 +303,21 @@ class RunnerMemoryTests(unittest.TestCase):
         self.assertEqual(phase["samples"], 4)
         self.assertEqual(phase["max"]["host_used_bytes"], 56 * MIB)
 
+    def test_unlimited_child_limit_is_read_once_and_finite_parent_is_recorded(self):
+        self.write(self.cgroup / "build/memory.max", "max\n")
+        reads, read_text = [], Path.read_text
+
+        def counted(path, *args, **kwargs):
+            if path.name == "memory.max":
+                reads.append(path.relative_to(self.cgroup).as_posix())
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counted):
+            self.run_inline("begin", "build")
+        self.assertEqual(sorted(reads), ["build/memory.max", "memory.max"])
+        row = self.samples()[0]
+        self.assertEqual((row["cgroup_limit_bytes"], row["cgroup_limit_state"]), (64 * MIB, "finite"))
+
     def test_finish_without_start_still_reports_unavailable(self):
         self.run_probe("finish")
         data = self.summary()

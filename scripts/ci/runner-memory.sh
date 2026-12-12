@@ -141,15 +141,14 @@ def snapshot():
     for parent in (scope, *scope.parents):
         if not parent.is_relative_to(CGROUP):
             break
-        limit = read_number(parent / "memory.max")
-        if limit is not None:
-            limits.append(limit)
-        else:
-            try:
-                if (parent / "memory.max").read_text().strip() == "max":
-                    limit_state = "unlimited"
-            except OSError:
-                pass
+        try:
+            limit = (parent / "memory.max").read_text().strip()
+        except OSError:
+            continue
+        if limit.isdigit():
+            limits.append(int(limit))
+        elif limit == "max":
+            limit_state = "unlimited"
     values["cgroup_limit_bytes"] = min(limits) if limits else None
     values["cgroup_limit_state"] = "finite" if limits else limit_state
     if limit_state == "unavailable" and not limits:
