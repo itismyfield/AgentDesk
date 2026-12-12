@@ -213,12 +213,21 @@ class WiringDigestTests(unittest.TestCase):
                                  result.stdout + result.stderr)
 
     def test_missing_parent_or_unreadable_workflow_runs_the_gate(self) -> None:
-        git = mock.Mock(wraps=self.git)
+        initializations = []
 
-        def fresh_repo():
-            with mock.patch.object(self, "git", git):
+        def fresh_repo() -> None:
+            previous = self.repo
+            with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
                 self.setUp()
+            initializations.extend(c.args[0] for c in run.call_args_list if c.args[0][:2] == ["git", "init"])
+            self.assertNotEqual(previous, self.repo)
+            self.assertTrue((previous / WORKFLOW).is_file())
+            self.assertEqual(list(self.repo.iterdir()), [self.repo / ".git"])
+            self.assertFalse((self.repo / ".git/index").exists())
             self.assertFalse((Path(self.tmp.name) / "github_output").exists())
+            refs = subprocess.check_output(
+                ["git", "for-each-ref", "refs/heads"], cwd=self.repo, env=GIT_ENV, text=True)
+            self.assertEqual(refs, "")
             status = subprocess.check_output(
                 ["git", "status", "--porcelain=v2", "--branch"], cwd=self.repo, env=GIT_ENV, text=True)
             self.assertEqual(status, "# branch.oid (initial)\n# branch.head main\n")
@@ -238,7 +247,7 @@ class WiringDigestTests(unittest.TestCase):
             self.git("checkout", "-q", "main")
             self.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
             self.assertEqual(self.run_digest(), "wiring_changed=true\n")
-        self.assertEqual([c.args for c in git.call_args_list if c.args[0] == "init"], [])
+        self.assertEqual(initializations, [])
 
 
 if __name__ == "__main__":
