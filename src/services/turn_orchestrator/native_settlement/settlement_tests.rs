@@ -843,4 +843,156 @@ mod store {
         ));
         assert_eq!(phase(&store, "a"), Some("Planned"));
     }
+
+    use crate::services::turn_orchestrator::{
+        ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem,
+        queued_head::v2_types::AttemptRef,
+    };
+    use poise::serenity_prelude::ChannelId;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const NS: &str = "claude/p4b";
+
+    fn native(root: &Root, channel: u64) -> ChannelStore {
+        ChannelStore::open(&root.0, &root.1, NS, channel, Budget::default()).unwrap()
+    }
+
+    async fn reserve(
+        root: &Root,
+        channel: u64,
+    ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
+        let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(channel));
+        let path = root.1.join(format!("runtime/queue-{channel}.json"));
+        mailbox.v2_adopt(path, NS.into()).await.unwrap();
+        let (key, original) = mailbox.v2_request(move |slot| {
+            let owner = slot.as_mut().unwrap();
+            let item = serde_json::from_value(serde_json::json!({
+                "author_id":7,"message_id":42,"channel_id":channel,"text":"original",
+                "queued_generation":5,"source_message_ids":[42]
+            })).unwrap();
+            assert!(owner.enqueue(&item)?);
+            let attempt = serde_json::from_value(serde_json::json!({
+                "nonce":"first","provider":"claude","source":{"kind":"pre_source"},
+                "target":{"host":"herdr","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":"run"}
+            })).unwrap();
+            let key = owner.reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))?;
+            Ok((key, item))
+        }).await.unwrap();
+        (mailbox, key, original)
+    }
+
+    fn block(root: &Root, channel: u64) -> (Arc<Gate>, Watch) {
+        let base = root.1.canonicalize().unwrap();
+        let dir = base.join("runtime/native-settlement/claude~p4b");
+        let path = dir.join(format!("{channel}.json"));
+        let gate = Arc::new(Gate::default());
+        let plan = Plan {
+            block: Some(gate.clone()),
+            ..Plan::default()
+        };
+        (gate, Watch::new(&path, plan))
+    }
+
+    async fn entered(gate: Arc<Gate>) -> bool {
+        tokio::task::spawn_blocking(move || gate.wait_entered(WAIT_CAP))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn first_key_waits_for_its_own_sync_and_never_replays() {
+        let (_dir, root, _) = owned_root();
+        let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+        let (ma, ka, a) = reserve(&root, 905401).await;
+        let (mb, kb, b) = reserve(&root, 905402).await;
+        let mut left = native(&root, 905401);
+        let mut right = native(&root, 905402);
+        let (gate, watch) = block(&root, 905401);
+        let keys = AtomicUsize::new(0);
+        let first = left.with_first_key(EPOCH, &ma, &ka, &a, |key, text, _| {
+            assert_eq!(key, &ka);
+            assert_eq!(text, "original");
+            assert_eq!(watch.flushed(Step::ParentSync).len(), 2);
+            keys.fetch_add(1, Ordering::SeqCst)
+        });
+        let other = async {
+            let blocked = entered(gate.clone()).await;
+            let sibling = right.with_first_key(EPOCH, &mb, &kb, &b, |_, _, _| 1);
+            let result = tokio::time::timeout(WAIT_CAP, sibling).await;
+            let before = keys.load(Ordering::SeqCst);
+            gate.release();
+            assert!(blocked);
+            assert_eq!(before, 0);
+            assert_eq!(result.unwrap().unwrap(), 1);
+        };
+        let (sent, ()) = tokio::join!(first, other);
+        assert_eq!(sent.unwrap(), 0);
+        drop(watch);
+        let saved = ma.v2_request(|s| s.as_ref().unwrap().json()).await.unwrap();
+        assert_eq!(saved["items"][0]["message_id"], 42);
+        assert_eq!(saved["head_injection"]["phase"], "may_have_sent");
+        let mut attempt = id("first");
+        attempt.namespace = NS.into();
+        let event = SettlementEvent::Attempt {
+            attempt: attempt.clone(),
+            command: Command::MarkKeyed,
+        };
+        assert_eq!(left.wait_commit(), Ok(None));
+        assert!(left.commit_new(EPOCH, event.clone()).await.is_err());
+        drop(left);
+        let mut again = native(&root, 905401);
+        let stored = again.settlement().attempt(&attempt).unwrap();
+        assert!(stored.phase.may_have_sent());
+        assert_eq!(
+            again.apply(EPOCH, event),
+            Err(StoreError::Refused(Refusal::StaleEpoch))
+        );
+        let replay = again.with_first_key(EPOCH + 1, &ma, &ka, &a, |_, _, _| {
+            keys.fetch_add(1, Ordering::SeqCst)
+        });
+        let duplicate = StoreError::Refused(Refusal::KeyAlreadyIssued);
+        assert_eq!(replay.await, Err(duplicate));
+        assert_eq!(keys.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_nonce_or_changed_original_gets_no_first_key() {
+        let (_dir, root, _) = owned_root();
+        let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+        let (m, key, item) = reserve(&root, 905403).await;
+        let mut store = native(&root, 905403);
+        let mut changed = item.clone();
+        changed.text.push('!');
+        let mut stale = key.clone();
+        stale.identity.queued_generation += 1;
+        for (k, i) in [(&key, &changed), (&stale, &item)] {
+            let invalid = store.with_first_key(EPOCH, &m, k, i, |_, _, _| ());
+            assert!(invalid.await.is_err());
+        }
+        assert_eq!(store.settlement().revision(), 0);
+        let (gate, _watch) = block(&root, 905403);
+        let old = key.clone();
+        let replace = async {
+            let blocked = entered(gate.clone()).await;
+            let result = m
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().unwrap();
+                    owner.reprepare(&old, "second".into(), |i| {
+                        Some(("a".into(), i.text.clone()))
+                    })
+                })
+                .await;
+            gate.release();
+            assert!(blocked);
+            result.unwrap()
+        };
+        let first = store.with_first_key(EPOCH, &m, &key, &item, |_, _, _| ());
+        let (result, next) = tokio::join!(first, replace);
+        assert!(result.is_err());
+        assert_ne!(next, key);
+        let replay = store.with_first_key(EPOCH, &m, &key, &item, |_, _, _| ());
+        assert!(replay.await.is_err());
+        assert_eq!(store.settlement().revision(), 2);
+        assert!(!store.settlement().input_not_sent(42));
+    }
 }
