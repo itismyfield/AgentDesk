@@ -34,8 +34,10 @@ impl WatcherToolState {
         response: &mut String,
     ) {
         *response = decoder.response().to_string();
+        self.native_run = decoder
+            .has_started_turn()
+            .then_some(NativeRun { started_at: None });
         self.codex_rollout = decoder;
-        self.native_run = Some(NativeRun { started_at: None });
     }
 
     pub(super) fn observe_native_codex_run(&mut self, record: &Value) {

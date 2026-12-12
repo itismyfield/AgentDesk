@@ -70,6 +70,10 @@ impl RolloutRecordDecoder {
         Some(messages)
     }
 
+    pub fn has_started_turn(&self) -> bool {
+        self.0.started_turn.is_some()
+    }
+
     pub fn reading_started_turn(&self) -> bool {
         let started = self.0.started_turn.as_ref().and_then(Option::as_deref);
         same_codex_turn(started, self.0.latest_turn.as_deref())
