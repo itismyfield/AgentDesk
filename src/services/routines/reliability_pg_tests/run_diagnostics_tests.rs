@@ -537,10 +537,10 @@ async fn routine_archive_kst_date_boundary_pg() {
         .await
         .unwrap();
     let too_long = archive("2026-11-01", "2026-12-02", None).await;
-    let plan: Vec<String> = sqlx::query_scalar(&format!(
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "EXPLAIN {}",
         crate::services::routines::store::RUNS_STARTED_BETWEEN_SQL
-    ))
+    )))
     .bind(date("2026-12-02").and_hms_opt(0, 0, 0).unwrap().and_utc() - Duration::hours(9))
     .bind(date("2026-12-03").and_hms_opt(0, 0, 0).unwrap().and_utc() - Duration::hours(9))
     .bind(100_i64)

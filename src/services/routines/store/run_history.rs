@@ -141,7 +141,7 @@ impl RoutineStore {
     }
 }
 
-pub(in crate::services::routines) const RUNS_STARTED_BETWEEN_SQL: &str = r#"
+pub const RUNS_STARTED_BETWEEN_SQL: &str = r#"
     SELECT rr.id, rr.routine_id, r.agent_id, r.script_ref, r.name, rr.status, rr.action,
            rr.result_json, rr.error, rr.started_at, rr.finished_at, rr.created_at, rr.updated_at
     FROM routines r

@@ -36,8 +36,7 @@ pub use records::{
     RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
 };
 pub use retirement::DeleteRoutineResult;
-#[cfg(test)]
-pub(super) use run_history::RUNS_STARTED_BETWEEN_SQL;
+pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
