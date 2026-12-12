@@ -106,7 +106,7 @@ fn actual_postlude_runtime_proof(response: Option<&str>, case: &str) {
         let turn_id = format!("discord:{channel}:9001");
         let (store, run_id) = if let Some(pool) = &pool {
             let store = RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(pool.clone()), "UTC", 1024);
-            let routine = store.attach_routine(NewRoutine { agent_id: None, fallback_agent_id: None, max_retries: None, script_ref: "fixture".into(), name: "fixture".into(), status: None, execution_strategy: "fresh".into(), schedule: None, next_due_at: None, checkpoint: None, discord_thread_id: None, timeout_secs: None }).await.unwrap();
+            let routine = store.attach_routine(NewRoutine { agent_id: None, fallback_agent_id: None, max_retries: None, script_ref: Some("fixture".into()), name: "fixture".into(), status: None, execution_strategy: "fresh".into(), schedule: None, next_due_at: None, checkpoint: None, discord_thread_id: None, timeout_secs: None }).await.unwrap();
             let run = store.claim_run_now(&routine.id).await.unwrap().unwrap();
             let thread = if case == "foreign_attempt" { "sibling" } else { &channel };
             // `replacement`: the in-flight run already moved on to a later turn id.
