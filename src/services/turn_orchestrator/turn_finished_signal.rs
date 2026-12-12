@@ -16,7 +16,7 @@ pub struct TurnFinishedSignal {
 }
 
 impl TurnFinishedSignal {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             notify: Notify::new(),
             latched: std::sync::atomic::AtomicBool::new(false),
@@ -33,15 +33,19 @@ impl TurnFinishedSignal {
     }
 
     pub async fn wait(&self) {
-        if self.latched.load(Ordering::Acquire) {
+        if self.is_latched() {
             return;
         }
         let notified = self.notify.notified();
         tokio::pin!(notified);
-        if self.latched.load(Ordering::Acquire) {
+        if self.is_latched() {
             return;
         }
         notified.await;
+    }
+
+    pub(super) fn is_latched(&self) -> bool {
+        self.latched.load(Ordering::Acquire)
     }
 }
 
