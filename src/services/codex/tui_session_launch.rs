@@ -23,7 +23,6 @@ pub enum CodexTuiLaunchRefused {
     SourceModeInvalid(&'static str),
     HooksUnavailable,
     CliMissing,
-    UnsupportedOptions,
     UnprovedPane,
     ResumeUnavailable,
     PreparationUnavailable(String),
@@ -106,9 +105,6 @@ fn verified_eligibility(
     options: &CodexLaunchOptions,
     resume_root: Option<&std::path::Path>,
 ) -> Result<bool, CodexTuiLaunchRefused> {
-    if direct_tui_material_fallback_reason(options).is_some() {
-        return Err(CodexTuiLaunchRefused::UnsupportedOptions);
-    }
     if let Some(root) = resume_root {
         use crate::services::codex_tui::session::source_observation::{
             CodexHookSourceClaim, CodexRolloutSource, verify_codex_hook_source,

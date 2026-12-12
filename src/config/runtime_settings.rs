@@ -329,7 +329,6 @@ fn is_structural_relay_verdict_source(source: &RelayVerdictSource) -> bool {
 pub struct ProviderConfig {
     #[serde(default, alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
     pub tui_hosting: Option<bool>,
-    /// `pipe` or `tui` overrides `tui_hosting`; unknown values use legacy derivation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
     /// Extra Claude config homes that `/resume` may copy a transcript from into the active home.
@@ -338,7 +337,10 @@ pub struct ProviderConfig {
 }
 
 pub fn default_provider_tui_hosting(provider: &str) -> bool {
-    provider.trim().eq_ignore_ascii_case("claude")
+    matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "claude" | "codex"
+    )
 }
 
 impl Config {

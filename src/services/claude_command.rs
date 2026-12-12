@@ -12,20 +12,6 @@ use std::process::Command;
 
 use crate::services::platform::BinaryResolution;
 
-/// Drop the account-scoped resume flag and its token from a fresh launch.
-pub(super) fn without_resume_arg(args: &[String]) -> Vec<String> {
-    let mut fresh = Vec::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--resume" {
-            let _ = iter.next();
-        } else {
-            fresh.push(arg.clone());
-        }
-    }
-    fresh
-}
-
 /// Opaque capability for the builder's resolved Claude executable path.
 ///
 /// This type deliberately does not implement `AsRef<OsStr>`, `AsRef<Path>`,
@@ -96,11 +82,6 @@ impl ClaudeBinary {
     // The established wrapper/script contracts below require string argv egress.
     // These controlled conversions are not general path getters or raw-spawn
     // escape hatches.
-    pub(crate) fn append_process_backend_wrapper_args(&self, args: &mut Vec<String>) {
-        args.push("--".to_string());
-        args.push(self.program.to_string_lossy().into_owned());
-    }
-
     pub(crate) fn append_shell_escaped_to(&self, output: &mut String) {
         output.push_str(&crate::services::process::shell_escape(
             self.program.to_string_lossy().as_ref(),

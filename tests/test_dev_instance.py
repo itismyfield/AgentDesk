@@ -108,14 +108,15 @@ class InstanceDeclarationTests(unittest.TestCase):
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
 
-    def test_agy_profile_declares_one_pipe_agent_run_from_its_login_home(self):
+    def test_agy_profile_declares_one_default_runtime_agent_run_from_its_login_home(self):
         login = agy_login(self.home)
         manifest = self.prepare(agy_profile(), agy_login=login)
         root = self.base / self.instance_id
         config, org = read_json(root / "config/agentdesk.yaml"), read_json(root / "config/org.yaml")
         channel = config["agents"][0]["channels"]["antigravity"]
-        self.assertEqual((list(config["discord"]["bots"]), channel["runtime"], channel["model"]),
-                         (["antigravity"], "pipe", "gemini-3.8-flash-low"))
+        self.assertEqual((list(config["discord"]["bots"]), channel.get("runtime"), channel["model"]),
+                         (["antigravity"], None, "gemini-3.8-flash-low"))
+        self.assertNotIn("runtime", config["providers"]["antigravity"])
         self.assertEqual(org["provider_auth_profiles"],
                          {"test-antigravity": {"provider": "antigravity", "home": login["login_home"], "env": {}}})
         environment = child_environment(manifest, {})

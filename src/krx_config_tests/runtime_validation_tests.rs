@@ -11,7 +11,7 @@ fn final_boot_boundary_rejects_retired_before_installing_mirrors() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _reset = ResetHosting;
-    provider_hosting::install_provider_hosting_config(&fixture(Some("pipe"), false, "claude"));
+    provider_hosting::install_provider_hosting_config(&fixture(Some("tui"), false, "claude"));
     let before = provider_hosting::resolve_provider_session_selection(&ProviderKind::Claude);
     let config = fixture(Some("claude_e"), false, "claude");
     let error = tokio::runtime::Builder::new_current_thread()

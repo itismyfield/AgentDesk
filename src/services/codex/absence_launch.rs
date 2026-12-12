@@ -44,7 +44,6 @@ pub(super) struct LocalTuiTurn<'a> {
     pub sender: Sender<StreamMessage>,
     pub cancel_token: Option<std::sync::Arc<CancelToken>>,
     pub tmux_session_name: &'a str,
-    pub teardown: Option<&'a TeardownClearance>,
     pub report_channel_id: Option<u64>,
     pub report_provider: Option<ProviderKind>,
     pub developer_instructions: Option<&'a str>,
@@ -68,7 +67,6 @@ pub(super) fn execute_observed(
         sender,
         cancel_token,
         tmux_session_name,
-        teardown,
         report_channel_id,
         report_provider,
         developer_instructions,
@@ -198,33 +196,6 @@ pub(super) fn execute_observed(
         inherited_verified,
     )
     .map_err(|error| error.to_string())?;
-    if let Some(fallback_reason) = direct_tui_material_fallback_reason(&launch_options) {
-        tracing::warn!(
-            provider = "codex",
-            unsupported_options = fallback_reason,
-            tmux_session_name,
-            "codex direct TUI launch options are unsupported; falling back to wrapper"
-        );
-        return execute_streaming_local_tmux(
-            prompt,
-            model,
-            fast_mode_enabled,
-            effort,
-            goals_enabled,
-            session_id,
-            working_dir,
-            sender,
-            cancel_token,
-            tmux_session_name,
-            teardown,
-            report_channel_id,
-            report_provider,
-            developer_instructions,
-            compact_token_limit,
-            force_fresh_provider_session,
-        );
-    }
-
     let has_live_pane = tmux_live_pane_bool(tmux_session_name) && profile_matches;
     let mut warm_fallback_reason = None;
     let mut warm_fallback_pane_stopped = false;

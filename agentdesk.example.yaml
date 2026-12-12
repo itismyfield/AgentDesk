@@ -95,26 +95,14 @@ discord:
 
 providers:
   claude:
-    # Default Claude runtime for AgentDesk: `pipe` — the legacy
-    # `claude -p` tmux-wrapper path. Operators must explicitly opt
-    # into the alternative runtimes:
-    #   - `runtime: tui`      → long-running interactive Claude TUI
-    #                           on the channel's selected host (keystroke relay).
-    #                           Also enabled implicitly when only
-    #                           `tui_hosting: true` is set and no
-    #                           `runtime` field is present (back-compat).
-    # The claude-e E2E cell is retired; production adapter and live opt-in
-    # config retirement remain pending. See `docs/claude-e-rollout/README.md`.
-    runtime: pipe
-    tui_hosting: true
-    #
+    runtime: tui
     # NOTE: `providers.claude.runtime` is unrelated to the top-level
     # `runtime:` section near the bottom of this file (which controls
     # turn/stale timeouts). Always refer to this field by its full path
     # `providers.<provider>.runtime` (or `agents[].channels.<kind>.runtime`
     # for the per-channel override) to avoid confusion.
   codex:
-    tui_hosting: true
+    runtime: tui
 
 shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 
@@ -165,22 +153,6 @@ agents:
   # channels through the announce bot and emits the ids to paste in.
   # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
   # The orchestrator drives fan-out by `send-to-agent` to each worker.
-  - id: adk-claude-pipe-e2e
-    peer_directory: false
-    name: "ADK Claude pipe E2E"
-    name_ko: "ADK Claude pipe E2E"
-    provider: claude
-    channels:
-      claude:
-        id: "PLACEHOLDER_ADK_CLAUDE_PIPE_E2E"
-        e2e_cell: true
-        name: "adk-claude-pipe-e2e"
-        workspace: "~/.adk/release/workspaces/adk-claude-pipe-e2e"
-        prompt_file: "~/.adk/release/config/agents/adk-claude-pipe-e2e.prompt.md"
-        runtime: pipe
-    keywords: ["e2e", "claude", "pipe"]
-    department: devsecops
-
   - id: adk-claude-tui-e2e
     peer_directory: false
     name: "ADK Claude tui E2E"
@@ -214,22 +186,6 @@ agents:
     keywords: ["e2e", "claude", "tui"]
     department: devsecops
 
-  - id: adk-codex-pipe-e2e
-    peer_directory: false
-    name: "ADK Codex pipe E2E"
-    name_ko: "ADK Codex pipe E2E"
-    provider: codex
-    channels:
-      codex:
-        id: "PLACEHOLDER_ADK_CODEX_PIPE_E2E"
-        e2e_cell: true
-        name: "adk-codex-pipe-e2e"
-        workspace: "~/.adk/release/workspaces/adk-codex-pipe-e2e"
-        prompt_file: "~/.adk/release/config/agents/adk-codex-pipe-e2e.prompt.md"
-        runtime: pipe
-    keywords: ["e2e", "codex", "pipe"]
-    department: devsecops
-
   - id: adk-codex-tui-e2e
     peer_directory: false
     name: "ADK Codex tui E2E"
@@ -257,9 +213,7 @@ agents:
         name: "adk-e2e-orchestrator"
         workspace: "~/.adk/release/workspaces/adk-e2e-orchestrator"
         prompt_file: "~/.adk/release/config/agents/adk-e2e-orchestrator.prompt.md"
-        # Orchestrator itself does not exercise a provider runtime — it
-        # only dispatches to workers. Pick pipe so the channel stays light.
-        runtime: pipe
+        runtime: tui
     keywords: ["e2e", "orchestrator", "전체"]
     department: devsecops
 

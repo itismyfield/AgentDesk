@@ -138,7 +138,12 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
             42,
             true,
         ),
-        ("{Claude: {runtime: pipe}}", ProviderKind::Claude, 41, false),
+        (
+            "{Claude: {tui_hosting: false}}",
+            ProviderKind::Claude,
+            41,
+            false,
+        ),
         (
             "{' CLAUDE ': {tui_hosting: false}}",
             ProviderKind::Claude,
@@ -152,7 +157,7 @@ fn herdr_check_reads_provider_keys_as_the_installed_resolver_does() {
             true,
         ),
         (
-            "{Claude: {runtime: pipe}, claude: {runtime: tui}}",
+            "{Claude: {tui_hosting: false}, claude: {runtime: tui}}",
             ProviderKind::Claude,
             41,
             true,

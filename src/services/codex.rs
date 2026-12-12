@@ -12,21 +12,13 @@ mod absence_launch;
 pub mod actual_submit_tests;
 #[cfg(unix)]
 use crate::services::codex_tui::verified_hold;
-mod process_session_launch;
-use process_session_launch::execute_streaming_local_process_codex;
 
-#[cfg(test)]
-mod c1_teardown_tests;
-#[cfg(unix)]
-mod followup_reader;
-#[cfg(test)]
-mod startup_update_tests;
-#[cfg(unix)]
-use followup_reader::send_followup_to_tmux;
 #[cfg(unix)]
 pub mod herdr_turn;
 #[cfg(unix)]
 mod launch_script;
+#[cfg(test)]
+mod startup_update_tests;
 #[cfg(unix)]
 use launch_script::CodexTuiLaunchScript;
 pub mod tui_session_launch;
@@ -55,7 +47,6 @@ pub use tui_session_launch::{
 };
 
 use crate::services::provider::session_prompt;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::Value;
 use std::io::Read;
 use std::path::PathBuf;
@@ -76,29 +67,17 @@ use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
 use crate::services::provider::{
-    CancelToken, FollowupResult, ProviderKind, SessionProbe, cancel_requested,
-    fold_read_output_result, is_readonly_tool_policy, register_child_pid, spawn_cancel_watchdog,
-    tmux_followup_fallback_after_read_error,
+    CancelToken, ProviderKind, cancel_requested, is_readonly_tool_policy, register_child_pid,
+    spawn_cancel_watchdog,
 };
 use crate::services::provider_teardown::TeardownClearance;
 use crate::services::remote_stub::RemoteProfile;
-use crate::services::session_backend::{
-    insert_process_session, process_session_is_alive, process_session_probe,
-    read_output_file_until_result, read_output_file_until_result_tracked, remove_process_session,
-    send_process_session_input, terminate_process_handle,
-};
 #[cfg(unix)]
 use crate::services::{
-    provider_teardown::{report_tmux_death, teardown_tmux},
     session_host::legacy_collapse::{tmux_live_pane_bool, tmux_present_bool},
-    tmux_diagnostics::{
-        record_tmux_exit_reason, should_recreate_session_after_followup_fifo_error,
-    },
+    tmux_diagnostics::record_tmux_exit_reason,
 };
 
-const TMUX_PROMPT_B64_PREFIX: &str = "__AGENTDESK_B64__:";
-const TMUX_PROMPT_B64_CHUNK_PREFIX: &str = "__AGENTDESK_B64_CHUNK__:";
-const TMUX_PROMPT_B64_CHUNK_SIZE: usize = 700;
 pub const CODEX_BACKGROUND_TASK_NOTIFICATION_ID: &str = "codex-background-event";
 pub const CODEX_BACKGROUND_TASK_NOTIFICATION_STATUS: &str = "completed";
 
@@ -120,8 +99,6 @@ pub(crate) fn codex_tui_session_turn_lock(tmux_session_name: &str) -> CodexTuiSe
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CodexRuntimeKind {
     DirectTui,
-    LegacyWrapperFallback,
-    ProcessBackend,
     // #3034: runtime-kind taxonomy variant; constructed only in tests today.
     #[allow(dead_code)]
     RemoteTmux,
@@ -133,8 +110,6 @@ impl CodexRuntimeKind {
     fn as_str(self) -> &'static str {
         match self {
             Self::DirectTui => "direct-tui",
-            Self::LegacyWrapperFallback => "legacy-wrapper-fallback",
-            Self::ProcessBackend => "process-backend",
             Self::RemoteTmux => "remote-tmux",
             Self::DirectHeadless => "direct-headless",
             Self::SimpleHeadless => "simple-headless",
@@ -144,10 +119,7 @@ impl CodexRuntimeKind {
     fn uses_codex_exec_json(self) -> bool {
         match self {
             Self::DirectTui | Self::RemoteTmux => false,
-            Self::LegacyWrapperFallback
-            | Self::ProcessBackend
-            | Self::DirectHeadless
-            | Self::SimpleHeadless => true,
+            Self::DirectHeadless | Self::SimpleHeadless => true,
         }
     }
 }
@@ -343,59 +315,6 @@ fn append_feature_override_args(args: &mut Vec<String>, feature: &str, enabled: 
     args.push(feature.to_string());
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_codex_wrapper_tmux_script(
-    env_lines: &str,
-    exe: &str,
-    output_path: &str,
-    input_fifo_path: &str,
-    prompt_path: &str,
-    working_dir: &str,
-    codex_bin: &str,
-    model: Option<&str>,
-    session_id: Option<&str>,
-    developer_instructions: Option<&str>,
-    compact_token_limit: Option<u64>,
-    fast_mode_enabled: Option<bool>,
-    effort: Option<&str>,
-    goals_enabled: Option<bool>,
-) -> String {
-    let reasoning_effort = effort::resolve(effort, None);
-    let wrapper_args = build_codex_wrapper_cli_args(
-        &CodexLaunchOptions::new("")
-            .with_resume_session_id(session_id)
-            .with_developer_instructions(developer_instructions)
-            .with_model(model)
-            .with_reasoning_effort(reasoning_effort.as_deref())
-            .with_compact_token_limit(compact_token_limit)
-            .with_readonly_mode(false)
-            .with_fast_mode_enabled(fast_mode_enabled)
-            .with_goals_enabled(goals_enabled)
-            .with_cwd(Some(working_dir)),
-        codex_bin,
-    )
-    .into_iter()
-    .map(|arg| format!(" \\\n  {}", shell_escape(&arg)))
-    .collect::<String>();
-    format!(
-        "#!/bin/bash\n\
-        {env}\
-        exec {exe} codex-tmux-wrapper \\\n  \
-        --output-file {output} \\\n  \
-        --input-fifo {input_fifo} \\\n  \
-        --prompt-file {prompt} \\\n  \
-        --cwd {wd} \\\n  \
-        --input-mode fifo{wrapper_args}\n",
-        env = env_lines,
-        exe = shell_escape(exe),
-        output = shell_escape(output_path),
-        input_fifo = shell_escape(input_fifo_path),
-        prompt = shell_escape(prompt_path),
-        wd = shell_escape(working_dir),
-        wrapper_args = wrapper_args,
-    )
-}
-
 fn append_codex_config_overrides(
     args: &mut Vec<String>,
     overrides: impl IntoIterator<Item = String>,
@@ -512,61 +431,6 @@ pub fn build_codex_exec_args(options: &CodexLaunchOptions) -> Vec<String> {
     args
 }
 
-fn build_codex_wrapper_cli_args(options: &CodexLaunchOptions, codex_bin: &str) -> Vec<String> {
-    session_prompt::codex_options(options);
-    let mut args = vec!["--codex-bin".to_string(), codex_bin.to_string()];
-    if let Some(model) = options.model.as_deref() {
-        args.push("--codex-model".to_string());
-        args.push(model.to_string());
-    }
-    if let Some(effort) = options.reasoning_effort.as_deref() {
-        args.push("--reasoning-effort".to_string());
-        args.push(effort.to_string());
-    }
-    if let Some(instructions) = options.developer_instructions.as_deref() {
-        args.push("--developer-instructions".to_string());
-        args.push(instructions.to_string());
-    }
-    if let Some(session_id) = options.resume_session_id.as_deref() {
-        args.push("--resume-session-id".to_string());
-        args.push(session_id.to_string());
-    }
-    if let Some(limit) = options.compact_token_limit.filter(|limit| *limit > 0) {
-        args.push("--compact-token-limit".to_string());
-        args.push(limit.to_string());
-    }
-    for add_dir in &options.add_dirs {
-        args.push("--add-dir".to_string());
-        args.push(add_dir.to_string());
-    }
-    if let Some(enabled) = options.fast_mode_enabled {
-        args.push("--fast-mode-state".to_string());
-        args.push(if enabled {
-            "enabled".to_string()
-        } else {
-            "disabled".to_string()
-        });
-    }
-    if let Some(enabled) = options.goals_enabled {
-        args.push("--goals-state".to_string());
-        args.push(if enabled {
-            "enabled".to_string()
-        } else {
-            "disabled".to_string()
-        });
-    }
-    args
-}
-
-fn direct_tui_material_fallback_reason(options: &CodexLaunchOptions) -> Option<&'static str> {
-    let _ = options;
-    // The direct TUI renderer intentionally maps every current AgentDesk Codex
-    // launch option to Codex-native flags/env before tmux is started. Keep this
-    // guard as the single fallback decision point when a future option cannot
-    // be represented safely in direct TUI mode.
-    None
-}
-
 fn register_codex_tui_idle_relay_binding(
     tmux_session_name: &str,
     tail_result: &crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
@@ -667,92 +531,6 @@ fn prepare_codex_tui_hook_overrides(
     codex_hook_config_overrides(&config)
 }
 
-fn should_reuse_existing_provider_session(
-    existing_session_usable: bool,
-    force_fresh_provider_session: bool,
-) -> bool {
-    existing_session_usable && !force_fresh_provider_session
-}
-
-fn should_preserve_live_reused_provider_session(
-    resume_session_id: Option<&str>,
-    has_live_pane: bool,
-    force_fresh_provider_session: bool,
-) -> bool {
-    resume_session_id
-        .map(str::trim)
-        .is_some_and(|value| !value.is_empty())
-        && has_live_pane
-        && !force_fresh_provider_session
-}
-
-/// Input transport a live Codex tmux wrapper was launched with, inferred from
-/// its launch `.sh` marker. `Unknown` covers a missing/unreadable marker (e.g.
-/// a dcserver restart that lost /tmp), which is distinct from an explicit
-/// legacy `Pipe` marker — the two must be treated differently when deciding
-/// whether to preserve a live pane.
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CodexWrapperInputMode {
-    Fifo,
-    Pipe,
-    Unknown,
-}
-
-#[cfg(unix)]
-fn codex_wrapper_script_input_mode(script: &str) -> CodexWrapperInputMode {
-    let mentions = |needle: &str| {
-        script
-            .lines()
-            .any(|line| line.trim() == format!("{needle} \\") || line.trim() == needle)
-    };
-    if mentions("--input-mode fifo") {
-        CodexWrapperInputMode::Fifo
-    } else if mentions("--input-mode pipe") {
-        CodexWrapperInputMode::Pipe
-    } else {
-        CodexWrapperInputMode::Unknown
-    }
-}
-
-#[cfg(unix)]
-fn codex_tmux_wrapper_session_input_mode(tmux_session_name: &str) -> CodexWrapperInputMode {
-    let Some(script_path) = session_host::resolve_session_temp_path(tmux_session_name, "sh") else {
-        return CodexWrapperInputMode::Unknown;
-    };
-    std::fs::read_to_string(script_path)
-        .map(|script| codex_wrapper_script_input_mode(&script))
-        .unwrap_or(CodexWrapperInputMode::Unknown)
-}
-
-#[cfg(unix)]
-fn codex_fifo_wrapper_session_usable(
-    has_live_pane: bool,
-    has_output_path: bool,
-    input_mode: CodexWrapperInputMode,
-    has_input_fifo_path: bool,
-) -> bool {
-    // A reused FIFO wrapper needs the live pane / output transport, an explicit
-    // FIFO input mode this build can drive, and a resolvable input FIFO, because
-    // the follow-up path now writes the base64 sentinel line directly into that
-    // FIFO (issue #3001). Without the FIFO file there is nothing to write to, so
-    // the session is not reusable.
-    has_live_pane
-        && has_output_path
-        && input_mode == CodexWrapperInputMode::Fifo
-        && has_input_fifo_path
-}
-
-/// Whether a live, resume-eligible Codex pane should be preserved (not killed)
-/// when its I/O files are unavailable. Preserve FIFO-mode panes this build can
-/// drive and Unknown panes (missing marker after restart), but NOT an explicit
-/// legacy pipe-mode pane — that one cannot be driven here and must be recreated
-/// (which resumes the conversation via session id) instead of stranding.
-#[cfg(unix)]
-fn codex_input_mode_allows_live_session_preservation(input_mode: CodexWrapperInputMode) -> bool {
-    !matches!(input_mode, CodexWrapperInputMode::Pipe)
-}
-
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CodexTmuxTerminationReason {
@@ -779,23 +557,6 @@ fn codex_tui_existing_session_termination_reason(
         CodexTmuxTerminationReason {
             reason_code: "stale_session_recreate",
             reason_text: "stale codex tui local session cleanup before recreate",
-        }
-    }
-}
-
-#[cfg(unix)]
-fn codex_wrapper_existing_session_termination_reason(
-    force_fresh_provider_session: bool,
-) -> CodexTmuxTerminationReason {
-    if force_fresh_provider_session {
-        CodexTmuxTerminationReason {
-            reason_code: "fresh_provider_session_requested",
-            reason_text: "codex fresh provider session requested",
-        }
-    } else {
-        CodexTmuxTerminationReason {
-            reason_code: "stale_session_recreate",
-            reason_text: "stale local session cleanup before recreate",
         }
     }
 }
@@ -1286,7 +1047,6 @@ fn execute_streaming_local_tui_tmux(
     sender: Sender<StreamMessage>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     tmux_session_name: &str,
-    teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
     report_provider: Option<ProviderKind>,
     developer_instructions: Option<&str>,
@@ -1306,7 +1066,6 @@ fn execute_streaming_local_tui_tmux(
             sender,
             cancel_token,
             tmux_session_name,
-            teardown,
             report_channel_id,
             report_provider,
             developer_instructions,
@@ -1407,346 +1166,6 @@ fn resolve_codex_tui_tail_result(
 thread_local! {
     /// Runs once between a ready composer and the RuntimeReady recheck.
     pub static AFTER_READINESS_WAIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-fn execute_streaming_local_tmux(
-    prompt: &str,
-    model: Option<&str>,
-    fast_mode_enabled: Option<bool>,
-    effort: Option<&str>,
-    goals_enabled: Option<bool>,
-    session_id: Option<&str>,
-    working_dir: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-    teardown: Option<&TeardownClearance>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    developer_instructions: Option<&str>,
-    compact_token_limit: Option<u64>,
-    force_fresh_provider_session: bool,
-) -> Result<(), String> {
-    // A Herdr channel is refused before its wrapper session is read or cleaned up.
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
-    }
-    let publisher_observation =
-        crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
-            tmux_session_name,
-        )?;
-    let auth_overlay = crate::services::discord::org_schema::overlay_from_tmux_session(
-        ProviderKind::Codex,
-        tmux_session_name,
-    )?;
-    let auth_env_lines =
-        crate::services::provider_auth_profile::overlay_shell_env_lines(&auth_overlay)?;
-    let session_exists = tmux_present_bool(tmux_session_name);
-    let profile_matches = crate::services::tmux_common::tmux_session_auth_profile_matches(
-        tmux_session_name,
-        &auth_overlay.profile_id,
-    );
-    // Resume tokens are bound to the account that created them.  A profile
-    // change recreates the wrapper and deliberately begins a fresh provider
-    // session instead of leaking that token into another account.
-    let session_id = profile_matches.then_some(session_id).flatten();
-    let output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
-    let input_fifo_path = session_host::session_temp_path(tmux_session_name, "input");
-    let prompt_path = session_host::session_temp_path(tmux_session_name, "prompt");
-    let owner_path = tmux_owner_path(tmux_session_name);
-
-    // Accept either the new persistent location or the legacy /tmp location
-    // so that dcserver restarts that lost /tmp files still re-attach to a
-    // live tmux pane owned by an older wrapper. See issue #892.
-    let has_live_pane = tmux_live_pane_bool(tmux_session_name) && profile_matches;
-    let resolved_output = session_host::resolve_session_temp_path(tmux_session_name, "jsonl");
-    let resolved_input = session_host::resolve_session_temp_path(tmux_session_name, "input");
-    let wrapper_input_mode = codex_tmux_wrapper_session_input_mode(tmux_session_name);
-    let session_usable = codex_fifo_wrapper_session_usable(
-        has_live_pane,
-        resolved_output.is_some(),
-        wrapper_input_mode,
-        resolved_input.is_some(),
-    );
-
-    if should_reuse_existing_provider_session(session_usable, force_fresh_provider_session) {
-        let output_path = resolved_output
-            .clone()
-            .unwrap_or_else(|| output_path.clone());
-        let input_fifo_path = resolved_input
-            .clone()
-            .unwrap_or_else(|| input_fifo_path.clone());
-        match send_followup_to_tmux(
-            prompt,
-            &output_path,
-            &input_fifo_path,
-            sender.clone(),
-            cancel_token.clone(),
-            tmux_session_name,
-        )? {
-            FollowupResult::Delivered => return Ok(()),
-            FollowupResult::RecreateSession { error } => {
-                let reason = format!("followup failed, recreating: {error}");
-                let code = "followup_failed_recreate";
-                teardown_tmux(teardown, tmux_session_name, "codex_provider", code, &reason)?;
-                // Fall through to new session creation below
-            }
-        }
-    } else if codex_input_mode_allows_live_session_preservation(wrapper_input_mode)
-        && should_preserve_live_reused_provider_session(
-            session_id,
-            has_live_pane,
-            force_fresh_provider_session,
-        )
-    {
-        // Refuse cleanup for a live wrapper whose input/output files are merely
-        // temporarily missing (e.g. a dcserver restart lost /tmp): FIFO-mode
-        // panes this build can drive, and Unknown panes whose marker is gone. A
-        // live legacy pipe-mode pane is NOT drivable here, so it must fall
-        // through to the recreate branch — which resumes the conversation via
-        // session id — instead of hard-erroring and stranding the user during a
-        // deploy rollover.
-        tracing::warn!(
-            tmux_session_name,
-            session_id = session_id.unwrap_or_default(),
-            output_path_present = resolved_output.is_some(),
-            input_path_present = resolved_input.is_some(),
-            wrapper_input_mode = ?wrapper_input_mode,
-            "refusing to kill live Codex tmux selected for provider-session reuse"
-        );
-        return Err(format!(
-            "live Codex tmux session {tmux_session_name} was selected for reuse but wrapper I/O is unavailable; refusing stale cleanup/recreate"
-        ));
-    } else if session_exists {
-        let cleanup =
-            codex_wrapper_existing_session_termination_reason(force_fresh_provider_session);
-        let (code, reason) = (cleanup.reason_code, cleanup.reason_text);
-        teardown_tmux(teardown, tmux_session_name, "codex_provider", code, reason)?;
-    }
-
-    let fence = publisher_observation.acquire()?;
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
-    }
-    crate::services::tmux_common::cleanup_session_temp_files_under_fence(
-        &fence,
-        tmux_session_name,
-    )?;
-    crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(tmux_session_name)
-        .cleanup_best_effort();
-
-    let prepared =
-        crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::prepare(
-            "codex",
-            tmux_session_name,
-            report_channel_id,
-            session_id,
-            session_id.is_some(),
-        )?;
-
-    std::fs::write(&output_path, "").map_err(|e| format!("Failed to create output file: {}", e))?;
-
-    // Create the named input FIFO that the wrapper reads followups from. A FIFO
-    // has no terminal line discipline, so the base64 sentinel line we later
-    // write is delivered to the wrapper's BufReader::lines() loop unambiguously
-    // (unlike PTY paste, which stranded reused prompts — see issue #3001).
-    let _ = std::fs::remove_file(&input_fifo_path);
-    let mkfifo = Command::new("mkfifo")
-        .arg(&input_fifo_path)
-        .output()
-        .map_err(|e| format!("Failed to create input FIFO: {}", e))?;
-    if !mkfifo.status.success() {
-        let _ = std::fs::remove_file(&output_path);
-        return Err(format!(
-            "mkfifo failed: {}",
-            String::from_utf8_lossy(&mkfifo.stderr)
-        ));
-    }
-
-    std::fs::write(&prompt_path, prompt)
-        .map_err(|e| format!("Failed to write prompt file: {}", e))?;
-    write_tmux_owner_marker(tmux_session_name)?;
-    crate::services::tmux_common::write_tmux_runtime_kind_marker_under_fence(
-        &fence,
-        tmux_session_name,
-        crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper,
-    )?;
-
-    let exe =
-        std::env::current_exe().map_err(|e| format!("Failed to get executable path: {}", e))?;
-    #[cfg(any(test, feature = "test-support"))]
-    let exe = std::env::var_os("ADK_TEST_PROCESS_WRAPPER_EXE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or(exe);
-    let resolution = resolve_codex_binary();
-    let codex_bin = resolution
-        .resolved_path
-        .clone()
-        .ok_or_else(|| "Codex CLI not found".to_string())?;
-
-    // Write launch script to file to avoid tmux "command too long" errors
-    let script_path = session_host::session_temp_path(tmux_session_name, "sh");
-
-    let mut env_lines = build_tmux_launch_env_lines(
-        resolution.exec_path.as_deref(),
-        report_channel_id,
-        report_provider,
-    );
-    env_lines.push_str(&auth_env_lines);
-    env_lines.push_str(&prepared.env_lines());
-
-    let script_content = render_codex_wrapper_tmux_script(
-        &env_lines,
-        &exe.display().to_string(),
-        &output_path,
-        &input_fifo_path,
-        &prompt_path,
-        working_dir,
-        &codex_bin,
-        model,
-        session_id,
-        developer_instructions,
-        compact_token_limit,
-        fast_mode_enabled,
-        effort,
-        goals_enabled,
-    );
-
-    std::fs::write(&script_path, &script_content)
-        .map_err(|e| format!("Failed to write launch script: {}", e))?;
-
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    let mut identity = prepared.tmux_identity()?;
-    identity.name_kind = "wrapper".into();
-    let tmux_result = crate::services::platform::tmux::create_session_with_identity(
-        tmux_session_name,
-        Some(working_dir),
-        &format!("bash {}", shell_escape(&script_path)),
-        &identity,
-    )?;
-
-    if !tmux_result.status.success() {
-        let stderr = String::from_utf8_lossy(&tmux_result.stderr);
-        let _ = std::fs::remove_file(&output_path);
-        let _ = std::fs::remove_file(&prompt_path);
-        let _ = std::fs::remove_file(&owner_path);
-        let _ = std::fs::remove_file(&script_path);
-        return Err(format!("tmux error: {}", stderr));
-    }
-
-    crate::services::tmux_common::write_tmux_session_auth_profile(
-        tmux_session_name,
-        &auth_overlay.profile_id,
-    )?;
-
-    // Keep tmux session alive after process exits for post-mortem analysis
-    crate::services::platform::tmux::set_option(tmux_session_name, "remain-on-exit", "on");
-
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    // A wrapper publication failure stays held; completion receives only published evidence.
-    let stamped = crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
-        tmux_session_name,
-        Some(&prepared),
-    )
-    .map_err(|error| format!("Held(marker_publication_failed): {error}"))?;
-    prepared.finish_spawn(Ok(stamped))?;
-
-    drop(fence);
-    if let Some(ref token) = cancel_token {
-        token.bind_unmanaged_session_name(tmux_session_name);
-    }
-
-    let read_result = read_output_file_until_result(
-        &output_path,
-        0,
-        sender.clone(),
-        cancel_token.clone(),
-        SessionProbe::tmux(tmux_session_name.to_string(), ProviderKind::Codex),
-    )?;
-
-    match read_result {
-        crate::services::provider::ReadOutputResult::Completed { offset }
-        | crate::services::provider::ReadOutputResult::Cancelled { offset } => {
-            let _ = sender.send(StreamMessage::TmuxReady {
-                output_path,
-                input_fifo_path,
-                tmux_session_name: tmux_session_name.to_string(),
-                last_offset: offset,
-            });
-        }
-        crate::services::provider::ReadOutputResult::SessionDied { offset } => {
-            let reason = "codex tmux session ended before turn completion";
-            // A kept session is not reported dead; the turn still ends with `Done`.
-            let _ = report_tmux_death(
-                teardown,
-                tmux_session_name,
-                "codex_provider",
-                "session_died",
-                reason,
-                Some(offset),
-            );
-            let _ = sender.send(StreamMessage::Done {
-                result: "⚠ 세션이 종료되었습니다. 새 메시지를 보내면 새 세션이 시작됩니다."
-                    .to_string(),
-                session_id: None,
-            });
-        }
-    }
-
-    Ok(())
-}
-
-#[cfg(unix)]
-fn codex_pipe_prompt_lines_with_id(prompt: &str, message_id: &str) -> Vec<String> {
-    let encoded = BASE64_STANDARD.encode(prompt.as_bytes());
-    if encoded.len() <= TMUX_PROMPT_B64_CHUNK_SIZE {
-        return vec![format!("{}{}", TMUX_PROMPT_B64_PREFIX, encoded)];
-    }
-
-    let chunks: Vec<&str> = encoded
-        .as_bytes()
-        .chunks(TMUX_PROMPT_B64_CHUNK_SIZE)
-        .map(|chunk| std::str::from_utf8(chunk).expect("base64 chunks are ascii"))
-        .collect();
-    let total = chunks.len();
-    chunks
-        .into_iter()
-        .enumerate()
-        .map(|(index, chunk)| {
-            format!(
-                "{}{}:{}:{}:{}",
-                TMUX_PROMPT_B64_CHUNK_PREFIX, message_id, index, total, chunk
-            )
-        })
-        .collect()
-}
-
-#[cfg(unix)]
-fn codex_pipe_prompt_lines(prompt: &str) -> Vec<String> {
-    let message_id = uuid::Uuid::new_v4().simple().to_string();
-    codex_pipe_prompt_lines_with_id(prompt, &message_id)
-}
-
-#[cfg(unix)]
-fn codex_pipe_prompt_buffer_text(prompt: &str) -> String {
-    let mut encoded = codex_pipe_prompt_lines(prompt).join("\n");
-    encoded.push('\n');
-    encoded
-}
-
-#[cfg(unix)]
-fn send_codex_pipe_prompt_to_fifo(input_fifo_path: &str, prompt: &str) -> Result<(), String> {
-    let encoded = codex_pipe_prompt_buffer_text(prompt);
-    session_host::TmuxHost
-        .submit_wrapper_frame(
-            input_fifo_path,
-            session_host::WrapperFrame::Encoded(&encoded),
-            true,
-        )
-        .into_wrapper()
 }
 
 fn normalize_codex_mcp_segment(value: &str) -> Option<String> {
@@ -2040,8 +1459,7 @@ mod tui_hosting_tests {
     use super::{
         CodexRuntimeKind, append_codex_config_overrides, base_tui_args,
         codex_resume_help_mentions_hook_trust_bypass, codex_tui_idle_relay_binding,
-        render_codex_tui_tmux_script, should_preserve_live_reused_provider_session,
-        should_reuse_existing_provider_session,
+        render_codex_tui_tmux_script,
     };
     #[cfg(unix)]
     use super::{codex_tui_existing_session_termination_reason, codex_tui_session_turn_lock};
@@ -2148,33 +1566,6 @@ mod tui_hosting_tests {
     }
 
     #[test]
-    fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
-        assert!(should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            true,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            true,
-            true
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("codex-session-1"),
-            false,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("  "),
-            true,
-            false
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            None, true, false
-        ));
-    }
-
-    #[test]
     fn codex_tui_tmux_script_launches_codex_directly_without_wrapper() {
         let args = base_tui_args(
             None,
@@ -2234,8 +1625,6 @@ mod tui_hosting_tests {
     #[test]
     fn codex_runtime_kind_records_exec_json_policy() {
         assert!(!CodexRuntimeKind::DirectTui.uses_codex_exec_json());
-        assert!(CodexRuntimeKind::LegacyWrapperFallback.uses_codex_exec_json());
-        assert!(CodexRuntimeKind::ProcessBackend.uses_codex_exec_json());
         assert!(!CodexRuntimeKind::RemoteTmux.uses_codex_exec_json());
         assert!(CodexRuntimeKind::DirectHeadless.uses_codex_exec_json());
         assert!(CodexRuntimeKind::SimpleHeadless.uses_codex_exec_json());
@@ -2259,64 +1648,43 @@ mod tui_hosting_tests {
     }
 
     #[test]
-    fn codex_provider_session_reuse_decision_honors_explicit_fresh_flag() {
-        assert!(should_reuse_existing_provider_session(true, false));
-        assert!(!should_reuse_existing_provider_session(true, true));
-        assert!(!should_reuse_existing_provider_session(false, false));
-        assert!(!should_reuse_existing_provider_session(false, true));
-    }
-}
-
-#[cfg(test)]
-mod codex_fifo_followup_transport_tests {
-    #[cfg(unix)]
-    #[test]
-    fn send_codex_pipe_prompt_writes_sentinel_to_fifo() {
-        use std::io::Read;
-
-        let dir = std::env::temp_dir().join(format!(
-            "agentdesk-codex-fifo-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let fifo_path = dir.join("input");
-        let fifo_path_str = fifo_path.to_string_lossy().to_string();
-
-        let status = std::process::Command::new("mkfifo")
-            .arg(&fifo_path)
-            .status()
-            .expect("spawn mkfifo");
-        assert!(status.success(), "mkfifo should succeed");
-
-        let prompt = "[E2E:E2:TURN-2]\nreply json";
-        let expected = super::codex_pipe_prompt_buffer_text(prompt);
-
-        // In production the codex wrapper holds the input FIFO open `O_RDWR`, so
-        // the reused-wrapper write side — which opens `O_NONBLOCK` and fails fast
-        // with ENXIO when no reader is attached (see `send_codex_pipe_prompt_to_fifo`)
-        // — always finds a reader. Mirror that here by holding a reader fd open
-        // BEFORE writing; a separate reader thread races the non-blocking open and
-        // fails ENXIO. `O_RDWR` attaches a reader without blocking and without an
-        // EOF race, so read exactly the bytes we expect.
-        let mut reader = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&fifo_path)
-            .expect("open fifo O_RDWR to attach a reader");
-
-        super::send_codex_pipe_prompt_to_fifo(&fifo_path_str, prompt)
-            .expect("write follow-up sentinel to FIFO");
-
-        let mut buf = vec![0u8; expected.len()];
-        reader.read_exact(&mut buf).expect("read fifo");
-        let received = String::from_utf8(buf).expect("fifo bytes are utf-8");
-        assert_eq!(
-            received, expected,
-            "the wrapper must receive the exact newline-terminated base64 sentinel via the FIFO"
+    fn managed_non_tui_request_is_refused_before_any_launch() {
+        let _guard = crate::services::provider_hosting::TEST_CONFIG_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut config = crate::config::Config::default();
+        config
+            .providers
+            .entry("codex".into())
+            .or_default()
+            .tui_hosting = Some(false);
+        crate::services::provider_hosting::install_provider_hosting_config(&config);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let result = super::execute_command_streaming(
+            "prompt",
+            None,
+            "/missing/codex-managed-refusal",
+            tx,
+            None,
+            None,
+            None,
+            None,
+            Some("adk-codex-managed-refusal"),
+            None,
+            Some(584_534),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
         );
-        assert!(received.ends_with('\n'));
-
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::services::provider_hosting::install_provider_hosting_config(
+            &crate::config::Config::default(),
+        );
+        let error = result.unwrap_err();
+        assert!(error.contains("requires the tui runtime"), "{error}");
+        assert!(rx.try_iter().next().is_none());
     }
 }
 
@@ -2573,7 +1941,6 @@ mod verified_admission_tests {
                 tx,
                 None,
                 CANARY_TMUX,
-                None,
                 Some(CANARY_CHANNEL),
                 Some(ProviderKind::Codex),
                 None,
@@ -2670,7 +2037,6 @@ mod verified_admission_tests {
                     tx,
                     Some(token),
                     tmux,
-                    None,
                     Some(584_533),
                     Some(ProviderKind::Codex),
                     None,

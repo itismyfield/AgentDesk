@@ -1,10 +1,6 @@
 use crate::services::claude_tui::guarded_outcome::{self, OwnedWarmOutcome, SubmissionError};
 use crate::services::process::reaping::CommandReapExt;
-#[cfg(unix)]
-use crate::services::session_host::{self, resolve_session_temp_path, session_temp_path};
 pub mod capability_probe;
-mod process_session_launch;
-use process_session_launch::execute_streaming_local_process;
 mod headless_launch;
 
 #[cfg(unix)]
@@ -23,8 +19,7 @@ use std::time::Duration;
 use crate::services::agent_protocol::{RuntimeHandoff, StreamMessage, is_valid_session_id};
 use crate::services::claude_command::ClaudeCommandBuilder;
 use crate::services::claude_compact_context::{
-    append_auto_compact_window_shell_env, apply_auto_compact_window_to_command,
-    configured_launch_auto_compact_window,
+    apply_auto_compact_window_to_command, configured_launch_auto_compact_window,
 };
 #[cfg(unix)]
 use crate::services::claude_tui::hosting::{
@@ -40,24 +35,16 @@ use crate::services::provider::restart_report_env::{
 use crate::services::provider::session_prompt;
 use crate::services::provider::{
     CancelToken, ProviderKind, ReadOutputResult, SessionProbe, cancel_requested,
-    cancel_token_claude_interrupt::{
-        observe_claude_wrapper_followup, submit_claude_wrapper_followup,
-    },
-    fold_read_output_result, register_child_pid, spawn_cancel_watchdog,
+    register_child_pid, spawn_cancel_watchdog,
 };
 use crate::services::provider_hosting::ProviderSessionDriver;
 #[cfg(unix)]
 use crate::services::session_backend::read_claude_tui_output_file_until_result_with_harvest as read_output_file_until_result_with_harvest;
 use crate::services::session_backend::{
-    ReadHarvestStats, StreamLineState, emit_status_events_from_stream_json,
-    insert_process_session_and_mark_active_turn, mark_process_session_active_turn,
-    observe_stream_context, parse_assistant_extra_tool_uses, parse_stream_message_with_state,
-    process_session_available_for_followup, process_session_probe, read_output_file_until_result,
-    remove_process_session, send_process_session_input, terminate_process_handle,
+    ReadHarvestStats, StreamLineState, emit_status_events_from_stream_json, observe_stream_context,
+    parse_assistant_extra_tool_uses, parse_stream_message_with_state,
 };
 mod active_usage;
-#[cfg(unix)]
-mod backend_routing;
 #[cfg(test)]
 mod c1_teardown_tests;
 #[cfg(unix)]
@@ -74,17 +61,10 @@ pub mod host_gate;
 pub mod session_handoff;
 mod stream_result;
 use self::active_usage::{AssistantUsageState, observe_assistant_usage};
-#[cfg(unix)]
-use self::backend_routing::{
-    LocalTmuxStartupPlan, classify_local_tmux_startup_plan, cleanup_process_backend_before_tmux,
-    prepare_tmux_backend_after_refused_process_demotion, process_backend_demotion_guard_liveness,
-    should_preserve_live_reused_provider_session, should_refuse_process_backend_demotion,
-};
 use crate::services::provider_teardown::TeardownClearance;
 #[cfg(unix)]
 use crate::services::{
     provider_teardown::teardown_tmux, session_host::legacy_collapse::tmux_live_pane_bool,
-    tmux_diagnostics::should_recreate_session_after_followup_fifo_error,
 };
 
 #[cfg(unix)]
@@ -179,78 +159,6 @@ pub(crate) fn append_claude_mcp_config_arg(args: &mut Vec<String>, dispatch_type
 fn apply_headless_launch_env(command: &mut Command, effort: LaunchEffort<'_>) {
     effort.apply_command_env(command);
     apply_auto_compact_window_to_command(command, configured_launch_auto_compact_window());
-}
-
-fn build_tmux_launch_env_lines(
-    exec_path: Option<&str>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    auto_compact_window: Option<u64>,
-) -> String {
-    let mut env_lines = String::from("unset CLAUDECODE\nunset AGENTDESK_BINDING_CONTEXT\n");
-    if let Some(exec_path) = exec_path {
-        env_lines.push_str(&format!(
-            "export PATH='{}'\n",
-            exec_path.replace('\'', "'\\''")
-        ));
-    }
-    if let Ok(root_dir) = std::env::var("AGENTDESK_ROOT_DIR") {
-        let trimmed = root_dir.trim();
-        if !trimmed.is_empty() {
-            env_lines.push_str(&format!(
-                "export AGENTDESK_ROOT_DIR='{}'\n",
-                trimmed.replace('\'', "'\\''")
-            ));
-        }
-    }
-    if let Some(channel_id) = report_channel_id {
-        env_lines.push_str(&format!(
-            "export {}={}\n",
-            RESTART_REPORT_CHANNEL_ENV, channel_id
-        ));
-    }
-    if let Some(provider) = report_provider {
-        env_lines.push_str(&format!(
-            "export {}={}\n",
-            RESTART_REPORT_PROVIDER_ENV,
-            provider.as_str()
-        ));
-    }
-    // Compact-window overlay (#4591): fence off any inherited absolute window
-    // and export the freshly resolved one when present.
-    append_auto_compact_window_shell_env(&mut env_lines, auto_compact_window);
-
-    env_lines
-}
-
-#[cfg(test)]
-mod launch_env_tests {
-    #[cfg(unix)]
-    #[test]
-    fn binding_context_t3b_wrapper_clears_inherited_context() {
-        use crate::services::tui_prompt_dedupe::binding_context::tests::*;
-        let (_root, _env) = fixture();
-        child_context(
-            &super::build_tmux_launch_env_lines(None, None, None, None),
-            None,
-        );
-    }
-
-    use super::build_tmux_launch_env_lines;
-
-    #[test]
-    fn launch_env_exports_absolute_compact_window_behind_its_isolation_fence() {
-        let enabled = build_tmux_launch_env_lines(None, None, None, Some(700_000));
-        assert!(enabled.contains("export CLAUDE_CODE_AUTO_COMPACT_WINDOW=700000\n"));
-
-        let disabled = build_tmux_launch_env_lines(None, None, None, None);
-        assert!(disabled.contains("unset CLAUDE_CODE_AUTO_COMPACT_WINDOW\n"));
-        assert!(!disabled.contains("export CLAUDE_CODE_AUTO_COMPACT_WINDOW="));
-        assert!(enabled.contains("unset CLAUDE_CODE_AUTO_COMPACT_WINDOW\n"));
-        assert!(!enabled.contains("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"));
-        assert!(!enabled.contains("CLAUDE_CODE_EXTENDED_CACHE_TTL"));
-        assert!(!disabled.contains("CLAUDE_CODE_EXTENDED_CACHE_TTL"));
-    }
 }
 
 #[cfg(unix)]
@@ -618,120 +526,37 @@ pub fn execute_command_streaming(
         args.push(sid.to_string());
     }
 
-    // Session execution path: wrap Claude in a managed session
     if let Some(tmux_name) = tmux_session_name {
         #[cfg(unix)]
-        let tmux_available = is_tmux_available();
-        #[cfg(unix)]
+        if entrypoint_supports_tui_hosting
+            && session_selection.driver == ProviderSessionDriver::TuiHosting
+            && let Some(hook_endpoint) =
+                crate::services::claude_tui::hook_server::current_hook_endpoint()
         {
-            if tmux_available && session_selection.driver == ProviderSessionDriver::TuiHosting {
-                if let Some(hook_endpoint) =
-                    crate::services::claude_tui::hook_server::current_hook_endpoint()
-                {
-                    cleanup_process_backend_before_tmux(tmux_name);
-                    debug_log(&format!("Claude TUI hosting session: {}", tmux_name));
-                    let launch = crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
-                        model: model_override,
-                        fast_mode: fast_mode_enabled,
-                        effort,
-                        ..Default::default()
-                    };
-                    return execute_streaming_local_tui_tmux(
-                        prompt,
-                        session_id,
-                        working_dir,
-                        sender,
-                        cancel_token,
-                        tmux_name,
-                        teardown,
-                        report_channel_id,
-                        Default::default(),
-                        launch,
-                        effective_prompt,
-                        hook_endpoint,
-                    );
-                }
-                tracing::warn!(
-                    tmux_session_name = tmux_name,
-                    "claude tui_hosting requested but hook endpoint is unavailable; falling back to legacy prompt driver"
-                );
-            }
-        }
-
-        crate::services::claude_tui::submission_fence::before_first_payload()?;
-        args.push("--input-format".to_string());
-        args.push("stream-json".to_string());
-
-        #[cfg(unix)]
-        {
-            if tmux_available {
-                // Local with tmux → TmuxBackend (existing path)
-                cleanup_process_backend_before_tmux(tmux_name);
-                debug_log(&format!("TmuxBackend session: {}", tmux_name));
-                return execute_streaming_local_tmux(
-                    &args,
-                    prompt,
-                    session_id,
-                    working_dir,
-                    sender,
-                    cancel_token,
-                    tmux_name,
-                    teardown,
-                    report_channel_id,
-                    report_provider,
-                    launch_effort,
-                );
-            } else {
-                let (tmux_missing, pane_liveness) =
-                    process_backend_demotion_guard_liveness(Some(tmux_name));
-                if should_refuse_process_backend_demotion(
-                    tmux_available,
-                    tmux_missing,
-                    pane_liveness,
-                ) {
-                    prepare_tmux_backend_after_refused_process_demotion(tmux_name, pane_liveness);
-                    return execute_streaming_local_tmux(
-                        &args,
-                        prompt,
-                        session_id,
-                        working_dir,
-                        sender,
-                        cancel_token,
-                        tmux_name,
-                        teardown,
-                        report_channel_id,
-                        report_provider,
-                        launch_effort,
-                    );
-                }
-                // Local without tmux → ProcessBackend (new path)
-                debug_log(&format!("ProcessBackend session (no tmux): {}", tmux_name));
-                return execute_streaming_local_process(
-                    &args,
-                    prompt,
-                    working_dir,
-                    sender,
-                    cancel_token,
-                    tmux_name,
-                    launch_effort,
-                );
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = teardown;
-            // No tmux on non-Unix — fall through to ProcessBackend
-            debug_log(&format!("ProcessBackend session (non-unix): {}", tmux_name));
-            return execute_streaming_local_process(
-                &args,
+            debug_log(&format!("Claude TUI hosting session: {}", tmux_name));
+            let launch = crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
+                model: model_override,
+                fast_mode: fast_mode_enabled,
+                effort,
+                ..Default::default()
+            };
+            return execute_streaming_local_tui_tmux(
                 prompt,
+                session_id,
                 working_dir,
                 sender,
                 cancel_token,
                 tmux_name,
-                launch_effort,
+                teardown,
+                report_channel_id,
+                Default::default(),
+                launch,
+                effective_prompt,
+                hook_endpoint,
             );
         }
+        let _ = teardown;
+        return Err(session_selection.managed_refusal(tmux_name));
     }
 
     let (claude_bin, resolution) = resolve_claude_binary().map_err(|error| {
@@ -1578,21 +1403,6 @@ pub fn is_tmux_available() -> bool {
 }
 
 #[cfg(unix)]
-fn emit_fresh_session_watcher_handoff(
-    sender: &Sender<StreamMessage>,
-    output_path: String,
-    input_fifo_path: String,
-    tmux_session_name: &str,
-) {
-    let _ = sender.send(StreamMessage::TmuxReady {
-        output_path,
-        input_fifo_path,
-        tmux_session_name: tmux_session_name.to_string(),
-        last_offset: 0,
-    });
-}
-
-#[cfg(unix)]
 fn claude_tui_fresh_turn_start_offset(transcript_path: &std::path::Path) -> u64 {
     std::fs::metadata(transcript_path)
         .map(|meta| meta.len())
@@ -2258,640 +2068,10 @@ mod claude_tui_ready_probe_tests {
     }
 }
 
-/// Execute Claude inside a local tmux session with bidirectional input.
-///
-/// If a tmux session with this name already exists, sends the prompt as a
-/// follow-up message to the running Claude process. Otherwise creates a new session.
-///
-/// Communication:
-/// - Output: wrapper appends JSON lines to a file; parent reads with polling
-/// - Input (Discord→Claude): parent writes stream-json to INPUT_FIFO
-/// - Input (terminal→Claude): wrapper reads stdin directly
-#[cfg(unix)]
-#[allow(clippy::too_many_arguments)]
-fn execute_streaming_local_tmux(
-    args: &[String],
-    prompt: &str,
-    session_id: Option<&str>,
-    working_dir: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-    teardown: Option<&TeardownClearance>,
-    report_channel_id: Option<u64>,
-    report_provider: Option<ProviderKind>,
-    launch_effort: LaunchEffort<'_>,
-) -> Result<(), String> {
-    host_gate::tmux_turn_admitted(tmux_session_name)?;
-    let publisher_observation =
-        crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
-            tmux_session_name,
-        )?;
-    debug_log(&format!(
-        "=== execute_streaming_local_tmux START: {} ===",
-        tmux_session_name
-    ));
-
-    let auth_overlay = crate::services::discord::org_schema::overlay_from_tmux_session(
-        ProviderKind::Claude,
-        tmux_session_name,
-    )?;
-    let auth_env_lines =
-        crate::services::provider_auth_profile::overlay_shell_env_lines(&auth_overlay)?;
-    let session_exists = host_gate::session_exists(tmux_session_name)?;
-    let profile_matches = crate::services::tmux_common::tmux_session_auth_profile_matches(
-        tmux_session_name,
-        &auth_overlay.profile_id,
-    );
-    // A provider session id is account-scoped.  When a named auth profile
-    // replaces a warm tmux wrapper, never pass the old account's `--resume`
-    // token into the fresh process.
-    let fresh_args;
-    let args = if profile_matches {
-        args
-    } else {
-        fresh_args = crate::services::claude_command::without_resume_arg(args);
-        &fresh_args
-    };
-    let output_path = session_temp_path(tmux_session_name, "jsonl");
-    let input_fifo_path = session_temp_path(tmux_session_name, "input");
-    let prompt_path = session_temp_path(tmux_session_name, "prompt");
-    let owner_path = tmux_owner_path(tmux_session_name);
-
-    // Check if tmux session already exists (follow-up to running session).
-    // `resolve_session_temp_path` accepts either the new persistent location
-    // (under `runtime_root()/runtime/sessions/`) or the legacy `/tmp/` path
-    // that older wrappers still hold open fds to — so a dcserver restart
-    // that lost its /tmp files does not invalidate a still-alive tmux pane.
-    let has_live_pane = host_gate::live_pane(tmux_session_name, session_exists)? && profile_matches;
-    let resolved_output = resolve_session_temp_path(tmux_session_name, "jsonl");
-    let resolved_input = resolve_session_temp_path(tmux_session_name, "input");
-    // Resume id selected for this turn (`--resume <sid>` was pushed by the
-    // caller when `session_id` is a valid id). Used to recognise a live pane
-    // that was deliberately reused for provider-session continuity.
-    let resume_session_id = profile_matches
-        .then_some(session_id)
-        .flatten()
-        .filter(|sid| is_valid_session_id(sid));
-    let startup_plan = classify_local_tmux_startup_plan(
-        session_exists,
-        has_live_pane,
-        resolved_output.is_some(),
-        resolved_input.is_some(),
-    );
-
-    if startup_plan == LocalTmuxStartupPlan::WarmFollowup {
-        // Use the resolved paths (which may be the legacy /tmp path) for the
-        // follow-up so we read the jsonl the live wrapper actually writes.
-        let output_path = resolved_output
-            .clone()
-            .unwrap_or_else(|| output_path.clone());
-        let input_fifo_path = resolved_input
-            .clone()
-            .unwrap_or_else(|| input_fifo_path.clone());
-        debug_log("Existing tmux session found — sending follow-up message");
-        let followup = send_followup_to_tmux(
-            prompt,
-            &output_path,
-            &input_fifo_path,
-            sender.clone(),
-            cancel_token.clone(),
-            tmux_session_name,
-        );
-        let followup = match followup {
-            Ok(value) => value,
-            Err(error) => {
-                log_producer_exit(
-                    "warm_followup_error",
-                    None,
-                    report_channel_id,
-                    0,
-                    serde_json::json!({
-                        "tmux_session_name": tmux_session_name,
-                        "error_truncated": error.chars().take(200).collect::<String>(),
-                    }),
-                );
-                return Err(error);
-            }
-        };
-        match followup {
-            ClaudeFollowupResult::Delivered => {
-                log_producer_exit(
-                    "warm_followup_delivered",
-                    None,
-                    report_channel_id,
-                    0,
-                    serde_json::json!({
-                        "tmux_session_name": tmux_session_name,
-                    }),
-                );
-                return Ok(());
-            }
-            ClaudeFollowupResult::RecreateSession { error } => {
-                log_producer_exit(
-                    "warm_followup_recreate",
-                    None,
-                    report_channel_id,
-                    0,
-                    serde_json::json!({
-                        "tmux_session_name": tmux_session_name,
-                        "error_truncated": error.chars().take(200).collect::<String>(),
-                    }),
-                );
-                debug_log(&format!("Follow-up failed, recreating session: {}", error));
-                let reason = format!("followup failed, recreating: {error}");
-                let code = "followup_failed_recreate";
-                teardown_tmux(
-                    teardown,
-                    tmux_session_name,
-                    "claude_provider",
-                    code,
-                    &reason,
-                )?;
-                // Fall through to new session creation below
-            }
-            ClaudeFollowupResult::FinalizeWithNotice { error, notice } => {
-                debug_log(&format!(
-                    "Follow-up streamed partial output before session death — suppressing replay: {}",
-                    error
-                ));
-                let reason = format!("partial follow-up output already delivered: {error}");
-                let code = "followup_partial_output_no_replay";
-                // A kept session stays up; the notice and `Ok` still finish the turn.
-                let _ = teardown_tmux(
-                    teardown,
-                    tmux_session_name,
-                    "claude_provider",
-                    code,
-                    &reason,
-                );
-                emit_followup_restart_suppressed_notice(&sender, &notice);
-                log_producer_exit(
-                    "warm_followup_finalize_notice",
-                    None,
-                    report_channel_id,
-                    0,
-                    serde_json::json!({
-                        "tmux_session_name": tmux_session_name,
-                        "error_truncated": error.chars().take(200).collect::<String>(),
-                    }),
-                );
-                return Ok(());
-            }
-        }
-    } else if startup_plan == LocalTmuxStartupPlan::RecreateStaleSession
-        && should_preserve_live_reused_provider_session(resume_session_id, has_live_pane)
-    {
-        // Parity with the Codex guard: refuse to
-        // kill a still-live pane that was deliberately selected for provider-
-        // session reuse just because its wrapper I/O files are momentarily
-        // missing (e.g. a dcserver restart lost /tmp, or runtime files were GC'd).
-        // The classifier still labels this `RecreateStaleSession`, but a live
-        // pane carrying an active `--resume` conversation must be preserved, not
-        // recreated. Fail safely with an operator-visible message instead.
-        tracing::warn!(
-            tmux_session_name,
-            session_id = resume_session_id.unwrap_or_default(),
-            output_path_present = resolved_output.is_some(),
-            input_path_present = resolved_input.is_some(),
-            "refusing to kill live Claude tmux selected for provider-session reuse"
-        );
-        return Err(format!(
-            "live Claude tmux session {tmux_session_name} was selected for reuse but wrapper I/O is unavailable; refusing stale cleanup/recreate"
-        ));
-    } else if startup_plan == LocalTmuxStartupPlan::RecreateStaleSession {
-        debug_log("Stale tmux session found — recreating");
-        let reason = "stale local session cleanup before recreate";
-        teardown_tmux(
-            teardown,
-            tmux_session_name,
-            "claude_provider",
-            "stale_session_recreate",
-            reason,
-        )?;
-    }
-
-    // === Create new tmux session ===
-    debug_log("No existing tmux session — creating new one");
-
-    if let Some(ref token) = cancel_token {
-        token.bind_claude_tmux_session(tmux_session_name);
-    }
-
-    // Clean up any leftover files in both persistent and legacy locations.
-    let fence = publisher_observation.acquire()?;
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
-        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
-    }
-    crate::services::tmux_common::cleanup_session_temp_files_under_fence(
-        &fence,
-        tmux_session_name,
-    )?;
-
-    let prepared =
-        crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::prepare(
-            "claude",
-            tmux_session_name,
-            report_channel_id,
-            resume_session_id,
-            resume_session_id.is_some(),
-        )?;
-
-    // Create output file (empty)
-    std::fs::write(&output_path, "").map_err(|e| format!("Failed to create output file: {}", e))?;
-
-    // Create input FIFO
-    let mkfifo = Command::new("mkfifo")
-        .arg(&input_fifo_path)
-        .output()
-        .map_err(|e| format!("Failed to create input FIFO: {}", e))?;
-    if !mkfifo.status.success() {
-        let _ = std::fs::remove_file(&output_path);
-        return Err(format!(
-            "mkfifo failed: {}",
-            String::from_utf8_lossy(&mkfifo.stderr)
-        ));
-    }
-
-    // Write prompt to temp file
-    std::fs::write(&prompt_path, prompt)
-        .map_err(|e| format!("Failed to write prompt file: {}", e))?;
-    write_tmux_owner_marker(tmux_session_name)?;
-    crate::services::tmux_common::write_tmux_runtime_kind_marker_under_fence(
-        &fence,
-        tmux_session_name,
-        crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper,
-    )?;
-
-    // Get paths
-    let exe =
-        std::env::current_exe().map_err(|e| format!("Failed to get executable path: {}", e))?;
-    #[cfg(any(test, feature = "test-support"))]
-    let exe = std::env::var_os("ADK_TEST_PROCESS_WRAPPER_EXE")
-        .map(std::path::PathBuf::from)
-        .unwrap_or(exe);
-    let (claude_bin, resolution) = resolve_claude_binary()?;
-
-    // Build wrapper command via script file to avoid tmux "command too long" errors.
-    // The system prompt in --append-system-prompt can be thousands of chars, exceeding
-    // tmux's command buffer limit when passed as a direct argument.
-    let escaped_args: Vec<String> = args.iter().map(|a| shell_escape(a)).collect();
-    let script_path = session_temp_path(tmux_session_name, "sh");
-
-    let mut env_lines = build_tmux_launch_env_lines(
-        resolution.exec_path.as_deref(),
-        report_channel_id,
-        report_provider,
-        configured_launch_auto_compact_window(),
-    );
-    env_lines.push_str(&auth_env_lines);
-    env_lines.push_str(&prepared.env_lines());
-    launch_effort.append_shell_env(&mut env_lines);
-
-    let mut escaped_claude_bin = String::new();
-    claude_bin.append_shell_escaped_to(&mut escaped_claude_bin);
-    let script_content = format!(
-        "#!/bin/bash\n\
-        {env}\
-        exec {exe} tmux-wrapper \\\n  \
-        --output-file {output} \\\n  \
-        --input-fifo {input_fifo} \\\n  \
-        --prompt-file {prompt} \\\n  \
-        --cwd {wd} \\\n  \
-        -- {claude_bin} {claude_args}\n",
-        env = env_lines,
-        exe = shell_escape(&exe.display().to_string()),
-        output = shell_escape(&output_path),
-        input_fifo = shell_escape(&input_fifo_path),
-        prompt = shell_escape(&prompt_path),
-        wd = shell_escape(working_dir),
-        claude_bin = escaped_claude_bin,
-        claude_args = escaped_args.join(" "),
-    );
-
-    std::fs::write(&script_path, &script_content)
-        .map_err(|e| format!("Failed to write launch script: {}", e))?;
-
-    debug_log(&format!(
-        "Launch script written to {} ({} bytes)",
-        script_path,
-        script_content.len()
-    ));
-
-    // Launch tmux session with script file (avoids command length limits)
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    let mut identity = prepared.tmux_identity()?;
-    identity.name_kind = "wrapper".into();
-    let tmux_result = crate::services::platform::tmux::create_session_with_identity(
-        tmux_session_name,
-        Some(working_dir),
-        &format!("bash {}", shell_escape(&script_path)),
-        &identity,
-    )?;
-
-    if !tmux_result.status.success() {
-        let stderr = String::from_utf8_lossy(&tmux_result.stderr);
-        let _ = std::fs::remove_file(&output_path);
-        let _ = std::fs::remove_file(&input_fifo_path);
-        let _ = std::fs::remove_file(&prompt_path);
-        let _ = std::fs::remove_file(&owner_path);
-        let _ = std::fs::remove_file(&script_path);
-        return Err(format!("tmux error: {}", stderr));
-    }
-
-    crate::services::tmux_common::write_tmux_session_auth_profile(
-        tmux_session_name,
-        &auth_overlay.profile_id,
-    )?;
-
-    // Keep tmux session alive after process exits for post-mortem analysis
-    crate::services::platform::tmux::set_option(tmux_session_name, "remain-on-exit", "on");
-
-    fence.validate_tmux_publisher(tmux_session_name)?;
-    // A wrapper publication failure stays held; completion receives only published evidence.
-    let stamped = crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
-        tmux_session_name,
-        Some(&prepared),
-    )
-    .map_err(|error| format!("Held(marker_publication_failed): {error}"))?;
-    prepared.finish_spawn(Ok(stamped))?;
-
-    drop(fence);
-    session_prompt::claude_args(args);
-    emit_fresh_session_watcher_handoff(&sender, output_path, input_fifo_path, tmux_session_name);
-    log_producer_exit(
-        "fresh_session_watcher_owned_handoff",
-        None,
-        report_channel_id,
-        0,
-        serde_json::json!({
-            "tmux_session_name": tmux_session_name,
-        }),
-    );
-    Ok(())
-}
-
-/// Send a follow-up message to an existing tmux Claude session.
-///
-/// Returns `RecreateSession` only when the follow-up failed before any new
-/// output was delivered. If partial output already streamed and the session
-/// then dies, the caller is asked to finalize the turn with an explicit notice
-/// instead of replaying the prompt from scratch.
-#[cfg(unix)]
-fn send_followup_to_tmux(
-    prompt: &str,
-    output_path: &str,
-    input_fifo_path: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    tmux_session_name: &str,
-) -> Result<ClaudeFollowupResult, String> {
-    debug_log(&format!(
-        "=== send_followup_to_tmux: {} ===",
-        tmux_session_name
-    ));
-
-    // Get current output file size (we'll read from this offset)
-    let start_offset = std::fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
-
-    debug_log(&format!("Output file offset: {}", start_offset));
-
-    // Format prompt as stream-json
-    let msg = serde_json::json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": prompt
-        }
-    });
-
-    // Publish before the prompt is reachable; mark only after a successful flush.
-    let write_result =
-        submit_claude_wrapper_followup(cancel_token.as_deref(), tmux_session_name, || {
-            session_host::TmuxHost
-                .submit_wrapper_frame(
-                    input_fifo_path,
-                    session_host::WrapperFrame::Line(&msg),
-                    false,
-                )
-                .into_wrapper()
-        });
-
-    if let Err(e) = write_result {
-        if should_recreate_session_after_followup_fifo_error(&e) {
-            debug_log(&format!("FIFO error triggers session recreation: {}", e));
-            return Ok(ClaudeFollowupResult::RecreateSession { error: e });
-        }
-        return Err(e);
-    }
-
-    debug_log("Follow-up message sent to input FIFO");
-
-    // Read output file from the offset
-    let read_result = observe_claude_wrapper_followup(cancel_token.as_deref(), || {
-        read_output_file_until_result(
-            output_path,
-            start_offset,
-            sender.clone(),
-            cancel_token.clone(),
-            host_gate::tmux_wrapper_poll_probe(tmux_session_name),
-        )
-    })?;
-
-    let outcome = classify_followup_result(
-        read_result,
-        start_offset,
-        "session died during follow-up output reading",
-    );
-    if matches!(outcome, ClaudeFollowupResult::Delivered) {
-        let current_offset = std::fs::metadata(output_path)
-            .map(|meta| meta.len())
-            .unwrap_or(start_offset);
-        let _ = sender.send(StreamMessage::TmuxReady {
-            output_path: output_path.to_string(),
-            input_fifo_path: input_fifo_path.to_string(),
-            tmux_session_name: tmux_session_name.to_string(),
-            last_offset: current_offset,
-        });
-    } else if matches!(outcome, ClaudeFollowupResult::RecreateSession { .. }) {
-        debug_log("tmux session died during follow-up before new output — requesting recreation");
-    } else {
-        debug_log("tmux session died after streaming partial follow-up output — suppress replay");
-    }
-    Ok(outcome)
-}
-
-/// Send a follow-up message to an existing ProcessBackend session.
-fn send_followup_to_process(
-    prompt: &str,
-    output_path: &str,
-    session_name: &str,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-) -> Result<ClaudeFollowupResult, String> {
-    use crate::services::tmux_diagnostics::should_recreate_session_after_stdin_error;
-
-    debug_log(&format!(
-        "=== send_followup_to_process: {} ===",
-        session_name
-    ));
-
-    let start_offset = std::fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
-
-    // Format and send via stdin pipe
-    let msg = serde_json::json!({
-        "type": "user",
-        "message": {
-            "role": "user",
-            "content": prompt
-        }
-    });
-
-    let active_turn = mark_process_session_active_turn(session_name);
-    if let Err(e) =
-        send_process_session_input(session_name, &msg.to_string(), cancel_token.as_deref())
-    {
-        if should_recreate_session_after_stdin_error(&e) {
-            debug_log(&format!(
-                "stdin pipe error triggers session recreation: {}",
-                e
-            ));
-            return Ok(ClaudeFollowupResult::RecreateSession { error: e });
-        }
-        return Err(e);
-    }
-
-    let read_result = read_output_file_until_result(
-        output_path,
-        start_offset,
-        sender.clone(),
-        cancel_token,
-        process_session_probe(session_name),
-    )?;
-    drop(active_turn);
-
-    let outcome = classify_followup_result(
-        read_result,
-        start_offset,
-        "process died during follow-up output reading",
-    );
-    if matches!(outcome, ClaudeFollowupResult::Delivered) {
-        let current_offset = std::fs::metadata(output_path)
-            .map(|meta| meta.len())
-            .unwrap_or(start_offset);
-        let _ = sender.send(StreamMessage::ProcessReady {
-            output_path: output_path.to_string(),
-            session_name: session_name.to_string(),
-            last_offset: current_offset,
-        });
-    } else if matches!(outcome, ClaudeFollowupResult::RecreateSession { .. }) {
-        debug_log(
-            "process session died during follow-up before new output — requesting recreation",
-        );
-        remove_process_session(session_name);
-    } else {
-        debug_log(
-            "process session died after streaming partial follow-up output — suppress replay",
-        );
-        remove_process_session(session_name);
-    }
-    Ok(outcome)
-}
-
 #[cfg(all(test, unix))]
 mod local_tmux_lifecycle_tests {
     use super::*;
-
-    #[test]
-    fn live_reused_provider_session_is_preserved_when_wrapper_io_is_missing() {
-        // Parity with codex.rs: a live pane selected for reuse (valid,
-        // non-empty resume id) must be preserved even though the classifier
-        // labels it RecreateStaleSession because its wrapper I/O files are gone.
-        assert!(should_preserve_live_reused_provider_session(
-            Some("claude-session-1"),
-            true,
-        ));
-        // A genuinely dead pane (no live pane) is still recreated, even with a
-        // resume id — preservation must never over-protect a stale session.
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("claude-session-1"),
-            false,
-        ));
-        // A live pane that was NOT selected for reuse (no/blank resume id) has
-        // no conversation to protect, so the normal recreate path applies.
-        assert!(!should_preserve_live_reused_provider_session(None, true));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some("  "),
-            true
-        ));
-        assert!(!should_preserve_live_reused_provider_session(
-            Some(""),
-            true
-        ));
-    }
-
-    #[test]
-    fn issue_4113_cached_missing_probe_error_allows_process_fallback() {
-        let (tmux_missing, pane_liveness) =
-            backend_routing::process_backend_demotion_guard_liveness_from_cached_missing(
-                true,
-                Some("claude-existing-session"),
-                |_| crate::services::platform::tmux::PaneLiveness::ProbeError,
-            );
-
-        assert!(tmux_missing);
-        assert_eq!(
-            pane_liveness,
-            crate::services::platform::tmux::PaneLiveness::ProbeError
-        );
-        assert!(!should_refuse_process_backend_demotion(
-            false,
-            tmux_missing,
-            pane_liveness,
-        ));
-    }
-
-    #[test]
-    fn issue_4113_active_process_wrapper_is_reaped_by_terminal_completion_after_tmux_skip() {
-        let session_name = format!("claude-tmux-return-cleanup-{}", uuid::Uuid::new_v4());
-        let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        crate::services::session_backend::insert_process_session(
-            session_name.clone(),
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 4113,
-                alive: alive.clone(),
-            },
-        );
-        let active_turn =
-            crate::services::session_backend::mark_process_session_active_turn(&session_name);
-
-        assert!(crate::services::session_backend::process_session_is_alive(
-            &session_name
-        ));
-        assert!(!cleanup_process_backend_before_tmux(&session_name));
-
-        assert!(alive.load(std::sync::atomic::Ordering::Relaxed));
-        assert!(crate::services::session_backend::process_session_is_alive(
-            &session_name
-        ));
-
-        alive.store(false, std::sync::atomic::Ordering::Relaxed);
-        fold_read_output_result(
-            ReadOutputResult::SessionDied { offset: 0 },
-            |_| panic!("terminal death path must not emit ProcessReady"),
-            |_| {
-                crate::services::session_backend::remove_process_session(&session_name);
-            },
-        );
-        drop(active_turn);
-        assert_eq!(
-            crate::services::session_backend::process_session_pid(&session_name),
-            None,
-            "terminal completion must remove the process wrapper registry entry"
-        );
-        assert!(!cleanup_process_backend_before_tmux(&session_name));
-    }
+    use crate::services::session_backend::read_output_file_until_result;
 
     #[test]
     fn claude_tui_runtime_binding_recovers_resume_transcript_when_cwd_lookup_missed() {
@@ -3256,36 +2436,6 @@ mod local_tmux_lifecycle_tests {
             "claude tui blocked on MCP server authentication: the Claude Code cold-boot welcome screen is waiting on MCP server authentication and is silently dropping prompt submissions; run /mcp in tmux session 'AgentDesk-ch-ad' to authenticate the server, then resend",
             1
         ));
-    }
-
-    #[test]
-    fn fresh_session_watcher_handoff_starts_at_jsonl_offset_zero() {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        emit_fresh_session_watcher_handoff(
-            &sender,
-            "/tmp/session.jsonl".to_string(),
-            "/tmp/session.input".to_string(),
-            "claude-test",
-        );
-
-        let message = receiver.recv().unwrap();
-        match message {
-            StreamMessage::TmuxReady {
-                output_path,
-                input_fifo_path,
-                tmux_session_name,
-                last_offset,
-            } => {
-                assert_eq!(output_path, "/tmp/session.jsonl");
-                assert_eq!(input_fifo_path, "/tmp/session.input");
-                assert_eq!(tmux_session_name, "claude-test");
-                assert_eq!(
-                    last_offset, 0,
-                    "fresh cold-start watcher must consume JSONL from the beginning"
-                );
-            }
-            other => panic!("expected TmuxReady, got {other:?}"),
-        }
     }
 
     #[test]

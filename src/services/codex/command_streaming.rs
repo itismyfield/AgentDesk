@@ -37,7 +37,7 @@ pub fn execute_command_streaming_observed(
         cancel_token,
         remote_profile,
         tmux_session_name,
-        teardown,
+        teardown: _,
         report_channel_id,
         report_provider,
         model,
@@ -104,103 +104,57 @@ pub fn execute_command_streaming_observed(
 
     if let Some(tmux_name) = tmux_session_name {
         #[cfg(unix)]
-        if claude::is_tmux_available() {
-            if session_selection.driver
+        if entrypoint_supports_tui_hosting
+            && session_selection.driver
                 == crate::services::provider_hosting::ProviderSessionDriver::TuiHosting
-            {
-                log_codex_runtime_kind(
-                    "codex.execute_command_streaming",
-                    CodexRuntimeKind::DirectTui,
-                );
-                if observation.is_none() {
-                    return execute_streaming_local_tui_tmux(
-                        &prompt,
-                        session_id,
-                        model,
-                        fast_mode_enabled,
-                        effort,
-                        goals_enabled,
-                        working_dir,
-                        sender,
-                        cancel_token,
-                        tmux_name,
-                        teardown,
-                        report_channel_id,
-                        report_provider,
-                        developer_instructions.as_deref(),
-                        readonly_mode,
-                        compact_token_limit,
-                        force_fresh_provider_session,
-                    );
-                }
-                return absence_launch::execute_observed(
-                    absence_launch::LocalTuiTurn {
-                        prompt: &prompt,
-                        session_id,
-                        model,
-                        fast_mode_enabled,
-                        effort,
-                        goals_enabled,
-                        working_dir,
-                        sender,
-                        cancel_token,
-                        tmux_session_name: tmux_name,
-                        teardown,
-                        report_channel_id,
-                        report_provider,
-                        developer_instructions: developer_instructions.as_deref(),
-                        readonly_mode,
-                        compact_token_limit,
-                        force_fresh_provider_session,
-                    },
-                    observation,
-                );
-            }
+        {
             log_codex_runtime_kind(
                 "codex.execute_command_streaming",
-                CodexRuntimeKind::LegacyWrapperFallback,
+                CodexRuntimeKind::DirectTui,
             );
-            return execute_streaming_local_tmux(
-                &prompt,
-                model,
-                fast_mode_enabled,
-                effort,
-                goals_enabled,
-                session_id,
-                working_dir,
-                sender,
-                cancel_token,
-                tmux_name,
-                teardown,
-                report_channel_id,
-                report_provider,
-                developer_instructions.as_deref(),
-                compact_token_limit,
-                force_fresh_provider_session,
+            if observation.is_none() {
+                return execute_streaming_local_tui_tmux(
+                    &prompt,
+                    session_id,
+                    model,
+                    fast_mode_enabled,
+                    effort,
+                    goals_enabled,
+                    working_dir,
+                    sender,
+                    cancel_token,
+                    tmux_name,
+                    report_channel_id,
+                    report_provider,
+                    developer_instructions.as_deref(),
+                    readonly_mode,
+                    compact_token_limit,
+                    force_fresh_provider_session,
+                );
+            }
+            return absence_launch::execute_observed(
+                absence_launch::LocalTuiTurn {
+                    prompt: &prompt,
+                    session_id,
+                    model,
+                    fast_mode_enabled,
+                    effort,
+                    goals_enabled,
+                    working_dir,
+                    sender,
+                    cancel_token,
+                    tmux_session_name: tmux_name,
+                    report_channel_id,
+                    report_provider,
+                    developer_instructions: developer_instructions.as_deref(),
+                    readonly_mode,
+                    compact_token_limit,
+                    force_fresh_provider_session,
+                },
+                observation,
             );
         }
-        #[cfg(not(unix))]
-        let _ = teardown;
-        // ProcessBackend fallback for Codex (no tmux or non-unix)
-        log_codex_runtime_kind(
-            "codex.execute_command_streaming",
-            CodexRuntimeKind::ProcessBackend,
-        );
-        return execute_streaming_local_process_codex(
-            &prompt,
-            model,
-            fast_mode_enabled,
-            effort,
-            goals_enabled,
-            session_id,
-            working_dir,
-            sender,
-            cancel_token,
-            tmux_name,
-            developer_instructions.as_deref(),
-            compact_token_limit,
-            force_fresh_provider_session,
-        );
+        return Err(session_selection.managed_refusal(tmux_name));
     }
 
     log_codex_runtime_kind(

@@ -5,24 +5,20 @@ use crate::services::provider_hosting::RuntimeMode;
 
 /// Inspect every raw runtime, including shadowed providers and channels without usable IDs.
 pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
-    let providers = config
-        .providers
-        .values()
-        .filter_map(|provider| provider.runtime.as_deref().and_then(RuntimeMode::parse));
+    let providers = config.providers.values().filter_map(|p| p.runtime.clone());
     let channels = config
         .agents
         .iter()
         .flat_map(|agent| agent.channels.iter())
-        .filter_map(|(_, channel)| {
-            channel
-                .runtime_mode_raw()
-                .and_then(|raw| RuntimeMode::parse(&raw))
-        });
-    if providers
+        .filter_map(|(_, channel)| channel.runtime_mode_raw());
+    if let Some(raw) = providers
         .chain(channels)
-        .any(|mode| mode == RuntimeMode::Retired)
+        .find(|raw| RuntimeMode::parse(raw) == Some(RuntimeMode::Retired))
     {
-        anyhow::bail!("runtime 'claude-e' was removed — delete it from agentdesk.yaml");
+        anyhow::bail!(
+            "runtime '{}' was removed — delete it from agentdesk.yaml",
+            raw.trim()
+        );
     }
     for agent in &config.agents {
         for (provider, channel) in agent.channels.iter() {
@@ -50,7 +46,7 @@ pub mod test_support {
     use crate::config::{AgentChannel, AgentChannelConfig, AgentDef, Config, ProviderConfig};
     use crate::services::provider_hosting;
 
-    pub const REMOVED: &str = "runtime 'claude-e' was removed — delete it from agentdesk.yaml";
+    pub const REMOVED: &str = "was removed — delete it from agentdesk.yaml";
 
     pub struct ResetHosting;
 
@@ -146,7 +142,7 @@ pub(crate) mod tests {
         let path = dir.path().join("candidate.yaml");
         for channel in [false, true] {
             for legacy in [false, true] {
-                for runtime in [None, Some("pipe"), Some(" TuI "), Some("unknown-runtime")] {
+                for runtime in [None, Some(" TuI "), Some("unknown-runtime")] {
                     let mut config = fixture(runtime, channel, "claude");
                     config
                         .providers
@@ -172,11 +168,7 @@ pub(crate) mod tests {
                             true,
                             Some(42),
                         );
-                    let tui = match runtime {
-                        Some("pipe") => false,
-                        Some(" TuI ") => true,
-                        _ => legacy,
-                    };
+                    let tui = runtime == Some(" TuI ") || legacy;
                     assert_eq!(selection.requested_tui_hosting, tui, "{runtime:?}");
                     assert_eq!(
                         selection.driver,
@@ -187,6 +179,46 @@ pub(crate) mod tests {
                         }
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn strict_load_rejects_pipe_aliases_and_defaults_managed_providers_to_tui() {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _lock = provider_hosting::TEST_CONFIG_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _reset = ResetHosting;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("candidate.yaml");
+        for channel in [false, true] {
+            for raw in ["pipe", " Legacy ", "legacy_prompt", "legacy-prompt"] {
+                write_config(&path, &fixture(Some(raw), channel, "codex"));
+                let error = crate::config::load_from_path(&path).unwrap_err();
+                let expected = format!("runtime '{}' was removed", raw.trim());
+                assert!(format!("{error:#}").contains(&expected), "{error:#}");
+            }
+            for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+                let mut config = fixture(None, channel, provider.as_str());
+                if let Some(agent) = config.agents.first_mut() {
+                    agent.channels.insert(
+                        provider.as_str(),
+                        AgentChannel::Detailed(Box::new(AgentChannelConfig {
+                            id: Some("42".to_owned()),
+                            ..Default::default()
+                        })),
+                    );
+                }
+                write_config(&path, &config);
+                let loaded = crate::config::load_from_path(&path).unwrap();
+                provider_hosting::install_provider_hosting_config(&loaded);
+                let selection = provider_hosting::resolve_provider_session_selection_with_channel(
+                    &provider,
+                    true,
+                    Some(42),
+                );
+                assert_eq!(selection.driver, ProviderSessionDriver::TuiHosting);
             }
         }
     }

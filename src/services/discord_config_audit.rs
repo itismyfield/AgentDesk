@@ -539,7 +539,7 @@ mod config_secret_write_tests {
                 "claude": {"id": "41", "runtime": "tui"},
                 "codex": {"id": "42", "runtime": "tui"},
                 "gemini": {"id": "43"},
-                "claude_pipe": {"id": "44", "provider": "claude", "runtime": "pipe"}
+                "claude_pipe": {"id": "44", "provider": "claude", "tui_hosting": false}
             }}],
             "session_hosts": {"herdr": {"endpoints": {
                 "local": endpoint("mac-mini"), "pinned": endpoint("mac-book")

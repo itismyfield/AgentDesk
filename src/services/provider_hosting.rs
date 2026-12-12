@@ -13,29 +13,23 @@ enum_labels!(
     pub fn as_str(self) -> &'static str
 );
 
-/// Parsed configuration value; retired names never select an execution driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeMode {
-    Pipe,
     Tui,
     Retired,
 }
 
 impl RuntimeMode {
     fn tui_request(self) -> Option<bool> {
-        match self {
-            Self::Pipe => Some(false),
-            Self::Tui => Some(true),
-            Self::Retired => None,
-        }
+        (self == Self::Tui).then_some(true)
     }
 
-    /// Unknown values retain the legacy fallback; removed aliases remain distinguishable.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "pipe" | "legacy" | "legacy_prompt" | "legacy-prompt" => Some(Self::Pipe),
             "tui" | "tui_hosting" | "tui-hosting" => Some(Self::Tui),
-            "claude-e" | "claude_e" => Some(Self::Retired),
+            "pipe" | "legacy" | "legacy_prompt" | "legacy-prompt" | "claude-e" | "claude_e" => {
+                Some(Self::Retired)
+            }
             _ => None,
         }
     }
@@ -50,6 +44,15 @@ pub struct ProviderSessionSelection {
 }
 
 impl ProviderSessionSelection {
+    pub fn managed_refusal(&self, session: &str) -> String {
+        format!(
+            "{} managed session {session} requires the tui runtime (driver={}, reason={})",
+            self.provider_id,
+            self.driver.as_str(),
+            self.fallback_reason.unwrap_or("tui_launch_unavailable")
+        )
+    }
+
     pub fn log_start(&self, entrypoint: &'static str) {
         if let Some(fallback_reason) = self.fallback_reason {
             tracing::info!(
@@ -420,11 +423,11 @@ mod tests {
     };
 
     #[test]
-    fn defaults_request_tui_for_claude_only() {
+    fn defaults_request_tui_for_claude_and_codex() {
         let config = Config::default();
 
         assert!(config.provider_tui_hosting_enabled("claude"));
-        assert!(!config.provider_tui_hosting_enabled("codex"));
+        assert!(config.provider_tui_hosting_enabled("codex"));
         assert!(!config.provider_tui_hosting_enabled("antigravity"));
         assert!(!config.provider_tui_hosting_enabled("gemini"));
         assert!(!config.provider_tui_hosting_enabled("opencode"));
@@ -485,20 +488,6 @@ mod tests {
 
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::TuiHosting);
-        assert_eq!(selection.fallback_reason, None);
-    }
-
-    #[test]
-    fn codex_defaults_to_legacy_prompt_driver() {
-        let _guard = TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        install_provider_hosting_config(&Config::default());
-
-        let selection = resolve_provider_session_selection(&ProviderKind::Codex);
-
-        assert!(!selection.requested_tui_hosting);
-        assert_eq!(selection.driver, ProviderSessionDriver::LegacyPrompt);
         assert_eq!(selection.fallback_reason, None);
     }
 
@@ -622,9 +611,9 @@ mod tests {
 
     #[test]
     fn runtime_mode_parse_accepts_canonical_and_aliases() {
-        assert_eq!(RuntimeMode::parse("pipe"), Some(RuntimeMode::Pipe));
-        assert_eq!(RuntimeMode::parse("Pipe"), Some(RuntimeMode::Pipe));
-        assert_eq!(RuntimeMode::parse("legacy"), Some(RuntimeMode::Pipe));
+        assert_eq!(RuntimeMode::parse("pipe"), Some(RuntimeMode::Retired));
+        assert_eq!(RuntimeMode::parse("Pipe"), Some(RuntimeMode::Retired));
+        assert_eq!(RuntimeMode::parse("legacy"), Some(RuntimeMode::Retired));
         assert_eq!(RuntimeMode::parse("tui"), Some(RuntimeMode::Tui));
         assert_eq!(RuntimeMode::parse("tui_hosting"), Some(RuntimeMode::Tui));
         assert_eq!(RuntimeMode::parse("claude-e"), Some(RuntimeMode::Retired));
@@ -636,31 +625,6 @@ mod tests {
         // warn-and-fallback path, not silent acceptance.
         assert_eq!(RuntimeMode::parse("claudee"), None);
         assert_eq!(RuntimeMode::parse("ClaudeE"), None);
-    }
-
-    #[test]
-    fn provider_runtime_pipe_overrides_tui_hosting_true() {
-        let _guard = TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let mut config = Config::default();
-        config.providers.insert(
-            "claude".to_string(),
-            ProviderConfig {
-                tui_hosting: Some(true),
-                runtime: Some("pipe".to_string()),
-                ..Default::default()
-            },
-        );
-        install_provider_hosting_config(&config);
-
-        let selection = resolve_provider_session_selection(&ProviderKind::Claude);
-
-        assert!(!selection.requested_tui_hosting);
-        assert_eq!(selection.driver, ProviderSessionDriver::LegacyPrompt);
-        assert_eq!(selection.fallback_reason, None);
-
-        install_provider_hosting_config(&Config::default());
     }
 
     #[test]
@@ -684,44 +648,6 @@ mod tests {
         assert!(selection.requested_tui_hosting);
         assert_eq!(selection.driver, ProviderSessionDriver::TuiHosting);
         assert_eq!(selection.fallback_reason, None);
-
-        install_provider_hosting_config(&Config::default());
-    }
-
-    #[test]
-    fn channel_runtime_overrides_provider_runtime() {
-        let _guard = TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let mut config = Config::default();
-        config.providers.insert(
-            "claude".to_string(),
-            ProviderConfig {
-                tui_hosting: Some(true),
-                runtime: Some("tui".to_string()),
-                ..Default::default()
-            },
-        );
-        config.agents.push(test_agent_with_claude_channel_runtime(
-            "1506295332949196840",
-            Some("pipe"),
-        ));
-        install_provider_hosting_config(&config);
-
-        let selected_channel = resolve_provider_session_selection_with_channel(
-            &ProviderKind::Claude,
-            true,
-            Some(1506295332949196840),
-        );
-        assert!(!selected_channel.requested_tui_hosting);
-        assert_eq!(selected_channel.driver, ProviderSessionDriver::LegacyPrompt);
-        assert_eq!(selected_channel.fallback_reason, None);
-
-        // Without channel override, provider-level `runtime: tui` is honoured.
-        let other_channel =
-            resolve_provider_session_selection_with_channel(&ProviderKind::Claude, true, Some(42));
-        assert!(other_channel.requested_tui_hosting);
-        assert_eq!(other_channel.driver, ProviderSessionDriver::TuiHosting);
 
         install_provider_hosting_config(&Config::default());
     }
@@ -754,38 +680,6 @@ mod tests {
     }
 
     #[test]
-    fn any_requested_tui_hosting_provider_runtime_pipe_overrides_channel_tui_hosting_legacy() {
-        // Phase 0 counter-review round 2: a provider with explicit
-        // `runtime: pipe` must suppress the hook endpoint even when a
-        // channel has the legacy `tui_hosting: true` boolean set, because
-        // the resolver would route that channel through LegacyPrompt.
-        // Without this fix the hook predicate and the resolver disagree.
-        let _guard = TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let mut config = Config::default();
-        config.providers.insert(
-            "claude".to_string(),
-            ProviderConfig {
-                tui_hosting: Some(true),
-                runtime: Some("pipe".to_string()),
-                ..Default::default()
-            },
-        );
-        config.agents.push(test_agent_with_claude_channel(
-            "1506295332949196840",
-            Some(true),
-        ));
-
-        // Provider-level `runtime: pipe` wins for every channel that does
-        // not have its own `runtime` set, so no channel will route through
-        // TuiHosting and no hook is required.
-        assert!(!any_requested_tui_hosting_driver_available(&config));
-
-        install_provider_hosting_config(&Config::default());
-    }
-
-    #[test]
     fn any_requested_tui_hosting_channel_runtime_tui_alone_is_enough() {
         // Phase 0 counter-review round 2 (non-blocking suggestion):
         // a single channel with explicit `runtime: tui` must light up the
@@ -808,27 +702,6 @@ mod tests {
         ));
 
         assert!(any_requested_tui_hosting_driver_available(&config));
-
-        install_provider_hosting_config(&Config::default());
-    }
-
-    #[test]
-    fn any_requested_tui_hosting_skips_explicit_runtime_pipe() {
-        let _guard = TEST_CONFIG_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-
-        let mut pipe_config = Config::default();
-        pipe_config.providers.insert(
-            "claude".to_string(),
-            ProviderConfig {
-                tui_hosting: Some(true),
-                runtime: Some("pipe".to_string()),
-                ..Default::default()
-            },
-        );
-        // Other providers default to no TUI, so this should be false overall.
-        assert!(!any_requested_tui_hosting_driver_available(&pipe_config));
 
         install_provider_hosting_config(&Config::default());
     }
@@ -867,7 +740,7 @@ mod tests {
         for (provider_runtime, channel_runtime, legacy, expected) in [
             (Some("claude-e"), None, true, true),
             (Some(" CLAUDE_E "), None, false, false),
-            (Some("pipe"), Some("claude-e"), true, false),
+            (Some("pipe"), Some("claude-e"), true, true),
             (Some("claude_e"), Some("tui"), false, true),
             (Some("tui"), Some("claude_e"), false, true),
             (None, Some("claude-e"), false, false),
