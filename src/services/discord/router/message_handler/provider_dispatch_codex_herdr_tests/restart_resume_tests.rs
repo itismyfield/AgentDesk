@@ -145,6 +145,7 @@ fn residual_physical_end_posts_unsealed_codex_body_once_pg() {
     use crate::services::discord::{self, inflight, recovery_engine::herdr_row_end::row_end_pass};
     use crate::services::tui_o::writer::{binding::BindingLog, test_support};
     use crate::services::tui_o::{cutover, shadow::ShadowProvider, store::restart_end};
+    use crate::services::tui_prompt_dedupe::binding_events;
     let fx = Fixture::admitted("residual");
     let o = test_support::Harness::new();
     o.channel().set_binding_checkpoint(0).unwrap();
@@ -163,7 +164,9 @@ fn residual_physical_end_posts_unsealed_codex_body_once_pg() {
     own.restart.current_generation = discord::runtime_store::process_generation();
     own.restart.reconcile_done.store(true, Ordering::Release);
     let launcher = Arc::new(Launcher::default());
+    let log_root = binding_events::test_root().unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
+        .on_thread_start(move || binding_events::set_test_root(Some(&log_root)))
         .enable_all()
         .build()
         .unwrap();
@@ -199,8 +202,8 @@ fn residual_physical_end_posts_unsealed_codex_body_once_pg() {
                     row_end_pass(&shared, &ProviderKind::Codex).await;
                     tokio::task::yield_now().await;
                 }
-            }).await.unwrap_or_else(|_| panic!("posts={:?}, ends={:?}, alarms={:?}",
-                o.port.posts(), restart_end::read_durable(root, CHANNEL).map(|ends| ends.len()), o.alarms.taken()));
+            }).await.unwrap_or_else(|_| panic!("captured={}, posts={:?}, ends={:?}, alarms={:?}",
+                o.channel().cursors().any(|c| c.captured_through == len), o.port.posts(), restart_end::read_durable(root, CHANNEL).map(|ends| ends.len()), o.alarms.taken()));
             test_support::halt(stop, task).await;
             assert_eq!(restart_end::read_durable(root, CHANNEL).unwrap().len(), 1);
             assert_eq!(o.port.posts(), ["remaining body"]);
