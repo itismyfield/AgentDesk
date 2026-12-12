@@ -2,8 +2,11 @@ mod phase;
 mod retention;
 #[cfg(test)]
 mod settlement_tests;
+mod store;
 
 use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 pub use phase::{
     AttemptPhase, Barrier, Command, Control, Disposition, Frame, Outcome, Receipt, ReceiptKind,
@@ -11,20 +14,21 @@ pub use phase::{
 };
 use retention::Obligation;
 pub use retention::{Budget, Provenance};
+pub use store::{ChannelStore, StoreError};
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AttemptId {
     pub namespace: String,
     pub key: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
     pub input: u64,
     pub generation: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub ticket: Ticket,
     pub phase: AttemptPhase,
@@ -52,7 +56,7 @@ fn row_key(receipt: &Receipt) -> RowKey {
     (receipt.source.clone(), receipt.kind, receipt.row)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct InputRecord {
     planned: u32,
     no_key: u32,
@@ -61,12 +65,14 @@ struct InputRecord {
     delivered: Option<AttemptId>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct State {
     revision: u64,
+    #[serde(with = "store::pairs")]
     attempts: BTreeMap<AttemptId, Attempt>,
     inputs: BTreeMap<u64, InputRecord>,
     input_fence: u64,
+    #[serde(with = "store::pairs")]
     rows: BTreeMap<RowKey, AttemptId>,
     floor: retention::Floor,
 }
@@ -91,6 +97,10 @@ impl ChannelSettlement {
             committed: State::default(),
             pending: None,
         }
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     pub fn revision(&self) -> u64 {
@@ -196,11 +206,11 @@ impl ChannelSettlement {
         if !next.inputs.contains_key(&ticket.input) && ticket.input <= next.input_fence {
             return Err(Refusal::BelowFloor);
         }
+        next.attempts.insert(attempt, planned);
+        next.inputs.entry(ticket.input).or_default().planned += 1;
         if !self.budget.admits(next) {
             return Err(Refusal::AdmissionHeld);
         }
-        next.attempts.insert(attempt, planned);
-        next.inputs.entry(ticket.input).or_default().planned += 1;
         Ok(true)
     }
 
