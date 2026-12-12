@@ -779,4 +779,60 @@ mod store {
         assert_eq!(phase(&store, &huge), None);
         assert!(std::fs::metadata(&file).unwrap().len() < 1 << 20);
     }
+
+    #[test]
+    fn an_over_budget_snapshot_reopens_whole_and_its_passive_is_pruned_by_bytes() {
+        let (_dir, root, _file) = owned_root();
+        let roomy = Budget {
+            bytes: 32 << 20,
+            ..Budget::default()
+        };
+        let mut store = open(&root, roomy).unwrap();
+        let big = "b".repeat(10 << 20);
+        commit(&mut store, planned(&big, 1)).unwrap();
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, &big), Some("Planned"));
+        assert_eq!(
+            commit(&mut store, planned("small", 2)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on(&big, Command::MarkNotSent)).unwrap();
+        assert_eq!(phase(&store, &big), None);
+        commit(&mut store, planned("small", 2)).unwrap();
+    }
+
+    #[test]
+    fn passive_and_debt_within_their_own_budgets_still_admit() {
+        let (_dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        let passive = "p".repeat(3 << 20);
+        commit(&mut store, planned(&passive, 1)).unwrap();
+        commit(&mut store, on(&passive, Command::MarkNotSent)).unwrap();
+        commit(&mut store, planned(&"d".repeat(6 << 20), 2)).unwrap();
+
+        commit(&mut store, planned("small", 3)).unwrap();
+        assert_eq!(phase(&store, &passive), Some("NotSent"));
+    }
+
+    #[test]
+    fn a_growing_transition_over_the_candidate_cap_is_refused() {
+        let (_dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let wide = SourceHandle {
+            source: SourceId {
+                path: "s".repeat(7 << 20),
+                ino: 1,
+            },
+            ..handle(1)
+        };
+
+        assert!(matches!(
+            commit(&mut store, on("a", Command::BindSource(wide))),
+            Err(StoreError::Refused(_))
+        ));
+        assert_eq!(phase(&store, "a"), Some("Planned"));
+    }
 }
