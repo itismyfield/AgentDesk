@@ -3231,15 +3231,19 @@ class CensusEvidence(Fixture):
         head = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
         binary = self.dir / "test-binary"
         binary.write_bytes(b"actual fixture test binary")
+        runtime_binary = self.dir / "runtime-test-binary"
+        runtime_binary.write_bytes(b"actual fixture runtime test binary")
+        owners = {name: "adk-runtime" if name.startswith("services::tui_o::") else BIN for name in names}
         with contextlib.chdir(self.dir), mock.patch.dict(os.environ):
-            # This synthetic worker has its own plan, independent of the enclosing nextest test.
             for name in nci.FORBIDDEN_ENV:
                 os.environ.pop(name, None)
-            plan = self.plan_ok(sorted(names), sha=head, workers=1, mode="all-once")
-            doc = json.loads((self.dir / "list.json").read_text())
+            doc = nextest_list(sorted(n for n in names if owners[n] == BIN))
+            runtime = nextest_list(sorted(n for n in names if owners[n] != BIN))["rust-suites"][BIN]
+            doc["rust-suites"]["adk-runtime"] = {**runtime, "binary-id": "adk-runtime",
+                                                 "binary-path": str(runtime_binary)}
             doc["rust-suites"][BIN]["binary-path"] = str(binary)
+            doc["test-count"] = len(names)
             self.write("list.json", doc)
-            # Re-run the real planning entry with binary metadata present.
             args = ["plan", "--universe", self.dir / "list.json", "--archive", self.archive,
                     "--workers", 1, "--sha", head, "--scope", "linux-lib", "--run-id", "7",
                     "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
@@ -3258,9 +3262,15 @@ class CensusEvidence(Fixture):
                 cases[0] = (name, body, seconds)
                 if outcome == "missing":
                     cases.pop(0)
+            suites = "".join(
+                f'<testsuite name="{binary_id}">' + "".join(
+                    f'<testcase name="{n}" classname="{binary_id}" time="{t}">{b}</testcase>'
+                    for n, b, t in cases if owners[n] == binary_id) + "</testsuite>"
+                for binary_id in (BIN, "adk-runtime"))
             self.write("results/worker-0/exit-code", "0")
-            self.write("results/worker-0/junit.xml", junit(cases))
+            self.write("results/worker-0/junit.xml", f'<testsuites name="nextest-run">{suites}</testsuites>')
         self.head, self.names = head, names
+        self.binaries = {BIN: binary, "adk-runtime": runtime_binary}
         return plan
 
     def evidence_audit(self):
@@ -3291,12 +3301,14 @@ class CensusEvidence(Fixture):
                     self.assertEqual(rc, 0)
                     identity = json.loads((directory / "legacy_body_census-test-identity.json").read_text())
                     self.assertEqual(proof["build_sha"], case.head)
-                    self.assertEqual(proof["binary_sha256"], hashlib.sha256(b"actual fixture test binary").hexdigest())
                     self.assertEqual(set(proof["required_test_ids"]), case.names)
                     sys.path.insert(0, str(ROOT / "scripts"))
                     import check_tui_o_writer_census as census
                     result = census.body_probe_snapshot(case.dir, proof, identity)
                     self.assertEqual(result["coverage"], outcome == "pass")
+                    tested = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in case.binaries.items()}
+                    self.assertEqual(proof["binary_sha256"],
+                                     hashlib.sha256(json.dumps(tested, sort_keys=True).encode()).hexdigest())
                 finally:
                     case.doCleanups()
 
