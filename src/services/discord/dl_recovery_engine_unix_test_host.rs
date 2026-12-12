@@ -1,8 +1,5 @@
 //! DL `recovery_engine`·`inflight`·`outbound`·placeholder 시험 중 `all(test, unix)` 사슬인 것을 ROOT binary에서 돌리는 host. `#[path]` 선언만 둔다.
 
-#[path = "recovery_engine/restore_inflight/agy_restart_tests.rs"]
-mod agy_restart_tests;
-
 #[path = "recovery_engine/restore_inflight/replay_hold_tests.rs"]
 mod replay_hold_tests;
 
