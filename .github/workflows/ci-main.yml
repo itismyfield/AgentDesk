@@ -63,7 +63,7 @@ jobs:
         timeout-minutes: 1
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
-          python3 scripts/generate_user_feature_map.py --check --base-ref HEAD
+          python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD
       - name: Publish reused baseline and timings
         id: publish
         if: steps.landed_map.outcome == 'success'
@@ -881,7 +881,7 @@ jobs:
           retention-days: 14
 
       - name: Check landed user feature map
-        run: python3 scripts/generate_user_feature_map.py --check --base-ref HEAD
+        run: python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD
 
   scripts_contracts2:
     needs: reuse_pr_sweep

@@ -132,7 +132,7 @@ class UserFeatureMapStatic(unittest.TestCase):
             patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse,
         ):
             self.assert_registered_job("scripts_contracts", "contracts")
-            self.test_pr_and_main_publish_full_coverage_and_main_checks_landed_markdown()
+            self.test_pr_and_main_publish_full_coverage_and_main_validates_landed_inputs()
         self.assertCountEqual([name for name, _ in reads], ["ci-pr.yml", "ci-main.yml"])
         self.assertCountEqual([call.args[0] for call in parse.call_args_list], [text for _, text in reads])
 
@@ -157,15 +157,18 @@ class UserFeatureMapStatic(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 self.assertEqual(done.stdout.splitlines().count(f"{shard}\t{title}"), 1)
 
-    def test_pr_and_main_publish_full_coverage_and_main_checks_landed_markdown(self) -> None:
+    def test_pr_and_main_publish_full_coverage_and_main_validates_landed_inputs(self) -> None:
+        reuse = {step.get("id"): step for step in workflow_jobs("ci-main.yml")["reuse_pr_sweep"]["steps"]}
+        landed = reuse["landed_map"]["run"].splitlines()[-1]
+        self.assertEqual(landed, "python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD")
+        self.assertEqual(reuse["publish"]["if"], "steps.landed_map.outcome == 'success'")
         for workflow in ("ci-pr.yml", "ci-main.yml"):
             steps = workflow_jobs(workflow)["scripts_contracts"]["steps"]
             upload = next(step for step in steps if step.get("name") == "Upload user feature map")
             self.assertEqual(upload["with"]["path"], "target/generated-contracts/user-feature-map/")
             self.assertEqual(upload["with"]["if-no-files-found"], "error")
             checks = [step["run"] for step in steps if step.get("name") == "Check landed user feature map"]
-            self.assertEqual(checks, ["python3 scripts/generate_user_feature_map.py --check --base-ref HEAD"]
-                             if workflow == "ci-main.yml" else [])
+            self.assertEqual(checks, [landed] if workflow == "ci-main.yml" else [])
 
     def test_base_resolution_is_explicit_in_ci_and_checked_locally(self) -> None:
         self.assertEqual(feature_map_base({}), "origin/main")
