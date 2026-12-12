@@ -30,8 +30,11 @@ pub(super) fn restored_fast_mode_enabled_channels_for_provider(
     bot_settings: &DiscordBotSettings,
     _provider: &ProviderKind,
 ) -> Vec<ChannelId> {
-    let mut channels: Vec<ChannelId> = bot_settings
-        .channel_fast_modes
+    restored_enabled_channels(&bot_settings.channel_fast_modes)
+}
+
+fn restored_enabled_channels(settings: &HashMap<String, bool>) -> Vec<ChannelId> {
+    let mut channels: Vec<ChannelId> = settings
         .iter()
         .filter_map(|(channel_id, enabled)| {
             if !*enabled {
@@ -76,18 +79,7 @@ pub(super) fn restored_fast_mode_reset_channels(
 pub(super) fn restored_codex_goals_enabled_channels(
     bot_settings: &DiscordBotSettings,
 ) -> Vec<ChannelId> {
-    let mut channels: Vec<ChannelId> = bot_settings
-        .channel_codex_goals
-        .iter()
-        .filter_map(|(channel_id, enabled)| {
-            if !*enabled {
-                return None;
-            }
-            channel_id.parse::<u64>().ok().map(ChannelId::new)
-        })
-        .collect();
-    channels.sort_unstable_by_key(|channel_id| channel_id.get());
-    channels
+    restored_enabled_channels(&bot_settings.channel_codex_goals)
 }
 
 pub(super) fn restored_codex_goals_reset_channels(
