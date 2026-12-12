@@ -45,7 +45,13 @@ VARIABLES
     reused,       \* an owner got an epoch an earlier owner had
     crashed       \* the one process crash happened
 
-storeVars == <<open, epoch, rev, flights, disk, durable, high, used, reused, crashed>>
+VARIABLES ledger, staged, refused, restarted
+
+ioVars == <<open, epoch, rev, flights, disk, durable, high, used, reused, crashed>>
+
+drainVars == <<ledger, staged, refused, restarted>>
+
+storeVars == <<ioVars, drainVars>>
 
 oldVars == <<writing, commit, follow, ioStalled, clear, unknown, finQ, active, cleanup,
              dbStalled, sibling, receipt, notice>>
@@ -94,7 +100,25 @@ TypeOK ==
     /\ reused \in [Channels -> BOOLEAN]
     /\ crashed \in BOOLEAN
 
+Imported == {1, 2}
+
+CandidateCap == 3
+
+Footprint(s) == Cardinality(s.debt) + 2 * Cardinality(s.rows) + Cardinality(s.sources \ Imported)
+
+FitsNormal(s) == Cardinality(s.debt) <= 1 /\ Footprint(s) <= CandidateCap
+
+MigrationQuota == 3 * Cardinality(Imported)
+
+DrainInit ==
+    /\ ledger = [debt |-> Imported, rows |-> {}, settled |-> {}, sources |-> Imported,
+                  frozen |-> IF After THEN Imported ELSE {}, quota |-> IF After THEN MigrationQuota ELSE 0]
+    /\ staged = {}
+    /\ refused = FALSE
+    /\ restarted = FALSE
+
 Init ==
+    /\ DrainInit
     /\ writing = {}
     /\ commit = [c \in Channels |-> "Idle"]
     /\ follow = [c \in Channels |-> "Idle"]
@@ -245,7 +269,7 @@ Next ==
     \/ Receipt
     \/ Notice
 
-StoreOnly == UNCHANGED oldVars
+StoreOnly == UNCHANGED <<oldVars, drainVars>>
 
 Issue(c) ==
     /\ open[c]
@@ -315,6 +339,68 @@ StoreNext ==
     \/ Crash
 
 StoreSpec == Init /\ [][StoreNext]_vars
+
+DrainLimit(s) == IF s.quota = 0 THEN CandidateCap ELSE s.quota
+
+Finish(s) == IF FitsNormal(s) THEN [s EXCEPT !.frozen = {}, !.quota = 0] ELSE s
+
+Stage(s) ==
+    /\ staged = {}
+    /\ ~FitsNormal(ledger)
+    /\ UNCHANGED <<ledger, restarted, oldVars, ioVars>>
+    /\ IF Footprint(s) <= DrainLimit(ledger)
+          THEN /\ staged' = {Finish(s)}
+               /\ UNCHANGED refused
+          ELSE /\ refused' = TRUE
+               /\ UNCHANGED staged
+
+DrainSettle ==
+    \E i \in ledger.debt :
+        IF i \in ledger.rows
+           THEN Stage([ledger EXCEPT !.debt = @ \ {i}, !.rows = @ \ {i}, !.settled = @ \cup {i}])
+           ELSE Stage([ledger EXCEPT !.rows = @ \cup {i}])
+
+DrainBind ==
+    /\ ledger.frozen = {}
+    /\ 3 \notin ledger.sources
+    /\ Stage([ledger EXCEPT !.sources = @ \cup {3}])
+
+DrainPublish ==
+    /\ staged # {}
+    /\ ledger' \in staged
+    /\ staged' = {}
+    /\ UNCHANGED <<refused, restarted, oldVars, ioVars>>
+
+DrainRestart ==
+    /\ ~restarted
+    /\ restarted' = TRUE
+    /\ staged' = {}
+    /\ UNCHANGED <<ledger, refused, oldVars, ioVars>>
+
+DrainSpec ==
+    /\ Init
+    /\ [][DrainSettle \/ DrainBind \/ DrainPublish \/ DrainRestart]_vars
+    /\ WF_vars(DrainSettle)
+    /\ WF_vars(DrainPublish)
+
+NoDebtLost ==
+    \A s \in staged \cup {ledger} :
+        /\ s.debt \cup s.settled = Imported
+        /\ s.debt \cap s.settled = {}
+        /\ s.rows \subseteq s.debt
+        /\ Footprint(s) <= DrainLimit(s)
+
+NoNewDrainSource == ledger.sources = Imported
+
+NoHeldCompletion == ~refused
+
+FrozenAcrossRestart ==
+    restarted /\ ~FitsNormal(ledger) => ledger.quota = MigrationQuota /\ ledger.frozen = Imported
+
+NormalInSameSnapshot ==
+    \A s \in staged \cup {ledger} : FitsNormal(s) => s.quota = 0 /\ s.frozen = {}
+
+DrainReachesNormal == <>FitsNormal(ledger)
 
 Free == Channels \ Stuck
 
