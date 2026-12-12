@@ -45,30 +45,30 @@ impl RoutineDiscordLogger {
         routine: &RoutineRecord,
         outcome: &RoutineRunOutcome,
     ) -> RoutineDiscordLogStatus {
-        let snapshot: Result<(String, bool), _> = sqlx::query_as(
-            "SELECT status, COALESCE(run_spec ->> 'execution_mode' = 'headless', FALSE)
+        let snapshot: Result<(String, Option<String>), _> = sqlx::query_as(
+            "SELECT status, run_spec ->> 'execution_mode'
              FROM routine_runs WHERE id = $1 AND routine_id = $2",
         )
         .bind(&outcome.run_id)
         .bind(&routine.id)
         .fetch_one(&*self.pool)
         .await;
-        let (status, headless) = match snapshot {
-            Ok(status) => status,
+        let (status, mode) = match snapshot {
+            Ok(snapshot) => snapshot,
             Err(error) => return RoutineDiscordLogStatus::failed(error),
         };
-        // The census verdict goes to the routine's thread, which a headless run does not have.
-        if !headless
-            && routine
-                .script_ref
-                .as_deref()
-                .is_some_and(super::super::legacy_body_census::applies)
+        if mode.as_deref() == Some("headless") {
+            return self.log_headless_pause(routine, outcome, &status).await;
+        }
+        if !run_attention_in_routine_thread(mode.as_deref()) {
+            return RoutineDiscordLogStatus::skipped();
+        }
+        if routine
+            .script_ref
+            .as_deref()
+            .is_some_and(super::super::legacy_body_census::applies)
         {
             return self.log_census_outcome(store, routine, outcome).await;
-        }
-        // Headless failures are reported at close; a headless pause goes to the primary channel.
-        if headless {
-            return self.log_headless_pause(routine, outcome, &status).await;
         }
         let summary = match status.as_str() {
             "failed" if routine.status == "paused" => "실행 실패 · 일시정지됨",
@@ -110,8 +110,7 @@ impl RoutineDiscordLogger {
 }
 
 impl RoutineDiscordLogger {
-    /// Whether the routine's stored definition is headless; a failed read is an error, not "no".
-    pub(super) async fn headless_routine(
+    pub(super) async fn routine_attention_in_thread(
         &self,
         store: &RoutineStore,
         routine: &RoutineRecord,
@@ -121,7 +120,9 @@ impl RoutineDiscordLogger {
             .await
             .map_err(|error| error.to_string())?;
         let mode = definitions.get(&routine.id);
-        Ok(mode.and_then(|row| row.execution_mode.as_deref()) == Some("headless"))
+        Ok(run_attention_in_routine_thread(
+            mode.and_then(|row| row.execution_mode.as_deref()),
+        ))
     }
 
     /// `agent:<id>` for a routine whose stored definition is headless.
