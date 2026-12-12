@@ -35,12 +35,18 @@ pub(super) struct RestoreRoute<'a> {
     pub is_dm: bool,
 }
 
+pub(super) enum Destination {
+    Owned(Option<String>),
+    Orphan(BotChannelRoutingGuardFailure),
+    Sibling(BotChannelRoutingGuardFailure),
+}
+
 impl RestoreRoute<'_> {
-    pub(super) async fn validate(
+    pub(super) async fn classify(
         &self,
         state: &InflightTurnState,
         tmux: Option<&str>,
-    ) -> Result<Option<String>, BotChannelRoutingGuardFailure> {
+    ) -> Destination {
         let channel = serenity::ChannelId::new(state.channel_id);
         let name = state.channel_name.clone().or_else(|| {
             crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux?)
@@ -49,15 +55,18 @@ impl RestoreRoute<'_> {
         let (allowed, parent) = super::resolve_thread_parent(self.http, channel)
             .await
             .unwrap_or((channel, None));
-        super::validate_bot_channel_routing_with_provider_channel(
+        match super::validate_bot_channel_routing_with_provider_channel(
             self.settings,
             self.provider,
             allowed,
             name.as_deref(),
             parent.as_deref().or(name.as_deref()),
             self.is_dm,
-        )?;
-        Ok(name)
+        ) {
+            Ok(()) => Destination::Owned(name),
+            Err(reason) if reason.orphans_inflight_on_restart() => Destination::Orphan(reason),
+            Err(reason) => Destination::Sibling(reason),
+        }
     }
 
     pub(super) async fn channel_name(
@@ -66,22 +75,24 @@ impl RestoreRoute<'_> {
         tmux: Option<&str>,
         log_skip: bool,
     ) -> Result<Option<String>, ()> {
-        let reason = match self.validate(state, tmux).await {
-            Ok(name) => return Ok(name),
-            Err(reason) => reason,
-        };
-        if reason.orphans_inflight_on_restart() {
-            cleanup_routing_orphaned_inflight(
-                self.http,
-                self.shared,
-                self.provider,
-                state,
-                tmux,
-                reason,
-            )
-            .await;
-        } else if log_skip {
-            tracing::info!(channel_id = state.channel_id, %reason, "inflight recovery skip");
+        match self.classify(state, tmux).await {
+            Destination::Owned(name) => return Ok(name),
+            Destination::Sibling(reason) => {
+                if log_skip {
+                    tracing::info!(channel_id = state.channel_id, %reason, "inflight recovery skip");
+                }
+            }
+            Destination::Orphan(reason) => {
+                cleanup_routing_orphaned_inflight(
+                    self.http,
+                    self.shared,
+                    self.provider,
+                    state,
+                    tmux,
+                    reason,
+                )
+                .await
+            }
         }
         Err(())
     }

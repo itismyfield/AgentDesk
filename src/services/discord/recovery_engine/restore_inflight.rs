@@ -286,9 +286,12 @@ pub async fn restore_inflight_states(
             is_dm,
         };
         if state.agy_drain() {
-            if route.validate(&state, None).await.is_ok()
-                && restart_notice::settle_agy(http, shared, &state, channel_id, &recovery_turn_id)
-                    .await
+            use super::routing_orphan::Destination;
+            if matches!(
+                route.classify(&state, None).await,
+                Destination::Owned(_) | Destination::Orphan(_)
+            ) && restart_notice::settle_agy(http, shared, &state, channel_id, &recovery_turn_id)
+                .await
             {
                 clear_loaded_restart_report(restart_report.as_ref());
             }
