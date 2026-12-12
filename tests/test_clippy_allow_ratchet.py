@@ -153,6 +153,32 @@ class ClippyAllowRatchetTest(unittest.TestCase):
         )
         self.assertEqual(actual[("sample.rs", "too_many_arguments")], 1)
 
+    def test_line_comment_spans_preserve_offsets_without_per_character_reads(self) -> None:
+        class IndexedSource(str):
+            reads = 0
+
+            def __getitem__(self, key):
+                if isinstance(key, int):
+                    self.reads += 1
+                return super().__getitem__(key)
+
+        reads = []
+        attribute = "#[expect(clippy::type_complexity)]"
+        for note in ("x", "한글" * 4096):
+            comment = f"// {note} #[allow(clippy::all)]"
+            source = IndexedSource(f"{comment}\r\n{attribute}\n{comment}")
+            cleaned, ambiguous = RATCHET.neutralize_source(source)
+            self.assertFalse(ambiguous)
+            self.assertEqual(len(cleaned), len(source))
+            spaces = " " * len(comment)
+            self.assertEqual(cleaned, f"{spaces} \n{attribute}\n{spaces}")
+            self.assertEqual(
+                [i for i, c in enumerate(cleaned) if c == "\n"],
+                [source.index("\n"), source.rindex("\n")],
+            )
+            reads.append(source.reads)
+        self.assertEqual(reads[0], reads[1])
+
     def test_line_comment_bracket_and_quote_are_neutralized(self) -> None:
         cleaned, ambiguous = RATCHET.neutralize_source('let _ = 0; // ] " ) note\n')
         self.assertFalse(ambiguous)
