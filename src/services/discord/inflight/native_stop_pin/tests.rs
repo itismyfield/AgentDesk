@@ -120,6 +120,9 @@ fn writer_state_with_busy(
         },
     );
     crate::services::claude_tui::readiness::test_support::pre_source(&session, &path);
+    if busy.is_some() {
+        crate::services::claude_tui::activity::bind_source_for_tests(&session);
+    }
     let token = Arc::new(CancelToken::new());
     let old_actor = Arc::downgrade(&token);
     token.bind_claude_tmux_session(&session);
@@ -432,6 +435,11 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
         "AGENTDESK_INSTANCE_ID",
         std::ffi::OsStr::new("native-stop-busy-fixture"),
     );
+    // Test builds read and write the binding log only under a root set on the running thread.
+    let events = crate::config::runtime_root().unwrap();
+    let install =
+        move || crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&events));
+    install();
     let fixture = Fixture::after_shared_test_env_lock();
     let shim = fixture.root.path().join("tmux");
     let script = std::fs::read_to_string(&shim).unwrap().replacen("#!/bin/sh\n", &format!(
@@ -474,11 +482,6 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
         tui_prompt_dedupe::clear_tmux_runtime_binding(state.tmux_session_name.as_deref().unwrap());
         states.push((state, case));
     }
-    // Test builds read and write the binding log only under a root set on the running thread.
-    let events = crate::config::runtime_root().unwrap();
-    let install =
-        move || crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&events));
-    install();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(install)
@@ -547,7 +550,6 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
             );
             let before = std::fs::read_to_string(fixture.root.path().join("native-stop-keys"))
                 .unwrap_or_default();
-            crate::services::claude_tui::activity::bind_source_for_tests(session);
             crate::services::claude_tui::activity::deliver_hook_for_tests(
                 session,
                 crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,

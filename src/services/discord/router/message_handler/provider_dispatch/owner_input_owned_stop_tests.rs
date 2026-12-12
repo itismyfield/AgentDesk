@@ -19,10 +19,15 @@ struct StopRig {
 
 impl StopRig {
     async fn new(id: u64, marker: Option<&str>) -> Self {
-        Self::build(id, marker, false).await
+        Self::build(id, marker, false, false).await
     }
 
-    async fn build(id: u64, marker: Option<&str>, idle: bool) -> Self {
+    /// As `new`, with the source its launch pinned at SessionStart before the external turn.
+    async fn pinned(id: u64) -> Self {
+        Self::build(id, None, false, true).await
+    }
+
+    async fn build(id: u64, marker: Option<&str>, idle: bool, pinned: bool) -> Self {
         let running = std::fs::read_to_string(
             std::path::Path::new(crate::runtime_layout::REPO_ROOT)
                 .join("tests/fixtures/tui_input/claude-2.1.293-tool-running.txt"),
@@ -41,15 +46,29 @@ impl StopRig {
         let binding =
             crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session).unwrap();
         let sid = binding.session_id.unwrap();
-        let opener = json!({"type":"user","uuid":"external-opener","sessionId":sid,
-            "timestamp":chrono::Utc::now(),
-            "message":{"role":"user","content":"external parent"}});
-        let opener = format!("{opener}\n");
+        let opener = || {
+            let row = json!({"type":"user","uuid":"external-opener","sessionId":sid,
+                "timestamp":chrono::Utc::now(),
+                "message":{"role":"user","content":"external parent"}});
+            format!("{row}\n")
+        };
         fs::create_dir_all(intake.transcript.parent().unwrap()).unwrap();
         if idle {
             fs::write(&intake.transcript, IDLE).unwrap();
+        } else if pinned {
+            // SessionStart pins the source before the external turn's prompt is written.
+            let start = json!({"type":"mode","sessionId":sid});
+            fs::write(&intake.transcript, format!("{start}\n")).unwrap();
+            crate::services::claude_tui::activity::bind_source_for_tests(&session);
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&intake.transcript)
+                .unwrap();
+            file.write_all(opener().as_bytes()).unwrap();
         } else {
-            fs::write(&intake.transcript, opener).unwrap();
+            fs::write(&intake.transcript, opener()).unwrap();
+        }
+        if !idle {
             append(
                 &intake.transcript,
                 json!({"type":"assistant","uuid":"external-assistant","timestamp":chrono::Utc::now(),
@@ -209,8 +228,7 @@ fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
         .unwrap();
     runtime.block_on(async {
         let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-        let rig = StopRig::new(7_755_101, None).await;
-        crate::services::claude_tui::activity::bind_source_for_tests(&rig.session);
+        let rig = StopRig::pinned(7_755_101).await;
         crate::services::claude_tui::activity::deliver_hook_for_tests(
             &rig.session,
             crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
