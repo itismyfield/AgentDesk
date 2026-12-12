@@ -26,6 +26,8 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from bisect import bisect_right
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -204,14 +206,14 @@ class Item:
 class Cursor:
     """Small scanner over an item body (variants or struct fields)."""
 
-    def __init__(self, text: str, base_line: int, doc_lines: set[int] | None = None) -> None:
+    def __init__(self, text: str, base_line: int, doc_lines: set[int] | None = None, start: int = 0) -> None:
         self.text = text
-        self.index = 0
+        self.index = self.start = start
         self.base_line = base_line
         self.doc_lines = doc_lines
 
     def line(self) -> int:
-        return self.base_line + self.text.count("\n", 0, self.index)
+        return self.base_line + self.text.count("\n", self.start, self.index)
 
     def skip_ws(self) -> None:
         while self.index < len(self.text) and self.text[self.index].isspace():
@@ -341,25 +343,46 @@ def parse_variants(body: str, base_line: int, doc_lines: set[int] | None = None)
     return variants
 
 
+class _SourceLines:
+    def __init__(self, text: str) -> None:
+        self.lines = text.splitlines(keepends=True)
+        self.starts = [0]
+        self.lf_starts = [0]
+        for line in self.lines:
+            end = self.starts[-1] + len(line)
+            self.starts.append(end)
+            if line.endswith("\n"):
+                self.lf_starts.append(end)
+
+    def line_number(self, offset: int) -> int:
+        return bisect_right(self.lf_starts, offset)
+
+    def before(self, offset: int) -> Iterator[tuple[int, str]]:
+        index = bisect_right(self.starts, offset) - 1
+        yield index + 1, self.lines[index][:offset - self.starts[index]]
+        for previous in range(index - 1, -1, -1):
+            yield previous + 1, self.lines[previous]
+
+
 def source_items(text: str, path: str, doc_lines: set[int] | None = None):
     if not any(derive in text for derive in CLAP_DERIVES):
         return
     (code,) = blank_segments(text, {COMMENT, LITERAL})
+    lines = None
     for match in _DERIVE_RE.finditer(code):
         derives = {part.strip() for part in match.group("list").split(",")}
         if doc_lines is not None:
             derives = {derive.removeprefix("clap::") for derive in derives}
         if not derives & set(CLAP_DERIVES):
             continue
-        # Walk backwards over docs; forwards over sibling attributes to
-        # the item head.
-        head_cursor = Cursor(text, 1, doc_lines)
-        head_cursor.index = match.end()
+        if lines is None:
+            lines = _SourceLines(text)
+        head_cursor = Cursor(text, lines.line_number(match.end()), doc_lines, start=match.end())
         _docs_after, attrs_after = head_cursor.take_docs_and_attrs()
         head = _ITEM_HEAD_RE.match(text, head_cursor.index)
         if head is None:
             continue
-        docs, attrs_before = _docs_and_attrs_before(text, match.start(), doc_lines)
+        docs, attrs_before = _docs_and_attrs_before(lines, match.start(), doc_lines)
         attrs = attrs_before + attrs_after
         kind = head.group("kind")
         name = head.group("name")
@@ -367,7 +390,7 @@ def source_items(text: str, path: str, doc_lines: set[int] | None = None):
         if body_open >= len(text) or text[body_open] != "{":
             continue
         body, _after = scan_balanced(text, body_open, "{", "}")
-        body_line = text.count("\n", 0, body_open) + 1
+        body_line = lines.line_number(body_open)
         item = Item(
             kind=kind,
             name=name,
@@ -375,7 +398,7 @@ def source_items(text: str, path: str, doc_lines: set[int] | None = None):
             docs=docs,
             attrs=attrs,
             path=path,
-            line=text.count("\n", 0, head.start()) + 1,
+            line=lines.line_number(head.start()),
         )
         if kind == "enum":
             item.variants = parse_variants(body, body_line, doc_lines)
@@ -411,18 +434,18 @@ def collect_sources() -> tuple[dict[str, Item], dict[str, str]]:
     return items, consts
 
 
-def _docs_and_attrs_before(text: str, offset: int, doc_lines: set[int] | None = None) -> tuple[list[str], list[Attribute]]:
+def _docs_and_attrs_before(
+    lines: _SourceLines, offset: int, doc_lines: set[int] | None = None
+) -> tuple[list[str], list[Attribute]]:
     """Collect ``///`` docs and ``#[...]`` attributes directly above ``offset``."""
 
-    lines = text[:offset].splitlines()
     docs: list[str] = []
     attrs: list[Attribute] = []
-    cursor = len(lines) - 1
-    while cursor >= 0:
-        stripped = lines[cursor].strip()
+    for number, line in lines.before(offset):
+        stripped = line.strip()
         if stripped.startswith("///"):
             if doc_lines is not None:
-                doc_lines.add(cursor + 1)
+                doc_lines.add(number)
             docs.append(stripped[3:].strip())
         elif stripped.startswith("#[") and stripped.endswith("]"):
             inner = stripped[2:-1]
@@ -436,7 +459,6 @@ def _docs_and_attrs_before(text: str, offset: int, doc_lines: set[int] | None = 
             pass
         else:
             break
-        cursor -= 1
     docs.reverse()
     attrs.reverse()
     return docs, attrs
