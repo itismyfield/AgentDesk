@@ -21,11 +21,3 @@ impl super::HardStopRuntimeResult {
         }
     }
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct IdleTmuxStaleTurnRepairResult {
-    pub had_active_turn: bool,
-    pub has_pending_queue: bool,
-    pub persistent_inflight_cleared: bool,
-    pub runtime_session_cleared: bool,
-}

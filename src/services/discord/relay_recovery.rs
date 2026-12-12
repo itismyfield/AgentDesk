@@ -62,10 +62,6 @@ mod decision;
 #[cfg(unix)]
 #[path = "relay_recovery/destructive_warrant.rs"]
 mod destructive_warrant;
-#[cfg(unix)]
-pub(in crate::services::discord) use destructive_warrant::{
-    destructive_warrant_bind, structural_candidate_apply,
-};
 #[path = "relay_recovery/idle_tmux.rs"]
 mod idle_tmux;
 #[path = "relay_recovery_leaked_row_sweep.rs"]
@@ -310,59 +306,6 @@ async fn run_relay_recovery_at(
     .await)
 }
 
-#[cfg(not(unix))]
-pub(super) async fn automatic_stale_sweep_warrants(
-    _registry: &HealthRegistry,
-    _session_key: &str,
-    _provider_name: &str,
-    site: AxisBSite,
-) -> bool {
-    // Without tmux evidence, only the structural sweep-site check applies.
-    site.is_stale_sweep()
-}
-
-#[cfg(unix)]
-pub(super) async fn automatic_stale_sweep_warrants(
-    registry: &HealthRegistry,
-    session_key: &str,
-    provider_name: &str,
-    site: AxisBSite,
-) -> bool {
-    if !site.is_stale_sweep() {
-        return false;
-    }
-    let structural_candidate_apply = destructive_warrant::structural_candidate_apply(true);
-    let Some(identity) = super::session_identity::SessionIdentity::parse(session_key) else {
-        return structural_candidate_apply;
-    };
-    let Some(provider) = ProviderKind::from_str(provider_name) else {
-        return structural_candidate_apply;
-    };
-    let Some((identity_provider, channel)) = identity.provider_and_channel() else {
-        return structural_candidate_apply;
-    };
-    let Ok(channel_id) = channel.parse::<u64>() else {
-        return structural_candidate_apply;
-    };
-    if identity_provider != provider {
-        return structural_candidate_apply;
-    }
-    let Some(snapshot) = registry
-        .snapshot_watcher_state_for_provider(&provider, channel_id)
-        .await
-    else {
-        return structural_candidate_apply;
-    };
-    let destructive_warrant_bind = destructive_warrant::destructive_warrant_bind(
-        structural_candidate_apply,
-        RelayRecoveryActionKind::ClearStaleThreadProof,
-        &provider,
-        Some(&snapshot),
-        false,
-    );
-    destructive_warrant_bind.eligible
-}
-
 async fn resolve_recovery_shared(
     registry: &HealthRegistry,
     provider: &ProviderKind,
@@ -427,12 +370,6 @@ async fn auto_apply_relay_recovery_for_shared_at(
         })?;
 
     let mut planning_health = snapshot.relay_health.clone();
-    // The watchdog death-evidence exemption only applies when the caller is
-    // requesting orphan-token cleanup. A StallWatchdog caller requesting
-    // ReattachWatcher (relay_dead_reattach) must keep the real snapshot stall
-    // state so `plan_relay_recovery` can return `ReattachWatcher`; forcing
-    // `OrphanPendingToken` here would always mismatch `allowed_action` and
-    // silently disable the relay-dead reattach lane (#4569 review regression).
     let planning_stall_state = if source == RelayRecoveryApplySource::StallWatchdog
         && allowed_action == RelayRecoveryActionKind::ClearOrphanPendingToken
     {
@@ -763,13 +700,12 @@ mod axis_b_tests {
             (include_str!("health/recovery/channel_runtime.rs"), 0, 0, 0),
             (
                 include_str!("health/recovery/watchdog_decisions.rs"),
-                1,
+                0,
                 0,
                 0,
             ),
-            (include_str!("router/intake_gate/stale_turn.rs"), 1, 3, 1),
+            (include_str!("router/intake_gate/stale_turn.rs"), 0, 0, 0),
             (include_str!("health/relay_auto_heal.rs"), 0, 1, 0),
-            (include_str!("health/relay_dead_reattach.rs"), 0, 1, 0),
             (include_str!("relay_recovery/apply.rs"), 0, 0, 0),
         ] {
             assert_eq!(
@@ -821,99 +757,6 @@ mod axis_b_tests {
             0,
             "recovery must not read the retired comparison operand"
         );
-    }
-
-    #[test]
-    fn automatic_warrant_wiring_is_pinned_at_the_four_direct_consumers() {
-        // These lexical wiring checks complement, not replace, the warrant behavior tests.
-        let recovery = include_str!("relay_recovery.rs")
-            .split("#[cfg(all(test, unix))]")
-            .next()
-            .unwrap();
-        let body = |source: &str, symbol: &str| -> String {
-            source
-                .rsplit_once(&format!("fn {symbol}("))
-                .expect("production function exists")
-                .1
-                .split_once("\n}")
-                .expect("function end")
-                .0
-                .to_owned()
-        };
-        for (source, symbol) in [
-            (recovery, "automatic_stale_sweep_warrants"),
-            (recovery, "auto_apply_relay_recovery_for_shared_at"),
-            (
-                include_str!("health/recovery/watchdog_decisions.rs"),
-                "watchdog_axis_b_warrants",
-            ),
-            (
-                include_str!("router/intake_gate/stale_turn.rs"),
-                "stale_turn_axis_b_warrants",
-            ),
-        ] {
-            let owner = body(source, symbol);
-            assert_eq!(
-                owner.matches("observe_axis_b_candidate").count(),
-                0,
-                "automatic observation retired: {symbol}"
-            );
-            assert_eq!(
-                owner.matches("destructive_warrant_bind(").count(),
-                1,
-                "automatic warrant retained: {symbol}"
-            );
-            assert!(
-                owner.contains("destructive_warrant_bind.eligible"),
-                "automatic warrant result consumed: {symbol}"
-            );
-        }
-        assert_eq!(
-            body(recovery, "run_relay_recovery_at")
-                .matches("observe_axis_b_candidate(")
-                .count(),
-            0,
-            "manual observation retired"
-        );
-        let apply = body(recovery, "auto_apply_relay_recovery_for_shared_at");
-        let mapped = apply
-            .split_once("if let Some(_site) = axis_b_site_for_apply(source, decision.action) {")
-            .expect("mapped automatic guard retained")
-            .1
-            .split_once("} else if source != RelayRecoveryApplySource::Manual {")
-            .expect("unmapped automatic deny retained")
-            .0;
-        assert!(mapped.contains("destructive_warrant::destructive_warrant_bind("));
-        assert!(
-            mapped.contains("decision.auto_heal.eligible = destructive_warrant_bind.eligible;")
-        );
-        for (source, needle) in [
-            (
-                include_str!("health/recovery/watchdog_pass.rs"),
-                "AxisBSite::WatchdogStaleIdle",
-            ),
-            (
-                include_str!("health/recovery/watchdog_pass.rs"),
-                "AxisBSite::WatchdogExplicitBackground",
-            ),
-            (
-                include_str!("router/intake_gate/stale_turn.rs"),
-                "if !stale_turn_axis_b_warrants(provider, &proof)",
-            ),
-            (
-                include_str!("../../server/policy_tick.rs"),
-                "AxisBSite::PolicyTickStaleSweep",
-            ),
-            (
-                include_str!("../../reconcile.rs"),
-                "AxisBSite::BootReconcileSweep",
-            ),
-        ] {
-            assert!(
-                source.contains(needle),
-                "automatic warrant wiring missing: {needle}"
-            );
-        }
     }
 
     #[test]

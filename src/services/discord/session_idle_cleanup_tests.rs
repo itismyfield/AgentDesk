@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::test_support::{
     future_schema, owner, record, wire,
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, HostedState};
-use crate::services::discord::relay_recovery::tests::orphan_token_finish::queued;
+use crate::services::discord::health::test_support::queued;
 use crate::services::discord::session_idle_cleanup::{
     cleanup_expired_sessions, mark_session_disconnected_for_idle_cleanup,
 };

@@ -6,7 +6,7 @@ use axum::http::{Request, StatusCode};
 use poise::serenity_prelude::ChannelId;
 use tower::ServiceExt;
 
-use crate::services::discord::host_teardown_fixture_test_host::{runtime, shared_on};
+use crate::services::discord::host_teardown_fixture_test_host::runtime;
 use crate::services::discord::host_teardown_gate::test_support::{
     Stored, busy_turn, channel_key, seed, turn_kept,
 };
@@ -109,63 +109,6 @@ async fn stale_mailbox_repair_defers_before_the_tmux_probe_unless_the_row_is_leg
         let unchanged = row.is_none_or(|status| status == "turn_active");
         assert!(unchanged, "{case}");
     }
-    pool.close().await;
-    db.drop().await;
-}
-
-/// The stale-mailbox route still answers 409 for an UNMEASURED tail, names it, and records it once;
-/// the seeded legacy sessions row is what lets the host guard reach that measurement.
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stale_mailbox_repair_names_and_records_an_unmeasured_tail_pg() {
-    use crate::services::discord::relay_recovery::unread_tail_seed::{
-        UnreadTailSeed, UnreadTailShape,
-    };
-    use crate::services::discord::relay_recovery::{
-        UNREAD_TAIL_SITE_STALE_MAILBOX, stale_mailbox_idle_tail_admits,
-    };
-    let mut postgres = None;
-    let slot = &mut postgres;
-    let runtime = move || async move {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let shared = shared_on(&pool).await;
-        *slot = Some((db, pool));
-        shared
-    };
-    let shape = UnreadTailShape::RowOutputMissing;
-    let Some(seed) = UnreadTailSeed::start_with_runtime(5_996_120_001, shape, runtime).await else {
-        return;
-    };
-    let (db, pool) = postgres.take().expect("a postgres runtime");
-    let (name, channel) = (&seed.tmux_session, seed.channel.get());
-    let key = channel_key(&seed.shared, name);
-    self::seed(&pool, &key, name, channel, Stored::Legacy).await;
-    for _ in 0..2 {
-        let (status, json) = post_repair(seed.registry.clone(), &pool, seed.channel).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{json}");
-        assert_eq!(json["safety_gate"], "tmux_present", "{json}");
-        assert_eq!(json["unread_tail"], "tail_not_measured", "{json}");
-        assert!(seed.turn_kept(), "the idle turn must survive: {json}");
-    }
-    let refusals = seed.refusals();
-    assert_eq!(refusals.len(), 1, "{refusals:?}");
-    assert_eq!(refusals[0]["site"], UNREAD_TAIL_SITE_STALE_MAILBOX);
-    assert_eq!(refusals[0]["decided_by"], "tail_not_measured");
-
-    // A fresh episode another conjunct already refused records nothing.
-    let mut fresh_episode = seed
-        .registry
-        .snapshot_watcher_state_for_provider(&seed.provider, seed.channel.get())
-        .await
-        .expect("fixture snapshot");
-    fresh_episode.mailbox_active_user_msg_id = Some(1);
-    assert!(!stale_mailbox_idle_tail_admits(
-        &seed.provider,
-        &fresh_episode,
-        false
-    ));
-    assert_eq!(seed.refusals().len(), 1, "{:?}", seed.refusals());
     pool.close().await;
     db.drop().await;
 }

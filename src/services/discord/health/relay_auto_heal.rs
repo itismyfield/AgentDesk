@@ -1,6 +1,5 @@
-use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, LazyLock, Mutex};
 
 use poise::serenity_prelude::ChannelId;
 
@@ -11,10 +10,6 @@ use crate::services::discord::relay_health::retry_delay::{
     REDRIVE_CAPPED_REARM_SECS, REDRIVE_MAX_NO_PROGRESS_ATTEMPTS,
 };
 use crate::services::discord::relay_health::{DurableFrontierObservation, RelayStallState};
-use crate::services::discord::relay_recovery::{
-    self, RelayRecoveryActionKind, RelayRecoveryApplySource, RelayRecoveryDecision,
-    RelayRecoveryError,
-};
 use crate::services::discord::{RelayFrontierToken, SharedData};
 use crate::services::provider::ProviderKind;
 
@@ -26,42 +21,16 @@ fn redrive_observation(snapshot: &WatcherStateSnapshot) -> RedriveObservation<'_
     }
 }
 
-#[cfg(test)]
-pub(super) async fn apply_watchdog_orphan_token_cleanup(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-) -> bool {
-    match apply_orphan_pending_token_cleanup(
-        registry,
-        provider,
-        shared,
-        channel_id,
-        RelayRecoveryApplySource::StallWatchdog,
-    )
-    .await
-    {
-        Ok(applied) => applied,
-        Err(error) => {
-            trace_orphan_auto_heal_error(provider, channel_id, &error);
-            false
-        }
-    }
-}
-
 #[path = "relay_auto_heal/producer_resume_pass.rs"]
 mod producer_resume_pass;
-#[path = "relay_auto_heal/retired_body_reattach.rs"]
-mod retired_body_reattach;
-pub(super) use producer_resume_pass::run_orphan_token_auto_heal_pass;
+pub(super) use producer_resume_pass::run_producer_resume_pass;
 
 async fn redrive_undelivered_backlog(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     shared: Arc<SharedData>,
     channel_id: ChannelId,
-) -> Result<bool, RelayRecoveryError> {
+) -> bool {
     registry
         .redrive_undelivered_backlog_at(
             provider,
@@ -79,12 +48,12 @@ impl HealthRegistry {
         shared: Arc<SharedData>,
         channel_id: ChannelId,
         now_unix_secs: i64,
-    ) -> Result<bool, RelayRecoveryError> {
+    ) -> bool {
         let Some(snapshot) = self
             .snapshot_watcher_state_for_shared(provider, shared.clone(), channel_id.get())
             .await
         else {
-            return Ok(false);
+            return false;
         };
         #[cfg(test)]
         let _test_clock = stall_liveness::set_redrive_grace_test_clock(
@@ -94,14 +63,14 @@ impl HealthRegistry {
 
         let token = shared.tmux_relay_coord(channel_id).frontier_token();
         if !should_redrive_undelivered_backlog(provider, channel_id, &snapshot, token) {
-            return Ok(false);
+            return false;
         }
         if redrive_should_yield_to_live_relay(&shared, channel_id, &snapshot) {
-            return Ok(false);
+            return false;
         }
         let Some(_frontier_mutation) = shared.acquire_relay_frontier_mutation(channel_id, token)
         else {
-            return Ok(false);
+            return false;
         };
         let attempt = shared.redrive_attempt_decision(
             provider,
@@ -111,7 +80,7 @@ impl HealthRegistry {
         );
         trace_redrive_cap_if_needed(provider, channel_id, &snapshot, &attempt);
         if attempt.attempt.is_none() {
-            return Ok(false);
+            return false;
         }
 
         let nudge = nudge_existing_watcher_for_backlog(
@@ -122,8 +91,8 @@ impl HealthRegistry {
             now_unix_secs,
             token,
         );
-        let (applied, reattached, noop_cooldown_secs) = match nudge {
-            RedriveNudge::Enqueued => (true, false, None),
+        match nudge {
+            RedriveNudge::Enqueued => {}
             // #5943: counted like a nudge (backoff + cap), never escalated: the
             // evidence is an unrestored frontier, not a dead watcher, and
             // `ReattachWatcher` would cancel a reading watcher only to resume it
@@ -131,74 +100,33 @@ impl HealthRegistry {
             RedriveNudge::RefusedUnrestored(_) => {
                 let refused = shared.commit_redrive_refusal(provider, channel_id, now_unix_secs);
                 trace_redrive_cap_if_needed(provider, channel_id, &snapshot, &refused);
-                return Ok(false);
+                return false;
             }
-            RedriveNudge::NotEnqueued => {
-                if redrive_should_yield_to_live_relay(&shared, channel_id, &snapshot)
-                    || !shared.relay_frontier_token_is_current(channel_id, token)
-                    || !retired_body_reattach::probe_may_reattach(
-                        provider,
-                        channel_id,
-                        snapshot.tmux_session.as_deref(),
-                    )
-                {
-                    return Ok(false);
-                }
-                let response = retired_body_reattach::request_probe_reattach(
-                    self,
-                    shared.clone(),
-                    provider,
-                    channel_id,
-                )
-                .await?;
-                (
-                    response.applied,
-                    true,
-                    Some(response.decision.auto_heal.window_secs),
-                )
-            }
-        };
-        if applied {
-            if !shared.relay_frontier_token_is_current(channel_id, token) {
-                return Ok(false);
-            }
-            let shield_channel_id =
-                redrive_shield_channel_for_action(&shared, &snapshot, channel_id, reattached);
-            let committed = shared.commit_redrive_success(
-                provider,
-                channel_id,
-                shield_channel_id,
-                now_unix_secs,
-                reattached,
-            );
-            trace_redrive_cap_if_needed(provider, channel_id, &snapshot, &committed);
-        } else if let Some(cooldown_secs) = noop_cooldown_secs {
-            shared.note_redrive_noop(provider, channel_id, now_unix_secs, cooldown_secs);
+            RedriveNudge::NotEnqueued => return false,
         }
-        Ok(applied)
+        if !shared.relay_frontier_token_is_current(channel_id, token) {
+            return false;
+        }
+        let shield_channel_id = redrive_shield_channel_for_action(&snapshot, channel_id);
+        let committed = shared.commit_redrive_success(
+            provider,
+            channel_id,
+            shield_channel_id,
+            now_unix_secs,
+            false,
+        );
+        trace_redrive_cap_if_needed(provider, channel_id, &snapshot, &committed);
+        true
     }
 }
 
 fn redrive_shield_channel_for_action(
-    shared: &SharedData,
     snapshot: &WatcherStateSnapshot,
     fallback_channel_id: ChannelId,
-    reattached: bool,
 ) -> ChannelId {
-    if !reattached {
-        return snapshot
-            .watcher_owner_channel_id
-            .map(ChannelId::new)
-            .unwrap_or(fallback_channel_id);
-    }
     snapshot
-        .tmux_session
-        .as_deref()
-        .and_then(|tmux_session| {
-            shared
-                .tmux_watchers
-                .owner_channel_for_tmux_session(tmux_session)
-        })
+        .watcher_owner_channel_id
+        .map(ChannelId::new)
         .unwrap_or(fallback_channel_id)
 }
 
@@ -319,9 +247,6 @@ struct UnrestoredFrontier {
     witnessed: u64,
 }
 
-/// #5943: what a redrive attempt did. `NotEnqueued` escalates to a watcher
-/// reattach; [`Self::RefusedUnrestored`] is evidence about the frontier, not
-/// the watcher, and is counted as a no-progress attempt instead.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RedriveNudge {
     Enqueued,
@@ -439,143 +364,6 @@ fn nudge_watcher_handle_for_backlog(
     RedriveNudge::Enqueued
 }
 
-async fn apply_orphan_pending_token_cleanup(
-    registry: &HealthRegistry,
-    provider: &ProviderKind,
-    shared: Arc<SharedData>,
-    channel_id: ChannelId,
-    source: RelayRecoveryApplySource,
-) -> Result<bool, RelayRecoveryError> {
-    if source == RelayRecoveryApplySource::ProbeAutoHeal {
-        let Some(snapshot) = registry
-            .snapshot_watcher_state_for_shared(provider, shared.clone(), channel_id.get())
-            .await
-        else {
-            return Ok(false);
-        };
-        if snapshot.relay_stall_state != RelayStallState::OrphanPendingToken {
-            return Ok(false);
-        }
-    }
-
-    let watchdog_watcher = (source == RelayRecoveryApplySource::StallWatchdog)
-        .then(|| {
-            shared.tmux_watchers.get(&channel_id).map(|watcher| {
-                (
-                    watcher.tmux_session_name.clone(),
-                    watcher.output_path.clone(),
-                    watcher.cancel.clone(),
-                )
-            })
-        })
-        .flatten();
-    let response = relay_recovery::auto_apply_relay_recovery_for_shared(
-        registry,
-        shared.clone(),
-        provider,
-        channel_id.get(),
-        RelayRecoveryActionKind::ClearOrphanPendingToken,
-        source,
-    )
-    .await?;
-    if !response.applied {
-        record_orphan_token_refused_without_witness(provider, &response.decision);
-    }
-    let removed_mailbox_token = response.applied
-        && response
-            .apply_result
-            .as_ref()
-            .is_some_and(|result| result.removed_mailbox_token);
-
-    if removed_mailbox_token
-        && let Some((tmux_session_name, output_path, cancel)) = watchdog_watcher
-    {
-        shared.tmux_watchers.cancel_and_remove_channel_if_current(
-            &channel_id,
-            &tmux_session_name,
-            &output_path,
-            &cancel,
-        );
-    }
-
-    Ok(removed_mailbox_token)
-}
-
-type OrphanEpisode = (Option<u64>, Option<String>);
-
-/// Last episode graded per channel: a wedge the 30s probe keeps refusing is
-/// recorded once per episode, not once per tick.
-static ORPHAN_TOKEN_REFUSALS_GRADED: LazyLock<Mutex<HashMap<(String, u64), OrphanEpisode>>> =
-    LazyLock::new(Default::default);
-
-/// I20: an orphan-token retirement refused because its deciding operand was
-/// never measured leaves the anchor held; record that wedge where it is decided.
-fn record_orphan_token_refused_without_witness(
-    provider: &ProviderKind,
-    decision: &RelayRecoveryDecision,
-) {
-    let Some(refused_reason) = decision
-        .auto_heal
-        .skipped_reason
-        .filter(|reason| relay_recovery::ORPHAN_TOKEN_UNMEASURED_REFUSALS.contains(reason))
-    else {
-        return;
-    };
-    let episode = (
-        decision.affected.mailbox_active_user_msg_id,
-        decision.affected.mailbox_active_turn_nonce.clone(),
-    );
-    let already_graded = ORPHAN_TOKEN_REFUSALS_GRADED
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .insert(
-            (provider.as_str().to_string(), decision.channel_id),
-            episode.clone(),
-        )
-        .is_some_and(|previous| previous == episode);
-    if already_graded {
-        return;
-    }
-    crate::services::observability::record_invariant_check(
-        false,
-        crate::services::observability::InvariantViolation {
-            provider: Some(provider.as_str()),
-            channel_id: Some(decision.channel_id),
-            dispatch_id: None,
-            session_key: decision.affected.tmux_session.as_deref(),
-            turn_id: None,
-            invariant: crate::services::observability::LIVE_TURN_PROVEN_BY_PROGRESS_INVARIANT,
-            code_location: "src/services/discord/health/relay_auto_heal.rs:apply_orphan_pending_token_cleanup",
-            message: "orphan pending-token auto-heal reached its retirement decision with no progress witness",
-            details: serde_json::json!({
-                "decided_by": "no_readable_witness",
-                "refused_reason": refused_reason,
-                "tmux_alive": decision.evidence.tmux_alive,
-                "queue_depth": decision.evidence.queue_depth,
-                "mailbox_active_user_msg_id": decision.affected.mailbox_active_user_msg_id,
-                "retired": false,
-            }),
-        },
-    );
-}
-
-fn trace_orphan_auto_heal_error(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    error: &RelayRecoveryError,
-) {
-    tracing::warn!(
-        target: "agentdesk::discord::relay_recovery",
-        provider = provider.as_str(),
-        channel_id = channel_id.get(),
-        status = error.status_str(),
-        body = %error.body(),
-        "relay recovery auto-heal skipped"
-    );
-}
-
-#[cfg(test)]
-mod orphan_token_tests;
 #[cfg(test)]
 mod refusal_dispatch_tests;
 #[cfg(test)]
@@ -1218,231 +1006,6 @@ mod tests {
         (false, None)
     }
 
-    /// #5021's second consumer of `RelayRecoveryResponse.applied` (#5396 item
-    /// 1), driven to the status that consumer exists for.
-    ///
-    /// The fixture leaves a live, unpaused, same-session incumbent watcher in
-    /// place and blocks the nudge arm with an already-pending non-progressing
-    /// frontier, so the redrive falls through to the reattach arm, the apply
-    /// really runs, and `claim_or_reuse_watcher` reuses that incumbent instead
-    /// of spawning — the exact shape `reattach_apply_status(false)` reports as
-    /// `reuse_existing_live_watcher`. The post-conditions below (same watcher
-    /// handle, never cancelled, adopted inflight row) are what prove the apply
-    /// executed and reused rather than being refused before it.
-    ///
-    /// Since #5021 dropped that status from the applied allowlist (pinned by
-    /// `relay_recovery::auto_heal_apply::tests::relay_recovery_reuse_existing_live_watcher_refunds_instead_of_counting_applied`)
-    /// the response reaches this pass with `applied == false`, so the pass must
-    /// post the response's `decision.auto_heal.window_secs` through
-    /// `note_redrive_noop` instead of `commit_redrive_success`. Committing a
-    /// no-repair response would consume one of the six bounded attempts and arm
-    /// the placeholder shield, so a repeating no-op would walk the whole backoff
-    /// schedule into the capped operator alarm without a single repair. Putting
-    /// `reuse_existing_live_watcher` back into
-    /// `relay_recovery_status_counts_as_applied` fails this test.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn redrive_reuse_no_op_reattach_response_cools_down_instead_of_committing_5021() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let tmp = tempfile::tempdir().expect("temp runtime root");
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            tmp.path(),
-        );
-        if !crate::services::platform::tmux::is_available() {
-            eprintln!("skipping #5396 reuse-no-op redrive: tmux unavailable");
-            return;
-        }
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(5_396_003);
-        let user_msg_id = 5_396_013u64;
-        let tmux_session = format!("AgentDesk-claude-5396reuse-{}-cc", std::process::id());
-        let _ = crate::services::platform::tmux::kill_session(
-            &tmux_session,
-            "#5396 reuse-no-op fixture reset",
-        );
-        assert!(
-            crate::services::platform::tmux::create_session(&tmux_session, None, "sleep 60")
-                .expect("start tmux fixture")
-                .status
-                .success(),
-            "the reattach apply probes a real producer tmux session"
-        );
-        crate::services::tmux_common::write_tmux_runtime_kind_marker(
-            &tmux_session,
-            crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper,
-        )
-        .expect("runtime kind marker");
-        let output_path = tmp.path().join("agentdesk-5396-redrive-reuse.jsonl");
-        std::fs::write(&output_path, vec![b'x'; 128]).expect("seed capture fixture");
-        let output_path = output_path.to_string_lossy().into_owned();
-
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let registry = HealthRegistry::new();
-        registry
-            .register(provider.as_str().to_string(), shared.clone())
-            .await;
-        registry
-            .register_http(
-                provider.as_str().to_string(),
-                Arc::new(poise::serenity_prelude::Http::new("Bot test-token")),
-            )
-            .await;
-
-        // The incumbent the rebind must reuse: same tmux session, same output
-        // path, fresh heartbeat, not paused and not cancelled. `resume_offset`
-        // is pre-seeded at the committed frontier so the nudge arm refuses to
-        // enqueue the same non-progressing frontier twice and the pass falls
-        // through to the reattach arm without disturbing the handle.
-        let resume_offset = Arc::new(Mutex::new(Some(0u64)));
-        let incumbent = watcher_handle(
-            &tmux_session,
-            &output_path,
-            resume_offset.clone(),
-            Arc::new(AtomicBool::new(true)),
-        );
-        let incumbent_cancel = Arc::clone(&incumbent.cancel);
-        shared.tmux_watchers.insert(channel_id, incumbent);
-
-        let cancel_token = Arc::new(crate::services::provider::CancelToken::new());
-        assert!(
-            crate::services::discord::mailbox_try_start_turn(
-                &shared,
-                channel_id,
-                cancel_token.clone(),
-                poise::serenity_prelude::UserId::new(1),
-                poise::serenity_prelude::MessageId::new(user_msg_id),
-            )
-            .await,
-            "the mailbox anchor must match the inflight row the circuit reserves"
-        );
-        // Older than `WATCHER_STATE_DESYNC_STALE_MS`, so the frozen relay
-        // frontier reads as a desync rather than a still-warm turn.
-        let started_at = (chrono::Local::now() - chrono::Duration::seconds(600))
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        let mut inflight = InflightTurnState::new(
-            provider.clone(),
-            channel_id.get(),
-            None,
-            343_742_347,
-            user_msg_id,
-            5_396_023,
-            "reuse no-op redrive".to_string(),
-            Some("provider-session-5396-reuse".to_string()),
-            Some(tmux_session.clone()),
-            Some(output_path.clone()),
-            None,
-            0,
-        );
-        inflight.started_at = started_at.clone();
-        inflight.updated_at = started_at;
-        inflight.turn_nonce = cancel_token.turn_nonce().map(str::to_string);
-        inflight.runtime_kind =
-            Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper);
-        inflight.set_relay_owner_kind(crate::services::discord::inflight::RelayOwnerKind::Watcher);
-        crate::services::discord::inflight::save_inflight_state(&inflight)
-            .expect("seed authoritative inflight");
-        clear_redrive_test_state(&shared, &provider, channel_id, &tmux_session);
-
-        let base = chrono::Utc::now().timestamp();
-        assert!(
-            !registry
-                .redrive_undelivered_backlog_at(
-                    &provider,
-                    shared.clone(),
-                    channel_id,
-                    base - stall_liveness::STALL_WATCHDOG_BACKLOG_NO_PROGRESS_GRACE_SECS as i64,
-                )
-                .await
-                .expect("seed redrive grace"),
-            "the initial observation seeds the no-progress grace"
-        );
-        assert!(
-            !registry
-                .redrive_undelivered_backlog_at(&provider, shared.clone(), channel_id, base)
-                .await
-                .expect("production redrive entrypoint"),
-            "a reattach that only reused a live incumbent must not report a redrive action"
-        );
-        assert_eq!(
-            retired_body_reattach::test_support::take(channel_id),
-            1,
-            "a legacy wrapper turn keeps the probe reattach"
-        );
-
-        // The apply really ran and really reused: the incumbent handle is still
-        // the registry's, was never cancelled, and the rebind adopted the
-        // in-flight row it was pinned to.
-        let after_watcher = shared
-            .tmux_watchers
-            .get(&channel_id)
-            .expect("the reused incumbent keeps the watcher slot");
-        assert!(
-            Arc::ptr_eq(&after_watcher.cancel, &incumbent_cancel),
-            "a reuse must leave the incumbent handle in place instead of replacing it"
-        );
-        drop(after_watcher);
-        assert!(
-            !incumbent_cancel.load(Ordering::Relaxed),
-            "a reuse must not cancel the incumbent watcher"
-        );
-        let adopted = crate::services::discord::inflight::load_inflight_state_read_only(
-            &provider,
-            channel_id.get(),
-        )
-        .expect("the reattach apply keeps the pinned episode");
-        assert!(
-            adopted.readopted_from_inflight,
-            "the readoption marker is what proves the apply executed rather than being refused"
-        );
-
-        let snapshot = registry
-            .snapshot_watcher_state_for_shared(&provider, shared.clone(), channel_id.get())
-            .await
-            .expect("post-action snapshot");
-        // The 599/600 boundary below is the cooldown the recovery response
-        // itself carried (`decision.auto_heal.window_secs`) into
-        // `note_redrive_noop`, reproduced by these two probes.
-        assert_eq!(
-            shared
-                .redrive_attempt_decision(
-                    &provider,
-                    channel_id,
-                    redrive_observation(&snapshot),
-                    base + 599,
-                )
-                .attempt,
-            None,
-            "the no-op cooldown must hold the lane off for the response's window"
-        );
-        assert_eq!(
-            shared
-                .redrive_attempt_decision(
-                    &provider,
-                    channel_id,
-                    redrive_observation(&snapshot),
-                    base + 600,
-                )
-                .attempt,
-            Some(1),
-            "a no-op must leave the first bounded attempt unconsumed"
-        );
-        assert!(
-            shared
-                .redrive_placeholder_shield_context(&provider, channel_id)
-                .is_none(),
-            "only a committed attempt arms the placeholder shield"
-        );
-
-        crate::services::discord::inflight::clear_inflight_state(&provider, channel_id.get());
-        clear_redrive_test_state(&shared, &provider, channel_id, &tmux_session);
-        let _ = crate::services::platform::tmux::kill_session(
-            &tmux_session,
-            "#5396 reuse-no-op fixture cleanup",
-        );
-    }
-
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn redrive_actions_and_cap_alarm_continue_while_producer_is_vouched_4615() {
@@ -1552,8 +1115,7 @@ mod tests {
                     channel_id,
                     base - stall_liveness::STALL_WATCHDOG_BACKLOG_NO_PROGRESS_GRACE_SECS as i64,
                 )
-                .await
-                .expect("seed redrive grace"),
+                .await,
             "the initial observation seeds the no-progress grace"
         );
         for elapsed in [0, 30, 90, 210, 450, 930] {
@@ -1565,8 +1127,7 @@ mod tests {
                         channel_id,
                         base + elapsed,
                     )
-                    .await
-                    .expect("production redrive entrypoint"),
+                    .await,
                 "producer liveness must not suppress admitted relay recovery attempt at +{elapsed}s"
             );
             *resume_offset.lock().expect("resume offset") = None;
@@ -1574,8 +1135,7 @@ mod tests {
         assert!(
             !registry
                 .redrive_undelivered_backlog_at(&provider, shared.clone(), channel_id, base + 931,)
-                .await
-                .expect("capped production redrive entrypoint"),
+                .await,
             "the bounded redrive cap must stop a seventh action"
         );
         let logs = String::from_utf8_lossy(&buffer.lock().unwrap()).into_owned();
@@ -1694,15 +1254,13 @@ mod tests {
                     channel_id,
                     base - GRACE_SECS
                 )
-                .await
-                .expect("seed redrive grace"),
+                .await,
             "the initial observation seeds the no-progress grace"
         );
         assert!(
             registry
                 .redrive_undelivered_backlog_at(&provider, shared.clone(), channel_id, base)
-                .await
-                .expect("production redrive entrypoint"),
+                .await,
             "an unwitnessed born turn must be nudged, not refused as unrestored"
         );
         assert_eq!(
@@ -2406,14 +1964,9 @@ mod tests {
         let mut routing_snapshot = snapshot.clone();
         routing_snapshot.watcher_owner_channel_id = Some(stale_snapshot_owner.get());
         assert_eq!(
-            redrive_shield_channel_for_action(&shared, &routing_snapshot, channel_id, false,),
+            redrive_shield_channel_for_action(&routing_snapshot, channel_id),
             stale_snapshot_owner,
             "a nudge must shield the owner captured by its snapshot"
-        );
-        assert_eq!(
-            redrive_shield_channel_for_action(&shared, &routing_snapshot, channel_id, true),
-            owner_channel_id,
-            "reuse-existing reattach must shield the incumbent watcher owner"
         );
         let first_owner = synthetic_rebind_state(
             &provider,

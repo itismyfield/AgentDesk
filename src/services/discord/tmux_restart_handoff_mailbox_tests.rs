@@ -120,7 +120,7 @@ mod fresh_start_failure_tests;
 #[tokio::test(flavor = "current_thread")]
 async fn rowless_watcher_death_wakes_the_v2_owner_waiting_input_once() {
     use crate::services::discord::queue_io::cancel_backstop_test_support as support;
-    use crate::services::discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
+    use crate::services::discord::test_fixtures::v2_attempted_front;
     with_isolated_runtime_root(|| async move {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));

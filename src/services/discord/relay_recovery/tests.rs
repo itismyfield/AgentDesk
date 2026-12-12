@@ -1,5 +1,6 @@
 use super::super::relay_health::RelayStallClassifier;
 use super::*;
+use crate::services::discord::health::unread_tail_seed;
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::Arc;
@@ -867,12 +868,6 @@ async fn dead_frontier_fixture(
     }
 }
 
-/// #5071 T3-A1 fixed mutation gate (c), fence site 2 of 2: the #5067 in-flight
-/// emission read is GONE from this call site, so re-adding it as a post-gate
-/// skip fails this test. The design keeps the same-incarnation emission race as
-/// a declared non-guarantee instead of restoring the fence; site 1 of 2 is
-/// pinned by `health::relay_dead_reattach::tests::relay_dead_reattach_no_longer_fences_on_live_relay_emission`.
-///
 /// #5071 relay-tail S4 (I-1) NARROWED this pin rather than repealing it. What
 /// stays retired is the #5067 shape: an unexpiring, identity-free "is any relay
 /// emission slot open on this channel?" veto, which is what `relay_slot` is and
@@ -1581,7 +1576,7 @@ async fn reattach_idle_tmux_clear_requires_a_measured_drained_tail() {
         }
         // Only the UNMEASURED refusal is a recorded wedge, once per episode
         // however often the manual lane runs again.
-        let refusals = || unread_tail_seed::unmeasured_tail_refusals(channel.get());
+        let refusals = || super::unread_tail_seed::unmeasured_tail_refusals(channel.get());
         assert_eq!(
             refusals().len(),
             usize::from(unread_bytes.is_none()),

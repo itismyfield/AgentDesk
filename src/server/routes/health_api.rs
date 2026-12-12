@@ -1,7 +1,7 @@
 use axum::{
     Json,
     body::Bytes,
-    extract::{ConnectInfo, Path, State},
+    extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -33,8 +33,6 @@ mod public_projection;
 mod response;
 mod runtime_profile;
 mod session_repair;
-#[cfg(all(test, unix))]
-mod unread_tail_attribution_tests;
 mod writer_readiness;
 use public_projection::public_health_json;
 use runtime_profile::attach_runtime_profile;
@@ -72,13 +70,6 @@ struct StaleMailboxRepairRequest {
     /// in-memory mailbox registry entry (no disk/DB mutation).
     #[serde(default)]
     purge: bool,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct RelayRecoveryRequest {
-    provider: Option<String>,
-    #[serde(default)]
-    apply: bool,
 }
 
 pub(super) fn local_or_configured_control_endpoint_allowed(
@@ -596,105 +587,24 @@ pub async fn stale_mailbox_repair_handler(
         &before_watcher_inflight,
         || {
             let tmux_present = session_repair::tmux_present(&before, &before_watcher_inflight)?;
-            if tmux_present && !session_repair::idle_tmux_admits(
-                state.health_registry.is_some(), &before_watcher_inflight, request.channel_id,
-            ) {
-                return Err(session_repair::tmux_refusal(&before, &before_watcher_inflight));
+            if tmux_present {
+                return Err(session_repair::tmux_refusal(
+                    &before,
+                    &before_watcher_inflight,
+                ));
             }
-            Ok(tmux_present)
+            Ok(())
         },
-        |session, tmux_present| {
-            let (state, provider_filter, before, before_watcher_inflight, global_handle) =
-                (&state, &provider_filter, &before, &before_watcher_inflight, &global_handle);
+        |session, ()| {
+            let (state, provider_filter, before, before_watcher_inflight, global_handle) = (
+                &state,
+                &provider_filter,
+                &before,
+                &before_watcher_inflight,
+                &global_handle,
+            );
             async move {
                 let before_session_state = session;
-                if tmux_present {
-                    let idle_tmux_repair = match (
-                        state.health_registry.as_ref(),
-                        before_watcher_inflight.as_ref(),
-                    ) {
-                        (Some(registry), Some(snapshot)) => {
-                            let snapshot_provider = ProviderKind::from_str(&snapshot.provider);
-                            let tmux_session = snapshot.tmux_session.as_deref();
-                            if let (Some(provider), Some(tmux_session)) = (snapshot_provider, tmux_session) {
-                                health::clear_idle_tmux_stale_turn(
-                                    registry,
-                                    provider.as_str(),
-                                    request.channel_id,
-                                    tmux_session,
-                                    "stale_mailbox_idle_tmux_repair",
-                                )
-                                .await
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
-                    };
-                    if let Some(idle_repair) = idle_tmux_repair {
-                        let after = if let Some(provider) = provider_filter.as_ref() {
-                            match state.health_registry.as_ref() {
-                                Some(registry) => health::provider_channel_mailbox_state(
-                                    registry,
-                                    provider.as_str(),
-                                    request.channel_id,
-                                )
-                                .await
-                                .unwrap_or(health::ProviderMailboxState::empty(request.channel_id)),
-                                None => health::ProviderMailboxState::empty(request.channel_id),
-                            }
-                        } else if let Some(handle) = global_handle.as_ref() {
-                            health::ProviderMailboxState::from_snapshot(
-                                request.channel_id,
-                                &handle.snapshot().await,
-                            )
-                        } else {
-                            health::ProviderMailboxState::empty(request.channel_id)
-                        };
-                        let after_watcher_inflight = if let Some(registry) = state.health_registry.as_ref() {
-                            if let Some(provider) = provider_filter.as_ref() {
-                                registry
-                                    .snapshot_watcher_state_for_provider(provider, request.channel_id)
-                                    .await
-                            } else {
-                                registry.snapshot_watcher_state(request.channel_id).await
-                            }
-                        } else {
-                            None
-                        };
-                        let residual_inflight = after_watcher_inflight
-                            .as_ref()
-                            .is_some_and(|snapshot| snapshot.inflight_state_present || snapshot.attached);
-                        let status =
-                            if after.has_cancel_token || residual_inflight || idle_repair.has_pending_queue {
-                                "partial_repair"
-                            } else {
-                                "applied"
-                            };
-                        return (
-                            StatusCode::OK,
-                            Json(serde_json::json!({
-                                "ok": status == "applied",
-                                "status": status,
-                                "applied": idle_repair.had_active_turn
-                                    || idle_repair.persistent_inflight_cleared
-                                    || idle_repair.runtime_session_cleared,
-                                "skipped": false,
-                                "fix_safety": crate::domain::fix_safety::FixSafety::SafeIdleTmuxRepair,
-                                "safety_gate": "tmux_ready_for_input_no_unsent_output",
-                                "inflight_cleared": idle_repair.persistent_inflight_cleared,
-                                "runtime_session_cleared": idle_repair.runtime_session_cleared,
-                                "pre_repair_session": before_session_state,
-                                "delivery_completed": false,
-                                "post_repair_mailbox": after,
-                                "post_repair_watcher_inflight": after_watcher_inflight
-                            })),
-                        )
-                            .into_response();
-                    }
-                    return session_repair::tmux_refusal(before, before_watcher_inflight);
-                }
-
                 let repair_had_active_turn = if let Some(provider) = provider_filter.as_ref() {
                     health::stop_runtime_turn_preserving_watcher(
                         state.health_registry.as_deref(),
@@ -716,25 +626,38 @@ pub async fn stale_mailbox_repair_handler(
                 } else {
                     false
                 };
-                let session_disconnect_result = health_diagnostics::mark_channel_sessions_disconnected(
-                    state.pg_pool_ref(),
-                    request.channel_id,
-                )
-                .await;
-                let (session_disconnected_count, session_disconnect_error) = match session_disconnect_result {
-                    Ok(count) => (count, None),
-                    Err(error) => (0, Some(error)),
-                };
+                let session_disconnect_result =
+                    health_diagnostics::mark_channel_sessions_disconnected(
+                        state.pg_pool_ref(),
+                        request.channel_id,
+                    )
+                    .await;
+                let (session_disconnected_count, session_disconnect_error) =
+                    match session_disconnect_result {
+                        Ok(count) => (count, None),
+                        Err(error) => (0, Some(error)),
+                    };
                 let mut inflight_cleared = false;
                 if let Some(snapshot) = before_watcher_inflight.as_ref()
                     && snapshot.inflight_state_present
                     && !snapshot.attached
                     && let Some(provider) = ProviderKind::from_str(&snapshot.provider)
                 {
-                    if crate::services::discord::clear_inflight_state_for_channel(&provider, request.channel_id) { health::repair_cleared_row(state.health_registry.as_deref(), &provider, request.channel_id).await; }
+                    if crate::services::discord::clear_inflight_state_for_channel(
+                        &provider,
+                        request.channel_id,
+                    ) {
+                        health::repair_cleared_row(
+                            state.health_registry.as_deref(),
+                            &provider,
+                            request.channel_id,
+                        )
+                        .await;
+                    }
                     inflight_cleared = true;
                 }
-                let after_watcher_inflight = if let Some(registry) = state.health_registry.as_ref() {
+                let after_watcher_inflight = if let Some(registry) = state.health_registry.as_ref()
+                {
                     if let Some(provider) = provider_filter.as_ref() {
                         registry
                             .snapshot_watcher_state_for_provider(provider, request.channel_id)
@@ -765,7 +688,11 @@ pub async fn stale_mailbox_repair_handler(
                     health::ProviderMailboxState::empty(request.channel_id)
                 };
                 let (after_session_state, session_lookup_error) = session_repair::post_session(
-                    health_diagnostics::load_channel_session_state(state.pg_pool_ref(), request.channel_id).await,
+                    health_diagnostics::load_channel_session_state(
+                        state.pg_pool_ref(),
+                        request.channel_id,
+                    )
+                    .await,
                 );
                 let residual_inflight = after_watcher_inflight
                     .as_ref()
@@ -829,65 +756,6 @@ pub async fn stale_mailbox_repair_handler(
         },
     )
     .await
-}
-
-/// POST /api/channels/{id}/relay-recovery — protected/local relay recovery dry-run.
-pub async fn relay_recovery_handler(
-    State(state): State<AppState>,
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
-    Path(channel_id): Path<String>,
-    body: Bytes,
-) -> Response {
-    if !local_or_configured_control_endpoint_allowed(&state.config, Some(peer_addr)) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
-    }
-
-    let channel_id = match channel_id.parse::<u64>() {
-        Ok(channel_id) if channel_id > 0 => channel_id,
-        _ => {
-            return legacy_health_error(AppError::bad_request(
-                "channel_id must be a numeric Discord channel ID",
-            ))
-            .into_response();
-        }
-    };
-
-    let Some(ref registry) = state.health_registry else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
-    };
-
-    let request = if body.is_empty() {
-        RelayRecoveryRequest::default()
-    } else {
-        let body_str = String::from_utf8_lossy(&body);
-        match serde_json::from_str::<RelayRecoveryRequest>(&body_str) {
-            Ok(request) => request,
-            Err(error) => {
-                return legacy_health_error(AppError::bad_request(format!(
-                    "invalid request: {error}"
-                )))
-                .into_response();
-            }
-        }
-    };
-
-    let provider = request.provider.as_deref();
-    let (status_str, response_body) =
-        health::handle_relay_recovery(registry, provider, channel_id, request.apply).await;
-    let status = parse_status_code(status_str);
-    let json: serde_json::Value =
-        serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));
-    (status, Json(json)).into_response()
 }
 
 /// POST /api/discord/send — agent-to-agent native routing.

@@ -1,17 +1,4 @@
-use crate::services::discord::health::snapshot::WatcherStateSnapshot;
-use crate::services::discord::relay_health::{RelayActiveTurn, RelayStallState};
-use crate::services::discord::relay_recovery::{self, RelayRecoveryActionKind};
-use crate::services::discord::{self as discord};
-use crate::services::engine_runtime::health_port::AxisBSite;
-use crate::services::provider::ProviderKind;
-
-pub(crate) fn idle_tmux_repair_ready_for_input(
-    provider: &ProviderKind,
-    channel_id: u64,
-    tmux_session: &str,
-) -> bool {
-    relay_recovery::idle_tmux_repair_ready_for_input(provider, channel_id, tmux_session)
-}
+use crate::services::discord;
 
 /// #1446 stall-deadlock recovery: pure decision helper for the
 /// `stall_watchdog` loop. `true` means the watchdog should force-clean a
@@ -159,128 +146,25 @@ pub(crate) fn completed_stale_no_answer_orphan_should_clean(
     !terminal_delivery_committed && this_turn_user_msg_id != 0
 }
 
-fn outbound_activity_is_recent(
-    last_outbound_activity_ms: Option<i64>,
-    now_unix_secs: i64,
-    threshold_secs: u64,
+pub(in crate::services::discord) fn idle_tmux_repair_has_unrelayed_tail_answer(
+    state: &discord::inflight::InflightTurnState,
 ) -> bool {
-    let Some(last_outbound_activity_ms) = last_outbound_activity_ms else {
+    let Some(output_path) = state
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    else {
         return false;
     };
-    let now_ms = now_unix_secs.saturating_mul(1000);
-    if last_outbound_activity_ms >= now_ms {
-        return true;
-    }
-    let age_ms = now_ms.saturating_sub(last_outbound_activity_ms) as u64;
-    age_ms < threshold_secs.saturating_mul(1000)
-}
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn stale_idle_foreground_queue_detected(
-    active_turn: RelayActiveTurn,
-    mailbox_has_cancel_token: bool,
-    _queue_depth: usize,
-    inflight_state_present: bool,
-    inflight_updated_at: Option<&str>,
-    tmux_session_alive: Option<bool>,
-    last_outbound_activity_ms: Option<i64>,
-    now_unix_secs: i64,
-    threshold_secs: u64,
-) -> bool {
-    // Queue depth is ignored: a stale foreground anchor can strand health regardless.
-    if active_turn != RelayActiveTurn::Foreground
-        || !mailbox_has_cancel_token
-        || !inflight_state_present
-        || tmux_session_alive != Some(true)
-        || outbound_activity_is_recent(last_outbound_activity_ms, now_unix_secs, threshold_secs)
+    if discord::recovery::success_result_end_offset_after_offset(output_path, state.last_offset)
+        .is_none()
     {
         return false;
     }
-    let Some(updated_at) = inflight_updated_at else {
-        return false;
-    };
-    let Some(updated_at_unix) = discord::inflight::parse_updated_at_unix(updated_at) else {
-        return false;
-    };
-    let age_secs = now_unix_secs.saturating_sub(updated_at_unix);
-    age_secs >= 0 && (age_secs as u64) >= threshold_secs
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn stall_watchdog_should_force_clean_orphan_explicit_background_work(
-    relay_stall_state: RelayStallState,
-    attached: bool,
-    watcher_owner_channel_id: Option<u64>,
-    channel_id: u64,
-    desynced: bool,
-    inflight_state_present: bool,
-    inflight_updated_at: Option<&str>,
-    tmux_session_alive: Option<bool>,
-    unread_bytes: Option<u64>,
-    last_outbound_activity_ms: Option<i64>,
-    now_unix_secs: i64,
-    threshold_secs: u64,
-) -> bool {
-    if relay_stall_state != RelayStallState::ExplicitBackgroundWork
-        || !attached
-        || watcher_owner_channel_id != Some(channel_id)
-        || desynced
-        || !inflight_state_present
-        || tmux_session_alive != Some(true)
-        || unread_bytes != Some(0)
-        || last_outbound_activity_ms.is_none()
-        || outbound_activity_is_recent(last_outbound_activity_ms, now_unix_secs, threshold_secs)
-    {
-        return false;
-    }
-
-    let Some(updated_at) = inflight_updated_at else {
-        return false;
-    };
-    let Some(updated_at_unix) = discord::inflight::parse_updated_at_unix(updated_at) else {
-        return false;
-    };
-    let age_secs = now_unix_secs.saturating_sub(updated_at_unix);
-    age_secs >= 0 && (age_secs as u64) >= threshold_secs
-}
-
-/// No tmux evidence off unix, so the warrant abstains and the structural predicate alone decides.
-#[cfg(not(unix))]
-pub(crate) fn watchdog_axis_b_warrants(
-    provider: &ProviderKind,
-    snapshot: &WatcherStateSnapshot,
-    site: AxisBSite,
-) -> bool {
-    let _ = (provider, snapshot, site);
-    true
-}
-
-/// Binds the two watchdog structural candidates to the axis-B warrant, only
-/// preserving or lowering `structural_candidate_apply`.
-#[cfg(unix)]
-pub(crate) fn watchdog_axis_b_warrants(
-    provider: &ProviderKind,
-    snapshot: &WatcherStateSnapshot,
-    site: AxisBSite,
-) -> bool {
-    let Some(action) = (match site {
-        AxisBSite::WatchdogStaleIdle => Some(RelayRecoveryActionKind::ClearStaleThreadProof),
-        AxisBSite::WatchdogExplicitBackground => {
-            Some(RelayRecoveryActionKind::ClearOrphanPendingToken)
-        }
-        _ => None,
-    }) else {
-        return true;
-    };
-    let structural_candidate_apply = relay_recovery::structural_candidate_apply(true);
-    let destructive_warrant_bind = relay_recovery::destructive_warrant_bind(
-        structural_candidate_apply,
-        action,
-        provider,
-        Some(snapshot),
-        false,
-    );
-    destructive_warrant_bind.eligible
+    let tail = discord::recovery::extract_response_from_output_pub(output_path, state.last_offset);
+    !tail.trim().is_empty()
 }
 
 /// Converges inside ~1 cycle of the `2x` staleness window while staying well
@@ -291,9 +175,5 @@ pub(crate) const STALL_WATCHDOG_INTERVAL_SECS: u64 = 30;
 /// turn is never observed as "desynced" mid-bootstrap.
 pub(crate) const STALL_WATCHDOG_INITIAL_DELAY_SECS: u64 = 90;
 
-/// Strictly larger than THREAD-GUARD staleness so the watchdog can't race an in-flight intake call.
 pub(crate) const STALL_WATCHDOG_THRESHOLD_SECS: u64 =
     2 * discord::inflight::INFLIGHT_STALENESS_THRESHOLD_SECS;
-
-/// #3169: jsonl-mtime freshness window — events inside it prove mid-write, not a hung desync.
-pub(crate) const STALL_WATCHDOG_LIVENESS_FRESHNESS_SECS: u64 = STALL_WATCHDOG_THRESHOLD_SECS;

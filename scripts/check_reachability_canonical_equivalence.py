@@ -96,8 +96,6 @@ SANCTIONED_TREE_CONSUMERS: set[str] = set()
 #     verdict variants consumed by the axis-B observation boundary.
 #   * `relay_recovery/destructive_warrant.rs` — #5464 T5 S6a's sole runtime
 #     consumer of the verdict operand; it applies the explicit 20-cell veto.
-#   * `router/intake_gate/stale_turn.rs` — #5464 T5 S5's stale-turn witness
-#     preserves a concrete verdict in the snapshot passed to axis-B observation.
 JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/snapshot.rs",
     "src/services/discord/health/snapshot/relay_probe.rs",
@@ -106,7 +104,7 @@ JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/stall_verdict.rs",
     "src/services/discord/relay_recovery.rs",
     "src/services/discord/relay_recovery/destructive_warrant.rs",
-    "src/services/discord/router/intake_gate/stale_turn.rs",
+    "src/services/discord/health/stale_sweep.rs",
 }
 # A module reference, not a word: an identifier that merely contains the
 # substring (`run_bot_spawn_reachability_observation`, say) is not a reader, and

@@ -9,7 +9,7 @@ use super::{
 use crate::config::TestEnvVarGuard;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::recovery::hard_stop_completion_event_tests::capture_warns_async;
-use crate::services::discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
+use crate::services::discord::test_fixtures::v2_attempted_front;
 use crate::services::provider::ProviderKind;
 
 // A V2 owner's waiting input is backlog the unresolved fallback warns of and ownership a hard stop

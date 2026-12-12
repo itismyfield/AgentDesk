@@ -475,7 +475,7 @@ impl Fixture {
     }
 
     async fn periodic(&self) {
-        discord::health::run_orphan_token_auto_heal_pass_for_tests(
+        discord::health::run_producer_resume_pass_for_tests(
             &self.health,
             &ProviderKind::Codex,
             std::slice::from_ref(&self.shared),
@@ -826,7 +826,7 @@ async fn r2_periodic_revives_live_incumbent_despite_fresh_row_and_open_circuit()
         .join("discord_relay_recovery_circuit/codex")
         .join(format!("{}.json", f.channel.get()));
     std::fs::create_dir_all(circuit.parent().unwrap()).unwrap();
-    let state = json!({"version":1,"episode_key":discord::relay_recovery::circuit_evidence::episode_key(&f.row),
+    let state = json!({"version":1,"episode_key":discord::inflight::relay_circuit_evidence::episode_key(&f.row),
         "baseline_relay_offset":0,"attempts":2,"alert_queued":true,"staged_alert_id":null,
         "orphaned_staged_alert_ids":[],"open_generation":7,"coordinate_binding":"Unresolved"});
     std::fs::write(&circuit, serde_json::to_vec(&state).unwrap()).unwrap();

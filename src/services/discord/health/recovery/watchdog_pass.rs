@@ -1,10 +1,6 @@
-//! Stall watchdog passes and explicit background cleanup.
-
 use super::*;
 
 use super::super::tick_mailboxes::{TickMailboxes, WatcherRead};
-use crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_via_shared as tv_clear;
-use crate::services::engine_runtime::health_port::AxisBSite;
 
 #[cfg(unix)]
 mod completed_idle;
@@ -43,97 +39,6 @@ pub(super) fn stop_hard_stop_cleanup_watcher_if_current(
     };
     watcher.cancel.store(true, Ordering::Relaxed);
     true
-}
-
-pub(super) async fn cleanup_then_submit_explicit_background_watchdog_cancel<Submit, SubmitFuture>(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    revalidated: &ExplicitBackgroundWatchdogClear,
-    pinned_tmux_session_name: Option<&str>,
-    submit_terminal: Submit,
-) -> bool
-where
-    Submit: FnOnce() -> SubmitFuture,
-    SubmitFuture: std::future::Future<Output = discord::turn_finalizer::FinalizeOutcome>,
-{
-    debug_assert_eq!(
-        revalidated.clear_outcome,
-        discord::inflight::GuardedClearOutcome::Cleared
-    );
-    let owned_role_override =
-        discord::turn_finalizer::cleanup::snapshot_role_override(shared, channel_id);
-    let pre_release_has_pending = !shared
-        .mailbox(channel_id)
-        .snapshot()
-        .await
-        .intervention_queue
-        .is_empty();
-    let _runtime_session_cleared = apply_runtime_hard_stop_finalizer_cleanup_pre_release(
-        shared,
-        provider,
-        channel_id,
-        pre_release_has_pending,
-        owned_role_override,
-        pinned_tmux_session_name,
-        true,
-    )
-    .await;
-    let outcome = submit_terminal().await;
-    match outcome {
-        discord::turn_finalizer::FinalizeOutcome::Finalized { has_pending, .. } => has_pending,
-        discord::turn_finalizer::FinalizeOutcome::AlreadyFinalized
-        | discord::turn_finalizer::FinalizeOutcome::Deferred => pre_release_has_pending,
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct ExplicitBackgroundWatchdogClear {
-    pub(super) clear_outcome: discord::inflight::GuardedClearOutcome,
-    pub(super) pending_hourglass_user_msg_id: Option<u64>,
-    pub(super) finalizer_turn_id: u64,
-    pub(super) claim_snapshot: Option<discord::turn_finalizer::SyntheticClaimSnapshot>,
-}
-
-pub(super) fn revalidate_and_clear_explicit_background_inflight(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot_identity: Option<&discord::inflight::InflightTurnIdentity>,
-    snapshot_finalizer_turn_id: Option<u64>,
-) -> ExplicitBackgroundWatchdogClear {
-    let Some(snapshot_identity) = snapshot_identity else {
-        return ExplicitBackgroundWatchdogClear {
-            clear_outcome: discord::inflight::GuardedClearOutcome::Missing,
-            pending_hourglass_user_msg_id: None,
-            finalizer_turn_id: 0,
-            claim_snapshot: None,
-        };
-    };
-    let finalizer_turn_id = snapshot_finalizer_turn_id.unwrap_or(snapshot_identity.user_msg_id);
-    if finalizer_turn_id == 0 {
-        return ExplicitBackgroundWatchdogClear {
-            clear_outcome: discord::inflight::GuardedClearOutcome::UserMsgMismatch,
-            pending_hourglass_user_msg_id: None,
-            finalizer_turn_id,
-            claim_snapshot: None,
-        };
-    }
-    let (clear_outcome, removed_row) =
-        discord::inflight::clear_inflight_state_if_matches_identity_returning_row(
-            provider,
-            channel_id.get(),
-            snapshot_identity,
-        );
-    let claim_snapshot = removed_row
-        .as_ref()
-        .map(discord::turn_finalizer::SyntheticClaimSnapshot::from_row);
-    ExplicitBackgroundWatchdogClear {
-        clear_outcome,
-        pending_hourglass_user_msg_id: (snapshot_identity.user_msg_id != 0)
-            .then_some(snapshot_identity.user_msg_id),
-        finalizer_turn_id,
-        claim_snapshot,
-    }
 }
 
 use super::super::transcript_binding_stall::{self as binding_stall, TranscriptBindingStall};
@@ -267,23 +172,6 @@ pub(crate) async fn run_stall_watchdog_pass(
                 now_mono_secs,
             )
         };
-        let reattach_lane = relay_dead_reattach::try_apply(
-            registry,
-            shared.clone(),
-            provider,
-            channel_id,
-            &snapshot,
-            now_unix_secs,
-        )
-        .await;
-        if reattach_lane.handled_tick() {
-            // A reused live incumbent owns the tick without repairing anything,
-            // so it stops the remaining branches but adds nothing to `cleaned`.
-            if reattach_lane.counts_as_cleaned() {
-                cleaned += 1;
-            }
-            continue;
-        }
         #[cfg(unix)]
         let completed_idle = completed_idle::clear(&shared, provider, channel_id, &snapshot).await;
         #[cfg(not(unix))]
@@ -295,182 +183,10 @@ pub(crate) async fn run_stall_watchdog_pass(
         // #3668 F2: if JSONL still holds an unrelayed final answer after
         // `last_offset`, skip destructive watchdog branches this tick.
         if let Some(state) = discord::inflight::load_inflight_state(provider, channel_id.get())
-            && crate::services::discord::relay_recovery::idle_tmux_repair_has_unrelayed_tail_answer(
-                &state,
-            )
+            && watchdog_decisions::idle_tmux_repair_has_unrelayed_tail_answer(&state)
         {
             continue;
         }
-        // #2965: a ready-for-input TUI can still look "desynced" when the
-        // capture file has bytes past relay offsets. Prefer the idle-safe
-        // anchor cleanup before the destructive desynced force-clean branch.
-        if stale_idle_foreground_queue_detected(
-            snapshot.relay_health.active_turn,
-            snapshot.relay_health.mailbox_has_cancel_token,
-            snapshot.relay_health.queue_depth,
-            snapshot.inflight_state_present,
-            snapshot.inflight_updated_at.as_deref(),
-            snapshot.tmux_session_alive,
-            snapshot.relay_health.last_outbound_activity_ms,
-            now_unix_secs,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ) && let Some(tmux_session) = snapshot.tmux_session.clone()
-            // #3169: same loop-mid-write liveness guard as the desynced force-
-            // clean below — a freshly-written jsonl means this idle-foreground
-            // anchor is a live loop turn, not a stranded one, so do not clear it.
-            && !stall_liveness::stall_watchdog_jsonl_liveness_defers_force_clean(
-                crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos(
-                    &tmux_session,
-                ),
-                now_unix_secs,
-                STALL_WATCHDOG_LIVENESS_FRESHNESS_SECS,
-            )
-            && watchdog_decisions::idle_tmux_repair_ready_for_input(
-                provider,
-                channel_id.get(),
-                &tmux_session,
-            )
-            && discord::inflight_state_allows_idle_tmux_repair_for_channel(
-                provider,
-                channel_id.get(),
-            )
-            .unwrap_or(false)
-            && watchdog_axis_b_warrants(provider, &snapshot, AxisBSite::WatchdogStaleIdle)
-        {
-            let Some(result) = clear_idle_tmux_stale_turn(
-                registry,
-                provider.as_str(),
-                channel_id.get(),
-                &tmux_session,
-                "2965_stale_idle_foreground_queue_watchdog",
-            )
-            .await
-            else {
-                continue;
-            };
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                target: "agentdesk::services::discord::health::recovery",
-                "  [{ts}] ⚡ STALL-WATCHDOG: cleared idle foreground TUI turn for channel {} (provider={}, pending_queue={}, inflight_cleared={})",
-                channel_id,
-                provider.as_str(),
-                result.has_pending_queue,
-                result.persistent_inflight_cleared
-            );
-            cleaned += 1;
-            continue;
-        }
-
-        if stall_watchdog_should_force_clean_orphan_explicit_background_work(
-            snapshot.relay_stall_state,
-            snapshot.attached,
-            snapshot.watcher_owner_channel_id,
-            channel_id.get(),
-            snapshot.desynced,
-            snapshot.inflight_state_present,
-            snapshot.inflight_updated_at.as_deref(),
-            snapshot.tmux_session_alive,
-            snapshot.unread_bytes,
-            snapshot.relay_health.last_outbound_activity_ms,
-            now_unix_secs,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-        ) && watchdog_axis_b_warrants(provider, &snapshot, AxisBSite::WatchdogExplicitBackground)
-        {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                target: "agentdesk::services::discord::health::recovery",
-                "  [{ts}] ⚡ STALL-WATCHDOG: forced cleanup for orphan explicit background work in channel {}",
-                channel_id
-            );
-            let revalidated = revalidate_and_clear_explicit_background_inflight(
-                provider,
-                channel_id,
-                snapshot.inflight_identity.as_ref(),
-                snapshot.inflight_finalizer_turn_id,
-            );
-            if revalidated.clear_outcome != discord::inflight::GuardedClearOutcome::Cleared {
-                tracing::info!(
-                    target: "agentdesk::services::discord::health::recovery",
-                    provider = %provider.as_str(),
-                    channel_id = channel_id.get(),
-                    clear_outcome = ?revalidated.clear_outcome,
-                    "STALL-WATCHDOG: skipped orphan explicit background cleanup because inflight identity changed before the destructive clear"
-                );
-                continue;
-            }
-            let finalizer_turn_id = revalidated.finalizer_turn_id;
-            let generation = shared.restart.current_generation;
-            let shared_for_submit = shared.clone();
-            let provider_for_submit = provider.clone();
-            let claim_snapshot = revalidated.claim_snapshot.clone();
-            let has_pending = cleanup_then_submit_explicit_background_watchdog_cancel(
-                &shared,
-                provider,
-                channel_id,
-                &revalidated,
-                snapshot.tmux_session.as_deref(),
-                move || async move {
-                    shared_for_submit
-                        .turn_finalizer
-                        .submit_terminal_with_claim_snapshot(
-                            discord::turn_finalizer::TurnKey::new(
-                                channel_id,
-                                finalizer_turn_id,
-                                generation,
-                            ),
-                            provider_for_submit,
-                            discord::turn_finalizer::TerminalEvent::Cancel,
-                            discord::turn_finalizer::FinalizeContext::monitor(),
-                            claim_snapshot,
-                            shared_for_submit.clone(),
-                        )
-                        .await
-                },
-            )
-            .await;
-            if !has_pending {
-                let hydrate = hydrate_pending_queue_from_disk(&shared, provider, channel_id)
-                    .await
-                    .unwrap_or_else(legacy_restitution_refusal);
-                if hydrate.queue_len_after > 0 && hydrate.persistence_error.is_none() {
-                    discord::schedule_deferred_idle_queue_kickoff(
-                        shared.clone(),
-                        provider.clone(),
-                        channel_id,
-                        "2967_orphan_explicit_background_watchdog",
-                    );
-                }
-            }
-            crate::services::observability::emit_inflight_lifecycle_event(
-                provider.as_str(),
-                channel_id.get(),
-                None,
-                None,
-                Some(&format!(
-                    "discord:{}:{}",
-                    channel_id.get(),
-                    revalidated.finalizer_turn_id
-                )),
-                "cleared_by_explicit_background_watchdog",
-                serde_json::json!({
-                    "clear_outcome": format!("{:?}", revalidated.clear_outcome),
-                    "finalizer_turn_id": revalidated.finalizer_turn_id,
-                }),
-            );
-            if let Some(user_msg_id) = revalidated.pending_hourglass_user_msg_id {
-                tv_clear(
-                    &shared,
-                    channel_id,
-                    user_msg_id.into(),
-                    generation,
-                    "health_watchdog",
-                )
-                .await;
-            }
-            cleaned += 1;
-            continue;
-        }
-
         // O posts this channel's body: its ledger judges the turn, not the capture axis.
         let o_owned = binding_stall::o_owns(channel_id.get());
         let should_clean = !o_owned
@@ -717,7 +433,7 @@ pub(crate) async fn run_stall_watchdog_pass(
     // watcher-derived candidate loop above, so neither is reachable from it.
     watcher_respawn::sweep_and_retry_absences(registry, provider, &tick, &seen, now_unix_secs)
         .await;
-    cleaned + relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
+    cleaned + relay_auto_heal::run_producer_resume_pass(registry, provider, &tick).await
 }
 
 #[cfg(test)]

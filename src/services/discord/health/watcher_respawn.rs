@@ -1,36 +1,3 @@
-//! #3410 — STALL-WATCHDOG forced-cleanup follow-through: respawn the tmux
-//! watcher and release stale mailbox ownership after a force-clean cancels
-//! the watcher.
-//!
-//! ## The dead-zone this closes
-//!
-//! `run_stall_watchdog_pass`'s desynced force-clean calls
-//! `apply_watchdog_orphan_token_cleanup`, which **unconditionally cancels the
-//! channel watcher** (`tmux_watchers.remove` + `cancel.store(true)`) for the
-//! `StallWatchdog` source and then asks `relay_recovery` to clear the mailbox
-//! token — but ONLY when the relay state resolves to `OrphanPendingToken`.
-//!
-//! The real incident (#3410) fired on `relay_stall_state =
-//! "tmux_alive_relay_dead"`, where `plan_relay_recovery` returns
-//! `ReattachWatcher`, not `ClearOrphanPendingToken`. So the auto-heal call was
-//! `skipped` (action-not-allowed), the mailbox's stale `active_user_message`
-//! ownership was NEVER released, and the watcher stayed dead with no respawn.
-//! Result: 85 minutes of permanent live-relay death — every later TUI-direct
-//! turn got `skipping TUI-direct synthetic inflight; mailbox already owns a
-//! different turn`.
-//!
-//! `recovery_engine`/`relay_recovery` deliberately step aside with
-//! `observe_only` when they see "live turn evidence", because their contract
-//! is to never disturb a healthy turn. The STALL-WATCHDOG, by contrast, has
-//! ALREADY adjudicated this turn dead (it passed the force-clean predicate after
-//! the liveness gate allowed cleanup). Once force-clean commits, the
-//! cleanup is authoritative and therefore OWNS the recovery: it must release
-//! the stale mailbox ownership AND respawn the watcher so the still-alive tmux
-//! session keeps relaying. That is the resolution of the observe_only/cleanup
-//! contradiction (#3410 requirement 4): **the path that kills the watcher
-//! respawns it**; the existing relay-recovery observe_only behaviour is left
-//! untouched for its own (non-force-clean) callers.
-//!
 //! Respawn reuses the canonical spawn mechanism (`registry.rebind_inflight`
 //! → `recovery_engine::rebind_inflight_for_channel` →
 //! `claim_or_reuse_watcher` + `spawn_observed_tmux_watcher`), so no new spawn
@@ -112,10 +79,6 @@ const FORCE_CLEAN_FINALIZER_REASON: &str = "3410_stall_watchdog_force_clean_resp
 /// Pure decision: after a desynced force-clean, does this channel still have a
 /// live AgentDesk tmux session that must keep relaying (and therefore needs a
 /// respawned watcher)?
-///
-/// This is exactly the "live turn evidence" signature that previously made
-/// `relay_recovery` step aside into observe_only. Here it is the trigger for
-/// the cleanup-owns-respawn handoff.
 pub(super) fn force_clean_should_respawn_watcher(snapshot: &WatcherStateSnapshot) -> bool {
     snapshot.tmux_session_alive == Some(true)
         && is_agentdesk_tmux_session(snapshot.tmux_session.as_deref())
@@ -1061,26 +1024,6 @@ mod tests {
         }
     }
 
-    /// Release the stale `active_user_message` ownership the desynced force-clean
-    /// left behind. `apply_watchdog_orphan_token_cleanup` only clears the mailbox
-    /// token on the `OrphanPendingToken` relay-recovery branch; on the
-    /// `tmux_alive_relay_dead` branch (the #3410 incident) the auto-heal is skipped
-    /// and the ownership leaks, jamming every subsequent synthetic inflight.
-    ///
-    /// Gated on the caller having already committed force-clean (the snapshot
-    /// passed the desynced + stall predicate after the liveness gate allowed cleanup), so
-    /// this never steals a genuinely live turn. `stale_user_msg_id` is the mailbox
-    /// owner captured AT the stall-confirmation snapshot; the release is
-    /// episode-, identity- and start-guarded
-    /// (`mailbox_finish_turn_if_matches_episode_started_before`, #4595)
-    /// so that if a NEW turn claimed the mailbox in the await-gap between the old
-    /// `ClearOrphanPendingToken` path (`relay_recovery.rs`) and this call, we no-op
-    /// rather than cancel the new turn's token + wrongly decrement `global_active`
-    /// — including a retry that reuses the same user message id under a fresh
-    /// episode nonce. Reuses that
-    /// finalizer's token-cancel / `global_active`-decrement invariants so every
-    /// turn-end path stays consistent.
-    ///
     /// `None` (no owner at the snapshot) means there is nothing stale to release —
     /// any token present now is a NEW turn, so we leave it alone.
     ///
@@ -1622,7 +1565,7 @@ mod tests {
         let provider = ProviderKind::Codex;
         let shared = crate::services::discord::make_shared_data_for_tests();
         let (waiting, attempted_only) = (ChannelId::new(5_998_401), ChannelId::new(5_998_501));
-        let seed = discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
+        let seed = discord::test_fixtures::v2_attempted_front;
         seed(&shared, &provider, waiting, true).await;
         seed(&shared, &provider, attempted_only, false).await;
 

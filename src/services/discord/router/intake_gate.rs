@@ -812,11 +812,6 @@ pub(in crate::services::discord) async fn handle_event(
             // turn (the thread's cancel_token is keyed by thread_id, leaving
             // the parent channel "unlocked").
             if is_allowed_bot {
-                // #1446 — copy the mapped thread_id and immediately drop the
-                // DashMap ref. `thread_guard_force_clean_stale_thread`
-                // re-acquires the same shard lock to call `.remove()`; if the
-                // ref were still held we would deadlock on the shard's
-                // RwLock. The narrow scope below releases the ref at the `}`.
                 let thread_id_opt = {
                     data.shared
                         .dispatch
@@ -828,17 +823,6 @@ pub(in crate::services::discord) async fn handle_event(
                     // Thread still has an active turn?
                     let thread_active = mailbox_has_active_turn(&data.shared, thread_id).await;
                     if thread_active {
-                        // #1446 stall-deadlock recovery: a phase-gate dispatch can
-                        // terminate without firing its inflight-cleanup hook,
-                        // leaving the thread's mailbox + inflight state file
-                        // pinned. The THREAD-GUARD then queues every parent-
-                        // channel bot message forever because
-                        // `mailbox_has_active_turn(thread)` keeps returning
-                        // true. We require BOTH a stale `updated_at` AND a
-                        // watcher-state desync signal before force-cleaning,
-                        // mirroring the stall-watchdog's conjunction so a
-                        // quiet-but-live long turn (e.g. mid-Bash) is never
-                        // mistaken for a dead dispatch.
                         let released = thread_guard_release_stale_thread(
                             &data.shared,
                             &data.provider,

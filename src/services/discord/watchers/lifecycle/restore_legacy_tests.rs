@@ -182,7 +182,6 @@ mod redrive_reclaim {
                         base - BACKLOG_GRACE_SECS,
                     )
                     .await
-                    .expect("prime redrive observation")
             );
             let mut placeholder_msg_id = None;
             let mut restored = false;
@@ -198,8 +197,7 @@ mod redrive_reclaim {
                         channel_id,
                         base + elapsed,
                     )
-                    .await
-                    .expect("redrive pass");
+                    .await;
                 assert!(nudged, "scheduled redrive must fire at +{elapsed}s");
                 nudges += 1;
                 *resume_offset.lock().expect("resume offset") = None;
@@ -243,7 +241,6 @@ mod redrive_reclaim {
                         base + 930,
                     )
                     .await
-                    .expect("sixth redrive pass")
             );
             nudges += 1;
             *resume_offset.lock().expect("resume offset") = None;
@@ -256,7 +253,6 @@ mod redrive_reclaim {
                         base + 1_890,
                     )
                     .await
-                    .expect("capped redrive pass")
             );
             assert!(
                 !registry
@@ -267,7 +263,6 @@ mod redrive_reclaim {
                         base + 4_529,
                     )
                     .await
-                    .expect("pre-rearm boundary pass")
             );
             assert!(
                 registry
@@ -278,7 +273,6 @@ mod redrive_reclaim {
                         base + 4_530,
                     )
                     .await
-                    .expect("post-rearm boundary pass")
             );
             nudges += 1;
             (creates, deletes, nudges)

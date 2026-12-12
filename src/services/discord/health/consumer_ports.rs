@@ -17,7 +17,6 @@ use crate::services::discord::herdr_terminate::{
     http_force::{Expected, Released, terminate_for_http},
 };
 use crate::services::discord::host_defer_gate;
-use crate::services::discord::relay_recovery;
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
@@ -96,7 +95,7 @@ impl StaleSweepPort<AxisBSite> for HealthRegistry {
         provider_name: &'a str,
         site: AxisBSite,
     ) -> BoxFuture<'a, bool> {
-        Box::pin(relay_recovery::automatic_stale_sweep_warrants(
+        Box::pin(super::stale_sweep::automatic_stale_sweep_warrants(
             self,
             session_key,
             provider_name,

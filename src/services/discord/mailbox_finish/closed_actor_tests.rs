@@ -8,9 +8,9 @@ use std::sync::Arc;
 use futures::FutureExt;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use crate::services::discord::relay_recovery::tests::incarnation_follow_up::FollowUp;
-use crate::services::discord::relay_recovery::tests::isolated_agentdesk_root;
-use crate::services::discord::relay_recovery::tests::orphan_token_finish::queued;
+use crate::services::discord::health::test_support::FollowUp;
+use crate::services::discord::health::test_support::isolated_runtime_root;
+use crate::services::discord::health::test_support::queued;
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
@@ -46,7 +46,7 @@ async fn queued_behind_purge<'a, T>(
 /// not even the `recovery_done` mark of the actor that refused it.
 #[tokio::test]
 async fn refused_wrapper_request_runs_no_follow_up() {
-    let _root = isolated_agentdesk_root();
+    let _root = isolated_runtime_root();
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let mut followed_up = Vec::new();
@@ -106,7 +106,7 @@ impl Restitution {
 /// lands on the successor, in memory and on disk, and never on the closed actor.
 #[tokio::test]
 async fn refused_restitution_lands_on_the_successor() {
-    let _root = isolated_agentdesk_root();
+    let _root = isolated_runtime_root();
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let ids = |queue: &[crate::services::turn_orchestrator::Intervention]| -> Vec<u64> {
@@ -161,7 +161,7 @@ async fn refused_restitution_lands_on_the_successor() {
 /// its queue stays on disk through the later marker restore and hydrate.
 #[tokio::test]
 async fn exhausted_restitution_is_not_an_empty_success() {
-    let _root = isolated_agentdesk_root();
+    let _root = isolated_runtime_root();
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let (channel, token_hash) = (ChannelId::new(5_951_641), &shared.token_hash);
@@ -199,7 +199,7 @@ async fn exhausted_restitution_is_not_an_empty_success() {
 /// not rewrite it away.
 #[tokio::test]
 async fn whole_queue_writes_keep_a_disk_only_queue() {
-    let _root = isolated_agentdesk_root();
+    let _root = isolated_runtime_root();
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let token_hash = &shared.token_hash;
@@ -235,7 +235,7 @@ async fn whole_queue_writes_keep_a_disk_only_queue() {
 /// marker restore, take, drain and requeue with an error, leaving file and memory as they were.
 #[tokio::test]
 async fn unreadable_disk_queue_stops_whole_queue_writes() {
-    let _root = isolated_agentdesk_root();
+    let _root = isolated_runtime_root();
     let shared = discord::make_shared_data_for_tests();
     let arms = ["marker", "take", "drain", "requeue"];
     let rows = arms
@@ -313,7 +313,7 @@ async fn unreadable_queue_row(
 /// queue, so it must not spend the channel's pending catch-up retry.
 #[tokio::test]
 async fn refused_take_keeps_the_pending_catch_up_retry() {
-    let _root = isolated_agentdesk_root();
+    let _root = isolated_runtime_root();
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests();
     let _ = shared
@@ -337,7 +337,7 @@ async fn refused_take_keeps_the_pending_catch_up_retry() {
 async fn restitution_preserves_typed_refusals_and_legacy_results() {
     use crate::services::turn_orchestrator::HydratePendingQueueResult;
     use crate::services::turn_orchestrator::registry_purge::MailboxRefusal::{Closed, Unreachable};
-    let _root = isolated_agentdesk_root();
+    let _root = isolated_runtime_root();
     let shared = discord::make_shared_data_for_tests();
     let channel = ChannelId::new(6_038_711);
     let payload = HydratePendingQueueResult {
@@ -400,7 +400,7 @@ async fn restitution_preserves_typed_refusals_and_legacy_results() {
 #[tokio::test]
 async fn hydration_exhaustion_returns_closed_and_keeps_disk_queue() {
     use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
-    let _root = isolated_agentdesk_root();
+    let _root = isolated_runtime_root();
     let shared = discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(6_038_721);

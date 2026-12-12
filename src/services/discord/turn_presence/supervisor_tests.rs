@@ -257,11 +257,11 @@ async fn a_queue_two_wakes_did_not_move_is_held_and_noticed_with_its_cause() {
 /// the real mailbox and store at the idle transition and every 30 seconds after.
 #[tokio::test(start_paused = true)]
 async fn a_marker_left_on_disk_alone_is_woken_at_once_and_every_half_minute() {
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_016;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let marker = crate::services::discord::relay_recovery::tests::orphan_token_finish::queued(31);
+    let marker = crate::services::discord::health::test_support::queued(31);
     let save = crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
     let (provider, id) = (ProviderKind::Claude, ChannelId::new(channel));
     save(&provider, &shared.token_hash, id, &marker, None).unwrap();
@@ -284,7 +284,7 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
     use crate::services::discord::queue_io::input_owner::admission::{
         Admission, AdmissionTicket, admit,
     };
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_017;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -325,7 +325,7 @@ async fn an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by
 #[tokio::test(start_paused = true)]
 async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_019;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -362,10 +362,10 @@ async fn an_owned_front_joins_consecutive_self_started_turns_at_each_busy_spell(
 #[tokio::test(flavor = "current_thread")]
 async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (bare, marked, owned) = (6_200_031_u64, 6_200_032_u64, 6_200_033_u64);
-    let marker = crate::services::discord::relay_recovery::tests::orphan_token_finish::queued(41);
+    let marker = crate::services::discord::health::test_support::queued(41);
     let save = crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
     let provider = ProviderKind::Claude;
     save(
@@ -412,7 +412,7 @@ async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_live_owner_wake_hands_the_queued_front_to_the_owner_drive() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = ChannelId::new(6_200_018);
     let shared = crate::services::discord::make_shared_data_for_tests();
     let mailbox = shared.mailbox(channel);

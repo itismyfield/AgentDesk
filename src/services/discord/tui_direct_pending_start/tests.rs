@@ -1107,16 +1107,6 @@ async fn stale_foreign_demote_under_delivery_lease(
     }
 }
 
-/// #5071 relay-tail S4 r2 (P1-2 ③): the TUI-direct half of the delivery
-/// fence, symmetric with the relay-recovery sibling
-/// `relay_recovery::tests::post_gate_identity_matched_live_delivery_lease_blocks_dead_frontier_watcher_cancel`.
-///
-/// Both production call sites bind `TerminalDeliveryFence`, but until this
-/// slice only the relay one had a behavioural test — the TUI site's conjunct
-/// was asserted by nothing at all, so detaching it there was invisible. The
-/// three arms are the relay test's three, driven through
-/// `demote_stale_foreign_inflight_if_current`:
-///
 ///   * arm A — this turn's lease is live: the registry CAS must refuse, and
 ///     because this helper stores `cancel` only AFTER a successful CAS, the
 ///     watcher must be left registered, uncancelled and still relaying.

@@ -8,9 +8,6 @@
 //!   ExternalRelayVerdict)`, restricted by §4.3-2 to only worsen.
 //! * [`relay_verdict_source`] is the 4987 §5.1 switch; only `Composite` lets
 //!   the composed verdict change the reported health polarity.
-//!
-//! Destructive admission stays at the `relay_recovery::destructive_warrant_bind`
-//! gate (4987 §7.1 / I15).
 
 use std::path::Path;
 

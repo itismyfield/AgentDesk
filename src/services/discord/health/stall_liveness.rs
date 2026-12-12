@@ -373,17 +373,6 @@ fn liveness_state_expired(last_updated_unix_secs: i64, now_unix_secs: i64) -> bo
     saturating_age_secs(last_updated_unix_secs, now_unix_secs) > STALL_LIVENESS_STATE_TTL_SECS
 }
 
-/// #3169: runtime jsonl / generation mtime liveness probe retained for the
-/// idle-foreground watchdog branch. Returns `true` to defer cleanup this pass.
-pub(super) fn stall_watchdog_jsonl_liveness_defers_force_clean(
-    latest_runtime_activity_unix_nanos: i64,
-    now_unix_secs: i64,
-    freshness_threshold_secs: u64,
-) -> bool {
-    unix_nanos_age_secs(latest_runtime_activity_unix_nanos, now_unix_secs)
-        .is_some_and(|age_secs| age_secs < freshness_threshold_secs)
-}
-
 pub(super) fn log_stall_watchdog_liveness_deferred(
     provider: &ProviderKind,
     channel_id: ChannelId,

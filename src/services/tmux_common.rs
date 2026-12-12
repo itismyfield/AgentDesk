@@ -1762,14 +1762,6 @@ const ROTATION_MTIME_WARNED_PATHS_CAP: usize = 1024;
 /// Carry the target's modification time onto the staging file, so the rename
 /// publishes the rotation without moving this jsonl's quiescence clock (#5452 R2).
 ///
-/// Two consumers read that clock and would be misled by a rename's "now":
-/// `relay_recovery::idle_tmux::output_file_quiescent_for_duration_at`, which decides
-/// a ten-minute stillness before allowing an idle-tmux pane-ready fallback, and
-/// `recovery_engine::manual_rebind_output_path::saved_output_path_activity`, which
-/// ranks rebind candidates by mtime age. Preserving is the semantically right answer
-/// regardless of direction: rotation clips the head and leaves the newest records
-/// exactly where they were, so the file's last write really has not moved.
-///
 /// Applied to the staging fd before the rename, never to the path afterwards. A
 /// post-rename `set_times(path, ..)` resolves the name a second time, and the window
 /// `rotation_target_was_swapped` documents as still open is precisely where that

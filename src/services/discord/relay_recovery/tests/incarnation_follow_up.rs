@@ -4,89 +4,10 @@
 //! then act on the successor.
 
 use super::*;
+use crate::services::discord::health::test_support::FollowUp;
 use crate::services::turn_orchestrator::RecoveryDoneSignal;
 use crate::services::turn_orchestrator::registry_purge::MailboxPurgeOutcome;
 use futures::FutureExt;
-use std::future::Future;
-use std::pin::Pin;
-
-#[derive(Clone, Copy, Debug)]
-pub(in crate::services::discord) enum FollowUp {
-    FinishOwned,
-    FinishCancelled,
-    Finish,
-    FinishIfMatches,
-    FinishEpisode,
-    ClearRecoveryMarker,
-    ClearChannel,
-}
-
-impl FollowUp {
-    pub(in crate::services::discord) const ALL: [Self; 7] = [
-        Self::FinishOwned,
-        Self::FinishCancelled,
-        Self::Finish,
-        Self::FinishIfMatches,
-        Self::FinishEpisode,
-        Self::ClearRecoveryMarker,
-        Self::ClearChannel,
-    ];
-
-    /// The wrappers that mark only after removing a token need one to remove.
-    fn needs_live_turn(self) -> bool {
-        matches!(
-            self,
-            Self::FinishCancelled | Self::FinishIfMatches | Self::FinishEpisode
-        )
-    }
-
-    pub(in crate::services::discord) fn run<'a>(
-        self,
-        shared: &'a SharedData,
-        provider: &'a ProviderKind,
-        channel: ChannelId,
-        message: MessageId,
-        nonce: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
-        use crate::services::discord;
-        Box::pin(async move {
-            match self {
-                Self::FinishOwned => {
-                    let peek = discord::MailboxLookup::Peek;
-                    discord::mailbox_finish_judged_turn(shared, provider, channel, None, peek)
-                        .await;
-                }
-                Self::FinishCancelled => {
-                    discord::mailbox_finish_cancelled_turn(shared, channel).await;
-                }
-                Self::Finish => {
-                    discord::mailbox_finish_turn(shared, provider, channel).await;
-                }
-                Self::FinishIfMatches => {
-                    discord::mailbox_finish_turn_if_matches(shared, provider, channel, message)
-                        .await;
-                }
-                Self::FinishEpisode => {
-                    discord::mailbox_finish_turn_if_matches_episode_started_before(
-                        shared,
-                        provider,
-                        channel,
-                        message,
-                        nonce,
-                        std::time::Instant::now(),
-                    )
-                    .await;
-                }
-                Self::ClearRecoveryMarker => {
-                    discord::mailbox_clear_recovery_marker(shared, channel).await;
-                }
-                Self::ClearChannel => {
-                    discord::mailbox_clear_channel(shared, provider, channel).await;
-                }
-            }
-        })
-    }
-}
 
 fn latched(signal: &RecoveryDoneSignal) -> bool {
     signal.wait().now_or_never().is_some()

@@ -828,7 +828,7 @@ mod legacy_busy_tests {
             boot: None,
             execution: BTreeMap::new(),
         };
-        let seed = crate::services::discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
+        let seed = crate::services::discord::test_fixtures::v2_attempted_front;
         for (channel, waiting) in [(7_998_601_u64, true), (7_998_602, false)] {
             assert!(
                 !gateway.legacy_busy(channel).await,

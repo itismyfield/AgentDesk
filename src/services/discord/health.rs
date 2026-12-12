@@ -50,18 +50,19 @@ mod rebind_request;
 mod recovery;
 mod redaction;
 mod relay_auto_heal;
+pub(in crate::services::discord) mod stale_sweep;
+pub(in crate::services::discord) use recovery::idle_tmux_repair_has_unrelayed_tail_answer;
 // Await the existing periodic pass without spawning an unowned test task.
 #[cfg(test)]
 #[cfg(unix)]
-pub(crate) async fn run_orphan_token_auto_heal_pass_for_tests(
+pub(crate) async fn run_producer_resume_pass_for_tests(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     runtimes: &[Arc<SharedData>],
 ) -> usize {
     let tick = tick_mailboxes::TickMailboxes::enumerate(provider, runtimes.to_vec()).await;
-    relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
+    relay_auto_heal::run_producer_resume_pass(registry, provider, &tick).await
 }
-mod relay_dead_reattach;
 mod relay_progress;
 pub(crate) mod role_expected;
 mod routine_process;
@@ -81,6 +82,8 @@ pub(in crate::services::discord) mod tail_evidence;
 pub(crate) mod test_support;
 #[path = "health/recovery/tick_mailboxes.rs"]
 mod tick_mailboxes;
+#[cfg(test)]
+pub(in crate::services::discord) mod unread_tail_seed;
 pub(in crate::services::discord) use tail_evidence::TailObservation;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
@@ -171,14 +174,12 @@ pub(crate) use recovery::self_watchdog;
 pub(crate) use recovery::stop_provider_channel_runtime_with_policy;
 #[allow(unused_imports)]
 pub use recovery::{
-    HardStopRuntimeResult, IdleTmuxStaleTurnRepairResult, PendingQueueSnapshot,
-    PostCancelDrainOutcome, ProviderMailboxState, RuntimeTurnStopResult,
-    clear_idle_tmux_stale_turn, clear_provider_channel_runtime,
+    HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
+    RuntimeTurnStopResult, clear_provider_channel_runtime,
     finish_cancelled_provider_channel_mailbox, force_kill_provider_channel_runtime,
-    handle_rebind_inflight, handle_relay_recovery, provider_channel_mailbox_state,
-    resolve_tmux_session_for_cancel, schedule_pending_queue_drain_after_cancel,
-    snapshot_pending_queue_state, spawn_stall_watchdog, spawn_watchdog,
-    stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
+    handle_rebind_inflight, provider_channel_mailbox_state, resolve_tmux_session_for_cancel,
+    schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state, spawn_stall_watchdog,
+    spawn_watchdog, stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
 pub(crate) use recovery::{

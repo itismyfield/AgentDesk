@@ -4,20 +4,11 @@ use super::{
     ORPHAN_TOKEN_SNAPSHOT_ABSENT, RelayRecoveryActionKind, health,
 };
 use crate::services::provider::ProviderKind;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WarrantRule {
-    PassLedger,
-    RequireEpisode,
-    Deny,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum EpisodeEvidence {
-    Matched,
-    Mismatched,
-    OperandAbsent,
-}
+#[cfg(test)]
+use health::stale_sweep::compare_episode_nonces;
+use health::stale_sweep::{
+    EpisodeEvidence, WarrantRule, exact_episode_evidence, stale_thread_rule,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DestructiveWarrant {
@@ -60,12 +51,7 @@ fn rule(
     // one thing only — it withdraws a health vote — and the warrant surface is
     // deliberately where it changes nothing.
     match (action, verdict) {
-        (ClearStaleThreadProof, Reachable) => PassLedger,
-        (ClearStaleThreadProof, Degraded { .. }) => RequireEpisode,
-        (ClearStaleThreadProof, TransportUnknown { .. }) => Deny,
-        (ClearStaleThreadProof, Unreachable { .. }) => RequireEpisode,
-        (ClearStaleThreadProof, Unknown { .. }) => RequireEpisode,
-        (ClearStaleThreadProof, Expired { .. }) => RequireEpisode,
+        (ClearStaleThreadProof, _) => stale_thread_rule(verdict),
         (ClearOrphanPendingToken, Reachable) => PassLedger,
         (ClearOrphanPendingToken, Degraded { .. }) => RequireEpisode,
         (ClearOrphanPendingToken, TransportUnknown { .. }) => Deny,
@@ -87,39 +73,6 @@ fn rule(
         (DrainPendingQueue, Expired { .. }) => RequireEpisode,
         (ObserveOnly, _) => Deny,
     }
-}
-
-fn compare_episode_nonces(
-    mailbox_nonce: Option<&str>,
-    inflight_nonce: Option<&str>,
-) -> EpisodeEvidence {
-    let Some(mailbox_nonce) = mailbox_nonce.filter(|nonce| !nonce.is_empty()) else {
-        return EpisodeEvidence::OperandAbsent;
-    };
-    let Some(inflight_nonce) = inflight_nonce.filter(|nonce| !nonce.is_empty()) else {
-        return EpisodeEvidence::OperandAbsent;
-    };
-    if inflight_nonce == mailbox_nonce {
-        EpisodeEvidence::Matched
-    } else {
-        EpisodeEvidence::Mismatched
-    }
-}
-
-fn exact_episode_evidence(
-    provider: &ProviderKind,
-    snapshot: &health::WatcherStateSnapshot,
-) -> EpisodeEvidence {
-    let inflight = super::super::inflight::load_inflight_state_read_only(
-        provider,
-        snapshot.relay_health.channel_id,
-    );
-    compare_episode_nonces(
-        snapshot.mailbox_active_turn_nonce.as_deref(),
-        inflight
-            .as_ref()
-            .and_then(|state| state.turn_nonce.as_deref()),
-    )
 }
 
 pub(in crate::services::discord) const fn structural_candidate_apply(eligible: bool) -> bool {

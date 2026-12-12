@@ -1,6 +1,6 @@
+use crate::services::discord::health;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::host_teardown_gate::channel_teardown;
-use crate::services::discord::{health, relay_recovery::unmeasured_tail_of};
 use crate::services::health_diagnostics::ChannelSessionState;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::ChannelTeardown;
@@ -72,39 +72,6 @@ pub(super) async fn with_session<E, F: Future<Output = Response>>(
         }
     };
     repair(before_session_state, evidence).await
-}
-
-pub(super) fn idle_tmux_admits(
-    registry_present: bool,
-    snapshot: &Option<health::WatcherStateSnapshot>,
-    channel_id: u64,
-) -> bool {
-    let Some(snapshot) = snapshot.as_ref().filter(|_| registry_present) else {
-        return false;
-    };
-    let Some(provider) = ProviderKind::from_str(&snapshot.provider) else {
-        return false;
-    };
-    if snapshot.tmux_session.is_none() {
-        return false;
-    }
-    let inflight_safe = !snapshot.inflight_state_present
-        || crate::services::discord::inflight_state_allows_idle_tmux_repair_for_channel(
-            &provider, channel_id,
-        )
-        .unwrap_or(false);
-    // Preserve persisted final answers for normal recovery.
-    let unrelayed_tail =
-        crate::services::discord::relay_recovery::channel_has_unrelayed_idle_tmux_tail_answer(
-            &provider, channel_id,
-        );
-    // Record an unmeasured tail only when the other idle-tmux conditions admit.
-    let no_unread_bytes = crate::services::discord::relay_recovery::stale_mailbox_idle_tail_admits(
-        &provider,
-        snapshot,
-        inflight_safe && !unrelayed_tail,
-    );
-    inflight_safe && no_unread_bytes && !unrelayed_tail
 }
 
 /// Refuses before the tmux probe or any clear unless the snapshot's tmux session has a
@@ -192,7 +159,6 @@ pub(super) fn tmux_refusal(
             "fix_safety": crate::domain::fix_safety::FixSafety::ExplicitRestartRequired,
             "safety_gate": "tmux_present",
             "skipped_reason": "live tmux evidence exists",
-            "unread_tail": before_watcher_inflight.as_ref().and_then(unmeasured_tail_of),
             "post_repair_mailbox": before,
             "post_repair_watcher_inflight": before_watcher_inflight
         })),
