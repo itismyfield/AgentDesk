@@ -1,6 +1,6 @@
 //! Operator force-fail and retry-as-new transition for intake outbox rows.
 
-use super::intake_outbox::IntakeOutboxRow;
+use super::intake_outbox::{IntakeOutboxRow, pending};
 use super::intake_outbox_status::{IntakeOutboxStatus, OperatorRetryClass};
 use sqlx::PgPool;
 
@@ -116,55 +116,34 @@ pub async fn force_fail_and_retry_as_new(
     .await?;
     let next_attempt = next_attempt.unwrap_or(0) + 1;
 
-    let new_id: i64 = sqlx::query_scalar(
-        r#"
-        INSERT INTO intake_outbox (
-            target_instance_id, forwarded_by_instance_id, required_labels,
-            channel_id, user_msg_id, request_owner_id, request_owner_name,
-            user_text, reply_context, has_reply_boundary, dm_hint, turn_kind,
-            merge_consecutive, reply_to_user_message, defer_watcher_resume,
-            wait_for_completion, preserve_on_cancel, agent_id, provider,
-            status, attempt_no, parent_outbox_id, execution_requirements, attachment_refs,
-            replay_source_message_ids
-        ) VALUES (
-            $1, $2, $3,
-            $4, $5, $6, $7,
-            $8, $9, $10, $11, $12,
-            $13, $14, $15,
-            $16, $17, $18, $19,
-            $20, $21, $22, $23, $24,
-            $25
-        )
-        RETURNING id
-        "#,
-    )
-    .bind(&row.target_instance_id)
-    .bind(&row.forwarded_by_instance_id)
-    .bind(&row.required_labels)
-    .bind(&row.channel_id)
-    .bind(&row.user_msg_id)
-    .bind(&row.request_owner_id)
-    .bind(row.request_owner_name.as_deref())
-    .bind(&row.user_text)
-    .bind(row.reply_context.as_deref())
-    .bind(row.has_reply_boundary)
-    .bind(row.dm_hint)
-    .bind(&row.turn_kind)
-    .bind(row.merge_consecutive)
-    .bind(row.reply_to_user_message)
-    .bind(row.defer_watcher_resume)
-    .bind(row.wait_for_completion)
-    .bind(row.preserve_on_cancel)
-    .bind(&row.agent_id)
-    .bind(&row.provider)
-    .bind(IntakeOutboxStatus::Pending)
-    .bind(next_attempt)
-    .bind(stuck_id)
-    .bind(&row.execution_requirements)
-    .bind(&row.attachment_refs)
-    .bind(row.replay_source_message_ids.as_deref())
-    .fetch_one(&mut *tx)
-    .await?;
+    let new_id: i64 = sqlx::query_scalar(pending::INSERT_SQL)
+        .bind(&row.target_instance_id)
+        .bind(&row.forwarded_by_instance_id)
+        .bind(&row.required_labels)
+        .bind(&row.channel_id)
+        .bind(&row.user_msg_id)
+        .bind(&row.request_owner_id)
+        .bind(row.request_owner_name.as_deref())
+        .bind(&row.user_text)
+        .bind(row.reply_context.as_deref())
+        .bind(row.has_reply_boundary)
+        .bind(row.dm_hint)
+        .bind(&row.turn_kind)
+        .bind(row.merge_consecutive)
+        .bind(row.reply_to_user_message)
+        .bind(row.defer_watcher_resume)
+        .bind(row.wait_for_completion)
+        .bind(row.preserve_on_cancel)
+        .bind(&row.agent_id)
+        .bind(&row.provider)
+        .bind(IntakeOutboxStatus::Pending)
+        .bind(next_attempt)
+        .bind(stuck_id)
+        .bind(&row.execution_requirements)
+        .bind(&row.attachment_refs)
+        .bind(row.replay_source_message_ids.as_deref())
+        .fetch_one(&mut *tx)
+        .await?;
 
     tx.commit().await?;
     Ok(new_id)
