@@ -1,0 +1,7 @@
+schema_version = 1
+issue = 8339
+summary = "S4c 부팅 복구에서 큐 액터가 O의 QueueEvidence를 사용해 빈 큐 확인과 내구 인계 결과를 반환한다. 시험 전용이던 agy_queue를 제품에 연결하면서 드러난 타입 참조와 두 결과값만 허용한다."
+increase = [
+  { section = "reverse_dependencies", id = "de3be3c96a371f469d2a01d5718329d87d1f0bbafc3a7ff65500fce3b461c36f", source = "src/adk_engine_lib.rs::crate::services::turn_orchestrator::queued_head::agy_queue", target = "src/adk_runtime_lib.rs::crate::services::tui_o::writer::agy_delivery", kind = "import", max_count = 1, reason = "accepted-debt" },
+  { section = "reverse_dependencies", id = "afb0ba69fb90022fc01015ec0c98a783bb5ebb163408ca4004b3299c8136e9e2", source = "src/adk_engine_lib.rs::crate::services::turn_orchestrator::queued_head::agy_queue", target = "src/adk_runtime_lib.rs::crate::services::tui_o::writer::agy_delivery", kind = "path", max_count = 2, reason = "accepted-debt" },
+]
