@@ -101,9 +101,13 @@ fn child() {}
         self.assertTrue(any("parent absent from inventory" in error for error in N.check(self.root)))
 
     def test_check_analyzes_each_source_once_and_rereads_on_next_check(self):
-        with mock.patch.object(N, "functions", wraps=N.functions) as analyzed:
+        (self.root / "src/unrelated.rs").write_text("fn unrelated() {}\n")
+        cache = N.SourceCache(self.root)
+        with (mock.patch.object(N, "SourceCache", return_value=cache),
+              mock.patch.object(N, "functions", wraps=N.functions) as analyzed):
             self.assertEqual(N.check(self.root), [])
-        self.assertEqual(analyzed.call_count, 1)
+        self.assertEqual(set(cache.texts), {"src/lib.rs"})
+        analyzed.assert_called_once_with(cache.texts["src/lib.rs"])
         source = self.root / "src/lib.rs"
         source.write_text(source.read_text().replace('"--exact", "tests::child"', '"--exact", "tests::other"'))
         self.assertTrue(any("not named by its spawn function" in error for error in N.check(self.root)))
