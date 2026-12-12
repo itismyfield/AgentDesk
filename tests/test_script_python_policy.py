@@ -173,6 +173,28 @@ class ScriptPythonPolicyTests(unittest.TestCase):
             ],
         )
 
+    def test_o_shadow_masks_each_test_gate_once(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        try:
+            import check_o_shadow_write_zero as checker
+        finally:
+            sys.path.remove(str(REPO_ROOT / "scripts"))
+        source = (
+            "#[cfg(test)]\n"
+            "fn first() { std::fs::write(p, b); }\n"
+            "fn between() {}\n"
+            "#[cfg(test)]\n"
+            "fn second() { std::fs::write(p, b); }\n"
+            "fn production() { std::fs::write(p, b); }\n"
+        )
+        with mock.patch.object(checker, "blank", wraps=checker.blank) as blank:
+            hits = checker.scan_text(
+                "case.rs", source, f"{checker.SHADOW_MODULE}::case", False
+            )
+
+        self.assertEqual(hits, ["case.rs:6: effect-capable path: std::fs::write"])
+        self.assertEqual(blank.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
