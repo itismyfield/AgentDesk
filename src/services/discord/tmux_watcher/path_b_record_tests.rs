@@ -169,6 +169,7 @@ async fn a_pinned_record_never_borrows_a_later_thread_dispatch_pg() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_codex_tool_offsets_persist_pg() {
+    use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
     use crate::services::discord::tmux::{WatcherToolState, process_watcher_lines_for_turn};
     use serde_json::json;
     let (db, pool) = create_pool().await;
@@ -232,6 +233,8 @@ async fn native_codex_tool_offsets_persist_pg() {
     let mut response = String::new();
     let mut tools = WatcherToolState::new();
     tools.set_provider(&ProviderKind::Codex);
+    let prefix = RolloutRecordDecoder::from_reader(std::io::empty()).unwrap();
+    tools.restore_native_codex(prefix, &mut response);
     let outcome = process_watcher_lines_for_turn(
         &mut buffer,
         &mut state,
