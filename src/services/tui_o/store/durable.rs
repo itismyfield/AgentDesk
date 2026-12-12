@@ -74,6 +74,29 @@ pub(super) fn create_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::remove_file(&tmp)
 }
 
+pub(super) fn ensure_schema_one_floor(path: &Path, label: &str) -> io::Result<()> {
+    const CONTENT: &[u8] = b"1\n";
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Err(error) = create_once(path, CONTENT)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error);
+            }
+        }
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    if !fs::symlink_metadata(path)?.is_file() || fs::read(path)? != CONTENT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{label} is not a regular schema-1 marker"),
+        ));
+    }
+    File::open(path)?.sync_all()?;
+    fsync_parent_dir(path)
+}
+
 /// Replaces `path` atomically: temp write, fsync, rename, then the directory entry.
 pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with_options(path, bytes, OpenOptions::new())

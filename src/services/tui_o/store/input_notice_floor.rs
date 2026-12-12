@@ -1,18 +1,16 @@
 //! The notice ledger format becomes mandatory before its first new entry is appended, and the
 //! scheduled-fire evidence format before its first such entry.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::Path;
 
 use super::durable;
-use crate::domain::file_sync::fsync_parent_dir;
 
 const FILE_NAME: &str = "input_notice.floor";
 /// A build whose ledger reader drops `isMeta` rows refuses a scheduled fire's evidence, so the
 /// deploy guard needs this floor's reader capability before it rolls back.
 const SCHEDULED_FILE_NAME: &str = "scheduled_input_notice.floor";
-const CONTENT: &[u8] = b"1\n";
 
 pub(super) fn before_append(store_root: &Path, enabled: bool) -> io::Result<()> {
     if !enabled {
@@ -27,27 +25,29 @@ pub(super) fn before_scheduled_append(store_root: &Path) -> io::Result<()> {
 
 fn raise(store_root: &Path, file_name: &str) -> io::Result<()> {
     durable::ensure_dir(store_root)?;
-    let path = store_root.join(file_name);
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Err(error) = durable::create_once(&path, CONTENT)
-                && error.kind() != io::ErrorKind::AlreadyExists
-            {
-                return Err(error);
-            }
-        }
-        Err(error) => return Err(error),
-        Ok(_) => {}
+    durable::ensure_schema_one_floor(&store_root.join(file_name), file_name)
+}
+
+#[cfg(test)]
+mod refusal_fixture {
+    use super::*;
+
+    pub(super) fn check_both(setup: impl Fn(&Path), verify: impl Fn(&Path)) {
+        let store = tempfile::tempdir().unwrap();
+        let check = |file_name: &str, publish: fn(&Path) -> io::Result<()>| {
+            let path = store.path().join(file_name);
+            setup(&path);
+            let error = publish(store.path()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                error.to_string(),
+                format!("{file_name} is not a regular schema-1 marker")
+            );
+            verify(&path);
+        };
+        check(FILE_NAME, |root| before_append(root, true));
+        check(SCHEDULED_FILE_NAME, before_scheduled_append);
     }
-    if !fs::symlink_metadata(&path)?.is_file() || fs::read(&path)? != CONTENT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{file_name} is not a regular schema-1 marker"),
-        ));
-    }
-    // A published floor left by a failed append stays mandatory on the next attempt.
-    File::open(store_root.join(file_name))?.sync_all()?;
-    fsync_parent_dir(&path)
 }
 
 /// Whether `channel`'s ledger under `runtime_root` already holds its frozen notice cohort, read
