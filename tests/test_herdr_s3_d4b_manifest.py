@@ -119,6 +119,13 @@ class ManifestGateTests(unittest.TestCase):
         rc, out = self.run_gate(repeated, None)
         self.assertEqual(rc, 1)
         self.assertIn("required_mutants lists m_now twice", out)
+        for key in ("required_cases", "required_mutants"):
+            with self.subTest(key=key):
+                mapped = complete()
+                mapped[key] = dict.fromkeys(mapped[key], 1)
+                rc, out = self.run_gate(mapped, None)
+                self.assertEqual(rc, 1)
+                self.assertIn(f"{key} must be an array", out)
 
     def test_sorted_roster_duplicates_without_count_calls(self) -> None:
         class Roster(list):

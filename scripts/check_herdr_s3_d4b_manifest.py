@@ -39,8 +39,14 @@ def linux_lib_tests(root: Path) -> set[str]:
 
 def structure_errors(manifest: dict, inventory: set[str]) -> list[str]:
     errors: list[str] = []
+    rosters: dict[str, list[str]] = {}
     for key in ("required_cases", "required_mutants"):
-        if not (counts := Counter(manifest.get(key) or [])):
+        roster = manifest.get(key, [])
+        if not isinstance(roster, list):
+            errors.append(f"{key} must be an array")
+            continue
+        rosters[key] = roster
+        if not (counts := Counter(roster)):
             errors.append(f"{key} is empty")
         for name in sorted(name for name, count in counts.items() if count > 1):
             errors.append(f"{key} lists {name} twice")
@@ -65,7 +71,7 @@ def structure_errors(manifest: dict, inventory: set[str]) -> list[str]:
         for test in case["tests"]:
             if test not in inventory:
                 errors.append(f"{cid}: {test} is not in the lib test inventory")
-    for cid in manifest.get("required_cases", []):
+    for cid in rosters.get("required_cases", []):
         if cid not in rows:
             errors.append(f"required case {cid} has no row")
     names: set[str] = set()
@@ -77,7 +83,7 @@ def structure_errors(manifest: dict, inventory: set[str]) -> list[str]:
         for cid in mutant.get("cases") or [None]:
             if cid not in rows:
                 errors.append(f"mutant {name}: unknown case {cid}")
-    for name in manifest.get("required_mutants", []):
+    for name in rosters.get("required_mutants", []):
         if name not in names:
             errors.append(f"required mutant {name} has no row")
     return errors
