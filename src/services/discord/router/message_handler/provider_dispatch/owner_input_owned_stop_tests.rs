@@ -42,6 +42,7 @@ impl StopRig {
             crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session).unwrap();
         let sid = binding.session_id.unwrap();
         let opener = json!({"type":"user","uuid":"external-opener","sessionId":sid,
+            "timestamp":chrono::Utc::now(),
             "message":{"role":"user","content":"external parent"}});
         let opener = format!("{opener}\n");
         fs::create_dir_all(intake.transcript.parent().unwrap()).unwrap();
@@ -51,7 +52,7 @@ impl StopRig {
             fs::write(&intake.transcript, opener).unwrap();
             append(
                 &intake.transcript,
-                json!({"type":"assistant","uuid":"external-assistant",
+                json!({"type":"assistant","uuid":"external-assistant","timestamp":chrono::Utc::now(),
                 "message":{"id":"external-assistant","content":[
                 {"type":"tool_use","id":"external-tool","name":"Bash","input":{"command":"sleep 60"}}]},"apiBlockIndex":0}),
             );
@@ -197,6 +198,11 @@ async fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let rig = StopRig::new(7_755_101, None).await;
+    crate::services::claude_tui::activity::deliver_hook_for_tests(
+        &rig.session,
+        crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
+        Some("external-tool"),
+    );
     rig.paste().await;
     rig.command().await;
     assert_eq!(
@@ -437,12 +443,11 @@ async fn restarted_variant(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_open_but_submitted_durable_source_under_live_turn_chrome_receives_escape() {
-    // A live spinner outranks the submitted tail, so the stop follows the screen.
+async fn an_open_but_submitted_durable_source_under_live_turn_chrome_stays_unconfirmed() {
     restarted_variant(
-        "an_open_but_submitted_durable_source_under_live_turn_chrome_receives_escape",
+        "an_open_but_submitted_durable_source_under_live_turn_chrome_stays_unconfirmed",
         true,
-        1,
+        0,
         None,
         None,
         true,

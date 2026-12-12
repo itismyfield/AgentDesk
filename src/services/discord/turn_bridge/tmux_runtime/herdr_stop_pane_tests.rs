@@ -551,6 +551,31 @@ fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
 }
 
 #[test]
+fn claude_stop_escapes_a_turn_thinking_past_its_last_record_until_its_stop_hook() {
+    use crate::services::claude_tui::activity;
+    use crate::services::claude_tui::hook_server::HookEventKind::{Stop, UserPromptSubmit};
+
+    with_pool(|pool, root, runtime| {
+        for (n, hooks, expected) in [
+            (824, &[UserPromptSubmit][..], 1),
+            (825, &[UserPromptSubmit, Stop][..], 0),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            for hook in hooks {
+                activity::deliver_hook_for_tests(&case.owner.logical_key, hook.clone(), None);
+            }
+            let later = chrono::Duration::seconds(31);
+            activity::advance_clock_for_tests(&case.owner.logical_key, later);
+            let _registry = case.rig.registry_on_this_thread();
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            assert_eq!(case.escapes(), expected, "{hooks:?}");
+        }
+    });
+}
+
+#[test]
 fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript() {
     let live =
         include_str!("../../../../../tests/fixtures/tui_input/claude-2.1.328-code-mode-tool.txt");

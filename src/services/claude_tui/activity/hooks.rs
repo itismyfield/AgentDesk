@@ -89,8 +89,11 @@ pub fn note_hook(
     let before = entry.clone();
     fold(entry, &frame);
     if !entry.tainted {
-        if continuing && *kind == HookEventKind::Stop {
-            entry.continuation = frame.stamp.len;
+        match kind {
+            HookEventKind::Stop if continuing => entry.continuation = frame.stamp.len,
+            HookEventKind::Stop => entry.prompted = None,
+            HookEventKind::UserPromptSubmit => entry.prompted = Some(frame.stamp.len),
+            _ => {}
         }
         if matches!(kind, HookEventKind::PreToolUse | HookEventKind::PostToolUse)
             && (!frame.caught_up() || frame.terminal == 0)
@@ -110,4 +113,31 @@ pub fn note_hook(
         entry.revision += 1;
         super::poll::CHANGED.notify_one();
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn deliver_hook_for_tests(session: &str, kind: HookEventKind, tool_use_id: Option<&str>) {
+    let context::SpawnNonceMarker::Known(nonce) = context::observe_spawn_nonce_marker(session)
+    else {
+        panic!("{session} has no spawn nonce for its hooks");
+    };
+    let source = Source::current(session)
+        .unwrap_or_else(|| panic!("{session} has no bound activity source for its hooks"));
+    let envelope = context::HookBindingEnvelope {
+        context: CapturedContext::Captured(Box::new(
+            context::execution_context("claude", &nonce).unwrap(),
+        )),
+        observed: Default::default(),
+    }
+    .encode()
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(context::BINDING_HEADER, envelope.parse().unwrap());
+    headers.insert(
+        "x-agentdesk-relay-published-at",
+        Utc::now().to_rfc3339().parse().unwrap(),
+    );
+    let payload = serde_json::json!({"session_id": source.native,
+        "transcript_path": source.path, "tool_use_id": tool_use_id});
+    note_hook(true, &headers, "claude", &kind, &payload, false);
 }

@@ -265,27 +265,10 @@ impl Case {
         kind: crate::services::claude_tui::hook_server::HookEventKind,
         id: &str,
     ) {
-        use crate::services::tui_prompt_dedupe::binding_context as context;
-        let captured = context::execution_context("claude", &self.record.execution_nonce).unwrap();
-        let envelope = context::HookBindingEnvelope {
-            context: context::CapturedContext::Captured(Box::new(captured)),
-            observed: Default::default(),
-        }
-        .encode()
-        .unwrap();
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(context::BINDING_HEADER, envelope.parse().unwrap());
-        headers.insert(
-            "x-agentdesk-relay-published-at",
-            chrono::Utc::now().to_rfc3339().parse().unwrap(),
-        );
-        crate::services::claude_tui::activity::note_hook(
-            true,
-            &headers,
-            "claude",
-            &kind,
-            &json!({"session_id":"parent","transcript_path":self.path,"tool_use_id":id}),
-            false,
+        crate::services::claude_tui::activity::deliver_hook_for_tests(
+            &self.owner.logical_key,
+            kind,
+            Some(id),
         );
     }
     pub async fn delivery(&self, reason: &str) -> HerdrDelivery {

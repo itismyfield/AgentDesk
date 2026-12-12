@@ -12,6 +12,8 @@ mod transcript;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
+#[cfg(any(test, feature = "test-support"))]
+pub use hooks::deliver_hook_for_tests;
 pub use hooks::note_hook;
 use source::{Source, Stamp};
 use std::{
@@ -35,6 +37,7 @@ struct Entry {
     stamp: Option<Stamp>,
     tools: tools::Tools,
     continuation: u64,
+    prompted: Option<u64>,
     high_water: u64,
     tainted: bool,
     frame: Option<Frame>,
@@ -102,7 +105,13 @@ fn installable(entry: &Entry, source: &Source, frame: &Frame) -> bool {
             .as_ref()
             .is_none_or(|old| old.through <= frame.through)
 }
-fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>, tool_active: bool) -> Foreground {
+fn foreground(
+    entry: &Entry,
+    frame: &Frame,
+    now: DateTime<Utc>,
+    tool_active: bool,
+    prompted: bool,
+) -> Foreground {
     if entry.tainted || !frame.caught_up() || entry.tools.uncertain() {
         return Foreground::Unknown;
     }
@@ -117,6 +126,9 @@ fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>, tool_active: boo
     }
     if tool_active {
         return Foreground::Tool;
+    }
+    if prompted {
+        return Foreground::Generating;
     }
     if let Some((offset, at)) = frame.progress
         && offset > entry.continuation
@@ -441,10 +453,16 @@ fn make_snapshot(
     };
     let lease = entry.tools.lease_end(frame, now, entry.continuation);
     let open = explicit_stop && entry.tools.open_non_bash(frame, now, entry.continuation);
-    let foreground = foreground(entry, frame, now, lease.is_some() || open);
+    let prompted = explicit_stop
+        && frame
+            .turn
+            .as_ref()
+            .zip(entry.prompted)
+            .is_some_and(|(turn, at)| at >= turn.floor);
+    let foreground = foreground(entry, frame, now, lease.is_some() || open, prompted);
     let expires = match foreground {
         Foreground::Tool if !open => lease,
-        Foreground::Generating => frame
+        Foreground::Generating if !prompted => frame
             .progress
             .map(|(_, at)| at + chrono::Duration::seconds(2)),
         Foreground::Submitted => frame.turn.as_ref().map(|turn| turn.at + tools::TOOL_LEASE),

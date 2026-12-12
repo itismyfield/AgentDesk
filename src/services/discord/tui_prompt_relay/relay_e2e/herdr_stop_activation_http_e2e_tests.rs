@@ -287,6 +287,11 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
         stamped(json!({"type": "user", "message": {"role": "user", "content": FIRST}})),
         stamped(json!({"type": "assistant", "message": {"role": "assistant", "content": []}})),
     ]);
+    crate::services::claude_tui::activity::deliver_hook_for_tests(
+        &tmux,
+        crate::services::claude_tui::hook_server::HookEventKind::UserPromptSubmit,
+        None,
+    );
     let live = harness.mailbox().await.cancel_token.expect("the live turn");
 
     // The turn start's status marker goes through the internal API this harness does not serve,
