@@ -59,6 +59,151 @@ async fn thread_app(fx: &Fixture, intake: &Intake) -> Router {
 }
 
 pub(in crate::services::discord::router::message_handler) fn run_persistent_thread_routine() {
+    persistent_thread(false);
+}
+
+#[test]
+fn persistent_herdr_routine_refuses_conflicting_thread_rows_pg() {
+    if discord::admin_host_guard::tests::api_child(concat!(
+        module_path!(),
+        "::persistent_herdr_routine_refuses_conflicting_thread_rows_pg"
+    )) {
+        persistent_thread(true);
+    }
+}
+
+async fn thread_notices(fx: &Fixture, intake: &Intake) -> Vec<String> {
+    discord::queue_io::input_owner::notice::drain_synchronously_for_tests(
+        &fx.pool,
+        &intake.mailbox,
+        "claude",
+        CHANNEL,
+    )
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "SELECT content FROM message_outbox WHERE source='retained_input_notice' AND target=$1 ORDER BY id",
+    )
+    .bind(format!("channel:{CHANNEL}"))
+    .fetch_all(&fx.pool).await.unwrap()
+}
+
+async fn direct_thread_inputs(fx: &Fixture, intake: &Intake, expected_key: &str, target: Value) {
+    use crate::services::claude_tui::owner_input;
+    use crate::services::turn_host::{TurnHost, for_turn};
+    use discord::queue_io::input_owner::{effect, ingress, pump};
+    use session_host::{HerdrMutation, HostMutation};
+
+    let before = fx.rig.sends().len();
+    let TurnHost::Herdr(plan) = for_turn(
+        Some(&fx.pool),
+        &ProviderKind::Claude,
+        CHANNEL,
+        Some(expected_key),
+    )
+    .await
+    else {
+        panic!("thread lost its bound Herdr pane");
+    };
+    fx.rig.on_send(|_| {});
+    fx.rig.leave_sends_unanswered(true);
+    for message in [MESSAGE, MESSAGE + 1] {
+        let raw = discord::Intervention {
+            author_id: UserId::new(7),
+            author_is_bot: false,
+            message_id: MessageId::new(message),
+            queued_generation: 1,
+            source_message_ids: vec![],
+            source_message_queued_generations: vec![],
+            source_text_segments: vec![],
+            text: format!("direct thread input {message}"),
+            mode: discord::InterventionMode::Soft,
+            created_at: Instant::now(),
+            reply_context: None,
+            has_reply_boundary: false,
+            merge_consecutive: false,
+            pending_uploads: vec![],
+        };
+        let original =
+            ingress::original(&ProviderKind::Claude, ChannelId::new(CHANNEL), None, &raw).unwrap();
+        assert!(matches!(
+            original.admit(&intake.mailbox).await,
+            OwnerAdmission::Accepted(_)
+        ));
+        let prepared = effect::PreparedPayload {
+            frame: raw.text,
+            sources: vec![message.to_string()],
+            attempt: json!({"nonce":uuid::Uuid::new_v4().simple().to_string(),"provider":"claude",
+                "target":target, "source":{"kind":"pre_source","expected_session_id":null,
+                    "expected_transcript":null,"binding_watermark":null}}),
+        };
+        let (pane, writer, bound) = claude_handoff::bound_herdr(&plan).unwrap();
+        assert_eq!(bound, target);
+        let submit: owner_input::CreatedSubmit = Box::new(move |frame| {
+            if message == MESSAGE {
+                owner_input::vetoed("InvalidInput");
+                return Err(String::from("InvalidInput").into());
+            }
+            pane.pin(HerdrMutation::Input).unwrap();
+            match pane.send_paste_for_test(&frame).unwrap() {
+                HostMutation::Indeterminate(reason) => Err(reason.into()),
+                other => panic!("expected a lost write acknowledgement, got {other:?}"),
+            }
+        });
+        let result = pump::submit(
+            &intake.mailbox,
+            prepared,
+            Arc::new(|| chrono::Utc::now().timestamp_millis() as u64),
+            effect::created(submit, Some(writer)),
+        )
+        .await
+        .unwrap();
+        if message == MESSAGE {
+            assert!(
+                matches!(result, effect::Completion::NotSent(_)),
+                "{result:?}"
+            );
+            assert_eq!(fx.rig.sends().len(), before);
+        } else {
+            assert!(
+                matches!(result, effect::Completion::WriteUncertain(_)),
+                "{result:?}"
+            );
+            intake
+                .mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    owner.tick(
+                        owner
+                            .deadline_due()
+                            .ok_or("missing confirmation deadline")?,
+                    )
+                })
+                .await
+                .unwrap();
+        }
+    }
+    let state = intake
+        .mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    let retained = state["retained_inputs"].as_array().unwrap();
+    assert_eq!(retained.len(), 2);
+    assert_eq!(retained[0]["input"]["original"]["message_id"], MESSAGE);
+    assert_eq!(retained[0]["disposition"], "known_not_sent");
+    assert_eq!(retained[1]["input"]["original"]["message_id"], MESSAGE + 1);
+    assert_eq!(retained[1]["notice"]["kind"], "unconfirmed");
+    let notices = thread_notices(fx, intake).await;
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(notices[0].contains("같은 내용을 다시 보내 주세요"));
+    assert!(notices[1].contains("전달 여부를 확인하지 못해"));
+    assert!(notices[1].contains("중복 실행될 수 있습니다"));
+    assert_eq!(thread_notices(fx, intake).await, notices);
+    assert_eq!(fx.rig.sends().len(), before + 1);
+}
+
+fn persistent_thread(conflict: bool) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, load_hosted_execution_pg,
     };
@@ -93,6 +238,14 @@ pub(in crate::services::discord::router::message_handler) fn run_persistent_thre
         assert!(intake.shared.core.lock().await.sessions.get(&channel).and_then(|s| s.channel_name.as_ref()).is_none());
         let expected_key = session_key(&fx.owner);
 
+        if conflict {
+            for host in ["old-a", "old-b"] {
+                sqlx::query("INSERT INTO sessions(session_key, provider, status, channel_id)
+                    VALUES ($1, 'claude', 'idle', $2)")
+                    .bind(format!("claude/{TOKEN}/{host}:{}", fx.logical()))
+                    .bind(CHANNEL.to_string()).execute(&fx.pool).await.unwrap();
+            }
+        }
         for n in 1..=2 {
             let prompt = format!("{INPUT}: persistent run {n}");
             let routine = store.attach_routine(NewRoutine {
@@ -107,7 +260,7 @@ pub(in crate::services::discord::router::message_handler) fn run_persistent_thre
                 next_due_at: None,
                 checkpoint: None,
                 discord_thread_id: Some(CHANNEL.to_string()),
-                timeout_secs: Some(60),
+                timeout_secs: Some(if conflict { 1 } else { 60 }),
             }).await.unwrap();
             let run = store.claim_run_now(&routine.id).await.unwrap().unwrap();
             let drives = OwnerTurn::drive_results(CHANNEL).len();
@@ -117,6 +270,44 @@ pub(in crate::services::discord::router::message_handler) fn run_persistent_thre
             let result = outcome.result_json.unwrap();
             assert_eq!(result["discord_thread_id"], CHANNEL.to_string());
             let turn_id = result["turn_id"].as_str().unwrap();
+            if conflict {
+                let context = &result["owner_input"]["context"];
+                let key = discord::router::message_handler::headless_turn::owner_channel_start_key(
+                    &intake.shared, channel, context,
+                ).await;
+                assert_eq!(key, Some((None, true)));
+                poll_within(async || {
+                    let history = store.list_runs(&routine.id, 1).await.unwrap().pop().unwrap();
+                    let wait = &history.discord_log_sections["last_agent_wait"];
+                    if wait["turn_id"] == turn_id && wait["reason"] == "readiness_unknown" {
+                        Ok(())
+                    } else {
+                        Err(format!("no host wait for {turn_id}: {wait:?}"))
+                    }
+                }, LIMIT, "unproven thread key held before first key").await.unwrap();
+                let deadline = context[ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE].as_i64().unwrap();
+                poll_within(async || {
+                    (chrono::Utc::now().timestamp_millis() >= deadline).then_some(())
+                        .ok_or_else(|| "routine delivery deadline not reached".into())
+                }, LIMIT, "routine delivery deadline").await.unwrap();
+                let closed = executor.poll_agent_runs(&store, 1, false).await.unwrap().pop().unwrap();
+                assert_eq!(closed.run_id, outcome.run_id);
+                assert_eq!(closed.status, "failed");
+                assert_eq!(closed.result_json.unwrap()["status"], "channel_input_unavailable");
+                let saved = store.list_runs(&routine.id, 1).await.unwrap().pop().unwrap();
+                assert_eq!(saved.status, "failed");
+                assert!(saved.finished_at.is_some());
+                let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
+                assert_eq!(state["items"], json!([]));
+                assert!(state["head_injection"].is_null());
+                assert_eq!(state["retained_inputs"], json!([]));
+                assert!(thread_notices(&fx, &intake).await.is_empty());
+                assert!(!intake.mock.written_texts().iter().any(|text| text.contains("보내 주세요")));
+                assert_eq!(fx.rig.sends().len(), before);
+                assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+                fallback.assert_none();
+                return;
+            }
             let driven = await_within(async {
                 loop {
                     if let Some(result) = OwnerTurn::drive_results(CHANNEL).iter().skip(drives)
@@ -153,7 +344,16 @@ pub(in crate::services::discord::router::message_handler) fn run_persistent_thre
             let observed = load_hosted_execution_pg(&fx.pool, HostedLookupKey::SessionKey(&expected_key)).await;
             assert!(matches!(observed, HostedLookup::Found(row) if matches!(&row.record, HostedRecord::Known(record) if record.execution_nonce == nonce)));
         }
-        assert_eq!(heads.lock().unwrap().len(), 4);
+        let target = {
+            let heads = heads.lock().unwrap();
+            assert_eq!(heads.len(), 4);
+            let target = heads[0]["attempt"]["target"].clone();
+            assert_eq!(target["execution_nonce"], nonce);
+            assert_eq!(target["owner"], fx.logical());
+            assert!(heads.iter().all(|head| head["attempt"]["target"] == target));
+            target
+        };
+        direct_thread_inputs(&fx, &intake, &expected_key, target).await;
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
         fallback.assert_none();
     });
