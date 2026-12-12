@@ -1068,22 +1068,11 @@ struct StartedAgentTurn {
     fresh_context_guaranteed: bool,
 }
 
-fn routine_thread_title(routine_name: &str, agent_id: &str) -> String {
-    let base = format!(
-        "routine {} - {}",
-        compact_for_title(routine_name),
-        compact_for_title(agent_id)
-    );
-    base.chars().take(90).collect()
-}
-
 pub fn routine_agent_session_name(routine_name: &str, agent_id: &str) -> String {
     // Put the distinguishing routine name FIRST: `build_tmux_session_name`
     // truncates to 44 chars, so leading with `agent_id` made two routines on the
     // same agent collide to one tmux session (reusing provider/transcript state)
     // once the shared `routine <agent_id> - ` prefix consumed the budget (#3463).
-    // Routine-name-first keeps per-routine sessions distinct after truncation and
-    // matches `routine_thread_title`'s ordering.
     let base = format!(
         "routine {} - {}",
         compact_for_title(routine_name),
@@ -2198,7 +2187,7 @@ pub(crate) mod tests {
     #[test]
     fn routine_thread_title_is_compact_and_bounded() {
         let long_name = format!("  Daily\nRoutine\t{}  ", "x".repeat(120));
-        let title = routine_thread_title(&long_name, " maker ");
+        let title = routine_agent_session_name(&long_name, " maker ");
 
         assert!(title.starts_with("routine Daily Routine "));
         assert!(title.ends_with(" - maker") || title.len() == 90);
