@@ -6,12 +6,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from collections.abc import Mapping
 from fnmatch import fnmatchcase
+from pathlib import Path
 
 
 COMMON_INPUTS = (
     "scripts/ci-script-checks.sh",
+    "scripts/ci/checks.d/**",
     "scripts/ci/script_check_inputs.py",
     "scripts/ci/script_check_timing.sh",
     "tests/test_script_check_inputs.py",
@@ -52,105 +55,23 @@ RUST_SCAN_INPUTS = (
     "scripts/ci/rust_test_sources.py",
 )
 
-# Broad script/test roots cover imported helpers and fixture-copy dependencies.
-# Source assertions retain their explicit source inputs instead of hiding them.
-SELF_TEST_INPUTS: dict[str, tuple[str, ...]] = {
-    "User feature map static check": USER_FEATURE_MAP_INPUTS,
-    "User feature map generation contract": USER_FEATURE_MAP_INPUTS,
-    "Isolated instance declaration tests": (
-        "scripts/dev-instance.sh",
-        "scripts/dev_instance/**",
-        "tests/test_dev_instance.py",
-        "tests/test_dev_instance_files.py",
-        "docs/dev-instance.md",
-    ),
-    "Claude login binding tests": (
-        "scripts/dev_instance/**",
-        "tests/test_dev_instance.py",
-        "tests/test_dev_instance_claude_login.py",
-    ),
-    "Isolated instance credential binary tests": (
-        "Cargo.toml",
-        "Cargo.lock",
-        "src/lib.rs",
-        "src/config/test_instance*",
-        "src/services/claude_tui/hook_relay*",
-        "scripts/dev-instance.sh",
-        "scripts/dev_instance/**",
-        "src/cli/args.rs",
-        "src/cli/dev_instance.rs",
-        "src/cli/dev_instance/**",
-        "src/cli/mod.rs",
-        "src/cli/run.rs",
-        "src/utils/secret_file.rs",
-        "src/utils/secret_file/**",
-        "tests/test_dev_instance*.py",
-        "docs/dev-instance.md",
-    ),
-    "Script checks input selection contract": (
-        "scripts/ci/script_check_inputs.py",
-        "tests/test_script_check_inputs.py",
-        "tests/test_high_risk_recovery_path_filter.py",
-    ),
-    "Statechart index generator tests": (
-        "scripts/ci/statechart_index.py",
-        "scripts/ci/statechart_index_report.py",
-        "tests/test_statechart_index.py",
-        "docs/statecharts/**",
-    ),
-    "Writer namespace Windows exact-target runner fixtures (#5670)": SCRIPT_TEST_INPUTS,
-    "External toolchain draft/approval/smoke tests (#4555)": SCRIPT_TEST_INPUTS,
-    "Comment-only change checker self-tests": (
-        *SCRIPT_TEST_INPUTS,
-        "src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs",
-    ),
-    "PR infrastructure failure rerun classifier (#4392/#5207)": (
-        *SCRIPT_TEST_INPUTS,
-        ".config/nextest.toml",
-    ),
-    "Lib test build and clippy swap + memory probe contract": (
-        *SCRIPT_TEST_INPUTS,
-        ".github/actions/ensure-swap/**",
-    ),
-    "CI timeout wrapper tests (#4413)": (
-        "scripts/ci-timeout.py",
-        "tests/test_ci_timeout.py",
-    ),
-    "Relay-authority mutation wiring digest (#5997)": SCRIPT_TEST_INPUTS,
-    "Relay recovery targeted-lane wiring contract (#4423)": (
-        "tests/test_relay_recovery_ci_wiring.py",
-    ),
-    "TUI relay e2e harness unit tests (#5065/#5997)": (
-        *SCRIPT_TEST_INPUTS,
-        "docs/e2e-continuous/bundles.schema1.json",
-        "src/services/discord/session_notice/injected_prompt_policy.rs",
-        "src/services/discord/commands/**",
-    ),
-    "Unfiltered cargo test in main, nightly and Windows warm": SCRIPT_TEST_INPUTS,
-    "Scheduled-message PG path-filter wiring contract": (
-        "tests/test_scheduled_messages_ci_wiring.py",
-    ),
-    "High-risk recovery path-filter selection contract (#5232)": (
-        "tests/test_high_risk_recovery_path_filter.py",
-        "docs/ci/release-gates.md",
-    ),
-    "PG tunnel supervisor tests": SCRIPT_TEST_INPUTS,
-    "Session anchor CLI tests": SCRIPT_TEST_INPUTS,
-    "Build token fairness tests (#5968)": SCRIPT_TEST_INPUTS,
-    "Shell test suites (tests/*.sh)": (
-        *SCRIPT_TEST_INPUTS,
-        ".github/**",
-        ".config/**",
-        "skills/**",
-        "src/cli/build_info.rs",
-        "Cargo.toml",
-        "defaults.json",
-        "Makefile",
-        ".gitignore",
-        ".githooks/**",
-        "policies/**",
-    ),
-}
+INPUT_GROUPS = {"@script-tests": SCRIPT_TEST_INPUTS, "@user-feature-map": USER_FEATURE_MAP_INPUTS}
+CHECKS_DIR = Path(__file__).resolve().parent / "checks.d"
+REGISTRATION = re.compile(r'^if run_check [a-z][a-z0-9]* "([^"]*)"; then$', re.MULTILINE)
+DECLARATION = re.compile(r"^# self-test-inputs:((?: \S+)+)$", re.MULTILINE)
+
+
+def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, ...]]:
+    declared = {}
+    for path in sorted(checks_dir.glob("*.sh")):
+        text = path.read_text(encoding="utf-8")
+        if inputs := DECLARATION.search(text):
+            declared[REGISTRATION.search(text).group(1)] = tuple(
+                item for token in inputs.group(1).split() for item in INPUT_GROUPS.get(token, (token,)))
+    return declared
+
+
+SELF_TEST_INPUTS = declared_self_tests()
 
 SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     "hrot transition sender surface": (

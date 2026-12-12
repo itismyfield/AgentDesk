@@ -89,7 +89,8 @@ before it existed read it as null. It is independent of the free-text `stage`.
 `repair` again while it is already `repair` does not. A writer marks the start of a repair leg
 by setting `phase: "repair"`; to count a second leg, the node must leave `repair`
 first (for example to `review`). Clients cannot set it: PUT ignores a supplied
-value and PATCH rejects the field. Older documents read it as 0.
+value and PATCH rejects the field. A stored null or a document without the field
+leaves it out until the node's next write stores a count.
 `group` is an optional, caller-supplied organizational label independent of
 stage and status. Surrounding whitespace is trimmed; blank, null or omitted
 values become null (unclassified). Existing documents without this field stay
