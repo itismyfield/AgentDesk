@@ -16,18 +16,9 @@ pub(in crate::services::discord) async fn note_intake_turn_started(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_started(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
-            source,
-        )
+    note_intake_turn_started_with_attempt(shared, http, channel_id, message_id, generation, source)
         .await
+        .delivered()
 }
 
 pub(in crate::services::discord) async fn note_intake_turn_started_with_attempt(
@@ -100,18 +91,16 @@ pub async fn note_intake_turn_completed(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_completed(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
-            source,
-        )
-        .await
+    note_intake_turn_state(
+        shared,
+        channel_id,
+        message_id,
+        generation,
+        TurnViewIdentity::IntakeHttp(http.clone()),
+        TurnViewState::Completed,
+        source,
+    )
+    .await
 }
 
 pub(in crate::services::discord) async fn note_intake_turn_failed(
@@ -122,18 +111,16 @@ pub(in crate::services::discord) async fn note_intake_turn_failed(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_failed(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
-            source,
-        )
-        .await
+    note_intake_turn_state(
+        shared,
+        channel_id,
+        message_id,
+        generation,
+        TurnViewIdentity::IntakeHttp(http.clone()),
+        TurnViewState::Failed,
+        source,
+    )
+    .await
 }
 
 pub async fn note_intake_turn_cleared(
@@ -341,11 +328,12 @@ pub(in crate::services::discord) async fn note_intake_queue_marker_removed_curre
     .await
 }
 
-async fn note_intake_turn_via_shared(
+pub(super) async fn note_intake_turn_state(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     message_id: MessageId,
     generation: u64,
+    identity: TurnViewIdentity,
     state: TurnViewState,
     source: &'static str,
 ) -> bool {
@@ -353,14 +341,7 @@ async fn note_intake_turn_via_shared(
     let owner = turn_view_owner_for_message(channel_id, message_id, generation);
     shared
         .turn_view_reconciler
-        .note_state(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeShared,
-            state,
-            source,
-        )
+        .note_state(shared, target, owner, identity, state, source)
         .await
 }
 
@@ -371,11 +352,12 @@ pub(in crate::services::discord) async fn note_intake_turn_completed_via_shared(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    note_intake_turn_via_shared(
+    note_intake_turn_state(
         shared,
         channel_id,
         message_id,
         generation,
+        TurnViewIdentity::IntakeShared,
         TurnViewState::Completed,
         source,
     )
@@ -389,11 +371,12 @@ pub(in crate::services::discord) async fn note_intake_turn_failed_via_shared(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    note_intake_turn_via_shared(
+    note_intake_turn_state(
         shared,
         channel_id,
         message_id,
         generation,
+        TurnViewIdentity::IntakeShared,
         TurnViewState::Failed,
         source,
     )
@@ -407,11 +390,12 @@ pub(in crate::services::discord) async fn note_intake_turn_stopped_via_shared(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    note_intake_turn_via_shared(
+    note_intake_turn_state(
         shared,
         channel_id,
         message_id,
         generation,
+        TurnViewIdentity::IntakeShared,
         TurnViewState::Stopped,
         source,
     )
@@ -425,11 +409,12 @@ pub async fn note_intake_turn_cleared_via_shared(
     generation: u64,
     source: &'static str,
 ) -> bool {
-    note_intake_turn_via_shared(
+    note_intake_turn_state(
         shared,
         channel_id,
         message_id,
         generation,
+        TurnViewIdentity::IntakeShared,
         TurnViewState::None,
         source,
     )

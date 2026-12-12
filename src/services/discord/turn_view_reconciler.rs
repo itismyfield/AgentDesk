@@ -666,25 +666,6 @@ impl TurnViewReconciler {
         .await
     }
 
-    pub(in crate::services::discord) async fn note_turn_failed(
-        &self,
-        shared: &SharedData,
-        target: TurnViewTarget,
-        owner: TurnViewOwner,
-        identity: TurnViewIdentity,
-        source: &'static str,
-    ) -> bool {
-        self.note_state(
-            shared,
-            target,
-            owner,
-            identity,
-            TurnViewState::Failed,
-            source,
-        )
-        .await
-    }
-
     pub(in crate::services::discord) async fn note_turn_cleared(
         &self,
         shared: &SharedData,
