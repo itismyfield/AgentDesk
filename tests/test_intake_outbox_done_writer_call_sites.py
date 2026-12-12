@@ -610,6 +610,25 @@ class SharedSkipRuleTests(unittest.TestCase):
                 for ok, message in self.run_both_skip_gates(root, frozenset()):
                     self.assertTrue(ok, message)
 
+    def test_scan_resolves_each_lexical_file_once(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        write(root, "src/main.rs", "#[cfg(test)] mod hidden_tests;\nfn main() {}\n")
+        write(root, "src/hidden_tests.rs", "pub fn probe() {}\n")
+        pin = guard._SKIP_PIN
+        with (
+            patch.object(pin._INVENTORY, "test_only_module_files", return_value=set()),
+            patch.object(pin._INVENTORY, "_module_file_declarations", return_value=[]),
+            patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve,
+        ):
+            files, skips = pin.validated_scan_files(
+                root, guard.SCAN_ROOT, guard.is_test_file, pinned_paths=()
+            )
+        hidden = root / "src/hidden_tests.rs"
+        self.assertEqual(files, [hidden, root / "src/main.rs"])
+        self.assertEqual(skips, frozenset({hidden}))
+        self.assertCountEqual([call.args[0] for call in resolve.call_args_list], files)
+
     def test_basename_classifier_widening_is_rejected(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
