@@ -146,6 +146,8 @@ def production_rust_files(sources: dict[Path, str] | None = None) -> list[Path]:
 
 def blank_test_modules(text: str, *, keep_comments: bool = True) -> str:
     """Blank test-only items while preserving source offsets and line numbers."""
+    if "#[" not in text or "cfg" not in text:
+        return text if keep_comments else blank_segments(text, {COMMENT})[0]
     state = StripState()
     code = "\n".join(strip_line(line, state).ljust(len(line)) for line in text.split("\n"))
     (view,) = blank_segments(text, {COMMENT})  # cfg predicates with their literals, which `code` blanks

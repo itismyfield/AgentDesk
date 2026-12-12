@@ -37,6 +37,23 @@ class BlankTestModulesTests(unittest.TestCase):
         after_line = blanked.splitlines().index('fn after() { let _ = std::env::var("AGENTDESK_AFTER"); }') + 1
         self.assertEqual(after_line, 8)
 
+    def test_non_candidates_skip_line_scanning_and_preserve_offsets(self) -> None:
+        fake = '// env::var("ADK_FAKE")'
+        live = 'fn live() { std::env::var("ADK_LIVE"); }'
+        with mock.patch.object(gen, "strip_line", wraps=gen.strip_line) as strip:
+            for prefix in ("", "#[inline]\n", "fn cfg() {}\n"):
+                source = f"{prefix}{fake}\n{live}\n"
+                self.assertEqual(gen.blank_test_modules(source), source)
+                self.assertEqual(
+                    gen.blank_test_modules(source, keep_comments=False),
+                    f"{prefix}{' ' * len(fake)}\n{live}\n",
+                )
+            self.assertEqual(strip.call_count, 0)
+        gated = '#[cfg(test)]\nfn hidden() { env::var("ADK_HIDDEN"); }\n'
+        blanked = gen.blank_test_modules(gated + live, keep_comments=False)
+        self.assertNotIn("ADK_HIDDEN", blanked)
+        self.assertEqual(blanked.index(live), len(gated))
+
     def test_not_test_cfg_module_is_kept(self) -> None:
         source = '#[cfg(not(test))]\nmod prod {\n    const X: &str = "AGENTDESK_PROD";\n}\n'
         self.assertIn("AGENTDESK_PROD", gen.blank_test_modules(source))
