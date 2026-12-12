@@ -237,17 +237,8 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 - `ci-nightly.yml`의 `scripts` job은 `Generated tracked-doc drift (warn)` step에서
   `python3 scripts/generate_inventory_docs.py`를 실행하고 inventory docs가 stale이면
   명시적으로 GitHub warning을 내보낸다. 이 step은 `--check`를 사용하지 않는다.
-- PR CI(`ci-pr.yml` `Check generated documentation at PR head`)는
-  `regen_after_merge.py --check --pr-head`로 생성기 실행 성공만 요구한다. 생성 문서
-  (`ARCHITECTURE.md`, `change-surfaces.md` GIANT PATHS, route·worker inventory,
-  env·CLI reference, user feature map)가 낡아도 PR은 실패하지 않는다.
-- `.github/workflows/regen-docs.yml`이 main push(경로 필터)·주간 schedule·수동 실행으로
-  생성 문서를 재생성한다. drift가 있으면 단일 브랜치 `regen-docs/main`을 최신 main 결과로
-  덮어쓰고 maintenance PR에 auto-merge(squash)를 건다. 최신 main에 drift가 없으면 열린
-  maintenance PR을 닫는다. `cancel-in-progress: true`라 마지막 main만 재생성한다.
-- 인증은 저장소 secret `REGEN_DOCS_TOKEN`(contents·pull requests 쓰기)으로 한다.
-  `GITHUB_TOKEN`으로 만든 PR은 `CI required`를 무인 실행하지 못한다. secret이 없으면
-  워크플로가 checkout에서 실패한다.
+- PR CI는 생성 문서 최신을 요구하지 않는다. 머지 뒤 재생성은 착지 도구가
+  `scripts/landing/regen_after_merge.py`를 main에서 돌려 재생성 PR을 연다(사용자 결정 regen-docs-token-1212).
 
 ### Script checks Python runtime
 

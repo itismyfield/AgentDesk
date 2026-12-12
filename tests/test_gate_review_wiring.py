@@ -15,9 +15,6 @@ import generate_inventory_docs as inventory
 from check_generated_doc_drift import GENERATED_DOCS as DOCS
 
 ROOT = Path(__file__).resolve().parents[1]
-CHANGE_SURFACES = "docs/agent-maintenance/change-surfaces.md"
-FEATURE_MAP = "docs/user-feature-map.md"
-REGEN_JOB = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())["jobs"]["regen"]
 
 
 class GateReviewWiring(unittest.TestCase):
@@ -109,56 +106,6 @@ class HarnessCli(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("severity harness executed", result.stderr)
 
-    def test_postmerge_publish_keeps_only_the_latest_main_candidate(self):
-        origin = self.root / "origin.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
-        self.write(CHANGE_SURFACES, "committed\n")
-        self.write(FEATURE_MAP, "committed\n")
-        self.git("add", ".")
-        self.git("commit", "-qm", "all generated docs")
-        self.git("branch", "-M", "main")
-        self.git("remote", "add", "origin", str(origin))
-        self.git("push", "-q", "origin", "main")
-        fake = self.root / "fakebin"
-        fake.mkdir()
-        log, state = fake / "gh.log", fake / "pr.state"
-        (fake / "gh").write_text(f"""#!/bin/sh
-echo "$*" >> {log}
-case "$2" in
-view) cat {state} 2>/dev/null || exit 1;;
-create) echo OPEN > {state};;
-close) rm {state};;
-esac
-""")
-        (fake / "gh").chmod(0o755)
-        steps = {step.get("name"): step for step in REGEN_JOB["steps"]}
-
-        def run(drift):
-            output = fake / "output"
-            output.write_text("")
-            env = {**os.environ, **REGEN_JOB["env"], "GITHUB_OUTPUT": str(output),
-                   "PATH": f"{fake}:{os.environ['PATH']}"}
-            self.git("switch", "-q", "main")
-            if drift:
-                self.write(DOCS[1], f"regenerated {drift}\n")
-            for name in ("Detect tracked-doc drift", "Publish latest main regeneration"):
-                env["HAS_DRIFT"] = output.read_text().strip().removeprefix("has_drift=")
-                result = subprocess.run(["bash", "-c", steps[name]["run"]], cwd=self.root, env=env,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-            return subprocess.run(["git", "--git-dir", str(origin), "show", f"regen-docs/main:{DOCS[1]}"],
-                                  capture_output=True, text=True).stdout
-
-        self.assertEqual(run("A"), "regenerated A\n")
-        self.assertEqual(run("B"), "regenerated B\n")
-        self.assertEqual(run(None), "regenerated B\n")
-        calls = log.read_text().splitlines()
-        self.assertEqual([call.split()[1] for call in calls if call.split()[1] != "view"],
-                         ["create", "merge", "merge", "close"])
-        self.assertIn("pr merge regen-docs/main --auto --squash", calls)
-        self.assertIn("pr close regen-docs/main --delete-branch", calls[-1])
-        self.assertFalse(state.exists())
-
     def hook(self, *, fail=False):
         for path in (".githooks/pre-push", "scripts/resolve-python-runner.sh"):
             target = self.root / path
@@ -244,12 +191,6 @@ pub enum Commands { Fixture }
                    inventory.ARCHITECTURE_TOP_LEVEL_MAP_END, "")))
         for name in DOCS[1:]:
             self.write(name, "stale\n")
-        self.write(CHANGE_SURFACES, "# Surfaces\n\n<!-- BEGIN GENERATED: GIANT PATHS -->\nstale\n"
-                   "<!-- END GENERATED: GIANT PATHS -->\n")
-        self.write(FEATURE_MAP, "stale\n")
-        self.write("scripts/generate_user_feature_map.py", "import sys\nfrom pathlib import Path\n"
-                   "assert sys.argv[1:] == ['--write', '--base-ref', 'HEAD'], sys.argv\n"
-                   f"Path({FEATURE_MAP!r}).write_text('regenerated\\n')\n")
         if existing_snapshots:
             for name in ("module-inventory.md", "giant-file-registry.md"):
                 self.write("docs/generated/" + name, "preserve checkout-local snapshot\n")
@@ -282,13 +223,13 @@ pub enum Commands { Fixture }
                 after = self.all_file_bytes()
                 changed = {path for path in before.keys() | after.keys()
                            if before.get(path) != after.get(path)}
-                self.assertEqual(changed, set(DOCS) | ({CHANGE_SURFACES, FEATURE_MAP} if weekly else set()), result.stdout)
+                self.assertEqual(changed, set(DOCS), result.stdout)
                 self.assertEqual(self.git("diff", "--cached", "--name-only").stdout, "")
 
     def test_push_hook_real_generators_write_only_five_docs(self):
         self.assert_real_output_scope(weekly=False)
 
-    def test_postmerge_real_generators_write_only_generated_docs(self):
+    def test_weekly_real_generators_write_only_five_docs(self):
         self.assert_real_output_scope(weekly=True)
 
     def test_document_only_push_warns_for_each_generated_path_without_changing_head(self):
