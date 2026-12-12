@@ -15,6 +15,7 @@ struct Log {
     on_read: Mutex<Option<Box<dyn FnMut() -> bool + Send>>>,
     channel: u64,
     events: Mutex<Vec<BindingEvent>>,
+    history: Mutex<Option<Vec<BindingEvent>>>,
     notice: Option<watch::Sender<u64>>,
     reads: AtomicUsize,
     order: Mutex<Vec<&'static str>>,
@@ -29,6 +30,7 @@ impl Log {
             on_read: Mutex::default(),
             channel,
             events: Mutex::default(),
+            history: Mutex::default(),
             notice: (!closed).then(|| watch::channel(0).0),
             reads: AtomicUsize::new(0),
             order: Mutex::default(),
@@ -44,6 +46,11 @@ impl Log {
 }
 
 impl BindingEvents for Log {
+    fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
+        let history = self.history.lock().unwrap().clone();
+        history.map_or_else(|| self.binding_events_since(channel, 0), Ok)
+    }
+
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
         assert_eq!(channel, self.channel);
         self.order.lock().unwrap().push("read");
@@ -236,6 +243,81 @@ async fn spin() {
     for _ in 0..100 {
         tokio::task::yield_now().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn codex_policy_hidden_source_never_seals_an_empty_binding_prefix() {
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::codex_policy_hidden_source_never_seals_an_empty_binding_prefix"
+    )) {
+        return;
+    }
+    for during_fence in [false, true] {
+        let f = Fixture::new(false);
+        let candidate =
+            test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+        let mut source = bound(1, source_id_for("s1", &f.path).unwrap());
+        source.provider = ShadowProvider::Codex;
+        let mut rejected = audit(1);
+        rejected.provider = ShadowProvider::Codex;
+        f.io.log.replace(vec![rejected]);
+        let log = f.io.log.clone();
+        let reveal = move || *log.history.lock().unwrap() = Some(vec![source]);
+        if during_fence {
+            *f.io.base.on_facts.lock().unwrap() = Some(Box::new(reveal));
+        } else {
+            reveal();
+        }
+        let activation = crate::services::tui_o::writer::late_adopt::activate(
+            &*f.io,
+            CHANNEL,
+            ShadowProvider::Codex,
+            &f.harness.store,
+            &*f.io.log,
+            &candidate,
+            &f.harness.gate,
+        );
+        tokio::pin!(activation);
+        assert!(futures::poll!(activation).is_pending());
+        assert_eq!(candidate.peek(), Adoption::Deferred);
+        assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
+        assert_eq!(
+            f.io.base.calls().contains(&("fence", CHANNEL)),
+            during_fence
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_adopt_rotation_at_the_stalled_commit_keeps_the_reservation() {
+    use crate::services::tui_o::writer::activation::test_hook::{self, Step};
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_rotation_at_the_stalled_commit_keeps_the_reservation"
+    )) {
+        return;
+    }
+    let f = Fixture::new(false);
+    f.io.base.busy.store(true, Ordering::SeqCst);
+    append(&f.path, &[row("old", "old answer"), closed()].concat());
+    let first = bound(1, source_id_for("s1", &f.path).unwrap());
+    f.io.log.replace(vec![first.clone()]);
+    let next = f.harness._runtime.path().join("next.jsonl");
+    std::fs::write(&next, b"").unwrap();
+    let second = bound(2, source_id_for("s2", &next).unwrap());
+    let log = f.io.log.clone();
+    test_hook::set(CHANNEL, Step::BeforeLock, move || {
+        log.replace(vec![first, second]);
+        Ok(())
+    });
+    let handle = f.start();
+    tokio::time::sleep(Duration::from_secs(41 * 60)).await;
+    assert_eq!(f.io.log.events.lock().unwrap().len(), 2);
+    assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+    assert!(f.io.base.alarms.released().is_empty());
+    assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
+    handle.stop_and_join().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

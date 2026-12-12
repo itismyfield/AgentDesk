@@ -60,6 +60,54 @@ fn assert_notify_body_card(call: &WireCall, snippets: &[&str]) {
 }
 
 #[tokio::test]
+async fn legacy_ambiguous_post_releases_only_the_claim_pg() {
+    let (database, pool) = database("legacy POST without a receipt").await;
+    let event = monitor(Some("legacy-post"), 1);
+    let content = "original legacy card\nsecond line";
+    let CardClaim::Owned(claimed) = store::claim_card(
+        Some(&pool),
+        &event.scope,
+        "notify",
+        content,
+        &content_hash(content),
+        StoreIntent::Observation,
+    )
+    .await
+    .unwrap() else {
+        panic!("expected to own the initial POST lease");
+    };
+    let attempt = store::begin_card_post(Some(&pool), &claimed).await.unwrap();
+    let transport = Transport::default();
+    let result =
+        inline_delivery::reconcile_legacy(Some(&pool), &clients("claude"), &transport, &claimed)
+            .await;
+    assert!(
+        matches!(result, Err(CardEnsureError::Ambiguous(_))),
+        "{result:?}"
+    );
+    assert_eq!(transport.counts(), (0, 0));
+
+    let saved = snapshot(&pool, &event).await;
+    assert_eq!(saved.nonce, claimed.discord_nonce);
+    assert_eq!(saved.content, content);
+    assert_eq!(saved.message, None);
+    let (state, released, error): (String, bool, String) = sqlx::query_as(
+        "SELECT delivery_state, lease_owner IS NULL AND lease_expires_at IS NULL, last_error
+         FROM task_notification_card_state
+         WHERE discord_nonce = $1 AND post_started_at = $2",
+    )
+    .bind(&claimed.discord_nonce)
+    .bind(attempt.started_at)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, "posting");
+    assert!(released);
+    assert_eq!(error, "no exact legacy POST receipt");
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn monitor_without_source_replays_once_after_pool_restart_pg() {
     let (database, pool) = database("source-free Monitor durable payload replay").await;
     let first = monitor(None, 1);

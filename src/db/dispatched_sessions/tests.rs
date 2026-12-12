@@ -1,12 +1,13 @@
 use crate::db::dispatched_sessions::{
-    RetryDispatchMeta, disconnect_session_and_prepare_retry_pg,
-    fail_force_killed_dispatch_without_retry_pg,
+    DispatchedSessionSnapshot, RetryDispatchMeta, SessionListingMode,
+    disconnect_session_and_prepare_retry_pg, fail_force_killed_dispatch_without_retry_pg,
+    list_dispatched_session_snapshots_pg,
     prepare_retry_owner_on_pg_tx_for_test as prepare_retry_owner_on_pg_tx,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::auto_queue::transactions::create_retry_dispatch_pg;
 use crate::test_support::wait::poll_within;
-use sqlx::{PgPool, Row};
+use sqlx::{FromRow, PgPool, Row};
 
 fn dispatch_observability_count(dispatch_id: &str, event_type: &str) -> usize {
     crate::services::observability::events::recent(usize::MAX)
@@ -152,6 +153,83 @@ async fn entry_state(pool: &PgPool, entry_id: &str) -> (String, Option<String>, 
         row.get("retry_count"),
         row.get("slot_index"),
     )
+}
+
+#[tokio::test]
+async fn session_listing_from_row_preserves_modes_and_joins_pg() {
+    let (database, pool) = setup().await;
+    let (card, dispatch) = seed_origin(&pool, "listing").await;
+    let (run, entry) = seed_owner(
+        &pool,
+        "listing",
+        &card,
+        &dispatch,
+        "active",
+        "dispatched",
+        true,
+    )
+    .await;
+    let (_, stopped) = seed_origin(&pool, "stopped").await;
+    sqlx::query(
+        "INSERT INTO sessions (id, session_key, agent_id, status, active_dispatch_id, tokens)
+         VALUES (30, 'running', 'retry-agent', 'turn_active', $1, 42),
+                (10, 'stopped', 'retry-agent', 'disconnected', $2, 0),
+                (40, 'aborted', NULL, 'aborted', NULL, 0),
+                (20, 'idle', NULL, 'idle', NULL, 0)",
+    )
+    .bind(&dispatch)
+    .bind(&stopped)
+    .execute(&pool)
+    .await
+    .expect("seed listing sessions");
+
+    let ids = |rows: &[DispatchedSessionSnapshot]| rows.iter().map(|s| s.id).collect::<Vec<_>>();
+    let dispatched = list_dispatched_session_snapshots_pg(&pool, SessionListingMode::Dispatched)
+        .await
+        .expect("list dispatched sessions");
+    assert_eq!(ids(&dispatched), [10, 30]);
+    let running = &dispatched[1];
+    assert_eq!(running.tokens, 42);
+    assert_eq!(running.active_dispatch_id.as_ref(), Some(&dispatch));
+    assert_eq!(running.dispatch_type.as_deref(), Some("implementation"));
+    assert_eq!(running.dispatch_row_status.as_deref(), Some("dispatched"));
+    assert!(running.dispatch_created_at.is_some());
+    assert_eq!(running.auto_queue_entry_id.as_ref(), Some(&entry));
+    assert_eq!(running.auto_queue_run_id.as_ref(), Some(&run));
+    assert_eq!(running.auto_queue_slot_index, Some(3));
+
+    let merged = list_dispatched_session_snapshots_pg(&pool, SessionListingMode::IncludeMerged)
+        .await
+        .expect("list all sessions");
+    assert_eq!(ids(&merged), [10, 20, 30, 40]);
+    let live = list_dispatched_session_snapshots_pg(&pool, SessionListingMode::Live)
+        .await
+        .expect("list live sessions");
+    assert_eq!(ids(&live), [20, 30]);
+    let idle = &live[0];
+    assert_eq!(idle.session_key.as_deref(), Some("idle"));
+    assert_eq!(idle.sprite_number, None);
+    assert_eq!(idle.avatar_emoji, None);
+    assert_eq!(idle.dispatch_row_status, None);
+    assert_eq!(idle.dispatch_created_at, None);
+    assert_eq!(idle.dispatch_sent_at, None);
+    assert_eq!(idle.auto_queue_entry_id, None);
+    assert_eq!(idle.auto_queue_slot_index, None);
+
+    let invalid = sqlx::query(
+        "INSERT INTO sessions (id, session_key, tokens) VALUES (50, 'invalid', NULL) RETURNING *",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seed null token count");
+    let error = DispatchedSessionSnapshot::from_row(&invalid).expect_err("tokens must be decoded");
+    assert_eq!(
+        list_dispatched_session_snapshots_pg(&pool, SessionListingMode::IncludeMerged)
+            .await
+            .expect_err("reject invalid session"),
+        format!("decode postgres tokens for session 50: {error}")
+    );
+    finish(database, pool).await;
 }
 
 #[tokio::test]
