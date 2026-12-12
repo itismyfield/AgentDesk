@@ -2,23 +2,10 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Row as _};
 
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::engine::PolicyEngine;
-use crate::supervisor::{RuntimeSupervisor, SUPERVISOR_ACTOR, SupervisorAction, SupervisorSignal};
+use crate::supervisor::{SUPERVISOR_ACTOR, orphan_recovery::maintain_orphan_dispatches_pg};
 
 const AGENT: &str = "supervisor-decision-agent";
 const DISPATCH: &str = "dispatch-orphan-decision";
-
-fn policy_engine(pool: &PgPool) -> PolicyEngine {
-    let mut config = crate::config::Config::default();
-    config.policies.dir = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("policies");
-    config.policies.hot_reload = false;
-    PolicyEngine::new_with_pg(
-        &config,
-        Some(pool.clone()),
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .expect("create policy engine")
-}
 
 /// An in-progress card whose latest implementation dispatch has been pending for
 /// ten minutes with no live session: the shape `load_orphan_candidate` accepts.
@@ -63,23 +50,18 @@ async fn orphan_candidate_records_object_evidence_per_decision_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_orphan_dispatch(&pool).await;
-    let supervisor = RuntimeSupervisor::new(Some(pool.clone()), policy_engine(&pool));
-    let evidence = json!({
-        "dispatch_id": DISPATCH,
-        "card_id": "card-orphan-decision",
-        "detected_from": "timeouts._section_K",
-    });
-
-    let probe = supervisor
-        .emit_signal(SupervisorSignal::OrphanCandidate, evidence.clone())
-        .expect("first orphan pass records a probe decision");
-    assert_eq!(probe.chosen_action, SupervisorAction::Probe);
-    assert!(!probe.executed);
-    let resume = supervisor
-        .emit_signal(SupervisorSignal::OrphanCandidate, evidence)
-        .expect("confirmed orphan pass records a resume decision");
-    assert_eq!(resume.chosen_action, SupervisorAction::Resume);
-    assert!(resume.executed);
+    for (status, marker, action) in [("pending", true, "Probe"), ("failed", false, "Resume")] {
+        maintain_orphan_dispatches_pg(&pool).unwrap();
+        let observed: (String, bool, Vec<String>) = sqlx::query_as(
+            "SELECT status, EXISTS(SELECT 1 FROM kv_meta WHERE key = 'runtime_supervisor:orphan_confirm:' || $1),
+                    ARRAY(SELECT chosen_action FROM runtime_decisions WHERE dispatch_id = $1 ORDER BY id)
+             FROM task_dispatches WHERE id = $1",
+        ).bind(DISPATCH).fetch_one(&pool).await.unwrap();
+        assert_eq!(observed.0, status);
+        assert_eq!(observed.1, marker);
+        assert_eq!(observed.2.last().unwrap(), action);
+        assert_eq!(observed.2.len(), if marker { 1 } else { 2 });
+    }
 
     let rows = sqlx::query(
         "SELECT signal, chosen_action, actor, dispatch_id,
