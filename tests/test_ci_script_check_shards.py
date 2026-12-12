@@ -115,21 +115,29 @@ class ScriptCheckShardOwnership(unittest.TestCase):
     def test_every_check_is_owned_by_a_shard_that_a_main_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(MAIN_WORKFLOW)
 
-    def test_pr_script_checks_run_runner_hardening_once_in_guards(self) -> None:
-        invocation = re.compile(
-            r"^[ \t]*(?:bash[ \t]+)?(?:\./)?scripts/check-ci-runner-hardening\.sh(?=[ \t]|$)",
-            re.MULTILINE,
-        )
+    def test_pr_run_invokes_each_shared_gate_once(self) -> None:
         jobs = load_jobs()
-        explicit = sum(
-            len(invocation.findall(step.get("run", "")))
-            for job_id in SHARD_JOBS
-            for step in jobs[job_id]["steps"]
-        )
-        aggregate = len(invocation.findall(SCRIPT.read_text(encoding="utf-8")))
-        self.assertEqual(explicit + aggregate, 1, f"{explicit} explicit, {aggregate} in aggregate")
-        guards = check_block(SCRIPT, "guards", "CI runner hardening guard")
-        self.assertEqual(len(invocation.findall(guards)), 1)
+        aggregate = SCRIPT.read_text(encoding="utf-8")
+        owners = {
+            "scripts/check-ci-runner-hardening.sh": JUDGE_JOB,
+            "scripts/check_writer_gate_ci_wiring.py": JUDGE_JOB,
+            "scripts/check_contract_symbol_refs.py": "aggregate",
+            "policies/__tests__/timeouts.test.js": "lint",
+        }
+        for gate, owner in owners.items():
+            with self.subTest(gate=gate):
+                command = re.compile(
+                    rf'^[ \t]*(?:\./|bash[ \t]+|python3[ \t]+|"\$PYTHON"[ \t]+|node[ \t]+--test[ \t]+)?{re.escape(gate)}(?=[ \t]|$)',
+                    re.MULTILINE,
+                )
+                sites = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
+                         for _ in command.findall(str(step.get("run", "")))]
+                sites += ["aggregate"] * len(command.findall(aggregate))
+                if owner == "lint":
+                    self.assertEqual(sites, [])
+                    self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
+                else:
+                    self.assertEqual(sites, [owner])
 
     def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
         shards = workflow_shards(load_jobs(workflow))

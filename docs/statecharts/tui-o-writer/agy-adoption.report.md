@@ -166,7 +166,7 @@ Discord snowflake는 같은 밀리초 안에서 숫자 순서가 게시 순서�
 | `AgyHistoryReceiptIsUnique` | 유지 | 유지 |
 | `AgyHistoryAdvances` | `sameMs`에서 위반(`WriterAgyHistoryConfirmStrictFloor.cfg`) | 유지(`WriterAgyHistoryConfirm.cfg`) |
 
-TLC 1.7.4에서 `WriterAdoption.tla`에 걸린 81개 설정이 `expected.tsv`와 일치했다.
+TLC 1.7.4에서 `WriterAdoption.tla`에 걸린 81개 설정이 `docs/statecharts/expected/tui-o-writer/WriterAdoption.tsv`와 일치했다.
 
 | 모델 전이 | 코드 좌표 |
 |---|---|

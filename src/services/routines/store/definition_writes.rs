@@ -1,7 +1,7 @@
 //! Create and edit routine definitions.
 #[cfg(any(test, feature = "test-support"))]
 use super::super::execution_mode::DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT;
-use super::super::{action::without_engine_state, execution_mode::quickjs_runner};
+use super::super::{action::without_engine_state, execution_mode::RunnerSpec};
 use super::{
     ExecutionDefinition, NewRoutine, ProviderChoice, Result, RoutinePatch, RoutineRecord,
     RoutineStore, Uuid, anyhow, json, normalize_optional_text, validate_routine_schedule,
@@ -79,9 +79,13 @@ impl RoutineStore {
         } else {
             None
         };
-        let mut runner = execution.map(|definition| definition.runner.clone());
-        if let Some(hash) = hook_token_sha256 {
-            let runner = runner.get_or_insert_with(|| quickjs_runner(&new_routine.script_ref));
+        let mut runner = execution
+            .map(|definition| definition.runner.clone())
+            .or_else(|| {
+                hook_token_sha256.and(new_routine.script_ref.as_deref().map(RunnerSpec::quickjs))
+            })
+            .map(|runner| runner.to_value());
+        if let (Some(hash), Some(runner)) = (hook_token_sha256, runner.as_mut()) {
             runner["$adk"] = json!({"hook": {"tokenSha256": hash, "seen": []}});
         }
         let id = Uuid::new_v4().to_string();
@@ -235,7 +239,7 @@ impl RoutineStore {
                 .as_ref()
                 .map(|definition| definition.mode.as_str()),
         )
-        .bind(execution.map(|definition| definition.runner))
+        .bind(execution.map(|definition| definition.runner.to_value()))
         .bind(patch.headless_failure_notice_limit)
         .bind(patch.agent_id)
         .bind(choice.is_some())

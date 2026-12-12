@@ -30,6 +30,7 @@ runs="$(timeout 60 gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-main.ym
   fallback "cannot list CI Main runs"
 run=""
 reports_dir="$work"
+worker_artifact_pattern='^nextest-worker-(0|[1-9][0-9]*)-attempt-[0-9]+$'
 while read -r candidate state; do
   [ -n "$candidate" ] || continue
   names="$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100" \
@@ -44,15 +45,21 @@ while read -r candidate state; do
     break
   fi
   grep -Fxq nextest-baseline <<<"$names" || continue
-  grep -Eqx "nextest-worker-0-attempt-[0-9]+" <<<"$names" || continue
+  declare -A worker_roster=()
+  while IFS= read -r name; do
+    if [[ "$name" =~ $worker_artifact_pattern ]]; then
+      worker_roster["${BASH_REMATCH[1]}"]=1
+    fi
+  done <<<"$names"
+  [[ -n "${worker_roster[0]:-}" ]] || continue
   # Use the producer's plan so a six-worker run can seed the first twelve-worker plan, while
   # an in-progress twelve-worker run with only its first six artifacts cannot.
   baseline="$work/baseline-$candidate"
   timeout 60 gh run download "$candidate" --repo "$GITHUB_REPOSITORY" --name nextest-baseline --dir "$baseline" >&2 ||
     fallback "cannot download the baseline of CI Main run $candidate"
   workers="$(worker_count "$baseline")" || fallback "invalid baseline worker list from CI Main run $candidate"
-  for ((i = 0; i < workers; i++)); do
-    grep -Eqx "nextest-worker-$i-attempt-[0-9]+" <<<"$names" || continue 2
+  for ((i = 1; i < workers; i++)); do
+    [[ -n "${worker_roster[$i]:-}" ]] || continue 2
   done
   run="$candidate"
   break

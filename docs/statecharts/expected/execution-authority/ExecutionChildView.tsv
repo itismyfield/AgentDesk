@@ -1,0 +1,4 @@
+execution-authority/ExecutionChildViewAlias.cfg	ExecutionChildView	ChildOwnPermit	-
+execution-authority/ExecutionChildViewBefore.cfg	ExecutionChildView	-	ChildRecordRead
+execution-authority/ExecutionChildViewFixed.cfg	ExecutionChildView	-	-
+execution-authority/ExecutionChildViewRest.cfg	ExecutionChildView	ChildRecordedNoRest	-

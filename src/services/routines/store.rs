@@ -105,17 +105,6 @@ fn resume_without_next_due_is_invalid(
     schedule.is_none() && next_due_at.is_none()
 }
 
-fn include_automation_candidate_card_observations(current_script_ref: Option<&str>) -> bool {
-    matches!(
-        current_script_ref.map(str::trim),
-        Some(
-            "monitoring/automation-candidate-executor.js"
-                | "monitoring/automation-executor.js"
-                | "monitoring/automation-executor-v2.js"
-        )
-    )
-}
-
 /// Durable PG-backed store for routines and routine_runs.
 ///
 /// All mutating operations are transaction-scoped. Callers never hold a
@@ -223,7 +212,7 @@ pub struct NewRoutine {
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
-    pub script_ref: String,
+    pub script_ref: Option<String>,
     pub name: String,
     pub status: Option<String>,
     pub execution_strategy: String,
@@ -709,8 +698,7 @@ mod tests {
         routine_delete_scope_gate, routine_hard_delete_gate,
     };
     use super::{
-        CONFIRM_AGENT_TURN_STARTED_QUERY, checkpoint_size_error,
-        include_automation_candidate_card_observations, precomputed_observation_from_kv,
+        CONFIRM_AGENT_TURN_STARTED_QUERY, checkpoint_size_error, precomputed_observation_from_kv,
         preserve_fresh_context_evidence, resume_without_next_due_is_invalid, truncate_chars,
     };
     use crate::api_caller_observability::{AuthStrength, LOG_TARGET, RequestPrincipal};
@@ -731,23 +719,6 @@ mod tests {
             None,
             Some(Utc.with_ymd_and_hms(2026, 5, 17, 12, 0, 0).unwrap())
         ));
-    }
-
-    #[test]
-    fn automation_candidate_card_observations_are_executor_only() {
-        assert!(include_automation_candidate_card_observations(Some(
-            "monitoring/automation-candidate-executor.js"
-        )));
-        assert!(include_automation_candidate_card_observations(Some(
-            " monitoring/automation-executor.js "
-        )));
-        assert!(include_automation_candidate_card_observations(Some(
-            "monitoring/automation-executor-v2.js"
-        )));
-        assert!(!include_automation_candidate_card_observations(Some(
-            "monitoring/automation-candidate-recommender.js"
-        )));
-        assert!(!include_automation_candidate_card_observations(None));
     }
 
     #[test]

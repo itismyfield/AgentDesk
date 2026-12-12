@@ -54,7 +54,7 @@ The proposed path follows `Read(Missing) -> Proof -> Retire(exact nonce CAS) -> 
 
 The check used TLC 1.7.4 and the repository fairness precheck. Model SHA256: `ecee7ff348d7f48c4663e91a2356613158a38f671f8ea7e2bef22a8509032666`. Jar SHA256: `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
 
-The staged model and cfg bytes were copied to a lane-local checker root with its own 19-row expected manifest. The same 19 cfgs are registered in `docs/statecharts/expected.tsv` together with this model. The checker finished successfully in 35.3 seconds. Ten direct raw trace runs separately returned the expected five safety exit codes 12 and five temporal exit codes 13. All processes finished before reporting.
+The staged model and cfg bytes were copied to a lane-local checker root with its own 19-row expected manifest. The same 19 cfgs are registered in `docs/statecharts/expected/session-lifecycle/HerdrMissingBound.tsv` together with this model. The checker finished successfully in 35.3 seconds. Ten direct raw trace runs separately returned the expected five safety exit codes 12 and five temporal exit codes 13. All processes finished before reporting.
 
 The implementation report records Rust RED/GREEN tests, mutants, source scans, classifier, clippy, Windows cross-check and prepush results separately. The table above reports actual TLC outcomes, including expected negative controls; it does not label those counterexamples as production successes.
 

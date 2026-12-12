@@ -1,5 +1,6 @@
 //! A Claude TUI pane bound to a headless SDK transcript in its project dir returns to its TUI one.
 use super::*;
+use crate::services::session_host;
 
 /// A live pane whose TUI transcript went quiet before a headless `claude -p` session in the same
 /// cwd started, and whose launch script and hook settings were cut over to that headless session.
@@ -46,7 +47,7 @@ impl HeadlessPane {
             resume_start: None,
         };
         let prepared = PreparedIncarnation::create(context).unwrap();
-        let script = tc::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+        let script = session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
         std::fs::create_dir_all(Path::new(&script).parent().unwrap()).unwrap();
         let exec = format!(
             "cd '{}'\nexec 'claude' '--session-id' '{headless}'\n",
@@ -56,12 +57,12 @@ impl HeadlessPane {
         let hook = format!("adk hook --session-id {headless}");
         let settings = serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"command":hook}]}]}});
         std::fs::write(
-            tc::session_temp_path(&tmux, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
+            session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
             settings.to_string(),
         )
         .unwrap();
         let nonce = &prepared.context.execution_nonce;
-        std::fs::write(tc::session_temp_path(&tmux, "spawn_nonce"), nonce).unwrap();
+        std::fs::write(session_host::session_temp_path(&tmux, "spawn_nonce"), nonce).unwrap();
         VIEW.with_borrow_mut(|v| {
             *v = Some(View {
                 tmux: tmux.clone(),
@@ -117,7 +118,7 @@ impl HeadlessPane {
             Some(self.tui.clone()),
         );
         assert_eq!(self.bound(), Some(tui), "bound to the TUI transcript");
-        let script = crate::services::tmux_common::session_temp_path(
+        let script = session_host::session_temp_path(
             &self.tmux,
             crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
         );
