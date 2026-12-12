@@ -168,6 +168,7 @@ async fn publish_gate(pool: &PgPool, ids: &[&str], status: &str, final_phase: bo
         0,
         &PhaseGateStateWrite {
             status: status.to_string(),
+            anchor_card_id: Some("card-entry-0".to_string()),
             dispatch_ids: ids.iter().map(|id| id.to_string()).collect(),
             final_phase,
             ..Default::default()
@@ -188,7 +189,28 @@ async fn gate_state(pool: &PgPool) -> (bool, i64) {
     .unwrap()
 }
 
+async fn seed_marker(pool: &PgPool, id: &str, value: &str) {
+    sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
+        .bind(format!("reconcile_dispatch:{id}"))
+        .bind(value)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn marker_value(pool: &PgPool, id: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1")
+        .bind(format!("reconcile_dispatch:{id}"))
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
 async fn reconcile_gate(pool: &PgPool, id: &str) -> PhaseGateReconciliation {
+    try_reconcile_gate(pool, id).await.unwrap()
+}
+
+async fn try_reconcile_gate(pool: &PgPool, id: &str) -> Result<PhaseGateReconciliation, String> {
     let mut tx = pool.begin().await.unwrap();
     let (status, context, result): (String, String, String) = sqlx::query_as(
         "SELECT status, context::text, result::text FROM task_dispatches WHERE id = $1 FOR UPDATE",
@@ -204,10 +226,9 @@ async fn reconcile_gate(pool: &PgPool, id: &str) -> PhaseGateReconciliation {
         Some(&context),
         Some(&result),
     )
-    .await
-    .unwrap();
+    .await?;
     tx.commit().await.unwrap();
-    outcome
+    Ok(outcome)
 }
 
 #[tokio::test]
@@ -491,7 +512,10 @@ async fn completion_and_every_notice_commit_or_roll_back_together_pg() {
         "reject_second",
         "BEFORE INSERT",
         "channel:7353402",
-        "RAISE EXCEPTION 'second notice rejected by test'",
+        "IF NOT EXISTS (SELECT 1 FROM notice_probe WHERE xid = txid_current()) THEN
+             RAISE EXCEPTION 'first notice missing';
+         END IF;
+         RAISE EXCEPTION 'second notice rejected by test'",
     )
     .await;
 
@@ -513,7 +537,7 @@ async fn completion_and_every_notice_commit_or_roll_back_together_pg() {
         "the first notice rolled back with the completion"
     );
 
-    sqlx::query("DROP TRIGGER reject_second ON message_outbox")
+    sqlx::query("ALTER TABLE message_outbox DISABLE TRIGGER reject_second")
         .execute(&pool)
         .await
         .unwrap();
@@ -548,6 +572,41 @@ async fn completion_and_every_notice_commit_or_roll_back_together_pg() {
         ("active".to_string(), Some("run-1".to_string()))
     );
     assert!(notices(&pool).await.is_empty());
+
+    sqlx::query("ALTER TABLE message_outbox ENABLE TRIGGER reject_second")
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_dispatch(&pool, "gate-a", "phase-gate", "completed", gate_context()).await;
+    publish_gate(&pool, &["gate-a"], "pending", true).await;
+    seed_marker(&pool, "gate-a", "gate-a").await;
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value)
+         VALUES ('phase_gate_failure:card-entry-0:0', '2'), ('phase_gate_failure:card-entry-1:0', '1')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut claim = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM kv_meta WHERE key = 'reconcile_dispatch:gate-a' RETURNING key")
+        .fetch_one(&mut *claim)
+        .await
+        .unwrap();
+    claim.commit().await.unwrap();
+    let error = try_reconcile_gate(&pool, "gate-a").await.unwrap_err();
+    assert!(error.contains("second notice rejected by test"), "{error}");
+    assert!(notices(&pool).await.is_empty());
+    assert_eq!(gate_state(&pool).await, (true, 1));
+    assert_eq!(
+        run_state(&pool).await,
+        ("active".to_string(), Some("run-1".to_string()))
+    );
+    assert_eq!(
+        marker_value(&pool, "gate-a").await.as_deref(),
+        Some("gate-a"),
+        "second notice rejection must preserve the completion marker"
+    );
     pool.close().await;
     db.drop().await;
 }
