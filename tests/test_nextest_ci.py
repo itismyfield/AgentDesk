@@ -278,12 +278,26 @@ class SweepReuse(Fixture):
                     zipfile.write(path, path.relative_to(self.dir))
         return data.getvalue()
 
-    def invoke(self, mode, *, bundle=None):
+    def census_zip(self, **changes):
+        docs = {kind: {"build_sha": SHA, "ci_run_id": "7", "ci_run_attempt": "1", "dependency_hash": "d" * 64,
+                       "census_hash": "e" * 64, "binary_sha256": "f" * 64, "kind": kind, **changes}
+                for kind in ("evidence", "identity")}
+        data = io.BytesIO()
+        with ZipFile(data, "w") as zipfile:
+            for kind, doc in docs.items():
+                zipfile.writestr(f"legacy_body_census-test-{kind}.json", json.dumps(doc))
+        return docs, data.getvalue()
+
+    def invoke(self, mode, *, bundle=None, census=None):
         self.output.write_text("")
         data = self.bundle() if bundle is None else bundle
         name = "nextest-reuse-" + self.TREE
         artifact = {"id": 8, "name": name, "expired": False, "workflow_run": {"id": 7},
                     "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+        census_name = "legacy-body-census-test-evidence-1"
+        census_artifacts = [] if census is None else [
+            {"id": 9, "name": census_name, "expired": False, "size_in_bytes": len(census),
+             "digest": "sha256:" + hashlib.sha256(census).hexdigest()}]
         doc = self.write("event.json", {"pull_request": self.pr, "before": self.NEW_BASE})
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
@@ -295,6 +309,7 @@ class SweepReuse(Fixture):
             f"git/commits/{self.HEAD}": {"tree": {"sha": self.HEAD_TREE}},
             f"compare/{self.BASE}...{self.HEAD}?per_page=1": {"merge_base_commit": {"sha": self.BASE}},
             f"commits/{self.LANDED}/pulls?per_page=100": [self.pr],
+            f"actions/runs/7/artifacts?name={census_name}": {"artifacts": census_artifacts},
         }
         local = {
             ("rev-list", "--parents", "-n1", "HEAD"): f"{SHA} {self.NEW_BASE} {self.HEAD}",
@@ -310,14 +325,16 @@ class SweepReuse(Fixture):
 
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
-            return data if endpoint == "actions/artifacts/8/zip" else json.dumps(github[endpoint]).encode()
+            zips = {"actions/artifacts/8/zip": data, "actions/artifacts/9/zip": census}
+            return zips[endpoint] if endpoint in zips else json.dumps(github[endpoint]).encode()
 
         self.out = io.StringIO()
         with (mock.patch.object(self.sweep, "git", side_effect=git),
               mock.patch.object(self.sweep, "api_bytes", side_effect=github_bytes),
               mock.patch.dict(os.environ, GITHUB_REPOSITORY=self.REPO, GITHUB_EVENT_PATH=str(doc),
                               GITHUB_SHA=SHA if mode == "pr" else self.LANDED, GITHUB_OUTPUT=str(self.output),
-                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir)),
+                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir),
+                              GITHUB_RUN_ID="99"),
               contextlib.redirect_stdout(self.out)):
             self.sweep.main(mode)
         return self.output.read_text()
@@ -370,6 +387,33 @@ class SweepReuse(Fixture):
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
 
+
+    def test_main_rebinds_the_verified_runs_census_evidence_to_the_landed_commit(self):
+        self.prepare_sweep()
+        docs, census = self.census_zip()
+        self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
+        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+        self.assertEqual(self.invoke("census", census=census), "", self.out.getvalue())
+        for kind, original in docs.items():
+            carried = json.loads((self.dir / f"legacy-body-census-reused/legacy_body_census-test-{kind}.json").read_text())
+            self.assertEqual(carried, {**original, "build_sha": self.LANDED, "ci_run_id": "99",
+                                       "reused_from": {"run_id": 7, "sha": SHA, "tree": self.TREE}})
+
+    def test_main_carries_no_census_evidence_from_an_unverified_or_foreign_source(self):
+        self.prepare_sweep()
+        for label, census in (("missing", None), ("other run", self.census_zip(ci_run_id="8")[1]),
+                              ("other commit", self.census_zip(build_sha="0" * 40)[1]),
+                              ("unavailable", self.census_zip(build_sha=None)[1])):
+            with self.subTest(label=label):
+                shutil.rmtree(self.dir / "nextest-reused", ignore_errors=True)
+                self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
+                self.invoke("census", census=census)
+                self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+        shutil.rmtree(self.dir / "nextest-reused")
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("main", census=self.census_zip()[1]), "", self.out.getvalue())
+        self.invoke("census", census=self.census_zip()[1])
+        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
 
     def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
         self.prepare_sweep()
@@ -3382,6 +3426,32 @@ class CensusEvidence(Fixture):
         self.assertEqual(json.loads((Path(output) / "legacy_body_census-test-evidence.json").read_text())["available"], False)
         with contextlib.chdir(self.dir), mock.patch.object(nci.tempfile, "mkdtemp", side_effect=OSError("full")):
             self.assertEqual(self.audit()[0], 0)
+
+    def test_rebound_census_evidence_packages_for_the_same_tree_main_commit(self):
+        self.evidence_fixture()
+        directory = self.evidence_audit()[1]
+        subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=Evidence Test", "-c",
+                        "user.email=evidence@example.invalid", "commit", "-q", "--allow-empty", "-m", "landed"],
+                       check=True, capture_output=True)
+        landed = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import package_release as packaging
+        import reuse_pr_sweep as sweep
+        binary = self.write("release-binary", "binary")
+        environment = {"AGENTDESK_CENSUS_EVIDENCE_DIR": str(directory),
+                       "AGENTDESK_CENSUS_CI_RUN_ID": "99", "AGENTDESK_CENSUS_CI_RUN_ATTEMPT": "1"}
+        with mock.patch.dict(os.environ, environment):
+            original = packaging.census_bundle(self.dir, self.dir / "staging-original", landed, False, binary)
+        self.assertEqual(original["available"], False)
+        census = {kind: json.loads((directory / f"legacy_body_census-test-{kind}.json").read_text())
+                  for kind in ("evidence", "identity")}
+        rebound = self.dir / "rebound"
+        origin = {"run_id": 7, "sha": self.head, "tree": "1" * 40}
+        with mock.patch.dict(os.environ, GITHUB_RUN_ID="99"):
+            sweep.rebind_census(census, landed, origin, rebound)
+        with mock.patch.dict(os.environ, {**environment, "AGENTDESK_CENSUS_EVIDENCE_DIR": str(rebound)}):
+            bundle = packaging.census_bundle(self.dir, self.dir / "staging-rebound", landed, False, binary)
+        self.assertEqual((bundle["available"], bundle["ci_run_id"], bundle["ci_run_attempt"]), (True, "99", "1"))
 
     def test_stale_source_and_dependency_cannot_emit_positive_evidence(self):
         self.evidence_fixture()

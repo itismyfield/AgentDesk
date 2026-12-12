@@ -146,16 +146,16 @@ def _canonical_hint(key: str) -> str:
 def scan(repo_root: Path) -> list[tuple[str, int, str, str]]:
     """Return (relpath, lineno, key, source-line) for every forbidden log field."""
     violations: list[tuple[str, int, str, str]] = []
-    root = repo_root / SCAN_ROOT
-    for path in sorted(root.rglob("*.rs")):
+    for path in sorted((repo_root / SCAN_ROOT).rglob("*.rs")):
         rel = path.relative_to(repo_root)
         if "target" in rel.parts:
             continue
+        source = path.read_text(encoding="utf-8")
+        if not any(key in source for key in (*CHANNEL_KEYS, SESSION_KEY)):
+            continue
         rel_str = rel.as_posix()
         state = StripState()
-        for lineno, raw in enumerate(
-            path.read_text(encoding="utf-8").splitlines(), start=1
-        ):
+        for lineno, raw in enumerate(source.splitlines(), start=1):
             code = strip_line(raw, state)
             search_from = 0
             while True:

@@ -76,9 +76,8 @@ use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
 use crate::services::provider::{
-    CancelToken, FollowupResult, ProviderKind, SessionProbe, cancel_requested,
-    fold_read_output_result, is_readonly_tool_policy, register_child_pid, spawn_cancel_watchdog,
-    tmux_followup_fallback_after_read_error,
+    CancelToken, ProviderKind, cancel_requested, fold_read_output_result, is_readonly_tool_policy,
+    register_child_pid, spawn_cancel_watchdog,
 };
 use crate::services::provider_teardown::TeardownClearance;
 use crate::services::remote_stub::RemoteProfile;
@@ -89,6 +88,7 @@ use crate::services::session_backend::{
 };
 #[cfg(unix)]
 use crate::services::{
+    provider::{FollowupResult, SessionProbe, tmux_followup_fallback_after_read_error},
     provider_teardown::{report_tmux_death, teardown_tmux},
     session_host::legacy_collapse::{tmux_live_pane_bool, tmux_present_bool},
     tmux_diagnostics::{

@@ -17,7 +17,6 @@ read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
 ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
-readonly WSL_NON_LIB_TEST_RUNNER="${WSL_RUST_BUILD_RUNNER//adk-wsl-rust/adk-wsl-lint}"
 readonly RUNNER_MEMORY_STEPS_JSON='{
   "Start runner memory sampler": {"name":"Start runner memory sampler","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh start"},
   "Save runner memory checkpoint": {"name":"Save runner memory checkpoint","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh checkpoint"},
@@ -41,8 +40,8 @@ verify_helper_hash() {
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb a81e3f63259629470eca8e08ece8fcc6d043ef3eb55f8c38b429717dc267f858 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py 1a7dd3b804f07cd25d4653ab26e3690ed0498f689453a03c0a6b756d956744bb || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 18ef2f7a8133c42aaa47a3dd0d0edf4e6ad08de5583be2f7040d99aca4d4c763 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 924f809df7ad4dd85c3412a71adcfff7739b1fa060527571922beb20709198e0 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb e94a703017bd6300f72da055faab8c2439a6b5577dd2ddc41a6e272b36d6ec40 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1
@@ -58,7 +57,7 @@ fi
 if ! ruby - \
   "$pr_workflow" "$main_workflow" "$warm_workflow" "$nightly_workflow" "$sccache_action" \
   "$RUNNER_MEMORY_STEPS_JSON" "$REQUIRED_CHECKS_JSON" "$REQUIRED_CHECK_MIRROR_SHA256" \
-  "$WSL_RUST_BUILD_RUNNER" "$WSL_NON_LIB_TEST_RUNNER" \
+  "$WSL_RUST_BUILD_RUNNER" \
   "${early_helper_pins[@]}" <<'RUBY'
 require "yaml"
 require "json"
@@ -73,7 +72,6 @@ runner_memory_steps_json = ARGV.shift
 required_checks_json = ARGV.shift
 required_check_mirror_sha256 = ARGV.shift
 wsl_rust_build_runner = ARGV.shift
-wsl_non_lib_test_runner = ARGV.shift
 early_helper_pins = ARGV.dup
 
 def helper_hash_error(helper, expected)
@@ -995,13 +993,6 @@ tests_name = "Non-lib tests and doctests"
     errors << "#{label} must not set continue-on-error" if step.key?("continue-on-error")
     expected_if = if step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop"
       "always()"
-    elsif job_id == "test_non_lib"
-      case step["name"]
-      when "Setup sccache", "Cache Cargo dependencies", "Ensure swap for non-lib tests"
-        "runner.environment == 'github-hosted'"
-      when "Disable remote compiler cache"
-        "runner.environment == 'self-hosted'"
-      end
     end
     errors << "#{label} must retain if #{expected_if.inspect}" unless expected_if ? step["if"] == expected_if : !step.key?("if")
   end
@@ -1205,7 +1196,7 @@ end
 
 main_cache_steps = {
   "lint" => {"name" => "Setup sccache"},
-  "test_non_lib" => {"name" => "Setup sccache", "if" => "runner.environment == 'github-hosted'"},
+  "test_non_lib" => {"name" => "Setup sccache"},
   "scripts" => {"name" => "Setup sccache for lib inventory"},
 }
 main_cache_steps.each do |job_id, expected|
@@ -1320,7 +1311,7 @@ def hosted_runner?(runner, job)
   end
 end
 
-def validate_workflow_job_policy(path, main_path, pr_path, wsl_rust_build_runner, wsl_non_lib_test_runner)
+def validate_workflow_job_policy(path, main_path, pr_path, wsl_rust_build_runner)
 begin
   # Workflow aliases are intentionally unsupported. Rejecting them keeps every
   # audited job definition local and explicit instead of expanding YAML graphs.
@@ -1353,8 +1344,6 @@ jobs.each do |job_id, job|
     PrNextestWiring::WORKER_RUNNER
   elsif job_id == "rust_build" && [main_path, pr_path].include?(path)
     wsl_rust_build_runner
-  elsif job_id == "test_non_lib" && [main_path, pr_path].include?(path)
-    wsl_non_lib_test_runner
   end
   next if job.is_a?(Hash) && allowed_runner && job["runs-on"] == allowed_runner
 
@@ -1553,7 +1542,7 @@ end
 
 workflows.each do |workflow|
   run_check.call("#{workflow} violates hosted runner or job ID policy") do
-    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, wsl_rust_build_runner, wsl_non_lib_test_runner)
+    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, wsl_rust_build_runner)
   end
 end
 run_check.call("#{pr_workflow} must publish the required check only from the required_contexts judge") do

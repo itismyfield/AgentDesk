@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "codex_idle_producers": {
+    "recover_idle_partial_response": "retained_terminal_recovery",
     "run_codex_idle_response_tail": "ownerless_inflight_recovery"
   },
   "probes": [

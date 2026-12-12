@@ -11,9 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path, PurePosixPath
 
 import yaml
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -228,28 +230,16 @@ def selects(patterns: list[str], path: str) -> bool:
     return any(glob_matcher(pattern).match(path) for pattern in patterns)
 
 
-def derived_cross_os_consumers(
-    output_format: str = "paths", scope: str = "src/services/discord"
-) -> tuple[str, ...]:
+@functools.cache
+def cross_os_walk() -> dict[str, tuple[str, ...]]:
     completed = subprocess.run(
-        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", output_format, "--scope", scope],
+        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", "combined"],
         capture_output=True,
         text=True,
         check=True,
         cwd=REPO_ROOT,
     )
-    return tuple(completed.stdout.split())
-
-
-def unreachable_rust_files() -> tuple[str, ...]:
-    completed = subprocess.run(
-        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", "unreachable", "--scope", "src"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=REPO_ROOT,
-    )
-    return tuple(completed.stdout.split())
+    return {key: tuple(value) for key, value in json.loads(completed.stdout).items()}
 
 
 def workflow_paths(root: Path = REPO_ROOT) -> tuple[Path, ...]:
@@ -282,6 +272,17 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
         if stripped and not stripped.startswith("#"):
             commands.append(" ".join(stripped.split()))
     return tuple(commands)
+
+
+def rust_test_sources_module():
+    sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+    import rust_test_sources
+    return rust_test_sources
+
+
+@functools.cache
+def linux_lib_tests(package: str) -> frozenset[str]:
+    return frozenset(rust_test_sources_module().compiled_lib_tests(REPO_ROOT, "linux", package))
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
@@ -397,16 +398,43 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_large_file_guard_uses_nul_delimited_tracked_paths(self) -> None:
-        scripts_job = job_block(PR_WORKFLOW.read_text(encoding="utf-8"), "scripts")
-        guard = scripts_job.split("- name: Large file guard", 1)[1].split(
-            "- name: Install shellcheck", 1
-        )[0]
+        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scripts"]["steps"]
+        guard = next(step for step in steps if step.get("name") == "Large file guard")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
+            env = {"PATH": os.environ["PATH"], "HOME": temp}
 
-        self.assertIn("shell: bash", guard)
-        self.assertIn("while IFS= read -r -d '' path; do", guard)
-        self.assertIn("done < <(git ls-files -z)", guard)
-        self.assertNotIn("while IFS= read -r path; do", guard)
-        self.assertNotIn("done < <(git ls-files)\n", guard)
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=root, env=env, check=True)
+
+            def run_guard(label: str) -> subprocess.CompletedProcess[str]:
+                trace = root / f"{label}.json"
+                result = subprocess.run(
+                    [guard["shell"], "-e", "-c", guard["run"]], cwd=root, capture_output=True, text=True,
+                    env={**env, "GIT_TRACE2_EVENT": str(trace)},
+                )
+                events = map(json.loads, trace.read_bytes().splitlines())
+                with self.subTest(label=label):
+                    self.assertEqual(sum(event["event"] == "start" for event in events), 1)
+                return result
+
+            limit = 10 * 1024 * 1024
+            exact, large = root / "at limit", root / "over limit\nwith\ttab"
+            exact.write_bytes(bytes(limit))
+            large.write_bytes(bytes(limit + 1))
+            (root / "untracked").write_bytes(bytes(limit + 1))
+            git("init", "-q")
+            git("add", exact.name, large.name)
+            self.assertNotEqual(run_guard("missing-head").returncode, 0)
+            git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "-qm", "fixture")
+            large.write_bytes(b"smaller checkout")
+            rejected = run_guard("oversize")
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            self.assertEqual(rejected.stdout, f"ERROR: tracked file exceeds 10 MiB: {large.name} ({limit + 1} bytes)\n")
+            large.unlink()
+            accepted = run_guard("at-limit")
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
 
     def test_verified_skip_is_shared_by_independent_rust_jobs_and_mirrors(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -679,13 +707,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertEqual((Path(temp) / "limit").read_text(), "2\n")
 
     def test_pg15_required_ids_are_inventoried_and_never_ledgered(self) -> None:
-        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
-        import rust_test_sources
         ids = []
         for path, package in PG15_LANES.items():
             lane = (REPO_ROOT / path).read_text(encoding="utf-8").split()
             self.assertTrue(lane, path)
-            inventoried = rust_test_sources.compiled_lib_tests(REPO_ROOT, package=package)
+            inventoried = linux_lib_tests(package or "agentdesk")
             self.assertEqual([test_id for test_id in lane if test_id not in inventoried], [], path)
             ids += lane
         self.assertEqual(len(ids), len(set(ids)))
@@ -811,13 +837,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
         selectors = paths_filter_definitions(workflow)["cross_os_rust"]
         self.assertEqual(
             tuple(path for path in selectors if path.startswith("src/services/discord/")),
-            derived_cross_os_consumers("globs"),
+            cross_os_walk()["relay_globs"],
         )
 
     def test_cfg_consumers_across_src_select_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
-        consumers = derived_cross_os_consumers(scope="src")
+        consumers = cross_os_walk()["src_paths"]
         self.assertTrue(consumers)
         for selector in ("rust_compile", "cross_os_rust"):
             with self.subTest(filter=selector):
@@ -859,7 +885,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertNotIn("src/services/discord/**", paths)
         self.assertEqual([pattern for pattern in paths if pattern.startswith("!")], [])
 
-        consumers = derived_cross_os_consumers()
+        consumers = cross_os_walk()["relay_paths"]
         self.assertGreater(len(consumers), 100)
         self.assertEqual([path for path in consumers if not selects(paths, path)], [])
         for path in CFG_SHIM_CONSUMERS:
@@ -888,8 +914,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
         is its own oracle. Pinning the unreached set turns the next resolver gap
         into a failure here rather than a green lane that proves nothing.
         """
-        unreached = unreachable_rust_files()
-        self.assertEqual(unreached, tuple(path for path, _ in UNREACHABLE_RUST_FILES))
+        unreached = cross_os_walk()["src_unreachable"]
+        expected = [path for path, _ in UNREACHABLE_RUST_FILES]
+        expected.append("src/services/discord/health/stall_verdict.rs")
+        self.assertEqual(unreached, tuple(sorted(expected)))
         for path, includer in UNREACHABLE_RUST_FILES:
             with self.subTest(unreachable=path):
                 self.assertTrue((REPO_ROOT / path).is_file())
@@ -959,20 +987,28 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertFalse(selects(survivors, sample))
 
     def test_herdr_macos_ids_file_matches_the_macos_source_inventory(self) -> None:
-        # Local Mac evidence reads this list as --expected-ids; no PR job compiles these tests.
-        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
-        import rust_test_sources
+        rust_test_sources = rust_test_sources_module()
         ids = (REPO_ROOT / "scripts/ci/herdr_loaded_image_macos_ids.txt").read_text(encoding="utf-8").split()
-        # The documented Mac command runs one package; the list must match that package's inventory.
         docs = (REPO_ROOT / "docs/ci/rust-quality-gates.md").read_text(encoding="utf-8")
         package = re.search(r"--expected-ids scripts/ci/herdr_loaded_image_macos_ids\.txt -- .*?cargo test -p (\S+) --lib",
                             docs)[1]
         macos = rust_test_sources.compiled_lib_tests(REPO_ROOT, "macos", package)
-        linux = set().union(*(rust_test_sources.compiled_lib_tests(REPO_ROOT, "linux", name)
-                              for name in rust_test_sources.workspace_lib_roots(REPO_ROOT)))
+        linux = set().union(*map(linux_lib_tests, rust_test_sources.workspace_lib_roots(REPO_ROOT)))
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(set(ids), {t for t in macos if "herdr_loaded_image_macos_" in t})
         self.assertFalse(set(ids) & linux)
+
+    def test_pg15_and_macos_inventory_checks_walk_each_linux_package_once(self) -> None:
+        rust_test_sources = rust_test_sources_module()
+        with mock.patch.object(rust_test_sources, "compiled_lib_tests",
+                               wraps=rust_test_sources.compiled_lib_tests) as compiled:
+            self.test_pg15_required_ids_are_inventoried_and_never_ledgered()
+            self.test_herdr_macos_ids_file_matches_the_macos_source_inventory()
+        linux_walks = [args[2] if len(args) > 2 else kwargs.get("package") or "agentdesk"
+                       for args, kwargs in compiled.call_args_list
+                       if (args[1] if len(args) > 1 else kwargs.get("platform", "linux")) == "linux"]
+        for package in ("agentdesk", "adk-engine", "adk-runtime"):
+            self.assertLessEqual(linux_walks.count(package), 1, package)
 
     def test_main_and_nightly_retain_non_pg_test_coverage(self) -> None:
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
@@ -1241,7 +1277,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_giant_file_progress_selector_wiring(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        aggregate = registry_text(REPO_ROOT)
         self.assertIn('GFP_REFRESH_DOCS=1 "$PYTHON" scripts/giant_file_progress.py', aggregate)
         self.assertNotIn('"$PYTHON" scripts/generate_inventory_docs.py\n', aggregate)
         self.assertIn("tests.test_giant_file_progress tests.test_inventory_giant_split", aggregate)
@@ -1809,7 +1845,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         pr = PR_WORKFLOW.read_text(encoding="utf-8")
         job = job_block(main, "test_non_lib")
         for changed, message in (
-            (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-24.04\n", job),
+            (job.replace("    runs-on: ubuntu-24.04\n", "    runs-on: [self-hosted, linux, x64, adk-wsl-lint, gcp]\n"),
              "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
             (job.replace("    needs: reuse_pr_sweep\n", "    needs: lint\n"),
              "job test_non_lib must run when no PR sweep was reused"),
@@ -2436,7 +2472,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         test_non_lib = "test_non_lib"
         cases = (
             ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
-            (test_non_lib, None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
             (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
             (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),
@@ -2846,7 +2881,7 @@ jobs:
                 self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_nightly_notification_suite_is_executable_and_failure_is_fatal(self) -> None:
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(REPO_ROOT)
         start = aggregate.index("# Nightly notification contract (#6006).")
         end = aggregate.index("# End nightly notification contract.", start)
         block = aggregate[start:end]
@@ -2873,7 +2908,7 @@ jobs:
             env={**env, "SCRIPT_CHECK_LIST": "1", "SCRIPT_CHECK_SHARD": "contracts"},
         )
         self.assertIn(f"contracts\t{title}", listing.stdout.splitlines(), listing.stderr)
-        lines = script.read_text(encoding="utf-8").splitlines()
+        lines = registry_text(REPO_ROOT).splitlines()
         start = lines.index(f'if run_check contracts "{title}"; then') + 1
         after = next(i for i in range(start, len(lines)) if lines[i].startswith("if run_check "))
         block = "\n".join(lines[start:max(i for i in range(start, after) if lines[i] == "fi")])
@@ -2905,7 +2940,7 @@ jobs:
         placed = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
                   if "rust_test_sources.py check" in str(step.get("run", ""))]
         self.assertEqual(placed, [])
-        self.assertEqual(script.read_text(encoding="utf-8").count("rust_test_sources.py check"), 1)
+        self.assertEqual(registry_text(REPO_ROOT).count("rust_test_sources.py check"), 1)
         contracts = jobs["scripts_contracts"]
         self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
         self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")

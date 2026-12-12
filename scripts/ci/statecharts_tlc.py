@@ -514,15 +514,30 @@ def coverage_problems(selected: list[str], results: list[dict], pending: list[st
 
 
 def aggregate_reports(directory: Path, selected: list[str], count: int) -> dict:
-    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.rglob("*.json"))]
-    identities = Counter((r["shard_index"], r["run_attempt"]) for r in reports)
+    identities, latest = Counter(), {}
+    identity_error = attempt_error = None
+    for path in sorted(directory.rglob("*.json")):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            index, attempt = report["shard_index"], report["run_attempt"]
+            identities[index, attempt] += 1
+        except (KeyError, TypeError) as error:
+            if identity_error is None:
+                identity_error = error.with_traceback(None)
+        else:
+            try:
+                if index not in latest or attempt > latest[index]["run_attempt"]:
+                    latest[index] = report
+            except TypeError as error:
+                if attempt_error is None:
+                    attempt_error = error.with_traceback(None)
+        del report
+    if identity_error is not None:
+        raise identity_error
     if any(copies != 1 for copies in identities.values()):
         raise CheckError("duplicate shard reports for the same run attempt")
-    latest = {}
-    for report in reports:
-        index = report["shard_index"]
-        if index not in latest or report["run_attempt"] > latest[index]["run_attempt"]:
-            latest[index] = report
+    if attempt_error is not None:
+        raise attempt_error
     reports = list(latest.values())
     if Counter(r["shard_index"] for r in reports) != Counter(range(count)):
         raise CheckError("shard coverage mismatch: missing, duplicate or unexpected reports")
@@ -657,41 +672,41 @@ def main(argv: list[str] | None = None) -> int:
               "the aggregate check validates full coverage.", flush=True)
     if not args.jar or not Path(args.jar).is_file():
         parser.error("tla2tools.jar not found: pass --jar or set TLA2TOOLS")
-    results = []
 
-    def row(result: Result) -> dict:
-        return {"cfg": result.cfg, "status": "fail" if result.problems() else "pass", "seconds": result.seconds,
+    def row(result: Result, cfg_problems: list[str]) -> dict:
+        return {"cfg": result.cfg, "status": "fail" if cfg_problems else "pass", "seconds": result.seconds,
                 "runs": result.runs, "limit_seconds": config_timeout(result.cfg, args.timeout)}
 
-    # Each finished config rewrites the report, so a job stopped by a time limit or cancel still
-    # leaves the finished configs to compare and the unfinished ones listed as pending.
     lock, finished, base_problems = threading.Lock(), [], list(problems)
     write_report([], list(selected), base_problems)
 
-    def check(cfg: str) -> Result:
+    def check(cfg: str) -> tuple[Result, dict, list[str]]:
         module, rules = expected[cfg]
         result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), config_timeout(cfg, args.timeout))
+        cfg_problems = result.problems()
+        result_row = row(result, cfg_problems)
         with lock:
-            finished.append((cfg, result))
+            finished.append((cfg, result_row, cfg_problems))
             done = sorted(finished, key=lambda item: item[0])
-            names = {name for name, _ in done}
-            write_report([row(r) for _, r in done], [name for name in selected if name not in names],
-                         base_problems + [p for _, r in done for p in r.problems()])
-        return result
+            names = {name for name, _, _ in done}
+            write_report([r for _, r, _ in done], [name for name in selected if name not in names],
+                         base_problems + [p for _, _, diagnostics in done for p in diagnostics])
+        return result, result_row, cfg_problems
 
+    results, rows = [], []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for result in pool.map(check, selected):
-            status = "ok" if not result.problems() else "FAIL"
+        for result, result_row, cfg_problems in pool.map(check, selected):
+            status = "FAIL" if cfg_problems else "ok"
             print(f"{status:4} {result.cfg} runs={result.runs} {result.seconds:.1f}s broken={','.join(sorted(result.broken)) or '-'}",
                   flush=True)
             results.append(result)
-            problems += result.problems()
+            rows.append(result_row)
+            problems += cfg_problems
     print("\n| cfg | expected to break | broken | seconds |\n|---|---|---|---|")
     for r in results:
         actual = "ERROR" if r.error else (", ".join(sorted(r.broken)) or "-")
         print(f"| {r.cfg} | {', '.join(sorted(r.expected)) or '-'} | {actual} | {r.seconds:.1f} |")
     print(f"\ntotal {time.monotonic() - started:.1f}s, {len(results)} configs")
-    rows = [row(r) for r in results]
     problems += coverage_problems(selected, rows)
     return finish_shard(rows)
 
