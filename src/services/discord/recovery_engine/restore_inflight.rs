@@ -240,7 +240,6 @@ pub async fn restore_inflight_states(
         );
         let restart_report = (shared.runtime_ports.load_restart_report)(provider, state.channel_id);
         let clear_loaded_restart_report = shared.runtime_ports.clear_loaded_restart_report;
-        let restart_report_exists = restart_report.is_some();
         // #3562: derive the turn identity and agent role so the recovery_fired
         // observability events back-trace to a specific agent/turn. `turn_id`
         // matches the recovered-transcript key (joins turn_started/turn_finished
@@ -254,7 +253,7 @@ pub async fn restore_inflight_states(
         );
         let recovery_agent_id =
             resolve_role_binding(channel_id, state.channel_name.as_deref()).map(|b| b.role_id);
-        let recovery_reason = if restart_report_exists {
+        let recovery_reason = if restart_report.is_some() {
             "restart_report"
         } else {
             "restore_inflight"
@@ -278,85 +277,40 @@ pub async fn restore_inflight_states(
             recovery_reason,
         );
 
-        // No generation gate — adopt mode allows old-gen session recovery. If a
-        // restart report exists, check whether the agent already finished before
-        // skipping recovery: a completed result is delivered directly and clears
-        // both the inflight state and the restart report, so the flush loop won't
-        // overwrite the message with a generic follow-up.
-        if restart_report_exists {
+        if let Some(report) = restart_report.as_ref() {
             let output_path_for_check = restart_report_output_path(provider, &state);
             let restart_tmux_name = recovery_tmux_session_name(provider, &state);
-            let completed_during_downtime_end = output_path_for_check
-                .as_deref()
-                .and_then(|path| success_result_end_offset_after_offset(path, state.last_offset));
-            let completed_during_downtime = completed_during_downtime_end.is_some();
-            let completed_during_downtime_drained = match (
+            let completed_during_downtime_drained = super::terminal_watcher::drained_result(
                 output_path_for_check.as_deref(),
-                completed_during_downtime_end,
-            ) {
-                (Some(path), Some(confirmed_end)) => {
-                    terminal_success_output_drained_for_recovery(
-                        path,
-                        confirmed_end,
-                        restart_tmux_name.as_deref(),
-                    )
-                    .await
+                &state,
+                restart_tmux_name.as_deref(),
+            )
+            .await;
+            if let Some((path, confirmed_end)) = completed_during_downtime_drained {
+                if restart_notice::settle_downtime(http, shared, provider, &state, report).await {
+                    continue;
                 }
-                (None, Some(_)) => true,
-                _ => false,
-            };
-
-            if completed_during_downtime && !completed_during_downtime_drained {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::warn!(
-                    "  [{ts}] ⚠ recovery: terminal success observed for channel {} but tmux output has not stayed drained; reattaching watcher",
-                    state.channel_id
+                let (recovered_session_id, recovered_usage) = extract_turn_analytics_from_output(
+                    path,
+                    state.turn_start_offset.unwrap_or(state.last_offset),
                 );
-            }
-
-            if completed_during_downtime_drained {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ✓ recovering completed turn for channel {} (restart report exists but output has result)",
-                    state.channel_id
-                );
-                let (recovered_session_id, recovered_usage) = output_path_for_check
-                    .as_deref()
-                    .map(|path| {
-                        extract_turn_analytics_from_output(
-                            path,
-                            state.turn_start_offset.unwrap_or(state.last_offset),
-                        )
-                    })
-                    .unwrap_or((None, None));
-                let extracted = output_path_for_check
-                    .as_deref()
-                    .map(|p| extract_response_from_output(p, state.last_offset))
-                    .unwrap_or_default();
-                let assistant_response = if extracted.trim().is_empty() {
-                    state.full_response.clone()
-                } else {
-                    extracted
-                };
+                let mut assistant_response = extract_response_from_output(path, state.last_offset);
+                if assistant_response.trim().is_empty() {
+                    assistant_response.clone_from(&state.full_response);
+                }
                 let final_text = if assistant_response.trim().is_empty() {
-                    RECOVERED_WITHOUT_TEXT.to_string()
+                    RECOVERED_WITHOUT_TEXT.to_owned()
                 } else {
                     super::formatting::format_for_discord_with_provider(
                         &assistant_response,
                         provider,
                     )
                 };
-                // An un-anchored TUI-direct/recovery turn (current_msg_id == 0)
-                // delivers the recovered text as a NEW channel message, not an
-                // in-place edit (the helper handles both); `relay_ok` still
-                // reflects actual delivery so recovery never advances without
-                // posting. `MessageId::new(0)` would panic.
                 let recovery_context = RecoveryDeliveryContext::from_state(
                     shared,
                     provider,
                     &state,
-                    completed_during_downtime_end
-                        .map(|confirmed_end| (state.last_offset, confirmed_end)),
+                    Some((state.last_offset, confirmed_end)),
                     shared.restart.current_generation,
                 );
                 let relay_ok = relay_recovery_body_to_placeholder(
@@ -371,24 +325,15 @@ pub async fn restore_inflight_states(
                 .await
                 .delivered();
                 if !should_advance_recovery_dispatch_after_relay(relay_ok) {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::warn!(
-                        "  [{ts}] ⚠ recovery: Discord relay failed before downtime dispatch completion — preserving inflight for retry"
-                    );
+                    tracing::warn!(%channel_id, "recovery: downtime relay failed, keeping row");
                     continue;
                 }
-                // Settle before the visible completion, which may already drop the row.
                 super::analytics_transcript::settle_recovered_answer(
                     shared.pg_pool.as_ref(),
                     &state,
                     &assistant_response,
                 )
                 .await;
-                // Mark the user message completed only after terminal delivery
-                // commits (else the channel shows completion without the final
-                // message). A message-less turn (user_msg_id == 0) has no analytics
-                // row to key (`discord:<ch>:0` is bogus) and `MessageId::new(0)`
-                // panics; the transcript persist below stays unconditional.
                 let user_msg_id = optional_message_id(state.user_msg_id);
                 let visible_outcome = complete_recovery_visible_turn(
                     http,
@@ -400,15 +345,7 @@ pub async fn restore_inflight_states(
                 )
                 .await;
                 if !visible_outcome.should_proceed() {
-                    // Reserved for future non-proceeding recovery outcomes.
-                    // A TUI quiescence timeout is not one: terminal delivery
-                    // evidence is authoritative for mailbox/inflight cleanup.
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::warn!(
-                        provider = %provider.as_str(),
-                        channel_id = channel_id.get(),
-                        "[{ts}] ⚠ recovery (completed_during_downtime) deferred by non-proceeding visible outcome"
-                    );
+                    tracing::warn!(%channel_id, "recovery: downtime visible completion deferred");
                     continue;
                 }
                 // Complete the dispatch if this was a work dispatch turn — the

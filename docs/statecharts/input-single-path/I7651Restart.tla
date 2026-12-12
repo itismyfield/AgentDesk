@@ -8,7 +8,8 @@ VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, 
 restartState == <<boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 VARIABLE codexSource
 restartVars == <<vars, restartNotices, restartState, codexSource>>
-Episodes == 1..2
+D16 == Mut \in {"d16Before", "d16After"}
+Episodes == IF D16 THEN {1} ELSE 1..2
 WatcherProviders == {"claude", "codex", "agy"}
 NoticeSources == IF Mut \in {"none", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
 D11 == Mut \in {"d11Before", "d11After"}
@@ -18,7 +19,7 @@ D13 == Mut \in {"d13Before", "d13After"}
 D15 == Mut \in {"beforeD15", "d15After"}
 LiveReceiptSettled == liveHandoff \in {"outside", "settled", "restartCut"}
 
-CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
+CBSweepInit == CompletionWakeInit /\ CB.op = (IF D16 THEN "finalizer" ELSE "staleCancel") /\ CB.wake
 CBSweepClear == CBCloseRow \/ CBLifecycleClears
 CBSweepRecover == IF Mut = "cbNoSweep" THEN FALSE ELSE CBSweepClear \/ CBCloseBarrier
 SweepReady == committedAnchor \in {"outside", "mailboxDone"}
@@ -227,6 +228,37 @@ RestartFairness ==
                           /\ WF_restartVars(Prepare(e) /\ UNCHANGED codexSource)
                           /\ WF_restartVars(Create(e) /\ UNCHANGED codexSource)
                           /\ WF_restartVars((Resolve(e) \/ GiveUp(e)) /\ UNCHANGED codexSource)
+
+DowntimeRestore ==
+    /\ CB.native = "idle" /\ restartNotices[1].phase = "unseen"
+    /\ \E adopted \in BOOLEAN :
+        restartNotices' = [restartNotices EXCEPT
+            ![1].phase = IF Mut = "d16Before" THEN "relayed" ELSE "reserved",
+            ![1].partialPosted = Mut = "d16Before" /\ ~adopted,
+            ![1].copies = IF Mut = "d16Before" /\ adopted THEN 1 ELSE 0]
+    /\ UNCHANGED <<vars, restartState, codexSource>>
+
+DowntimeAttempt ==
+    /\ restartNotices[1].phase = "reserved"
+    /\ \E result \in {"acked", "unknownLanded", "unknownMissed"} :
+        restartNotices' = [restartNotices EXCEPT
+            ![1].phase = IF result = "acked" THEN "closed" ELSE "unknown",
+            ![1].copies = IF result = "unknownMissed" THEN 0 ELSE 1]
+    /\ UNCHANGED <<vars, restartState, codexSource>>
+
+DowntimeStep(A) == QueueStep(A) /\ UNCHANGED codexSource
+DowntimeClose == /\ restartNotices[1].phase # "unseen"
+                 /\ DowntimeStep(CBCloseToken \/ CBCloseRow \/ CBCloseBarrier)
+DowntimeNext == DowntimeRestore \/ DowntimeAttempt \/ DowntimeClose
+    \/ (Reboot /\ UNCHANGED codexSource)
+    \/ DowntimeStep(CBNativeEnds \/ CBLook \/ CBPaste \/ CBSettle \/ CBNothingLeft)
+DowntimeSpec == /\ D16 /\ RestartInit /\ restartNotices[1].interrupted
+    /\ [][DowntimeNext]_restartVars
+    /\ WF_restartVars(DowntimeStep(CBNativeEnds))
+    /\ WF_restartVars(DowntimeRestore) /\ WF_restartVars(DowntimeAttempt)
+    /\ WF_restartVars(DowntimeClose) /\ WF_restartVars(DowntimeStep(CBLook))
+    /\ WF_restartVars(DowntimeStep(CBPaste)) /\ WF_restartVars(DowntimeStep(CBSettle))
+NoDowntimeBodyPost == ~restartNotices[1].partialPosted
 
 RestartBeforeD22 == RestartInit /\ [][RestartNext(TRUE)]_restartVars /\ RestartFairness
 RestartSpec == RestartInit /\ [][RestartNext(FALSE)]_restartVars /\ RestartFairness
