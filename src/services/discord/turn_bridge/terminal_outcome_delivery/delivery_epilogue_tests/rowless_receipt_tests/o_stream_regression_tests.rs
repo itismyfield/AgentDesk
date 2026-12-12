@@ -866,14 +866,10 @@ async fn live_pinned_unowned_case() {
         .expect("PG required, never skip");
         Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
         *driver.queued_dispatches.lock().unwrap() = Some(0);
-        let (mut ctx, mut state, source) = receipt_parts(&driver, ProviderKind::Codex);
+        let (ctx, mut state, source) = receipt_parts(&driver, ProviderKind::Codex);
         let rollout = std::fs::metadata(state.inflight_state.output_path.as_deref().unwrap());
         let pinned = crate::services::tui_o::shadow::capture::file_identity(&rollout.unwrap());
         state.inflight_state.tui_terminal_source_file_identity = Some(pinned);
-        ctx.codex_tui_terminal_range
-            .as_mut()
-            .unwrap()
-            .source_file_identity = Some(pinned);
         state.inflight_state.full_response = body.clone();
         inflight::save_inflight_state(&state.inflight_state).unwrap();
         enqueue_waiting_input(&driver, &ProviderKind::Codex).await;
