@@ -982,7 +982,7 @@ class ShardReportTest(unittest.TestCase):
 
         with mock.patch.object(tlc.json, "loads", new=load_report):
             self.assertEqual(self.aggregate(), expected)
-        selected = sorted(tlc.read_expected(self.root / "expected.tsv"))
+        selected = sorted(tlc.read_expected(self.root / "expected"))
         results = tlc.aggregate_reports(self.reports, selected, 4)["results"]
         self.assertEqual(results[0]["cfg"], selected[2])
 
