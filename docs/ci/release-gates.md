@@ -217,8 +217,7 @@ lib 시험 identity는 `rust_build`의 nextest list와 소스 인벤토리 대�
 테스트가 단언한다.
 
 중요: `src/services/auto_queue.rs` (파일)과 `src/services/auto_queue/**`
-(디렉터리), `src/services/scheduled_messages.rs`와
-`src/services/scheduled_messages/**`는 서로 다른 경로다. `src/kanban/**`와
+(디렉터리)는 서로 다른 경로다. `src/kanban/**`와
 `src/services/message_outbox.rs`도 recovery 경계로 포함한다.
 
 ### Generated docs / architecture drift

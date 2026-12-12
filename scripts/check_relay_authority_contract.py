@@ -407,12 +407,18 @@ def lane_source_failures(lanes: Sequence[Lane], repo_root: Path) -> list[str]:
     failures = []
     for lane in lanes:
         try:
-            ids = [(lane.binary, name)
-                   for name in compiled_tests(repo_root, None if lane.binary == ROOT_BINARY else lane.binary)]
+            names = compiled_tests(repo_root, None if lane.binary == ROOT_BINARY else lane.binary)
         except (OSError, ValueError, KeyError) as error:
             failures.append(f"lane {lane.name}: cannot read the lib test sources: {error}")
             continue
-        result = select_lane(lane, ids)
+        filters = lane.filters
+        selected = 0
+        for name in names:
+            if any(item in name for item in filters):
+                selected += 1
+                if selected >= lane.minimum:
+                    break
+        result = LaneResult(lane, selected)
         failures += [f"lane {lane.name} ({shell_join(lane.command)}): {failure}" for failure in failures_for(result)]
     return failures
 

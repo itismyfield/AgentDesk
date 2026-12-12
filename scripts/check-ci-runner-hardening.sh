@@ -41,8 +41,8 @@ verify_helper_hash() {
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 5a4787b23aeb915b40d0fcec87beb8f8b1a5456364d155d54b229f3a48fea0b1 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 4b8aead55ad0a22b7298f5a260a72fa27d441cc75a62a5cca74b722e93c75463 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py f9b47eab7082b6ec36eaadc033373661e8bf20135d354e2d6dbf7f7aaaeef18d || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb ecb048c98fca40129d14470bda9b7c47591f8b7d666a3e20e56383a7423758a4 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1

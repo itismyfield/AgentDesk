@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -283,6 +284,17 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
         if stripped and not stripped.startswith("#"):
             commands.append(" ".join(stripped.split()))
     return tuple(commands)
+
+
+def rust_test_sources_module():
+    sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+    import rust_test_sources
+    return rust_test_sources
+
+
+@functools.cache
+def linux_lib_tests(package: str) -> frozenset[str]:
+    return frozenset(rust_test_sources_module().compiled_lib_tests(REPO_ROOT, "linux", package))
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
@@ -680,13 +692,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertEqual((Path(temp) / "limit").read_text(), "2\n")
 
     def test_pg15_required_ids_are_inventoried_and_never_ledgered(self) -> None:
-        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
-        import rust_test_sources
         ids = []
         for path, package in PG15_LANES.items():
             lane = (REPO_ROOT / path).read_text(encoding="utf-8").split()
             self.assertTrue(lane, path)
-            inventoried = rust_test_sources.compiled_lib_tests(REPO_ROOT, package=package)
+            inventoried = linux_lib_tests(package or "agentdesk")
             self.assertEqual([test_id for test_id in lane if test_id not in inventoried], [], path)
             ids += lane
         self.assertEqual(len(ids), len(set(ids)))
@@ -960,20 +970,28 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertFalse(selects(survivors, sample))
 
     def test_herdr_macos_ids_file_matches_the_macos_source_inventory(self) -> None:
-        # Local Mac evidence reads this list as --expected-ids; no PR job compiles these tests.
-        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
-        import rust_test_sources
+        rust_test_sources = rust_test_sources_module()
         ids = (REPO_ROOT / "scripts/ci/herdr_loaded_image_macos_ids.txt").read_text(encoding="utf-8").split()
-        # The documented Mac command runs one package; the list must match that package's inventory.
         docs = (REPO_ROOT / "docs/ci/rust-quality-gates.md").read_text(encoding="utf-8")
         package = re.search(r"--expected-ids scripts/ci/herdr_loaded_image_macos_ids\.txt -- .*?cargo test -p (\S+) --lib",
                             docs)[1]
         macos = rust_test_sources.compiled_lib_tests(REPO_ROOT, "macos", package)
-        linux = set().union(*(rust_test_sources.compiled_lib_tests(REPO_ROOT, "linux", name)
-                              for name in rust_test_sources.workspace_lib_roots(REPO_ROOT)))
+        linux = set().union(*map(linux_lib_tests, rust_test_sources.workspace_lib_roots(REPO_ROOT)))
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(set(ids), {t for t in macos if "herdr_loaded_image_macos_" in t})
         self.assertFalse(set(ids) & linux)
+
+    def test_pg15_and_macos_inventory_checks_walk_each_linux_package_once(self) -> None:
+        rust_test_sources = rust_test_sources_module()
+        with mock.patch.object(rust_test_sources, "compiled_lib_tests",
+                               wraps=rust_test_sources.compiled_lib_tests) as compiled:
+            self.test_pg15_required_ids_are_inventoried_and_never_ledgered()
+            self.test_herdr_macos_ids_file_matches_the_macos_source_inventory()
+        linux_walks = [args[2] if len(args) > 2 else kwargs.get("package") or "agentdesk"
+                       for args, kwargs in compiled.call_args_list
+                       if (args[1] if len(args) > 1 else kwargs.get("platform", "linux")) == "linux"]
+        for package in ("agentdesk", "adk-engine", "adk-runtime"):
+            self.assertLessEqual(linux_walks.count(package), 1, package)
 
     def test_main_and_nightly_retain_non_pg_test_coverage(self) -> None:
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
