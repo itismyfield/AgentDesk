@@ -61,19 +61,7 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
     let action = required_string(obj, "action")?;
     match action.as_str() {
         "complete" => {
-            reject_unknown_keys(
-                obj,
-                &[
-                    "action",
-                    "kind",
-                    "result",
-                    "checkpoint",
-                    "lastResult",
-                    "last_result",
-                    "nextDueAt",
-                    "next_due_at",
-                ],
-            )?;
+            reject_unknown_keys(obj, &["result", "nextDueAt", "next_due_at"])?;
             Ok(RoutineAction::Complete {
                 result_json: optional_value(obj, "result"),
                 checkpoint: optional_value(obj, "checkpoint").map(without_engine_state),
@@ -82,20 +70,7 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             })
         }
         "skip" => {
-            reject_unknown_keys(
-                obj,
-                &[
-                    "action",
-                    "kind",
-                    "reason",
-                    "result",
-                    "checkpoint",
-                    "lastResult",
-                    "last_result",
-                    "nextDueAt",
-                    "next_due_at",
-                ],
-            )?;
+            reject_unknown_keys(obj, &["reason", "result", "nextDueAt", "next_due_at"])?;
             Ok(RoutineAction::Skip {
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
@@ -105,18 +80,7 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             })
         }
         "pause" => {
-            reject_unknown_keys(
-                obj,
-                &[
-                    "action",
-                    "kind",
-                    "reason",
-                    "result",
-                    "checkpoint",
-                    "lastResult",
-                    "last_result",
-                ],
-            )?;
+            reject_unknown_keys(obj, &["reason", "result"])?;
             Ok(RoutineAction::Pause {
                 reason: optional_string(obj, "reason")?,
                 result_json: optional_value(obj, "result"),
@@ -128,14 +92,9 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
             reject_unknown_keys(
                 obj,
                 &[
-                    "action",
-                    "kind",
                     "prompt",
                     "dmUserId",
                     "dm_user_id",
-                    "checkpoint",
-                    "lastResult",
-                    "last_result",
                     "nextDueAt",
                     "next_due_at",
                 ],
@@ -158,9 +117,10 @@ pub fn validate_routine_action(value: Value) -> Result<RoutineAction> {
     }
 }
 
-fn reject_unknown_keys(obj: &Map<String, Value>, allowed: &[&str]) -> Result<()> {
+fn reject_unknown_keys(obj: &Map<String, Value>, specific: &[&str]) -> Result<()> {
+    const COMMON: &[&str] = &["action", "kind", "checkpoint", "lastResult", "last_result"];
     for key in obj.keys() {
-        if !allowed.contains(&key.as_str()) {
+        if !COMMON.contains(&key.as_str()) && !specific.contains(&key.as_str()) {
             bail!("unsupported RoutineAction field '{key}'");
         }
     }
@@ -248,6 +208,45 @@ fn optional_datetime(obj: &Map<String, Value>, key: &str) -> Result<Option<DateT
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shared_fields_do_not_relax_action_specific_keys() {
+        let skip = json!({
+            "action": "skip", "kind": "metadata", "checkpoint": {},
+            "lastResult": "prior", "last_result": "alias", "reason": "later",
+            "result": {}, "nextDueAt": "2026-04-29T01:00:00Z"
+        });
+        reject_unknown_keys(
+            skip.as_object().unwrap(),
+            &["reason", "result", "nextDueAt", "next_due_at"],
+        )
+        .unwrap();
+
+        for (value, rejected) in [
+            (skip, None),
+            (
+                json!({"action": "pause", "nextDueAt": null}),
+                Some("nextDueAt"),
+            ),
+            (
+                json!({"action": "complete", "reason": "done"}),
+                Some("reason"),
+            ),
+            (
+                json!({"action": "agent", "prompt": "go", "result": {}}),
+                Some("result"),
+            ),
+        ] {
+            let result = RoutineAction::validate(value);
+            match rejected {
+                None => assert_eq!(result.unwrap().action_name(), "skip"),
+                Some(key) => assert_eq!(
+                    result.unwrap_err().to_string(),
+                    format!("unsupported RoutineAction field '{key}'")
+                ),
+            }
+        }
+    }
 
     #[test]
     fn validates_complete_action_with_checkpoint() {
