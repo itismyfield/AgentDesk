@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+use std::io::ErrorKind::WouldBlock;
+
 use chrono::Utc;
 
 use super::super::tests::{enabled, initialized};
@@ -51,6 +53,20 @@ fn a_decided_boundary_is_never_rewritten_and_an_unowed_source_keeps_its_spool() 
         }),
     );
     channel.write_rotation(&rotation).unwrap();
+    let ledger = channel.dir.join(LEDGER_FILE);
+    let lock = || durable::LockedFile::try_lock(std::fs::File::open(&ledger).unwrap());
+    let held = lock().unwrap();
+    let spool_bytes = channel.spool_bytes();
+    assert!(matches!(
+        channel.resolve_codex_fresh_boundary(&source, 2),
+        Err(StoreError::Io(error)) if error.kind() == WouldBlock
+    ));
+    assert_eq!(channel.rotation().unwrap(), rotation);
+    assert_eq!(channel.spool_bytes(), spool_bytes);
+    drop(held);
+    let reacquired = channel.lock_unresolved_ledger(&source).unwrap();
+    assert!(matches!(lock(), Err(error) if error.kind() == WouldBlock));
+    drop(reacquired);
     assert!(channel.gc_oldest_segment(&source).is_err());
     assert_eq!(channel.retained_segments(&source), 2);
     rotation
