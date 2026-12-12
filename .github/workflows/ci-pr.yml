@@ -1291,7 +1291,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 781e96376e2f99f9d4d9b7bd4c422b4a81198520b019fe61d1e107fdc19961f1
-          pin scripts/check-ci-runner-hardening.sh 0b5bec32a5a7687892458f7d3063b7873b57f844dedade89b6b7621d7f334d4e
+          pin scripts/check-ci-runner-hardening.sh fd99139f3ab3f5ab1552c23b5d97160c10c7c737c99e8dfbf8d9d7aa30f8d4e5
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1808,7 +1808,7 @@ jobs:
             git worktree remove "$worktree"
           fi
           git worktree add --detach "$worktree" "$PR_HEAD_SHA"
-          trap 'git worktree remove "$worktree"' EXIT
+          trap 'git worktree remove --force "$worktree"' EXIT
           python3 scripts/landing/regen_after_merge.py --check --pr-head \
             --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff

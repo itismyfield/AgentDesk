@@ -102,8 +102,7 @@ def main(argv=None) -> int:
     repo = args.repo.resolve()
     try:
         inputs = ci_inputs(repo) if args.ci else args.legacy or named[:3]
-        refs = [git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
-                for ref in inputs]
+        refs = [git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").strip() for ref in inputs]
         common = git(repo, "merge-base", "--all", refs[1], refs[2]).splitlines()
         if common != [refs[0]]:
             raise InputError(f"merge-base must be the unique common ancestor: got {refs[0]}, want {common}")
@@ -119,17 +118,18 @@ def main(argv=None) -> int:
                 raise InputError("--normalize needs a working tree result")
         updates = {}
         for path in LISTS:
-            inputs = [git(repo, "show", f"{ref}:{path}") for ref in refs]
+            blobs = {ref: git(repo, "show", f"{ref}:{path}") for ref in dict.fromkeys(refs)}
             result = git(repo, "show", f"{result_ref}:{path}") if result_ref else (result_root / path).read_text(encoding="utf-8")
             rows = parse(path, result, f"result:{path}")
-            wanted = parse(path, merge_text(path, *inputs), f"expected:{path}")
+            wanted = parse(path, merge_text(path, *(blobs[ref] for ref in refs)), f"expected:{path}")
             check_result(wanted, rows, path)
             canonical = render(comments(result), rows)
             if result != canonical and not args.normalize:
                 raise GuardError(f"{path}: not sorted (comments belong in the header); run with --normalize")
             updates[path] = canonical
         records = relocation_files_at(repo, result_ref) if result_ref else read_relocation_files(result_root)
-        wanted = merge_rows(*(relocation_files_at(repo, ref) for ref in refs), RELOCATION_DIR)
+        relocations = {ref: relocation_files_at(repo, ref) for ref in dict.fromkeys(refs)}
+        wanted = merge_rows(*(relocations[ref] for ref in refs), RELOCATION_DIR)
         check_result(wanted, records, RELOCATION_DIR)
         try:
             parse_relocation_records(updates[RELOCATIONS], records)
