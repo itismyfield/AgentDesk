@@ -151,7 +151,6 @@ function createAgentdeskMock(options) {
     statusCalls: [],
     reviewStatusCalls: [],
     reviewStateSyncs: [],
-    reviewRecordCalls: [],
     dispatchCreates: [],
     dispatchMarkFailedCalls: [],
     dispatchMarkCompletedCalls: [],
@@ -260,28 +259,7 @@ function createAgentdeskMock(options) {
         state.reviewStateSyncs.push({ cardId, status, options: clone(optionsArg || {}) });
       }
     },
-    review: {
-      entryContext(cardId) {
-        if (typeof settings.reviewEntryContext === "function") {
-          return settings.reviewEntryContext(cardId, state);
-        }
-        return clone(settings.reviewEntryContext || {
-          current_round: 0,
-          completed_work_count: 1,
-          should_advance_round: true,
-          next_round: 1
-        });
-      },
-      hasActiveWork(cardId) {
-        if (typeof settings.hasActiveWork === "function") {
-          return settings.hasActiveWork(cardId, state);
-        }
-        return !!settings.hasActiveWork;
-      },
-      recordEntry(cardId, optionsArg) {
-        state.reviewRecordCalls.push({ cardId, options: clone(optionsArg || {}) });
-      }
-    },
+    review: { enter: settings.reviewEnter },
     cards: {
       get(cardId) {
         return clone(cards[cardId] || null);

@@ -18,6 +18,9 @@ pub(super) struct Turn {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Invocation {
     pub background: bool,
+    pub name: String,
+    pub offset: u64,
+    pub progress: Option<(u64, DateTime<Utc>)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Frame {
@@ -141,12 +144,36 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             frame.terminal = 0;
             frame.progress = None;
         }
+        if row["type"] == "progress"
+            && row["data"]["type"] == "bash_progress"
+            && let (Some(turn), Some(at)) = (&frame.turn, time(&row))
+            && at >= turn.at
+        {
+            let reported = row["parentToolUseID"]
+                .as_str()
+                .or_else(|| row["toolUseID"].as_str());
+            let mut candidates = frame.uses.iter_mut().filter(|(id, invocation)| {
+                matches!(invocation.name.as_str(), "Bash" | "REPL")
+                    && reported.is_none_or(|reported| reported == id.as_str())
+            });
+            if let Some((id, invocation)) = candidates.next()
+                && candidates.next().is_none()
+                && !invocation.background
+                && (invocation.name == "REPL" || !frame.results.contains(id))
+                && invocation.progress.is_none_or(|(_, old)| at >= old)
+            {
+                invocation.progress = Some((offset, at));
+            }
+        }
         for block in results {
             let id = block["tool_use_id"].as_str()?;
             if frame.results.len() >= 4096 && !frame.results.contains(id) {
                 return None;
             }
             frame.results.insert(id.into());
+            if let Some(invocation) = frame.uses.get_mut(id) {
+                invocation.progress = None;
+            }
         }
         if row["type"] == "assistant" {
             frame.progress = None;
@@ -174,9 +201,10 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
                 frame.uses.insert(
                     id.into(),
                     Invocation {
-                        // Async/background classification is refined by the background observer.
-                        background: matches!(block["name"].as_str(), Some("Task" | "Agent"))
-                            || block["input"]["run_in_background"] == true,
+                        background: block["input"]["run_in_background"] == true,
+                        name: block["name"].as_str().unwrap_or_default().into(),
+                        offset,
+                        progress: None,
                     },
                 );
             }

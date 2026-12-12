@@ -1,4 +1,5 @@
 use super::*;
+use crate::utils::format::json_value_kind;
 
 pub(super) fn pg_unavailable_response() -> (StatusCode, Json<serde_json::Value>) {
     (
@@ -15,17 +16,6 @@ fn should_reset_slot_thread_before_reuse(
 ) -> bool {
     (newly_assigned || reassigned_from_other_group)
         && (has_slot_thread_binding || has_dispatch_thread_history)
-}
-
-pub(super) fn json_value_kind(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Null => "null",
-        serde_json::Value::Bool(_) => "bool",
-        serde_json::Value::Number(_) => "number",
-        serde_json::Value::String(_) => "string",
-        serde_json::Value::Array(_) => "array",
-        serde_json::Value::Object(_) => "object",
-    }
 }
 
 pub(super) async fn slot_thread_map_has_bindings_pg(

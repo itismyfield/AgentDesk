@@ -2,11 +2,13 @@
 \* One user stop on a Claude turn: what the stop read (turn identity, transcript tail, screen)
 \* and whether it sent Escape. The turn itself only sets what those reads can return.
 CONSTANT Policy
-VARIABLES turn, tail, identity, screen, verdict, seenTail, seenIdentity, seenScreen
+VARIABLES turn, tail, identity, screen, verdict, seenTail, seenIdentity, seenScreen, stop
 vars == <<turn, tail, identity, screen, verdict, seenTail, seenIdentity, seenScreen>>
 
-Init == /\ turn = "none" /\ tail = "idle" /\ identity = "read" /\ screen = "idle"
-        /\ verdict = "none" /\ seenTail = "idle" /\ seenIdentity = "read" /\ seenScreen = "idle"
+HistoryInit == /\ turn = "none" /\ tail = "idle" /\ identity = "read" /\ screen = "idle"
+               /\ verdict = "none" /\ seenTail = "idle" /\ seenIdentity = "read" /\ seenScreen = "idle"
+
+Init == HistoryInit /\ stop = "historical"
 
 Seen == UNCHANGED <<verdict, seenTail, seenIdentity, seenScreen>>
 
@@ -67,8 +69,9 @@ Stop == /\ verdict = "none"
         /\ seenTail' = tail /\ seenIdentity' = identity /\ seenScreen' = screen
         /\ UNCHANGED <<turn, tail, identity, screen>>
 
-Next == Submit \/ Start \/ Reply \/ ToolReturns \/ Metadata \/ Outgrow \/ Finish \/ FinishLate
-        \/ Stop \/ UNCHANGED vars
+Next == /\ Submit \/ Start \/ Reply \/ ToolReturns \/ Metadata \/ Outgrow \/ Finish \/ FinishLate
+           \/ Stop \/ UNCHANGED vars
+        /\ UNCHANGED stop
 
 Judged == verdict # "none"
 SeenLive == seenScreen \in {"spinner", "footer"}
@@ -81,4 +84,83 @@ UnreadFooterStops ==
     (Judged /\ seenIdentity = "unread" /\ seenScreen = "footer") => verdict = "sent"
 \* (4) An unread turn needs the footer; a bare spinner is not enough without the identity fence.
 UnreadNeedsFooter == (verdict = "sent" /\ seenIdentity = "unread") => seenScreen = "footer"
+
+(* Foreground authorization, from Claude's current verified execution through the key write. *)
+Samples == {
+    <<"submitted", "empty">>, <<"generating", "wrapped">>, <<"generating", "unavailable">>,
+    <<"tool", "wrapped">>, <<"tool", "footer">>, <<"background", "footer">>,
+    <<"unknown", "footer">>, <<"idle", "footer">>, <<"generating", "draft">>,
+    <<"tool", "modal">>, <<"tool", "unavailable">>,
+    <<"completed_with_recent_progress", "footer">>, <<"foreground_agent", "wrapped">>,
+    <<"background_agent", "footer">>, <<"open_long_tool", "wrapped">>
+}
+
+ForegroundInit ==
+    /\ HistoryInit
+    /\ \E host \in {"tmux", "herdr"}, sample \in Samples:
+        stop = [host |-> host, phase |-> "initial", activity |-> sample[1],
+                pane |-> sample[2], hidden |-> FALSE, sameExecution |-> TRUE, admitted |-> FALSE]
+
+\* A failed screen read ("unavailable") may hide a draft or modal the stop cannot see.
+ScreenVeto == stop.pane \in {"draft", "modal"}
+ProtectedInput == ScreenVeto \/ stop.hidden
+Unread == stop.pane = "unavailable"
+\* Completion wins over a recent beat. An open matched call can outlast its hook lease.
+LiveForeground ==
+    stop.activity \in {"generating", "tool", "foreground_agent", "open_long_tool"}
+Permit ==
+    CASE Policy = "foreground" -> LiveForeground /\ ~Unread /\ ~ScreenVeto
+      [] Policy = "foreground_blind_read" -> LiveForeground /\ ~ScreenVeto
+      [] OTHER -> stop.pane = "footer"
+
+BeginStop ==
+    /\ stop.phase = "initial"
+    /\ LET admitted == stop.host = "herdr" \/ Permit
+       IN stop' = [stop EXCEPT !.phase = IF admitted THEN "checking" ELSE "refused",
+                               !.admitted = admitted]
+    /\ UNCHANGED vars
+
+LoseForeground ==
+    /\ stop.phase = "checking" /\ LiveForeground
+    /\ \E activity \in {"background", "idle", "unknown", "completed_with_recent_progress"}:
+       stop' = [stop EXCEPT !.activity = activity]
+    /\ UNCHANGED vars
+
+ShowProtectedInput ==
+    /\ stop.phase = "checking" /\ ~ScreenVeto
+    /\ \E pane \in {"draft", "modal"}: stop' = [stop EXCEPT !.pane = pane]
+    /\ UNCHANGED vars
+
+HideProtectedInput ==
+    /\ stop.phase = "checking" /\ Unread /\ ~stop.hidden
+    /\ stop' = [stop EXCEPT !.hidden = TRUE]
+    /\ UNCHANGED vars
+
+ReplaceExecution ==
+    /\ stop.phase = "checking" /\ stop.sameExecution
+    /\ stop' = [stop EXCEPT !.sameExecution = FALSE]
+    /\ UNCHANGED vars
+
+DecideEscape ==
+    /\ stop.phase = "checking"
+    /\ stop' = [stop EXCEPT !.phase =
+        IF stop.sameExecution /\ Permit THEN "sent" ELSE "refused"]
+    /\ UNCHANGED vars
+
+StopDecided ==
+    /\ stop.phase \in {"sent", "refused"}
+    /\ UNCHANGED <<vars, stop>>
+
+ForegroundNext ==
+    BeginStop \/ LoseForeground \/ ShowProtectedInput \/ HideProtectedInput \/ ReplaceExecution
+    \/ DecideEscape \/ StopDecided
+
+ForegroundStops ==
+    (stop.phase \in {"sent", "refused"} /\ stop.sameExecution /\ LiveForeground /\ ~Unread
+     /\ ~ScreenVeto)
+    => stop.phase = "sent"
+
+EscapeNeedsForeground == stop.phase = "sent" => LiveForeground
+EscapeRespectsInput == stop.phase = "sent" => ~ProtectedInput
+EscapeStaysInExecution == stop.phase = "sent" => stop.sameExecution
 =============================================================================

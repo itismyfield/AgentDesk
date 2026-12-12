@@ -1,6 +1,8 @@
 //! Waiting mailbox inputs of a channel: list them, and cancel one or all the way `/cancel-queued`
 //! does. The running turn and its session are never touched.
 
+use std::sync::Arc;
+
 use axum::{
     Json,
     body::Bytes,
@@ -12,9 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
-use crate::services::discord::health::waiting_inputs::WaitingInputsError;
-
-type Reply = (StatusCode, Json<Value>);
+use super::respond::{self, Reply, error as refusal};
+use crate::services::discord::health::{HealthRegistry, waiting_inputs::WaitingInputsError};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct WaitingInputsQuery {
@@ -36,26 +37,18 @@ fn present<'de, D: serde::Deserializer<'de>>(raw: D) -> Result<Option<Value>, D:
     Value::deserialize(raw).map(Some)
 }
 
-fn refusal(status: StatusCode, error: impl Into<String>) -> Reply {
-    (status, Json(json!({ "error": error.into() })))
-}
-
-fn channel(raw: &str) -> Result<ChannelId, Reply> {
-    match raw.trim().parse::<u64>() {
-        Ok(id) if id != 0 => Ok(ChannelId::new(id)),
-        _ => Err(refusal(StatusCode::BAD_REQUEST, "invalid channel_id")),
-    }
-}
-
-fn registry(
-    state: &AppState,
-) -> Result<&std::sync::Arc<crate::services::discord::health::HealthRegistry>, Reply> {
-    state.health_registry.as_ref().ok_or_else(|| {
+fn channel_registry<'a>(
+    state: &'a AppState,
+    raw: &str,
+) -> Result<(ChannelId, &'a Arc<HealthRegistry>), Reply> {
+    let id = respond::channel_id(raw)?;
+    let registry = state.health_registry.as_ref().ok_or_else(|| {
         refusal(
             StatusCode::SERVICE_UNAVAILABLE,
             "health registry unavailable in this runtime",
         )
-    })
+    })?;
+    Ok((id, registry))
 }
 
 fn runtime_error(error: WaitingInputsError) -> Reply {
@@ -84,9 +77,9 @@ pub async fn list_queued_inputs(
     Path(channel_id): Path<String>,
     Query(query): Query<WaitingInputsQuery>,
 ) -> Reply {
-    let (channel_id, registry) = match (channel(&channel_id), registry(&state)) {
-        (Ok(channel_id), Ok(registry)) => (channel_id, registry),
-        (Err(reply), _) | (_, Err(reply)) => return reply,
+    let (channel_id, registry) = match channel_registry(&state, &channel_id) {
+        Ok(pair) => pair,
+        Err(reply) => return reply,
     };
     let provider = query.provider.as_deref();
     match registry.waiting_inputs(channel_id, provider).await {
@@ -121,9 +114,9 @@ pub async fn cancel_queued_inputs(
             }
         }
     };
-    let (channel_id, registry) = match (channel(&channel_id), registry(&state)) {
-        (Ok(channel_id), Ok(registry)) => (channel_id, registry),
-        (Err(reply), _) | (_, Err(reply)) => return reply,
+    let (channel_id, registry) = match channel_registry(&state, &channel_id) {
+        Ok(pair) => pair,
+        Err(reply) => return reply,
     };
     let target = match body.message_id {
         None => None,

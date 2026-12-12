@@ -19,10 +19,14 @@ struct StopRig {
 
 impl StopRig {
     async fn new(id: u64, marker: Option<&str>) -> Self {
-        Self::build(id, marker, false).await
+        Self::build(id, marker, false, false).await
     }
 
-    async fn build(id: u64, marker: Option<&str>, idle: bool) -> Self {
+    async fn pinned(id: u64) -> Self {
+        Self::build(id, None, false, true).await
+    }
+
+    async fn build(id: u64, marker: Option<&str>, idle: bool, pinned: bool) -> Self {
         let running = std::fs::read_to_string(
             std::path::Path::new(crate::runtime_layout::REPO_ROOT)
                 .join("tests/fixtures/tui_input/claude-2.1.293-tool-running.txt"),
@@ -41,17 +45,31 @@ impl StopRig {
         let binding =
             crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&session).unwrap();
         let sid = binding.session_id.unwrap();
-        let opener = json!({"type":"user","uuid":"external-opener","sessionId":sid,
-            "message":{"role":"user","content":"external parent"}});
-        let opener = format!("{opener}\n");
+        let opener = || {
+            let row = json!({"type":"user","uuid":"external-opener","sessionId":sid,
+                "timestamp":chrono::Utc::now(),
+                "message":{"role":"user","content":"external parent"}});
+            format!("{row}\n")
+        };
         fs::create_dir_all(intake.transcript.parent().unwrap()).unwrap();
         if idle {
             fs::write(&intake.transcript, IDLE).unwrap();
+        } else if pinned {
+            let start = json!({"type":"mode","sessionId":sid});
+            fs::write(&intake.transcript, format!("{start}\n")).unwrap();
+            crate::services::claude_tui::activity::bind_source_for_tests(&session);
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(&intake.transcript)
+                .unwrap();
+            file.write_all(opener().as_bytes()).unwrap();
         } else {
-            fs::write(&intake.transcript, opener).unwrap();
+            fs::write(&intake.transcript, opener()).unwrap();
+        }
+        if !idle {
             append(
                 &intake.transcript,
-                json!({"type":"assistant","uuid":"external-assistant",
+                json!({"type":"assistant","uuid":"external-assistant","timestamp":chrono::Utc::now(),
                 "message":{"id":"external-assistant","content":[
                 {"type":"tool_use","id":"external-tool","name":"Bash","input":{"command":"sleep 60"}}]},"apiBlockIndex":0}),
             );
@@ -189,22 +207,39 @@ async fn command(shared: &Arc<SharedData>, channel: ChannelId) {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
+#[test]
+fn owner_busy_absorbed_without_a_token_stops_the_external_turn() {
     if !isolated("owner_busy_absorbed_without_a_token_stops_the_external_turn") {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let rig = StopRig::new(7_755_101, None).await;
-    rig.paste().await;
-    rig.command().await;
-    assert_eq!(
-        rig.escapes(),
-        1,
-        "absorbed owner input authorizes its open turn"
-    );
-    assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
+    let events = crate::config::runtime_root().unwrap();
+    let install =
+        move || crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&events));
+    install();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .on_thread_start(install)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let _mode = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let rig = StopRig::pinned(7_755_101).await;
+        crate::services::claude_tui::activity::deliver_hook_for_tests(
+            &rig.session,
+            crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
+            Some("external-tool"),
+        );
+        rig.paste().await;
+        rig.command().await;
+        assert_eq!(
+            rig.escapes(),
+            1,
+            "absorbed owner input authorizes its open turn"
+        );
+        assert!(!rig.intake.mailbox.has_active_turn().await.unwrap());
+    });
 }
 
 async fn replay_stop(value: Value) {
@@ -437,12 +472,11 @@ async fn restarted_variant(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_open_but_submitted_durable_source_under_live_turn_chrome_receives_escape() {
-    // A live spinner outranks the submitted tail, so the stop follows the screen.
+async fn an_open_but_submitted_durable_source_under_live_turn_chrome_stays_unconfirmed() {
     restarted_variant(
-        "an_open_but_submitted_durable_source_under_live_turn_chrome_receives_escape",
+        "an_open_but_submitted_durable_source_under_live_turn_chrome_stays_unconfirmed",
         true,
-        1,
+        0,
         None,
         None,
         true,

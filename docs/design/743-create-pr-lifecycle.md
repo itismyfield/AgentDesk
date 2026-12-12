@@ -104,7 +104,7 @@ API 미응답 시 gate skip(복구 배포 false-block 방지). `$DEV_PORT` 할�
 | C1 | `upsertPrTracking` facade COALESCE | `src/engine/ops/pr_tracking_ops.rs` (`observe_on_pg_tx`) | facade signature 불변, 병합·쓰기 규칙은 Rust bridge op 소유 |
 | C2 | `create_dispatch_core` 자체 tx | `dispatch_create.rs:160,579` | `_on_conn` variant 분리 + thin shim |
 | C3 | `processTrackedMergeQueue` terminal only | `merge-automation.js:1711` | handoffCreatePr가 status 안 건드림 |
-| C4 | `markPrCreateFailed`는 terminal force 전이 | `review-automation.js:772` | JS orchestration 유지 (setStatus 포함). #5716 slice B 이후 4단계 = `handOffPrCreateFailure` (아래 C7) |
+| C4 | `markPrCreateFailed`는 terminal force 전이 | [`policies/review-automation.js` (설계 당시)](https://github.com/itismyfield/AgentDesk/blob/bb5350023cc6e8d24d70306ca9ff8f7e5c22e4f9/policies/review-automation.js#L909-L932) | JS orchestration 유지 (setStatus 포함). #5716 slice B 이후 4단계 = `handOffPrCreateFailure` (아래 C7) |
 | C5 | dispatch active dedupe | `dispatch_create.rs:80,213` | handoffCreatePr **idempotent reuse**. reseedPrTracking이 cancel 동반 |
 | C6 | degraded 경로 pr_tracking 미생성 | `deploy-pipeline.js:332` | JS 전용 처리, pr_tracking 건드리지 않음 |
 | C7 | escalation = state + notification 짝 | `ci-recovery.js:332,465` | #5716 slice B 에서 `escalateToManualIntervention` → `handOffPrCreateFailure` 로 교체: terminal 카드의 pending escalation 은 `flushEscalations` 가 drop 하므로 `notifyDeadlockManager` 배달 성공만이 이관 성립 |
