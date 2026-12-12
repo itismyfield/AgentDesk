@@ -3,6 +3,7 @@
 import json
 from collections import Counter
 from contextlib import nullcontext
+from pathlib import Path
 from unittest import mock
 
 
@@ -19,7 +20,9 @@ def empty_reports(test, count, name="reports"):
 
 def assert_documentation_coverage_skip(test) -> None:
     reports = empty_reports(test, 4)
-    rc, out, err, checked = test.run_main("--aggregate-reports", str(reports), "--shard-count", "4")
+    with mock.patch.object(Path, "rglob", autospec=True, side_effect=Path.rglob) as rglob:
+        rc, out, err, checked = test.run_main("--aggregate-reports", str(reports), "--shard-count", "4")
+    test.assertEqual(rglob.call_args_list.count(mock.call(test.root.resolve(), "*.cfg")), 1)
     test.assertEqual((rc, err), (0, ""))
     test.assertIn("NO_TARGETS(skip)", out)
     test.assertNotIn("PASS", out)
