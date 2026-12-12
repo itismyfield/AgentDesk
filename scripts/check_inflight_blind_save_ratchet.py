@@ -146,6 +146,8 @@ def count_blind_saves(repo_root: Path) -> tuple[int, list[str]]:
     total = 0
     locations: list[str] = []
     for rel, source in discord_sources(repo_root):
+        if "save_inflight_state" not in source:
+            continue
         strip_state = StripState()
         brace_depth = 0
         mode = "normal"  # normal | armed (saw cfg(test) attr) | skip (in test block)
