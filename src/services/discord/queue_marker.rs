@@ -149,9 +149,9 @@ pub async fn drain_dispatched_queue_markers(
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     head_message_id: MessageId,
-    source_message_generations: &[SourceMessageQueuedGeneration],
+    sources: &[SourceMessageQueuedGeneration],
 ) {
-    if let Some(head_generation) = source_message_generations
+    if let Some(head_generation) = sources
         .iter()
         .find(|source| source.message_id == head_message_id)
         .map(|source| source.queued_generation)
@@ -166,25 +166,8 @@ pub async fn drain_dispatched_queue_markers(
         )
         .await;
     }
-    for source_generation in source_message_generations {
-        for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
-            if emoji == queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
-                && source_generation.message_id == head_message_id
-            {
-                continue;
-            }
-            note_removed_queued_generation(
-                shared,
-                http,
-                channel_id,
-                source_generation.message_id,
-                emoji,
-                source_generation.queued_generation,
-                "dispatch_queued_turn_marker_clear",
-            )
-            .await;
-        }
-    }
+    let source = "dispatch_queued_turn_marker_clear";
+    drain_pending_markers(shared, http, channel_id, head_message_id, sources, source).await;
 }
 
 pub(in crate::services::discord) async fn start_and_drain_kickoff_markers(
@@ -192,7 +175,7 @@ pub(in crate::services::discord) async fn start_and_drain_kickoff_markers(
     http: &Arc<serenity::http::Http>,
     channel_id: ChannelId,
     head_message_id: MessageId,
-    source_message_generations: &[SourceMessageQueuedGeneration],
+    sources: &[SourceMessageQueuedGeneration],
 ) {
     turn_view_reconciler::note_intake_turn_started_current(
         shared,
@@ -202,7 +185,19 @@ pub(in crate::services::discord) async fn start_and_drain_kickoff_markers(
         "idle_kickoff_queued_turn_started",
     )
     .await;
-    for source_generation in source_message_generations {
+    let source = "idle_kickoff_queue_marker_clear";
+    drain_pending_markers(shared, http, channel_id, head_message_id, sources, source).await;
+}
+
+async fn drain_pending_markers(
+    shared: &Arc<SharedData>,
+    http: &Arc<serenity::http::Http>,
+    channel_id: ChannelId,
+    head_message_id: MessageId,
+    sources: &[SourceMessageQueuedGeneration],
+    source: &'static str,
+) {
+    for source_generation in sources {
         for emoji in queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
             if emoji == queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
                 && source_generation.message_id == head_message_id
@@ -216,7 +211,7 @@ pub(in crate::services::discord) async fn start_and_drain_kickoff_markers(
                 source_generation.message_id,
                 emoji,
                 source_generation.queued_generation,
-                "idle_kickoff_queue_marker_clear",
+                source,
             )
             .await;
         }
@@ -494,6 +489,78 @@ mod tests {
             persisted_before,
             "stale dispatch drain must preserve newer persisted queued state"
         );
+    }
+
+    #[tokio::test]
+    async fn dispatch_and_kickoff_promote_head_then_drain_only_matching_merged_generations() {
+        let http = Arc::new(serenity::Http::new("Bot test-token"));
+        let channel_id = ChannelId::new(100_000_000_000_221);
+        let head = MessageId::new(100_000_000_000_222);
+        let merged = MessageId::new(100_000_000_000_223);
+        let requeued = MessageId::new(100_000_000_000_224);
+        let sources = [
+            SourceMessageQueuedGeneration::new(merged, 62),
+            SourceMessageQueuedGeneration::new(head, 63),
+            SourceMessageQueuedGeneration::new(requeued, 61),
+        ];
+
+        for (kickoff, expected_generation) in [(false, 63), (true, 64)] {
+            let _root = scoped_runtime_root();
+            let mut shared = crate::services::discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .restart
+                .current_generation = 64;
+            for (message_id, generation) in [(head, 63), (merged, 62), (requeued, 64)] {
+                assert!(
+                    note_added_queued_generation(
+                        &shared,
+                        &http,
+                        channel_id,
+                        message_id,
+                        queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
+                        generation,
+                        "test_seed_queued_input",
+                    )
+                    .await
+                );
+            }
+            assert!(persisted_path(channel_id, merged).exists());
+            let newer_path = persisted_path(channel_id, requeued);
+            let newer = std::fs::read(&newer_path).unwrap();
+            let before = shared.turn_view_reconciler.ops().len();
+
+            if kickoff {
+                start_and_drain_kickoff_markers(&shared, &http, channel_id, head, &sources).await;
+            } else {
+                drain_dispatched_queue_markers(&shared, &http, channel_id, head, &sources).await;
+            }
+
+            let ops = shared.turn_view_reconciler.ops();
+            assert_eq!(
+                ops[before..]
+                    .iter()
+                    .map(|op| (op.target.message_id, op.add, op.emoji))
+                    .collect::<Vec<_>>(),
+                [
+                    (head, false, '📬'),
+                    (head, true, '⏳'),
+                    (merged, false, '📬'),
+                    (merged, false, '🔄'),
+                    (merged, false, '📥'),
+                    (head, false, '📥'),
+                    (requeued, false, '📥'),
+                ],
+                "kickoff={kickoff}"
+            );
+            let pending: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(persisted_path(channel_id, head)).unwrap())
+                    .unwrap();
+            assert_eq!(pending["applied"], "pending");
+            assert_eq!(pending["owner_generation"], expected_generation);
+            assert!(!persisted_path(channel_id, merged).exists());
+            assert_eq!(std::fs::read(newer_path).unwrap(), newer);
+        }
     }
 
     #[tokio::test]

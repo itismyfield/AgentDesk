@@ -168,6 +168,26 @@ pub struct IntakeRouterContext<'a> {
     pub attachment_refs: &'a [crate::services::cluster::attachment_transfer::uploads::BundleRef],
 }
 
+pub(super) type OpenRouteLookupRow = (i64, String, String, IntakeOutboxStatus, Option<i64>);
+
+pub(super) fn open_route_decision(
+    route: OpenRouteLookupRow,
+    user_msg_id: &str,
+    resolved_owner: ResolvedSessionOwner,
+) -> IntakeRouterDecision {
+    let (id, target_instance_id, message, status, age) = route;
+    if message == user_msg_id {
+        return IntakeRouterDecision::SkippedDuplicate { resolved_owner };
+    }
+    IntakeRouterDecision::DeferredOpenRoute {
+        target_instance_id,
+        open_route_id: Some(id),
+        open_route_status: Some(status),
+        open_route_age_secs: age.map(|age| age.max(0) as u64),
+        resolved_owner,
+    }
+}
+
 pub(super) fn build_payload_for_insert(
     ctx: &IntakeRouterContext<'_>,
     target: &str,
@@ -247,8 +267,6 @@ pub(super) fn apply_observe_mode(
     IntakeRouterDecision::Observed { outcome }
 }
 
-type OpenRouteLookupRow = (i64, String, String, IntakeOutboxStatus, Option<i64>);
-
 pub(super) fn open_route_precheck(
     lookup: Result<Option<OpenRouteLookupRow>, sqlx::Error>,
     user_msg_id: &str,
@@ -257,18 +275,7 @@ pub(super) fn open_route_precheck(
 ) -> Option<IntakeRouterDecision> {
     let decision = match lookup {
         Ok(None) => return None,
-        Ok(Some((_, _, existing, _, _))) if existing == user_msg_id => {
-            IntakeRouterDecision::SkippedDuplicate { resolved_owner }
-        }
-        Ok(Some((id, target_instance_id, _, status, age))) => {
-            IntakeRouterDecision::DeferredOpenRoute {
-                target_instance_id,
-                open_route_id: Some(id),
-                open_route_status: Some(status),
-                open_route_age_secs: age.map(|secs| secs as u64),
-                resolved_owner,
-            }
-        }
+        Ok(Some(route)) => open_route_decision(route, user_msg_id, resolved_owner),
         Err(error) => required_block(format!("open route lookup: {error}")),
     };
     Some(apply_observe_mode(mode, decision))

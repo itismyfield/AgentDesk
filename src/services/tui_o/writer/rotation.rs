@@ -143,6 +143,8 @@ pub struct Sources<B> {
     #[cfg(any(test, feature = "test-support"))]
     jobs_started: usize,
     #[cfg(any(test, feature = "test-support"))]
+    pub owe_key_builds: usize,
+    #[cfg(any(test, feature = "test-support"))]
     hold_validation: bool,
 }
 
@@ -304,8 +306,18 @@ impl<B: BindingEvents> Sources<B> {
             #[cfg(any(test, feature = "test-support"))]
             jobs_started: 0,
             #[cfg(any(test, feature = "test-support"))]
+            owe_key_builds: 0,
+            #[cfg(any(test, feature = "test-support"))]
             hold_validation: false,
         }
+    }
+
+    fn owe_key(&mut self, source: &SourceId) -> String {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.owe_key_builds += 1;
+        }
+        source_key(source)
     }
 
     #[must_use]
