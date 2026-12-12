@@ -4,6 +4,84 @@ use super::*;
 mod retired_codex_runtime_marker_tests;
 
 #[tokio::test(flavor = "current_thread")]
+async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activity_pg() {
+    use crate::logging::pg_census::test_access::acquire_census;
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    use std::time::Duration;
+
+    let first = 69_189_270;
+    let rig = Rig::new_on(make, first, true, false).await;
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let total = Arc::new(AtomicUsize::new(0));
+    let counter = total.clone();
+    let measured = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_time_level(log::LevelFilter::Debug)
+        .before_acquire(move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let shared = make(Some(measured));
+    let mut workers = Vec::new();
+    let initial = tokio::time::Instant::now();
+    for id in first..first + 6 {
+        let channel = ChannelId::new(id);
+        if channel != rig.channel {
+            remember_thread_parent_for_tests(channel, rig.channel);
+        }
+        crate::services::discord::host_defer_gate::tests::map_channel(
+            &shared,
+            channel,
+            &format!("s1e-{id}"),
+        )
+        .await;
+        let turn = TestConfirmation::new(id);
+        let worker = LiveSupervisor::new(shared.clone(), ProviderKind::Claude, id);
+        worker.tick_at(initial).await;
+        assert_eq!(worker.state()["activity"], "idle", "channel {id}");
+        workers.push((worker, turn));
+    }
+    let mut counts = Vec::new();
+    let refresh = LiveSupervisor::UNBOUND_REFRESH;
+    for round in 1..=2 {
+        if round == 2 {
+            let other = first + 99;
+            let name = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-{other}"));
+            let key = adk_session::build_namespaced_session_key(
+                &shared.token_hash,
+                &ProviderKind::Claude,
+                &name,
+            );
+            inflight::seed_session_row_hashed(pool, &key, other, &shared.token_hash, None).await;
+        }
+        let (dispatch, acquires) = acquire_census();
+        let _capture = tracing::dispatcher::set_default(&dispatch);
+        let before = total.load(Ordering::SeqCst);
+        let at = initial + (refresh + LiveSupervisor::SUPERVISOR_TICK) * round;
+        for (index, (worker, _)) in workers.iter().enumerate().rev() {
+            worker
+                .tick_at(at + Duration::from_millis(index as u64))
+                .await;
+            assert_eq!(worker.state()["activity"], "idle");
+        }
+        let delta = total.load(Ordering::SeqCst) - before;
+        eprintln!(
+            "round={round} idle={} acquires={delta} unbound={} unscoped={}",
+            workers.len(),
+            acquires("turn_presence.unbound"),
+            acquires("unscoped")
+        );
+        counts.push(delta);
+    }
+    assert_eq!(counts, [1, 1]);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 
