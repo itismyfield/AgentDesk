@@ -138,6 +138,14 @@ class SourceCache:
             self.texts[rel] = (self.root / rel).read_text()
         return self.texts[rel]
 
+    def has_ignored(self, rel: str, *, retain: bool) -> bool:
+        cached = rel in self.texts
+        if '"--ignored"' in self.text(rel):
+            return True
+        if not cached and not retain:
+            del self.texts[rel]
+        return False
+
     def functions(self, rel: str) -> tuple[dict, list[int]]:
         if rel not in self.bounds:
             self.bounds[rel] = functions(self.text(rel))
@@ -180,11 +188,12 @@ def _transport(compact: str) -> str:
     return "captured" if ".output()" in compact else "inherited"
 
 
-def source_calls(root: Path, cache: SourceCache | None = None) -> dict[tuple[str, str], dict]:
+def source_calls(root: Path, cache: SourceCache | None = None, *,
+                 retain: frozenset[str] = frozenset()) -> dict[tuple[str, str], dict]:
     cache, found = cache or SourceCache(root), {}
     for path in sorted((root / "src").rglob("*.rs")):
         rel = path.relative_to(root).as_posix()
-        if '"--ignored"' not in cache.text(rel):
+        if not cache.has_ignored(rel, retain=rel in retain):
             continue
         bounds, markers = cache.functions(rel)
         for marker in markers:
@@ -238,7 +247,8 @@ def check(root: Path, path: Path | None = None) -> list[str]:
                  for manifest, lib_root in sources.workspace_lib_roots(root).values()]
     errors = []
     cache = SourceCache(root)
-    calls, declared = source_calls(root, cache), {}
+    retain = frozenset(item["source"] for child in children for item in (child, *child["calls"]))
+    calls, declared = source_calls(root, cache, retain=retain), {}
     for child in children:
         name = child["id"]
         bounds, _ = cache.functions(child["source"])
