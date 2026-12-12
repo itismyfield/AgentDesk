@@ -87,18 +87,12 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
 
     def test_test_only_generic_arm_preserves_production_arm(self):
         self.source('''match key {
-            #[cfg(test)]
-            n if n < 1 => row.try_get::<Option<bool>, _>("b").ok().or_else(|| {
-                row.try_get("c").ok()
-            }),
+            #[cfg(test)] n if n < 1 => row.try_get::<Option<bool>, _>("b").ok().or_else(||
+                row.try_get("c").ok()),
             _ => row.try_get("a").ok(),
         }''')
         self.check(0, "actual=1 baseline=1 base=1")
-        self.assertEqual(gate.collect(self.root), {"src/lib.rs": [6]})
-
-    def test_uncertain_generic_boundary_fails(self):
-        self.source(SWALLOW + 'match key { #[cfg(test)] 0 => row.try_get::<bool, _ ("b"), _ => None }')
-        self.check(1, "ERROR")
+        self.assertEqual(gate.collect(self.root), {"src/lib.rs": [4]})
 
     def test_removed_requires_lower_baseline(self):
         self.source("")
@@ -139,7 +133,8 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
     def test_bad_inputs_never_pass_as_zero(self):
         self.pin(0)
         self.check(1, "ERROR", "HEAD^1")
-        for text in ("mod missing;", "fn f() {", 'include!(unknown!());'):
+        for text in ("mod missing;", "fn f() {", 'include!(unknown!());',
+                     'fn f() { match key { #[cfg(test)] 0 => row.try_get::<bool, _ ("b"), _ => None } }'):
             self.lib.write_text(text)
             self.check(1, "ERROR")
         self.lib.write_bytes(b"\xff")
