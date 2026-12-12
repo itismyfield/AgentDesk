@@ -44,7 +44,7 @@ async fn codex_idle_partial_requires_pinned_body() {
                 actor,
                 lease: ExternalInputRelayLease::unassigned(Some(row.channel_id)),
                 _lease: None,
-                _serial: Arc::new(tokio::sync::Mutex::new(())).lock_owned().await,
+                _serial: Some(Arc::new(tokio::sync::Mutex::new(())).lock_owned().await),
             })
         })
     };
@@ -53,11 +53,9 @@ async fn codex_idle_partial_requires_pinned_body() {
     let output = std::fs::canonicalize(fixture.state.output_path.as_ref().unwrap()).unwrap();
     let line = serde_json::json!({"type":"result","subtype":"success","result":BODY});
     std::fs::write(&output, format!("{line}\n")).unwrap();
-    std::fs::write(
-        crate::services::tmux_common::session_temp_path(&tmux, "generation"),
-        b"idle",
-    )
-    .unwrap();
+    let generation =
+        crate::services::tmux_common::spawn_markers::stamp_session_generation_marker(&tmux)
+            .unwrap();
     let state = &mut fixture.state;
     state.provider = provider.as_str().into();
     state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
@@ -67,7 +65,7 @@ async fn codex_idle_partial_requires_pinned_body() {
     state.last_offset = std::fs::metadata(&output).unwrap().len();
     state.full_response = extract_response_from_output(output.to_str().unwrap(), 0);
     state.response_sent_offset = 0;
-    state.tui_terminal_generation_mtime_ns = Some(dr::current_generation_mtime_ns(&tmux));
+    state.tui_terminal_generation_mtime_ns = Some(generation);
     crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
         &tmux,
         &output,
