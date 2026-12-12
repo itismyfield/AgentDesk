@@ -158,11 +158,6 @@ fn residual_physical_end_posts_unsealed_codex_body_once_pg() {
     let generation = discord::runtime_store::generation_path().unwrap();
     std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
     std::fs::write(generation, "1").unwrap();
-    let mut shared = stop_runtime(&fx);
-    let own = Arc::get_mut(&mut shared).unwrap();
-    own.provider = ProviderKind::Codex;
-    own.restart.current_generation = discord::runtime_store::process_generation();
-    own.restart.reconcile_done.store(true, Ordering::Release);
     let launcher = Arc::new(Launcher::default());
     let log_root = binding_events::test_root().unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -170,6 +165,11 @@ fn residual_physical_end_posts_unsealed_codex_body_once_pg() {
         .enable_all()
         .build()
         .unwrap();
+    let mut shared = rt.block_on(async { stop_runtime(&fx) });
+    let own = Arc::get_mut(&mut shared).unwrap();
+    own.provider = ProviderKind::Codex;
+    own.restart.current_generation = discord::runtime_store::process_generation();
+    own.restart.reconcile_done.store(true, Ordering::Release);
     let _ = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
         let nonce = fx.start_provider(&launcher, true).unwrap();
         assert!(wait_for(&fx.finished, "prompt", || fx.rig.sends().len() == 2));
