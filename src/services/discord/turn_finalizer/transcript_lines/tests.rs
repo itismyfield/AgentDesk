@@ -24,6 +24,48 @@ fn parse_lines(
 }
 
 #[test]
+fn thinking_redaction_keeps_private_text_out_of_transcript_and_response() {
+    let private = "private-thinking-8705";
+    let input = [
+        serde_json::json!({
+            "type": "content_block_start",
+            "content_block": {"type": "thinking", "thinking": ""}
+        }),
+        serde_json::json!({
+            "type": "content_block_delta",
+            "delta": {"type": "thinking_delta", "thinking": private}
+        }),
+        serde_json::json!({"type": "content_block_stop"}),
+    ]
+    .map(|frame| format!("{frame}\n"))
+    .concat();
+    let (_, full_response, tool_state, _) = parse_lines(&input);
+    let events = &tool_state.transcript_events;
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.kind, SessionTranscriptEventKind::Thinking);
+    assert_eq!(event.status.as_deref(), Some("info"));
+    assert!(event.summary.is_none());
+    assert!(event.content.is_empty());
+    assert!(event.tool_name.is_none());
+    assert!(!serde_json::to_string(events).unwrap().contains(private));
+    assert!(full_response.is_empty());
+
+    let independent_constructors = [
+        include_str!("../../turn_bridge/thinking.rs"),
+        include_str!("../transcript_lines.rs"),
+    ]
+    .iter()
+    .map(|source| {
+        source
+            .matches("SessionTranscriptEvent::new(SessionTranscriptEventKind::Thinking)")
+            .count()
+    })
+    .sum::<usize>();
+    assert_eq!(independent_constructors, 0);
+}
+
+#[test]
 fn generic_auth_and_overload_error_results_remain_hard_results() {
     for diagnostic in [
         "oauth token expired while explaining an error code",
