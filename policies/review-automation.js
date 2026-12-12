@@ -104,33 +104,36 @@ var reviewAutomation = {
       agentdesk.log.info("[review] Card " + card.id + " already terminal — skipping OnReviewEnter");
       return;
     }
-    var entry = agentdesk.review.entryContext(card.id);
-    if (!entry) return;
-
-    // Check if review is enabled — if not, complete immediately
-    var reviewEnabled = agentdesk.config.get("review_enabled");
-    if (reviewEnabled === "false" || reviewEnabled === false) {
-      agentdesk.kanban.setStatus(card.id, terminalState, true);
-      agentdesk.kanban.setReviewStatus(card.id, null, {blocked_reason: null});
-      agentdesk.log.info("[review] Review disabled, card " + card.id + " → " + terminalState);
+    var outcome = typeof agentdesk.review.enter === "function" ? agentdesk.review.enter(card.id) : null;
+    if (outcome && outcome.kind !== "complete") {
+      if (outcome.kind === "escalate") {
+        escalateToManualIntervention(card.id, outcome.reason, {
+          review: true, reviewStateSync: { review_round: outcome.review_round }
+        });
+      } else if (outcome.kind === "dispatch_failed") {
+        agentdesk.log.warn("[review] Review dispatch failed: " + outcome.reason);
+      } else if (outcome.kind === "dispatched") {
+        agentdesk.log.info("[review] Counter-model review dispatched: " + outcome.dispatch_id + " to " + card.assigned_agent_id);
+      }
       return;
     }
-
-    if (!card.assigned_agent_id) return;
-
-    // Single-provider agents auto-approve after entering review because
-    // there is no alternate provider/channel to dispatch a review to.
-    var counterChannelId = agentdesk.agents.resolveCounterModelChannel(card.assigned_agent_id);
-    if (!counterChannelId) {
+    var entry;
+    if (!outcome) {
+      entry = agentdesk.review.entryContext(card.id);
+      if (!entry) return;
+      var reviewEnabled = agentdesk.config.get("review_enabled");
+      if (reviewEnabled !== "false" && reviewEnabled !== false) {
+        if (!card.assigned_agent_id) return;
+        if (!agentdesk.agents.resolveCounterModelChannel(card.assigned_agent_id)) entry = null;
+      } else {
+        entry = null;
+      }
+    }
+    if (!entry) {
       agentdesk.kanban.setStatus(card.id, terminalState, true);
-      agentdesk.kanban.setReviewStatus(card.id, null, {blocked_reason: null});
-      agentdesk.log.info("[review] No alternate review channel for " + card.id + " → " + terminalState);
+      agentdesk.kanban.setReviewStatus(card.id, null, { blocked_reason: null });
       return;
     }
-
-    // #335: Only advance review_round when new implementation/rework actually
-    // finished since the previous round. Reopen loops without fresh work should
-    // reuse the existing round instead of consuming it.
     var currentRound = Number(entry.current_round || 0);
     var completedWorkCount = Number(entry.completed_work_count || 0);
     var shouldAdvanceRound = !!entry.should_advance_round;

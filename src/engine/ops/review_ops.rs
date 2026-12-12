@@ -1,6 +1,6 @@
 use rquickjs::{Ctx, Function, Object, Result as JsResult};
 use serde_json::json;
-use sqlx::{PgPool, Postgres, QueryBuilder, Row as SqlxRow};
+use sqlx::{PgPool, Row as SqlxRow};
 
 pub(crate) const ADVANCE_REVIEW_ROUND_HINT_KEY: &str = "advance_review_round_on_next_review";
 
@@ -19,6 +19,22 @@ pub(super) fn register_review_ops<'js>(ctx: &Ctx<'js>, pg_pool: Option<PgPool>) 
                 })
                 .to_string(),
             }
+        })?,
+    )?;
+
+    let pg_enter = pg_pool.clone();
+    review_obj.set(
+        "__enterRaw",
+        Function::new(ctx.clone(), move |card_id: String| -> String {
+            let Some(pool) = pg_enter.as_ref() else {
+                return json!({"error":"postgres backend is required for review.enter"})
+                    .to_string();
+            };
+            review_query_pg(pool, &card_id, "enter", |pool, card_id| async move {
+                Ok(json!(
+                    crate::kanban::enter_review_pg(&pool, &card_id, None).await?
+                ))
+            })
         })?,
     )?;
 
@@ -77,6 +93,11 @@ pub(super) fn register_review_ops<'js>(ctx: &Ctx<'js>, pg_pool: Option<PgPool>) 
                 if (result.error) throw new Error(result.error);
                 return result.review || null;
             };
+            agentdesk.review.enter = function(cardId) {
+                var result = JSON.parse(agentdesk.review.__enterRaw(cardId || ""));
+                if (result.error) throw new Error(result.error);
+                return result;
+            };
             agentdesk.review.entryContext = function(cardId) {
                 var result = JSON.parse(agentdesk.review.__entryContextRaw(cardId || ""));
                 if (result.error) throw new Error(result.error);
@@ -112,16 +133,6 @@ pub(crate) fn ensure_js_error_json(raw: String) -> String {
     } else {
         json!({ "error": raw }).to_string()
     }
-}
-
-fn metadata_requests_review_round_advance(metadata_raw: Option<&str>) -> bool {
-    metadata_raw
-        .filter(|raw| !raw.trim().is_empty())
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|value| value.as_object().cloned())
-        .and_then(|metadata| metadata.get(ADVANCE_REVIEW_ROUND_HINT_KEY).cloned())
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
 }
 
 fn review_get_verdict_raw_pg(pool: &PgPool, card_id: &str) -> String {
@@ -206,212 +217,67 @@ fn review_get_verdict_raw_pg(pool: &PgPool, card_id: &str) -> String {
 }
 
 fn review_entry_context_raw_pg(pool: &PgPool, card_id: &str) -> String {
-    if card_id.trim().is_empty() {
-        return json!({ "error": "review.entryContext requires card_id" }).to_string();
-    }
-
-    let card_id = card_id.to_string();
-    let result = crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            let entry = sqlx::query(
-                "SELECT COALESCE(kc.review_round, 0) AS current_round,
-                        (
-                            SELECT COUNT(*)
-                            FROM task_dispatches td
-                            WHERE td.kanban_card_id = kc.id
-                              AND td.dispatch_type IN ('implementation', 'rework')
-                              AND td.status = 'completed'
-                        ) AS completed_work_count,
-                        (
-                            SELECT MAX(COALESCE(td.completed_at, td.updated_at))::text
-                            FROM task_dispatches td
-                            WHERE td.kanban_card_id = kc.id
-                              AND td.dispatch_type IN ('implementation', 'rework')
-                              AND td.status = 'completed'
-                        ) AS latest_work_completed_at,
-                        (
-                            SELECT MAX(COALESCE(td.completed_at, td.updated_at))::text
-                            FROM task_dispatches td
-                            WHERE td.kanban_card_id = kc.id
-                              AND td.dispatch_type = 'review'
-                              AND td.status = 'completed'
-                        ) AS latest_review_completed_at,
-                        kc.metadata::text AS metadata
-                 FROM kanban_cards kc
-                 WHERE kc.id = $1",
-            )
-            .bind(&card_id)
-            .fetch_optional(&bridge_pool)
-            .await
-            .map_err(|error| format!("load postgres review entry context for {card_id}: {error}"))?
-            .map(|row| -> Result<serde_json::Value, String> {
-                let current_round = row
-                    .try_get::<i64, _>("current_round")
-                    .map_err(|error| format!("decode current_round for {card_id}: {error}"))?;
-                let completed_work_count =
-                    row.try_get::<i64, _>("completed_work_count")
-                        .map_err(|error| {
-                            format!("decode completed_work_count for {card_id}: {error}")
-                        })?;
-                let latest_work_completed_at = row
-                    .try_get::<Option<String>, _>("latest_work_completed_at")
-                    .map_err(|error| {
-                        format!("decode latest_work_completed_at for {card_id}: {error}")
-                    })?;
-                let latest_review_completed_at = row
-                    .try_get::<Option<String>, _>("latest_review_completed_at")
-                    .map_err(|error| {
-                        format!("decode latest_review_completed_at for {card_id}: {error}")
-                    })?;
-                let should_advance_round = current_round == 0
-                    || completed_work_count > current_round
-                    || matches!(
-                        (
-                            latest_work_completed_at.as_deref(),
-                            latest_review_completed_at.as_deref()
-                        ),
-                        (Some(work), Some(review)) if work > review
-                    )
-                    || metadata_requests_review_round_advance(
-                        row.try_get::<Option<String>, _>("metadata")
-                            .map_err(|error| format!("decode metadata for {card_id}: {error}"))?
-                            .as_deref(),
-                    );
-                let next_round = if should_advance_round {
-                    current_round + 1
-                } else {
-                    current_round
-                };
-                Ok(json!({
-                    "card_id": card_id,
-                    "current_round": current_round,
-                    "completed_work_count": completed_work_count,
-                    "should_advance_round": should_advance_round,
-                    "next_round": next_round,
-                }))
-            })
-            .transpose()?;
-
-            Ok(json!({ "entry": entry }).to_string())
-        },
-        |error| json!({ "error": error }).to_string(),
-    );
-
-    match result {
-        Ok(value) => value,
-        Err(raw) => ensure_js_error_json(raw),
-    }
+    review_query_pg(pool, card_id, "entryContext", |pool, card_id| async move {
+        let mut conn = pool.acquire().await?;
+        let entry = crate::kanban::review_entry_context_pg(&mut conn, &card_id).await?;
+        Ok(json!({"entry": entry}))
+    })
 }
 
 fn review_record_entry_raw_pg(pool: &PgPool, card_id: &str, opts_json: &str) -> String {
-    if card_id.trim().is_empty() {
-        return json!({ "error": "review.recordEntry requires card_id" }).to_string();
-    }
-
     let opts: serde_json::Value = if opts_json.trim().is_empty() {
-        serde_json::json!({})
+        json!({})
     } else {
         match serde_json::from_str(opts_json) {
             Ok(opts) => opts,
             Err(error) => {
-                return json!({ "error": format!("invalid review.recordEntry opts: {error}") })
+                return json!({"error": format!("invalid review.recordEntry opts: {error}")})
                     .to_string();
             }
         }
     };
-
-    let card_id = card_id.to_string();
-    let result = crate::utils::async_bridge::block_on_pg_result(
+    review_query_pg(
         pool,
-        move |bridge_pool| async move {
-            let review_round = opts.get("review_round").and_then(|value| value.as_i64());
-            let exclude_status = opts
-                .get("exclude_status")
-                .and_then(|value| value.as_str())
-                .filter(|value| !value.trim().is_empty());
-
-            let mut query =
-                QueryBuilder::<Postgres>::new("UPDATE kanban_cards SET updated_at = NOW()");
-            if let Some(review_round) = review_round {
-                query.push(", review_round = ");
-                query.push_bind(review_round);
-            }
-            query.push(" WHERE id = ");
-            query.push_bind(card_id.clone());
-            if let Some(exclude_status) = exclude_status {
-                query.push(" AND status != ");
-                query.push_bind(exclude_status.to_string());
-            }
-
-            let changed = query
-                .build()
-                .execute(&bridge_pool)
-                .await
-                .map_err(|error| format!("update postgres review entry for {card_id}: {error}"))?
-                .rows_affected();
-
-            clear_review_round_advance_hint_on_pg(&bridge_pool, &card_id).await?;
-
-            Ok(json!({
-                "ok": true,
-                "rows_affected": changed,
-                "changed": changed > 0,
-            })
-            .to_string())
+        card_id,
+        "recordEntry",
+        move |pool, card_id| async move {
+            let mut conn = pool.acquire().await?;
+            let changed = crate::kanban::record_review_round_pg(
+                &mut conn,
+                &card_id,
+                opts["review_round"].as_i64(),
+                opts["exclude_status"]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty()),
+            )
+            .await?;
+            Ok(json!({"ok": true, "rows_affected": changed, "changed": changed > 0}))
         },
-        |error| json!({ "error": error }).to_string(),
-    );
-
-    match result {
-        Ok(value) => value,
-        Err(raw) => ensure_js_error_json(raw),
-    }
+    )
 }
 
 fn review_has_active_work_raw_pg(pool: &PgPool, card_id: &str) -> String {
-    if card_id.trim().is_empty() {
-        return json!({ "error": "review.hasActiveWork requires card_id" }).to_string();
-    }
-
-    let card_id = card_id.to_string();
-    let result = crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            let active_count = sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*)
-                 FROM task_dispatches
-                 WHERE kanban_card_id = $1
-                   AND dispatch_type IN ('implementation', 'rework')
-                   AND status IN ('pending', 'dispatched')",
-            )
-            .bind(&card_id)
-            .fetch_one(&bridge_pool)
-            .await
-            .map_err(|error| format!("load postgres active work for {card_id}: {error}"))?;
-            Ok(json!({ "has_active_work": active_count > 0 }).to_string())
-        },
-        |error| json!({ "error": error }).to_string(),
-    );
-
-    match result {
-        Ok(value) => value,
-        Err(raw) => ensure_js_error_json(raw),
-    }
+    review_query_pg(pool, card_id, "hasActiveWork", |pool, card_id| async move {
+        let active = crate::kanban::review_has_active_work_pg(&pool, &card_id).await?;
+        Ok(json!({"has_active_work": active}))
+    })
 }
 
-async fn clear_review_round_advance_hint_on_pg(pool: &PgPool, card_id: &str) -> Result<(), String> {
-    sqlx::query(
-        "UPDATE kanban_cards
-         SET metadata = NULLIF(metadata - $1::text, '{}'::jsonb),
-             updated_at = NOW()
-         WHERE id = $2
-           AND metadata ? $1::text",
-    )
-    .bind(ADVANCE_REVIEW_ROUND_HINT_KEY)
-    .bind(card_id)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("clear postgres review hint metadata for {card_id}: {error}"))?;
-    Ok(())
+fn review_query_pg<F, Fut>(pool: &PgPool, card_id: &str, op: &str, query: F) -> String
+where
+    F: FnOnce(PgPool, String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = anyhow::Result<serde_json::Value>> + Send + 'static,
+{
+    if card_id.trim().is_empty() {
+        return json!({"error": format!("review.{op} requires card_id")}).to_string();
+    }
+    let id = card_id.to_owned();
+    match crate::utils::async_bridge::block_on_pg_result(
+        pool,
+        move |pool| query(pool, id),
+        |error| anyhow::anyhow!(error),
+    ) {
+        Ok(value) => value.to_string(),
+        Err(error) => json!({"error":error.to_string()}).to_string(),
+    }
 }
