@@ -519,6 +519,31 @@ class AuthoritySurfaceContract(unittest.TestCase):
             self.assertEqual(contract.lane_source_failures(
                 [lane("--package=adk-upper-x", "moved::"), lane("kept::")], root), [])
 
+    def test_static_floor_stops_reading_ids_once_met_and_reads_all_when_short(self) -> None:
+        class Listing:
+            def __init__(self, names: list[str]) -> None:
+                self.names, self.visited = names, 0
+
+            def __iter__(self):
+                for name in self.names:
+                    self.visited += 1
+                    yield name
+
+        def failures(minimum: int, names: list[str]) -> tuple[list[str], int]:
+            listing = Listing(names)
+            lane = contract.Lane("floor", "T1", "fixture", ("cargo", "test", "--lib", "fixture::a", "fixture::b"), minimum)
+            with mock.patch.object(contract, "compiled_tests", return_value=listing):
+                return contract.lane_source_failures([lane], Path(".")), listing.visited
+
+        ids = ["other::x", "fixture::a::one", "fixture::b::two", "fixture::a::three", "other::y"]
+        self.assertEqual(failures(2, ids), ([], 3))
+        self.assertEqual(failures(4, ids), (
+            ["lane floor (cargo test --lib fixture::a fixture::b): selected 3 below declared minimum 4"], 5))
+        self.assertEqual(failures(1, ["other::x", "other::y"]), ([
+            "lane floor (cargo test --lib fixture::a fixture::b): selected 0 tests",
+            "lane floor (cargo test --lib fixture::a fixture::b): selected 0 below declared minimum 1",
+        ], 2))
+
     def test_checked_in_surface_passes_the_declaration_check(self) -> None:
         rc, output = self.check()
         self.assertEqual(rc, 0, output)
