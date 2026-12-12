@@ -343,42 +343,28 @@ where
 
     match outcome.status {
         IntakeQueueCommitStatus::Enqueued { .. } => {
-            match (options.defer_pending_reaction, options.pending_reaction) {
-                (true, _) => {}
+            let emoji = match (options.defer_pending_reaction, options.pending_reaction) {
+                (true, _) => None,
                 (false, IntakeQueuePendingReactionPolicy::QueueState) => {
-                    let emoji = queue_pending_reaction_for(&outcome.mailbox_outcome);
-                    if effects
-                        .apply_pending_reaction(channel_id, message_id, emoji)
-                        .await
-                    {
-                        outcome.pending_reaction = PendingReactionDecision::Apply(emoji);
-                        outcome
-                            .committed_steps
-                            .push(IntakeQueueCommittedStep::PendingReactionApplied);
-                    } else {
-                        outcome.pending_reaction =
-                            PendingReactionDecision::Skip(PendingReactionSkipReason::Failed);
-                        effects
-                            .notify_pending_reaction_failure(channel_id, message_id)
-                            .await;
-                    }
+                    Some(queue_pending_reaction_for(&outcome.mailbox_outcome))
                 }
-                (false, IntakeQueuePendingReactionPolicy::Static(emoji)) => {
-                    if effects
-                        .apply_pending_reaction(channel_id, message_id, emoji)
-                        .await
-                    {
-                        outcome.pending_reaction = PendingReactionDecision::Apply(emoji);
-                        outcome
-                            .committed_steps
-                            .push(IntakeQueueCommittedStep::PendingReactionApplied);
-                    } else {
-                        outcome.pending_reaction =
-                            PendingReactionDecision::Skip(PendingReactionSkipReason::Failed);
-                        effects
-                            .notify_pending_reaction_failure(channel_id, message_id)
-                            .await;
-                    }
+                (false, IntakeQueuePendingReactionPolicy::Static(emoji)) => Some(emoji),
+            };
+            if let Some(emoji) = emoji {
+                if effects
+                    .apply_pending_reaction(channel_id, message_id, emoji)
+                    .await
+                {
+                    outcome.pending_reaction = PendingReactionDecision::Apply(emoji);
+                    outcome
+                        .committed_steps
+                        .push(IntakeQueueCommittedStep::PendingReactionApplied);
+                } else {
+                    outcome.pending_reaction =
+                        PendingReactionDecision::Skip(PendingReactionSkipReason::Failed);
+                    effects
+                        .notify_pending_reaction_failure(channel_id, message_id)
+                        .await;
                 }
             }
 
