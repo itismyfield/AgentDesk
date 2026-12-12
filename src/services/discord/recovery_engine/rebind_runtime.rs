@@ -4,6 +4,7 @@ pub(super) use codex_spawn::spawn_codex_tui_rebind_relay_output;
 
 use super::*;
 use crate::services::discord::host_liveness::{not_dead, observe_liveness};
+use crate::services::session_host::session_temp_path;
 
 #[path = "rebind_runtime/codex_relay_generation.rs"]
 pub(super) mod codex_relay_generation;
@@ -394,8 +395,7 @@ fn codex_rebind_saved_output_is_normalized_relay(
     tmux_session_name: &str,
     saved_output_path: &str,
 ) -> bool {
-    let relay_output_path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+    let relay_output_path = session_temp_path(tmux_session_name, "jsonl");
     std::path::Path::new(saved_output_path) == std::path::Path::new(&relay_output_path)
 }
 

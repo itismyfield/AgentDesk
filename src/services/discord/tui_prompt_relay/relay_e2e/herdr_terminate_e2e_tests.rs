@@ -1,14 +1,15 @@
 //! A registered Herdr channel whose execution was retired starts its queued input once
 //! through the real kickoff.
 
+use crate::services::session_host;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use super::{CHANNEL_ID, RelayE2eHarness, wait_until};
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::herdr_launch::clear_epoch::test_support::{Point, watch};
 use crate::services::provider::ProviderKind;
@@ -31,7 +32,7 @@ fn assert_launch_typed_its_script(rig: &herdr::P11TerminationRig, tmux: &str) {
     };
     assert_eq!(params["keys"], serde_json::json!(["enter"]), "{params}");
     let ext = crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT;
-    let script = crate::services::tmux_common::session_temp_path(tmux, ext);
+    let script = session_host::session_temp_path(tmux, ext);
     let typed = format!("bash {}", crate::services::process::shell_escape(&script));
     assert_eq!(params["text"], typed.as_str(), "{params}");
     let body = std::fs::read_to_string(&script).unwrap_or_default();

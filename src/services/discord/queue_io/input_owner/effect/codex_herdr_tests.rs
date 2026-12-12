@@ -7,6 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::discord::queue_io::input_owner::effect::PreparedPayload;
 use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::herdr_admission::{Admission, force_for_test};
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use serde_json::{Value, json};
@@ -41,7 +42,7 @@ struct Pane {
     channel: u64,
     logical: String,
     execution: String,
-    target: crate::services::session_host::HerdrTarget,
+    target: session_host::HerdrTarget,
     rollout: std::path::PathBuf,
     context: std::path::PathBuf,
     _dir: tempfile::TempDir,
@@ -54,7 +55,7 @@ impl Pane {
         let context = rig.context(&execution);
         rig.run_provider(&context, false);
         let logical = format!("AgentDesk-codex-owner-{channel}");
-        let marker = crate::services::tmux_common::session_temp_path(&logical, "host_kind");
+        let marker = session_host::session_temp_path(&logical, "host_kind");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
         let owner = HostedOwner {

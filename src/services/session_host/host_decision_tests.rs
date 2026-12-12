@@ -1,6 +1,8 @@
 use super::*;
 use crate::config::session_hosts::force_for_test as force_hosts;
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+use crate::services::session_host::thread_host;
 
 fn held(decision: &HostDecision) -> bool {
     matches!(decision, HostDecision::Hold(_))
@@ -10,7 +12,7 @@ fn held(decision: &HostDecision) -> bool {
 // provider read from the key; a thread with no row at all is no execution, a failed probe holds.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_legacy_key_in_hand_and_a_rowless_thread_decide_without_a_token_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child, gone) = (8_118_450, 8_118_451, 8_118_452);
     let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
@@ -57,7 +59,7 @@ async fn a_legacy_key_in_hand_and_a_rowless_thread_decide_without_a_token_pg() {
 async fn thread_launch_decision_table_pg() {
     use super::super::test_support::InjectedPresenceGuard;
     use super::super::thread_host::{Execution, NextHost, next_host};
-    use super::super::thread_launch::{HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts};
+    use super::super::thread_launch::HerdrLaunchKind;
     use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
     use HostPresence::{Missing, Present, ProbeFailed};
 
@@ -71,7 +73,7 @@ async fn thread_launch_decision_table_pg() {
     use Answer::*;
 
     let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (herdr_parent, tmux_parent) = (8_118_470, 8_118_480);
     let _hosts = force_hosts(Some("test-node"), &[(herdr_parent, "test-node")]);
@@ -173,13 +175,14 @@ async fn thread_launch_decision_table_pg() {
         }
         #[cfg(unix)]
         if entry == "RetiredReturned" {
-            crate::services::tmux_common::host_marker::record_tmux_host_marker(&name);
+            crate::services::session_host::record_tmux_host_marker(&name);
         }
         if entry == "Unread" {
             pool.close().await;
         }
         let row = turn_host::read_row(Some(&pool), Some(&key)).await;
-        let facts = ThreadLaunchFacts::from_observation(channel, &key, &row);
+        let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Command)
+            .with_observation(Some(&key), &row);
         let assert_flag_off = async || {
             let actual = match facts.judge(&provider) {
                 ThreadLaunch::Herdr { endpoint, .. } => HostDecision::herdr(endpoint),
@@ -222,6 +225,28 @@ async fn thread_launch_decision_table_pg() {
             "{entry} before any cached judgement"
         );
 
+        assert!(
+            admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
+            "{entry}"
+        );
+        assert_eq!(
+            input_runs_herdr(Some(&pool), TOKEN, &provider, channel).await,
+            want == Bound,
+            "{entry}",
+        );
+
+        if entry == "ProbeFailed" {
+            let observation =
+                turn_host::for_observation(Some(&pool), &provider, channel, Some(&key));
+            let turn = turn_host::for_turn(Some(&pool), &provider, channel, Some(&key));
+            assert!(matches!(observation.await, turn_host::TurnHost::Tmux));
+            assert!(matches!(turn.await, turn_host::TurnHost::Tmux));
+            assert_eq!(
+                facts.judge(&provider),
+                ThreadLaunch::Hold(HoldReason::Execution("tmux probe failed".into())),
+            );
+        }
+
         if entry == "NewThread" {
             assert_eq!(
                 classify(facts.judge_with_fresh_policy(&ProviderKind::Codex, true)),
@@ -242,13 +267,15 @@ async fn thread_launch_decision_table_pg() {
             );
         }
         if entry == "Unread" {
-            let facts = ThreadLaunchFacts::from_observation(herdr_parent, &key, &row);
+            let facts = ThreadLaunchFacts::new(herdr_parent, ThreadLaunchQuery::Command)
+                .with_observation(Some(&key), &row);
             assert_eq!(classify(facts.judge(&provider)), Fresh, "own boot policy");
             assert_eq!(
                 host_decision_for_key(Some(&pool), &key, Some(&provider), herdr_parent).await,
                 HostDecision::herdr(endpoint.clone()),
             );
             assert!(thread_host::next_is_herdr(herdr_parent));
+            assert!(!admits_thread_bootstrap(Some(&pool), TOKEN, &provider, herdr_parent).await);
         }
     }
     db.drop().await;

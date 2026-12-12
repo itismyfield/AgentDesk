@@ -11,7 +11,7 @@ use super::{
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 use crate::services::discord::queue_io::input_owner::drive::Front;
 use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
-use crate::services::session_host::{HerdrTarget, TerminationFence};
+use crate::services::session_host::{self, HerdrTarget, TerminationFence};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
 use crate::services::turn_orchestrator::RetryWaitCause;
 
@@ -74,7 +74,7 @@ impl NeverStartedTerminate {
         use TerminationResult::Refused;
         self.qualify(shared, channel, false).await?;
         let logical = record.owner.logical_key.as_str();
-        crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+        session_host::with_tmux_source_authority(logical, |_| {
             let (nonce, session) = (&self.execution_nonce, &self.session_id);
             let read = crate::services::claude::herdr_turn::start_log_read;
             match read(channel.get(), logical, nonce, session) {
@@ -98,7 +98,7 @@ pub(super) fn placed_fence(
     use TerminationResult::Refused;
     let logical = &record.owner.logical_key;
     let nonce = &record.execution_nonce;
-    crate::services::tmux_common::with_tmux_source_authority(logical, |_| {
+    session_host::with_tmux_source_authority(logical, |_| {
         let context = binding_context::execution_context("claude", nonce).map_err(Refused)?;
         if context.tmux_session != *logical
             || context.channel_id != Some(channel.get())

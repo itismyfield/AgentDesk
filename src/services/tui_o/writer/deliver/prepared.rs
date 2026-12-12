@@ -43,7 +43,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         admission: Option<Admission<'_>>,
     ) -> Step {
         let ledger = self.store.ledger();
-        if ledger.excluded(&piece.unit_key).is_some() {
+        if attachment.already_uploaded || ledger.excluded(&piece.unit_key).is_some() {
             return Step::Done;
         }
         if ledger.image_attempted(&attachment.sha256) {
@@ -84,6 +84,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         Box::new(PostConfirmation::new(serial, piece, message.id, bot_id))
                     });
                 let entry = LedgerEntry::Posted {
+                    tool_card_members: Vec::new(),
                     serial,
                     msg_id: message.id,
                     confirmation,
@@ -200,6 +201,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 LedgerEntry::Posted {
                     serial,
                     msg_id: message.id,
+                    tool_card_members: self
+                        .store
+                        .ledger()
+                        .piece(serial)
+                        .map(|piece| piece.tool_card_members.clone())
+                        .unwrap_or_default(),
                     confirmation: (message.id != 0 && content_matches)
                         .then(|| {
                             self.store

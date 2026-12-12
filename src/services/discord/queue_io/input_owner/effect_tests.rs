@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::queue_io::input_owner::pump;
+use crate::services::session_host;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 use serde_json::json;
@@ -408,7 +409,7 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
     let attempt = json!({"nonce":format!("warm-{channel}"),"provider":"claude",
         "target":{"host":"tmux","owner":rig.session,
-            "root":crate::services::tmux_common::current_tmux_owner_marker(),
+            "root":session_host::current_tmux_owner_marker(),
             "execution_nonce":rig.ctx.execution_nonce},
         "source":{"kind":"pre_source","expected_session_id":null,
             "expected_transcript":null,"binding_watermark":null}});

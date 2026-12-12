@@ -3,13 +3,14 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Utc};
-use serde_json::json;
 use sqlx::PgPool;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::drain_message_outbox_batch_once;
 use crate::services::message_outbox::{self, OutboxMessage, routine_incident};
-use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
+use crate::services::routines::execution_mode::{
+    ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
+};
 use crate::services::routines::store::{NewRoutine, RoutineStore};
 
 const INCIDENT: &str = "routine_failure_incident";
@@ -36,13 +37,13 @@ async fn setup() -> (TestPostgresDb, PgPool, RoutineStore) {
 async fn incident(pool: &PgPool, store: &RoutineStore, name: &str) -> (String, String, i64) {
     let definition = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
-        runner: json!({"kind": "quickjs", "script_ref": format!("{name}.js")}),
+        runner: RunnerSpec::quickjs(&format!("{name}.js")),
     };
     let routine = NewRoutine {
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
-        script_ref: format!("{name}.js"),
+        script_ref: Some(format!("{name}.js")),
         name: name.into(),
         status: None,
         execution_strategy: "fresh".into(),
