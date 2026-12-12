@@ -18,6 +18,7 @@ use crate::services::discord;
 /// `tmux_session_alive == Some(true)` (pane still live, transcript coherent).
 /// Otherwise the transcript may be truncated mid-write, so discard and let
 /// the next turn cold-start clean.
+#[cfg(test)]
 pub(crate) fn force_clean_should_preserve_resume_selector(
     session_id: Option<&str>,
     session_key: Option<&str>,

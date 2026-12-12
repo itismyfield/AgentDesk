@@ -29,6 +29,7 @@ pub use stall_watchdog_task::spawn_stall_watchdog;
 pub(crate) mod self_watchdog;
 mod stall_alert;
 mod watchdog_decisions;
+#[cfg(test)]
 pub(in crate::services::discord) use watchdog_decisions::idle_tmux_repair_has_unrelayed_tail_answer;
 
 pub use self_watchdog::spawn_watchdog;

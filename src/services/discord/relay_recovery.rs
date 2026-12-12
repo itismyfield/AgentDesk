@@ -25,6 +25,8 @@
 //! Do not broaden those paths inside the
 //! #4030 watcher-cancel fix; they need separate design/review.
 
+#![cfg(test)]
+
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 #[cfg(test)]
@@ -220,26 +222,6 @@ fn set_idle_tmux_reattach_inflight_candidate_hook_for_tests(
         .unwrap_or_else(|poison| poison.into_inner());
     let previous = slot.replace(hook);
     IdleTmuxReattachInflightCandidateHookGuard { previous }
-}
-
-/// Manual (operator) relay recovery. The request instant is captured exactly
-/// once here and handed to both planning and admission; the retired axis-B
-/// observer re-read the clock between those steps and refreshed the Manual
-/// auto-heal window against the later time. `run_relay_recovery_at` is that seam.
-pub(in crate::services::discord) async fn run_relay_recovery(
-    registry: &HealthRegistry,
-    provider_filter: Option<&str>,
-    channel_id: u64,
-    apply: bool,
-) -> Result<RelayRecoveryResponse, RelayRecoveryError> {
-    run_relay_recovery_at(
-        registry,
-        provider_filter,
-        channel_id,
-        apply,
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
 }
 
 async fn run_relay_recovery_at(

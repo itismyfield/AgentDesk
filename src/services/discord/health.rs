@@ -53,6 +53,7 @@ mod recovery;
 mod redaction;
 mod relay_auto_heal;
 pub(in crate::services::discord) mod stale_sweep;
+#[cfg(test)]
 pub(in crate::services::discord) use recovery::idle_tmux_repair_has_unrelayed_tail_answer;
 // Await the existing periodic pass without spawning an unowned test task.
 #[cfg(test)]

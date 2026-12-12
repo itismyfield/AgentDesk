@@ -237,18 +237,6 @@ pub(crate) fn unread_tail_is_proven_drained(unread_bytes: Option<u64>) -> bool {
     unread_bytes == Some(0)
 }
 
-/// Channel-scoped entry for callers outside the `discord` subtree (e.g. the
-/// manual stale-mailbox repair route) that cannot reach the `pub(super)`
-/// inflight loader: loads the current row and delegates to the state-based
-/// guard below. Absent row → no tail answer to lose → false.
-pub(crate) fn channel_has_unrelayed_idle_tmux_tail_answer(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> bool {
-    super::inflight::load_inflight_state(provider, channel_id)
-        .is_some_and(|state| idle_tmux_repair_has_unrelayed_tail_answer(&state))
-}
-
 pub(in crate::services::discord) use crate::services::discord::health::idle_tmux_repair_has_unrelayed_tail_answer;
 
 /// The decision sites that read `unread_bytes` as destructive permission, as the refusal record names them.
@@ -340,18 +328,6 @@ pub(crate) fn stale_mailbox_idle_tail_admits(
         record_unmeasured_tail_refusal_for_snapshot(provider, channel_id, snapshot, site);
     }
     admits
-}
-
-/// [`unmeasured_tail_reason`] read off a watcher-state snapshot.
-pub(crate) fn unmeasured_tail_of(
-    snapshot: &super::health::WatcherStateSnapshot,
-) -> Option<&'static str> {
-    let relay = &snapshot.relay_health;
-    unmeasured_tail_reason(
-        relay.unread_bytes,
-        relay.last_capture_offset,
-        relay.last_relay_offset,
-    )
 }
 
 /// The snapshot sites' record, for a caller that already knows the tail alone refused.
