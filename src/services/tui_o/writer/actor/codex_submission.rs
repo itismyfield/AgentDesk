@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::store::StoreError;
 use crate::services::tui_o::store::codex_provenance::submit_floor::{
     DurableClosedEpisode, NativeFloor, PreparedLaunch, SubmitFloor,
 };
@@ -12,6 +11,7 @@ use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::{
     CodexEpisodeSpan, ExecutionProofRef,
 };
+use crate::services::{session_host, tui_o::store::StoreError};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone, Debug)]
@@ -407,18 +407,15 @@ impl crate::services::tui_o::writer::host::Readiness {
         let reply = port
             .request_evidence(Operation::ReadBack(Box::new(snapshot.execution().clone())))
             .await?;
-        crate::services::tmux_common::with_tmux_source_authority(
-            &snapshot.context().tmux_session,
-            |authority| {
-                snapshot
-                    .recheck(authority)
-                    .map_err(|_| PersistenceReason::SourceChanged)?;
-                self.with_submission(channel, |current| {
-                    Ok(current.take_read_back(reply).map(effect))
-                })
-                .map_err(|_| PersistenceReason::ActorUnavailable)?
-            },
-        )
+        session_host::with_tmux_source_authority(&snapshot.context().tmux_session, |authority| {
+            snapshot
+                .recheck(authority)
+                .map_err(|_| PersistenceReason::SourceChanged)?;
+            self.with_submission(channel, |current| {
+                Ok(current.take_read_back(reply).map(effect))
+            })
+            .map_err(|_| PersistenceReason::ActorUnavailable)?
+        })
     }
 
     pub(crate) fn with_verified_prepared<T>(

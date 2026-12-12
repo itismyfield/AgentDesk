@@ -11,6 +11,7 @@ use crate::services::discord::test_fixtures::seed_backfill_row;
 use crate::services::discord::tmux::restore_tmux_watchers;
 use crate::services::discord::tmux::watcher_install_fixture::{isolated, list_sessions};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use std::path::{Path, PathBuf};
 
@@ -51,10 +52,21 @@ async fn pair(pool: &sqlx::PgPool, channel: u64) -> (InstallFixture, InstallFixt
     sibling.http = protected.http.clone();
     protected.shared.settings.write().await.allowed_channel_ids = vec![channel, channel + 1];
     for fixture in [&protected, &sibling] {
-        std::fs::write(tc::session_temp_path(&fixture.session, "host_kind"), "tmux").unwrap();
-        std::fs::write(tc::session_temp_path(&fixture.session, "generation"), "4").unwrap();
+        std::fs::write(
+            session_host::session_temp_path(&fixture.session, "host_kind"),
+            "tmux",
+        )
+        .unwrap();
+        std::fs::write(
+            session_host::session_temp_path(&fixture.session, "generation"),
+            "4",
+        )
+        .unwrap();
         test_support::age_file(
-            Path::new(&tc::session_temp_path(&fixture.session, "generation")),
+            Path::new(&session_host::session_temp_path(
+                &fixture.session,
+                "generation",
+            )),
             3600,
         );
         let key = crate::services::discord::adk_session::build_namespaced_session_key(
@@ -88,7 +100,10 @@ async fn n3bc_restore_off_registry_keeps_legacy_adoption_and_old_row_semantics_p
     crate::services::discord::runtime_store::set_process_generation_for_tests(Some(20));
     let (legacy, sibling, _discord) = pair(&pool, 632_532_200).await;
     let row = seed_row(&legacy);
-    let generation = PathBuf::from(tc::session_temp_path(&legacy.session, "generation"));
+    let generation = PathBuf::from(session_host::session_temp_path(
+        &legacy.session,
+        "generation",
+    ));
     let old_mtime = std::fs::metadata(&generation).unwrap().modified().unwrap();
     std::fs::write(
         tc::session_dead_marker_path(&legacy.session),

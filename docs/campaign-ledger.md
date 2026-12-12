@@ -84,12 +84,14 @@ before it existed read it as null. It is independent of the free-text `stage`.
 | `ci` | CI |
 | `deploy_check` | 배포 확인 |
 
-`attempts` counts repair legs: every PUT or PATCH that moves `phase` into
-`repair` from any other value (including null or a new node) adds one; writing
+`attempts` is null until entering a structured phase establishes a count. Older documents
+that lack a count also read as null. A recorded 0 means no repair legs have been
+counted, and clearing `phase` preserves the count. Every write that moves `phase`
+into `repair` from any other value (including null or a new node) adds one. Writing
 `repair` again while it is already `repair` does not. A writer marks the start of a repair leg
 by setting `phase: "repair"`; to count a second leg, the node must leave `repair`
-first (for example to `review`). Clients cannot set it: PUT ignores a supplied
-value and PATCH rejects the field. Older documents read it as 0.
+first (for example to `review`). PUT ignores a client-supplied count. PATCH rejects
+the field.
 `group` is an optional, caller-supplied organizational label independent of
 stage and status. Surrounding whitespace is trimmed; blank, null or omitted
 values become null (unclassified). Existing documents without this field stay
@@ -205,6 +207,40 @@ change, are read by number together with the closing event.
   response carries `campaign_nodes` (`changed_nodes`, `deferred_nodes`, `errors`,
   `fetch_errors`) and `campaign_nodes_failed`; the periodic sync logs the failure
   and counts the cycle as failed. `deferred_nodes` alone is not a failure.
+
+## Wait, due_at, checks and stale (설계: #9061)
+
+Designed, not implemented yet; the contract is
+[docs/design/9061-issue-state-single-node.md](design/9061-issue-state-single-node.md).
+Until it lands, the fields below are refused as unknown and `stale` is absent.
+
+The nodes of `open-issues-dag-20261025` become the only record of an issue's
+state. Conditions are typed node fields, never free text in `blocker` or `stage`:
+
+- `wait` `{kind, ref}` — what a `blocked` node waits for. `kind` is `node` (a
+  node id of the same campaign), `issue` (a GitHub issue URL), `deploy` (a commit
+  SHA), `decision` (a Decision request UUID), `time` (RFC3339) or `human` (one
+  line naming who unblocks it). Dropped on save once the node is no longer blocked.
+- `due_at` (RFC3339) — when the node must reach its next state.
+- `checks` `[{kind, cmd, due_h}]` — post-deploy checks of a `phase: deploy_check`
+  node; `kind` is `ci`, `log`, `api`, `e2e` or `human`, `due_h` is 1–720 hours.
+
+A write that makes a node `blocked` must carry `wait` and `due_at`; one that moves
+it to `deploy_check` must carry `head_sha` and at least one check (a missing
+`due_at` becomes now plus the largest `due_h`). Both return 400 otherwise. Nodes
+already stored as blocked are not refused when the document is saved again. Issue
+sync does not complete a `deploy_check` node when its issue closes.
+
+`GET /campaigns` adds `stale`, computed on every read and never written back,
+like `issue_drift`. `stale.nodes` maps campaign id to the non-finished nodes of
+active campaigns with `reasons`: `overdue` (past `due_at`), `wait_satisfied`
+(blocked while its `node`, `issue` or `time` wait is met; `deploy`, `decision`
+and `human` are not judged and surface only through `due_at`) and
+`blocked_without_wait`. `stale.open_issues_without_node` lists open issues
+github-sync last saw, in repos the active campaigns link to, that no
+non-finished node of any active campaign links. `GET /campaigns/{id}` returns
+that campaign's node entries as `stale`. github-sync keeps the open issue list
+it reads in `github_open_issues` for this comparison.
 
 Ready nodes that cannot be queued are listed in `waiting` with a reason:
 `no_issue_card`, `no_assigned_agent`, `previous_attempt_stopped` (its last queue

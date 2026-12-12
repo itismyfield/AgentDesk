@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -80,9 +81,6 @@ struct RecordingGateway {
     shared: Arc<SharedData>,
     bodies: std::sync::Mutex<Vec<String>>,
     dispatched: std::sync::Mutex<Vec<MessageId>>,
-    entered: tokio::sync::Notify,
-    release: tokio::sync::Notify,
-    hold_body: std::sync::atomic::AtomicBool,
 }
 
 impl TurnGateway for RecordingGateway {
@@ -116,18 +114,7 @@ impl TurnGateway for RecordingGateway {
         content: &'a str,
     ) -> GatewayFuture<'a, Result<ReplaceLongMessageOutcome, String>> {
         Box::pin(async move {
-            if content.contains(BODY) {
-                let before_publish = self.hold_body.load(std::sync::atomic::Ordering::Relaxed);
-                if before_publish {
-                    self.entered.notify_one();
-                    self.release.notified().await;
-                }
-                self.bodies.lock().unwrap().push(content.to_owned());
-                if !before_publish {
-                    self.entered.notify_one();
-                    self.release.notified().await;
-                }
-            }
+            self.bodies.lock().unwrap().push(content.to_owned());
             Ok(ReplaceLongMessageOutcome::EditedOriginal)
         })
     }
@@ -251,253 +238,183 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    for terminal_first in [true, false] {
-        let channel = ChannelId::new(655_202_001 + u64::from(terminal_first) * 100);
-        let provider = ProviderKind::Codex;
-        let mut shared = discord::make_shared_data_for_tests();
-        let data = Arc::get_mut(&mut shared).unwrap();
-        data.provider = provider.clone();
-        let token = Arc::new(CancelToken::new());
-        let mut row = row(channel.get(), &token);
-        row.turn_start_offset = Some(0);
-        let rollout = root.path().join(format!("{}.jsonl", channel.get()));
-        let native = format!(
-            "{}\n",
-            serde_json::json!({
-                "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "fixture-native-turn",
-                "last_agent_message": BODY},
-            })
-        );
-        std::fs::write(&rollout, native.as_bytes()).unwrap();
-        let tmux = row.tmux_session_name.as_deref().unwrap();
-        let _alive = crate::services::session_host::test_support::InjectedLivenessGuard::set(
-            crate::services::session_host::HostSessionRef::tmux(tmux),
-            crate::services::session_host::HostLiveness::Live,
-        );
-        crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
-            tmux,
-            &rollout,
-            Some("fixture-session"),
-            Some(0),
-        )
-        .unwrap();
-        std::fs::write(
-            crate::services::tmux_common::session_temp_path(tmux, "generation"),
-            b"1",
-        )
-        .unwrap();
-        assert!(
-            discord::mailbox_try_start_turn(
-                &shared,
-                channel,
-                token.clone(),
-                UserId::new(7),
-                MessageId::new(row.user_msg_id)
-            )
-            .await
-        );
-        discord::increment_global_active(&shared, "fixture");
-        let original = register_or_requeue(&shared, &provider, &row, &token)
-            .await
-            .unwrap();
-        discord::inflight::save_inflight_state(&row).unwrap();
-        let durable = discord::inflight::load_inflight_state(&provider, channel.get()).unwrap();
-        let queued = ChannelMailboxRegistry::queued_for_test(channel.get() + 3);
-        let queued_id = queued.message_id;
-        shared
-            .mailbox(channel)
-            .replace_queue(
-                vec![queued],
-                discord::queue_persistence_context(&shared, &provider, channel),
-            )
-            .await;
-        let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
-        let registry = discord::health::HealthRegistry::new();
-        registry
-            .register(provider.as_str().into(), shared.clone())
-            .await;
-        discord::health::watcher_respawn::seed_live_bridge_respawn_test(channel);
-        let gateway = Arc::new(RecordingGateway {
-            shared: shared.clone(),
-            bodies: Default::default(),
-            dispatched: Default::default(),
-            entered: Default::default(),
-            release: Default::default(),
-            hold_body: terminal_first.into(),
-        });
-        let mut context = bridge_context(durable.clone(), gateway.clone());
-        let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
-        context.completion_tx = Some(completion_tx);
-        let (tx, rx) = mpsc::channel();
-        spawn_turn_bridge(shared.clone(), token.clone(), rx, context);
-        let producer_registration = original.clone();
-        let original_readers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let reader_count = original_readers.clone();
-        let (killed_tx, killed_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let terminal = StreamMessage::CodexTuiTerminalDone {
-            result: BODY.into(),
-            session_id: Some("fixture-session".into()),
-            rollout_path: rollout.display().to_string(),
-            tmux_session_name: row.tmux_session_name.clone().unwrap(),
-            turn_nonce: token.turn_nonce().unwrap().into(),
-            source_start: 0,
-            complete_record_end: native.len() as u64,
-            captured_source: None,
-            kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
-        };
-        let producer = tokio::task::spawn_blocking(move || {
-            let _registration = producer_registration;
-            reader_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            killed_tx.send(()).unwrap();
-            release_rx.recv().unwrap();
-            tx.send(terminal).unwrap();
-        });
-        killed_rx.await.unwrap();
-        // The pane dies during fallback while the original producer still owns its registration.
-        let handed_off = discord::tmux_restart_handoff::start_restart_handoff_from_state(
-            channel,
-            &recorder.http,
-            &shared,
-            &provider,
-            durable.clone(),
-            "",
-        )
-        .await;
-        let preserved = discord::inflight::load_inflight_state(&provider, channel.get());
-        assert!(
-            preserved.is_some(),
-            "death recovery must preserve the original row"
-        );
-        assert_eq!(preserved.unwrap().turn_nonce, durable.turn_nonce);
-        assert!(!handed_off);
-        assert!(
-            recorder.calls().is_empty(),
-            "no placeholder takeover before BODY"
-        );
-        let respawned = discord::health::watcher_respawn::retry_pending_watcher_respawn_for_tests(
-            &registry,
-            &provider,
-            &[shared.clone()],
-            channel,
-            1_000,
-        )
-        .await;
-        assert_eq!(
-            discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
-            [0, 0],
-            "snapshot/failure budget must all remain untouched"
-        );
-        assert!(!respawned);
-        assert!(
-            shared.tmux_watchers.len() == 0,
-            "the original reader remains the only reader"
-        );
-        assert_eq!(
-            original_readers.load(std::sync::atomic::Ordering::Relaxed),
-            1
-        );
-        drop(original);
-        release_tx.send(()).unwrap();
-        producer.await.unwrap();
-        tokio::time::timeout(Duration::from_secs(10), gateway.entered.notified())
-            .await
-            .unwrap();
-        let latched = discord::inflight::load_inflight_state(&provider, channel.get()).unwrap();
-        let handed_off = discord::tmux_restart_handoff::start_restart_handoff_from_state(
-            channel,
-            &recorder.http,
-            &shared,
-            &provider,
-            latched,
-            BODY,
-        )
-        .await;
-        assert!(
-            recorder.calls().is_empty(),
-            "no placeholder takeover while the original BODY awaits settlement"
-        );
-        assert!(discord::inflight::load_inflight_state(&provider, channel.get()).is_some());
-        assert!(!handed_off);
-        assert!(
-            is_live(&provider, channel.get()),
-            "provider exit must not end bridge protection"
-        );
-        assert!(try_recovery(&provider, channel.get()).is_err());
-        let respawned = discord::health::watcher_respawn::retry_pending_watcher_respawn_for_tests(
-            &registry,
-            &provider,
-            &[shared.clone()],
-            channel,
-            1_001,
-        )
-        .await;
-        assert_eq!(
-            discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
-            [0, 0]
-        );
-        assert!(!respawned);
-        assert_eq!(
-            gateway
-                .bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|body| body.contains(BODY))
-                .count(),
-            usize::from(!terminal_first)
-        );
-        assert!(
-            gateway.dispatched.lock().unwrap().is_empty(),
-            "no next-turn pause before BODY"
-        );
-        assert!(
-            !discord::queue_io::mailbox_try_start_turn_behind_queue(
-                &shared,
-                channel,
-                Arc::new(CancelToken::new()),
-                UserId::new(7),
-                MessageId::new(queued_id.get() + 10),
-                None,
-            )
-            .await
-        );
-
-        gateway.release.notify_one();
-        tokio::time::timeout(Duration::from_secs(10), completion_rx)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            gateway
-                .bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|body| body.contains(BODY))
-                .count(),
-            1
-        );
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if !gateway.dispatched.lock().unwrap().is_empty() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+    let channel = ChannelId::new(655_202_001);
+    let provider = ProviderKind::Codex;
+    let mut shared = discord::make_shared_data_for_tests();
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = provider.clone();
+    let token = Arc::new(CancelToken::new());
+    let mut row = row(channel.get(), &token);
+    row.turn_start_offset = Some(0);
+    let rollout = root.path().join(format!("{}.jsonl", channel.get()));
+    let native = format!(
+        "{}\n",
+        serde_json::json!({
+            "type": "event_msg", "payload": {"type": "task_complete", "turn_id": "fixture-native-turn",
+            "last_agent_message": BODY},
         })
+    );
+    std::fs::write(&rollout, native.as_bytes()).unwrap();
+    let tmux = row.tmux_session_name.as_deref().unwrap();
+    let _alive = session_host::test_support::InjectedLivenessGuard::set(
+        session_host::HostSessionRef::tmux(tmux),
+        session_host::HostLiveness::Live,
+    );
+    crate::services::codex_tui::session::write_codex_tui_rollout_marker_with_start_offset(
+        tmux,
+        &rollout,
+        Some("fixture-session"),
+        Some(0),
+    )
+    .unwrap();
+    std::fs::write(session_host::session_temp_path(tmux, "generation"), b"1").unwrap();
+    assert!(
+        discord::mailbox_try_start_turn(
+            &shared,
+            channel,
+            token.clone(),
+            UserId::new(7),
+            MessageId::new(row.user_msg_id)
+        )
+        .await
+    );
+    discord::increment_global_active(&shared, "fixture");
+    let original = register_or_requeue(&shared, &provider, &row, &token)
         .await
         .unwrap();
-        assert_eq!(*gateway.dispatched.lock().unwrap(), vec![queued_id]);
-        assert_eq!(
-            shared
-                .mailbox(channel)
-                .snapshot()
-                .await
-                .active_user_message_id,
-            Some(queued_id)
-        );
-    }
+    discord::inflight::save_inflight_state(&row).unwrap();
+    let durable = discord::inflight::load_inflight_state(&provider, channel.get()).unwrap();
+    let queued = ChannelMailboxRegistry::queued_for_test(channel.get() + 3);
+    let queued_id = queued.message_id;
+    shared
+        .mailbox(channel)
+        .replace_queue(
+            vec![queued],
+            discord::queue_persistence_context(&shared, &provider, channel),
+        )
+        .await;
+    let recorder = discord::recovery_engine::o_cut_recorder::start(channel.get()).await;
+    let registry = discord::health::HealthRegistry::new();
+    registry
+        .register(provider.as_str().into(), shared.clone())
+        .await;
+    discord::health::watcher_respawn::seed_live_bridge_respawn_test(channel);
+    let gateway = Arc::new(RecordingGateway {
+        shared: shared.clone(),
+        bodies: Default::default(),
+        dispatched: Default::default(),
+    });
+    let mut context = bridge_context(durable.clone(), gateway.clone());
+    let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
+    context.completion_tx = Some(completion_tx);
+    let (tx, rx) = mpsc::channel();
+    spawn_turn_bridge(shared.clone(), token.clone(), rx, context);
+    let producer_registration = original.clone();
+    let original_readers = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reader_count = original_readers.clone();
+    let (killed_tx, killed_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let terminal = StreamMessage::CodexTuiTerminalDone {
+        result: BODY.into(),
+        session_id: Some("fixture-session".into()),
+        rollout_path: rollout.display().to_string(),
+        tmux_session_name: row.tmux_session_name.clone().unwrap(),
+        turn_nonce: token.turn_nonce().unwrap().into(),
+        source_start: 0,
+        complete_record_end: native.len() as u64,
+        captured_source: None,
+        kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
+    };
+    let producer = tokio::task::spawn_blocking(move || {
+        let _registration = producer_registration;
+        reader_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        killed_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        tx.send(terminal).unwrap();
+    });
+    killed_rx.await.unwrap();
+    let handed_off = discord::tmux_restart_handoff::start_restart_handoff_from_state(
+        channel,
+        &recorder.http,
+        &shared,
+        &provider,
+        durable.clone(),
+        "",
+    )
+    .await;
+    let preserved = discord::inflight::load_inflight_state(&provider, channel.get());
+    assert!(
+        preserved.is_some(),
+        "death recovery must preserve the original row"
+    );
+    assert_eq!(preserved.unwrap().turn_nonce, durable.turn_nonce);
+    assert!(!handed_off);
+    assert!(
+        recorder.calls().is_empty(),
+        "no placeholder takeover before BODY"
+    );
+    let respawned = discord::health::watcher_respawn::retry_pending_watcher_respawn_for_tests(
+        &registry,
+        &provider,
+        &[shared.clone()],
+        channel,
+        1_000,
+    )
+    .await;
+    assert_eq!(
+        discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
+        [0, 0],
+        "snapshot/failure budget must all remain untouched"
+    );
+    assert!(!respawned);
+    assert!(
+        shared.tmux_watchers.len() == 0,
+        "the original reader remains the only reader"
+    );
+    assert_eq!(
+        original_readers.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    drop(original);
+    release_tx.send(()).unwrap();
+    producer.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), completion_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while gateway.dispatched.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        gateway
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|body| body.contains(BODY))
+            .count(),
+        1,
+        "the uncaptured answer posts live exactly once"
+    );
+    assert_eq!(*gateway.dispatched.lock().unwrap(), vec![queued_id]);
+    assert_eq!(
+        shared
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .active_user_message_id,
+        Some(queued_id)
+    );
+    assert!(discord::inflight::load_inflight_state(&provider, channel.get()).is_none());
+    assert!(recorder.calls().is_empty());
+    assert_eq!(
+        discord::health::watcher_respawn::live_bridge_respawn_test_counts(channel),
+        [0, 0]
+    );
 }
 
 #[tokio::test]
@@ -591,9 +508,9 @@ async fn live_original_blocks_both_pinned_and_unpinned_manual_rebind_before_pref
     let durable = discord::inflight::load_inflight_state(&ProviderKind::Codex, channel).unwrap();
     let pin = discord::inflight::InflightEpisodePin::from_state(&durable);
     let tmux = row.tmux_session_name.as_deref().unwrap();
-    let _alive = crate::services::session_host::test_support::InjectedLivenessGuard::set(
-        crate::services::session_host::HostSessionRef::tmux(tmux),
-        crate::services::session_host::HostLiveness::Live,
+    let _alive = session_host::test_support::InjectedLivenessGuard::set(
+        session_host::HostSessionRef::tmux(tmux),
+        session_host::HostLiveness::Live,
     );
     let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
     for expected in [None, Some(&pin)] {

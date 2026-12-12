@@ -25,6 +25,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_durable_frontier_writer_call_sites.py"
@@ -115,7 +116,7 @@ class SourceContractTests(unittest.TestCase):
 
     def test_ci_script_checks_runs_this_gate(self):
         """A gate nobody runs is the #5003 shape. Pin the wiring, not the intent."""
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn("scripts/check_durable_frontier_writer_call_sites.py", wiring)
 
     def test_classifier_matches_hand_verified_cfg_test_boundaries(self):
@@ -1013,6 +1014,42 @@ class DiscriminationTests(unittest.TestCase):
             for search in regex.method_calls
         )
         self.assertEqual(searches_on_unrelated, 0)
+
+    def test_check_skips_lexing_files_without_frontier_candidates(self):
+        root = self.fixture()
+        unrelated = "src/unrelated.rs"
+        write(root, unrelated, "fn unrelated() {}\n")
+        write(
+            root,
+            "src/reset.rs",
+            "fn reset() {\n"
+            "    coord\n        .reset_confirmed_frontier_with_generation\n"
+            "        (0, 1, None);\n}\n",
+        )
+        write(root, "src/alias.rs", "use ledger::upsert_lease\n as lease;\n")
+        write(root, "src/capture.rs", "fn capture() { let writer = ledger::clear_lease; }\n")
+        write(
+            root,
+            "src/atomic.rs",
+            "fn raw() {\n    coord\n        .confirmed_end_offset\n        .store(3, order);\n}\n",
+        )
+
+        with patch.object(guard, "_production_text", wraps=guard._production_text) as lex:
+            ok, message = self.run_guard(root)
+
+        self.assertFalse(ok, message)
+        self.assertIn(
+            "reset_confirmed_frontier_with_generation: UNLISTED call site in src/reset.rs (1x)",
+            message,
+        )
+        self.assertIn("src/reset.rs: reset requires the captured generation argument", message)
+        self.assertIn("upsert_lease: PROHIBITED use alias in src/alias.rs (1x)", message)
+        self.assertIn("clear_lease: UNLISTED bare reference in src/capture.rs (1x)", message)
+        self.assertIn(
+            "raw confirmed_end_offset atomic mutations: UNLISTED mutation in src/atomic.rs (1x)",
+            message,
+        )
+        self.assertNotIn(root / unrelated, [call.args[0] for call in lex.call_args_list])
 
     def test_s8_ufcs_method_writer_is_red_then_pin_green(self):
         """UFCS is a method call, not a bare function-value reference."""

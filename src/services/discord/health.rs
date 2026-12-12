@@ -79,7 +79,6 @@ pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_a
 mod session_enrichment;
 mod snapshot;
 mod stall_liveness;
-mod stall_verdict;
 pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -439,7 +438,7 @@ impl HealthRegistry {
         // Runtime readers below Discord reach custody and the strict journal through these hooks.
         super::terminal_delivery_custody::install_runtime_reads();
         #[cfg(unix)]
-        super::session_relay_sink::journal::install_exact_append();
+        super::delivery_journal::install_exact_append();
         Self {
             channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
             providers: tokio::sync::Mutex::new(Vec::new()),

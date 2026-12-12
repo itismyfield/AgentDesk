@@ -96,16 +96,6 @@ fn failure_class(result: Option<&Value>) -> &'static str {
 }
 
 impl RoutineStore {
-    pub(crate) async fn run_is_headless(&self, run_id: &str) -> Result<bool> {
-        let spec: Option<Option<Value>> =
-            sqlx::query_scalar("SELECT run_spec FROM routine_runs WHERE id = $1")
-                .bind(run_id)
-                .fetch_optional(&*self.pool)
-                .await
-                .map_err(|e| anyhow!("read routine run {run_id} run_spec: {e}"))?;
-        Ok(is_headless(spec.flatten().as_ref()))
-    }
-
     /// Called once per run, after `run_id` was stored as failed inside `tx`.
     pub(super) async fn reserve_headless_failure_event(
         tx: &mut Transaction<'_, Postgres>,

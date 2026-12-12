@@ -361,7 +361,7 @@ pub fn cold_claude_fixture(
 pub fn publish_cold_execution(name: &str, channel: u64) -> serde_json::Value {
     use serde_json::json;
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let root = crate::services::session_host::current_tmux_owner_marker();
     let context = json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
         "execution_nonce":nonce,"tmux_session":name,"channel_id":channel,
         "owner_runtime_root":root,"host":"owner-cold-test","expected_native_session_id":null,
@@ -370,7 +370,7 @@ pub fn publish_cold_execution(name: &str, channel: u64) -> serde_json::Value {
         serde_json::from_value(context).unwrap(),
     )
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    let marker = crate::services::session_host::session_temp_path(name, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
     json!({"host":"tmux","owner":name,"root":root,"execution_nonce":nonce})

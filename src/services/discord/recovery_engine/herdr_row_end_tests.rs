@@ -2,6 +2,7 @@
 //! turn it read; the end-to-end scenarios run in `rig`.
 use super::row_end_hook_tests::{CURRENT, PRIOR};
 use super::*;
+use crate::services::session_host;
 
 const CHANNEL: u64 = 5_340_871_001;
 const NONCE: &str = "turn-row-end";
@@ -28,7 +29,7 @@ fn root() -> Root {
 fn session(provider: &ProviderKind, tag: &str, herdr: bool) -> String {
     let name = provider.build_tmux_session_name(&format!("row-end-{tag}"));
     if herdr {
-        let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let marker = session_host::session_temp_path(&name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
     }
