@@ -1805,10 +1805,10 @@ jobs:
           worktree="$RUNNER_TEMP/landing-regen-head"
           if [[ ! -e "$worktree" && ! -L "$worktree" ]] &&
              git worktree list --porcelain | grep -Fx "worktree $worktree" >/dev/null; then
-            git worktree remove "$worktree"
+            git worktree remove --force "$worktree"
           fi
           git worktree add --detach "$worktree" "$PR_HEAD_SHA"
-          trap 'git worktree remove "$worktree"' EXIT
+          trap 'git worktree remove --force "$worktree" || true' EXIT
           python3 scripts/landing/regen_after_merge.py --check --pr-head \
             --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff

@@ -633,19 +633,30 @@ class LandingRequiredCI(unittest.TestCase):
             runner_temp.mkdir()
             git = partial(subprocess.check_output, cwd=repo, text=True)
             git(["git", "init", "-q"])
+            (repo / "ARCHITECTURE.md").write_text("stale\n")
+            git(["git", "add", "ARCHITECTURE.md"])
             git(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "--allow-empty", "-qm", "fixture"])
+                 "commit", "-qm", "fixture"])
             sha = git(["git", "rev-parse", "HEAD"]).strip()
             worktree = runner_temp / "landing-regen-head"
             git(["git", "worktree", "add", "--detach", str(worktree), sha], stderr=subprocess.PIPE)
             shutil.rmtree(worktree)  # Simulate RUNNER_TEMP cleanup after a cancelled job.
             script = repo / "scripts/landing/regen_after_merge.py"
             script.parent.mkdir(parents=True)
-            script.write_text("import sys\nfrom pathlib import Path\nassert Path(sys.argv[4], '.git').is_file()\n")
+            script.write_text("""import os
+import sys
+from pathlib import Path
+worktree = Path(sys.argv[4])
+assert (worktree / '.git').is_file()
+(worktree / 'ARCHITECTURE.md').write_text('updated')
+(worktree / 'new.md').write_text('generated')
+sys.exit(int(os.environ['REGEN_EXIT']))
+""")
             env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "PR_HEAD_SHA": sha}
-            for _ in range(2):
+            for regen_exit in (0, 1, 2):
+                env["REGEN_EXIT"] = str(regen_exit)
                 result = subprocess.run(["bash", "-c", self.gate["run"]], cwd=repo, env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.returncode, regen_exit, result.stderr)
                 self.assertFalse(worktree.exists())
                 self.assertNotIn(str(worktree), git(["git", "worktree", "list", "--porcelain"]))
 
