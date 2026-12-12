@@ -267,14 +267,14 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | 파일:line | 함수/소비 분류 | 모델 관계 |
 |---|---|---|
 | `claude.rs:51,2616,2890,2895` | (module) / execute_streaming_local_tmux / send_followup_to_process | AFenceContender; publisher fence |
-| `claude/host_gate.rs:177` | tmux_wrapper_poll_probe | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `claude/process_session_launch.rs:65,74,175` | execute_streaming_local_process | AObserve registry guard; 기존 process 효과 별도 |
+| `claude/host_gate.rs` | tmux_wrapper_poll_probe (removed) | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| `claude/process_session_launch.rs` (removed) | execute_streaming_local_process | AObserve registry guard; 기존 process 효과 별도 |
 | `claude/tui_session_launch.rs:37` | prepare_and_create_claude_tui_session | AFenceContender; publisher fence |
 | `codex.rs:68,69,95,647,1546,1588,1612` | (module) / codex_tui_session_turn_lock / execute_streaming_local_tmux / prepare_codex_tui_hook_overrides | AFenceContender; publisher fence |
 | `codex/absence_launch.rs:149` | execute_observed | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `codex/herdr_turn.rs:39,244,300` | (module) / fresh_launch / pending_launch | ACreate / 기존 Pending 별도 |
 | `codex/herdr_turn/first_input.rs:145` | write | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `codex/process_session_launch.rs:81,88,137,146,170` | execute_streaming_local_process_codex | AObserve registry guard; 기존 process 효과 별도 |
+| `codex/process_session_launch.rs` (removed) | execute_streaming_local_process_codex | AObserve registry guard; 기존 process 효과 별도 |
 | `codex/tui_session_launch/first_input.rs:51,79,122,221` | create / publish_codex_tui_launch_script / spawn_owned | AFenceContender; publisher fence |
 | `codex_tui/execution_end/confirm.rs:28` | observe | AObserve registry guard; 기존 process 효과 별도 |
 | `codex_tui/warm_followup.rs:505,1220,1252` | verified_warm / verified_warm_inner / warm_followup_on | AObserve/ARecheck evidence; 기존 reader 권한 유지 |

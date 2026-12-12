@@ -107,7 +107,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | warm/resume discovery | `codex_tui/rollout_tail.rs:295`, `:420`, `:443`, `codex_tui/tail_launch.rs:75-99` | 기존 resume proof/offset 유지 |
 | post-tail binding | `codex/tui_session_launch.rs:431`, `codex.rs:556`, `codex_tui/session.rs:304-375` | lateBefore 바인딩 순서 |
 | ordinary hook / launched publication | `tui_prompt_dedupe/runtime_binding/codex_hook.rs:15`, `:299-345`, `:441`, `runtime_binding.rs:257-273` | current incarnation authority 확인. shadow first proof(:93-192)는 publication이 아님 |
-| verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, `codex/absence_launch.rs:390` | verified proof는 별도. cold 변경으로 우회 금지 |
+| verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, `codex/absence_launch.rs:361` | verified proof는 별도. cold 변경으로 우회 금지 |
 | durable event / wake | `tui_prompt_dedupe/binding_events.rs:564-589`, `tui_o/writer/late_adopt.rs:25-35` | bind와 check가 별도 전이 |
 | rehydrate / manual rebind | `runtime_binding.rs:350-428`, `runtime_binding/pane_registration.rs:88`, `:249`, `discord/recovery_engine/manual_rebind/episode_handoff.rs:135`, `discord/tui_prompt_relay/herdr_source.rs:314` | restarted→restore. init 복원과 새 commit 구분 |
 | Codex dead/orphan eviction / explicit remove | `discord/tui_prompt_relay/rehydration.rs:217`, `:236`, `:665`, `:721`, `runtime_binding.rs:927-961`, `:147-153`, `session_resume.rs` (`clear_resume_runtime_binding`) | `LateInvalidate`의 rebound/evicted; source authority와 init 직렬화 요구 |
