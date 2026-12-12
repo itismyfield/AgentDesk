@@ -7,6 +7,12 @@ use crate::services::tui_o::cutover::test_override::force_candidates;
 
 #[test]
 fn persistent_herdr_routine_uses_verified_thread_key_pg() {
+    if !api_child(concat!(
+        module_path!(),
+        "::persistent_herdr_routine_uses_verified_thread_key_pg"
+    )) {
+        return;
+    }
     crate::services::discord::router::message_handler::provider_dispatch::herdr_tests::run_persistent_thread_routine();
 }
 
