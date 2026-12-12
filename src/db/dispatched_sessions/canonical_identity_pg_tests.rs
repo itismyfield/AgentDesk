@@ -12,7 +12,7 @@ use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_th
 use crate::services::dispatched_sessions::hosted_cleanup::{
     cleanup_disconnected_sessions_pg, delete_session_by_key_pg,
 };
-use crate::services::platform::tmux::SessionPresence;
+use crate::services::session_host::{self, SessionPresence};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -1409,9 +1409,7 @@ async fn hosted_execution_cleanup_keeps_null_rows_with_a_non_tmux_host_marker_pg
         for (index, name) in names.into_iter().enumerate() {
             let thread = format!("15006283718294284{index:02}");
             let id = insert_session(&pool, &key(name), "disconnected", Some(&thread)).await;
-            let marker = |name: &str| {
-                crate::services::tmux_common::session_temp_path(&name_of(name), "host_kind")
-            };
+            let marker = |name: &str| session_host::session_temp_path(&name_of(name), "host_kind");
             match name {
                 "absent" => {}
                 "unreadable" => std::fs::create_dir(marker(name)).unwrap(),
@@ -1658,7 +1656,7 @@ async fn hosted_execution_explicit_delete_judges_markers_before_the_row_lock_pg(
     let name = |n: &str| format!("AgentDesk-claude-lock-{n}");
     let key = |n: &str| format!("test-host:{}", name(n));
     insert_session(&pool, &key("traced"), "idle", None).await;
-    let marker = crate::services::tmux_common::session_temp_path(&name("traced"), "host_kind");
+    let marker = session_host::session_temp_path(&name("traced"), "host_kind");
     std::fs::write(marker, "herdr").unwrap();
 
     // A traced row is refused while another session still holds its row lock.
@@ -1739,7 +1737,7 @@ async fn hosted_execution_explicit_delete_sees_a_marker_written_during_its_lock_
     let delete = tokio::spawn(async move { delete_session_by_key_pg(&task_pool, &task_key).await });
     await_lock_wait(&pool, "%FOR UPDATE%").await;
     // Only the marker changes; the row and its aliases read exactly as first judged.
-    let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
+    let marker = session_host::session_temp_path(name, "host_kind");
     std::fs::write(marker, "herdr").unwrap();
     lock.commit().await.unwrap();
 
@@ -1856,7 +1854,7 @@ async fn hosted_execution_thread_gc_resolves_the_host_before_the_tmux_probe_pg()
         };
         set_raw(&pool, &key(n), raw).await;
     }
-    let marker = crate::services::tmux_common::session_temp_path(&name("traced"), "host_kind");
+    let marker = session_host::session_temp_path(&name("traced"), "host_kind");
     std::fs::write(marker, "herdr").unwrap();
 
     // Rows that gain a record or a new spelling while their tmux is probed.
@@ -2658,7 +2656,7 @@ async fn hosted_execution_cleanup_deletes_owned_retired_rows_with_non_tmux_marke
                 ))),
             )
             .await;
-            let path = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+            let path = session_host::session_temp_path(&name, "host_kind");
             if marker == "unreadable" {
                 std::fs::create_dir(path).unwrap();
             } else {
@@ -2700,7 +2698,7 @@ async fn hosted_execution_cleanup_preserves_failed_and_unknown_marker_snapshots_
         let name = format!("AgentDesk-claude-snapshot-{marker}");
         let key = format!("test-host:{name}");
         insert_session(&pool, &key, "disconnected", Some(&format!("432{index}"))).await;
-        let path = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let path = session_host::session_temp_path(&name, "host_kind");
         if marker == "read-failed" {
             std::fs::write(path, [0xff, 0xfe]).unwrap();
         } else {

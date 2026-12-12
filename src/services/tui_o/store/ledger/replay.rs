@@ -17,6 +17,8 @@ enum PreparedTag {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreparedSummary {
+    #[serde(default)]
+    tool_card_members: Vec<String>,
     #[serde(rename = "type")]
     _tag: PreparedTag,
     serial: u64,
@@ -89,6 +91,7 @@ impl Held {
                 line: LedgerLine {
                     at,
                     entry: LedgerEntry::Prepared {
+                        tool_card_members: entry.tool_card_members,
                         serial: entry.serial,
                         unit_key: entry.unit_key,
                         piece_index: entry.piece_index,

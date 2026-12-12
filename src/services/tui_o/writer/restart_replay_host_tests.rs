@@ -49,6 +49,7 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
         };
         if index < settled {
             entries.push(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
                 serial: index as u64,
@@ -62,11 +63,13 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
             entries.push(LedgerEntry::Posted {
                 serial: index as u64,
                 msg_id: 1000 + index as u64,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             });
             harness.port.say(BOT, &text);
         } else if is_open {
             entries.push(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
                 serial: settled as u64,

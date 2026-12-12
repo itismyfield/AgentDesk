@@ -16,7 +16,6 @@ Nothing here runs cargo.
 
 import argparse
 from bisect import bisect_right
-from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -768,74 +767,12 @@ def canonical_cfg(predicate):
     return tuple(out)
 
 
-def _declarations(repo_root, libraries, same_binary=False):
-    """Unambiguous declaration key -> (binary, test ID); same_binary keys also hold every test attribute."""
-    owners = defaultdict(set)
-    declarations = defaultdict(list)
-    for binary, (manifest_dir, inventory) in libraries.items():
-        features = default_features(manifest_dir)
-        for file in inventory.modules:
-            owners[file].add(binary)
-        for name, sites in inventory.tests.items():
-            # A complementary non-test module declaration cannot declare a second lib test.
-            sites = [(site, cfg) for site, cfg in sites
-                     if any(all(cfg_holds(predicate, target, features) is not False for predicate in cfg)
-                            for target in PLATFORMS.values())]
-            if len(sites) != 1:
-                continue
-            site, cfg = sites[0]
-            # A cfg chain is a conjunction: order and repeats do not change when the test compiles.
-            cfg = tuple(sorted({canonical_cfg(p) for p in cfg}))
-            filename = site.rsplit(":", 1)[0]
-            key = (filename, name.rsplit("::", 1)[-1], cfg, tuple(inventory.ignores.get(site, ())))
-            if same_binary:
-                key = (*key, inventory.attrs.get(site, ()))
-            declarations[key].append((binary, name))
-    return {key: ids[0] for key, ids in declarations.items()
-            if len(ids) == 1 and owners[(repo_root / key[0]).resolve()] == {ids[0][0]}}
-
-
-def explicit_relocations(head_root):
-    """RELOCATIONS rows as ((binary, file, ID) before, (binary, file, ID) after)."""
-    if __package__:
-        from .rust_test_relocations import read_relocations
-    else:
-        from rust_test_relocations import read_relocations
-    return read_relocations(head_root)
-
-
-def _explicit_moves(head_root, base_libs, head_libs):
-    """Listed moves whose two sides each declare the test once, at the listed file, with equal name, cfg,
-    ignore and test attributes."""
-    moves = {}
-    for before, after in explicit_relocations(head_root):
-        declared = []
-        for libs, (binary, filename, name) in ((base_libs, before), (head_libs, after)):
-            inventory = libs[binary][1] if binary in libs else Inventory()
-            sites = inventory.tests.get(name, ())
-            if len(sites) == 1 and sites[0][0].rsplit(":", 1)[0] == filename:
-                site, cfg = sites[0]
-                declared.append((name.rsplit("::", 1)[-1], tuple(sorted({canonical_cfg(p) for p in cfg})),
-                                 tuple(inventory.ignores.get(site, ())), inventory.attrs.get(site, ())))
-        if len(declared) == 2 and declared[0] == declared[1]:
-            moves[before[0::2]] = (after[0::2], (before[1], declared[0][0], after[1]))
-    return moves
-
-
 def _source_losses(base_root, head_root, base, head, base_libs, head_libs):
-    before = _declarations(base_root, base_libs)
-    after = _declarations(head_root, head_libs)
-    moves = {origin: (after[key], key) for key, origin in before.items()
-             if key in after and origin[0] != after[key][0]}
-    # Within one binary only the module path may change: same file, name, cfg conjunction and test attributes.
-    before, after = _declarations(base_root, base_libs, True), _declarations(head_root, head_libs, True)
-    moves.update((origin, (after[key], key)) for key, origin in before.items()
-                 if key in after and origin[0] == after[key][0])
-    # A move that also changes the file counts only when RELOCATIONS names both sides.
-    moves.update(_explicit_moves(head_root, base_libs, head_libs))
-    # Two origins claiming one head test would hide a deletion, so neither counts.
-    targets = Counter(target for target, _ in moves.values())
-    moves = {origin: move for origin, move in moves.items() if targets[move[0]] == 1}
+    if __package__:
+        from .rust_test_relocations import relocation_moves
+    else:
+        from rust_test_relocations import relocation_moves
+    moves = relocation_moves(base_root, head_root, base_libs, head_libs, PLATFORMS.values(), default_features, cfg_holds, canonical_cfg)
     by_binary = {key: {} for key in ("removed", "runnable_to_ignored", "present_tests")}
     relocated = {}
     for platform in PLATFORMS:

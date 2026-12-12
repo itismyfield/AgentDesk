@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
-use crate::services::platform::tmux::{self, SessionPresence};
+use crate::services::platform::tmux;
+use crate::services::session_host::{self, SessionPresence};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Read, path::PathBuf};
@@ -68,7 +69,7 @@ fn read() -> Result<Option<Watermark>, String> {
     if mark.schema != 1
         || mark.channel != CANARY_CHANNEL
         || mark.tmux != CANARY_TMUX
-        || mark.owner_runtime_root != tc::current_tmux_owner_marker()
+        || mark.owner_runtime_root != session_host::current_tmux_owner_marker()
         || mark.retired_through_seq == 0
         || mark.nonce.len() != 32
         || !mark.nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -95,7 +96,7 @@ fn capture_under(authority: &TmuxSourceAuthority<'_>) -> Result<Option<Captured>
     let context = binding_events::codex::context_for_nonce(CANARY_CHANNEL, tmux, Some(&nonce))
         .map_err(|e| e.to_string())?
         .ok_or("ownership context unavailable")?;
-    if context.owner_runtime_root != tc::current_tmux_owner_marker()
+    if context.owner_runtime_root != session_host::current_tmux_owner_marker()
         || context.host != binding_context::stable_host_identity()
     {
         return Err("ownership runtime mismatch".into());
@@ -113,7 +114,7 @@ fn capture_under(authority: &TmuxSourceAuthority<'_>) -> Result<Option<Captured>
 }
 
 pub fn capture(tmux: &str) -> Result<Option<Captured>, String> {
-    tc::with_tmux_source_authority(tmux, capture_under)
+    session_host::with_tmux_source_authority(tmux, capture_under)
 }
 
 fn dead(tmux: &str) -> bool {
@@ -126,7 +127,8 @@ fn vacant_under(authority: &TmuxSourceAuthority<'_>) -> bool {
     if binding_context::observe_spawn_nonce_marker(tmux) != SpawnNonceMarker::Absent {
         return false;
     }
-    let marker = tc::session_temp_path(tmux, tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+    let marker =
+        session_host::session_temp_path(tmux, session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
     let unowned = match fs::read(marker) {
         Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
             .is_ok_and(|value| value.get("codex_ownership").is_none()),
@@ -136,7 +138,7 @@ fn vacant_under(authority: &TmuxSourceAuthority<'_>) -> bool {
 }
 
 pub fn vacant(tmux: &str) -> bool {
-    tc::with_tmux_source_authority(tmux, vacant_under)
+    session_host::with_tmux_source_authority(tmux, vacant_under)
 }
 
 pub(super) fn open_under(authority: &TmuxSourceAuthority<'_>) -> bool {
@@ -150,7 +152,7 @@ pub(super) fn open_under(authority: &TmuxSourceAuthority<'_>) -> bool {
 }
 
 pub fn relaunch_open(tmux: &str) -> bool {
-    tc::with_tmux_source_authority(tmux, open_under)
+    session_host::with_tmux_source_authority(tmux, open_under)
 }
 
 pub fn launch_blocked(tmux: &str) -> bool {
@@ -161,7 +163,7 @@ pub fn launch_blocked_observed(
     tmux: &str,
     observation: &crate::services::discord::codex_absence::InflightObs,
 ) -> bool {
-    tc::with_tmux_source_authority(tmux, absence_custody_pending_under)
+    session_host::with_tmux_source_authority(tmux, absence_custody_pending_under)
         || (absent_capture(tmux, observation).is_none() && launch_blocked(tmux))
 }
 
@@ -169,7 +171,7 @@ pub fn absent_capture(
     tmux: &str,
     observation: &crate::services::discord::codex_absence::InflightObs,
 ) -> Option<Captured> {
-    tc::with_tmux_source_authority(tmux, |authority| {
+    session_host::with_tmux_source_authority(tmux, |authority| {
         absent_open::capture_under(authority, observation)
     })
 }
@@ -179,7 +181,7 @@ pub fn absent_matches(
     observation: &crate::services::discord::codex_absence::InflightObs,
     captured: &Captured,
 ) -> bool {
-    tc::with_tmux_source_authority(tmux, |authority| {
+    session_host::with_tmux_source_authority(tmux, |authority| {
         absent_matches_under(authority, observation, captured)
     })
 }
@@ -206,7 +208,7 @@ pub(super) fn successor_unproved_under(
 
 pub fn commit(captured: &Captured, origin: &str) -> Result<(), String> {
     let fence = tc::runtime_hint_fence::RuntimeHintFence::acquire(&captured.context.tmux_session)?;
-    tc::with_tmux_source_authority(&captured.context.tmux_session, |authority| {
+    session_host::with_tmux_source_authority(&captured.context.tmux_session, |authority| {
         fence.validate(authority.session())?;
         if capture_under(authority)?.as_ref() != Some(captured) {
             return Err("ownership changed after clear capture".into());

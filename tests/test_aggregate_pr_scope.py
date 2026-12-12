@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts.ci import aggregate_pr_scope as scope
 
@@ -48,6 +49,20 @@ class ScopeAggregateTest(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = scope.main([str(self.root), *args])
         return code, out.getvalue(), err.getvalue()
+
+    def test_overlapping_inputs_read_observation_once(self):
+        record = self.write("artifact")
+        with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            single_code, single_out, single_err = self.cli()
+            single_reads = read.call_count
+            read.reset_mock()
+            mixed_code, mixed_out, mixed_err = self.cli(str(record.parent), str(record))
+            mixed_reads = read.call_count
+
+        self.assertEqual(single_code, 0, single_err)
+        self.assertEqual(mixed_code, 0, mixed_err)
+        self.assertEqual(json.loads(mixed_out), json.loads(single_out))
+        self.assertEqual((single_reads, mixed_reads), (1, 1))
 
     def test_week_uses_exact_ids_and_accounts_for_censoring(self):
         failures = dict(full_failure_ids=[OTHER_BINARY], scope_miss_ids=[OTHER_BINARY])

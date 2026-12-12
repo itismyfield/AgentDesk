@@ -7,6 +7,7 @@ use crate::services::discord::inflight::{
 use crate::services::discord::outbound::o_delivery_evidence::tests::{
     Fixture, TERMINAL_READBACK_CHECKED, bounded, force_seam_stall,
 };
+use crate::services::session_host;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use std::sync::atomic::Ordering;
 
@@ -721,7 +722,7 @@ async fn headless_restart_frame(
     let mut f = Fixture::new(channel, ProviderKind::Claude, &["[E2E:E1:OK]"]).await;
     let body = f.body.clone();
     let session = f.row.tmux_session_name.clone().unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&session, "generation");
+    let marker = session_host::session_temp_path(&session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "1").unwrap();
     let at = |age: i64| (chrono::Utc::now() - chrono::Duration::seconds(age)).to_rfc3339();
@@ -945,9 +946,26 @@ async fn headless_restart_frame(
             | O::BoundBodySplitAcrossOtherTurnStart
     ))
     .then(|| {
-        restored_watcher_turn_from_inflight(&f.row, &session, true)
-            .unwrap()
-            .read_by_producer(read, handoff_end, &session)
+        let mut turn = restored_watcher_turn_from_inflight(&f.row, &session, true).unwrap();
+        turn.body_source = read.and_then(|read| {
+            let crate::services::cluster::stream_relay::SourceFileIdentity::Unix { dev, ino } =
+                read.file
+            else {
+                return None;
+            };
+            let generation_mtime_ns =
+                crate::services::discord::outbound::delivery_record::current_generation_mtime_ns(
+                    &session,
+                );
+            (read.start < handoff_end && generation_mtime_ns != 0).then_some(
+                crate::services::discord::tmux::SeedBodySource {
+                    range: (read.start, handoff_end),
+                    file: (dev, ino),
+                    generation_mtime_ns,
+                },
+            )
+        });
+        turn
     });
     if outbox == O::GenerationChanged {
         std::fs::File::options()

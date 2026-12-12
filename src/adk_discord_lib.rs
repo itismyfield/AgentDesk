@@ -225,6 +225,9 @@ pub mod services {
         pub mod destructive_cancel_gate;
         pub mod discord_io;
         pub mod dispatch_policy;
+        #[cfg(unix)]
+        #[path = "execution_identity.rs"]
+        pub mod execution_identity;
         #[cfg(test)]
         #[path = "mod_tests/followup_retry_requeue_tests.rs"]
         pub mod followup_retry_requeue_tests;
