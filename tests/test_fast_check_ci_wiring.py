@@ -822,6 +822,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "src/services/discord/health/relay_state.rs",
             "src/services/discord/health/relay_state/coord.rs",
             "src/services/discord/health/relay_state/lease.rs",
+            "src/services/session_cleanup/run_cleanup/store.rs",
+            "src/services/session_cleanup/run_cleanup/drain.rs",
+            "src/services/session_cleanup/run_cleanup/card_rollback.rs",
+            "src/services/session_cleanup/run_cleanup/slots.rs",
         ):
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}
