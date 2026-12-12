@@ -11,6 +11,7 @@ use super::Launch;
 use super::child::{self, Owned};
 use super::model::ModelOptions;
 use super::rpc::{self, Inbound, RpcError};
+use super::turn_outcome::{self, Outcome, PromptBaseline};
 use super::wire::{self, StopReason, Update};
 
 pub(super) enum Event {
@@ -46,6 +47,7 @@ pub(super) enum Failure {
     /// Setup failed before any prompt was written.
     Start(String),
     Rpc(RpcError),
+    Native(String),
     Exited,
     Cancelled,
 }
@@ -87,7 +89,6 @@ pub(super) fn spawn(record_dir: Option<PathBuf>, cancel_grace: Duration) -> Hand
     Handle(Arc::new(tx))
 }
 
-#[derive(Clone, Copy)]
 enum Step {
     Initialize,
     NewSession,
@@ -95,7 +96,7 @@ enum Step {
     SetModel {
         turn: u64,
     },
-    Prompt,
+    Prompt(Option<PromptBaseline>),
 }
 
 struct Resident {
@@ -390,15 +391,15 @@ impl Actor {
             (Step::SetModel { .. }, Err(error)) => {
                 self.reject(rpc::rpc_message(&error, "model selection"))
             }
-            (Step::Prompt, outcome) => {
+            (Step::Prompt(baseline), outcome) => {
                 let Some(open) = &mut self.turn else { return };
                 open.prompts = open.prompts.saturating_sub(1);
                 if open.prompts == 0 {
-                    self.finish(
-                        outcome
-                            .map(|result| wire::parse_stop_reason(&result))
-                            .map_err(Failure::Rpc),
-                    );
+                    let baseline = baseline.filter(|_| open.cancel_deadline.is_none());
+                    self.finish(match outcome {
+                        Ok(result) => prompt_result(result, baseline.as_ref()),
+                        Err(error) => Err(Failure::Rpc(error)),
+                    });
                 }
             }
         }
@@ -457,8 +458,13 @@ impl Actor {
             resident.system_hash = Some(hash(system));
         }
         open.prompts += 1;
+        let baseline = resident
+            .child
+            .transcript_profile
+            .as_deref()
+            .and_then(|profile| turn_outcome::prompt_baseline(profile, &session));
         self.request(
-            Step::Prompt,
+            Step::Prompt(baseline),
             "session/prompt",
             wire::prompt_params(&session, &text),
         );
@@ -503,6 +509,25 @@ impl Actor {
             let _ = open.request.events.send(TurnEvent::Finished(result));
         }
     }
+}
+
+fn prompt_result(result: Value, baseline: Option<&PromptBaseline>) -> Result<StopReason, Failure> {
+    let stop = wire::parse_stop_reason(&result);
+    if matches!(
+        stop,
+        StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
+    ) && let Some(step) =
+        baseline.and_then(|baseline| turn_outcome::read_prompt_step(baseline, None))
+        && let Some(Outcome::Failed(failure)) = turn_outcome::prompt_outcome(
+            result["stopReason"].as_str().unwrap_or_default(),
+            Some(&step),
+            None,
+            false,
+        )
+    {
+        return Err(Failure::Native(failure.message));
+    }
+    Ok(stop)
 }
 
 fn hash(text: &str) -> u64 {

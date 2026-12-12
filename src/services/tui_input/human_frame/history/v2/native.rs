@@ -424,19 +424,14 @@ impl Registry {
                             .map(|source| incoming.frame.bind(key, source))
                     })
                 };
-                if let Some(bound) = snapshot.live.iter_mut().find(|b| {
-                    b.registration.namespace == record.namespace && b.registration.key == *key
-                }) {
+                if let Some(at) = snapshot.live.find(&record.namespace, key) {
+                    let mut bound = snapshot.live.item_mut(at);
                     bound.registration = incoming.clone();
                     if let Some(entry) = recovered_entry() {
                         bound.entry = entry;
                     }
-                } else if let Some(planned) = snapshot
-                    .planned
-                    .iter_mut()
-                    .find(|r| r.namespace == record.namespace && r.key == *key)
-                {
-                    *planned = incoming.clone();
+                } else if let Some(at) = snapshot.planned.find(&record.namespace, key) {
+                    *snapshot.planned.item_mut(at) = incoming.clone();
                     if incoming.source.is_some() {
                         snapshot
                             .planned
@@ -451,11 +446,8 @@ impl Registry {
                             .into(),
                         );
                     }
-                } else if let Some(passive) = snapshot.passive.iter_mut().find(|p| {
-                    p.registration
-                        .as_ref()
-                        .is_some_and(|r| r.namespace == record.namespace && r.key == *key)
-                }) {
+                } else if let Some(at) = snapshot.passive.find(&record.namespace, key) {
+                    let mut passive = snapshot.passive.item_mut(at);
                     passive.entry = recovered_entry();
                     passive.registration = Some(incoming.clone());
                 } else {
@@ -712,18 +704,8 @@ impl Registry {
     #[cfg(unix)]
     pub fn native_ticket(&self, namespace: &str, key: &Value) -> Result<Ticket, String> {
         self.inspect(|snapshot| {
-            let registration = snapshot
-                .live
-                .iter()
-                .map(|b| &b.registration)
-                .chain(snapshot.planned.iter())
-                .chain(
-                    snapshot
-                        .passive
-                        .iter()
-                        .filter_map(|p| p.registration.as_ref()),
-                )
-                .find(|r| r.namespace == namespace && r.key == *key)
+            let (registration, _) = snapshot
+                .locate(namespace, key)
                 .ok_or("native registration missing")?;
             let current = registration
                 .native_settlement
@@ -732,6 +714,22 @@ impl Registry {
             current.validate(registration)?;
             Ok(current.ticket.clone())
         })
+    }
+
+    #[cfg(unix)]
+    pub fn awaits_native_no_key(&self, namespace: &str, key: &Value) -> bool {
+        reader::view(&self.path, |snapshot| {
+            snapshot
+                .and_then(|snapshot| snapshot.locate(namespace, key))
+                .and_then(|(registration, _)| registration.native_settlement.as_ref())
+                .is_some_and(|settlement| {
+                    !settlement.cleanup_complete
+                        && settlement.outcome.is_none()
+                        && !settlement.not_sent()
+                        && settlement.extra.get("any_key") != Some(&Value::Bool(true))
+                })
+        })
+        .unwrap_or(true)
     }
 
     #[cfg(unix)]
@@ -765,18 +763,8 @@ impl Registry {
         ticket: &Ticket,
     ) -> Result<Settlement, String> {
         self.inspect(|snapshot| {
-            let registration = snapshot
-                .live
-                .iter()
-                .map(|b| &b.registration)
-                .chain(snapshot.planned.iter())
-                .chain(
-                    snapshot
-                        .passive
-                        .iter()
-                        .filter_map(|p| p.registration.as_ref()),
-                )
-                .find(|r| r.namespace == namespace && r.key == ticket.key)
+            let (registration, _) = snapshot
+                .locate(namespace, &ticket.key)
                 .ok_or("native registration missing")?;
             let current = registration
                 .native_settlement
@@ -834,26 +822,18 @@ impl Registry {
         apply: impl FnOnce(&mut Registration) -> Result<T, String>,
     ) -> Result<T, String> {
         let (result, channel) = self.transaction_checked(check, |snapshot| {
-            let mut active = snapshot
-                .live
-                .iter_mut()
-                .map(|b| &mut b.registration)
-                .chain(snapshot.planned.iter_mut());
-            let (result, channel) = if let Some(registration) =
-                active.find(|r| r.namespace == namespace && r.key == *key)
-            {
-                let result = apply(registration)?;
-                (result, native_channel(registration))
+            let (result, channel) = if let Some(at) = snapshot.live.find(namespace, key) {
+                let mut bound = snapshot.live.item_mut(at);
+                let result = apply(&mut bound.registration)?;
+                (result, native_channel(&bound.registration))
+            } else if let Some(at) = snapshot.planned.find(namespace, key) {
+                let mut registration = snapshot.planned.item_mut(at);
+                let result = apply(&mut registration)?;
+                (result, native_channel(&registration))
             } else {
-                let passive = snapshot
-                    .passive
-                    .iter_mut()
-                    .find(|p| {
-                        p.registration
-                            .as_ref()
-                            .is_some_and(|r| r.namespace == namespace && r.key == *key)
-                    })
-                    .ok_or("native registration missing")?;
+                let at =
+                    (snapshot.passive.find(namespace, key)).ok_or("native registration missing")?;
+                let mut passive = snapshot.passive.item_mut(at);
                 let registration = passive
                     .registration
                     .as_mut()

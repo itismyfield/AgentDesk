@@ -4,11 +4,10 @@ use std::sync::Arc;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::{SharedData, inflight};
 use crate::services::platform::tmux::PaneLiveness;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::thread_host::{Execution, current_execution_cached};
-use crate::services::tmux_common::with_tmux_source_authority;
 use crate::services::tmux_diagnostics::probe_tmux_session_pane_liveness;
 use crate::services::tui_prompt_dedupe as dedupe;
+use crate::services::{provider::ProviderKind, session_host::with_tmux_source_authority};
 use poise::serenity_prelude::ChannelId;
 
 pub(in crate::services::discord) struct LocalCodexSource {

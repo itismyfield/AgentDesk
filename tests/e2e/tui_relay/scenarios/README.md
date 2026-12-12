@@ -38,7 +38,7 @@ Only `fixture` rows are runnable there: `is_runnable` (`:106`) selects inputs fo
 `runnable_scenarios_replay_their_declared_markers_through_production_parsers`
 (`:314`). Python harness unit tests are wired under the
 `TUI relay e2e harness unit tests (#5065/#5997)` guard in
-[`scripts/ci-script-checks.sh:451`](../../../../scripts/ci-script-checks.sh#L451);
+[`scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh`](../../../../scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh);
 mocked/local checks do not execute the live specifications.
 
 ## User-feature claims

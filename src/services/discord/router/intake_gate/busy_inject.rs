@@ -21,7 +21,7 @@ use crate::services::turn_orchestrator::HANDBACK_NOT_WRITTEN;
 
 /// `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read
 /// once per process: `*` or channel ids split by commas or spaces, threads of a listed channel too.
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
 const INJECTED_REACTION: char = '➕';
@@ -58,9 +58,9 @@ fn parse(value: Option<&str>) -> Gate {
 
 /// Tests never read the process env; a channel is open only while a test opens it.
 fn listed(channel: u64, platform_has_flock: bool) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     return test_support::gate_open(channel, platform_has_flock);
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         if !platform_has_flock {
             return false;
@@ -198,7 +198,7 @@ pub(super) fn thread_may_take(
         return true;
     }
     let allowed = inject_disposition::promote_thread(provider, message, Instant::now());
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_support::note_promotion(message.get(), allowed);
     allowed
 }
@@ -289,12 +289,12 @@ pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveTex
     if !covers(live.channel_id, live.parent) {
         return false;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_support::note_offer(live.message.id.get());
     let Some(attempt) = attempt(&data.shared, &data.provider, live).await else {
         return false;
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     test_support::note_outcome(live.message.id.get(), &attempt);
     settle(ctx, data, live, attempt).await
 }
@@ -452,7 +452,7 @@ async fn say(
     let _ = channel.say(&ctx.http, text).await;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "busy_inject_test_support.rs"]
 pub(crate) mod test_support;
 

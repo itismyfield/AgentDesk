@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -479,7 +480,7 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
 
 class PostgresMigrationChecksumGuardInvocationTest(unittest.TestCase):
     def test_ci_guards_require_git_baseline(self):
-        script = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        script = registry_text(REPO_ROOT)
         marker = 'if run_check guards "Postgres migration checksum guard"; then\n'
         self.assertIn(marker, script)
         block = script.split(marker, 1)[1].split("\nfi", 1)[0]

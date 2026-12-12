@@ -10,10 +10,10 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
+from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_reachability_canonical_equivalence.py"
-CI_SCRIPT = REPO_ROOT / "scripts" / "ci-script-checks.sh"
 
 _SPEC = importlib.util.spec_from_file_location(
     "check_reachability_canonical_equivalence", SCRIPT_PATH
@@ -553,8 +553,13 @@ class LiveRepoTests(unittest.TestCase):
         self.assertEqual(GATE.main(["--repo-root", str(REPO_ROOT)]), 0)
 
     def test_the_gate_is_wired_into_ci_script_checks(self):
-        body = CI_SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("scripts/check_reachability_canonical_equivalence.py", body)
+        body = registry_text(REPO_ROOT)
+        block = body.split('"Reachability judgment-authority source lint"; then\n', 1)[1]
+        block = block.split("\nfi\n", 1)[0]
+        self.assertEqual(
+            block.splitlines(),
+            ['"$PYTHON" -m unittest tests.test_reachability_canonical_equivalence'],
+        )
 
     def test_every_declared_rust_mutation_still_anchors_on_real_source(self):
         """A `--with-rust` run needs cargo and stays out of the fast lane, but a

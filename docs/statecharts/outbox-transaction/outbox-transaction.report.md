@@ -87,7 +87,7 @@ Savepoint begin 오류는 outer 실패로 전파한다(`body_census.rs:113`). UP
 
 ## 실행 재현
 
-WSL에서 실행한 검증(현재 폴더의 local expected.tsv는 전체 root manifest와 같은 7행의 scoped view다):
+WSL에서 실행한 검증은 이 폴더의 `expected/OutboxTransaction.tsv`를 사용한다.
 
 ```sh
 unset TMUX TMUX_PANE
@@ -95,7 +95,7 @@ export TLA2TOOLS=/home/adk/.local/share/tla2tools/tla2tools-1.7.4.jar
 python3 scripts/ci/statecharts_tlc.py --root docs/statecharts/outbox-transaction --jobs 2 --timeout 180
 ```
 
-개별 trace 명령은 logs의 `tlc-commands.json`/`run_tlc.py`에 있다. 두 positive cfg는 모든 상태 탐색 완료/queue 0, negative cfg는 invariant violation exit 12다. `expected.tsv`는 그 전체 broken 집합만 기록하며 기존 모델의 기대 실패를 늘리지 않았다.
+개별 trace 명령은 logs의 `tlc-commands.json`/`run_tlc.py`에 있다. 두 positive cfg는 모든 상태 탐색 완료/queue 0, negative cfg는 invariant violation exit 12다. `expected/OutboxTransaction.tsv`에 전체 위반 집합을 기록했다.
 
 Mac에서 지정 wrapper/시각화 실행은 아래와 같이 남긴다(WSL에서 실행한 것으로 세지 않음):
 

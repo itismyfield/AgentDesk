@@ -53,7 +53,7 @@ ALLOWED_TREE_REFERENCES = (
 # descriptive `divergence` record joins here, not below.
 SANCTIONED_TREE_CONSUMERS: set[str] = set()
 # #5071 T4-B6 (4987 S3): the slice that lands judgment authority. These files
-# may spell the composition, verdict, and external-verdict paths that every
+# may spell the composition and verdict paths that every
 # earlier slice was refused, and — unlike the T4-B4 sanction above — they may
 # name those paths in a `use` item, because a tree type appearing as a struct
 # FIELD has no fully-qualified spelling that survives `cargo fmt`.
@@ -89,7 +89,6 @@ SANCTIONED_TREE_CONSUMERS: set[str] = set()
 #     making the file invisible to this scan — the outcome the tier exists to
 #     prevent.
 #   * `health/mailbox.rs` — carries the published report as a detail field.
-#   * `health/stall_verdict.rs` — its detail-serialization test builds that field.
 #   * `health/recovery.rs` — #5464 T5 S5's watchdog witness imports the ledger,
 #     discovery identity, and verdict needed to build both axis-B fixtures.
 #   * `relay_recovery.rs` — #5464 T5 S5's alias-invariant witness enumerates the
@@ -103,7 +102,6 @@ JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/snapshot/relay_probe.rs",
     "src/services/discord/health/mailbox.rs",
     "src/services/discord/health/recovery.rs",
-    "src/services/discord/health/stall_verdict.rs",
     "src/services/discord/relay_recovery.rs",
     "src/services/discord/relay_recovery/destructive_warrant.rs",
     "src/services/discord/router/intake_gate/stale_turn.rs",
@@ -137,7 +135,7 @@ SANCTIONED_REFERENCE_RE = re.compile(r"reachability\s*::\s*divergence\s*::")
 # ladder directly would rebuild the classification outside the one module that
 # owns it.
 JUDGMENT_REFERENCE_RE = re.compile(
-    r"reachability\s*::\s*(?:composite|verdict|external_verdict|divergence)\s*::"
+    r"reachability\s*::\s*(?:composite|verdict|divergence)\s*::"
 )
 # `use ... as name;` renames a segment; `pub use ...` re-exports it. Both are the
 # laundering the consumer scan cannot follow, so both stay refused even for a
@@ -633,8 +631,8 @@ def judgment_read_problems(rel: str, cleaned: str) -> list[str]:
         if JUDGMENT_REFERENCE_RE.match(cleaned, match.start()) is None:
             line = cleaned.count("\n", 0, match.start()) + 1
             problems.append(
-                f"{rel}:{line}: #5071 T4-B6 unlocks the `composite`, `verdict`, "
-                "`external_verdict` and `divergence` paths for this file. Any "
+                f"{rel}:{line}: #5071 T4-B6 unlocks the `composite`, `verdict` "
+                "and `divergence` paths for this file. Any "
                 "other tree path — the ledger and the resolution ladder above "
                 "all — belongs to the composition module, not to its consumers"
             )

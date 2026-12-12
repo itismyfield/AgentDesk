@@ -1,6 +1,6 @@
 //! A new node cannot reclaim held work even when its old dispatch lease has expired.
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 fn claim_request() -> TaskDispatchClaimRequest {
     TaskDispatchClaimRequest {

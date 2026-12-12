@@ -1,0 +1,5 @@
+campaign-execution/CampaignLanding.cfg	CampaignLanding	-	-
+campaign-execution/CampaignLandingBefore.cfg	CampaignLanding	NoPushDuringCi	-
+campaign-execution/CampaignLandingNoHead.cfg	CampaignLanding	PrHeadVerified	-
+campaign-execution/CampaignLandingNoTimeout.cfg	CampaignLanding	-	PreparationSettles
+campaign-execution/CampaignLandingNoUnique.cfg	CampaignLanding	AtMostOnePr	-

@@ -65,13 +65,8 @@ class IdentityAdmissionTests(unittest.TestCase):
             self.fixture.supervise(digest, control_stream=self.pipe((json.dumps(bad)+'\n').encode()))
         self.assertFalse((self.root / 'child-capture.json').exists())
 
-    def test_live_four_private_names_validate_without_granting_legacy_three_mode(self):
-        try:
-            files.validate_tree(self.root)
-        except files.InstanceError as error:
-            self.fail('canonical live4 must be storable: ' + str(error))
-        with self.assertRaises(files.InstanceError):
-            files.validate_tree(self.root, require_credentials=True)
+    def test_live_four_private_names_satisfy_require_credentials(self):
+        files.require_profile_credentials(self.root, files.LIVE_CREDENTIAL_NAMES)
 
     def test_authentic_observed_ids_and_file_identity_are_required_for_all_four(self):
         observed = self.probe()
@@ -127,7 +122,7 @@ class IdentityAdmissionTests(unittest.TestCase):
         path.chmod(0o644)
         with self.assertRaises(files.InstanceError): self.probe()
         path.chmod(0o600)
-        extra = self.root/'credential/driver_bot_token'
+        extra = self.root/'credential/antigravity_bot_token'
         extra.write_bytes(b'SYNTHETIC_LEGACY'); extra.chmod(0o600)
         with self.assertRaises(files.InstanceError): self.probe()
         extra.unlink()
@@ -208,7 +203,7 @@ class IdentityAdmissionTests(unittest.TestCase):
 
     def test_late_extra_credential_invalidates_observed_inventory(self):
         identity = self.identity(); observed = self.probe()
-        extra = self.root/'credential/driver_bot_token'
+        extra = self.root/'credential/antigravity_bot_token'
         extra.write_bytes(b'SYNTHETIC_LEGACY'); extra.chmod(0o600)
         with self.assertRaises(files.InstanceError): identity.recheck_credentials(self.root, observed)
 

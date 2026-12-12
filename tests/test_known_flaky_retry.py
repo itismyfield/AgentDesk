@@ -11,6 +11,8 @@ import unittest
 
 import yaml
 
+from scripts.ci.script_check_registry import registry_text
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/ci/known-flaky-rerun.py"
@@ -82,7 +84,9 @@ if args[:2] == ['run', 'download']:
     sys.exit(0)
 if args[0] != 'api': sys.exit(99)
 url = args[1]
-if '/pulls/' in url: file = 'pull.json'
+if '/pulls/' in url:
+    file = f"pull-{url.rsplit('/', 1)[1]}.json"
+    file = file if (p / file).exists() else 'pull.json'
 elif '/jobs?' in url: file = 'jobs.json'
 elif '/attempts/' in url: file = 'attempt.json'
 elif url.endswith('/logs'): file = url.split('/')[-2] + '.log'
@@ -259,6 +263,14 @@ sys.stdout.write((p / file).read_text())
         self.write("pull.json", dict(state="open", head=dict(sha="b" * 40)))
         self.assertIn("stale-head", self.assert_no_retry())
 
+    def test_each_associated_pr_is_looked_up_once_and_any_stale_head_blocks_retry(self):
+        self.write("attempt.json", {**self.attempt, "pull_requests": [dict(number=n) for n in (42, 42, 7, 42)]})
+        self.write("pull-7.json", dict(state="open", head=dict(sha="b" * 40)))
+        out, calls = self.run_retry()
+        self.assertIn("stale-head", out)
+        self.assertEqual([call[1].rsplit("/", 1)[1] for call in calls if "/pulls/" in call[1]], ["42", "7"])
+        self.assertFalse(any(call[:2] == ["run", "rerun"] for call in calls))
+
     def test_missing_closed_or_unavailable_pr_head_cannot_retry(self):
         for pull in ({}, dict(state="closed", head=dict(sha=HEAD_SHA)), dict(state="open", head=None)):
             with self.subTest(pull=pull):
@@ -371,6 +383,16 @@ sys.stdout.write((p / file).read_text())
         (self.path / "901.log").write_text(rust_log(UNKNOWN))
         self.assertIn("unlisted-failure", self.assert_no_retry())
 
+    def test_leading_mirror_log_is_not_fetched_for_an_unlisted_source(self):
+        self.mirrored_failure()
+        source, judge, changes = json.loads((self.path / "jobs.json").read_text())["jobs"]
+        self.jobs(judge, source, changes)
+        (self.path / "901.log").write_text(rust_log(UNKNOWN))
+        out, calls = self.run_retry()
+        self.assertIn("no-op:unlisted-failure", out)
+        self.assertEqual([call for call in calls if call[1].endswith("/902/logs")], [])
+        self.assertEqual([call for call in calls if call[:2] == ["run", "rerun"]], [])
+
 
 class Parser(unittest.TestCase):
     def test_independent_actions_error_beside_known_failure_blocks_retry(self):
@@ -475,7 +497,7 @@ class Parser(unittest.TestCase):
         self.assertEqual(flaky["run"], "python3 scripts/ci/known-flaky-rerun.py")
         infra = next(step for step in steps if step.get("run") == "./scripts/ci/infra-failure-rerun.sh")
         self.assertEqual(infra["if"], "${{ !cancelled() && steps.flaky.outputs.handled != 'true' }}")
-        self.assertIn("tests.test_known_flaky_retry", (ROOT / "scripts/ci-script-checks.sh").read_text())
+        self.assertIn("tests.test_known_flaky_retry", registry_text(ROOT))
 
 
 if __name__ == "__main__":

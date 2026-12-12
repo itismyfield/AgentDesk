@@ -1,0 +1,5 @@
+intake-readiness/IntakeReadinessChart.cfg	IntakeReadiness	-	-
+intake-readiness/IntakeReadinessCurrent.cfg	IntakeReadiness	-	-
+intake-readiness/IntakeReadinessEarlyTxEnd.cfg	IntakeReadiness	ApplyUsesLockedTransaction	-
+intake-readiness/IntakeReadinessProposed.cfg	IntakeReadiness	-	-
+intake-readiness/IntakeReadinessStaleSnapshot.cfg	IntakeReadiness	NoStaleSnapshot	-

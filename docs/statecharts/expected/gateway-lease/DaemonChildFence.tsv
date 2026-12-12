@@ -1,0 +1,2 @@
+gateway-lease/DaemonChildFenceAfter.cfg	DaemonChildFence	-	-
+gateway-lease/DaemonChildFenceBefore.cfg	DaemonChildFence	NoAdmitAfterClose,DrainedOwnsNothing	ClosedEventuallyStaysEmpty

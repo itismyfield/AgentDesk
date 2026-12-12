@@ -83,9 +83,9 @@ stateDiagram-v2
 ## 재실행
 
 ```sh
-R=/tmp/effort-sc && mkdir -p $R/session-lifecycle
+R=/tmp/effort-sc && mkdir -p $R/session-lifecycle $R/expected/session-lifecycle
 cp docs/statecharts/session-lifecycle/{TmuxSession.tla,TmuxSession.cfg,EffortRestart*.cfg} $R/session-lifecycle/
-(head -1 docs/statecharts/expected.tsv; grep -E 'EffortRestart|TmuxSession.cfg' docs/statecharts/expected.tsv) > $R/expected.tsv
+rg 'EffortRestart|TmuxSession.cfg' docs/statecharts/expected/session-lifecycle/TmuxSession.tsv > $R/expected/session-lifecycle/TmuxSession.tsv
 python3 scripts/ci/statecharts_tlc.py --root $R --jar ~/.local/share/tla2tools/tla2tools-1.7.4.jar --timeout 120 --jobs 4
 ```
 

@@ -13,7 +13,7 @@ import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 import yaml
 
@@ -72,18 +72,25 @@ class LaneResult:
     selected: int
 
 
-def load_relay_authority_job(repo_root: Path, job_id: str) -> dict[str, object]:
-    workflow = repo_root / PR_WORKFLOW
-    try:
-        payload = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as error:
-        raise ManifestError(f"cannot read workflow {PR_WORKFLOW}: {error}") from error
-    jobs = payload.get("jobs") if isinstance(payload, dict) else None
-    job = jobs.get(job_id) if isinstance(jobs, dict) else None
-    if not isinstance(job, dict):
-        raise ManifestError(
-            f"workflow {PR_WORKFLOW} must contain jobs.{job_id}"
-        )
+WorkflowJob = Callable[[str], dict[str, object]]
+
+
+def workflow_job_reader(repo_root: Path) -> WorkflowJob:
+    @functools.cache
+    def jobs() -> object:
+        try:
+            payload = yaml.safe_load((repo_root / PR_WORKFLOW).read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as error:
+            raise ManifestError(f"cannot read workflow {PR_WORKFLOW}: {error}") from error
+        return payload.get("jobs") if isinstance(payload, dict) else None
+
+    def job(job_id: str) -> dict[str, object]:
+        loaded = jobs()
+        found = loaded.get(job_id) if isinstance(loaded, dict) else None
+        if not isinstance(found, dict):
+            raise ManifestError(f"workflow {PR_WORKFLOW} must contain jobs.{job_id}")
+        return found
+
     return job
 
 
@@ -91,11 +98,13 @@ def validate_workflow_contract(
     repo_root: Path,
     lanes: Sequence[Lane],
     mutations_present: bool,
+    workflow_job: WorkflowJob | None = None,
 ) -> None:
-    changes = load_relay_authority_job(repo_root, "changes")
+    workflow_job = workflow_job or workflow_job_reader(repo_root)
+    changes = workflow_job("changes")
     if not isinstance(changes.get("outputs"), dict) or changes["outputs"].get("rust_tests_skip") != VERIFIED_RUST_SKIP:
         raise ManifestError("workflow verified Rust skip output must fail closed")
-    judge = load_relay_authority_job(repo_root, JUDGE_JOB)
+    judge = workflow_job(JUDGE_JOB)
     needs = judge.get("needs") if isinstance(judge.get("needs"), list) else []
     sys.path.insert(0, str(Path(__file__).resolve().parent / "ci"))
     import nextest_required as required
@@ -111,13 +120,13 @@ def validate_workflow_contract(
         raise ManifestError(
             f"workflow jobs.{JUDGE_JOB} must always judge {RELAY_AUTHORITY_CONTEXT} over the Rust tests and mutations"
         )
-    mutation_job = load_relay_authority_job(repo_root, RELAY_AUTHORITY_MUTATIONS_JOB)
+    mutation_job = workflow_job(RELAY_AUTHORITY_MUTATIONS_JOB)
     if ("continue-on-error" in mutation_job or mutation_job.get("needs") != "changes"
             or mutation_job.get("if") != RUST_REQUIRED_IF):
         raise ManifestError(f"workflow jobs.{RELAY_AUTHORITY_MUTATIONS_JOB} must use the verified skip gate")
 
     # The named lanes run inside the single nextest run; the build job proves their floors on its list.
-    build = load_relay_authority_job(repo_root, BUILD_JOB)
+    build = workflow_job(BUILD_JOB)
     floor_steps = [
         step for step in build.get("steps") or []
         if isinstance(step, dict) and FLOOR_COMMAND in [line.strip() for line in str(step.get("run", "")).splitlines()]
@@ -129,7 +138,7 @@ def validate_workflow_contract(
 
     if not mutations_present:
         return
-    mutation_job = load_relay_authority_job(repo_root, RELAY_AUTHORITY_MUTATIONS_JOB)
+    mutation_job = workflow_job(RELAY_AUTHORITY_MUTATIONS_JOB)
     strategy = mutation_job.get("strategy")
     if strategy != {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6]}}:
         raise ManifestError(
@@ -191,6 +200,7 @@ def validate_condition3_script(mutation_script: Path) -> None:
 def load_active_lanes(
     path: Path,
     repo_root: Path | None = None,
+    workflow_job: WorkflowJob | None = None,
 ) -> tuple[list[Lane], list[dict[str, object]]]:
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -266,7 +276,7 @@ def load_active_lanes(
     if not active:
         raise ManifestError("manifest must declare at least one active lane")
     if repo_root is not None:
-        validate_workflow_contract(repo_root, active, mutations_present)
+        validate_workflow_contract(repo_root, active, mutations_present, workflow_job)
     return active, gaps
 
 
@@ -282,8 +292,8 @@ def script_mutation_files(script: str) -> set[str]:
     return {constants[name] for name in names}
 
 
-def mutation_filter_patterns(repo_root: Path) -> set[str]:
-    job = load_relay_authority_job(repo_root, RELAY_AUTHORITY_MUTATIONS_JOB)
+def mutation_filter_patterns(workflow_job: WorkflowJob) -> set[str]:
+    job = workflow_job(RELAY_AUTHORITY_MUTATIONS_JOB)
     for step in job.get("steps") or []:
         if isinstance(step, dict) and step.get("id") == MUTATION_FILTER_STEP_ID:
             filters = yaml.safe_load(str((step.get("with") or {}).get("filters", "")))
@@ -308,7 +318,11 @@ def lib_test_ids(repo_root: Path) -> set[str]:
         raise ManifestError(f"cannot read the lib test sources: {error}") from error
 
 
-def validate_authority_surface(payload: dict[str, object], repo_root: Path) -> int:
+def validate_authority_surface(
+    payload: dict[str, object],
+    repo_root: Path,
+    workflow_job: WorkflowJob | None = None,
+) -> int:
     """Each declared authority path must exist and name guards that resolve, and every mutation row
     and active lane must be declared. Authority cannot be read off a path, so new files enter by review."""
     surface = payload.get("authority_surface")
@@ -366,7 +380,7 @@ def validate_authority_surface(payload: dict[str, object], repo_root: Path) -> i
     judges = {row.get("judge") for row in rows.values()}
     if not all(isinstance(judge, str) and (repo_root / judge).is_file() for judge in judges):
         raise ManifestError("every condition3 mutation row must name an existing judge file")
-    missing = sorted((mutated | judges) - mutation_filter_patterns(repo_root))
+    missing = sorted((mutated | judges) - mutation_filter_patterns(workflow_job or workflow_job_reader(repo_root)))
     if missing:
         raise ManifestError(f"mutation path filter must select every mutated and judging file; missing {missing}")
     return len(surface)
@@ -407,12 +421,18 @@ def lane_source_failures(lanes: Sequence[Lane], repo_root: Path) -> list[str]:
     failures = []
     for lane in lanes:
         try:
-            ids = [(lane.binary, name)
-                   for name in compiled_tests(repo_root, None if lane.binary == ROOT_BINARY else lane.binary)]
+            names = compiled_tests(repo_root, None if lane.binary == ROOT_BINARY else lane.binary)
         except (OSError, ValueError, KeyError) as error:
             failures.append(f"lane {lane.name}: cannot read the lib test sources: {error}")
             continue
-        result = select_lane(lane, ids)
+        filters = lane.filters
+        selected = 0
+        for name in names:
+            if any(item in name for item in filters):
+                selected += 1
+                if selected >= lane.minimum:
+                    break
+        result = LaneResult(lane, selected)
         failures += [f"lane {lane.name} ({shell_join(lane.command)}): {failure}" for failure in failures_for(result)]
     return failures
 
@@ -457,8 +477,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         manifest = repo_root / manifest
 
     try:
-        lanes, gaps = load_active_lanes(manifest, repo_root)
-        surface = validate_authority_surface(json.loads(manifest.read_text(encoding="utf-8")), repo_root)
+        workflow_job = workflow_job_reader(repo_root)
+        lanes, gaps = load_active_lanes(manifest, repo_root, workflow_job)
+        surface = validate_authority_surface(json.loads(manifest.read_text(encoding="utf-8")), repo_root, workflow_job)
     except ManifestError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2

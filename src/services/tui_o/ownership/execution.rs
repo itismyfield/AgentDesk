@@ -1,7 +1,7 @@
 //! A boot snapshot authorizes a local channel host; every raw effect still checks PG.
 use super::OwnershipGate;
-use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
 use crate::services::tui_o::channel_policy::Candidate;
+use crate::services::{cluster::intake_router_hook::owner_record::OwnerIdentity, session_host};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::sync::Arc;
@@ -257,7 +257,7 @@ pub fn validate_local(
         || context.channel_id != Some(channel)
         || context.host.as_deref() != Some(local)
         || binding["root"] != context.owner_runtime_root
-        || context.owner_runtime_root != crate::services::tmux_common::current_tmux_owner_marker()
+        || context.owner_runtime_root != session_host::current_tmux_owner_marker()
     {
         return Err(NativeRefFailure::Changed);
     }
