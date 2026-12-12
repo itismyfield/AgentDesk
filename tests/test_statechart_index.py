@@ -248,7 +248,21 @@ class StatechartIndexReportTest(unittest.TestCase):
         env = {"GITHUB_EVENT_NAME": "pull_request", "GFP_HEAD_SHA": second, "GITHUB_SHA": head,
                "TEST_LANE_BASELINE_REF": "HEAD^1", "GITHUB_REPOSITORY": "owner/repo"}
         output = self.root / "result"
-        statechart_index_report.report(self.root, output, env)
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            statechart_index_report.report(self.root, output, env)
+        batches = []
+        for call in run.call_args_list:
+            command = call.args[0]
+            if "show" in command:
+                self.assertNotIn("docs/statecharts/index.d/", " ".join(command))
+            if "cat-file" in command:
+                self.assertIn("--batch", command)
+                batches.append(call.kwargs["input"].splitlines())
+        self.assertCountEqual(batches, [
+            self.git("ls-tree", "-r", "--format=%(objectname)", sha,
+                     "--", "docs/statecharts/index.d").stdout.encode().splitlines()
+            for sha in (head, self.base)
+        ])
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertEqual((manifest["base"], manifest["head"]), (self.base, head))
         self.assertNotEqual(manifest["base"], self.first)
@@ -278,6 +292,40 @@ class StatechartIndexReportTest(unittest.TestCase):
                 statechart_index_report.report(self.root, output, {})
         self.assertEqual(str(error.exception), f"{head}: artifact bytes differ from generated output")
         self.assertFalse((output / "manifest.json").exists())
+
+    def test_publish_rejects_middle_byte_change_with_bounded_reads(self):
+        self.fragment("alpha", ROW.replace(b"None", b"x" * (128 * 1024)))
+        self.commit("large report")
+        output = self.root / "modified"
+        head = output / "head.md"
+        step = self.root / "step.md"
+        original_write = Path.write_bytes
+        original_open = Path.open
+
+        def write(path, data):
+            if path == head:
+                middle = len(data) // 2
+                data = data[:middle] + b"!" + data[middle + 1:]
+            return original_write(path, data)
+
+        def open_file(path, mode="r", *args, **kwargs):
+            stream = original_open(path, mode, *args, **kwargs)
+            if path == head and mode == "rb":
+                read = stream.read
+
+                def bounded_read(size=-1):
+                    self.assertTrue(0 < size < head.stat().st_size, f"whole report read: {size}")
+                    return read(size)
+
+                stream.read = bounded_read
+            return stream
+
+        with (mock.patch.object(Path, "write_bytes", write),
+              mock.patch.object(Path, "open", open_file),
+              self.assertRaisesRegex(ReportError, "head.md: artifact bytes differ from generated output")):
+            statechart_index_report.report(self.root, output, {"GITHUB_STEP_SUMMARY": str(step)})
+        self.assertFalse((output / "manifest.json").exists())
+        self.assertFalse(step.exists())
 
     def test_report_cli_rejects_missing_published_head(self):
         output = self.root / "missing"

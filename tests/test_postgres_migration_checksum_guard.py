@@ -3,11 +3,14 @@ import importlib.util
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
 from scripts.ci.script_check_registry import registry_text
 
 
@@ -160,30 +163,42 @@ class PostgresMigrationChecksumGuardTest(unittest.TestCase):
 
 
 class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
+    original = b"CREATE TABLE example (id BIGINT PRIMARY KEY);\n"
+    changed = b"CREATE TABLE example (id BIGINT PRIMARY KEY, name TEXT);\n"
+
+    @classmethod
+    def setUpClass(cls):
+        temp_dir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp_dir.cleanup)
+        cls.seed_root = Path(temp_dir.name)
+        seed = cls()
+        seed.set_paths(cls.seed_root)
+        seed.migrations_dir.mkdir(parents=True)
+        seed.migration.write_bytes(seed.original)
+        seed.allowlist.write_text('{"version": 1, "repairs": []}\n', encoding="utf-8")
+        seed.write_manifest()
+        seed.git("init", "-b", "main")
+        seed.git("config", "user.name", "Migration guard test")
+        seed.git("config", "user.email", "migration-guard@example.invalid")
+        seed.commit("Initial protected migration")
+        seed.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        cls.base_commit = seed.git("rev-parse", "HEAD")
+        seed.git("switch", "-c", "feature")
+        (seed.root / "feature.txt").write_text("PR work\n", encoding="utf-8")
+        seed.commit("Branch PR before main advances")
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
-        self.root = Path(self.temp_dir.name) / "repo"
-        self.root.mkdir()
+        self.set_paths(Path(self.temp_dir.name) / "repo")
+        shutil.copytree(self.seed_root, self.root)
+
+    def set_paths(self, root):
+        self.root = root
         self.migrations_dir = self.root / "migrations" / "postgres"
-        self.migrations_dir.mkdir(parents=True)
         self.migration = self.migrations_dir / "0001_initial_schema.sql"
-        self.original = b"CREATE TABLE example (id BIGINT PRIMARY KEY);\n"
-        self.changed = b"CREATE TABLE example (id BIGINT PRIMARY KEY, name TEXT);\n"
-        self.migration.write_bytes(self.original)
         self.manifest = self.migrations_dir / "immutable-checksums.json"
         self.allowlist = self.migrations_dir / "checksum-repair-allowlist.json"
-        self.allowlist.write_text('{"version": 1, "repairs": []}\n', encoding="utf-8")
-        self.write_manifest()
-        self.git("init", "-b", "main")
-        self.git("config", "user.name", "Migration guard test")
-        self.git("config", "user.email", "migration-guard@example.invalid")
-        self.commit("Initial protected migration")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        self.base_commit = self.git("rev-parse", "HEAD")
-        self.git("switch", "-c", "feature")
-        (self.root / "feature.txt").write_text("PR work\n", encoding="utf-8")
-        self.commit("Branch PR before main advances")
 
     def git(self, *args, root=None):
         result = subprocess.run(
@@ -250,6 +265,25 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_git_fixture_reuses_history_with_isolated_repositories(self):
+        other = type(self)()
+        self.addCleanup(other.doCleanups)
+        with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            other.setUp()
+        for call in run.call_args_list:
+            command = call.args[0]
+            if command[0] == "git":
+                self.assertNotIn("init", command)
+                self.assertNotIn("commit", command)
+
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.migration.write_bytes(self.changed)
+        self.git("add", "--all")
+
+        self.assertEqual(other.git("rev-parse", "origin/main"), self.base_commit)
+        self.assertEqual(other.migration.read_bytes(), self.original)
+        self.assertEqual(other.git("diff", "--cached", "--name-only"), "")
 
     def test_old_pr_passes_after_main_adds_new_migration(self):
         self.advance_main()
