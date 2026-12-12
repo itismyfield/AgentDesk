@@ -44,7 +44,6 @@ impl ForegroundEvidence {
         }
     }
 
-    /// An unread screen cannot clear the draft and modal vetoes, so it never authorizes Escape.
     pub(super) fn phase(&self, screen: Option<&str>) -> ClaudeTuiInterruptPhase {
         use ClaudeTuiInterruptPhase::*;
         match self.snapshot.foreground {
@@ -60,8 +59,6 @@ impl ForegroundEvidence {
         }
     }
 
-    /// After the pane round trips, the same turn must still run in the foreground; records it
-    /// appended meanwhile do not revoke the stop.
     pub(super) fn still_active(&self, session: &str, path: &str, nonce: Option<&str>) -> bool {
         let now = Self::observe(session, path, nonce, None);
         self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)

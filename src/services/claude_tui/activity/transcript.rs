@@ -152,7 +152,6 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             let reported = row["parentToolUseID"]
                 .as_str()
                 .or_else(|| row["toolUseID"].as_str());
-            // Older progress rows omit the ID. Use them only with an unambiguous owner.
             let mut candidates = frame.uses.iter_mut().filter(|(id, invocation)| {
                 matches!(invocation.name.as_str(), "Bash" | "REPL")
                     && reported.is_none_or(|reported| reported == id.as_str())

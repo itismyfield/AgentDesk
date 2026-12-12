@@ -807,7 +807,6 @@ fn deliver(
             }
             match provider {
                 ProviderKind::Claude => {
-                    // An unread screen leaves the turn unobserved, never idle.
                     let screen = target.capture(-160).ok_or_else(|| {
                         unread.set(match identity {
                             Some(_) => "screen",
@@ -838,7 +837,6 @@ fn deliver(
                     }
                 }
                 ProviderKind::Codex => {
-                    // Codex's dim placeholder survives only in the styled read.
                     let screen = target.capture_ansi(-160).ok_or_else(|| {
                         unread.set("screen");
                         unobserved()

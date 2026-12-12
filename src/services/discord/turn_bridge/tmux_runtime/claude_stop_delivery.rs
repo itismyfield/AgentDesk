@@ -210,11 +210,6 @@ pub(super) fn decide_claimed_claude_stop_delivery(
 }
 
 /// Cancel Claude's active turn while preserving its tmux session.
-///
-/// Delivery uses Escape for the interactive TUI or a stream-json interrupt
-/// control request for the wrapper FIFO. A token-local CAS reserves one attempt
-/// and commits only after successful provider I/O; skipped or failed attempts
-/// roll back. Escape requires current foreground activity, rechecked under the composer lock.
 pub(super) async fn interrupt_claude_turn_session_preserving(
     token: &Arc<CancelToken>,
     tmux_session: Option<String>,

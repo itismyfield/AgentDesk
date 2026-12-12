@@ -367,13 +367,11 @@ pub fn observe(session: &str) -> Snapshot {
     observe_at(session, clock(session), false)
 }
 
-/// Observe the current execution for an explicit Escape request.
 pub fn observe_for_stop(session: &str) -> Snapshot {
     poll::start();
     observe_at(session, clock(session), true)
 }
 
-/// The activity clock; tests move one session's clock forward instead of sleeping past a lease.
 fn clock(session: &str) -> DateTime<Utc> {
     let now = Utc::now();
     #[cfg(any(test, feature = "test-support"))]
@@ -393,7 +391,6 @@ fn clock(session: &str) -> DateTime<Utc> {
 static CLOCK_SKEW: LazyLock<Mutex<HashMap<String, chrono::Duration>>> =
     LazyLock::new(Default::default);
 
-/// Moves `session`'s activity clock `by` ahead of the wall clock.
 #[cfg(any(test, feature = "test-support"))]
 pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
     *CLOCK_SKEW

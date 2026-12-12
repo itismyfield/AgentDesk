@@ -123,7 +123,6 @@ enum Edit<'a> {
     Append(&'a [u8]),
     /// The same file, inode kept, holding only these bytes.
     Replace(&'a [u8]),
-    /// Rows appended once the case's source visit began, so their turn is the visit's own.
     Fresh(fn() -> String),
 }
 
@@ -428,7 +427,6 @@ fn claude_stop_uses_current_foreground_evidence() {
                 assert_eq!(snapshot.background, Background::ChildPending);
                 case.screen(true);
             } else if screen == "unread" {
-                // The pane read fails, so no draft or modal veto can be cleared.
                 case.rig.answer("pane.read", json!({"type":"ok"}));
             } else {
                 let wrapped = "⏺ Bash(sleep 15)\n  ⎿  Running\n✽ Running a long foreground\n  command… (3s · esc to\n  interrupt)\n─\n❯\n─";
@@ -441,7 +439,6 @@ fn claude_stop_uses_current_foreground_evidence() {
             runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
             writes.push(case.escapes());
             if screen == "unread" {
-                // Unobserved, not idle: the late stop keeps its retry.
                 assert_eq!(text, unread);
                 assert!(logs.lock().unwrap().iter().any(|event| {
                     event.contains("herdr_stop_unobserved")
@@ -453,8 +450,6 @@ fn claude_stop_uses_current_foreground_evidence() {
     });
 }
 
-// Records the same turn appends while the pane is read keep its Escape; an ended or replaced
-// turn still gets none.
 #[test]
 fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
     use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
@@ -511,7 +506,6 @@ fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
     });
 }
 
-// An open non-Bash call or a fresh foreground Bash beat can outlast the hook lease.
 #[test]
 fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
     use crate::services::claude_tui::activity;
@@ -556,8 +550,6 @@ fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
     });
 }
 
-// Busy chrome and quoted lookalikes cannot authorize Escape when the transcript has no current
-// foreground work or cannot establish a turn.
 #[test]
 fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript() {
     let live =
@@ -648,8 +640,6 @@ fn code_mode_turn(context_bytes: usize) -> String {
     rows.iter().map(|row| format!("{row}\n")).collect()
 }
 
-// A Code Mode turn whose `REPL` call returned at once keeps its Escape while its Bash reports
-// progress; an incomplete row or a transcript missing its prompt cannot establish activity.
 #[test]
 fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
     let live =

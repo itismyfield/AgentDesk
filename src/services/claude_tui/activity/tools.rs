@@ -4,7 +4,6 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
 pub(super) const TOOL_LEASE: chrono::Duration = chrono::Duration::seconds(30);
-/// A running foreground command reports progress every second; a few missed beats still count.
 pub(super) const PROGRESS_LEASE: chrono::Duration = chrono::Duration::seconds(5);
 const PAIR_LIMIT: usize = 4096;
 #[derive(Default, Clone, PartialEq, Eq)]
@@ -132,7 +131,6 @@ impl Tools {
                     .and_then(|pair| pair.pre)
                     .filter(|at| !complete && now >= *at && now - *at < TOOL_LEASE)
                     .map(|at| at + TOOL_LEASE);
-                // A fresh nested Bash beat after REPL returned belongs to the command it launched.
                 let progress = invocation
                     .progress
                     .filter(|(offset, at)| {
@@ -147,8 +145,6 @@ impl Tools {
             .max()
     }
 
-    /// For an explicit stop, a matched Pre and its current non-Bash invocation remain open
-    /// until the hook pair or transcript closes them. The watcher still uses timed leases.
     pub(super) fn open_non_bash(
         &self,
         frame: &Frame,
