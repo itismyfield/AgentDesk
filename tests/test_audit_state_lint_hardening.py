@@ -213,11 +213,21 @@ class SqlVersionDependentEscapeAuditTests(unittest.TestCase):
         self.assertEqual(scanned, len(rust) + len(migrations))
 
     def test_empty_root_fails_instead_of_passing(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            findings, scanned = AUDIT.audit_sql_version_dependent_escapes(Path(directory))
-
-        self.assertEqual(scanned, 0)
-        self.assertEqual(len(findings), 1)
+        for target, rust, migrations in (
+            (None, 0, 0),
+            ("migrations/postgres/fixture.sql", 0, 1),
+            ("src/fixture.rs", 1, 0),
+        ):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                if target:
+                    (root / target).mkdir(parents=True)
+                findings, scanned = AUDIT.audit_sql_version_dependent_escapes(root)
+                self.assertEqual(scanned, 0)
+                self.assertEqual(findings, [
+                    f"SQL escape audit found {rust} Rust and {migrations} migration files under {root}; "
+                    "run it from the repository root"
+                ])
 
 
 KEPT_GUARD_ROW = "agentdesk kept::tests::kept_source_guard | include_str | fixture reason\n"
