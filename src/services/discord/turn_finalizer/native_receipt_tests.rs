@@ -559,6 +559,16 @@ async fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_op
         input,
     };
     let (turn, actor) = b2b_active(&next, &shared).await;
+    assert!(
+        crate::services::discord::turn_view_reconciler::note_intake_turn_started_current(
+            &shared,
+            &Arc::new(poise::serenity_prelude::Http::new("test-token")),
+            channel,
+            poise::serenity_prelude::MessageId::new(message),
+            "native_input_turn_started",
+        )
+        .await
+    );
     b2b_row(&next);
     supply_register_in(&next, &shared, turn, Some(actor.clone()), &namespace).await;
     let mut events =
