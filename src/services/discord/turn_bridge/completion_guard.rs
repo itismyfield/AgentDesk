@@ -587,6 +587,16 @@ async fn complete_work_dispatch_turn(
         .await;
 }
 
+fn db_fallback_noop_completion_context(
+    adk_cwd: Option<&str>,
+    turn_output: Option<&str>,
+) -> serde_json::Value {
+    let mut result = noop_completion_context(adk_cwd, turn_output);
+    result["completion_source"] = "turn_bridge_db_fallback_noop".into();
+    result["needs_reconcile"] = true.into();
+    result
+}
+
 async fn complete_work_dispatch_snapshot(
     shared: &Arc<super::super::SharedData>,
     dispatch_id: &str,
@@ -700,15 +710,7 @@ async fn complete_work_dispatch_snapshot(
         // All retries exhausted — DB fallback via pool, then runtime-root file
         let fallback_ok = {
             let fallback_result = if explicit_work_outcome == Some("noop") {
-                let mut result = noop_completion_context(adk_cwd, turn_output);
-                if let Some(obj) = result.as_object_mut() {
-                    obj.insert(
-                        "completion_source".to_string(),
-                        serde_json::Value::String("turn_bridge_db_fallback_noop".to_string()),
-                    );
-                    obj.insert("needs_reconcile".to_string(), serde_json::Value::Bool(true));
-                }
-                result
+                db_fallback_noop_completion_context(adk_cwd, turn_output)
             } else {
                 completion_result_with_context("turn_bridge_db_fallback", true, adk_cwd, &hints)
             };
@@ -741,15 +743,7 @@ async fn complete_work_dispatch_snapshot(
             .await;
         } else {
             let fallback_result = if explicit_work_outcome == Some("noop") {
-                let mut result = noop_completion_context(adk_cwd, turn_output);
-                if let Some(obj) = result.as_object_mut() {
-                    obj.insert(
-                        "completion_source".to_string(),
-                        serde_json::Value::String("turn_bridge_db_fallback_noop".to_string()),
-                    );
-                    obj.insert("needs_reconcile".to_string(), serde_json::Value::Bool(true));
-                }
-                result
+                db_fallback_noop_completion_context(adk_cwd, turn_output)
             } else {
                 serde_json::json!({
                     "completion_source": "turn_bridge_db_fallback",
@@ -844,15 +838,7 @@ async fn complete_work_dispatch_snapshot(
         }
         // API retries exhausted — runtime-root DB fallback
         let runtime_result = if explicit_work_outcome == Some("noop") {
-            let mut result = noop_completion_context(adk_cwd, turn_output);
-            if let Some(obj) = result.as_object_mut() {
-                obj.insert(
-                    "completion_source".to_string(),
-                    serde_json::Value::String("turn_bridge_db_fallback_noop".to_string()),
-                );
-                obj.insert("needs_reconcile".to_string(), serde_json::Value::Bool(true));
-            }
-            result
+            db_fallback_noop_completion_context(adk_cwd, turn_output)
         } else {
             serde_json::json!({
                 "completion_source": "turn_bridge_db_fallback",
