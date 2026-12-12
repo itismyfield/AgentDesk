@@ -4,7 +4,9 @@
 use super::{finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg};
 use crate::db::auto_queue::{ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, RunCompletionOutcome};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::auto_queue::transactions::phase_gates::CompletionEffect;
+use crate::services::auto_queue::transactions::{
+    CompletionEffect, consume_native_dispatch_completion_pg,
+};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -385,9 +387,169 @@ async fn nonfinal_gate_keeps_replay_pg() -> anyhow::Result<()> {
     sqlx::raw_sql(r#"INSERT INTO task_dispatches (id,status,dispatch_type,context) VALUES ('d','completed','phase-gate','{"phase_gate":{"run_id":"r","batch_phase":0,"next_phase":1}}');
             INSERT INTO kv_meta (key,value) VALUES ('reconcile_dispatch:d','d')"#).execute(&pool).await?;
     for _ in 0..2 {
-        let effect = crate::services::auto_queue::transactions::phase_gates::consume_native_dispatch_completion_pg(&pool, "d").await?;
+        let effect = consume_native_dispatch_completion_pg(&pool, "d").await?;
         assert_eq!(effect, CompletionEffect::CompatibilityPending);
     }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+fn tick_engine(pool: &PgPool, policy: &str) -> anyhow::Result<crate::engine::PolicyEngine> {
+    let dir = tempfile::tempdir()?;
+    if !policy.is_empty() {
+        std::fs::write(dir.path().join("auto-queue.js"), policy)?;
+    }
+    let mut config = crate::config::Config::default();
+    config.policies.dir = dir.path().to_owned();
+    config.policies.hot_reload = false;
+    crate::engine::PolicyEngine::new_for_tick(&config, Some(pool.clone()), |_, _, _, _, _, _| {
+        Box::pin(std::future::ready(None))
+    })
+}
+
+async fn replay_ids(pool: &PgPool) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT value FROM kv_meta WHERE key = 'reconcile_dispatch:' || value ORDER BY value",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completion_replay_retries_hook_and_deferred_activation_errors_pg() -> anyhow::Result<()> {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    sqlx::raw_sql(
+        r#"INSERT INTO task_dispatches (id,status,dispatch_type,context)
+           VALUES ('js','completed','phase-gate',NULL),
+                  ('intent','completed','phase-gate','{"phase_gate":{"run_id":"gone","batch_phase":0,"next_phase":1}}');
+           INSERT INTO kv_meta (key,value) SELECT 'reconcile_dispatch:' || id, id FROM task_dispatches"#,
+    )
+    .execute(&pool)
+    .await?;
+    let engine = tick_engine(
+        &pool,
+        r#"agentdesk.calls = {js:0, intent:0};
+           agentdesk.registerPolicy({name:"auto-queue", priority:1, onDispatchCompleted:function(e) {
+               if (agentdesk.calls[e.dispatch_id]++) return;
+               if (e.dispatch_id === "js") throw new Error("hook failed");
+               agentdesk.deferred = agentdesk.autoQueue.activate("gone").deferred;
+           }});"#,
+    )?;
+    crate::dispatch::replay_marked_dispatch_completions_pg(&engine, &pool).await;
+    assert!(engine.eval_js::<bool>("agentdesk.deferred")?);
+    assert_eq!(replay_ids(&pool).await?, ["intent", "js"]);
+    crate::dispatch::replay_marked_dispatch_completions_pg(&engine, &pool).await;
+    assert!(replay_ids(&pool).await?.is_empty());
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completion_replay_skips_locked_marker_and_retires_unowned_pg() -> anyhow::Result<()> {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let engine = tick_engine(&pool, "")?;
+    sqlx::raw_sql(
+        "INSERT INTO task_dispatches (id,status,dispatch_type)
+         VALUES ('d','dispatched','phase-gate'), ('other','completed','pm-decision');
+         INSERT INTO kv_meta (key,value) VALUES ('reconcile_dispatch:d','d'), ('reconcile_dispatch:other','other')",
+    )
+    .execute(&pool)
+    .await?;
+    let mut writer = pool.begin().await?;
+    sqlx::raw_sql(
+        "UPDATE task_dispatches SET status = 'completed' WHERE id = 'd';
+         INSERT INTO kv_meta (key,value) VALUES ('reconcile_dispatch:d','d')
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .execute(&mut *writer)
+    .await?;
+    await_within(
+        crate::dispatch::replay_marked_dispatch_completions_pg(&engine, &pool),
+        std::time::Duration::from_secs(5),
+    )
+    .await;
+    writer.commit().await?;
+    crate::dispatch::replay_marked_dispatch_completions_pg(&engine, &pool).await;
+    assert_eq!(replay_ids(&pool).await?, ["d"]);
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completion_replay_final_gate_during_grace_and_after_terminal_pg() -> anyhow::Result<()> {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    let (db, pool) = completable_run("final", &["7353602"]).await;
+    let mut gate = crate::phase_gate::resolve_declaration_value("pr-confirm").unwrap();
+    gate["run_id"] = json!("run-1");
+    gate["batch_phase"] = json!(0);
+    gate["final_phase"] = json!(true);
+    sqlx::query(
+        "UPDATE auto_queue_runs SET phase_gate_grace_until = NOW() + INTERVAL '30 seconds'
+         WHERE id = 'run-1'",
+    )
+    .execute(&pool)
+    .await?;
+    for id in ["final", "late"] {
+        sqlx::query(
+            r#"INSERT INTO task_dispatches (id,status,dispatch_type,context,result)
+               VALUES ($1,'completed','phase-gate',$2,
+               '{"verdict":"phase_gate_passed","checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}}')"#,
+        )
+        .bind(id)
+        .bind(json!({"phase_gate":gate}).to_string())
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO auto_queue_phase_gates (run_id,phase,dispatch_id,final_phase)
+             VALUES ('run-1',0,$1,true)",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO kv_meta (key,value) VALUES ('reconcile_dispatch:' || $1,$1)")
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            consume_native_dispatch_completion_pg(&pool, id).await?,
+            CompletionEffect::NativeFinalized
+        );
+        assert_eq!(run_state(&pool).await, ("completed".to_string(), None));
+        assert_eq!(notices(&pool).await.len(), 1);
+        assert!(replay_ids(&pool).await?.is_empty());
+    }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn completion_replay_consumes_failed_and_missing_dispatch_markers_pg() -> anyhow::Result<()> {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(
+        "INSERT INTO task_dispatches (id,status) VALUES ('failed','failed');
+         INSERT INTO kv_meta (key,value) VALUES ('reconcile_dispatch:failed','failed'),
+             ('reconcile_dispatch:missing','missing')",
+    )
+    .execute(&pool)
+    .await?;
+    for id in ["failed", "missing"] {
+        assert_eq!(
+            consume_native_dispatch_completion_pg(&pool, id).await?,
+            CompletionEffect::Obsolete
+        );
+        assert_eq!(
+            consume_native_dispatch_completion_pg(&pool, id).await?,
+            CompletionEffect::NotClaimed
+        );
+    }
+    assert!(replay_ids(&pool).await?.is_empty());
     pool.close().await;
     db.drop().await;
     Ok(())
