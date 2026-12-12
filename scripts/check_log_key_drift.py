@@ -156,7 +156,19 @@ def scan(repo_root: Path) -> list[tuple[str, int, str, str]]:
         rel_str = rel.as_posix()
         state = StripState()
         for lineno, raw in enumerate(source.splitlines(), start=1):
+            if (
+                state.block_depth == 0
+                and not state.in_string
+                and state.raw_hashes is None
+                and "=" not in raw
+                and "/" not in raw
+                and '"' not in raw
+                and "'" not in raw
+            ):
+                continue
             code = strip_line(raw, state)
+            if "=" not in code:
+                continue
             search_from = 0
             while True:
                 match = KEY_ASSIGN.search(code, search_from)
