@@ -1,6 +1,7 @@
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,7 @@ pub(crate) enum Terminal {
 }
 
 pub(crate) struct PlanStamp {
+    pub v1_fingerprint: Hash,
     pub recorded: Recorded,
     pub key: TurnKey,
     pub fingerprint: Hash,
@@ -85,7 +87,7 @@ pub(crate) struct Receipt {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct State {
-    version: u32,
+    pub version: u32,
     recorded: Option<Recorded>,
     key: TurnKey,
     revision: NonZeroU64,
@@ -133,15 +135,29 @@ fn read(path: &Path) -> Result<Option<State>, StoreError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    serde_json::from_reader(io::BufReader::new(file))
-        .map(Some)
-        .map_err(|_| damage("invalid agy delivery journal"))
+    let state: State = serde_json::from_reader(io::BufReader::new(file))
+        .map_err(|_| damage("invalid agy delivery journal"))?;
+    let valid_source = match (state.version, &state.recorded) {
+        (1, None) => !matches!(state.attempt, Some(Attempt::HandedOffWithHistory { .. })),
+        (2, Some(_)) => !matches!(state.attempt, Some(Attempt::HandedOff)),
+        _ => false,
+    };
+    if !valid_source || state.key.nonce.is_nil() || state.last_seq == 0 {
+        return Err(damage("invalid agy delivery source"));
+    }
+    Ok(Some(state))
 }
 
-pub fn pending_journals(root: &Path) -> Result<Vec<PendingJournal>, StoreError> {
-    let mut pending = Vec::new();
+#[derive(Default, Debug)]
+pub struct JournalScan {
+    pub pending: Vec<Arc<PendingJournal>>,
+    pub held: Vec<(u64, u64)>,
+}
+
+pub fn pending_journals(root: &Path) -> Result<JournalScan, StoreError> {
+    let mut scan = JournalScan::default();
     let Some(channels) = directory(&root.join(super::STORE_DIR_NAME))? else {
-        return Ok(pending);
+        return Ok(scan);
     };
     for entry in channels {
         let entry = entry?;
@@ -152,13 +168,8 @@ pub fn pending_journals(root: &Path) -> Result<Vec<PendingJournal>, StoreError> 
             continue;
         }
         let dir = entry.path().join("agy-delivery");
-        let journals = match directory(&dir) {
-            Ok(Some(journals)) => journals,
-            Ok(None) => continue,
-            Err(error) => {
-                tracing::warn!(%destination, %error, "agy journal directory held");
-                continue;
-            }
+        let Some(journals) = directory(&dir)? else {
+            continue;
         };
         for file in journals {
             let file = file?;
@@ -170,35 +181,44 @@ pub fn pending_journals(root: &Path) -> Result<Vec<PendingJournal>, StoreError> 
             else {
                 continue;
             };
-            let state = match read(&file.path()) {
-                Ok(Some(state)) if state.key.destination == destination && state.key.id == id => {
-                    state
+            let state = read(&file.path())
+                .ok()
+                .flatten()
+                .filter(|state| state.key.destination == destination && state.key.id == id);
+            match state {
+                Some(State {
+                    ended: Some(Stage::Complete),
+                    footer: Some(_),
+                    attempt: None,
+                    ..
+                }) => {}
+                Some(State {
+                    version: 2,
+                    recorded: Some(recorded),
+                    key,
+                    revision,
+                    fingerprint,
+                    last_seq,
+                    ended,
+                    ..
+                }) if ended != Some(Stage::Complete) => {
+                    scan.pending.push(Arc::new(PendingJournal {
+                        lease: TurnLease { key, revision },
+                        recorded,
+                        fingerprint,
+                        last_seq,
+                    }))
                 }
                 _ => {
-                    tracing::warn!(%destination, %id, "agy delivery held: unreadable or mismatched journal");
-                    continue;
+                    tracing::warn!(%destination, %id, "agy journal held without a verifiable source");
+                    scan.held.push((destination.get(), id.get()));
                 }
-            };
-            if state.ended == Some(Stage::Complete) {
-                continue;
             }
-            let Some(recorded) = state.recorded else {
-                tracing::warn!(%destination, %id, "agy delivery held: missing sealed source");
-                continue;
-            };
-            pending.push(PendingJournal {
-                lease: TurnLease {
-                    key: state.key,
-                    revision: state.revision,
-                },
-                recorded,
-                fingerprint: state.fingerprint,
-                last_seq: state.last_seq,
-            });
         }
     }
-    pending.sort_by_key(|item| (item.lease.key.destination, item.lease.key.id));
-    Ok(pending)
+    scan.pending
+        .sort_by_key(|item| (item.lease.key.destination, item.lease.key.id));
+    Ok(scan)
 }
 
 pub(crate) struct Journal<'a> {
@@ -232,12 +252,15 @@ impl<'a> Journal<'a> {
         let saved = read(&path)?;
         let state = match saved {
             Some(state) => {
-                if state.version != 2
-                    || state.recorded.as_ref() != Some(&plan.recorded)
-                    || matches!(state.attempt, Some(Attempt::HandedOff))
+                let matches_plan = match &state.recorded {
+                    None => state.fingerprint == plan.v1_fingerprint,
+                    Some(recorded) => {
+                        recorded == &plan.recorded && state.fingerprint == plan.fingerprint
+                    }
+                };
+                if !matches_plan
                     || state.key != plan.key
                     || lease.is_some_and(|lease| state.revision != lease.revision)
-                    || state.fingerprint != plan.fingerprint
                     || state.last_seq != plan.last_seq
                     || state.receipts.len() > plan.pieces
                     || (state.ended.is_some() && state.receipts.len() != plan.pieces)

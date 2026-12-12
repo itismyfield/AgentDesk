@@ -19,6 +19,7 @@ pub struct Plan {
     pub key: TurnKey,
     pub last_seq: u64,
     pub fingerprint: Hash,
+    v1_fingerprint: Hash,
     pub body: Vec<Piece>,
     pub footer: Piece,
 }
@@ -40,6 +41,7 @@ impl Plan {
             recorded: self.recorded.clone(),
             key: self.key,
             fingerprint: self.fingerprint,
+            v1_fingerprint: self.v1_fingerprint,
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }
@@ -93,6 +95,7 @@ impl Plan {
             fingerprint.update((piece.source.end as u64).to_be_bytes());
             fingerprint.update(piece.payload_hash);
         }
+        let v1_fingerprint = fingerprint.clone().finalize().into();
         let recorded = Recorded {
             terminal: seal.terminal,
             origin: output_origin.cloned(),
@@ -106,6 +109,7 @@ impl Plan {
             key: seal.key,
             last_seq: seal.last_seq,
             fingerprint: fingerprint.finalize().into(),
+            v1_fingerprint,
             body,
             footer,
         })

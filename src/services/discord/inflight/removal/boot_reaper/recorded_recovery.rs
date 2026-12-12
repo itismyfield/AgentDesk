@@ -2,20 +2,25 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedState, http_force::herdr_execution,
 };
-use crate::services::tui_o::store::agy_delivery::{PendingJournal, pending_journals};
+use crate::services::tui_o::store::agy_delivery::{JournalScan, PendingJournal, pending_journals};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::OnceCell;
 
 type Execution = (u64, String);
 type SessionRow = ([Option<String>; 4], Value);
 
 #[derive(Debug, Default)]
 struct RecordedBoot {
+    hosted: OnceCell<HostedBoot>,
+    journals: OnceCell<Mutex<JournalScan>>,
+}
+
+#[derive(Debug, Default)]
+struct HostedBoot {
     preserved: Vec<Execution>,
     held: Vec<Execution>,
-    failed: bool,
-    journals: Mutex<Vec<Arc<PendingJournal>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,31 +42,60 @@ fn published(root: &Path, provider: &ProviderKind) -> Option<Arc<RecordedBoot>> 
     map.get(&key).cloned()
 }
 
-fn publish(root: PathBuf, provider: &ProviderKind, boot: RecordedBoot) {
-    let key = (root, provider.as_str().to_owned());
-    let mut map = discovered().lock().unwrap_or_else(|p| p.into_inner());
-    map.insert(key, Arc::new(boot));
+fn agy_boot() -> Option<Arc<RecordedBoot>> {
+    published(&inflight_runtime_root()?, &ProviderKind::Antigravity)
+}
+
+async fn scan() -> Result<Mutex<JournalScan>, String> {
+    let root = crate::config::runtime_root().ok_or("agy store root unavailable")?;
+    tokio::task::spawn_blocking(move || pending_journals(&root))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Mutex::new)
+        .map_err(|error| format!("agy discovery: {error:?}"))
+}
+
+pub fn journal_work() -> bool {
+    agy_boot().is_some_and(|boot| {
+        boot.journals.get().is_none_or(|journals| {
+            !journals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending
+                .is_empty()
+        })
+    })
 }
 
 pub fn recorded_journals() -> Vec<Arc<PendingJournal>> {
-    let Some(boot) =
-        inflight_runtime_root().and_then(|root| published(&root, &ProviderKind::Antigravity))
-    else {
-        return Vec::new();
-    };
-    boot.journals
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
+    agy_boot()
+        .and_then(|boot| {
+            boot.journals.get().map(|journals| {
+                journals
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pending
+                    .clone()
+            })
+        })
+        .unwrap_or_default()
+}
+
+pub async fn refresh_journals() -> Result<Vec<Arc<PendingJournal>>, String> {
+    if let Some(boot) = agy_boot() {
+        boot.journals.get_or_try_init(scan).await?;
+    }
+    Ok(recorded_journals())
 }
 
 pub fn journal_completed(journal: &Arc<PendingJournal>) {
-    if let Some(boot) =
-        inflight_runtime_root().and_then(|root| published(&root, &ProviderKind::Antigravity))
+    if let Some(boot) = agy_boot()
+        && let Some(journals) = boot.journals.get()
     {
-        boot.journals
+        journals
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .pending
             .retain(|item| !Arc::ptr_eq(item, journal));
     }
 }
@@ -75,28 +109,31 @@ pub(in super::super) fn verdict(
         return RecordedVerdict::Existing;
     }
     let boot = published(root, provider);
-    if boot.as_ref().is_some_and(|boot| {
-        boot.journals
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .any(|item| {
-                let key = item.lease.key;
-                key.destination.get() == row.channel_id
-                    && key.id.get() == row.effective_finalizer_turn_id()
-                    && row
-                        .turn_nonce
-                        .as_deref()
-                        .and_then(|value| uuid::Uuid::parse_str(value).ok())
-                        == Some(key.nonce)
-            })
-    }) {
-        return RecordedVerdict::Preserve;
+    if let Some(boot) = &boot {
+        let Some(journals) = boot.journals.get() else {
+            return RecordedVerdict::Hold;
+        };
+        let scan = journals.lock().unwrap_or_else(|e| e.into_inner());
+        let identity = (row.channel_id, row.effective_finalizer_turn_id());
+        if scan.held.contains(&identity) {
+            return RecordedVerdict::Hold;
+        }
+        if scan.pending.iter().any(|item| {
+            let key = item.lease.key;
+            (key.destination.get(), key.id.get()) == identity
+                && row
+                    .turn_nonce
+                    .as_deref()
+                    .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                    == Some(key.nonce)
+        }) {
+            return RecordedVerdict::Preserve;
+        }
     }
     let Some(nonce) = row.hosted_execution_nonce.as_deref() else {
         return RecordedVerdict::Existing;
     };
-    let Some(boot) = boot.filter(|boot| !boot.failed) else {
+    let Some(boot) = boot.as_ref().and_then(|boot| boot.hosted.get()) else {
         return RecordedVerdict::Hold;
     };
     let names = |execution: &Execution| execution.0 == row.channel_id && execution.1 == nonce;
@@ -149,31 +186,29 @@ pub async fn discover_before_reap(
     let Some(root) = inflight_runtime_root() else {
         return Ok(());
     };
-    if *provider != ProviderKind::Antigravity
-        || published(&root, provider).is_some_and(|boot| !boot.failed)
-    {
+    if *provider != ProviderKind::Antigravity {
         return Ok(());
     }
-    match discover(pool, provider).await {
-        Ok(boot) => {
-            publish(root, provider, boot);
-            Ok(())
-        }
-        Err(error) => {
-            let failed = RecordedBoot {
-                failed: true,
-                ..RecordedBoot::default()
-            };
-            publish(root, provider, failed);
-            Err(error)
-        }
-    }
+    let boot = discovered()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry((root, provider.as_str().to_owned()))
+        .or_default()
+        .clone();
+    let (journals, hosted) = tokio::join!(
+        boot.journals.get_or_try_init(scan),
+        boot.hosted
+            .get_or_try_init(|| discover_hosted(pool, provider))
+    );
+    journals?;
+    hosted?;
+    Ok(())
 }
 
-async fn discover(
+async fn discover_hosted(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
-) -> Result<RecordedBoot, String> {
+) -> Result<HostedBoot, String> {
     let node = crate::config::session_hosts::local_node();
     let runtime = crate::config::runtime_root().map(|root| root.display().to_string());
     let local = |record: &HostedExecution| {
@@ -187,16 +222,9 @@ async fn discover(
         .filter_map(|(identity, raw)| herdr_execution(Some(raw), identity))
         .filter(local)
         .collect();
-    let root = crate::config::runtime_root().ok_or("agy store root unavailable")?;
-    tokio::task::spawn_blocking(move || {
-        let pending =
-            pending_journals(&root).map_err(|error| format!("agy discovery: {error:?}"))?;
-        let mut boot = classify(records);
-        boot.journals = Mutex::new(pending.into_iter().map(Arc::new).collect());
-        Ok(boot)
-    })
-    .await
-    .map_err(|error| format!("recorded ACP discovery: {error}"))?
+    tokio::task::spawn_blocking(move || classify(records))
+        .await
+        .map_err(|error| format!("recorded ACP discovery: {error}"))
 }
 
 async fn session_rows(
@@ -250,10 +278,10 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
 }
 
 #[cfg(unix)]
-fn classify(records: Vec<HostedExecution>) -> RecordedBoot {
+fn classify(records: Vec<HostedExecution>) -> HostedBoot {
     use crate::services::agy_acp::relay::Prefix;
     use std::io::ErrorKind::{InvalidData, NotFound};
-    let mut boot = RecordedBoot::default();
+    let mut boot = HostedBoot::default();
     for record in records {
         let Some((destination, log_id, dir)) = relay_source(&record) else {
             continue;
@@ -282,8 +310,8 @@ fn classify(records: Vec<HostedExecution>) -> RecordedBoot {
 }
 
 #[cfg(not(unix))]
-fn classify(_records: Vec<HostedExecution>) -> RecordedBoot {
-    RecordedBoot::default()
+fn classify(_records: Vec<HostedExecution>) -> HostedBoot {
+    HostedBoot::default()
 }
 
 #[cfg(unix)]

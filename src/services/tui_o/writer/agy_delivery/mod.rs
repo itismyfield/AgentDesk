@@ -276,6 +276,11 @@ impl<'a> Replay<'a> {
                 "agy delivery bot differs from saved receipts".into(),
             ));
         }
+        if state.version == 1 && state.ended != Some(Stage::Complete) {
+            return Ok(Progress::Held(
+                "agy v1 journal lacks a sealed source".into(),
+            ));
+        }
         let lease = self.lease;
         match state.ended {
             None => {

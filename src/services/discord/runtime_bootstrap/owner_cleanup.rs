@@ -47,9 +47,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 let tui_o = config
                     .as_ref()
                     .map(|config| crate::services::tui_o::channel_policy::tui_o_of(config));
-                if provider == ProviderKind::Antigravity
-                    && !inflight::removal::recorded_journals().is_empty()
-                {
+                if provider == ProviderKind::Antigravity && inflight::removal::journal_work() {
                     if deliveries
                         .as_ref()
                         .is_none_or(tokio::task::JoinHandle::is_finished)
@@ -203,7 +201,7 @@ fn start_recorded(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    if *provider != ProviderKind::Antigravity || inflight::removal::recorded_journals().is_empty() {
+    if *provider != ProviderKind::Antigravity || !inflight::removal::journal_work() {
         return None;
     }
     let shared = shared.clone();

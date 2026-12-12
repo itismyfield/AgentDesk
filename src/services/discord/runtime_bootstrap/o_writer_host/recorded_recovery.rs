@@ -1,13 +1,19 @@
 use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::output::Scope;
-use crate::services::discord::inflight::removal::{journal_completed, recorded_journals};
+use crate::services::discord::inflight::removal::{journal_completed, refresh_journals};
 use crate::services::discord::outbound::o_writer_io::agy::AgyProjection;
 
 pub(in crate::services::discord::runtime_bootstrap) async fn refresh(shared: &Arc<SharedData>) {
     if shared.provider != ProviderKind::Antigravity {
         return;
     }
-    let pending = recorded_journals();
+    let pending = match refresh_journals().await {
+        Ok(pending) => pending,
+        Err(error) => {
+            tracing::warn!(%error, "agy journal scan held");
+            return;
+        }
+    };
     if pending.is_empty() {
         return;
     }

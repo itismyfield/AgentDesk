@@ -685,5 +685,6 @@ async fn corrupt_canonical_journal_preserves_matching_stale_inflight() {
     assert_eq!(fs::read(path).unwrap(), original);
     assert!(!other.exists());
     assert!(recorded_journals().is_empty());
+    assert!(!journal_work());
     assert_eq!(fs::read(journal).unwrap(), truncated);
 }

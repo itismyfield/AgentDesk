@@ -455,7 +455,7 @@ mod tests {
         let port = gateway(&mock).with_owner_scope(scope.clone());
         turn.prepare(&port).await;
         let resume = async |local: &str| {
-            let pending = pending_journals(root.path()).unwrap();
+            let pending = pending_journals(root.path()).unwrap().pending;
             assert_eq!(pending.len(), 1);
             pending[0]
                 .resume(
@@ -474,7 +474,7 @@ mod tests {
         assert_eq!(mock.requests().len(), 2);
         resume("executor").await.unwrap();
         assert!(turn.complete());
-        assert!(pending_journals(root.path()).unwrap().is_empty());
+        assert!(pending_journals(root.path()).unwrap().pending.is_empty());
         let posted: Vec<_> = mock
             .requests()
             .into_iter()
