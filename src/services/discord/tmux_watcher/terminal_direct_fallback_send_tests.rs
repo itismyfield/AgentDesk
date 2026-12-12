@@ -496,3 +496,77 @@ async fn watcher_terminal_fallback_arms_record_their_census_sites() {
     }
     server.abort();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn placeholder_suppression_body_edits_record_the_w05_census_site() {
+    use crate::services::discord::outbound::raw_output::test_support as recording;
+    use axum::http::{StatusCode, Uri};
+    if recording::isolated(
+        concat!(
+            module_path!(),
+            "::placeholder_suppression_body_edits_record_the_w05_census_site"
+        )
+        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
+    ) {
+        return;
+    }
+    let log = recording::journal().await;
+    let app = Router::new().fallback(axum::routing::any(
+        move |method: Method, uri: Uri| async move {
+            if method == Method::DELETE {
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            let channel = uri
+                .path()
+                .split("/channels/")
+                .nth(1)
+                .and_then(|rest| rest.split('/').next())
+                .and_then(|id| id.parse().ok())
+                .unwrap_or_default();
+            recorded_message(channel)
+        },
+    ));
+    let (http, server) = recording_http(app).await;
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    for (id, decision) in [
+        (
+            6_737_180,
+            PlaceholderSuppressDecision::Preserve {
+                reason: "census",
+                cleaned_body: "partial answer".to_owned(),
+            },
+        ),
+        (
+            6_737_181,
+            PlaceholderSuppressDecision::Edit("partial answer\n\nsuppressed".to_owned()),
+        ),
+    ] {
+        apply_placeholder_suppression(
+            &http,
+            ChannelId::new(id),
+            &shared,
+            &ProviderKind::Claude,
+            "census-w05",
+            Some(MessageId::new(id + 10)),
+            PlaceholderSuppressOrigin::TaskNotificationTerminal,
+            decision,
+            None,
+        )
+        .await;
+        recording::flushed().await;
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|row| row["kind"] == "target" && row["channel"] == id)
+            .collect();
+        assert!(!rows.is_empty(), "{id}: the body edit is journalled");
+        assert!(
+            rows.iter().all(|row| row["op"] == "EDIT"
+                && row["census"]["site"] == "W05"
+                && row["census"]["output_class"] == "LegacyBody"),
+            "{id}: {rows:?}"
+        );
+    }
+    server.abort();
+}
