@@ -531,7 +531,7 @@ async fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_op
         writeln!(transcript, "{row}").unwrap();
     }
 
-    let message = channel.get() + 3;
+    let message = 1_430_000_000_009_054_404;
     let body = "새 턴 입력";
     let key = json!({"identity":{"primary":message,"sources":[{"message_id":message,"queued_generation":1}]},
         "attempt":{"nonce":format!("attempt-{message}"),"provider":"claude","target":target("incarnation-1"),
