@@ -30,27 +30,10 @@ pub(crate) fn status(base_url: &str, health: &Value, sessions: &Value, queue: &V
     let sessions_list = sessions
         .get("sessions")
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    let total_sessions = sessions_list.len();
-    let working_sessions = sessions_list
-        .iter()
-        .filter(|session| {
-            matches!(
-                session.get("status").and_then(Value::as_str),
-                Some("turn_active" | "awaiting_bg" | "working")
-            )
-        })
-        .count();
-    let active_dispatch_sessions = sessions_list
-        .iter()
-        .filter(|session| {
-            !session
-                .get("active_dispatch_id")
-                .unwrap_or(&Value::Null)
-                .is_null()
-        })
-        .count();
+    let (total_sessions, working_sessions, active_dispatch_sessions) =
+        session_tallies(sessions_list);
 
     let queue_entries = queue
         .get("entries")
@@ -122,6 +105,23 @@ fn discord_summary(health: &Value) -> Value {
     })
 }
 
+pub(super) fn session_tallies(sessions: &[Value]) -> (usize, usize, usize) {
+    let mut working = 0;
+    let mut with_active_dispatch = 0;
+    for session in sessions {
+        if matches!(
+            session["status"].as_str(),
+            Some("turn_active" | "awaiting_bg" | "working")
+        ) {
+            working += 1;
+        }
+        if !session["active_dispatch_id"].is_null() {
+            with_active_dispatch += 1;
+        }
+    }
+    (sessions.len(), working, with_active_dispatch)
+}
+
 pub(super) fn count_status(entries: &[Value], status: &str) -> usize {
     entries
         .iter()
@@ -177,7 +177,11 @@ mod tests {
         let sessions = json!({
             "sessions": [
                 {"status": "turn_active", "active_dispatch_id": "d1"},
+                {"status": "awaiting_bg", "active_dispatch_id": ""},
+                {"status": "working"},
                 {"status": "idle", "active_dispatch_id": null},
+                {"active_dispatch_id": 0},
+                {"status": 7, "active_dispatch_id": false},
             ]
         });
         let queue = json!({
@@ -203,9 +207,15 @@ mod tests {
         assert_eq!(out["discord"]["total"], 2);
         assert_eq!(out["discord"]["connected"], json!(["announce"]));
         assert_eq!(out["discord"]["offline"], json!(["cc"]));
-        assert_eq!(out["sessions"]["total"], 2);
-        assert_eq!(out["sessions"]["working"], 1);
-        assert_eq!(out["sessions"]["with_active_dispatch"], 1);
+        let (total, working, with_active_dispatch) =
+            session_tallies(sessions["sessions"].as_array().unwrap());
+        assert_eq!((total, working, with_active_dispatch), (6, 3, 4));
+        assert_eq!(out["sessions"]["total"], total);
+        assert_eq!(out["sessions"]["working"], working);
+        assert_eq!(
+            out["sessions"]["with_active_dispatch"],
+            with_active_dispatch
+        );
         assert_eq!(
             out["queue"],
             json!({
