@@ -173,7 +173,9 @@ impl crate::github::GitHubAdapter for ScriptedGitHub {
         _timeout_context: String,
     ) -> crate::github::GitHubFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            if let Some((entered, release)) = &self.gate {
+            if let Some((entered, release)) = &self.gate
+                && args.iter().any(|arg| arg.starts_with("query="))
+            {
                 entered.notify_one();
                 release.notified().await;
             }
