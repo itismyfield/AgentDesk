@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::human_input::native_source::Episode;
 use crate::services::turn_orchestrator::queued_head::{HeadPhase, v2_types::AttemptRef};
+use SettlementEvent::ImportEvidence;
 
 pub(super) fn legacy(
     namespace: &str,
@@ -53,16 +54,11 @@ fn may_have_sent_suppresses_not_sent_and_preserves_all_source_generations() {
     let mut sibling = record("refused");
     sibling.not_sent = true;
     let mut state = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
-    let batch = SettlementEvent::ImportEvidence(vec![sibling, uncertain.clone()]);
+    let batch = ImportEvidence(vec![sibling, uncertain.clone()]);
     durable(&mut state, batch).unwrap();
     let saved = state.attempt(&id("uncertain")).unwrap();
-    assert_eq!(
-        saved.ticket,
-        Ticket {
-            input: 42,
-            generation: 5
-        }
-    );
+    assert_eq!(saved.ticket.input, 42);
+    assert_eq!(saved.ticket.generation, 5);
     let evidence = saved.attribution.as_ref().unwrap();
     assert_eq!(evidence.identity, uncertain.registration.identity);
     assert_eq!(evidence.owning_episode, uncertain.owning_episode);
@@ -73,12 +69,8 @@ fn may_have_sent_suppresses_not_sent_and_preserves_all_source_generations() {
     ));
     assert!(!state.input_not_sent(42));
     run(&mut state, "uncertain", Command::BindSource(handle(1))).unwrap();
-    run(
-        &mut state,
-        "uncertain",
-        Command::RecordReceipt(receipt(1, 20)),
-    )
-    .unwrap();
+    let claim = Command::RecordReceipt(receipt(1, 20));
+    run(&mut state, "uncertain", claim).unwrap();
     assert_eq!(
         state.provenance(&source(1), ReceiptKind::User, 20),
         Provenance::Attempt(id("uncertain"))
@@ -94,17 +86,13 @@ fn only_exact_pre_key_proof_releases_a_legacy_reservation() {
     let mut refused = record("refused");
     refused.not_sent = true;
     let mut state = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
-    durable(
-        &mut state,
-        SettlementEvent::ImportEvidence(vec![abandoned, refused]),
-    )
-    .unwrap();
+    durable(&mut state, ImportEvidence(vec![abandoned, refused])).unwrap();
     assert!(matches!(
         state.attempt(&id("discard")).unwrap().phase,
         AttemptPhase::Abandoned { .. }
     ));
     assert!(state.input_not_sent(42));
-    durable(&mut state, SettlementEvent::ImportEvidence(vec![reserved])).unwrap();
+    durable(&mut state, ImportEvidence(vec![reserved])).unwrap();
     assert!(matches!(
         state.attempt(&id("reserved")).unwrap().phase,
         AttemptPhase::Keyed { .. }
@@ -117,8 +105,7 @@ fn conflicting_or_unnamed_evidence_blocks_the_whole_candidate() {
     let original = record("same");
     let mut changed = original.clone();
     changed.registration.identity.sources[1].queued_generation += 1;
-    let mut unnamed = record("");
-    unnamed.not_sent = true;
+    let unnamed = record("");
     let mut foreign = record("foreign");
     foreign.pre_key_discard = Some(original.registration.clone());
     let mut contradictory = record("keyed");
@@ -134,7 +121,7 @@ fn conflicting_or_unnamed_evidence_blocks_the_whole_candidate() {
     });
     let mut orphan = record("orphan");
     orphan.cleanup_complete = true;
-    for conflict in [
+    let conflicts = [
         changed,
         unnamed,
         foreign,
@@ -142,9 +129,10 @@ fn conflicting_or_unnamed_evidence_blocks_the_whole_candidate() {
         unknown,
         synthetic,
         orphan,
-    ] {
+    ];
+    for conflict in conflicts {
         let mut state = ChannelSettlement::new(CHANNEL, EPOCH, Budget::default());
-        let batch = SettlementEvent::ImportEvidence(vec![original.clone(), conflict]);
+        let batch = ImportEvidence(vec![original.clone(), conflict]);
         assert_eq!(state.apply(EPOCH, batch), Err(Refusal::ImportBlocked));
         assert!(state.attempt(&id("same")).is_none());
         assert_eq!(plan(&mut state, "same", 42, 1), Ok(Some(1)));
@@ -170,18 +158,14 @@ fn verified_cleanup_keeps_exclusive_receipt_and_input_ownership() {
     duplicate.registration.identity.primary = 9;
     duplicate.registration.identity.sources[0].message_id = 9;
     duplicate.owning_episode = None;
-    let conflict = SettlementEvent::ImportEvidence(vec![settled.clone(), duplicate]);
+    let conflict = ImportEvidence(vec![settled.clone(), duplicate]);
     assert_eq!(state.apply(EPOCH, conflict), Err(Refusal::ImportBlocked));
     assert_eq!(
         state.provenance(&source(1), ReceiptKind::User, 20),
         Provenance::Unknown
     );
     let unresolved = record("same-frame");
-    durable(
-        &mut state,
-        SettlementEvent::ImportEvidence(vec![settled, unresolved]),
-    )
-    .unwrap();
+    durable(&mut state, ImportEvidence(vec![settled, unresolved])).unwrap();
     let phase = &state.attempt(&id("owner")).unwrap().phase;
     assert!(matches!(phase, AttemptPhase::CleanupDone { .. }));
     assert_eq!(phase.outcome(), Some(outcome));

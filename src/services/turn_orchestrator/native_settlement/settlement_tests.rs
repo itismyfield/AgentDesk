@@ -938,25 +938,19 @@ mod store {
             key: old.attempt.nonce,
         };
         let attempt = reopened.settlement().attempt(&prior).unwrap();
-        assert_eq!(
-            attempt.phase,
-            AttemptPhase::Keyed {
-                source: None,
-                frame
-            }
-        );
-        assert_eq!(
-            attempt.attribution.as_ref().unwrap().identity,
-            fresh.identity
-        );
+        let expected = AttemptPhase::Keyed {
+            source: None,
+            frame,
+        };
+        assert_eq!(attempt.phase, expected);
+        let attribution = attempt.attribution.as_ref().unwrap();
+        assert_eq!(attribution.identity, fresh.identity);
         let epoch = reopened.settlement().epoch();
-        let keys = AtomicUsize::new(0);
+        let mut keys = 0;
         let result = reopened
-            .with_first_key(epoch, &mailbox, &fresh, &original, |_, _, _| {
-                keys.fetch_add(1, Ordering::SeqCst);
-            })
+            .with_first_key(epoch, &mailbox, &fresh, &original, |_, _, _| keys += 1)
             .await;
-        assert_eq!(keys.load(Ordering::SeqCst), 0);
+        assert_eq!(keys, 0);
         assert_eq!(result, Err(StoreError::Refused(Refusal::KeyAlreadyIssued)));
     }
 
