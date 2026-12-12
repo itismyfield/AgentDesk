@@ -7,8 +7,8 @@ import sys
 
 from nextest_removal import parse_justifications
 from rust_test_relocations import RELOCATIONS, parse_relocations
-from rust_test_sources import WAIT_ALLOWLIST, parse_wait_allowlist
 from source_guard_rows import parse_source_guard_rows
+from wait_allow_entries import LIST as WAIT_ALLOWLIST, parse_merge_rows
 
 
 REASONS = "scripts/ci/test-removal-justifications.txt"
@@ -32,8 +32,7 @@ def parse(path: str, text: str, source: str) -> dict:
             keys = [before[0::2] for before, _ in parse_relocations(text)]
             return dict(zip(keys, data_lines(text), strict=True))
         if path == WAIT_ALLOWLIST:
-            keys, findings = parse_wait_allowlist(text)
-            rows = dict(zip(keys, data_lines(text), strict=True))
+            rows, findings = parse_merge_rows(text)
         elif path == SOURCE_GUARDS:
             rows, findings = parse_source_guard_rows(text, source)
         else:

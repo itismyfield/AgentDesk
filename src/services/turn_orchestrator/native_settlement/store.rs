@@ -19,6 +19,7 @@ static OPEN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default)
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
     InvalidNamespace,
+    Reservation(String),
     ForeignRoot,
     PredecessorLive,
     Unreadable(String),
@@ -48,12 +49,15 @@ impl Drop for Slot {
     }
 }
 
-type Worker = JoinHandle<Result<FlushStatus, String>>;
+struct Worker {
+    thread: JoinHandle<Result<FlushStatus, String>>,
+    done: tokio::sync::oneshot::Receiver<()>,
+}
 
 pub struct ChannelStore {
     _root: OwnedRuntimeRoot,
     runtime: PathBuf,
-    namespace: String,
+    pub(super) namespace: String,
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
     size: usize,
@@ -68,10 +72,13 @@ impl ChannelStore {
         channel: u64,
         budget: Budget,
     ) -> Result<Self, StoreError> {
-        let named = namespace
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        if namespace.is_empty() || !named {
+        let named = namespace.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        });
+        if !named || namespace.matches('/').count() > 1 {
             return Err(StoreError::InvalidNamespace);
         }
         let runtime = runtime_root
@@ -81,7 +88,9 @@ impl ChannelStore {
             return Err(StoreError::ForeignRoot);
         }
         let dir = runtime.join("runtime/native-settlement");
-        let path = dir.join(namespace).join(format!("{channel}.json"));
+        let path = dir
+            .join(namespace.replace('/', "~"))
+            .join(format!("{channel}.json"));
         let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
         if !open.insert(path.clone()) {
             return Err(StoreError::PredecessorLive);
@@ -132,11 +141,33 @@ impl ChannelStore {
         Err(refused)
     }
 
+    pub(super) async fn commit_new(
+        &mut self,
+        epoch: u64,
+        event: SettlementEvent,
+    ) -> Result<(), StoreError> {
+        let revision = self
+            .apply(epoch, event)?
+            .ok_or(StoreError::Refused(Refusal::AttemptExists))?;
+        if let Some((_, _, worker)) = &mut self.flight {
+            let _ = (&mut worker.done).await;
+        }
+        if self.wait_commit()? != Some(revision)
+            || self.settlement.revision() != revision
+            || self.settlement.epoch() != epoch
+        {
+            return Err(StoreError::Unconfirmed(
+                "stale commit acknowledgement".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn wait_commit(&mut self) -> Result<Option<u64>, StoreError> {
         let Some((revision, len, worker)) = self.flight.take() else {
             return Ok(None);
         };
-        let Ok(written) = worker.join() else {
+        let Ok(written) = worker.thread.join() else {
             return Err(StoreError::Unconfirmed("store worker panicked".into()));
         };
         let result = confirmed(written);
@@ -155,16 +186,22 @@ impl ChannelStore {
 impl Drop for ChannelStore {
     fn drop(&mut self) {
         if let Some((_, _, worker)) = self.flight.take() {
-            let _ = worker.join();
+            let _ = worker.thread.join();
         }
     }
 }
 
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
-    std::thread::Builder::new()
+    let (ready, done) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new()
         .name("native-settlement-io".into())
-        .spawn(move || write(&root, &path, &bytes))
-        .map_err(|error| error.to_string())
+        .spawn(move || {
+            let result = write(&root, &path, &bytes);
+            let _ = ready.send(());
+            result
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(Worker { thread, done })
 }
 
 fn write(root: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
@@ -175,7 +212,10 @@ fn write(root: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
 fn confirmed(written: Result<FlushStatus, String>) -> Result<(), StoreError> {
     match written {
         Ok(FlushStatus::SyncFailed { error, .. }) => Err(StoreError::Unconfirmed(error)),
-        Ok(_) => Ok(()),
+        Ok(FlushStatus::UnflushedPlatform) => {
+            Err(StoreError::Unconfirmed("directory sync unsupported".into()))
+        }
+        Ok(FlushStatus::Flushed) => Ok(()),
         Err(error) => Err(StoreError::PublishFailed(error)),
     }
 }
