@@ -38,6 +38,22 @@ USER_FEATURE_MAP_INPUTS = (
     "*.py",
     "*.rs",
 )
+RUST_SCAN_INPUTS = (
+    "src/**",
+    "Cargo.toml",
+    "scripts/rust_lex.py",
+    "scripts/rust_cfg.py",
+    "scripts/rust_production.py",
+    "scripts/generate_inventory_docs.py",
+    "scripts/registration_fragments.py",
+    "scripts/skip_pin_registry.py",
+    "scripts/test_only_module_skip_pin.py",
+    "scripts/test_only_module_skip_pin_paths.py",
+    "scripts/test_only_module_skip_pin.d/**",
+    "scripts/check_durable_frontier_writer_call_sites.py",
+    "scripts/check_intake_outbox_done_writer_call_sites.py",
+    "scripts/ci/rust_test_sources.py",
+)
 
 INPUT_GROUPS = {"@script-tests": SCRIPT_TEST_INPUTS, "@user-feature-map": USER_FEATURE_MAP_INPUTS}
 CHECKS_DIR = Path(__file__).resolve().parent / "checks.d"
@@ -56,6 +72,100 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
 
 
 SELF_TEST_INPUTS = declared_self_tests()
+
+SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
+    "hrot transition sender surface": (
+        "scripts/check_hrot_sender_surface.py",
+        "scripts/check_o_shadow_write_zero.py",
+        "tests/test_hrot_sender_surface.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Destructive call-site per-file ratchet (#5071 T3-A4)": (
+        "scripts/check_destructive_call_site_ratchet.py",
+        "scripts/destructive_call_site_baseline.json",
+        "tests/test_destructive_call_site_ratchet.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Durable frontier writer per-file call-site allowlist (#5071)": (
+        "scripts/check_durable_frontier_writer_call_sites.py",
+        "tests/test_durable_frontier_writer_call_sites.py",
+        "tests/test_durable_frontier_writer_cfg_carriers.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Input thread mapping census": (
+        "scripts/test_input_mapping_census.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Dependency crate test-only cfg ratchet": (
+        "scripts/check_crate_cfg_test.py",
+        "scripts/crate_cfg_test_baseline.txt",
+        "scripts/crate_split/cfg_test_attach.tsv",
+        "scripts/crate_split/extract_cfg_test_attach.py",
+        "tests/test_crate_cfg_test.py",
+        "tests/fixtures/herdr_writer/**",
+        "crates/**",
+        *RUST_SCAN_INPUTS,
+    ),
+    "TUI O writer census: Legacy send sites and cutover gates": (
+        "scripts/check_tui_o_writer_census.py",
+        "scripts/tui_o_body_probes.json",
+        "tests/fixtures/legacy_body_census_evidence.json",
+        "tests/test_check_tui_o_writer_census.py",
+        "tests/test_tui_o_body_probes_7651.py",
+        "tests/test_terminal_notice_census.py",
+        "tests/test_retired_panel_boot_wiring.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Config snapshot disk-reader zero guard": (
+        "scripts/check_config_snapshot_readers.py",
+        "scripts/config_snapshot_reader_exceptions.json",
+        "scripts/check_writer_gate_ci_wiring.py",
+        "tests/test_config_snapshot_readers.py",
+        "tests/**.rs",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Dormant boot retirement census": (
+        "scripts/check_legacy_supervision_census.py",
+        "scripts/prepare_gate_review.py",
+        "tests/test_check_legacy_supervision_census.py",
+        "tests/test_registration_fragments.py",
+        "tests/test_skip_pin_fragments.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Intake-outbox done writer per-file call-site allowlist (#5071 T2)": (
+        "scripts/check_intake_outbox_done_writer_call_sites.py",
+        "scripts/audit_maintainability/**",
+        "scripts/ci/pg_self_exec.py",
+        "scripts/ci/pg_test_classifier.py",
+        "scripts/ci/workspace_deps.py",
+        "tests/test_intake_outbox_done_writer_call_sites.py",
+        "tests/test_rust_lex.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Run-owner raw owner-write allowlist": (
+        "scripts/check_run_owner_raw_writer_call_sites.py",
+        "tests/test_check_run_owner_raw_writer_call_sites.py",
+        "policies/**",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Rust test source wiring and PG classification": (
+        "scripts/ci/rust_test_sources.py",
+        "scripts/ci/pg_test_classifier.py",
+        "scripts/ci/pg_self_exec.py",
+        "scripts/ci/workspace_deps.py",
+        "scripts/ci/test_wait_allowlist.txt",
+        "scripts/ci/test_wait_allowlist.d/**",
+        "scripts/ci/wait_allow_entries.py",
+        "tests/**.rs",
+        "crates/**",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Process-global Mutex<()> poison-recovery gate (#5185)": (
+        "scripts/check_test_mutex_poison_recovery.py",
+        "tests/test_check_test_mutex_poison_recovery.py",
+        "src/**",
+    ),
+}
 
 
 def changed_files(env: Mapping[str, str]) -> list[str] | None:
@@ -81,7 +191,7 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
     if paths is None:
         return {}
     skipped = {}
-    for title, inputs in SELF_TEST_INPUTS.items():
+    for title, inputs in (SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS).items():
         all_inputs = COMMON_INPUTS + inputs
         if not any(fnmatchcase(path, pattern) for path in paths for pattern in all_inputs):
             skipped[title] = all_inputs

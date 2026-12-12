@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import copy
+import functools
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -39,10 +41,24 @@ def empty_counts() -> dict[str, dict[str, int]]:
     return {category: {} for category in ratchet.CATEGORIES}
 
 
+@functools.lru_cache(maxsize=None)
+def scan_baseline_listed_files() -> tuple[dict[str, dict[str, int]], dict[str, int]]:
+    baseline, _payload = ratchet.load_baseline(ROOT / ratchet.BASELINE_PATH)
+    listed = set(ratchet.MANAGED_TMUX_KILL_ALLOWED)
+    for category in ("registry_remove", *ratchet.FENCE_PAIR, *ratchet.WARRANT_PAIR):
+        listed.update(baseline.get(category, {}))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for rel in listed:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, root / rel)
+        return ratchet.scan(root)
+
+
 class SourceContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.actual, cls.registry_subcounts = ratchet.scan(ROOT)
+        cls.actual, cls.registry_subcounts = scan_baseline_listed_files()
         cls.baseline, cls.payload = ratchet.load_baseline(ROOT / ratchet.BASELINE_PATH)
 
     def test_input_executors_have_no_direct_tmux_primitive_calls(self) -> None:
@@ -581,7 +597,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
 
     def test_stale_sweep_consumers_are_inside_the_warrant_pairing_gate(self) -> None:
         rel = "src/services/stale_turn_reconciler.rs"
-        actual, _subcounts = ratchet.scan(ROOT)
+        actual, _subcounts = scan_baseline_listed_files()
         self.assertEqual(actual["structural_candidate_apply"].get(rel), 1)
         self.assertEqual(actual["destructive_warrant_bind"].get(rel), 1)
         production = ratchet.RUST_LEXER._production_text(ROOT / rel)
@@ -998,7 +1014,7 @@ class ManagedTmuxKillTests(unittest.TestCase):
                 self.assertIn(f"{self.CATEGORY}: {rel} has 1x", stderr.getvalue())
 
     def test_current_tree_contains_only_the_three_non_managed_calls(self) -> None:
-        actual, subcounts = ratchet.scan(ROOT)
+        actual, _subcounts = scan_baseline_listed_files()
         self.assertEqual(actual[self.CATEGORY], {
             "src/cli/dcserver.rs": 1,
             "src/server/routes/provider_auth_profiles.rs": 2,
