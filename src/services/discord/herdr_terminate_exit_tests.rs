@@ -214,3 +214,140 @@ fn clear_root_replaced_retires_without_close_pg() {
         db.drop().await;
     });
 }
+
+#[test]
+fn terminate_dedupe_mirror_drops_only_the_proven_execution_pg() {
+    use crate::server::routes::herdr_terminate_test_app;
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::discord::herdr_terminate::probe_after_settlement;
+    use crate::services::discord::herdr_terminate::route_tests::{JSON, LOOPBACK, body, post};
+    use crate::services::discord::tui_prompt_relay::poll_claude_owner_for_test;
+    use crate::services::session_host::session_temp_path;
+    use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding, binding_events};
+
+    const LOGICAL: &str = "AgentDesk-claude-retire-mirror";
+    const NEXT: &str = "next-execution";
+    if !herdr::is_child() {
+        let path = concat!(
+            module_path!(),
+            "::terminate_dedupe_mirror_drops_only_the_proven_execution_pg"
+        );
+        for phase in ["retired", "successor", "unproven"] {
+            let home = tempfile::tempdir().unwrap();
+            let output = herdr::child_command(path, CHANNEL, home.path())
+                .env(PHASE, phase)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{phase}: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return;
+    }
+    let phase = std::env::var(PHASE).unwrap();
+    let rig = herdr::P11TerminationRig::boot(CHANNEL);
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let events = root.path().to_owned();
+    let install = rig.thread_installer();
+    let setup = move || {
+        install();
+        binding_events::set_test_root(Some(&events));
+    };
+    setup();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(setup)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (db, pool) = crate::services::discord::host_defer_gate::tests::postgres().await;
+            let (shared, registry) =
+                crate::services::discord::host_teardown_fixture_test_host::runtime(&pool).await;
+            let key = format!("claude/{}/{}:{LOGICAL}", shared.token_hash, herdr::NODE);
+            let _switches = rig
+                .bind(&pool, &shared.token_hash, &key, herdr::HostedState::Bound)
+                .await;
+            let binding = |session: &str| {
+                let path = root.path().join(format!("{session}.jsonl"));
+                std::fs::write(&path, b"").unwrap();
+                TuiRuntimeBinding {
+                    runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                    output_path: path.display().to_string(),
+                    session_id: Some(session.into()),
+                    relay_output_path: None,
+                    input_fifo_path: None,
+                    last_offset: 0,
+                    relay_last_offset: None,
+                }
+            };
+            let original = binding("original");
+            let marker = session_temp_path(LOGICAL, "spawn_nonce");
+            std::fs::write(&marker, herdr::EXECUTION).unwrap();
+            dedupe::install_herdr_execution(LOGICAL, herdr::EXECUTION);
+            if phase != "unproven" {
+                dedupe::register_tmux_channel(LOGICAL, CHANNEL);
+            }
+            dedupe::register_tmux_runtime_binding(LOGICAL, original.clone());
+            dedupe::register_tmux_channel(LOGICAL, CHANNEL);
+            dedupe::admit_herdr_execution(LOGICAL, herdr::EXECUTION);
+            assert_eq!(
+                dedupe::owner_channel_for_tmux_session(LOGICAL),
+                Some(CHANNEL)
+            );
+            assert_eq!(
+                dedupe::runtime_binding_for_tmux_session(LOGICAL).as_ref(),
+                Some(&original)
+            );
+            let events = binding_events::records_strict(CHANNEL).unwrap().unwrap();
+            assert_eq!(events.is_empty(), phase == "unproven");
+            assert_eq!(
+                events
+                    .last()
+                    .and_then(|event| event.execution_nonce.as_deref()),
+                (phase != "unproven").then_some(herdr::EXECUTION)
+            );
+            let expected = match phase.as_str() {
+                "successor" => {
+                    let next = binding("next");
+                    let publish = next.clone();
+                    probe_after_settlement(Box::new(move || {
+                        Box::pin(async move {
+                            dedupe::install_herdr_execution(LOGICAL, NEXT);
+                            std::fs::write(marker, NEXT).unwrap();
+                            dedupe::register_tmux_runtime_binding(LOGICAL, publish);
+                            dedupe::admit_herdr_execution(LOGICAL, NEXT);
+                        })
+                    }));
+                    Some(next)
+                }
+                "unproven" => Some(original),
+                _ => None,
+            };
+            let app = herdr_terminate_test_app(None, Some(registry), Some(pool.clone()));
+            let (status, reply) =
+                post(&app, LOOPBACK, &[JSON], &body(&key, herdr::EXECUTION)).await;
+            assert_eq!(status, axum::http::StatusCode::OK, "{reply}");
+            assert_eq!(reply["result"], "retired");
+            assert_eq!(
+                shared.tmux_watchers.owner_channel_for_tmux_session(LOGICAL),
+                None
+            );
+            if expected.is_none() {
+                let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
+                    assert_eq!(poll_claude_owner_for_test(&shared, LOGICAL), None);
+                });
+                assert_eq!(logs.matches("dropping (drift alert)").count(), 0, "{logs}");
+            }
+            assert_eq!(
+                dedupe::owner_channel_for_tmux_session(LOGICAL),
+                expected.as_ref().map(|_| CHANNEL)
+            );
+            assert_eq!(dedupe::runtime_binding_for_tmux_session(LOGICAL), expected);
+            drop(app);
+            pool.close().await;
+            db.drop().await;
+        });
+}

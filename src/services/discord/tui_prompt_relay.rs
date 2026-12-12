@@ -699,6 +699,19 @@ fn owner_channel_for_prompt(
     )
 }
 
+#[cfg(all(test, unix))]
+pub(super) fn poll_claude_owner_for_test(
+    shared: &Arc<SharedData>,
+    logical: &str,
+) -> Option<ChannelId> {
+    owner_channel_for_tmux_session(
+        shared,
+        &ProviderKind::Claude,
+        logical,
+        RelayEmissionKind::Poll,
+    )
+}
+
 /// Tmux and poll owners require the watcher registry. Herdr prompts may use a dedupe
 /// candidate approved by the boot configuration because their watcher can be absent.
 fn owner_channel_for_tmux_session(
