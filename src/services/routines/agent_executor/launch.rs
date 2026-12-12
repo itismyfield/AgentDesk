@@ -259,14 +259,13 @@ impl RoutineAgentExecutor {
             metadata["model"] = json!(model);
             result_json["model"] = json!(model);
         }
-        let metadata = Some(metadata);
         let process = execution_mode == execution::AgentExecutionMode::Process;
         let channel_name_hint = dm_user_id_num.is_none().then(|| primary_channel.clone());
         let tmux_session_label = (dm_user_id_num.is_none() || process)
             .then(|| execution_mode.session_label(claimed, agent_id, &turn_id));
         // The owner keeps what the legacy start resolves here, so its turn resolves the same way.
         let mut planned = result_json.clone();
-        planned["metadata"] = json!(metadata);
+        planned["metadata"] = metadata.clone();
         // A DM start is given the user's `dm-<user>` channel as its hint, as the DM start below is.
         let dm_hint = dm_user_id_num.map(|user| format!("dm-{user}"));
         planned["channel_name_hint"] = json!(dm_hint.or(channel_name_hint.clone()));
@@ -276,9 +275,16 @@ impl RoutineAgentExecutor {
             execution_mode,
             ..start
         };
-        if let Some(started) = owner_input::custody::owned(self, store, &start, &planned).await? {
+        let policy = store.delivery_policy(&claimed.run_id).await?;
+        if let Some(started) =
+            owner_input::custody::owned(self, store, &start, &planned, policy).await?
+        {
             return Ok(started);
         }
+        if let Some(expiry) = policy.1 {
+            metadata["routine_expires_at_ms"] = json!(expiry.timestamp_millis());
+        }
+        let metadata = Some(metadata);
         let updated = store
             .mark_agent_turn_started(
                 &claimed.run_id,

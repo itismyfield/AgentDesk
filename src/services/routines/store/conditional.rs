@@ -91,8 +91,8 @@ impl RoutineStore {
         let checkpoint = checkpoint::with_engine_state(payload, state);
         sqlx::query(
             "UPDATE routines SET checkpoint = $2,
-               status = CASE WHEN $3 THEN 'paused' ELSE status END,
-               pause_reason = CASE WHEN $3 THEN 'once_completed' ELSE pause_reason END,
+               status = CASE WHEN $3 AND status <> 'detached' THEN 'paused' ELSE status END,
+               pause_reason = CASE WHEN $3 AND status <> 'detached' THEN 'once_completed' ELSE pause_reason END,
                updated_at = NOW() WHERE id = $1",
         )
         .bind(routine_id)

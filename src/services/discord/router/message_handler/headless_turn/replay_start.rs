@@ -70,6 +70,11 @@ impl Request<'_> {
     ) -> Result<Option<super::super::provider_dispatch::AgyForeground>, HeadlessTurnStartError>
     {
         use super::super::provider_dispatch::AgyForeground;
+        use crate::services::routines::RoutineAgentExecutor;
+        if let Err(error) = RoutineAgentExecutor::check_start_deadline(self.metadata) {
+            unwind_unstarted_turn(self.shared, self.channel, cancel).await;
+            return Err(error);
+        }
         AgyForeground::stamp_http(state);
         let created = crate::services::discord::inflight::save_inflight_state_create_new(state);
         let saved = super::super::foreign_row::admit_headless(

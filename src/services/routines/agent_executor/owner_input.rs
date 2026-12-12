@@ -172,11 +172,8 @@ pub(super) mod custody {
         store: &RoutineStore,
         start: &start_deferral::PendingAgentStart<'_>,
         planned: &Value,
+        (bounded, expiry): (bool, Option<DateTime<Utc>>),
     ) -> Result<Option<StartedAgentTurn>> {
-        let (bounded, expiry) = store.delivery_policy(&start.claimed.run_id).await?;
-        if expiry.is_some_and(|end| crate::services::routines::check_window::now() >= end) {
-            return Err(start_deferral::ConditionalExpired.into());
-        }
         let field = |name: &str| (planned[name].as_str()).ok_or_else(|| anyhow!("{name} missing"));
         let (provider, turn_id) = (field("provider")?, field("turn_id")?);
         let channel = field("channel_id")?.parse::<u64>()?;
@@ -193,6 +190,7 @@ pub(super) mod custody {
         let mut planned = planned.clone();
         if bounded {
             settlement::pin_delivery_deadline(executor, start.claimed, &mut planned, expiry);
+            RoutineAgentExecutor::check_start_deadline(Some(&planned))?;
         }
         let started = self::start(store, start, &handle, original, &namespace, planned);
         let started = started.await?;

@@ -41,6 +41,10 @@ pub(super) async fn scripted_start(
         "channel_id":channel,"parent_channel_id":channel,"discord_thread_id":claimed.discord_thread_id,"dm_user_id":start.dm_user_id,
         "is_dm":start.dm_user_id.is_some(),"prompt":start.prompt,"checkpoint":start.checkpoint,
         "next_due_at":start.next_due_at,"script_ref":claimed.script_ref,"fresh_context_guaranteed":false});
-    let owned = owner_input::custody::owned(executor, store, start, &planned).await;
+    let policy = match store.delivery_policy(&claimed.run_id).await {
+        Ok(policy) => policy,
+        Err(error) => return Some(Err(error)),
+    };
+    let owned = owner_input::custody::owned(executor, store, start, &planned, policy).await;
     Some(owned.and_then(|started| started.ok_or_else(|| anyhow!("owner left the start"))))
 }

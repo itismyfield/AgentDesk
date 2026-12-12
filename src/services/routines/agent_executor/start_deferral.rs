@@ -99,7 +99,7 @@ pub(crate) fn classify_headless_start_error(
 pub(super) fn headless_start_error(agent_id: &str, error: HeadlessTurnStartError) -> anyhow::Error {
     classified_start_error(
         format!("start routine agent turn for {agent_id}: {error}"),
-        &error,
+        error,
     )
 }
 
@@ -111,14 +111,14 @@ pub(super) fn dm_reservation_error(
 ) -> anyhow::Error {
     classified_start_error(
         format!("reserve routine agent DM turn for {agent_id} and user {dm_user_id}: {error}"),
-        &error,
+        error,
     )
 }
 
-fn classified_start_error(message: String, error: &HeadlessTurnStartError) -> anyhow::Error {
-    match classify_headless_start_error(error) {
+fn classified_start_error(message: String, error: HeadlessTurnStartError) -> anyhow::Error {
+    match classify_headless_start_error(&error) {
         Some(kind) => TransientStartError { kind, message }.into(),
-        None => anyhow!(message),
+        None => anyhow::Error::new(error).context(message),
     }
 }
 
@@ -189,9 +189,7 @@ pub(super) enum StartFailure {
     },
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("routine condition expired before turn start")]
-pub(super) struct ConditionalExpired;
+const EXPIRED: &str = "routine condition expired before turn start";
 
 impl StartFailure {
     /// A transient error gets here only after its deferral window closed.
@@ -200,7 +198,9 @@ impl StartFailure {
             status: "thread_unavailable",
             thread: Some(why),
         };
-        if error.is::<ConditionalExpired>() {
+        if let Some(HeadlessTurnStartError::InvalidTarget(reason)) = error.downcast_ref()
+            && reason == EXPIRED
+        {
             return Self::Final {
                 status: "expired",
                 thread: None,
@@ -291,6 +291,15 @@ pub(super) struct PendingAgentStart<'a> {
 }
 
 impl RoutineAgentExecutor {
+    pub fn check_start_deadline(metadata: Option<&Value>) -> Result<(), HeadlessTurnStartError> {
+        if let Some(end) = metadata.and_then(|m| m["routine_expires_at_ms"].as_i64())
+            && crate::services::routines::check_window::now().timestamp_millis() >= end
+        {
+            return Err(HeadlessTurnStartError::InvalidTarget(EXPIRED.into()));
+        }
+        Ok(())
+    }
+
     /// Parks the run as `deferred(<reason>)` when `error` is transient and the window is open;
     /// `None` leaves the error to [`StartFailure`].
     pub(super) async fn defer_transient_start(
