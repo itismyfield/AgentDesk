@@ -347,7 +347,7 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
       - name: Upload nextest plan
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -367,7 +367,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -486,7 +486,7 @@ jobs:
       - name: Upload worker results
         if: always()
         timeout-minutes: 10
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nextest-result
@@ -531,7 +531,7 @@ jobs:
       - name: Upload census execution evidence
         if: ${{ steps.audit.outputs.census_evidence_dir != '' }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: legacy-body-census-test-evidence-${{ github.run_attempt }}
           path: ${{ steps.audit.outputs.census_evidence_dir }}
@@ -886,7 +886,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory

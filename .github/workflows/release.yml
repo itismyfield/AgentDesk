@@ -84,7 +84,7 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
       - name: Verify and build shared dashboard
         run: bash scripts/verify-dashboard.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-dashboard
           path: dashboard/dist/
@@ -179,7 +179,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then binary="$binary.exe"; fi
           "$binary" --version
           python scripts/verify_release_artifacts.py dist --commit "$GITHUB_SHA" --version "$RELEASE_VERSION" --target "$RELEASE_TARGET" --profile release-fast
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: agentdesk-${{ matrix.target }}
           path: |

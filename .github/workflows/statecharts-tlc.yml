@@ -102,7 +102,7 @@ jobs:
 
       - name: Upload shard timings and coverage
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: statecharts-tlc-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/tlc-${{ matrix.shard }}.json
