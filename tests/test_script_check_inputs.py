@@ -371,6 +371,10 @@ class ScriptCheckInputSelection(unittest.TestCase):
         calls = [line.strip() for line in blocks[0].split("\nfi", 1)[0].splitlines()[1:]
                  if line.startswith('"$PYTHON"')]
         self.assertEqual(calls.count('"$PYTHON" scripts/check_tui_o_writer_census.py'), 1)
+        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_tui_o_writer_census'), 1)
+        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_terminal_notice_census'), 1)
+        self.assertEqual(aggregate.count("Legacy restart replay activation validator (#5925)"), 0)
+        self.assertEqual(aggregate.count("p5925_activation"), 0)
         self.assertEqual([call for call in calls if "legacy_body_gate" in call], [])
 
     def test_isolated_guards_execute_real_declarations_without_rust_tools(self) -> None:

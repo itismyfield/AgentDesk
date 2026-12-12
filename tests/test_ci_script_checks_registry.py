@@ -89,7 +89,6 @@ SPLIT_INVENTORY = (
     ('contracts', 'Scratch file guard'),
     ('contracts', 'Path integrity check'),
     ('contracts', 'Portable deployable path lint'),
-    ('contracts', 'Legacy restart replay activation validator (#5925)'),
     ('contracts', 'PG tunnel supervisor tests'),
     ('contracts', 'Session anchor CLI tests'),
     ('contracts2', 'Build token serialization tests (#5663)'),
