@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -66,17 +67,9 @@ def run_production(repo, **overrides):
                           cwd=repo.root, env=env, capture_output=True, text=True)
 
 
-class MergeRepo:
+class _GitRepo:
     def __init__(self, root: Path):
         self.root = root
-        self.git("init", "-q", "-b", "ours")
-        self.git("config", "user.email", "fixture@example.invalid")
-        self.git("config", "user.name", "List merge fixture")
-        self.git("config", "commit.gpgsign", "false")
-        self.write(".gitattributes", "".join(f"{p} merge=union\n" for p in FILES))
-        for path, text in SEED.items():
-            self.write(path, text)
-        self.base = self.commit("base")
 
     def git(self, *args, check=True):
         result = subprocess.run(["git", "-C", str(self.root), *args], text=True,
@@ -94,6 +87,29 @@ class MergeRepo:
         self.git("add", ".")
         self.git("commit", "-qm", message, "--allow-empty")
         return self.git("rev-parse", "HEAD").stdout.strip()
+
+
+@functools.cache
+def _base_repo():
+    tmp = tempfile.TemporaryDirectory(prefix="list-base-")
+    unittest.addModuleCleanup(tmp.cleanup)
+    unittest.addModuleCleanup(_base_repo.cache_clear)
+    seed = _GitRepo(Path(tmp.name))
+    seed.git("init", "-q", "-b", "ours")
+    seed.git("config", "user.email", "fixture@example.invalid")
+    seed.git("config", "user.name", "List merge fixture")
+    seed.git("config", "commit.gpgsign", "false")
+    seed.write(".gitattributes", "".join(f"{p} merge=union\n" for p in FILES))
+    for path, text in SEED.items():
+        seed.write(path, text)
+    return seed.root, seed.commit("base")
+
+
+class MergeRepo(_GitRepo):
+    def __init__(self, root: Path):
+        super().__init__(root)
+        template, self.base = _base_repo()
+        shutil.copytree(template, root, dirs_exist_ok=True)
 
     def merge(self, ours=None, theirs=None):
         for path, text in (ours or {}).items():
@@ -393,6 +409,27 @@ class SourceRelocationTest(unittest.TestCase):
 
 
 class RequiredListGuardWiringTest(unittest.TestCase):
+    def test_merge_repos_share_only_the_initial_commit_id(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                left = MergeRepo(Path(first))
+                right = MergeRepo(Path(second))
+            self.assertLessEqual(sum("init" in call.args[0] for call in run.call_args_list), 1)
+            self.assertEqual(left.base, right.base)
+            left.git("checkout", "-qb", "theirs")
+            left.write(REASONS, "staged\n")
+            left.git("add", REASONS)
+            left.write(REASONS, "unstaged\n")
+            self.assertEqual(right.git("rev-parse", "HEAD").stdout.strip(), right.base)
+            self.assertEqual(right.git("status", "--porcelain", "-b").stdout, "## ours\n")
+            for path, text in SEED.items():
+                self.assertEqual((right.root / path).read_text(), text)
+            right.merge(fixture_state("ours"), fixture_state("theirs"))
+            self.assertEqual(right.merged.returncode, 0, right.merged.stderr)
+            self.assertIn("changed", (right.root / REASONS).read_text())
+            self.assertEqual(left.git("show", f":{REASONS}").stdout, "staged\n")
+            self.assertEqual((left.root / REASONS).read_text(), "unstaged\n")
+
     def test_union_is_checked_by_required_job_on_all_paths(self):
         attributes = subprocess.check_output(["git", "check-attr", "merge", "--", *FILES],
                                              cwd=ROOT, text=True).splitlines()
