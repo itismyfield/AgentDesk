@@ -197,8 +197,16 @@ class Approvals(GateFixture):
     def test_landed_approval_is_inert_and_immutable(self):
         repo, row = self.new_spare_debt()
         self.approval(repo, "8131-landed", increase=[self.increase(row, 2)])
+        self.approval(repo, "8132-other")
         landed = repo.commit("land debt with approval")
         repo.main(landed)
+        with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as children:
+            _, files, errors = gate._load_approvals(repo.root, landed)
+        self.assertEqual((files, errors), ([], []))
+        commands = [call.args[0] for call in children.call_args_list if call.args[0][0] == "git"]
+        shows = sum("show" in cmd for cmd in commands)
+        batches = sum("cat-file" in cmd and "--batch" in cmd for cmd in commands)
+        self.assertEqual((shows, batches), (0, 1))
         self.assertEqual(self.codes(self.run_gate(repo)), [])
         repo.put("src/lib.rs", source("crate::upper::hit(); crate::spare::hit(); crate::spare::hit();"))
         self.assertEqual(self.codes(self.run_gate(repo)), ["increase"])
