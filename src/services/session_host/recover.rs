@@ -6,7 +6,7 @@ use super::model::HostKind;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, ProcessStamp,
 };
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
 /// The endpoint part of a stored location; a pane id means nothing on another endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -2,6 +2,7 @@
 //! moved first. Records and hooks carry native turn ids as measured on codex-cli 0.160.1.
 use super::*;
 use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::ObservedTuiPrompt;
 
 const PROMPT2: &str = "codex direct prompt 5704 second";
@@ -400,7 +401,7 @@ fn resumed_channel(
     tmux: &str,
 ) -> CodexChannel {
     let rollout = root.join(format!("{tmux}-rollout.jsonl"));
-    let relay = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
+    let relay = session_host::session_temp_path(tmux, "jsonl");
     crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
         tmux,
         crate::services::tui_prompt_dedupe::TuiRuntimeBinding {

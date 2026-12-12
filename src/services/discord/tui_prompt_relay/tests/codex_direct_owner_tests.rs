@@ -7,6 +7,7 @@ use crate::services::cluster::stream_relay::{
 };
 use crate::services::discord::inflight;
 use crate::services::discord::session_relay_sink::tests::idle_relay_harness::live_watcher;
+use crate::services::session_host;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use tokio::sync::Notify;
 
@@ -200,8 +201,8 @@ impl CodexChannel {
             rollout_line(serde_json::json!({"type": "session_meta", "payload": {"id": "s-5704"}}))
                 + history;
         std::fs::write(&rollout, &header).expect("rollout");
-        let relay = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
-        let generation = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        let relay = session_host::session_temp_path(tmux, "jsonl");
+        let generation = session_host::session_temp_path(tmux, "generation");
         std::fs::write(generation, b"1").expect("tmux generation");
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             tmux,
@@ -738,7 +739,7 @@ async fn codex_direct_answer_scenario(root: &Path, split_tick: bool) {
         Some(MessageId::new(5_704_302)),
         "rebound turn",
         &rebinding.tmux,
-        Some(Path::new(&crate::services::tmux_common::session_temp_path(
+        Some(Path::new(&session_host::session_temp_path(
             &rebinding.tmux,
             "jsonl",
         ))),

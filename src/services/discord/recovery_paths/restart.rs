@@ -9,7 +9,6 @@
 //! [`persist_force_clear_report`]) + a termination audit + a structured WARN,
 //! and the preserve path persists the attempt counter through a
 //! restart-marker-preserving identity-guarded bump.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -999,7 +998,7 @@ mod tests {
     #[cfg(unix)]
     fn touch_generation_marker(tmux_session_name: &str) -> i64 {
         let generation_path =
-            crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = Path::new(&generation_path).parent() {
             std::fs::create_dir_all(parent).expect("create runtime sessions dir");
         }

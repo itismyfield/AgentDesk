@@ -1,0 +1,7 @@
+session-lifecycle/HerdrPendingRegistrationAfter.cfg	HerdrPendingRegistration	-	-
+session-lifecycle/HerdrPendingRegistrationBefore.cfg	HerdrPendingRegistration	-	PendingReuseBound
+session-lifecycle/HerdrPendingRegistrationBound.cfg	HerdrPendingRegistration	-	-
+session-lifecycle/HerdrPendingRegistrationEvidence.cfg	HerdrPendingRegistration	-	-
+session-lifecycle/HerdrPendingRegistrationMarker.cfg	HerdrPendingRegistration	-	-
+session-lifecycle/HerdrPendingRegistrationOther.cfg	HerdrPendingRegistration	-	-
+session-lifecycle/HerdrPendingRegistrationUnplaced.cfg	HerdrPendingRegistration	-	-

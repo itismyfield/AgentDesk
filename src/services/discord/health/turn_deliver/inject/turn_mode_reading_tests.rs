@@ -11,13 +11,13 @@ struct Fixture {
     pane: InjectPane,
     channel: u64,
     _confirmation: TestConfirmation,
-    _db: crate::db::auto_queue::test_support::TestPostgresDb,
+    _db: crate::db::test_postgres_db::TestPostgresDb,
     _binding: presence::BindingRoot,
 }
 
 impl Fixture {
     async fn new(channel: u64) -> Self {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], Some(pool)).await;

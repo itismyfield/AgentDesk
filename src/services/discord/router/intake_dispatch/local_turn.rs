@@ -6,8 +6,8 @@ pub(super) fn run<'a, 'b: 'a>(
     submission: IntakeSubmission,
     preserve_on_cancel: bool,
 ) -> BoxedIntake<'a, super::super::IntakeExecution> {
-    #[cfg(all(test, unix))]
-    if let Some(result) = super::super::herdr_consent::admission::tests::final_local(&submission) {
+    #[cfg(all(any(test, feature = "test-support"), unix))]
+    if let Some(result) = super::super::herdr_consent::admission::hooks::final_local(&submission) {
         return Box::pin(async move {
             if matches!(&result, Ok(super::super::IntakeExecution::Executed))
                 && let Some(owner) = submission.owner

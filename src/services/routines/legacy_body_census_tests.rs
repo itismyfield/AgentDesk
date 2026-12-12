@@ -1,4 +1,4 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::routine_ports::build_routine_discord_logger;
 use crate::services::routines::legacy_body_census::{
     MAX_RESPONSE_BYTES, SCRIPT_REF, TEST_INPUT, applies,
@@ -269,7 +269,7 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
                 agent_id: None,
                 fallback_agent_id: None,
                 max_retries: Some(0),
-                script_ref: script_ref.into(),
+                script_ref: Some(script_ref.into()),
                 name: case.into(),
                 status: None,
                 execution_strategy: "persistent".into(),

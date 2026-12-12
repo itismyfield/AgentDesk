@@ -39,7 +39,7 @@ enum Stage {
     Removed,
 }
 struct Input {
-    body: String,
+    body: Option<String>,
     owner: Option<usize>,
     start: u64,
     stage: Stage,
@@ -60,6 +60,14 @@ struct Member {
     run: Run,
     range: (u64, u64),
     row: Option<String>,
+}
+
+impl Input {
+    fn holds(&self, body: &str) -> bool {
+        self.body
+            .as_deref()
+            .is_some_and(|queued| same_body(queued, body))
+    }
 }
 
 fn same_body(a: &str, b: &str) -> bool {
@@ -168,7 +176,7 @@ pub(crate) fn analyze_batch(
                             continue;
                         }
                         let prompt_matches = classify_queued_record(&record.value)
-                            .is_some_and(|event| matches!(event, QueueRecord::Prompt(body) if same_body(&body, &input.body)));
+                            .is_some_and(|event| matches!(event, QueueRecord::Prompt(body) if input.holds(&body)));
                         member[owner] = Some(Member {
                             run: opened.clone(),
                             range: if prompt_matches {
@@ -250,10 +258,10 @@ pub(crate) fn analyze_batch(
         };
         match event {
             QueueRecord::Enqueue(body) => {
-                let owner = candidate(&body, false).filter(|i| {
+                let owner = body.as_deref().and_then(|body| candidate(body, false).filter(|i| {
                     records.iter().filter(|r| r.range.0 >= registered[*i].ticket.source.as_ref().map_or(u64::MAX, |s| s.offset))
-                        .filter(|r| matches!(classify_queued_record(&r.value), Some(QueueRecord::Enqueue(ref b)) if same_body(b, &body))).count() == 1
-                });
+                        .filter(|r| matches!(classify_queued_record(&r.value), Some(QueueRecord::Enqueue(Some(ref b))) if same_body(b, body))).count() == 1
+                }));
                 inputs.push(Input {
                     body,
                     owner,
@@ -302,7 +310,7 @@ pub(crate) fn analyze_batch(
                     .iter()
                     .enumerate()
                     .filter(|(_, i)| {
-                        same_body(&i.body, &body)
+                        i.holds(&body)
                             && matches!(i.stage, Stage::Waiting | Stage::Taken | Stage::Attached)
                     })
                     .map(|(at, _)| at)
@@ -343,7 +351,7 @@ pub(crate) fn analyze_batch(
                     .iter()
                     .enumerate()
                     .filter(|(_, i)| {
-                        same_body(&i.body, &body)
+                        i.holds(&body)
                             && i.stage != Stage::Removed
                             && if absorption {
                                 !i.absorbed
@@ -369,7 +377,7 @@ pub(crate) fn analyze_batch(
                         (matches.is_empty()
                             && !absorption
                             && !unmatched_dequeue
-                            && !inputs.iter().any(|input| same_body(&input.body, &body)))
+                            && !inputs.iter().any(|input| input.holds(&body)))
                         .then(|| {
                             candidate(&body, false).filter(|i| registered[*i].receipts.is_empty())
                         })
@@ -401,7 +409,7 @@ pub(crate) fn analyze_batch(
                     && run.is_none()
                 {
                     inputs.push(Input {
-                        body: body.clone(),
+                        body: Some(body.clone()),
                         owner: Some(owner),
                         start: record.range.0,
                         stage: Stage::Attached,

@@ -103,9 +103,13 @@ def read_observation(path):
 
 def collect(paths, since, until):
     attempts = {}
+    seen_records = set()
     for path in paths:
         records = sorted(path.rglob(OBSERVATION_NAME)) if path.is_dir() else [path]
         for record in records:
+            if record in seen_records:
+                continue
+            seen_records.add(record)
             row = read_observation(record)
             if (since and row.recorded_at < since) or (until and row.recorded_at >= until):
                 continue

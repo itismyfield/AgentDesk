@@ -5,6 +5,7 @@
 //! terminal skips advance it, while a recoverable message blocked by capacity
 //! remains strictly beyond it for the retry.
 
+use crate::services::session_host;
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -861,8 +862,7 @@ fn delivery_frontier_without_ledger_append_is_not_settled() {
     let channel_id = ChannelId::new(4_564_005);
     let message = view(HUMAN_ID, false, 3600, "크래시 직전에 배달된 답변");
     let tmux_session_name = "AgentDesk-claude-ledger-frontier-only";
-    let generation_path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+    let generation_path = session_host::session_temp_path(tmux_session_name, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
     std::fs::write(&generation_path, "test-generation").unwrap();
     let generation_mtime_ns =

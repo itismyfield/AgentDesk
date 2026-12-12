@@ -1359,7 +1359,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_owner_reads_sessions_instance_id_for_thread_channel_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1380,7 +1380,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_owner_reads_sessions_instance_id_for_runtime_channel_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1401,7 +1401,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_owner_ignores_disconnected_sessions_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1422,7 +1422,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_owner_preserves_null_instance_as_local_authority_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1443,7 +1443,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_owner_prefers_latest_active_heartbeat_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1478,7 +1478,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_owner_matches_exact_channel_not_session_key_text_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1499,7 +1499,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_owner_does_not_fall_back_to_agent_binding_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1520,7 +1520,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_selection_session_key_fallback_preserves_remote_owner_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1551,7 +1551,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_selection_rejects_overlapping_and_pattern_channel_ids_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         insert_cancel_owner_fixture(
             &pool,
@@ -1578,7 +1578,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_selection_agent_provider_fallback_preserves_remote_owner_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         sqlx::query(
             "INSERT INTO agents (id, name, provider, discord_channel_cc)
@@ -1619,7 +1619,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_owner_returns_none_when_no_session_exists_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         assert_eq!(
             load_cancel_owner(&pool, "109").await.expect("load owner"),

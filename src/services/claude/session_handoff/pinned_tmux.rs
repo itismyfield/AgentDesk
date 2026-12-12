@@ -594,7 +594,7 @@ pub mod tests {
             execution_nonce: nonce.into(),
             tmux_session: logical.into(),
             channel_id: Some(8077),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: Some("argv-a".into()),
             launch_mode: "resume".into(),
@@ -604,7 +604,7 @@ pub mod tests {
             resume_start: None,
         };
         PreparedIncarnation::create(context).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(logical, "spawn_nonce");
+        let marker = crate::services::session_host::session_temp_path(logical, "spawn_nonce");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, nonce).unwrap();
         let pins = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

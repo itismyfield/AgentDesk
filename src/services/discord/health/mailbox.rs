@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use poise::serenity_prelude::ChannelId;
@@ -25,6 +27,7 @@ pub(super) struct MailboxHealthSnapshot {
     pub(super) channel_id: u64,
     pub(super) has_cancel_token: bool,
     pub(super) queue_depth: usize,
+    pub(super) queue_holds_input: Option<bool>,
     pub(super) recovery_started: bool,
     pub(super) active_request_owner: Option<u64>,
     pub(super) active_user_message_id: Option<u64>,
@@ -51,6 +54,15 @@ pub(super) struct MailboxHealthSnapshot {
     #[serde(default, skip_serializing_if = "super::TailObservation::is_unmeasured")]
     pub(super) tail_observation: super::TailObservation,
     pub(super) relay_health: RelayHealthSnapshot,
+}
+
+pub(super) type PersistedQueues = BTreeMap<String, Option<BTreeMap<u64, Option<bool>>>>;
+
+pub(super) fn queue_holds_input(
+    held: Option<&BTreeMap<u64, Option<bool>>>,
+    channel: ChannelId,
+) -> Option<bool> {
+    held?.get(&channel.get()).copied().unwrap_or(Some(false))
 }
 
 /// How a guarded-finish residue is sitting on this channel's mailbox, as the
