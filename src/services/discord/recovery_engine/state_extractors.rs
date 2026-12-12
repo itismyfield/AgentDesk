@@ -13,6 +13,44 @@
 
 use super::*;
 
+pub(super) enum RecoveryPayload<'a> {
+    Text(&'a str),
+    #[cfg(unix)]
+    LiveExecutionEnded,
+}
+
+impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for RecoveryPayload<'a> {
+    fn from(text: &'a T) -> Self {
+        Self::Text(text.as_ref())
+    }
+}
+
+impl RecoveryPayload<'_> {
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            #[cfg(unix)]
+            Self::LiveExecutionEnded => "",
+        }
+    }
+
+    pub(super) fn marker(
+        &self,
+        state: &inflight::InflightTurnState,
+        owned: bool,
+    ) -> Option<String> {
+        match self {
+            Self::Text(_) if !owned => None,
+            #[cfg(unix)]
+            Self::LiveExecutionEnded if state.restart_mode.is_none() => Some(
+                "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다."
+                    .to_owned(),
+            ),
+            _ => Some(interrupted_recovery_message(state, "")),
+        }
+    }
+}
+
 pub(super) fn interrupted_recovery_message(
     state: &inflight::InflightTurnState,
     saved_response: &str,

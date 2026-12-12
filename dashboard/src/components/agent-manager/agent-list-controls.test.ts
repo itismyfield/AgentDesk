@@ -11,7 +11,7 @@ const entry = (state: HomeAgent["state"], overrides: Partial<Agent>): HomeAgent 
   agent: {
     id: "a1", name: "Alpha", name_ko: "알파", avatar_emoji: "🤖", personality: null,
     status: "idle", stats_tasks_done: 0, stats_tokens: 0, created_at: 0, ...overrides,
-  } as Agent,
+  },
 });
 
 const entries: HomeAgent[] = [
@@ -39,8 +39,12 @@ describe("filterAgents", () => {
 
 describe("classifyRoster", () => {
   it("does not synthesize agent stand-ins from unlinked sessions even if legacy department_id is present", () => {
-    const sessions = [{ id: "s9", session_key: "s9", name: "adk-cc", department_id: "dev", linked_agent_id: null, status: "idle" }] as DispatchedSession[];
-    const roster = classifyRoster([entries[2].agent], sessions, false);
+    const session: DispatchedSession & { department_id: string } = {
+      id: "s9", session_key: "s9", name: "adk-cc", department_id: "dev", linked_agent_id: null,
+      provider: "claude", model: null, status: "idle", session_info: null, avatar_emoji: "🤖",
+      tokens: 0, connected_at: 0, last_seen_at: null,
+    };
+    const roster = classifyRoster([entries[2].agent], [session], false);
     expect(roster.map(({ agent, state }) => [agent.id, state, isStandIn(agent)])).toEqual([
       ["c", "noSession", false],
     ]);

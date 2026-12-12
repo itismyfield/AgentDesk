@@ -1,8 +1,8 @@
 import contextlib
 import io
+from collections.abc import Iterator
 from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
 import textwrap
@@ -71,27 +71,31 @@ class PatternTests(unittest.TestCase):
         self.assertNotIn("AGENTDESK_NOT_A_READ", helpers)
 
 
-class SourceTreeStabilityTests(unittest.TestCase):
+class SourceTreeFixture(unittest.TestCase):
     """Render a scratch ``src/`` tree through the real file walk and renderer."""
 
     DEFINING = textwrap.dedent(
         """\
         /// `AGENTDESK_ALPHA` picks the alpha mode.
-        const ALPHA_ENV: &str = "AGENTDESK_ALPHA";
+        pub const ALPHA_ENV: &str = "AGENTDESK_ALPHA";
         fn alpha() { let _ = std::env::var(ALPHA_ENV); }
         fn alpha_again() { let _ = std::env::var(ALPHA_ENV); }
         """
     )
     READER = 'fn beta() { let _ = std::env::var("AGENTDESK_BETA"); let _ = std::env::var("AGENTDESK_ALPHA"); }\n'
 
-    def setUp(self) -> None:
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root)
-        self.enterContext(mock.patch.object(gen, "REPO_ROOT", self.root))
-        self.enterContext(mock.patch.object(gen, "SRC_ROOT", self.root / "src"))
-        self.enterContext(mock.patch.dict(gen.DESCRIPTIONS, {"AGENTDESK_ALPHA": "`AGENTDESK_ALPHA` picks the alpha mode."}))
-        self.write("src/config/alpha.rs", self.DEFINING)
-        self.write("src/reader.rs", self.READER)
+    @contextlib.contextmanager
+    def source_tree(self, sources: list[tuple[str, str]]) -> Iterator[None]:
+        with tempfile.TemporaryDirectory() as directory:
+            self.root = Path(directory)
+            for path, source in sources:
+                self.write(path, source)
+            with (
+                mock.patch.object(gen, "REPO_ROOT", self.root),
+                mock.patch.object(gen, "SRC_ROOT", self.root / "src"),
+                mock.patch.dict(gen.DESCRIPTIONS, {"AGENTDESK_ALPHA": "`AGENTDESK_ALPHA` picks the alpha mode."}),
+            ):
+                yield
 
     def write(self, rel: str, text: str) -> None:
         path = self.root / rel
@@ -103,6 +107,11 @@ class SourceTreeStabilityTests(unittest.TestCase):
 
     def row(self, rendered: str, name: str) -> str:
         return next(line for line in rendered.splitlines() if line.startswith(f"| `{name}` |"))
+
+
+class SourceTreeStabilityTests(SourceTreeFixture):
+    def setUp(self) -> None:
+        self.enterContext(self.source_tree([("src/config/alpha.rs", self.DEFINING), ("src/reader.rs", self.READER)]))
 
     def test_cfg_test_item_does_not_enter_production_reference(self) -> None:
         self.write("src/items.rs", '''
@@ -153,6 +162,37 @@ class SourceTreeStabilityTests(unittest.TestCase):
         self.assertNotIn("ADK_TEST_CHILD", output)
         for rel in ("src/lib.rs", "src/reader.rs", "src/config/alpha.rs"):
             self.assertEqual(reads.count((self.root / rel).resolve()), 1, rel)
+
+    def test_read_patterns_only_scan_env_candidates(self) -> None:
+        self.write("src/unrelated.rs", "const _: u8 = 0;\n" * 4096)
+        self.write("src/gated.rs", '#[cfg(test)] fn hidden() { env::var("HIDDEN"); }\n')
+        self.write("src/names.rs", 'pub const MODE_ENV: &str = "ADK_MODE";\n')
+        self.write("src/consumer.rs", 'fn read() {\n    env::var(crate::names::MODE_ENV);\n    env::var("HOME");\n}\n')
+        self.write("src/flags.rs", 'fn flags() {\n    env_flag(crate::names::MODE_ENV, false);\n    env_flag("ADK_FLAG", true);\n}\n')
+        self.write("src/log.rs", 'fn log() {\n    EnvFilter::from_default_env();\n    EnvFilter::try_from_env("ADK_LOG");\n}\n')
+        patterns = (
+            "_LITERAL_READ_RE", "_CONST_READ_RE", "_HELPER_READ_RE",
+            "_HELPER_CONST_READ_RE", "_ENV_FILTER_DEFAULT_RE", "_ENV_FILTER_NAMED_RE",
+        )
+        readers = {name: mock.Mock(wraps=getattr(gen, name)) for name in patterns}
+        sources = {}
+        files = gen.production_rust_files(sources)
+        self.assertIn(self.root / "src/unrelated.rs", files)
+        with mock.patch.multiple(gen, **readers):
+            variables = gen.collect_variables(files, sources)
+        for name, reader in readers.items():
+            calls = reader.finditer.call_args_list
+            self.assertTrue(calls, name)
+            self.assertEqual(sum("env" not in call.args[0] for call in calls), 0, name)
+        self.assertEqual(variables["ADK_MODE"].sites, [
+            gen.Site("src/consumer.rs", 2, "read"),
+            gen.Site("src/flags.rs", 2, "helper"),
+            gen.Site("src/names.rs", 1, "const"),
+        ])
+        self.assertEqual(variables["HOME"].sites, [gen.Site("src/consumer.rs", 3, "read")])
+        self.assertEqual(variables["ADK_FLAG"].sites, [gen.Site("src/flags.rs", 3, "helper")])
+        self.assertEqual(variables["RUST_LOG"].sites, [gen.Site("src/log.rs", 2, "helper")])
+        self.assertEqual(variables["ADK_LOG"].sites, [gen.Site("src/log.rs", 3, "helper")])
 
     def test_named_helper_argument_records_the_reader_file(self) -> None:
         self.write("src/names.rs", 'pub const FLAG_ENV: &str = "AGENTDESK_DYNAMIC";')
@@ -269,7 +309,7 @@ class SourceTreeStabilityTests(unittest.TestCase):
         self.assertNotIn("src/config/alpha.rs", moved)
 
 
-class RepositoryTests(unittest.TestCase):
+class RepositoryTests(SourceTreeFixture):
     def test_explicit_config_override_has_a_reference_description(self) -> None:
         variables = gen.collect_variables([REPO_ROOT / "src/config/config_path/selection.rs"])
         row = next(line for line in gen.render(variables).splitlines()
@@ -277,10 +317,21 @@ class RepositoryTests(unittest.TestCase):
         self.assertTrue(row.rsplit("|", 2)[1].strip(), row)
 
     def test_generated_doc_covers_known_variables(self) -> None:
+        sources = [
+            ("src/config/alpha.rs", self.DEFINING),
+            ("src/reader.rs", 'fn read() { std::env::var(crate::config::alpha::ALPHA_ENV); }\n'),
+            ("src/beta.rs", 'fn beta() { std::env::var("AGENTDESK_BETA"); }\n'),
+        ]
+        with self.source_tree(sources):
+            first = self.render()
+            self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
+        with self.source_tree(sources[::-1]):
+            self.assertEqual(first, self.render())
+
         variables = gen.collect_variables(gen.production_rust_files())
-        first = gen.render(variables)
+        reference = gen.render(variables)
         project = [name for name in variables if name.startswith(gen.PROJECT_PREFIXES)]
-        self.assertIsNone(re.search(r"\.rs:\d", first))
+        self.assertIsNone(re.search(r"\.rs:\d", reference))
         self.assertGreaterEqual(len(project), 80)
         for expected in (
             "AGENTDESK_ROOT_DIR",

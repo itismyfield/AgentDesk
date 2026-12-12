@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts import check_crate_cfg_test as gate
 from scripts.rust_lex import COMMENT, LITERAL, blank_segments
@@ -317,8 +317,21 @@ fn no_reason() {}
 #[cfg(test)] // cfg-test-in-crate: allow private unit helper
 fn helper() {}
 """
-        findings = gate.file_findings("src/dep.rs", source)
+        gate._requires_test.cache_clear()
+        self.addCleanup(gate._requires_test.cache_clear)
+        predicate = 'any(test, not(feature = "test-support"))'
+        with patch.object(gate, "cfg_requires_test", wraps=gate.cfg_requires_test) as evaluate:
+            findings = list(gate.file_findings("src/dep.rs", source))
+            for expression in (predicate, f" {predicate}, "):
+                self.assertTrue(gate.requires_test(expression))
+                self.assertFalse(gate.requires_test(expression, dependency_test=False))
+        self.assertEqual(len(findings), 6)
         self.assertEqual([site.line for site in findings if site.allowed], [11])
+        self.assertEqual(evaluate.call_args_list, [
+            call("test", strict=False, dependency_test=True),
+            call(predicate, strict=False, dependency_test=True),
+            call(predicate, strict=True, dependency_test=False),
+        ])
 
     def test_initial_baseline_is_pinned_and_duplicate_rows_fail(self):
         self.write("src/dep.rs", "#[cfg(test)] fn existing() {}\n")

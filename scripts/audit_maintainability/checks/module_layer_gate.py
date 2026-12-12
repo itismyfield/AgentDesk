@@ -200,15 +200,44 @@ def _finish(process, out, label):
     return json.loads(out.read_text("utf-8"))
 
 
+def _batch_object_ids(repo, paths, rev):
+    if not paths:
+        return {}
+    if rev is None:
+        args = ["hash-object", *paths]
+        queries = None
+    else:
+        args = ["cat-file", "--batch-check=%(objectname)"]
+        queries = "".join(f"{rev}:{path}\n" for path in paths)
+    try:
+        result = subprocess.run(["git", "-C", str(repo), *args], input=queries, capture_output=True, text=True)
+    except (OSError, UnicodeError):
+        return None
+    rows = result.stdout.splitlines()
+    if result.returncode or len(rows) != len(paths):
+        return None
+    blobs = {}
+    for path, row in zip(paths, rows):
+        if COMMIT.fullmatch(row) or SHA256.fullmatch(row):
+            blobs[path] = row
+        elif rev is not None and row == f"{rev}:{path} missing":
+            blobs[path] = "missing"
+        else:
+            return None
+    return blobs
+
+
 def code_hash(repo, rev=None):
     """Blob ids of the measuring code at ``rev`` (None: the working tree)."""
-    parts = []
-    for path in MEASURING_CODE:
+    paths = [path for path in MEASURING_CODE if rev is not None or (Path(repo) / path).is_file()]
+    blobs = _batch_object_ids(repo, paths, rev)
+    if blobs is None:
         if rev is None:
-            blob = _git(repo, "hash-object", path, check=False) if (Path(repo) / path).is_file() else "missing"
+            blobs = {path: _git(repo, "hash-object", path, check=False) for path in paths}
         else:
-            blob = _git(repo, "rev-parse", "-q", "--verify", f"{rev}:{path}", check=False) or "missing"
-        parts.append((path, blob))
+            blobs = {path: _git(repo, "rev-parse", "-q", "--verify", f"{rev}:{path}", check=False) or "missing"
+                     for path in paths}
+    parts = [(path, blobs.get(path, "missing")) for path in MEASURING_CODE]
     return sha256(_json(parts).encode()).hexdigest()
 
 

@@ -273,14 +273,14 @@ fn case() {
 
 class LexerRegression(GateCase):
     def test_skips_unrelated_source_and_reports_multiline_lock(self) -> None:
-        unrelated = "pub fn unrelated() {}\n"
+        unrelated = "pub fn unrelated() { local.lock(); }\n"
         self.write(unrelated, "src/unrelated.rs")
         self.write(
             "pub static SHARED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());\n",
             "src/lib.rs",
         )
         source = """fn case() {
-    let _guard = crate::SHARED_TEST_LOCK
+    let _guard = crate::SHARED_TEST_LOCK /**/
         .lock()
         .unwrap_or_else(|p| p.into_inner());
 }
@@ -419,6 +419,21 @@ fn comments() { /* ordinary */ /* nested /* inner */ tail */ }
 
 
 class InventoryScope(GateCase):
+    def test_inventory_lexes_only_possible_mutex_declarations(self) -> None:
+        self.write("fn local() { let m: Mutex<()> = Mutex::new(()); }", "src/local.rs")
+        self.write("use std::sync::Mutex; static COUNT: u32 = 0;", "src/count.rs")
+        lock = "static LOCK: Mutex /* gap */ <()> = Mutex::new(());"
+        accessor = "fn shared_env_lock() -> &'static std::sync::Mutex<()> { &crate::LOCK }"
+        self.write(lock, "src/lib.rs")
+        self.write(accessor, "src/shared.rs")
+        files = sorted((self.root / "src").glob("*.rs"))
+        with patch.object(gate, "_lex_rust_tokens", wraps=gate._lex_rust_tokens) as lexer:
+            inventory = gate.discover_inventory(self.root, files)
+        self.assertEqual(
+            inventory, {"LOCK": ["src/lib.rs"], "shared_env_lock": ["src/shared.rs"]}
+        )
+        self.assertCountEqual(lexer.call_args_list, [call(lock), call(accessor)])
+
     def test_accessor_returning_static_unit_mutex_is_covered(self) -> None:
         self.write(
             """
