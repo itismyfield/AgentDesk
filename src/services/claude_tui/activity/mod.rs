@@ -13,6 +13,8 @@ use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
 pub use hooks::note_hook;
+#[cfg(any(test, feature = "test-support"))]
+pub use hooks::{bind_source_for_tests, deliver_hook_for_tests};
 use source::{Source, Stamp};
 use std::{
     collections::HashMap,
@@ -35,6 +37,7 @@ struct Entry {
     stamp: Option<Stamp>,
     tools: tools::Tools,
     continuation: u64,
+    prompted: Option<u64>,
     high_water: u64,
     tainted: bool,
     frame: Option<Frame>,
@@ -102,7 +105,13 @@ fn installable(entry: &Entry, source: &Source, frame: &Frame) -> bool {
             .as_ref()
             .is_none_or(|old| old.through <= frame.through)
 }
-fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>) -> Foreground {
+fn foreground(
+    entry: &Entry,
+    frame: &Frame,
+    now: DateTime<Utc>,
+    tool_active: bool,
+    prompted: bool,
+) -> Foreground {
     if entry.tainted || !frame.caught_up() || entry.tools.uncertain() {
         return Foreground::Unknown;
     }
@@ -115,8 +124,11 @@ fn foreground(entry: &Entry, frame: &Frame, now: DateTime<Utc>) -> Foreground {
     if frame.terminal > turn.floor && frame.terminal > entry.continuation {
         return Foreground::Idle;
     }
-    if entry.tools.busy(frame, now) {
+    if tool_active {
         return Foreground::Tool;
+    }
+    if prompted {
+        return Foreground::Generating;
     }
     if let Some((offset, at)) = frame.progress
         && offset > entry.continuation
@@ -164,12 +176,15 @@ impl Snapshot {
     }
     /// Presence checks the same source and collector revision after the bounded read.
     pub fn current(&self) -> bool {
-        if self.expires.is_some_and(|until| Utc::now() >= until) {
-            return false;
-        }
         let Some(source) = &self.source else {
             return false;
         };
+        if self
+            .expires
+            .is_some_and(|until| clock(&source.session) >= until)
+        {
+            return false;
+        }
         if Source::current(&source.session).as_ref() != Some(source)
             || source.stamp() != self.stamp
             || !self.release_stop_current()
@@ -187,6 +202,31 @@ impl Snapshot {
         self.try_current_with(|_| true)
     }
 
+    pub fn foreground_matches(
+        &self,
+        path: &std::path::Path,
+        nonce: Option<&str>,
+        file: Option<(u64, u64)>,
+        channel: Option<u64>,
+    ) -> bool {
+        matches!(self.foreground, Foreground::Generating | Foreground::Tool)
+            && self
+                .source
+                .as_ref()
+                .zip(self.turn.as_ref())
+                .is_some_and(|(source, turn)| {
+                    source.path == path
+                        && turn.at >= source.visit
+                        && nonce.is_none_or(|nonce| nonce == source.nonce)
+                        && file.is_none_or(|file| file == source.file)
+                        && channel.is_none_or(|channel| channel == source.channel)
+                })
+    }
+
+    pub fn same_turn(&self, other: &Self) -> bool {
+        self.source == other.source && self.turn == other.turn
+    }
+
     /// Revalidate the watcher read and observation under the same source authority.
     pub fn try_current_for_watcher(
         &self,
@@ -195,7 +235,11 @@ impl Snapshot {
         self.try_current_with(|authority| {
             matches_read(authority)
                 && (self.foreground == Foreground::Idle
-                    || self.expires.is_some_and(|until| Utc::now() < until))
+                    || self.expires.is_some_and(|until| {
+                        self.source
+                            .as_ref()
+                            .is_some_and(|source| clock(&source.session) < until)
+                    }))
         })
     }
 
@@ -207,7 +251,9 @@ impl Snapshot {
             return false;
         };
         session_host::try_with_tmux_source_authority(&source.session, |authority| {
-            if self.expires.is_some_and(|until| Utc::now() >= until)
+            if self
+                .expires
+                .is_some_and(|until| clock(&source.session) >= until)
                 || Source::current_under(authority).as_ref() != Some(source)
                 || source.stamp() != self.stamp
                 || !self.release_stop_current()
@@ -330,9 +376,42 @@ impl Snapshot {
 }
 pub fn observe(session: &str) -> Snapshot {
     poll::start();
-    observe_at(session, Utc::now())
+    observe_at(session, clock(session), false)
 }
-fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
+
+pub fn observe_for_stop(session: &str) -> Snapshot {
+    poll::start();
+    observe_at(session, clock(session), true)
+}
+
+fn clock(session: &str) -> DateTime<Utc> {
+    let now = Utc::now();
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(skew) = CLOCK_SKEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+    {
+        return now + *skew;
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = session;
+    now
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static CLOCK_SKEW: LazyLock<Mutex<HashMap<String, chrono::Duration>>> =
+    LazyLock::new(Default::default);
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
+    *CLOCK_SKEW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(session.to_owned())
+        .or_insert_with(chrono::Duration::zero) += by;
+}
+fn observe_at(session: &str, now: DateTime<Utc>, explicit_stop: bool) -> Snapshot {
     let Some(source) = Source::current(session) else {
         return Snapshot::unknown();
     };
@@ -354,7 +433,7 @@ fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
     if *entry != before {
         entry.revision += 1;
     }
-    let snapshot = make_snapshot(source, entry, now);
+    let snapshot = make_snapshot(source, entry, now, explicit_stop);
     drop(state);
     if snapshot.current() {
         snapshot
@@ -363,14 +442,27 @@ fn observe_at(session: &str, now: DateTime<Utc>) -> Snapshot {
     }
 }
 
-fn make_snapshot(source: Source, entry: &Entry, now: DateTime<Utc>) -> Snapshot {
+fn make_snapshot(
+    source: Source,
+    entry: &Entry,
+    now: DateTime<Utc>,
+    explicit_stop: bool,
+) -> Snapshot {
     let Some(frame) = &entry.frame else {
         return Snapshot::unknown();
     };
-    let foreground = foreground(entry, frame, now);
+    let lease = entry.tools.lease_end(frame, now, entry.continuation);
+    let open = explicit_stop && entry.tools.open_non_bash(frame, now, entry.continuation);
+    let prompted = explicit_stop
+        && frame
+            .turn
+            .as_ref()
+            .zip(entry.prompted)
+            .is_some_and(|(turn, at)| at >= turn.floor);
+    let foreground = foreground(entry, frame, now, lease.is_some() || open, prompted);
     let expires = match foreground {
-        Foreground::Tool => entry.tools.lease_end(frame, now),
-        Foreground::Generating => frame
+        Foreground::Tool if !open => lease,
+        Foreground::Generating if !prompted => frame
             .progress
             .map(|(_, at)| at + chrono::Duration::seconds(2)),
         Foreground::Submitted => frame.turn.as_ref().map(|turn| turn.at + tools::TOOL_LEASE),
@@ -416,7 +508,12 @@ pub fn cached_for_channel(channel: u64) -> Option<Snapshot> {
         return None;
     }
     let state = ledger();
-    let snapshot = make_snapshot(source.clone(), state.entries.get(&source)?, Utc::now());
+    let snapshot = make_snapshot(
+        source.clone(),
+        state.entries.get(&source)?,
+        clock(&source.session),
+        false,
+    );
     drop(state);
     snapshot.current().then_some(snapshot)
 }
