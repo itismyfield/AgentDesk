@@ -308,30 +308,35 @@ pub fn validate(input: &CampaignInput) -> Result<(), CampaignError> {
     Ok(())
 }
 
+fn check_wait(node_id: &str, wait: &NodeWait, nodes: &[NodeInput]) -> Result<(), CampaignError> {
+    let reference = wait.reference.as_str();
+    let valid = !reference.is_empty()
+        && reference.len() <= 512
+        && match wait.kind {
+            WaitKind::Node => {
+                reference != node_id && nodes.iter().any(|other| other.id == reference)
+            }
+            WaitKind::Issue => issue_ref(reference).is_some(),
+            WaitKind::Deploy => {
+                (7..=40).contains(&reference.len())
+                    && reference.bytes().all(|b| b.is_ascii_hexdigit())
+            }
+            WaitKind::Decision => uuid::Uuid::parse_str(reference).is_ok(),
+            WaitKind::Time => DateTime::parse_from_rfc3339(reference).is_ok(),
+            WaitKind::Human => !reference.contains(['\n', '\r']),
+        };
+    if !valid {
+        return Err(invalid(format!(
+            "node {node_id} wait ref is not a valid {:?} reference",
+            wait.kind
+        )));
+    }
+    Ok(())
+}
+
 fn validate_node_plan(node: &NodeInput, nodes: &[NodeInput]) -> Result<(), CampaignError> {
     if let Some(wait) = &node.wait {
-        let reference = wait.reference.as_str();
-        let valid = !reference.is_empty()
-            && reference.len() <= 512
-            && match wait.kind {
-                WaitKind::Node => {
-                    reference != node.id && nodes.iter().any(|other| other.id == reference)
-                }
-                WaitKind::Issue => issue_ref(reference).is_some(),
-                WaitKind::Deploy => {
-                    (7..=40).contains(&reference.len())
-                        && reference.bytes().all(|b| b.is_ascii_hexdigit())
-                }
-                WaitKind::Decision => uuid::Uuid::parse_str(reference).is_ok(),
-                WaitKind::Time => DateTime::parse_from_rfc3339(reference).is_ok(),
-                WaitKind::Human => !reference.contains(['\n', '\r']),
-            };
-        if !valid {
-            return Err(invalid(format!(
-                "node {} wait ref is not a valid {:?} reference",
-                node.id, wait.kind
-            )));
-        }
+        check_wait(&node.id, wait, nodes)?;
     }
     if node.checks.iter().any(|check| {
         check.cmd.trim().is_empty() || check.cmd.len() > 2000 || !(1..=720).contains(&check.due_h)
@@ -351,10 +356,17 @@ fn validate_transitions(
     let previous_nodes: HashMap<_, _> = previous
         .into_iter()
         .flat_map(|p| &p.nodes)
-        .map(|node| (node.input.id.as_str(), &node.input))
+        .map(|node| (node.input.id.as_str(), node))
         .collect();
     for node in &input.nodes {
-        let old = previous_nodes.get(node.id.as_str());
+        let previous_node = previous_nodes.get(node.id.as_str()).copied();
+        if let Some(wait) = previous_node
+            .and_then(|old| carry_server_fields(old, node).0)
+            .and_then(|auto| auto.wait)
+        {
+            check_wait(&node.id, &wait, &input.nodes)?;
+        }
+        let old = previous_node.map(|old| &old.input);
         let unplanned_hold = |node: &NodeInput| {
             node.status == NodeStatus::Blocked && (node.wait.is_none() || node.due_at.is_none())
         };

@@ -8,7 +8,8 @@ use sqlx::{PgPool, types::Json};
 
 use super::{
     AutoClosedFrom, Campaign, CampaignError, CampaignStatus, DriftReason, EvidenceRecord,
-    IssueDrift, Node, NodePhase, NodeStatus, issue_identity, store_revision,
+    IssueDrift, Node, NodeInput, NodePhase, NodeStatus, issue_identity, store_revision,
+    validate_node_plan,
 };
 use crate::utils::github_links::normalize_github_issue_url;
 
@@ -216,6 +217,14 @@ async fn apply_to_campaign(
     let outcome = plan(&mut campaign, repo, facts, now);
     if outcome.changed == 0 {
         return Ok(outcome);
+    }
+    let nodes: Vec<NodeInput> = campaign
+        .nodes
+        .iter()
+        .map(|node| node.input.clone())
+        .collect();
+    for node in &nodes {
+        validate_node_plan(node, &nodes)?;
     }
     campaign.revision = locked_revision
         .checked_add(1)
