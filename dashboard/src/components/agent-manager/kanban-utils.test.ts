@@ -47,10 +47,10 @@ function makeCard(overrides: Partial<KanbanCard> = {}): KanbanCard {
     metadata_json: null,
     pipeline_stage_id: null,
     review_status: null,
-    created_at: 1_710_000_000_000,
-    updated_at: 1_710_000_000_000,
-    started_at: 1_710_000_000_000,
-    requested_at: 1_709_999_700_000,
+    created_at: "2024-03-09T16:00:00Z",
+    updated_at: "2024-03-09T16:00:00Z",
+    started_at: "2024-03-09T16:00:00Z",
+    requested_at: "2024-03-09T15:55:00Z",
     review_entered_at: null,
     completed_at: null,
     latest_dispatch_status: "in_progress",
@@ -422,8 +422,7 @@ describe("getCardStateEnteredAt", () => {
   it("review 상태에서는 review_entered_at 문자열을 우선 사용한다", () => {
     const card = makeCard({
       status: "review",
-      started_at: 1_710_000_000_000,
-      updated_at: 1_710_000_600_000,
+      updated_at: "2024-03-09T16:10:00Z",
       review_entered_at: "2026-04-13T00:15:00Z",
     });
 
@@ -438,8 +437,8 @@ describe("getCardDwellBadge", () => {
     const enteredAt = Date.UTC(2026, 3, 13, 0, 0, 0);
     const card = makeCard({
       status: "requested",
-      requested_at: enteredAt,
-      updated_at: enteredAt,
+      requested_at: new Date(enteredAt).toISOString(),
+      updated_at: new Date(enteredAt).toISOString(),
       started_at: null,
     });
 
@@ -456,8 +455,8 @@ describe("getCardDwellBadge", () => {
     const enteredAt = Date.UTC(2026, 3, 13, 0, 0, 0);
     const card = makeCard({
       status: "review",
-      started_at: enteredAt - 3 * 60 * 60_000,
-      updated_at: enteredAt - 30 * 60_000,
+      started_at: new Date(enteredAt - 3 * 60 * 60_000).toISOString(),
+      updated_at: new Date(enteredAt - 30 * 60_000).toISOString(),
       review_entered_at: new Date(enteredAt).toISOString(),
     });
 
