@@ -19,14 +19,6 @@ pub(super) fn context_compression_guidance() -> String {
     )
 }
 
-pub(super) fn tool_output_efficiency_guidance() -> &'static str {
-    "[Tool Output Efficiency]\n\
-     Constrain output before invoking a tool; a post-hoc summary cannot reclaim dumped context.\n\
-     - Bash: use SQL LIMIT, targeted `rg`, or `head`; avoid broad grep and large tail counts\n\
-     - Read/Grep: narrow ranges, globs, types, and head limits; do not dump whole files\n\
-     - Keep only task-relevant output"
-}
-
 pub(super) fn api_friction_guidance(profile: DispatchProfile) -> Option<String> {
     (profile == DispatchProfile::Full).then_some(
         "\n\n[ADK API Usage]\n\

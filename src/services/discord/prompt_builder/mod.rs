@@ -23,7 +23,7 @@ pub use manifest::RecoveryContextManifestInput;
 use dispatch_contract::{render_current_task_section, render_dispatch_contract};
 use layer_rendering::{
     api_friction_guidance, context_compression_guidance, render_channel_participants,
-    shared_agent_rules_lookup, tool_output_efficiency_guidance,
+    shared_agent_rules_lookup,
 };
 use manifest::{
     build_prompt_manifest, channel_recent_context_manifest_layer, current_task_manifest_layer,
@@ -290,16 +290,10 @@ pub fn build_system_prompt_with_manifest(
         &view_model,
         token,
     );
-    let tool_output_guidance = tool_output_efficiency_guidance();
-    system_prompt_owned.push_str("\n\n");
-    system_prompt_owned.push_str(tool_output_guidance);
-    prompt_manifest_layers.push(prompt_manifest_layer(
-        "tool_output_efficiency",
-        "prompt_builder.tool_output_efficiency_guidance",
-        None,
-        PromptContentVisibility::AdkProvided,
-        tool_output_guidance,
-    ));
+    runtime_guide::append_tool_output_efficiency(
+        &mut system_prompt_owned,
+        &mut prompt_manifest_layers,
+    );
 
     if profile == DispatchProfile::Full {
         let compression_guidance = context_compression_guidance();
