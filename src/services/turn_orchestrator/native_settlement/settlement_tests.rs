@@ -900,6 +900,60 @@ mod store {
     }
 
     #[tokio::test]
+    async fn legacy_unknown_blocks_a_fresh_nonce_after_reload() {
+        use crate::services::turn_orchestrator::queued_head::{
+            HeadPhase, v2::Owner, v2_types::InputAttempt,
+        };
+
+        let (_dir, root, _) = owned_root();
+        let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+        let channel = 905404;
+        let (mailbox, fresh, original) = reserve(&root, channel).await;
+        let mut legacy = Owner::adopt(root.1.join("runtime/legacy.json"), NS.into()).unwrap();
+        assert!(legacy.enqueue(&original).unwrap());
+        let mut prior = fresh.attempt.clone();
+        prior.nonce = "prior".into();
+        let old = legacy
+            .reserve_unit(prior, |i| Some(("a".into(), i.text.clone())))
+            .unwrap();
+        drop(legacy.arm(&old, 1000).unwrap());
+        legacy.settle(&old, false, 1001).unwrap();
+        let head: InputAttempt =
+            serde_json::from_value(legacy.json().unwrap()["head_injection"].clone()).unwrap();
+        assert_eq!(head.phase, HeadPhase::Unknown);
+        assert_eq!(head.identity, fresh.identity);
+        let mut store = native(&root, channel);
+        let digest = blake3::hash(head.payload.unwrap().frame.as_bytes());
+        let event = SettlementEvent::Plan {
+            attempt: AttemptId {
+                namespace: NS.into(),
+                key: head.attempt.unwrap().nonce,
+            },
+            ticket: Ticket {
+                input: head.identity.primary,
+                generation: head.identity.queued_generation,
+            },
+            frame: Frame {
+                hash: u64::from_le_bytes(digest.as_bytes()[..8].try_into().unwrap()),
+                offset: 0,
+            },
+        };
+        commit(&mut store, event).unwrap();
+        drop(store);
+
+        let mut reopened = native(&root, channel);
+        let epoch = reopened.settlement().epoch();
+        let keys = AtomicUsize::new(0);
+        let result = reopened
+            .with_first_key(epoch, &mailbox, &fresh, &original, |_, _, _| {
+                keys.fetch_add(1, Ordering::SeqCst);
+            })
+            .await;
+        assert_eq!(keys.load(Ordering::SeqCst), 0);
+        assert_eq!(result, Err(StoreError::Refused(Refusal::KeyAlreadyIssued)));
+    }
+
+    #[tokio::test]
     async fn first_key_waits_for_its_own_sync_and_never_replays() {
         let (_dir, root, _) = owned_root();
         let _env = crate::config::set_agentdesk_root_for_test(&root.1);
