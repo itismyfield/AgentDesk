@@ -483,26 +483,26 @@ set -e
 unset -f _launchd_job_state
 assert_eq "skip=0 + self-hosted self-turn = treated as drained" "0" "$rc"
 
-# 7c: skip=0 + 2 live turns + self-hosted (1 attributable to self) →
-# effective_live=1 → enters wait loop and times out → returns 1.
-mkdir -p "$TMP_FIXTURE_DIR/bin_self2"
-cat >"$TMP_FIXTURE_DIR/bin_self2/curl" <<'EOF'
-#!/usr/bin/env bash
-printf '%s' '{"global_active":2,"global_finalizing":0,"queue_depth":0}'
-EOF
-chmod +x "$TMP_FIXTURE_DIR/bin_self2/curl"
-_launchd_job_state() { echo "running"; }
-set +e
-PATH="$TMP_FIXTURE_DIR/bin_self2:$PATH" \
-  AGENTDESK_SKIP_TURN_DRAIN=0 \
-  AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
-  AGENTDESK_REPORT_CHANNEL_ID=99999999999999 \
-  wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 4 1 \
-  >/dev/null 2>&1
-rc=$?
-set -e
-unset -f _launchd_job_state
-assert_eq "skip=0 + extra non-self live turn → strict timeout returns 1" "1" "$rc"
+rc=0
+drain_output=$(
+  _launchd_job_state() { echo "running"; }
+  curl() {
+    printf 'curl' >&3
+    printf '%s' '{"global_active":2,"global_finalizing":0,"queue_depth":0}'
+  }
+  sleep() { printf ' sleep %s ' "$*" >&3; }
+  AGENTDESK_SKIP_TURN_DRAIN=0 AGENTDESK_DEPLOY_DETACHED_CHILD=1 \
+    AGENTDESK_REPORT_CHANNEL_ID=99999999999999 \
+    wait_for_live_turns_to_drain_or_fail "release" "test.label" 0 4 1 \
+    3>"$TMP_FIXTURE_DIR/drain.trace" 2>&1
+) || rc=$?
+drain_trace=$(<"$TMP_FIXTURE_DIR/drain.trace")
+if [[ "$rc" == 1 && "$drain_trace" == "curl sleep 1 curl sleep 1 curl sleep 1 curl sleep 1 curl" \
+  && "$drain_output" == *"still has 1 active/finalizing/runtime-evidence turn(s) after 4s"* ]]; then
+  pass "7c strict drain times out after four polls with one non-self turn"
+else
+  fail "7c strict drain: rc=$rc trace=$drain_trace output=$drain_output"
+fi
 
 # 7d: skip=1 + no live turns → returns 0 with normal "no active/finalizing" path.
 mkdir -p "$TMP_FIXTURE_DIR/bin_zero"
