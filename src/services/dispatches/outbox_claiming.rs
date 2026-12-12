@@ -15,7 +15,7 @@ use crate::db::dispatches::outbox::{
 };
 use crate::logging::pg_census;
 use crate::services::cluster::node_registry::CapabilityRouteDecision;
-use crate::services::dispatches::routing_constraint::{
+use crate::services::cluster::routing_constraint::{
     RoutingDispatch, RoutingEngine, RoutingEngineDecision,
 };
 

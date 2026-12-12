@@ -212,11 +212,11 @@ pub async fn routing_diagnostics(
     match node_registry::list_worker_nodes(pool, lease_ttl_secs).await {
         Ok(nodes) => {
             let routing_engine =
-                crate::services::dispatches::routing_constraint::RoutingEngine::from_cluster_config(
+                crate::services::cluster::routing_constraint::RoutingEngine::from_cluster_config(
                     &state.config.cluster,
                 );
             let routing_dispatch =
-                crate::services::dispatches::routing_constraint::RoutingDispatch::new(
+                crate::services::cluster::routing_constraint::RoutingDispatch::new(
                     "diagnostics",
                     None,
                     Some(required.clone()),

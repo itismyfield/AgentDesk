@@ -13,7 +13,7 @@ pub(crate) const BLACKOUT_WINDOW_CONSTRAINT_NAME: &str = "blackout_window";
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
-pub(crate) enum ConstraintOutcome {
+pub enum ConstraintOutcome {
     Available,
     Wait { reason: String },
     Reject { reason: String },
@@ -83,47 +83,44 @@ pub(crate) struct ConstraintCheckResult {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub(crate) struct RoutingEngineCandidate {
+pub struct RoutingEngineCandidate {
     pub(crate) decision: crate::services::cluster::node_registry::CapabilityRouteDecision,
-    pub(crate) score: i64,
+    pub score: i64,
     pub(crate) last_heartbeat_at: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) constraints: Vec<ConstraintCheckResult>,
-    pub(crate) final_outcome: ConstraintOutcome,
+    pub final_outcome: ConstraintOutcome,
 }
 
 impl RoutingEngineCandidate {
-    pub(crate) fn instance_id(&self) -> Option<&str> {
+    pub fn instance_id(&self) -> Option<&str> {
         self.decision.instance_id.as_deref()
     }
 
-    pub(crate) fn is_available(&self) -> bool {
+    pub fn is_available(&self) -> bool {
         self.final_outcome.is_available()
     }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RoutingEngineDecision {
-    pub(crate) selected: Option<RoutingEngineCandidate>,
-    pub(crate) candidates: Vec<RoutingEngineCandidate>,
+    pub selected: Option<RoutingEngineCandidate>,
+    pub candidates: Vec<RoutingEngineCandidate>,
 }
 
 impl RoutingEngineDecision {
-    pub(crate) fn selected_instance_id(&self) -> Option<&str> {
+    pub fn selected_instance_id(&self) -> Option<&str> {
         self.selected
             .as_ref()
             .and_then(|candidate| candidate.instance_id())
     }
 
-    pub(crate) fn candidate_for_instance(
-        &self,
-        instance_id: &str,
-    ) -> Option<&RoutingEngineCandidate> {
+    pub fn candidate_for_instance(&self, instance_id: &str) -> Option<&RoutingEngineCandidate> {
         self.candidates
             .iter()
             .find(|candidate| candidate.instance_id() == Some(instance_id))
     }
 
-    pub(crate) fn has_constraint_blocked_candidates(&self) -> bool {
+    pub fn has_constraint_blocked_candidates(&self) -> bool {
         self.candidates
             .iter()
             .any(|candidate| !candidate.is_available())
