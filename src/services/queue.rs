@@ -7,7 +7,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
-use crate::services::engine_runtime::health_port::{QueueCancelPort, TurnStopPort};
+use crate::services::discord::health::health_port::{QueueCancelPort, TurnStopPort};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_without_cancel_event,

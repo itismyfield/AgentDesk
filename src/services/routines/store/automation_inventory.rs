@@ -15,7 +15,7 @@ impl RoutineStore {
             r#"
             SELECT script_ref, name, updated_at
             FROM routines
-            WHERE status <> 'detached'
+            WHERE status <> 'detached' AND script_ref IS NOT NULL
             ORDER BY updated_at DESC
             LIMIT $1
             "#,

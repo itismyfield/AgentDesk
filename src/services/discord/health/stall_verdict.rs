@@ -689,6 +689,7 @@ mod tests {
             channel_id: 42,
             has_cancel_token: false,
             queue_depth: 0,
+            queue_holds_input: Some(false),
             recovery_started: false,
             active_request_owner: None,
             active_user_message_id: None,

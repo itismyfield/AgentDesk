@@ -293,7 +293,7 @@ impl Host {
     /// holds the one answer (plus its footer) and a later kickoff starts nothing more.
     async fn admitted_start(&self, anchor: u64) {
         inflight::clear_inflight_state(&self.provider, self.channel.get());
-        let _answer = super::super::super::provider_dispatch::tests::set_result(
+        let _answer = super::super::super::provider_dispatch::input_result::set_result(
             self.channel.get(),
             ANSWER.to_string(),
         );

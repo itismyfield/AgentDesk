@@ -76,8 +76,9 @@ scripts/dev-instance.sh validate --instance <uuid> --require-credentials
 ```
 
 허용 파일명은 `claude_bot_token`, `codex_bot_token`, `driver_bot_token`,
-`announce_bot_token`, `notify_bot_token`이다. live admission은 claude·codex·announce·notify
-네 credential을 요구한다. driver_bot_token은 기존 선언 검증용이다.
+`announce_bot_token`, `notify_bot_token`이다. live admission과 `validate --require-credentials`는
+claude·codex·announce·notify 네 credential(agy 프로필은 antigravity·announce·notify 세 개)을
+서로 다른 값으로 요구한다. driver_bot_token은 이 집합에 들지 않는다.
 PATH 첫 디렉터리의 레인 바이너리 `agentdesk dev-instance credential-write`가 stdin을
 받아 기존 Rust `write_secret_file`의 공유 정책·저장 코어로 쓴다. 디렉터리0700/
 파일0600·fsync 및 fresh leaf를 적용하며 Python 직접 쓰기 fallback은 없다.

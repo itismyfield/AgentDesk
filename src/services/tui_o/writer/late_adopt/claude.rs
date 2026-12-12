@@ -17,6 +17,7 @@ pub(super) mod first_successor;
 mod prefix;
 pub mod thread {
     use sha2::{Digest, Sha256};
+    use std::collections::HashSet;
 
     use crate::services::tui_o::cutover::claude_thread::protected_launch;
     use crate::services::tui_o::shadow::{
@@ -31,10 +32,7 @@ pub mod thread {
         historical_hops,
         rotation::bound_source,
     };
-    use crate::services::tui_prompt_dedupe::{
-        binding_context::BindingContext,
-        binding_events::{self as p5, claude_fold},
-    };
+    use crate::services::tui_prompt_dedupe::binding_events::{self as p5, claude_fold};
 
     use super::super::codex::prefix::{Prefix, PrefixClass, Verdict};
 
@@ -61,29 +59,37 @@ pub mod thread {
         let verified = claude_fold::verified_claude_sources(latest.channel_id).ok()?;
         let hops = historical_hops::fold(events, latest.seq);
         let mut sources = Vec::<InitSource>::new();
+        let mut started = HashSet::new();
         let empty = hex::encode(Sha256::digest(b""));
         for event in events {
             let scope = protected_launch(event)
                 .filter(|ctx| ctx.claude_thread_writer_parent() == Some(parent));
             if let Some(scope) = scope.as_ref()
-                && matches!(
-                    &event.record,
-                    BindingRecord::Bound {
-                        new: BindingTarget::Pending { .. },
-                        ..
-                    }
-                )
-                && !verified_launch(&verified, event, scope)
-                && !replaced_without_source(event, scope, events, &verified)
+                && let BindingRecord::Bound {
+                    new:
+                        BindingTarget::Pending {
+                            payload_session_id,
+                            payload_transcript_path,
+                        },
+                    ..
+                } = &event.record
+                && !verified_binding(&verified, event, None)
+                && !(scope.missing_claude_transcript(payload_session_id, payload_transcript_path)
+                    && events.iter().any(|next| {
+                        adoption::supersedes(event, next)
+                            && protected_launch(next).is_some_and(|next_scope| {
+                                next_scope.claude_thread_writer_parent() == Some(parent)
+                                    && next_scope.provider_root == scope.provider_root
+                            })
+                            && verified_binding(&verified, next, Some(payload_session_id))
+                    }))
             {
                 return None;
             }
             let Some(source) = bound_source(event) else {
                 continue;
             };
-            let fresh = scope.is_some_and(|ctx| {
-                ctx.expected_native_session_id.as_deref() == Some(source.session_id.as_str())
-            });
+            let fresh = scope.is_some() && started.insert(event.execution_nonce.as_str());
             let successor = sources.last().is_some_and(|previous| {
                 hops.get(&source_key(&previous.source_id))
                     .is_some_and(|(_, hop)| {
@@ -151,47 +157,37 @@ pub mod thread {
             .then_some(((current, latest.seq), sources))
     }
 
-    fn verified_launch(
+    fn verified_binding(
         proofs: &[p5::BindingEvent],
         event: &BindingEvent,
-        context: &BindingContext,
+        previous_native: Option<&str>,
     ) -> bool {
-        proofs.iter().any(|proof| {
-            proof.tmux_session == event.tmux_session
-                && proof.execution_nonce.as_deref() == Some(&event.execution_nonce)
-                && matches!(&proof.new, p5::BindingTarget::Source(source)
-                    | p5::BindingTarget::Resolved { source, .. }
-                    if context.expected_native_session_id.as_deref() == Some(source.session_id.as_str()))
-        })
-    }
-
-    fn replaced_without_source(
-        pending: &BindingEvent,
-        previous: &BindingContext,
-        events: &[BindingEvent],
-        verified: &[p5::BindingEvent],
-    ) -> bool {
-        let BindingRecord::Bound {
-            new:
-                BindingTarget::Pending {
-                    payload_session_id,
-                    payload_transcript_path,
-                },
-            ..
-        } = &pending.record
-        else {
+        let BindingRecord::Bound { new, .. } = &event.record else {
             return false;
         };
-        events.iter().any(|next| {
-            next.execution_nonce != pending.execution_nonce
-                && adoption::supersedes(pending, next)
-                && protected_launch(next).is_some_and(|current| {
-                    current.claude_thread_writer_parent() == previous.claude_thread_writer_parent()
-                        && current.provider_root == previous.provider_root
-                        && current.expected_native_session_id != previous.expected_native_session_id
-                        && verified_launch(verified, next, &current)
-                })
-        }) && previous.missing_claude_transcript(payload_session_id, payload_transcript_path)
+        proofs.iter().any(|proof| {
+            let (p5::BindingTarget::Source(source) | p5::BindingTarget::Resolved { source, .. }) =
+                &proof.new
+            else {
+                return false;
+            };
+            proof.seq >= event.seq
+                && proof.tmux_session == event.tmux_session
+                && proof.execution_nonce.as_deref() == Some(&event.execution_nonce)
+                && previous_native != Some(source.session_id.as_str())
+                && match new {
+                    BindingTarget::Pending {
+                        payload_session_id,
+                        payload_transcript_path,
+                    } => {
+                        source.session_id == *payload_session_id
+                            && source.path == *payload_transcript_path
+                    }
+                    BindingTarget::Source(bound) => {
+                        source.session_id == bound.session_id && same_file(source, bound)
+                    }
+                }
+        })
     }
 
     pub(super) fn source(source: &SourceId) -> Verdict {

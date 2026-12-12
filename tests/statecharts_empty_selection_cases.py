@@ -64,7 +64,7 @@ def assert_documentation_skip(test) -> None:
         for args in ((), aggregate):
             rc, out, err, _ = test.run_main(*args)
             test.assertEqual(rc, 1)
-            test.assertIn("M.cfg: listed in expected.tsv but the file is gone", err)
+            test.assertIn("M.cfg: listed in expectations but the file is gone", err)
             test.assertNotIn("NO_TARGETS(skip)", out + err)
     finally:
         missing.write_bytes(original)
@@ -77,7 +77,7 @@ def assert_documentation_skip(test) -> None:
 
 
 def assert_non_model_paths_skip(test) -> None:
-    fixture_path = "tests/fixtures/list_merge/delete-modify/ours/expected.tsv"
+    fixture_path = "tests/fixtures/statecharts/expected/M.tsv"
     fixture = test.repo / fixture_path
     fixture.parent.mkdir(parents=True)
     fixture.write_text("original\n", encoding="utf-8")
@@ -108,7 +108,7 @@ def assert_model_change_failures(test, tlc) -> None:
     cases = {
         "Unselected.tla": "---- MODULE Unselected ----\n====\n",
         "M.cfg": "INIT Init\nNEXT Next\n\\* Changed config\n",
-        "expected.tsv": test.expected.read_text() + "# Changed comment\n",
+        test.expected.relative_to(test.root).as_posix(): test.expected.read_text() + "# Changed comment\n",
     }
     for name, content in cases.items():
         with test.subTest(path=name):
@@ -130,7 +130,8 @@ def assert_model_change_failures(test, tlc) -> None:
 def assert_empty_full_fallback(test) -> None:
     for path in test.root.glob("*.cfg"):
         path.unlink()
-    test.expected.write_text("", encoding="utf-8")
+    test.expected.unlink()
+    test.other_expected.unlink()
     rc, out, err, checked = test.run_main()
     test.assertEqual(rc, 1)
     test.assertIn("FULL_FALLBACK", err)

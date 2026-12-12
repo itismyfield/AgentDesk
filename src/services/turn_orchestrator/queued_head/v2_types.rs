@@ -243,7 +243,6 @@ pub struct AttemptRef {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct UnkeyedAttempt {
     pub(crate) key: AttemptRef,
-    pub(crate) at_ms: u64,
 }
 
 /// What stays of an input the owner refused for good; nothing here can run again.

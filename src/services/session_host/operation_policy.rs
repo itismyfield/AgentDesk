@@ -1,8 +1,8 @@
 //! Read-only host policy observations. These values grant no execution or teardown authority.
 
 use crate::services::session_host::{HostKind, HostLiveness, HostSessionRef, host_for};
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
-pub use crate::services::tmux_common::host_marker::{marker_is_tmux, marker_refusal};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
+pub use crate::services::session_host::{marker_is_tmux, marker_refusal};
 
 /// A provider-auth login target: only the auth namespace with no other host's marker.
 pub fn auth_login_refusal(tmux_name: &str) -> Option<String> {

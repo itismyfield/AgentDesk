@@ -159,7 +159,6 @@ pub mod services {
     pub mod dispatched_sessions;
     pub mod dispatches;
     pub mod dispatches_followup;
-    pub mod engine_runtime;
     pub mod escalation_cooldown;
     pub mod explicit_auth_route;
     pub mod github_issue_creation;
@@ -218,6 +217,11 @@ pub mod services {
 
         pub mod busy_followup_retry_store;
         pub mod inject_disposition;
+        pub mod health {
+            pub mod health_port;
+            pub mod relay_state;
+            pub mod state;
+        }
         pub mod internal_api;
         pub mod recovery_known_ids;
         pub mod synthetic_headless_message_id;
@@ -337,7 +341,7 @@ mod ke_engine_test_host {
                 agent_id: Some(agent.into()),
                 fallback_agent_id: None,
                 max_retries: Some(0),
-                script_ref: format!("{strategy}.js"),
+                script_ref: Some(format!("{strategy}.js")),
                 name: strategy.into(),
                 status: None,
                 execution_strategy: strategy.into(),
@@ -377,7 +381,7 @@ mod ke_engine_test_host {
             run.await.unwrap()
         }
 
-        use crate::services::engine_runtime::health_port::{
+        use crate::services::discord::health::health_port::{
             HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
         };
         use crate::services::provider::{CancelToken, ProviderKind};

@@ -48,8 +48,8 @@ three `AtomicU64` in `OBSERVATION_COUNTERS`; its only caller is
 | `Unknown` | `unknown` | `debug!` | `execution_identity_nonce_unknown` |
 
 All three carry `site` and `session_key` on the module's default target,
-`agentdesk::services::discord::tmux::execution_identity` (mounted under `tmux` by
-a `#[path]` declaration in `services::discord::tmux`).
+`adk_discord::services::discord::execution_identity` (mounted by a `#[path]`
+declaration in `services::discord`).
 
 Four constraints on that evidence:
 
@@ -184,7 +184,7 @@ widen the grep to the rotated siblings.
 **Interim B — raising the module to `debug`.** `tracing_env_filter` calls
 `EnvFilter::from_default_env()` and then `add_directive("agentdesk=info")`, so a
 blanket `RUST_LOG=agentdesk=debug` is re-pinned to `info`. A module-scoped
-directive (`RUST_LOG=agentdesk::services::discord::tmux::execution_identity=debug`)
+directive (`RUST_LOG=adk_discord::services::discord::execution_identity=debug`)
 is more specific and is the form to try. **That precedence is not proven by any
 test in this repository**, and `logging::init_dcserver_tracing` builds the filter
 once behind a `OnceLock`, so the env var only takes effect at process start.
