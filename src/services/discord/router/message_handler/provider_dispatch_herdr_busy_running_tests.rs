@@ -5,6 +5,45 @@ use crate::services::discord::router::message_handler::provider_dispatch as disp
 use crate::services::tui_prompt_dedupe::{self, binding_events};
 use crate::test_support::wait::await_within;
 
+fn show_modal(fx: &Fixture) {
+    let modal = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEnter to select · Esc to cancel\n";
+    assert!(crate::services::claude_tui::busy_inject::modal(modal));
+    fx.rig.answer(
+        "pane.read",
+        json!({"type":"pane_read", "read": {
+            "pane_id":PANE, "source":"recent_unwrapped", "text":modal,
+            "revision":3, "truncated":false
+        }}),
+    );
+}
+
+async fn http_front(intake: &Intake) -> OwnerFront {
+    use crate::services::discord::queue_io::input_owner::{admission, routine, start};
+    let turn = format!("discord:{CHANNEL}:{MESSAGE}");
+    let (item, ticket) = routine::synthetic_original(&turn, CHANNEL, INPUT, 1).unwrap();
+    let context = start::HeadlessProvenance {
+        owner: (7, "http"),
+        source: Some("http"),
+        metadata: None,
+        channel_hint: None,
+        label: None,
+        dm: None,
+    }
+    .json(&turn);
+    let admitted = admission::admit_with_context(&intake.mailbox, &item, ticket, context).await;
+    assert!(matches!(admitted, OwnerAdmission::Accepted(_)));
+    intake
+        .mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let front = owner.front().unwrap();
+            assert!(owner.grant_front(&front)?);
+            Ok(front)
+        })
+        .await
+        .unwrap()
+}
+
 #[test]
 fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
     for case in [
@@ -14,6 +53,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
         "unknown",
         "prompt",
         "capture-unavailable",
+        "modal",
     ] {
         let fx = Fixture::with_root(
             &format!("busy-active-rebind-{case}"),
@@ -96,7 +136,11 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                 row.session_id = None;
                 inflight::save_inflight_state(&row).unwrap();
             }
-            let front = intake.front().await;
+            let front = if matches!(case, "unknown" | "modal" | "capture-unavailable") {
+                http_front(&intake).await
+            } else {
+                intake.front().await
+            };
             let host = crate::services::turn_host::for_turn(
                 Some(&fx.pool),
                 &ProviderKind::Claude,
@@ -128,7 +172,9 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
                 "{case}: {:?}",
                 observation.held_reason()
             );
-            if case == "capture-unavailable" {
+            if case == "modal" {
+                show_modal(&fx);
+            } else if case == "capture-unavailable" {
                 fx.rig.answer("pane.read", json!({"type":"ok"}));
             }
             let result = await_within(
@@ -206,18 +252,7 @@ fn a_managed_herdr_busy_input_observes_early_once_without_a_late_read_pg() {
             json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,"message":{"id":"i8114-working-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
         ],
     );
-    let screen = std::fs::read_to_string(
-        std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt"),
-    )
-    .expect("read claude-2.1.293-idle.txt fixture");
-    fx.rig.answer(
-        "pane.read",
-        json!({"type":"pane_read", "read": {
-            "pane_id":PANE, "source":"recent_unwrapped", "text":screen.replace("Baked", "Thinking"),
-            "revision":2, "truncated":false
-        }}),
-    );
+    show_modal(&fx);
     intake.runtime.block_on(async {
         let counts = dispatch::OwnerTurn::probes(CHANNEL);
         let front = intake.front().await;

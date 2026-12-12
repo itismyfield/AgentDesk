@@ -486,3 +486,55 @@ async fn reconnected_start_wait_logs_held_reason_pg() {
     db.drop().await;
     assert!(event.contains("held_reason=\"source_missing\""), "{event}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_codex_start_with_no_turn_boundary_does_not_wait_for_activity_pg() {
+    use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
+    use crate::services::discord::turn_presence::activity::{self, Activity, tests};
+    use std::sync::Arc;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    let id = 8_512_002;
+    let channel = ChannelId::new(id);
+    let name = "codex-unknown";
+    let rig = herdr::HerdrRig::start();
+    let _registry = rig.registry_on_this_thread();
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "agents": [{"id": name, "name": name, "provider": "codex",
+            "channels": {"codex": {"id": id.to_string(), "name": name, "runtime": "tui"}}}],
+        "cluster": {"instance_id": herdr::NODE},
+        "session_hosts": {"herdr": {
+            "endpoints": {(herdr::KEY): {"execution_node": herdr::NODE,
+                "socket_path": rig.socket(), "herdr_home": "/adk/herdr",
+                "herdr_session": herdr::SESSION}},
+            "channels": {(id.to_string()): herdr::KEY}
+        }}
+    }))
+    .unwrap();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let provider = ProviderKind::Codex;
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    map_channel(&shared, channel, name).await;
+    let _binding = tests::BindingRoot::enter(root.path());
+    let path = root.path().join("rollout.jsonl");
+    tests::write(
+        &path,
+        &[json!({"type":"session_meta","payload":{"id":"parent","cwd":root.path()}})],
+    );
+    let pane = provider.build_tmux_session_name(name);
+    let _turn = tests::bind_turn_mode_transcript(&shared, &provider, id, &pane, &path);
+    let read = activity::activity_now(&shared, &provider, channel).await;
+    assert_eq!(read.activity, Activity::Unknown);
+    let wait = super::super::start_waits(&shared, channel, &json!({"origin":"headless"})).await;
+    assert!(
+        matches!(wait, super::super::Wait::Go),
+        "held for {:?}",
+        wait.cause()
+    );
+    pool.close().await;
+    db.drop().await;
+}

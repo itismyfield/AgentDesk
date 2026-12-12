@@ -324,6 +324,7 @@ fn a_landing_wait_returns_by_its_overall_limit_while_the_rollout_keeps_growing()
     fs::write(&rollout, turn_event("task_started", "native-turn", None)).unwrap();
     let (writer, done) = (rollout.clone(), Arc::new(AtomicBool::new(false)));
     let stop_writes = done.clone();
+    let (finished, stopped) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         while !stop_writes.load(Ordering::Acquire) {
             append(
@@ -332,6 +333,7 @@ fn a_landing_wait_returns_by_its_overall_limit_while_the_rollout_keeps_growing()
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+        let _ = finished.send(());
     });
     let wait = crate::services::codex_tui::busy_inject::await_landing_within;
     let limits = (Duration::from_secs(60), Duration::from_millis(500));
@@ -348,6 +350,7 @@ fn a_landing_wait_returns_by_its_overall_limit_while_the_rollout_keeps_growing()
     });
     let landing = landed.recv_timeout(Duration::from_secs(5)).ok();
     done.store(true, Ordering::Release);
+    stopped.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(landing, Some((Some("native-turn".into()), 0)));
 }
 
@@ -359,33 +362,29 @@ fn a_landing_wait_keeps_the_grace_of_a_turn_end_seen_just_before_its_limit() {
     let started = turn_event("task_started", "native-turn", None);
     let ended = turn_event("task_complete", "native-turn", Some("old"));
     fs::write(&rollout, &started).unwrap();
-    let writer = rollout.clone();
     let next = (started.len() + ended.len()) as u64;
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(250));
-        append(&writer, &ended);
-        std::thread::sleep(Duration::from_millis(450));
-        let user = row(
-            json!({"type":"response_item","payload":{"type":"message","role":"user",
-            "content":[{"type":"input_text","text":"[User: x (ID: 7) · 0a1b2c3d] hi"}]}}),
-        );
-        append(
-            &writer,
-            &(turn_event("task_started", "input-turn", None) + &user),
-        );
-    });
     let wait = crate::services::codex_tui::busy_inject::await_landing_within;
     let limits = (Duration::from_millis(1500), Duration::from_millis(400));
     let (sent, landed) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let own = (Some("native-turn".to_owned()), 0);
-        let _ = sent.send(wait(
-            &rollout,
-            own,
-            "[User: x (ID: 7) · 0a1b2c3d]",
-            || false,
-            limits,
-        ));
+        let header = "[User: x (ID: 7) · 0a1b2c3d]";
+        let mut records = [
+            ended,
+            turn_event("task_started", "input-turn", None),
+            row(
+                json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":format!("{header} hi")}]}}),
+            ),
+        ]
+        .into_iter();
+        let after_read = || {
+            if let Some(record) = records.next() {
+                append(&rollout, &record);
+            }
+            false
+        };
+        let _ = sent.send(wait(&rollout, own, header, after_read, limits));
     });
     let landing = landed.recv_timeout(Duration::from_secs(5)).ok();
     assert_eq!(landing, Some((Some("input-turn".into()), next)));

@@ -11,12 +11,14 @@ Ordinary == {"discord", "imessage", "http", "routine", "decision", "handoff"}
 OwnSession == {"restart", "fresh_routine"}
 Sources == Ordinary \cup OwnSession
 
-VARIABLES origin, activity, boot, recovery, permit, stage, target, mode, writes
-vars == <<origin, activity, boot, recovery, permit, stage, target, mode, writes>>
+VARIABLES origin, activity, occupied, boot, recovery, permit, stage, target, mode, writes
+vars == <<origin, activity, occupied, boot, recovery, permit, stage, target, mode, writes>>
 
 Init ==
     /\ origin \in Sources
-    /\ activity \in {"idle", "busy"}
+    /\ activity \in {"idle", "busy", "unknown"}
+    /\ occupied \in BOOLEAN
+    /\ occupied => activity = "busy"
     /\ boot \in {"settled", "unsettled"}
     /\ recovery \in {"none", "pending"}
     /\ permit \in BOOLEAN
@@ -29,7 +31,7 @@ Init ==
 SettleRecovery ==
     /\ recovery = "pending"
     /\ recovery' = "none"
-    /\ UNCHANGED <<origin, activity, boot, permit, stage, target, mode, writes>>
+    /\ UNCHANGED <<origin, activity, occupied, boot, permit, stage, target, mode, writes>>
 
 \* The boot record's state is not read here: it never holds a front.
 SelectSession ==
@@ -39,7 +41,7 @@ SelectSession ==
     /\ mode' = IF origin \in OwnSession THEN "new_session"
                ELSE IF activity = "busy" THEN "join" ELSE "own_turn"
     /\ stage' = "selected"
-    /\ UNCHANGED <<origin, activity, boot, recovery, permit, writes>>
+    /\ UNCHANGED <<origin, activity, occupied, boot, recovery, permit, writes>>
 
 Permitted == origin = "restart" => permit
 
@@ -47,14 +49,14 @@ RefuseGreeting ==
     /\ stage = "selected"
     /\ ~Permitted
     /\ stage' = "refused"
-    /\ UNCHANGED <<origin, activity, boot, recovery, permit, target, mode, writes>>
+    /\ UNCHANGED <<origin, activity, occupied, boot, recovery, permit, target, mode, writes>>
 
 Inject ==
     /\ stage = "selected"
     /\ Permitted
     /\ writes' = writes + 1
     /\ stage' = "submitted"
-    /\ UNCHANGED <<origin, activity, boot, recovery, permit, target, mode>>
+    /\ UNCHANGED <<origin, activity, occupied, boot, recovery, permit, target, mode>>
 
 Next == SettleRecovery \/ SelectSession \/ RefuseGreeting \/ Inject
 Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
@@ -63,6 +65,7 @@ Selected == stage \in {"selected", "submitted", "refused"}
 
 RightSession ==
     Selected => target = IF origin \in OwnSession THEN "successor" ELSE "channel"
+SuccessorRequiresFreeMailbox == (Selected /\ origin \in OwnSession) => ~occupied
 NeverJoinsAsNewSession == origin \in OwnSession => mode # "join"
 NoOriginBranch ==
     (Selected /\ origin \in Ordinary) =>

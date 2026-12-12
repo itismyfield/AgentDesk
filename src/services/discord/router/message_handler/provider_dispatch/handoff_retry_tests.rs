@@ -195,8 +195,6 @@ mod person_origin {
         UnmanagedRow,
     }
 
-    /// With a turn running, an HTTP start takes the busy entry a person's message takes, while a
-    /// restart's greeting and a DM fresh routine open their own session through the idle start.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_running_turn_takes_starts_but_never_inputs_that_open_their_own_session() {
         use crate::services::discord::queue_io::input_owner::{drive, effect, pump, restart_seed};
@@ -345,8 +343,19 @@ mod person_origin {
             drive::wake(pump);
             let result = await_within(results.recv(), WAIT_CAP).await.unwrap();
             let case = format!("{source} {holder:?}");
-            if own_session {
-                // The idle start, under its own permit and successor, takes it: nothing joins.
+            if own_session && holder == Holder::MailboxTurn {
+                assert!(
+                    result.is_err(),
+                    "{case}: idle consumed the active mailbox's front"
+                );
+                assert!(submissions.try_recv().is_err(), "{case}");
+                assert!(
+                    !mailbox
+                        .v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()))
+                        .await
+                        .unwrap()
+                );
+            } else if own_session {
                 assert_eq!(result, Ok(()), "{case}");
                 assert_eq!(submissions.try_recv().as_deref(), Ok(expected), "{case}");
             } else {
@@ -487,6 +496,117 @@ mod person_origin {
         row.turn_nonce = token.turn_nonce().map(str::to_string);
         save_inflight_state(&row).unwrap();
         rig
+    }
+
+    #[tokio::test]
+    async fn restart_seed_outlives_the_active_mailbox_turn_cap_pg() {
+        if creator_child(concat!(
+            module_path!(),
+            "::restart_seed_outlives_the_active_mailbox_turn_cap_pg"
+        )) {
+            successor_behind_turn(7_896_421, "restart").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn fresh_routine_yields_to_a_person_in_the_running_turn_pg() {
+        if creator_child(concat!(
+            module_path!(),
+            "::fresh_routine_yields_to_a_person_in_the_running_turn_pg"
+        )) {
+            successor_behind_turn(7_896_422, "fresh").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_yields_to_a_person_in_the_running_turn_pg() {
+        if creator_child(concat!(
+            module_path!(),
+            "::snapshot_yields_to_a_person_in_the_running_turn_pg"
+        )) {
+            successor_behind_turn(7_896_423, "snapshot").await;
+        }
+    }
+
+    async fn successor_behind_turn(id: u64, kind: &str) {
+        use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+        use crate::services::discord::queue_io::input_owner::{drive, restart_seed};
+        use crate::services::turn_orchestrator::restart_operation::Operation;
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let rig = busy_rig(id, pool.clone()).await;
+        let _policy = force_pre_key_hold_for_test(id);
+        let mailbox = &rig.mailbox;
+        let text = if kind == "restart" {
+            let op = Operation::new("claude", &rig.shared.token_hash, id, "m:42").unwrap();
+            let mut seed = restart_seed::Seed::of(mailbox, &op).await.unwrap();
+            let token = mailbox.cancel_token().await.unwrap().unwrap();
+            let target = restart_seed::Target {
+                nonce: token.turn_nonce(),
+                dispatch: None,
+            };
+            let admitted = seed.admit(mailbox, ("!restart", "fixture"), target).await;
+            assert!(matches!(admitted, restart_seed::Admitted::Created));
+            restart_seed::PROMPT
+        } else {
+            let turn = format!("discord:{id}:9100095826424066541");
+            let snapshot = kind == "snapshot";
+            let mut context = start::HeadlessProvenance {
+                owner: (7, "routine"), source: Some("routine"),
+                metadata: Some(json!({"routine_id":"successor", "execution_strategy":if snapshot {"persistent"} else {"fresh"}})),
+                channel_hint: None, label: snapshot.then_some("scheduled-snapshot"), dm: Some(!snapshot),
+            }.json(&turn);
+            context["origin"] = "routine".into();
+            let (item, ticket) = routine::synthetic_original(&turn, id, "successor", 7).unwrap();
+            let admitted = admission::admit_with_context(mailbox, &item, ticket, context).await;
+            assert!(matches!(admitted, Admission::Accepted(_)));
+            start_input(&rig, "imessage", "active-turn-follower").await;
+            "successor"
+        };
+
+        let (drive, mut settled) = rig.drive();
+        drive::test_clock::pin(id, chrono::Utc::now().timestamp_millis() as u64);
+        drive::wake(drive.clone());
+        let first = await_within(settled.recv(), WAIT_CAP).await;
+        if kind != "restart" {
+            assert_eq!(events(&rig.renderer), ["paste", "Enter"], "{first:?}");
+            assert!(
+                fs::read_to_string(rig.renderer.join("body"))
+                    .unwrap()
+                    .ends_with(PROMPT)
+            );
+        } else {
+            assert!(events(&rig.renderer).is_empty());
+        }
+        assert!(
+            !mailbox
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().front_outstanding()))
+                .await
+                .unwrap(),
+            "{first:?}"
+        );
+        let before = rig.state().await;
+        assert!(before["readiness_holds"].is_null(), "{before}");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(600_001)).await;
+        tokio::time::resume();
+        drive::wake(drive);
+        await_within(settled.recv(), WAIT_CAP)
+            .await
+            .unwrap()
+            .unwrap_err();
+        let state = rig.state().await;
+        assert_eq!(state["items"].as_array().map(Vec::len), Some(1), "{state}");
+        assert_eq!(state["items"][0]["text"], text);
+        assert_eq!(state["retained_inputs"], json!([]), "{state}");
+        assert!(state["readiness_holds"].is_null(), "{state}");
+        assert_eq!(mailbox.has_active_turn().await, Ok(true));
+        drop(rig);
+        pool.close().await;
+        db.drop().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
