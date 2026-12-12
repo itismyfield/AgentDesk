@@ -8,6 +8,7 @@ pub mod dto;
 mod github_sync;
 pub(crate) mod issue_specs;
 pub(crate) mod maintenance;
+mod maintenance_tick;
 pub(crate) mod multinode_regression;
 mod outbox_actionable_delivery;
 mod outbox_delivery_alert;
@@ -54,10 +55,7 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::health::health_port::stale_sweep_port;
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
-const MEMORY_HEALTH_FIVE_MIN_REASON: &str = "OnTick5min";
-const FIVE_MIN_POLICY_TICK_INTERVAL: u64 = 10;
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
-const POLICY_TICK_ADVISORY_LOCK_ID: i64 = 7_801_001;
 const POLICY_TICK_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -129,120 +127,6 @@ async fn release_pg_singleton_lock(lease: AdvisoryLockLease, lock_id: i64, job_n
 
 async fn refresh_memory_health_for_startup() {
     crate::services::memory::refresh_backend_health(MEMORY_HEALTH_STARTUP_REASON).await;
-}
-
-async fn refresh_memory_health_for_five_min_tick() {
-    crate::services::memory::refresh_backend_health(MEMORY_HEALTH_FIVE_MIN_REASON).await;
-}
-
-async fn cleanup_stale_pending_queue_tmp_files_for_five_min_tick() {
-    let result = tokio::task::spawn_blocking(
-        crate::services::turn_orchestrator::cleanup_stale_pending_queue_tmp_files_all_tokens,
-    )
-    .await;
-    match result {
-        Ok(audits) => {
-            let removed_stale = audits
-                .iter()
-                .filter(|audit| audit.action == "removed_stale")
-                .count();
-            let remove_failed = audits
-                .iter()
-                .filter(|audit| audit.action == "remove_failed")
-                .count();
-            let preserved_active = audits
-                .iter()
-                .filter(|audit| audit.action == "preserved_active")
-                .count();
-            if removed_stale > 0 || remove_failed > 0 {
-                tracing::warn!(
-                    scanned_tmp = audits.len(),
-                    removed_stale,
-                    remove_failed,
-                    preserved_active,
-                    "[policy-tick] pending_queue tmp cleanup completed"
-                );
-            } else if preserved_active > 0 {
-                tracing::debug!(
-                    scanned_tmp = audits.len(),
-                    preserved_active,
-                    "[policy-tick] pending_queue tmp cleanup found only active tmp writes"
-                );
-            }
-        }
-        Err(error) => {
-            tracing::warn!("[policy-tick] pending_queue tmp cleanup task failed: {error}");
-        }
-    }
-}
-
-fn is_five_min_policy_tick(count: u64) -> bool {
-    count != 0 && count % FIVE_MIN_POLICY_TICK_INTERVAL == 0
-}
-
-fn should_run_slo_api_friction_aggregation(count: u64, leader_epoch_pending: bool) -> bool {
-    leader_epoch_pending || is_five_min_policy_tick(count)
-}
-
-async fn run_slo_api_friction_aggregation_tick(pool: Option<&PgPool>, reason: &str) {
-    tracing::debug!(reason, "[policy-tick] running SLO/api-friction aggregation");
-
-    if let Err(error) =
-        crate::services::api_friction::process_api_friction_patterns(pool, None, None).await
-    {
-        tracing::warn!(
-            reason,
-            "[policy-tick] api-friction aggregation failed: {error}"
-        );
-    }
-
-    // Turn-lifecycle SLO aggregation: compute, persist, and alert on threshold breach.
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let aggregates = crate::services::slo::run_aggregation_tick(pool, now_ms).await;
-    tracing::debug!(
-        reason,
-        aggregate_count = aggregates.len(),
-        "[policy-tick] SLO aggregation completed"
-    );
-}
-
-async fn run_leader_epoch_slo_api_friction_kickstart(pool: Option<&PgPool>) -> bool {
-    let advisory_lock = if let Some(pool) = pool {
-        match try_acquire_pg_singleton_lock(
-            pool,
-            POLICY_TICK_ADVISORY_LOCK_ID,
-            "policy-tick-leader-epoch",
-        )
-        .await
-        {
-            Ok(Some(conn)) => Some(conn),
-            Ok(None) => {
-                tracing::debug!(
-                    "[policy-tick] leader-epoch SLO/API-friction kickstart skipped: advisory lock held elsewhere"
-                );
-                return false;
-            }
-            Err(error) => {
-                tracing::warn!("[policy-tick] leader-epoch advisory lock failed: {error}");
-                return false;
-            }
-        }
-    } else {
-        None
-    };
-
-    run_slo_api_friction_aggregation_tick(pool, "leader_epoch").await;
-
-    if let Some(conn) = advisory_lock {
-        release_pg_singleton_lock(
-            conn,
-            POLICY_TICK_ADVISORY_LOCK_ID,
-            "policy-tick-leader-epoch",
-        )
-        .await;
-    }
-
-    true
 }
 
 pub(crate) async fn run(
@@ -665,37 +549,6 @@ async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
     crate::services::dispatch_gate::refresh_snapshots_from_db(pg_pool, now).await;
     // Keeps the activation-path throttle from redundantly re-reading the cache.
     crate::services::dispatch_gate::mark_snapshots_refreshed(now);
-}
-
-#[cfg(test)]
-mod policy_tick_schedule_tests {
-    use super::{is_five_min_policy_tick, should_run_slo_api_friction_aggregation};
-
-    #[test]
-    fn slo_api_friction_aggregation_runs_while_leader_epoch_is_pending() {
-        assert!(should_run_slo_api_friction_aggregation(0, true));
-        assert!(should_run_slo_api_friction_aggregation(1, true));
-        assert!(should_run_slo_api_friction_aggregation(9, true));
-        assert!(should_run_slo_api_friction_aggregation(10, true));
-    }
-
-    #[test]
-    fn slo_api_friction_aggregation_falls_back_to_five_min_after_kickstart() {
-        assert!(!should_run_slo_api_friction_aggregation(0, false));
-        assert!(!should_run_slo_api_friction_aggregation(1, false));
-        assert!(!should_run_slo_api_friction_aggregation(9, false));
-        assert!(should_run_slo_api_friction_aggregation(10, false));
-        assert!(should_run_slo_api_friction_aggregation(20, false));
-    }
-
-    #[test]
-    fn five_min_policy_tick_runs_on_every_tenth_nonzero_iteration() {
-        assert!(!is_five_min_policy_tick(0));
-        assert!(!is_five_min_policy_tick(1));
-        assert!(!is_five_min_policy_tick(9));
-        assert!(is_five_min_policy_tick(10));
-        assert!(is_five_min_policy_tick(20));
-    }
 }
 
 #[cfg(test)]
