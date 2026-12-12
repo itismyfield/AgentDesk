@@ -80,16 +80,12 @@ class SourceContractTests(unittest.TestCase):
             self.assertNotRegex(code, r"\b(?:Command\s*::\s*new|runtime_command)\s*\(")
 
     def test_registry_remeasurement_and_p2_1_classification_are_explicit(self) -> None:
-        # #5504 Stack A moved five channel-only handoff cleanup spellings behind
-        # exact cleanup helpers, so 8/3/3/2 became 3/5/4/2. The baseline
-        # comment stays at the historical no-growth ceiling; this assertion pins
-        # the safer checked-in tree without relaxing that ceiling.
         self.assertEqual(
             self.registry_subcounts,
             {
-                "direct_channel_remove": 3,
+                "direct_channel_remove": 2,
                 "remove_if_current": 5,
-                "cancel_and_remove_if_current": 4,
+                "cancel_and_remove_if_current": 3,
                 "remove_locked_helper": 2,
             },
         )
@@ -756,10 +752,11 @@ fn probe() {
 
     def test_repin_preserves_registry_context_without_changing_counts(self) -> None:
         expected = (
-            "Measured production external removals are 3/5/4/2 (total 14). "
-            "The design's 10/2/3/2=17 counted turn_finalizer/watcher_backstop.rs:252, "
-            "which is inside #[cfg(test)] at this SHA. health/recovery.rs remove_locked "
-            "is classified as direct channel remove, not remove_tmux_session_locked."
+            "Measured production external removals are 2/5/3/2 (total 12). "
+            "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
+            "and cancel_and_remove_channel_if_current in health/relay_auto_heal.rs. "
+            "The design measured 10/2/3/2 including a test-only removal in turn_finalizer/watcher_backstop.rs. "
+            "Channel remove_locked counts as direct removal. remove_tmux_session_locked is a separate helper."
         )
         for values in ((10, 2, 3, 2), (1, 0, 0, 0)):
             with self.subTest(subcounts=values), tempfile.TemporaryDirectory() as tmp:

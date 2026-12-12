@@ -319,10 +319,10 @@ formula's P4 floor exists to reject. Both are stated on
 
 ## What Enforce Does Not Cover
 
-- **14 of the 16 production registry removals.** The `registry_remove` category
-  of `scripts/destructive_call_site_baseline.json` records 16 removals across 10
-  files; the fence covers one in `relay_recovery/apply.rs` and one in
-  `tui_direct_pending_start.rs`. Every other entry is unchanged in every mode —
+- **10 of the 12 production registry removals.** The `registry_remove` category
+  of `scripts/destructive_call_site_baseline.json` records 12 removals across 9
+  files. The fence covers one in `relay_recovery/apply.rs` and one in
+  `tui_direct_pending_start/foreign_recovery.rs`. Every other entry is unchanged in every mode —
   including the **second** `relay_recovery/apply.rs` removal, the
   `shared.tmux_watchers.remove(&channel)` in the idle-tmux-reattach branch of the
   same `ReattachWatcher` arm, which cancels a watcher with no identity conjunct

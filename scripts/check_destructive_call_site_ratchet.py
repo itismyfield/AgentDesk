@@ -239,10 +239,11 @@ TMUX_SHELL_COMMAND_PATTERN = re.compile(
     r"\btmux\b[^\n;]*?\b(?:" + "|".join(sorted(TMUX_COMMAND_VERBS)) + r")\b"
 )
 REGISTRY_REMOVE_COMMENT = (
-    "Measured production external removals are 3/5/4/2 (total 14). "
-    "The design's 10/2/3/2=17 counted turn_finalizer/watcher_backstop.rs:252, "
-    "which is inside #[cfg(test)] at this SHA. health/recovery.rs remove_locked "
-    "is classified as direct channel remove, not remove_tmux_session_locked."
+    "Measured production external removals are 2/5/3/2 (total 12). "
+    "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
+    "and cancel_and_remove_channel_if_current in health/relay_auto_heal.rs. "
+    "The design measured 10/2/3/2 including a test-only removal in turn_finalizer/watcher_backstop.rs. "
+    "Channel remove_locked counts as direct removal. remove_tmux_session_locked is a separate helper."
 )
 HOST_TERMINATE_COMMENT = (
     "Herdr close RPC spellings (pane.close, server.stop, workspace.close, tab.close, "

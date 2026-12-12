@@ -1757,8 +1757,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 - converted call sites: exactly two, both keeping their unfenced helper NAMES so
   the #5071 T3-A4 destructive-call-site ratchet keeps counting them —
   `relay_recovery/apply.rs` (`DEAD_FRONTIER_CANCEL_IDENTITY_SITE`) and
-  `tui_direct_pending_start.rs` (`STALE_FOREIGN_CANCEL_IDENTITY_SITE`). The other
-  14 production entries in the `registry_remove` category of
+  `tui_direct_pending_start/foreign_recovery.rs` (`STALE_FOREIGN_CANCEL_IDENTITY_SITE`). The other
+  10 production entries in the `registry_remove` category of
   `scripts/destructive_call_site_baseline.json` stay unfenced in every mode.
 - second conjunct (#5071 relay-tail S4, I-1): `TerminalDeliveryFence`, beside
   `WatcherIdentityFence` in `tmux_watcher_registry/fences.rs`, chained onto the view by
