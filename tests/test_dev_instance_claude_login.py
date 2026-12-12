@@ -319,6 +319,30 @@ class ClaudeLoginTests(TestCase):
             (directory/'codex').write_text('unexpected executable')
             with self.assertRaises(InstanceError):child_environment(m, {})
 
+    @patch("scripts.dev_instance.config.sys.platform", "linux")
+    def test_linux_launch_refuses_redirected_slot_and_legacy_operating_home(self):
+        home = self.fixture.home
+        slot = home / ".adk/dev/claude-login/slot-3"
+        slot.mkdir(mode=0o700, parents=True)
+        credential = slot / ".credentials.json"
+        credential.write_text("SYNTHETIC_TEST_LOGIN")
+        credential.chmod(0o600)
+        login = {**self.login, "mode": "test_slot", "config_dir": str(slot)}
+        manifest = self.fixture.prepare(claude_login=login)
+        data = manifest["claude_login"]["config_dir"]
+        self.assertEqual(child_environment(manifest, {})["CLAUDE_CONFIG_DIR"], data)
+        backup = home / ".claude-swap-backup"
+        slot.parent.rename(backup)
+        slot.parent.symlink_to(backup, target_is_directory=True)
+        operating = backup / "slot-3/.credentials.json"
+        operating.write_text("SYNTHETIC_OPERATING_LOGIN")
+        with patch.object(Path, "open", side_effect=AssertionError("must not open credentials")):
+            for binding in (manifest["claude_login"], self.login):
+                with self.subTest(mode=binding["mode"]), self.assertRaises(InstanceError):
+                    child_environment({**manifest, "claude_login": binding}, {})
+        self.assertFalse(list(Path(manifest["root"]).rglob(".credentials.json")))
+        self.assertEqual(operating.read_text(), "SYNTHETIC_OPERATING_LOGIN")
+
     def test_linux_test_slot_blocks_until_login_and_never_touches_operating_credentials(self):
         import contextlib
         import io

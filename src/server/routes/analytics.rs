@@ -177,14 +177,21 @@ pub async fn audit_logs(
 }
 
 /// GET /api/rate-limits
-pub async fn rate_limits(State(state): State<AppState>) -> (StatusCode, Json<Value>) {
+pub async fn rate_limits(
+    State(state): State<AppState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
     let now = chrono::Utc::now().timestamp();
     let Some(pool) = state.pg_pool_ref() else {
         return analytics_json_error(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
 
-    json_response(
-        StatusCode::OK,
-        analytics_service::rate_limits_pg(pool, now).await,
-    )
+    let mut body = response_value(analytics_service::rate_limits_pg(pool, now).await);
+    if let Some(channel) = params.get("channel_id").and_then(|id| id.parse().ok())
+        && let Some((provider, profiles)) =
+            crate::services::discord::org_schema::channel_launch_profiles(channel)
+    {
+        body["channel_profiles"] = response_value(HashMap::from([(provider.as_str(), profiles)]));
+    }
+    (StatusCode::OK, Json(body))
 }

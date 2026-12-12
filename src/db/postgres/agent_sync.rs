@@ -113,13 +113,6 @@ async fn upsert_agent_from_config_pg(
         })
         .collect();
 
-    // #3667: config-declared intake node-affinity labels. `None` (key absent
-    // from yaml) binds SQL NULL; the COALESCE then keeps the existing DB value
-    // so an out-of-band label (e.g. ch-td's DB-only `["mac-book"]`, not in yaml)
-    // is never wiped by a routine restart sync. `Some([...])` sets/overwrites it
-    // and `Some([])` explicitly clears it. We reference the bound `$11` (not
-    // EXCLUDED) in the conflict branch so the NULL signal survives the VALUES
-    // COALESCE used to satisfy the NOT NULL column on insert.
     let preferred_intake_node_labels = agent
         .preferred_intake_node_labels
         .as_ref()
@@ -127,16 +120,15 @@ async fn upsert_agent_from_config_pg(
 
     sqlx::query(
         "INSERT INTO agents (
-            id, name, name_ko, provider, department, avatar_emoji,
+            id, name, name_ko, provider, avatar_emoji,
             discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx,
             preferred_intake_node_labels, provider_channels
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11, '[]'::JSONB), $12)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '[]'::JSONB), $11)
          ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name,
              name_ko = EXCLUDED.name_ko,
              provider = EXCLUDED.provider,
-             department = EXCLUDED.department,
              avatar_emoji = EXCLUDED.avatar_emoji,
              discord_channel_id = EXCLUDED.discord_channel_id,
              discord_channel_alt = EXCLUDED.discord_channel_alt,
@@ -144,13 +136,12 @@ async fn upsert_agent_from_config_pg(
              discord_channel_cdx = EXCLUDED.discord_channel_cdx,
              provider_channels = EXCLUDED.provider_channels,
              preferred_intake_node_labels =
-                 COALESCE($11, agents.preferred_intake_node_labels)",
+                 COALESCE($10, agents.preferred_intake_node_labels)",
     )
     .bind(&agent.id)
     .bind(&agent.name)
     .bind(&agent.name_ko)
     .bind(&agent.provider)
-    .bind(&agent.department)
     .bind(&agent.avatar_emoji)
     .bind(discord_channel_id)
     .bind(discord_channel_alt)
@@ -163,4 +154,59 @@ async fn upsert_agent_from_config_pg(
     .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sync_agents_from_config_pg;
+    use crate::db::postgres::{
+        close_test_pool, connect_test_pool_and_migrate_config,
+        tests::{TestDatabase, postgres_test_config},
+    };
+
+    #[tokio::test]
+    async fn sync_agents_ignores_retired_department() {
+        let mut config: crate::config::Config = serde_yaml::from_str(
+            "
+            server: {}
+            agents:
+              - {id: existing, name: Updated, department: legacy, avatar_emoji: star}
+              - {id: new, name: New, department: legacy, avatar_emoji: moon}
+            ",
+        )
+        .unwrap();
+        assert_eq!(config.agents[0].department.as_deref(), Some("legacy"));
+
+        let db = TestDatabase::create().await;
+        config.database = postgres_test_config(&db).database;
+        let label = "db::postgres department sync test pool";
+        let pool = connect_test_pool_and_migrate_config(&config, label)
+            .await
+            .unwrap()
+            .expect("postgres pool");
+        sqlx::query(
+            "INSERT INTO agents (id, name, department) VALUES ('existing', 'Old', 'stored')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sync_agents_from_config_pg(&pool, &config.agents)
+            .await
+            .unwrap();
+        let rows: Vec<(String, Option<String>, String)> =
+            sqlx::query_as("SELECT name, department, avatar_emoji FROM agents ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        close_test_pool(pool, label).await.unwrap();
+        db.drop().await;
+        assert_eq!(
+            rows,
+            [
+                ("Updated".into(), Some("stored".into()), "star".into()),
+                ("New".into(), None, "moon".into()),
+            ]
+        );
+    }
 }

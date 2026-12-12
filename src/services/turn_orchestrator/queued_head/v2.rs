@@ -33,6 +33,7 @@ pub mod source_admission;
 pub mod sources;
 pub(crate) mod start_failure;
 pub(crate) use super::v2_types::AttemptRef;
+pub use attempt::WriterLease;
 pub use commit::Fault;
 #[cfg(any(test, feature = "test-support"))]
 use source_admission::AdmitError;
@@ -44,6 +45,7 @@ pub struct Owner {
     pub bytes: Option<String>,
     pub pending: Option<(String, SnapshotV2)>,
     pub fault: Fault,
+    native_reservation: Option<uuid::Uuid>,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
     unacknowledged: Vec<(String, source_admission::Admitted)>,
     /// The front the drive handed to a turn by exact ticket and original; one owner claim spends it.
@@ -256,6 +258,7 @@ impl Owner {
             bytes,
             pending: None,
             fault: Fault::None,
+            native_reservation: None,
             unacknowledged: Vec::new(),
             front_grant: None,
             front_claim: None,
@@ -316,6 +319,36 @@ impl Owner {
     #[cfg(any(test, feature = "test-support"))]
     pub fn enqueue_fixture(&mut self, item: &PendingQueueItem) -> Result<bool, AdmitError> {
         self.enqueue(item)
+    }
+
+    pub(crate) fn native_reservation(
+        &mut self,
+        key: &AttemptRef,
+        original: &PendingQueueItem,
+        namespace: &str,
+    ) -> Result<(uuid::Uuid, String), String> {
+        let head = self
+            .snapshot
+            .head_injection
+            .as_ref()
+            .ok_or("missing reservation")?;
+        if self.pending.is_some()
+            || head.phase != HeadPhase::Reserved
+            || !key.matches(head)
+            || key.attempt.nonce.is_empty()
+            || key.identity != sources::identity(original)
+            || self.snapshot.namespace.as_deref() != Some(namespace)
+            || namespace.split('/').next() != Some(key.attempt.provider.as_str())
+            || !same(&head.original, original)
+            || !front_holds(&self.snapshot.items, head)
+        {
+            return Err("stale native reservation".into());
+        }
+        let payload = head.payload.as_ref().ok_or("unprepared reservation")?;
+        let stamp = self
+            .native_reservation
+            .get_or_insert_with(uuid::Uuid::new_v4);
+        Ok((*stamp, payload.frame.clone()))
     }
 
     pub fn reserve(
@@ -391,6 +424,7 @@ impl Owner {
         next.bind_reserved();
         // A reserve that did not commit leaves the drive's right in place, so the drive stops.
         self.commit(next)?;
+        self.native_reservation = None;
         self.finish_boot_read(&reset[0]);
         self.reset_start_failures(&reset);
         self.revoke_front();
