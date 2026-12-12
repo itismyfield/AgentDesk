@@ -445,5 +445,49 @@ class ScriptCheckInputSelection(unittest.TestCase):
                          [f"guards\t{title}" for title in ("fixture current source", *selector.SELF_TEST_INPUTS)])
 
 
+    def test_maintenance_gate_reuses_inventory_refreshed_earlier_in_the_same_run(self) -> None:
+        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
+        refresh, gate = ([block for block in sections[1:] if f' "{title}' in block.splitlines()[0]]
+                         for title in ("Generate inventory docs", "Agent maintenance freshness gate"))
+        self.assertEqual((len(refresh), len(gate)), (1, 1))
+        with tempfile.TemporaryDirectory(prefix="maintenance-inventory-reuse-") as directory:
+            root = Path(directory)
+            (root / "scripts/ci").mkdir(parents=True)
+            (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
+            checker = root / "scripts/check_agent_maintenance_docs.py"
+            checker.write_bytes((ROOT / "scripts/check_agent_maintenance_docs.py").read_bytes())
+            log = root / "generations.log"
+            writer = ("from pathlib import Path\n"
+                      "def record(target):\n"
+                      f"    open({str(log)!r}, 'a').write('generated\\n')\n"
+                      "    target.parent.mkdir(parents=True, exist_ok=True)\n"
+                      "    target.write_text('# Module inventory\\n')\n")
+            (root / "scripts/generate_inventory_docs.py").write_text(
+                writer + "GENERATED_DOCS_DIR = Path(__file__).resolve().parents[1] / 'docs/generated'\n"
+                "collect_modules = list\nrender_module_inventory = str\n"
+                "def write_documents(documents, check):\n    [record(path) for path in documents]\n")
+            (root / "scripts/giant_file_progress.py").write_text(
+                writer + "import os, sys\nif os.environ.get('GFP_FAIL'):\n    sys.exit(2)\n"
+                f"record(Path({str(root / 'docs/generated/module-inventory.md')!r}))\n")
+            python = root / "python"
+            python.write_text(f'#!/bin/sh\n[ "$1 $2" = "-m unittest" ] && exit 0\nexec {sys.executable} "$@"\n')
+            python.chmod(0o755)
+            for blocks, fail, status, generations in (((refresh[0], gate[0]), "", 0, 1),
+                                                      ((gate[0],), "", 0, 1),
+                                                      ((refresh[0], gate[0]), "1", 2, 0)):
+                with self.subTest(blocks=len(blocks), fail=fail):
+                    log.write_text("")
+                    shutil.rmtree(root / "docs", ignore_errors=True)
+                    runner = root / "scripts/ci-script-checks.sh"
+                    runner.write_text(sections[0] + "".join(blocks))
+                    done = subprocess.run(["/bin/bash", str(runner)], cwd=root,
+                                          env=self.env(PYTHON=str(python), SCRIPT_CHECK_SHARD="cargo",
+                                                       BASH_ENV="/dev/null", GFP_FAIL=fail),
+                                          capture_output=True, text=True, timeout=60)
+                    self.assertEqual(done.returncode, status, done.stdout + done.stderr)
+                    self.assertEqual(log.read_text().count("generated"), generations,
+                                     done.stdout + done.stderr)
+
 if __name__ == "__main__":
     unittest.main()

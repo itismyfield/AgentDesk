@@ -185,6 +185,7 @@ load_script_check_inputs() {
   fi
 }
 script_check_selected=""
+module_inventory_refreshed=""
 source scripts/ci/script_check_timing.sh
 banner() {
   # Sharded and list runs accept only checks opened by run_check.
@@ -880,6 +881,7 @@ fi
 if run_check cargo "Generate inventory docs (refresh workspace; gate source-of-truth invariants, #3036)"; then
 # Report giant raw growth and planning metadata warnings before refreshing snapshots.
 GFP_REFRESH_DOCS=1 "$PYTHON" scripts/giant_file_progress.py
+module_inventory_refreshed=1
 "$PYTHON" -m unittest tests.test_refresh_giant_file_issue_metadata
 fi
 
@@ -915,7 +917,7 @@ fi
 if run_check cargo "Agent maintenance freshness gate (warn, #1432; targeted hard gates)"; then
 # Freshness and frozen descriptions warn; migration recovery content blocks.
 "$PYTHON" scripts/check_agent_maintenance_docs.py --warning-only --line-count-gate \
-  --migration-0093-rollout-gate
+  --migration-0093-rollout-gate ${module_inventory_refreshed:+--reuse-module-inventory}
 fi
 
 if run_check contracts "Repository source shell contracts"; then
