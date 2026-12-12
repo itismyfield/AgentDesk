@@ -462,21 +462,29 @@ impl ResidualCase {
         let root = crate::config::runtime_root().unwrap();
         let ends =
             || crate::services::tui_o::store::restart_end::read_durable(&root, CHANNEL).unwrap();
-        if matches!(self, Self::Posted | Self::Torn | Self::Residual) {
-            append(path, &[answer("A")]);
+        let posted = matches!(self, Self::Posted | Self::Torn);
+        let mut expected = Vec::new();
+        if posted || self == Self::Residual {
+            let count = if self == Self::Posted { 257 } else { 1 };
+            let records: Vec<_> = (0..count)
+                .map(|i| {
+                    let label = format!("A{i}");
+                    expected.push(format!("HTTP session answered {label}"));
+                    answer(&label)
+                })
+                .collect();
+            append(path, &records);
             let through = path.metadata().unwrap().len();
             let delivered = discord::recovery_engine::o_delivery_progress::o_delivered_through;
+            let channel = ChannelId::new(CHANNEL);
             tokio::time::timeout(LIMIT, async {
-                while delivered(ChannelId::new(CHANNEL), path, through)
-                    .await
-                    .is_err()
-                {
+                while delivered(channel, path, through).await.is_err() {
                     tokio::task::yield_now().await;
                 }
             })
             .await
             .unwrap();
-            assert_eq!(posts(), ["HTTP session answered A"]);
+            assert_eq!(posts(), expected);
         }
         if self == Self::Delayed {
             gate.held.store(true, Ordering::SeqCst);
@@ -532,14 +540,8 @@ impl ResidualCase {
             assert!(posts().is_empty());
             assert_eq!(fx.rig.sends().len(), before);
             assert!(!actor.is_completion_cleanup() && !actor.cancelled.load(Ordering::SeqCst));
-            assert!(
-                intake
-                    .mailbox
-                    .cancel_token()
-                    .await
-                    .unwrap()
-                    .is_some_and(|token| Arc::ptr_eq(&token, &actor))
-            );
+            let held = intake.mailbox.cancel_token().await.unwrap().unwrap();
+            assert!(Arc::ptr_eq(&held, &actor));
             if self != Self::Delayed {
                 assert!(ends().is_empty());
                 return;
@@ -557,18 +559,14 @@ impl ResidualCase {
         .unwrap();
         pass().await;
         row_end_hook_tests::settled_tasks().await;
-        assert_eq!(
-            notices(),
-            usize::from(matches!(self, Self::Posted | Self::Torn))
-        );
-        match self {
-            Self::Residual => assert_eq!(
-                posts(),
-                ["HTTP session answered A", "HTTP session answered B"]
-            ),
-            Self::Posted | Self::Torn => assert_eq!(posts(), ["HTTP session answered A"]),
-            Self::Delayed => assert_eq!(posts(), ["HTTP session answered B"]),
-            _ => unreachable!(),
+        assert_eq!(notices(), usize::from(posted));
+        if !posted {
+            expected.push("HTTP session answered B".to_owned());
+        }
+        assert_eq!(posts(), expected);
+        if self == Self::Posted {
+            completed(intake, 257).await;
+            assert!(intake.mailbox.cancel_token().await.unwrap().is_none());
         }
     }
 }
