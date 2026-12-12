@@ -140,6 +140,8 @@ class CountingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             production = "src/services/discord/engine.rs"
+            unrelated = "src/services/discord/unrelated.rs"
+            _write(root, unrelated, "fn unrelated_marker() {}\n")
             _write(root, production, "fn run() {\n    save_inflight_state(&state);\n}\n")
             _write(
                 root,
@@ -155,12 +157,18 @@ class CountingTests(unittest.TestCase):
 
             with mock.patch.object(
                 Path, "read_text", autospec=True, side_effect=Path.read_text
-            ) as read:
+            ) as read, mock.patch.object(
+                ratchet, "strip_line", wraps=ratchet.strip_line
+            ) as strip:
                 result = ratchet.count_blind_saves(root)
 
             self.assertEqual(result, (1, [f"{production}:2"]))
             paths = [call.args[0] for call in read.call_args_list]
             self.assertEqual(paths.count(root / production), 1)
+            self.assertEqual(paths.count(root / unrelated), 1)
+            lexed = "\n".join(call.args[0] for call in strip.call_args_list)
+            self.assertIn("save_inflight_state(&state)", lexed)
+            self.assertNotIn("unrelated_marker", lexed)
 
     def test_ungated_test_support_file_still_counted(self):
         # (b3) the support name alone is not enough: an ungated mount stays production.
