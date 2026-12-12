@@ -9,7 +9,7 @@ restartState == <<boots, bodyProbe, committedAnchor, idlePartial>>
 restartVars == <<vars, restartNotices, restartState>>
 Episodes == 1..2
 WatcherProviders == {"claude", "codex", "agy"}
-NoticeSources == IF Mut \in {"none", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
+NoticeSources == IF Mut \in {"none", "beforeD20", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
 W35 == Mut \in {"w35Before", "w35After"}
 
 CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
@@ -102,15 +102,26 @@ FinishCommittedMailbox ==
     /\ committedAnchor' = "mailboxDone"
     /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, idlePartial>>
 
-(* The idle tick encounters an unpinned Claude TUI partial without a receipt.
-   The lifecycle sweep and its wake still run under their own authority. *)
+IdleCaptured == CB.native = "idle" /\ CB.phase = "open" /\ CB.row
+
 IdlePartialTick ==
-    /\ idlePartial = "unseen" /\ CB.native = "idle" /\ CB.phase = "open" /\ CB.row
-    /\ idlePartial' = "kept"
+    /\ IdleCaptured /\ idlePartial = "unseen"
+    /\ \E provider \in {"claude", "codex"} :
+        idlePartial' = IF provider = "codex" /\ Mut = "beforeD20" THEN "legacyRequest" ELSE "kept"
     /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor>>
 
-\* Queue drive and sweep leave marker and partial publication independent.
-Queue == IdlePartialTick \/ (CBSweepNext /\ UNCHANGED <<restartNotices, restartState>>)
+ConfirmIdleReceipt ==
+    /\ IdleCaptured /\ idlePartial \in {"unseen", "kept"}
+    /\ idlePartial' = "confirmed"
+    /\ UNCHANGED <<vars, restartNotices, boots, bodyProbe, committedAnchor>>
+
+SettleIdleReceipt ==
+    /\ IdleCaptured /\ idlePartial = "confirmed" /\ CBCloseRow
+    /\ idlePartial' = "settled"
+    /\ UNCHANGED <<restartNotices, boots, bodyProbe, committedAnchor>>
+
+Queue == IdlePartialTick \/ ConfirmIdleReceipt \/ SettleIdleReceipt
+         \/ (CBSweepNext /\ UNCHANGED <<restartNotices, restartState>>)
 DropInput ==
     /\ Mut = "dropInput" /\ CB.pending /\ CB.pastes = 0
     /\ observer' = [CB EXCEPT !.pending = FALSE]
@@ -170,6 +181,7 @@ NoInputLoss == CB.pending \/ CB.pastes = 1
 NoCommittedAnchorRepost == committedAnchor # "reposted"
 NextInputEventuallyProcessed == <>(CB.pastes = 1 /\ ~CB.pending)
 IdleLegacyBodyNotPosted == idlePartial # "legacyRequest"
+IdleReceiptRetiresRow == idlePartial = "settled" => ~CB.row
 NoticesEventuallyClosed == <>(\A e \in Episodes : restartNotices[e].phase = "closed")
 (* Every intent ends delivered or as a kept unknown; only a decisive port promises closed. *)
 NoticesEventuallySettled ==

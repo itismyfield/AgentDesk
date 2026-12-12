@@ -251,10 +251,8 @@ async fn answer(seen: Written, uri: Uri, body: Bytes) -> Json<Value> {
     }))
 }
 
-/// R8 residual through the production idle recovery: a released episode's own unadopted TUI tail
-/// ends once with the neutral notice, never its body; a committed terminal or a successor's is not.
 #[test]
-fn released_dormant_resumption_writes_only_its_own_undelivered_tail_once() {
+fn released_dormant_resumption_keeps_unpinned_tails_without_writing() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     run(|output| async move {
         let (http, bodies) = discord().await;
@@ -283,19 +281,8 @@ fn released_dormant_resumption_writes_only_its_own_undelivered_tail_once() {
             let written = bodies.lock().unwrap()[sent..].to_vec();
             let slot = mailbox_snapshot(&shared, case.channel).await.cancel_token;
             assert!(slot.is_none(), "{shape}: released or never re-opened");
-            if shape != "tail" {
-                assert!(!recovered && written.is_empty(), "{shape}: {written:?}");
-                continue;
-            }
-            let path = format!("/api/v10/channels/{channel}/messages/{}", msg + 100);
-            let neutral = recovery_engine::completion_delivery::RECOVERY_NEUTRAL_NOTICE;
-            assert!(
-                recovered && written == [(path, neutral.into())],
-                "{written:?}"
-            );
-            assert!(!written[0].1.contains(&text) && case.row().is_none());
-            assert!(!recover(&http, &shared, &row, &output, &gateway).await);
-            assert_eq!(bodies.lock().unwrap().len(), sent + 1, "written once");
+            assert!(!recovered && written.is_empty(), "{shape}: {written:?}");
+            assert_eq!(case.row().unwrap().save_generation, row.save_generation);
         }
     });
 }

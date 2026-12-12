@@ -184,3 +184,44 @@ stateDiagram-v2
 ### W35 확정 완료 행
 
 `I7651RestartW35Before`와 `I7651RestartW35After`는 재부팅 뒤 같은 채널의 사라진 TUI 앵커를 각각 재게시하거나 건너뛴 뒤 mailbox를 완료한다. 두 설정 모두 TLC에서 깊이 24, 고유 상태 6,300개를 탐색했고 `NoInputLoss`와 `NextInputEventuallyProcessed`를 통과했다. 수정 후 설정은 `NoCommittedAnchorRepost`도 통과했다. 수정 전 설정에 같은 불변식을 적용하면 재부팅 후 `DecideCommittedAnchor`가 `reposted`를 선택하는 세 번째 상태에서 위반한다.
+
+### D20 유휴 캡처 본문과 확정 영수증
+
+저장된 Claude·ClaudeTui 또는 Codex·CodexTui 행에서 고정 범위가 없으면 유휴 복구는 게시 콜백을 주지 않는다. 영수증이 없을 때는 인수 전에 돌아간다. 같은 행의 확정 영수증을 찾으면 기존 소스 검사와 인수, actor와 save generation 재확인을 통과한 경우에만 정산한다. 고정 범위의 증명은 그대로 둔다. 행을 보류한 경우 기존 sweep이 독립적으로 진행한다.
+
+TLC 1.7.4로 `I7651RestartAfter.cfg`와 그 사본의 `Mut = "beforeD20"`를 비교했다. `legacyRequest`는 유휴 복구가 본문을 게시 콜백에 넘기는 사건이다. W31에서 중립 안내로 치환될 수 있어 실제 본문 도착까지 뜻하지 않는다. 수정 전에는 세 번째 상태에서 게시 불변식이 깨져 그 불변식만 뺀 사본으로 나머지 속성을 끝까지 확인했다. 두 경우 모두 깊이 26이다. 진행성은 기존 native 종료, sweep과 대기열 처리의 약한 공정성을 전제한다.
+
+| 게시 허용 판정 | 고유 상태 | IdleLegacyBodyNotPosted | IdleReceiptRetiresRow | NoInputLoss | NextInputEventuallyProcessed |
+|---|---:|---|---|---|---|
+| 변경 전 | 213,120 | 위반 | 통과 | 통과 | 통과 |
+| 변경 후 | 166,500 | 통과 | 통과 | 통과 | 통과 |
+
+아래 경로는 `src/services/discord/` 기준이다. `../tui_o/`는 기존 부팅 안내 writer다.
+
+| I7651Restart 전이 | 코드 좌표와 효과 |
+|---|---|
+| RestartInit, CBSweepInit, Reboot | `runtime_bootstrap/queued_recovery.rs:87,227`에서 대기열을 먼저 복원하고 행을 읽는다. `../tui_o/writer/restart_notice.rs:82,102`에서 남은 안내를 확인한다. |
+| RecoverNotice | `recovery_engine/herdr_row_end.rs:262`에서 부팅 안내를 남긴다. `tmux_restart_handoff.rs:294,326`에서 agy 본문과 Claude·Codex 표식이 갈린다. |
+| Prepare, Create, MissBeforeCreate | `../tui_o/writer/deliver.rs:567,585,675`의 준비 기록, POST와 결과 불명. 전송 효과가 없었던 경우도 확인 대상이다. |
+| Resolve, GiveUp | `../tui_o/writer/deliver.rs:691,724`, `../tui_o/writer/confirm.rs:188`, `../tui_o/writer/restart_notice.rs:46`에서 확인 결과를 적용한다. |
+| DecideCommittedAnchor, FinishCommittedMailbox | `recovery_paths/restart.rs:499`, `recovery_paths/anchor_repost_gate.rs:6`에서 재게시를 판정하고 `recovery_engine/restore_inflight.rs:1759,1766`에서 mailbox와 행을 정리한다. |
+| ProbeTick, NudgeExisting, NudgeUnavailable, SettleProbe | `health/relay_auto_heal/producer_resume_pass.rs:75`에서 탐지하고 `health/relay_auto_heal.rs:117,125,139`에서 기존 watcher 깨우기와 재부착 여부를 정한다. |
+| IdlePartialTick | `recovery_engine/idle_captured_response.rs:97,102,167,189`에서 미고정 본문을 거절한다. `inflight/save_store/identity_gate/runtime_stamp.rs:57`과 `recovery_engine/idle_captured_response.rs:25`가 고정 범위를 확인한다. |
+| ConfirmIdleReceipt | `recovery_engine/terminal_text_idempotency.rs:27,59`와 `inflight/save_store/identity_gate/runtime_stamp/captured_terminal_admission.rs:412`에서 저장된 영수증의 출처와 범위를 확인한다. |
+| SettleIdleReceipt | `recovery_engine/idle_captured_response.rs:326,338,352,394,491`에서 actor와 저장 세대를 대조하고, 같은 행의 정산 및 정리 성공을 한 전이로 나타낸다. |
+| Queue, CBSweepNext, CBNativeEnds | `health/relay_auto_heal/producer_resume_pass.rs:84`, `relay_recovery_leaked_row_sweep.rs:61,71`, `tui_direct_pending_start/foreign_recovery.rs:491`의 독립 회수와 종료 증거 확인. |
+| CBSweepRecover, CBSweepClear, CBCloseRow, CBLifecycleClears, CBCloseBarrier | `tui_direct_pending_start/foreign_recovery.rs:178,197,63`의 finalizer 또는 수명 종료 정리와 `relay_recovery_leaked_row_sweep.rs:64`의 대기열 깨우기. |
+| CBLook, CBNothingLeft, CBPaste, CBSettle | `queue_io/input_owner/drive.rs:446,458,575`에서 원본을 찾고 넘긴다. `queue_io/input_owner/effect.rs:107,183`에서 실행 결과로 정산한다. |
+| DropInput | `runtime_bootstrap/queued_recovery.rs:87`의 원본 보존을 깨뜨리는 모델 전용 반례다. |
+
+| 부팅·유휴 복구·명시 종료 진입점 | D20과의 관계 |
+|---|---|
+| Gateway `runtime_bootstrap/recovery_flush.rs:45`, REST worker `runtime_bootstrap.rs:360`, `runtime_bootstrap/queued_recovery.rs:25` | `runtime_bootstrap/queued_recovery.rs:227` → `recovery_engine/restore_inflight.rs:89,111`. 부팅 시 캡처 정산은 같은 파일 `1535,1538`에서 W31로 간다. |
+| 부팅 중 보류된 전송과 Herdr 종료 | `recovery_engine/restore_inflight.rs:157,215` → `recovery_engine/restore_inflight/replay_hold.rs:162`, `recovery_engine/herdr_admitted_restart.rs:127,144`. 종료 안내와 미전달 본문 보류를 구분한다. |
+| 유휴 캡처 | `tui_prompt_relay/claude_idle_runtime.rs:34,89,110`이 유일한 제품 호출이다. Claude 행을 읽는다. `recovery_engine/idle_captured_response.rs:40,80,84`에서 시험과 같은 판정으로 합류한다. |
+| Codex 및 Claude 유휴 행 종료 | `tui_prompt_relay/source_tick.rs:35,155` → `recovery_engine/herdr_row_end.rs:118`. `tui_prompt_relay/synthetic_start/bridge_handoff.rs:683,707`의 휴면 인수는 Codex에 고정 증거를 요구한다. 별도 Codex 유휴 캡처 호출자를 추가하지 않는다. |
+| 유휴 sweep, W33, watcher 종료 | `relay_recovery_leaked_row_sweep.rs:71`, `health/recovery.rs:384`, `watchers/lifecycle/liveness.rs:207` → `tmux_restart_handoff.rs:500,588`. 각 경로는 유휴 캡처 콜백과 독립적이다. |
+| 명시 종료와 Herdr 취소 | `commands/text_commands.rs:99`, `commands/text_commands/native_stop.rs:12`, `commands/stop.rs:107,125,149` → `turn_bridge/tmux_runtime/judged_stop.rs:330,341,398,360`. 종료 권한과 정산은 이 경로가 소유한다. |
+| 재시작, 초기화, 관리 종료 및 런타임 정리 | `commands/restart.rs:237`, `commands/control/clear_teardown.rs:316`, `admin_host_guard.rs:268`, `health/recovery.rs:287`, `health/recovery/runtime_stop.rs:67`, `turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:178`은 유휴 게시 판정에 진입하지 않는다. |
+
+`codex_idle_partial_requires_pinned_body`는 격리된 라우터 포트로 등록된 actor를 반환해 유휴 게시 경계를 관찰한다. 기존 인수 조건이나 호스트의 준비 판정을 시험하지 않는다. 영수증이 없을 때와 확정된 뒤 모두 POST·PATCH가 없어야 하며, 재시작한 mailbox가 보관 파일에서 같은 메시지 ID와 본문, 원본 ID 목록을 다음 입력으로 내주어야 한다.
