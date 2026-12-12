@@ -239,8 +239,11 @@ def tree_sites(root: str, rev: str) -> set[Site]:
     sites: set[Site] = set()
     while pending:
         scanned.update(pending)
+        spliced: set[str] = set()
         for path, text in read_blobs(root, rev, pending).items():
-            sites.update(scan(path, text, cargo_dirs, symlinks))
-        spliced = {site.target for site in sites if site.macro == "include" and site.target}
+            for site in scan(path, text, cargo_dirs, symlinks):
+                sites.add(site)
+                if site.macro == "include" and site.target:
+                    spliced.add(site.target)
         pending = sorted(path for path in spliced - scanned if not path.endswith(".rs"))
     return sites
