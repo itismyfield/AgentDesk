@@ -1763,19 +1763,7 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
       - name: Large file guard
         shell: bash
-        run: |
-          set -euo pipefail
-          limit=$((10 * 1024 * 1024))
-          failed=0
-          while IFS= read -r -d '' path; do
-            [ -f "$path" ] || continue
-            size=$(git cat-file -s "HEAD:$path")
-            if [ "$size" -gt "$limit" ]; then
-              printf 'ERROR: tracked file exceeds 10 MiB: %s (%s bytes)\n' "$path" "$size"
-              failed=1
-            fi
-          done < <(git ls-files -z)
-          exit "$failed"
+        run: python3 scripts/ci/check_tracked_blob_size.py
       - name: Install shellcheck
         run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
       - name: Begin runner memory step
