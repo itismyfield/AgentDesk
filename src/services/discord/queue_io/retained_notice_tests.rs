@@ -123,11 +123,27 @@ async fn input_hold_notice_is_one_row_per_hold_with_resend_guidance_pg() {
     let post = |hold| super::input_hold(&pool, "claude", CHANNEL, ("execution", hold));
     let first = post("hold-1").await.unwrap();
     assert_eq!(post("hold-1").await.unwrap(), first);
-    assert_ne!(post("hold-2").await.unwrap(), first);
-    let texts = posts(&pool, CHANNEL).await;
-    assert_eq!(texts.len(), 2);
-    for text in texts {
+    let second = post("hold-2").await.unwrap();
+    assert_ne!(second, first);
+    let rows = sqlx::query_as::<_, (i64, String, String, String, bool)>(
+        "SELECT id, reason_code, session_key, content,
+                dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL AS persistent
+         FROM message_outbox WHERE target = $1 ORDER BY id",
+    )
+    .bind(format!("channel:{CHANNEL}"))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    let expected = [(first, "hold-1"), (second, "hold-2")];
+    for ((id, reason, key, text, persistent), (expected_id, hold)) in rows.into_iter().zip(expected)
+    {
+        assert_eq!(id, expected_id);
+        assert!(persistent);
+        assert_eq!(reason, "input.hold");
+        assert_eq!(key, format!("input-hold:execution:{hold}"));
         assert!(text.contains("미전달로 처리했습니다") && text.contains("새 메시지로 보내 주세요"));
+        assert!(super::is_non_turn(&text));
     }
     drop(pool);
     db.drop().await;
