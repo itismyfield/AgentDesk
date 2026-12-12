@@ -256,6 +256,7 @@ class SweepReuse(Fixture):
             {"name": "Confirm reusable sweep publication", "conclusion": "success"},
         ]
         self.base_tree = self.BASE_TREE
+        self.changed = ""
 
     def prepare_sweep(self, workers=12):
         with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
@@ -305,7 +306,7 @@ class SweepReuse(Fixture):
         }
 
         def git(*command):
-            return "" if command[0] == "diff" else local[command]
+            return self.changed if command[0] == "diff" else local[command]
 
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
@@ -368,6 +369,14 @@ class SweepReuse(Fixture):
             original = self.dir / f"nextest-results/worker-{worker}/junit.xml"
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
+
+
+    def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
+        self.prepare_sweep()
+        self.changed = ".github/workflows/ci-main.yml\nscripts/ci/reuse_pr_sweep.py"
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("main"), "", self.out.getvalue())
 
 
 class Plan(Fixture):

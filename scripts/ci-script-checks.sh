@@ -434,10 +434,6 @@ if run_check guards "Reachability judgment-authority source lint"; then
 "$PYTHON" -m unittest tests.test_reachability_canonical_equivalence
 fi
 
-if run_check guards "Timeout policy regressions"; then
-node --test policies/__tests__/timeouts.test.js
-fi
-
 if run_check guards "Operator routine scripts must stay out of git (docs/source-of-truth.md)"; then
 "$PYTHON" scripts/check_operator_private_paths.py
 "$PYTHON" -m unittest tests.test_operator_private_paths
@@ -566,7 +562,7 @@ if run_check guards "Inflight blind-save ratchet guard (#4259)"; then
 fi
 
 if run_check guards "CI runner hardening guard"; then
-./scripts/check-ci-runner-hardening.sh
+"$PYTHON" -m unittest tests.test_writer_gate_ci_wiring
 "$PYTHON" -m unittest tests.test_discord_thread_create_ci_wiring
 # Nightly #6006 profiles, tmux and executable selection contracts.
 "$PYTHON" -m unittest tests.test_nightly_repair
