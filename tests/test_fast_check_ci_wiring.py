@@ -1537,7 +1537,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
             f"| `{job_id}` | {cell(needs)} | {cell([jobs[job_id]['if']] if 'if' in jobs[job_id] else [])} |"
             for job_id, needs in sorted(rows.items())
         ]
-        self.assertEqual([line.strip() for line in blocks[0].splitlines()], expected)
+        shards = SCRIPT_JOBS.keys() - {"scripts"}
+        ordered = [name for name in rows["required_contexts"] if name in shards]
+        self.assertCountEqual(ordered, shards)
+        documented = []
+        for line in blocks[0].splitlines():
+            if line.strip().startswith("| `scripts_*` |"):
+                documented.extend(line.strip().replace("scripts_*", name) for name in sorted(shards))
+            else:
+                documented.append(line.strip().replace("`scripts_*`", cell(ordered)))
+        self.assertEqual(documented, expected)
 
     def test_duplicate_required_job_id_is_rejected_before_last_wins_resolution(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")

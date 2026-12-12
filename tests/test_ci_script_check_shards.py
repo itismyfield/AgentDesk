@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -292,6 +293,15 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
             self.assertEqual(registry.ran(registry.run_runner(root, "--shard", "fresh42")), ["ran new"])
             for helper in ("nextest_ci", "nextest_required", "nextest_archives", "nextest_removal", "pr_nextest"):
                 shutil.copy(REPO_ROOT / f"scripts/ci/{helper}.py", checks.parent)
+            sync = Path("scripts/ci/sync-required-gate-wiring.py")
+            doc = Path("docs/agent-maintenance/change-surfaces.md")
+            shutil.copy(REPO_ROOT / sync, root / sync)
+            (root / doc).parent.mkdir(parents=True)
+            shutil.copy(REPO_ROOT / doc, root / doc)
+            workflow = root / PR_WORKFLOW.relative_to(REPO_ROOT)
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(pr)
+            subprocess.run([sys.executable, str(sync), "--check"], cwd=root, check=True)
             results = dict.fromkeys(job["needs"], "success")
             self.assertEqual(self.run_judge(job, results, root), "success")
             results["scripts_fresh42"] = "failure"

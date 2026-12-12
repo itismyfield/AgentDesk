@@ -394,26 +394,14 @@ unless trigger["pull_request"] == {"types" => %w[opened synchronize reopened rea
   warn "#{path}: pull_request must retain the default events plus ready_for_review"
   exit 1
 end
-require File.expand_path("scripts/ci/generated_artifact_steps", Dir.pwd)
 shard_ids = PrNextestWiring::SCRIPT_JOBS.keys
 script_needs = (Array(jobs.dig("required_contexts", "needs")) & shard_ids) | shard_ids
+script_gate = PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")
 script_checks_job = jobs["scripts"]
-unless script_checks_job.is_a?(Hash)
-  warn "#{path}: Script checks runner job (scripts) must be a YAML mapping"
-  exit 1
-end
-unless script_checks_job["if"] == PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")
-  warn "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback"
-  exit 1
-end
-if script_checks_job["continue-on-error"]
-  warn "#{path}: Script checks runner job must not be allowed to continue on error"
-  exit 1
-end
-unless script_checks_job["needs"] == "changes"
-  warn "#{path}: Script checks runner job must retain exact needs: changes"
-  exit 1
-end
+abort "#{path}: Script checks runner job (scripts) must be a YAML mapping" unless script_checks_job.is_a?(Hash)
+abort "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback" unless script_checks_job["if"] == script_gate
+abort "#{path}: Script checks runner job must not be allowed to continue on error" if script_checks_job["continue-on-error"]
+abort "#{path}: Script checks runner job must retain exact needs: changes" unless script_checks_job["needs"] == "changes"
 # Every job the CI required judge reads, with the exact if that runs it; the judge
 # accepts a skip only when the changes outputs say the job was not expected.
 built_gate = PrNextestWiring::BUILT_GATE
@@ -423,7 +411,7 @@ expected_closure_if = {
   "changes" => "${{ !github.event.pull_request.draft }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
   "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_non_lib" => PrNextestWiring::NON_LIB_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
-  **script_needs.to_h { |id| [id, PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")] },
+  **script_needs.to_h { |id| [id, script_gate] },
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
@@ -638,7 +626,7 @@ PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   expected_raw_shard_job = {
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
-    "if" => PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}"),
+    "if" => script_gate,
     "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
     "timeout-minutes" => shard_timeout,
     "steps" => [
