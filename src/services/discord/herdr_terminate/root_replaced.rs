@@ -521,7 +521,7 @@ async fn recover_inner(
     if cause == RecoveryCause::NotObserved {
         tracing::warn!(
             channel_id = channel.get(), provider = provider.as_str(), pane_id = target.pane_id(),
-            session_id = ?exact.claude_session_id().flatten().unwrap_or("-"),
+            session_key = ?exact.claude_session_id().flatten().unwrap_or("-"),
             detected_at = %chrono::Utc::now().to_rfc3339(),
             "herdr_agent_exited_to_shell: capture ps now and /usr/bin/log show around detected_at"
         );
