@@ -926,3 +926,52 @@ fn http_reaction_opt_in_is_instance_local_and_defaults_off() {
     assert!(enabled.test_http_reactions.load(Ordering::Relaxed));
     assert!(!untouched.test_http_reactions.load(Ordering::Relaxed));
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn intake_completion_replaces_hourglass_once_for_started_generation() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = super::make_shared_data_for_tests();
+    let reconciler = &shared.turn_view_reconciler;
+    let channel_id = ChannelId::new(100_000_000_000_001);
+    let message_id = MessageId::new(100_000_000_008_705);
+    let generation = 7;
+    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
+    let owner = TurnViewOwner::for_message(channel_id, message_id, generation);
+    let identity = TurnViewIdentity::Test("intake-a");
+    assert!(
+        reconciler
+            .note_turn_started(&shared, target, owner, identity.clone(), "test")
+            .await
+    );
+    assert!(
+        api::note_intake_turn_state(
+            &shared,
+            channel_id,
+            message_id,
+            generation,
+            identity,
+            TurnViewState::Completed,
+            "test",
+        )
+        .await
+    );
+
+    assert_eq!(
+        reconciler.ops(),
+        [('⏳', true), ('⏳', false), ('✅', true)].map(|(emoji, add)| TestReactionOp {
+            target,
+            emoji,
+            add,
+            identity: "intake-a".into(),
+        })
+    );
+    assert_eq!(
+        reconciler.recently_finalized_state(target, generation),
+        Some(TurnViewState::Completed)
+    );
+    assert_eq!(
+        reconciler.recently_finalized_state(target, generation + 1),
+        None
+    );
+}
