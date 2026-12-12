@@ -37,28 +37,23 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
     joined.await.unwrap().unwrap()
 }
 
-/// A restarted channel: Bound row, live pane, logged source and queued head, but no watcher, core
-/// session or admission; runs the pass when `reconnect`, then settles presence and the queue gate.
-async fn restarted(
-    id: u64,
-    reconnect: bool,
-    closed: bool,
-) -> (ReconnectCounts, &'static str, bool) {
-    let rig = Rig::new_on(
+async fn hosted_channel(id: u64) -> Rig {
+    Rig::new_on(
         crate::services::discord::make_shared_data_for_tests_with_storage,
         id,
         true,
         false,
     )
-    .await;
-    rig.shared.core.lock().await.sessions.remove(&rig.channel);
-    let provider = ProviderKind::Claude;
-    let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
+    .await
+}
+
+async fn restarted_pane(rig: &Rig, closed: bool) -> (HerdrRig, std::path::PathBuf) {
+    let name = rig.name();
     let herdr = HerdrRig::start();
     herdr.run_provider(&herdr.context(NONCE), false);
     herdr.show_panes(&[PANE]);
     let expected = herdr.expected(NONCE);
-    seed_row_with(&rig, &name, Case::Admitted, NONCE, |execution| {
+    seed_row_with(rig, &name, Case::Admitted, NONCE, |execution| {
         execution.location.as_mut().unwrap().pane_id = PANE.into();
         execution.expected = Some(expected);
     })
@@ -73,10 +68,21 @@ async fn restarted(
     if closed {
         writeln!(file, r#"{{"type":"system","subtype":"turn_duration"}}"#).unwrap();
     }
-    log_turn_source(&provider, id, &name, NONCE, &path);
-    // The launch's host marker, which a restart leaves on disk.
     let marker = session_host::session_temp_path(&name, "host_kind");
     std::fs::write(marker, session_host::HostKind::Herdr.as_str()).unwrap();
+    (herdr, path)
+}
+
+async fn restarted(
+    id: u64,
+    reconnect: bool,
+    closed: bool,
+) -> (ReconnectCounts, &'static str, bool) {
+    let rig = hosted_channel(id).await;
+    rig.shared.core.lock().await.sessions.remove(&rig.channel);
+    let name = rig.name();
+    let (herdr, path) = restarted_pane(&rig, closed).await;
+    log_turn_source(&ProviderKind::Claude, id, &name, NONCE, &path);
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     assert!(
         crate::services::tui_prompt_dedupe::herdr_claim_admission(&name, true).is_err(),
@@ -119,4 +125,71 @@ async fn a_restarted_herdr_channel_drains_its_queue_only_after_the_restart_pass_
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn quiet_claude_presence_clears_boot_hold_after_same_source_herdr_reconnect_pg() {
+    use crate::services::discord::turn_presence::supervisor::{
+        tests::LiveSupervisor, unknown_snapshots,
+    };
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_prompt_dedupe::binding_events as events;
+
+    let id = 71_340_203;
+    let rig = hosted_channel(id).await;
+    let name = rig.name();
+    let (herdr, path) = restarted_pane(&rig, true).await;
+    std::fs::write(marker_path(&name, "spawn_nonce"), NONCE).unwrap();
+    let source = source_id_for("parent", &path).unwrap();
+    let proposal = events::Proposal {
+        channel_id: id,
+        provider: "claude",
+        tmux_session: &name,
+        session_id: Some("parent"),
+        path: path.to_str().unwrap(),
+        replaced: None,
+        cause: events::CauseSource::Hook(events::BindingCause::Startup),
+        hook: None,
+    };
+    assert_eq!(
+        events::record_verified(&proposal, &source).unwrap(),
+        events::Committed::Appended
+    );
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    let boot = tokio::time::Instant::now() - std::time::Duration::from_secs(61);
+    let held = || {
+        unknown_snapshots()
+            .into_iter()
+            .find(|row| row.channel_id == id)
+    };
+    supervisor.tick_at(boot).await;
+    let before = held().expect("unadmitted execution must be visible in health");
+    assert_eq!(before.reason, "session_identity_unresolved");
+    assert_eq!(
+        before.hold_leaf.as_deref(),
+        Some("hosted_active_or_unknown")
+    );
+
+    assert_eq!(restart_pass(&rig, herdr).await.published, 1);
+    assert!(events::binding_events_since(id, 1).unwrap().is_empty());
+    assert!(
+        rig.shared
+            .tmux_watchers
+            .channel_binding(&rig.channel)
+            .is_none()
+    );
+    let refresh = tokio::time::Instant::now();
+    supervisor.tick_at(refresh).await;
+    let after = supervisor.state();
+    assert_eq!(
+        settled_reason(&rig.shared, &ProviderKind::Claude, id).await,
+        "closed"
+    );
+    assert_eq!(after["session"].as_str(), Some(name.as_str()), "{after}");
+    supervisor
+        .tick_at(refresh + LiveSupervisor::SUPERVISOR_TICK)
+        .await;
+    assert_eq!(supervisor.state()["reason"], "closed");
+    assert!(held().is_none());
 }
