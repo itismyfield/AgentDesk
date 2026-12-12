@@ -698,7 +698,7 @@ jobs:
         uses: ./.github/actions/ensure-swap
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -780,7 +780,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -813,7 +813,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -842,7 +842,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -894,7 +894,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -926,7 +926,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
