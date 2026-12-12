@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -683,6 +684,7 @@ def rust_test_functions(source: str) -> list[tuple[int, int, str, bool]]:
     """(first line, last line, name, is a test) of every fn with a body."""
     code = strip_rust_non_code(source)
     functions: list[tuple[int, int, str, bool]] = []
+    newlines = [match.start() for match in re.finditer("\n", code)]
     for decl in FN_DECLARATION_RE.finditer(code):
         body = re.compile(r"[{;]").search(code, decl.end())
         if body is None or body.group(0) == ";":
@@ -698,9 +700,9 @@ def rust_test_functions(source: str) -> list[tuple[int, int, str, bool]]:
                     break
         item_start = max(code.rfind(ch, 0, decl.start()) for ch in "{};") + 1
         is_test = TEST_ATTRIBUTE_RE.search(code, item_start, decl.start()) is not None
-        functions.append(
-            (code.count("\n", 0, decl.start()) + 1, code.count("\n", 0, end) + 1, decl.group(1), is_test)
-        )
+        first = bisect_left(newlines, decl.start()) + 1
+        last = bisect_left(newlines, end) + 1
+        functions.append((first, last, decl.group(1), is_test))
     return functions
 
 

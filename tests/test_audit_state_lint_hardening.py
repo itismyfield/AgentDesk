@@ -454,6 +454,35 @@ class SourceTextGuardAuditTests(AuditRepoCase):
         self.assertEqual(rc, 1, output)
         self.assertIn("src/owner/data_tests.rs:4: include of a .rs file in test `data`", output)
 
+    def test_function_ranges_do_not_rescan_prefixes_for_line_numbers(self) -> None:
+        class MeasuredCode(str):
+            scanned = 0
+
+            def count(self, sub, start=0, end=None):
+                if sub == "\n":
+                    self.scanned += len(range(*slice(start, end).indices(len(self))))
+                return super().count(sub, start, end)
+
+        size = 1024
+        source = (
+            "trait Api { fn required(); }\n"
+            "#[tokio::test]\nasync fn outer() {\n"
+            '    fn inner() {\n        let _ = "fn fake() {";\n    }\n'
+            '    let _ = include_str!("lib.rs");\n}\n'
+            + "".join(f"fn helper_{i}() {{}}\n" for i in range(size))
+            + '#[test]\nfn unfinished() {\n    let _ = include_str!("other.rs");\n'
+        )
+        code = MeasuredCode(AUDIT.strip_rust_non_code(source))
+        with patch.object(AUDIT, "strip_rust_non_code", return_value=code):
+            functions = AUDIT.rust_test_functions(source)
+        self.assertEqual(functions, [
+            (3, 8, "outer", True),
+            (4, 6, "inner", False),
+            *((i + 9, i + 9, f"helper_{i}", False) for i in range(size)),
+            (size + 10, size + 11, "unfinished", True),
+        ])
+        self.assertLessEqual(code.scanned, len(code))
+
     def test_a_helper_reading_source_outside_a_kept_guard_file_fails(self) -> None:
         self.assert_flagged(
             {"src/owner/reader_tests.rs": 'const TEXT: &str = include_str!("../lib.rs");\n'},
