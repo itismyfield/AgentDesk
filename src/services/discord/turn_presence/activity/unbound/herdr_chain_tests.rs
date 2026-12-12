@@ -7,6 +7,9 @@ use crate::services::discord::recovery_engine::herdr_reader::{
 };
 use crate::services::discord::turn_presence::activity::tests::{BindingRoot, log_turn_source};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
+use crate::services::discord::turn_presence::supervisor::{
+    tests::LiveSupervisor, unknown_snapshots,
+};
 use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 
@@ -15,7 +18,7 @@ const NONCE: &str = "0123456789abcdef0123456789abcdef";
 /// The restart pass rehydration runs for Claude, on a fresh thread with no earlier pass, carrying
 /// this node's hosts, the binding log root and the rig as the channel's configured endpoint.
 async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
-    let (id, pool) = (rig.channel.get(), rig.shared.pg_pool.clone());
+    let (id, shared) = (rig.channel.get(), rig.shared.clone());
     let root = rig.root.path().to_owned();
     let runtime = tokio::runtime::Handle::current();
     let pass = move || {
@@ -27,10 +30,8 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
         let socket = at.socket_path.as_path();
         let node = at.execution_node.as_str();
         let _registry = herdr.registry_as_on_this_thread(node, &at.key, socket, &at.herdr_session);
-        reconnect_restarted_herdr_with_shared(
-            &crate::services::discord::make_shared_data_for_tests_with_storage(pool),
-            &ProviderKind::Claude,
-        );
+        reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+        assert!(herdr.sends().is_empty());
         reconnect_counts()
     };
     let joined = tokio::task::spawn_blocking(|| std::thread::spawn(pass).join());
@@ -127,11 +128,29 @@ async fn a_restarted_herdr_channel_drains_its_queue_only_after_the_restart_pass_
     assert!(wrong.is_empty(), "{wrong:?}");
 }
 
+fn health_held(id: u64) -> bool {
+    unknown_snapshots().iter().any(|row| row.channel_id == id)
+}
+
+async fn boot_hold(rig: &Rig) -> LiveSupervisor {
+    let id = rig.channel.get();
+    let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    let boot = tokio::time::Instant::now() - std::time::Duration::from_secs(61);
+    supervisor.tick_at(boot).await;
+    let before = unknown_snapshots()
+        .into_iter()
+        .find(|row| row.channel_id == id)
+        .expect("unadmitted execution must be visible in health");
+    assert_eq!(before.reason, "session_identity_unresolved");
+    assert_eq!(
+        before.hold_leaf.as_deref(),
+        Some("hosted_active_or_unknown")
+    );
+    supervisor
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn quiet_claude_presence_clears_boot_hold_after_same_source_herdr_reconnect_pg() {
-    use crate::services::discord::turn_presence::supervisor::{
-        tests::LiveSupervisor, unknown_snapshots,
-    };
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_prompt_dedupe::binding_events as events;
 
@@ -156,21 +175,7 @@ async fn quiet_claude_presence_clears_boot_hold_after_same_source_herdr_reconnec
         events::Committed::Appended
     );
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
-    let boot = tokio::time::Instant::now() - std::time::Duration::from_secs(61);
-    let held = || {
-        unknown_snapshots()
-            .into_iter()
-            .find(|row| row.channel_id == id)
-    };
-    supervisor.tick_at(boot).await;
-    let before = held().expect("unadmitted execution must be visible in health");
-    assert_eq!(before.reason, "session_identity_unresolved");
-    assert_eq!(
-        before.hold_leaf.as_deref(),
-        Some("hosted_active_or_unknown")
-    );
-
+    let supervisor = boot_hold(&rig).await;
     assert_eq!(restart_pass(&rig, herdr).await.published, 1);
     assert!(events::binding_events_since(id, 1).unwrap().is_empty());
     assert!(
@@ -191,5 +196,85 @@ async fn quiet_claude_presence_clears_boot_hold_after_same_source_herdr_reconnec
         .tick_at(refresh + LiveSupervisor::SUPERVISOR_TICK)
         .await;
     assert_eq!(supervisor.state()["reason"], "closed");
-    assert!(held().is_none());
+    assert!(!health_held(id));
+}
+
+async fn restart_with_shell_foreground(id: u64, provider_alive: bool) {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+    };
+    use crate::db::dispatched_sessions::rebind_session_provider_pg;
+    use crate::services::session_host::herdr_socket_rig_tests::{PROVIDER, SHELL};
+
+    let rig = hosted_channel(id).await;
+    let name = rig.name();
+    let (herdr, path) = restarted_pane(&rig, true).await;
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let key = adk_session::build_namespaced_session_key(
+        &rig.shared.token_hash,
+        &ProviderKind::Claude,
+        &name,
+    );
+    let saved = "saved-before-restart";
+    let cwd = rig.root.path().to_str().unwrap();
+    assert_eq!(
+        rebind_session_provider_pg(pool, &key, cwd, saved)
+            .await
+            .unwrap(),
+        1
+    );
+    std::fs::write(marker_path(&name, "spawn_nonce"), NONCE).unwrap();
+    log_turn_source(&ProviderKind::Claude, id, &name, NONCE, &path);
+    herdr.answer("session.snapshot", serde_json::json!({
+        "type": "session_snapshot",
+        "snapshot": {
+            "version": "0.9.5", "protocol": 22, "workspaces": [], "tabs": [],
+            "layouts": [], "agents": [], "panes": [{
+                "pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1", "tab_id": "w1:1",
+                "focused": false, "agent_status": "unknown", "agent_session": null, "revision": 7
+            }]
+        }
+    }));
+    herdr.foreground(&[SHELL]);
+    herdr.exists(PROVIDER, provider_alive);
+
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let supervisor = boot_hold(&rig).await;
+    let counts = restart_pass(&rig, herdr).await;
+    supervisor.tick().await;
+    let after = supervisor.state();
+    let (activity, reason, state) = if provider_alive {
+        ("unknown", "session_identity_unresolved", HostedState::Bound)
+    } else {
+        ("idle", "no_session", HostedState::Retired)
+    };
+    assert_eq!(after["activity"], activity, "{counts:?} {after}");
+    assert_eq!(after["reason"], reason);
+    assert_eq!(health_held(id), provider_alive);
+    assert_eq!(counts.unknown, usize::from(provider_alive));
+    let HostedLookup::Found(row) =
+        load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(&key)).await
+    else {
+        panic!("lost the stored session");
+    };
+    assert_eq!(row.claude_session_id(), Some(Some(saved)));
+    let HostedRecord::Known(record) = row.record else {
+        panic!("lost the hosted execution");
+    };
+    assert_eq!(record.state, state);
+    assert_eq!(record.execution_nonce, NONCE);
+    assert_eq!(
+        settle_and_take(&rig, provider_alive).await,
+        (reason, !provider_alive)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_restart_releases_presence_and_queue_when_only_the_shell_survives_pg() {
+    restart_with_shell_foreground(71_340_204, false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_restart_keeps_presence_held_while_live_claude_is_unobserved_pg() {
+    restart_with_shell_foreground(71_340_205, true).await;
 }
