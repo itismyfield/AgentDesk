@@ -125,7 +125,7 @@ pub mod test_gateway {
     pub(super) use super::gateway_ready_hook_tests::connected;
 }
 use guarded_save::{
-    guarded_runtime_atomic_stamp, guarded_runtime_handoff_save,
+    RuntimeLocator, guarded_runtime_atomic_stamp, guarded_runtime_handoff_save,
     tmux_ready_state_dirty_after_guarded_save,
 };
 
@@ -164,6 +164,7 @@ pub async fn handle_runtime_handoff_loop_message(
     let mut terminal_control_drain_until = *state.terminal_control_drain_until;
     let mut last_activity_heartbeat_at = *state.last_activity_heartbeat_at;
     let mut guarded_save_outcome = None;
+    let mut runtime_locator = None;
     let pre_frame_inflight_state = inflight_state.clone();
     let pre_frame_terminal_control_ready_observed = terminal_control_ready_observed;
     let pre_frame_tmux_last_offset = tmux_last_offset;
@@ -555,229 +556,68 @@ pub async fn handle_runtime_handoff_loop_message(
                 terminal_control_drain_until = None;
             }
         }
-        RuntimeHandoffLoopMessage::RuntimeReady { handoff } => {
-            terminal_control_ready_observed = true;
-            #[cfg(unix)]
-            let host = match &handoff {
-                RuntimeHandoff::LegacyTmuxWrapper {
-                    tmux_session_name, ..
-                }
-                | RuntimeHandoff::ClaudeTui {
-                    tmux_session_name, ..
-                }
-                | RuntimeHandoff::CodexTui {
-                    tmux_session_name, ..
-                } => {
-                    let read = super::tmux::watch_host_of(
-                        &shared_owned,
-                        &provider,
-                        channel_id.get(),
-                        tmux_session_name,
-                    );
-                    read.await
-                }
-                _ => super::tmux::WatchHost::Legacy,
-            };
-            match handoff {
+        RuntimeHandoffLoopMessage::RuntimeReady {
+            handoff:
                 RuntimeHandoff::LegacyTmuxWrapper {
                     output_path,
                     input_fifo_path,
                     tmux_session_name,
                     last_offset,
-                } => {
-                    guarded_save_outcome = Some(handle_watcher_runtime_handoff(
-                        WatcherRuntimeHandoffContext {
-                            shared_owned: &shared_owned,
-                            provider: &provider,
-                            channel_id,
-                            runtime_kind: RuntimeHandoffKind::LegacyTmuxWrapper,
-                            output_path,
-                            input_fifo_path: Some(input_fifo_path),
-                            tmux_session_name,
-                            session_id: None,
-                            last_offset,
-                            done,
-                            #[cfg(unix)]
-                            host,
-                            #[cfg(unix)]
-                            turn_read: None,
-                        },
-                        WatcherRuntimeHandoffState {
-                            inflight_state,
-                            tmux_last_offset: &mut tmux_last_offset,
-                            watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                            watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
-                            watcher_delivery_pin: &mut watcher_delivery_pin,
-                            watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
-                            tmux_handed_off: &mut tmux_handed_off,
-                            watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
-                            watcher_adopted_after_done: &mut watcher_adopted_after_done,
-                            state_dirty: &mut state_dirty,
-                            terminal_control_drain_until: &mut terminal_control_drain_until,
-                        },
-                    ));
-                }
-                RuntimeHandoff::ClaudeTui {
-                    transcript_path,
-                    tmux_session_name,
-                    last_offset,
-                    #[cfg(unix)]
-                    turn_read,
-                    ..
-                } => {
-                    guarded_save_outcome = Some(handle_watcher_runtime_handoff(
-                        WatcherRuntimeHandoffContext {
-                            shared_owned: &shared_owned,
-                            provider: &provider,
-                            channel_id,
-                            runtime_kind: RuntimeHandoffKind::ClaudeTui,
-                            output_path: transcript_path,
-                            input_fifo_path: None,
-                            tmux_session_name,
-                            session_id: None,
-                            last_offset,
-                            done,
-                            #[cfg(unix)]
-                            host,
-                            #[cfg(unix)]
-                            turn_read,
-                        },
-                        WatcherRuntimeHandoffState {
-                            inflight_state,
-                            tmux_last_offset: &mut tmux_last_offset,
-                            watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                            watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
-                            watcher_delivery_pin: &mut watcher_delivery_pin,
-                            watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
-                            tmux_handed_off: &mut tmux_handed_off,
-                            watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
-                            watcher_adopted_after_done: &mut watcher_adopted_after_done,
-                            state_dirty: &mut state_dirty,
-                            terminal_control_drain_until: &mut terminal_control_drain_until,
-                        },
-                    ));
-                }
-                RuntimeHandoff::CodexTui {
-                    rollout_path,
-                    thread_id,
-                    tmux_session_name,
-                    last_offset,
-                } => {
-                    guarded_save_outcome = Some(handle_watcher_runtime_handoff(
-                        WatcherRuntimeHandoffContext {
-                            shared_owned: &shared_owned,
-                            provider: &provider,
-                            channel_id,
-                            runtime_kind: RuntimeHandoffKind::CodexTui,
-                            output_path: rollout_path,
-                            input_fifo_path: None,
-                            tmux_session_name,
-                            session_id: thread_id,
-                            last_offset,
-                            done,
-                            #[cfg(unix)]
-                            host,
-                            #[cfg(unix)]
-                            turn_read: None,
-                        },
-                        WatcherRuntimeHandoffState {
-                            inflight_state,
-                            tmux_last_offset: &mut tmux_last_offset,
-                            watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                            watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
-                            watcher_delivery_pin: &mut watcher_delivery_pin,
-                            watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
-                            tmux_handed_off: &mut tmux_handed_off,
-                            watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
-                            watcher_adopted_after_done: &mut watcher_adopted_after_done,
-                            state_dirty: &mut state_dirty,
-                            terminal_control_drain_until: &mut terminal_control_drain_until,
-                        },
-                    ));
-                }
-                RuntimeHandoff::ProcessBackend {
+                },
+        } => {
+            terminal_control_ready_observed = true;
+            #[cfg(unix)]
+            let host = super::tmux::watch_host_of(
+                &shared_owned,
+                &provider,
+                channel_id.get(),
+                &tmux_session_name,
+            )
+            .await;
+            guarded_save_outcome = Some(handle_watcher_runtime_handoff(
+                WatcherRuntimeHandoffContext {
+                    shared_owned: &shared_owned,
+                    provider: &provider,
+                    channel_id,
                     output_path,
-                    session_name,
+                    input_fifo_path,
+                    tmux_session_name,
                     last_offset,
-                } => {
-                    let persisted_baseline = inflight_state.clone();
-                    let expected_identity =
-                        crate::services::discord::inflight::InflightTurnIdentity::from_state(
-                            &persisted_baseline,
-                        );
-                    tmux_last_offset = Some(last_offset);
-                    inflight_state.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
-                    inflight_state.tmux_session_name = Some(session_name);
-                    inflight_state.output_path = Some(output_path);
-                    inflight_state.input_fifo_path = None;
-                    inflight_state.last_offset = last_offset;
-                    let outcome = guarded_runtime_atomic_stamp(
-                        &persisted_baseline,
-                        inflight_state,
-                        &expected_identity,
-                        channel_id,
-                        "turn_bridge::runtime_handoff_loop::runtime_ready_process_backend",
-                    );
-                    if outcome == crate::services::discord::inflight::GuardedSaveOutcome::Saved {
-                        tmux_last_offset = Some(inflight_state.last_offset);
-                        watcher_owner_channel_id = ChannelId::new(
-                            inflight_state
-                                .watcher_owner_channel_id
-                                .unwrap_or(channel_id.get()),
-                        );
-                    }
-                    state_dirty =
-                        tmux_ready_state_dirty_after_guarded_save(state_dirty, Some(outcome));
-                    guarded_save_outcome = Some(outcome);
-                    if done {
-                        terminal_control_drain_until = None;
-                    }
-                }
-            }
+                    done,
+                    #[cfg(unix)]
+                    host,
+                },
+                WatcherRuntimeHandoffState {
+                    inflight_state,
+                    tmux_last_offset: &mut tmux_last_offset,
+                    watcher_owner_channel_id: &mut watcher_owner_channel_id,
+                    watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
+                    watcher_delivery_pin: &mut watcher_delivery_pin,
+                    watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
+                    tmux_handed_off: &mut tmux_handed_off,
+                    watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
+                    watcher_adopted_after_done: &mut watcher_adopted_after_done,
+                    state_dirty: &mut state_dirty,
+                    terminal_control_drain_until: &mut terminal_control_drain_until,
+                },
+            ));
+        }
+        RuntimeHandoffLoopMessage::RuntimeReady { handoff } => {
+            runtime_locator = RuntimeLocator::from_handoff(handoff);
         }
         RuntimeHandoffLoopMessage::ProcessReady {
             output_path,
             session_name,
             last_offset,
         } => {
-            terminal_control_ready_observed = true;
-            // ProcessBackend completed first turn.
-            // No tmux watcher needed — process sessions are monitored
-            // inline via SessionProbe::process during read_output_file_until_result.
-            // Do NOT set tmux_handed_off: ProcessBackend has no watcher,
-            // so the handoff cleanup path would delete the placeholder
-            // with no one to send the final response.
-            let persisted_baseline = inflight_state.clone();
-            let expected_identity =
-                crate::services::discord::inflight::InflightTurnIdentity::from_state(
-                    &persisted_baseline,
-                );
-            tmux_last_offset = Some(last_offset);
-            inflight_state.runtime_kind = Some(RuntimeHandoffKind::ProcessBackend);
-            inflight_state.tmux_session_name = Some(session_name);
-            inflight_state.output_path = Some(output_path);
-            inflight_state.input_fifo_path = None;
-            inflight_state.last_offset = last_offset;
-            let outcome = guarded_runtime_atomic_stamp(
-                &persisted_baseline,
-                inflight_state,
-                &expected_identity,
-                channel_id,
-                "turn_bridge::runtime_handoff_loop::process_ready",
-            );
-            if outcome == crate::services::discord::inflight::GuardedSaveOutcome::Saved {
-                tmux_last_offset = Some(inflight_state.last_offset);
-                watcher_owner_channel_id = ChannelId::new(
-                    inflight_state
-                        .watcher_owner_channel_id
-                        .unwrap_or(channel_id.get()),
-                );
-            }
-            state_dirty = tmux_ready_state_dirty_after_guarded_save(state_dirty, Some(outcome));
-            guarded_save_outcome = Some(outcome);
-            if done {
-                terminal_control_drain_until = None;
-            }
+            runtime_locator = Some(RuntimeLocator {
+                kind: RuntimeHandoffKind::ProcessBackend,
+                output_path,
+                session_name,
+                session_id: None,
+                last_offset,
+                caller: "turn_bridge::runtime_handoff_loop::process_ready",
+            });
         }
         RuntimeHandoffLoopMessage::OutputOffset { offset } => {
             tmux_last_offset = Some(offset);
@@ -791,6 +631,25 @@ pub async fn handle_runtime_handoff_loop_message(
             )
             .await;
             state_dirty = true;
+        }
+    }
+
+    if let Some(locator) = runtime_locator {
+        terminal_control_ready_observed = true;
+        tmux_last_offset = Some(locator.last_offset);
+        let outcome = locator.stamp(inflight_state, channel_id);
+        if outcome == crate::services::discord::inflight::GuardedSaveOutcome::Saved {
+            tmux_last_offset = Some(inflight_state.last_offset);
+            watcher_owner_channel_id = ChannelId::new(
+                inflight_state
+                    .watcher_owner_channel_id
+                    .unwrap_or(channel_id.get()),
+            );
+        }
+        state_dirty = tmux_ready_state_dirty_after_guarded_save(state_dirty, Some(outcome));
+        guarded_save_outcome = Some(outcome);
+        if done {
+            terminal_control_drain_until = None;
         }
     }
 
@@ -852,7 +711,7 @@ pub async fn handle_runtime_handoff_loop_message(
 #[path = "runtime_handoff_loop/codex_replacement_fixture_test_support.rs"]
 mod codex_replacement_fixture_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use codex_replacement_fixture_tests::adopt_codex_replacement_for_test;
+pub use codex_replacement_fixture_tests::stamp_codex_replacement_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "runtime_handoff_loop/read_error_fallback_test_support.rs"]
 mod read_error_fallback_test_support;

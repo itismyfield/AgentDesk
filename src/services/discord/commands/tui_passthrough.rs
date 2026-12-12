@@ -557,7 +557,7 @@ mod host_guard_tests {
                 .bind(&key).bind(&shared.token_hash).bind(thread.to_string()).bind(native).bind(serde_json::to_value(&record).unwrap()).bind(NODE)
                 .execute(&pool).await.unwrap();
             std::fs::write(
-                crate::services::tmux_common::session_temp_path(&logical, "host_kind"),
+                crate::services::session_host::session_temp_path(&logical, "host_kind"),
                 "herdr",
             ).unwrap();
             rig.answer("pane.get", json!({"type":"pane_info","pane":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":1,"cwd":"/work","foreground_cwd":"/work"}}));

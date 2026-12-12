@@ -16,6 +16,7 @@ from unittest import mock
 
 from scripts.ci import script_check_inputs, statechart_index as index, statechart_index_report
 from scripts.ci.generated_artifact_report import ReportError, resolve_comparison
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -353,7 +354,7 @@ class StatechartIndexCIContract(unittest.TestCase):
         self.assertEqual(len(rows), 1, rows)
 
     def test_required_shard_always_checks_sources_and_publishes_report(self) -> None:
-        runner = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        runner = registry_text(ROOT)
         self.assertIn('if run_check contracts "Statechart index source contract"; then\n'
                       '"$PYTHON" scripts/ci/statechart_index.py --check\n', runner)
         self.assertIn('-m scripts.ci.statechart_index_report', runner)
@@ -362,6 +363,8 @@ class StatechartIndexCIContract(unittest.TestCase):
             self.assertIn("GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts", contracts)
             self.assertIn("path: target/generated-contracts/statechart-index/", contracts)
         self.assertIn('if run_check contracts "Statechart index generator tests"; then\n'
+                      '# self-test-inputs: scripts/ci/statechart_index.py scripts/ci/statechart_index_report.py '
+                      'tests/test_statechart_index.py docs/statecharts/**\n'
                       '"$PYTHON" -m unittest tests.test_statechart_index\nfi', runner)
         self.assertNotIn("Statechart index source contract", script_check_inputs.SELF_TEST_INPUTS)
         for path in ("scripts/ci/statechart_index.py", "tests/test_statechart_index.py",

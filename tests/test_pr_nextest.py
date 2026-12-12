@@ -170,6 +170,36 @@ class PrNextestTest(Fixture):
         self.assertIsNone(rerun["scope_seconds"])
         self.assertEqual(rerun["scope_miss_ids"], record["scope_miss_ids"])
 
+    def test_audit_reads_each_worker_metadata_once_for_scope_seconds(self):
+        plan = self.pr_plan()
+        failed = self.worker_tests(plan, 2)[0]
+        self.worker_artifacts(plan, overrides={2: [(failed, "<failure/>", 0.5)]})
+        self.write("results/worker-2/exit-code", "100\n")
+        self.write("results/worker-0/scope-time", "100 104\n")
+        self.write("results/worker-1/scope-time", "102 106\n")
+        read_text, opened = Path.read_text, []
+
+        def counted(path, *args, **kwargs):
+            if path.name == "worker.json":
+                opened.append(path.parent.name)
+            return read_text(path, *args, **kwargs)
+
+        def observe_counted():
+            opened.clear()
+            with mock.patch.object(Path, "read_text", counted):
+                rc, record = self.observe()
+            self.assertEqual(sorted(opened), sorted(f"worker-{w['index']}" for w in plan["workers"]))
+            return rc, record
+
+        rc, record = observe_counted()
+        self.assertEqual((rc, record["scope_seconds"], record["scope_miss_ids"]), (1, 6, [[BIN, failed]]))
+        meta = self.dir / "results/worker-1/worker.json"
+        meta.write_text(json.dumps({**json.loads(meta.read_text()), "run_attempt": "2"}))
+        with mock.patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "2"}):
+            rerun_rc, rerun = observe_counted()
+        self.assertEqual((rerun_rc, rerun["scope_seconds"], rerun["scope_miss_ids"]),
+                         (1, None, record["scope_miss_ids"]))
+
     def test_exit_test_failure_without_failed_case_is_incomplete(self):
         plan = self.pr_plan()
         self.worker_artifacts(plan)

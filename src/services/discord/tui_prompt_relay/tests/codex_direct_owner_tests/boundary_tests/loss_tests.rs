@@ -73,7 +73,7 @@ fn codex_direct_answer_survives_a_stop_hook_ahead_of_task_complete() {
             );
             tokio::time::sleep(Duration::from_secs(2)).await;
             fx.assert_answer(RESPONSE, anchor);
-            assert_eq!(fx.wait_completed_turns(&[anchor]).await, 1);
+            assert_eq!(receipt_anchors(fx.codex.channel), vec![anchor]);
             assert_eq!(tail_starts(fx.codex.channel), 1);
             fx.assert_released().await;
             fx.finish();
@@ -125,6 +125,15 @@ fn codex_model_turn_queued_eight_ms_after_completion_delivers_both_answers() {
                         + &answer_for(&b, RESPONSE2)),
                     completed + chrono::Duration::milliseconds(8),
                 )),
+            );
+            assert!(
+                wait_for(Duration::from_secs(30), || !fx.sent(RESPONSE).is_empty()
+                    && !fx.sent(RESPONSE2).is_empty())
+                .await,
+                "both answers settle without a manual recovery: {:?} {:?} {:?}",
+                fx.codex.row(),
+                fx.pending_starts(),
+                fx.requests.lock().unwrap()
             );
             fx.assert_answers_in_order(&[RESPONSE, RESPONSE2], Some(2))
                 .await;

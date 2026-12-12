@@ -1,5 +1,6 @@
 //! Exercised by the existing native collector -> sink -> receipt tests.
 use super::*;
+use crate::services::session_host;
 
 pub fn assert_admission_fences(ctx: &TurnStreamCollectorContext, custody: &mut Custody) {
     ctx.paused.store(true, Ordering::Release);
@@ -27,7 +28,7 @@ pub fn assert_admission_fences(ctx: &TurnStreamCollectorContext, custody: &mut C
 
     // Deterministic generation mismatch, without sleeping or relying on mtime
     // resolution. Restore the exact marker so the original obligation is usable.
-    let marker = std::fs::File::open(crate::services::tmux_common::session_temp_path(
+    let marker = std::fs::File::open(session_host::session_temp_path(
         &ctx.tmux_session_name,
         "generation",
     ))

@@ -1,0 +1,93 @@
+# Native settlement: Before and After models (native-redesign P1, P2)
+
+Code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
+
+`ChannelSettlement.tla` is the central model of the native settlement redesign
+(`design-native-redesign` §2.7). The constant `After` picks the structure. `After = FALSE`
+is the current code. `After = TRUE` is the redesign: each channel's `ChannelSettlement` owns
+its commit and its effect work, keeps one uncommitted candidate per channel, and leaves
+NotSent and Abandoned siblings out of the receipt rival set.
+
+The existing native control model leaves out the mutex and the flock
+(`native-attribution-control.report.md`), so its GREEN result cannot show anything about
+contention between channels. This model adds the two shared points:
+
+- every channel's history commit takes one shared lock (the `Registry` cache Mutex plus the
+  `injected_frames.lock` flock) and scans and publishes the whole file while holding it;
+- one finalizer actor awaits each native cleanup, including its DB terminal receipt write,
+  before it takes the next message.
+
+Channel `c1` (`Stuck`) can stall forever inside its publish/fsync or its DB write. `c2` is
+independent of `c1` and also runs `/clear`.
+
+## Rules
+
+| Rule | Kind | Meaning |
+|---|---|---|
+| `NoCrossChannelIoWait` | invariant | A channel waiting to commit never waits on another channel's stalled publish (R1). |
+| `NoCrossChannelDbWait` | invariant | A queued native cleanup never waits on another channel's stalled DB write (R2). |
+| `ClearCountKnown` | invariant | `/clear` never answers `count_unknown` because another channel is publishing (i8720). |
+| `NoOvertakeUncommitted` | invariant | A channel's next event is not durable before its earlier commit, even while that commit is unconfirmed. |
+| `NoNotSentRival` | invariant | A confirmed NoKey sibling never refuses the writer-confirmed attempt's receipt (R3, i8487). |
+| `NoFalseInputNotSent` | invariant | No InputNotSent notice is raised for an original a sibling delivered (R3). |
+| `IndependentChannelEventuallySettles` | liveness | With `c1` stuck forever and fairness only for the other channels, every commit and cleanup of those channels finishes. |
+
+## Results (TLC 1.7.4, `scripts/ci/statecharts_tlc.py`)
+
+| Rule | `ChannelSettlementBefore` | `ChannelSettlementAfter` |
+|---|---|---|
+| `NoCrossChannelIoWait` | RED | GREEN |
+| `NoCrossChannelDbWait` | RED | GREEN |
+| `ClearCountKnown` | RED | GREEN |
+| `NoNotSentRival` | RED | GREEN |
+| `NoFalseInputNotSent` | RED | GREEN |
+| `NoOvertakeUncommitted` | GREEN | GREEN |
+| `IndependentChannelEventuallySettles` | RED | GREEN |
+
+`NoOvertakeUncommitted` holds in both: Before, the same channel's next event waits behind the
+shared lock; After, it waits behind its own channel's single uncommitted candidate.
+After: 14,151 states, 3,720 distinct.
+
+## Counterexamples
+
+- R1: `c1` takes the lock (`Lock`) and stalls in fsync (`StallIo`). `c2` arrives and waits in
+  `Want` for as long as `c1` is stalled. The `/clear` on `c2` meanwhile gets `ClearBusy` and
+  answers `count_unknown`.
+- R2: `c1` and `c2` commit and submit their cleanups. The actor takes `c1` and stalls in its DB
+  write (`StallDb`). `c2` stays `Queued`.
+- R3: the receipt of the writer-confirmed attempt is refused because the NotSent sibling still
+  counts as a rival (`collision::rival`). A notice says the input was not sent.
+
+## Code mapping
+
+After: `src/services/turn_orchestrator/native_settlement.rs` is not wired into the runtime yet (P6).
+
+| Model (After) | Code |
+|---|---|
+| per-channel `writing`, one candidate | `ChannelSettlement::apply` refuses `CommitPending` until `commit_ack`/`commit_failed` |
+| `Rivals` without NotSent/Abandoned | `rival` keeps only `AttemptPhase::unresolved` siblings |
+| `Receipt` accepted | test `not_sent_sibling_never_contests_the_absorbed_attempts_receipt` |
+| one fixed result | tests `control_and_result_race_fixes_one_outcome`, `duplicate_receipt_has_one_owner_and_commits_once` |
+
+| Model (Before) | Code (at the Before SHA) |
+|---|---|
+| `Lock` / `Publish` | `Registry::locked` (`history/v2.rs:347–421`): cache Mutex, flock, pending, `refresh`, apply, `prune_due`, `publish` |
+| `StallIo` | the publication's parent-directory fsync (`durable_publish::flush_dir`); harness latch `flush_probe::Plan::block` |
+| `ClearBusy` | `/clear` native custody admission refused as `native control cache busy` for its retry window (`queue_io.rs` `count_unknown`) |
+| `Take` / `DbDone` | `handle_native` awaits `NativeCleanup::drive` (`turn_finalizer/actor_state.rs:406–408`) |
+| `StallDb` | `record_native_terminal` → `receipt_settle::settle_terminal` (`terminal_handler.rs:816–818`); harness latch: an open transaction holding the `turns` row |
+| `Receipt` | `try_scoped_native_receipt` → `collision::contested` (`native_receipt.rs:84–90`, `collision.rs:59–77`) |
+| `Notice` | boot custody InputNotSent notice withdrawn only by `Delivered` (`custody_notice/input_evidence.rs`) |
+
+## Code RED harness
+
+`mod native_redesign_red` in `src/services/discord/turn_finalizer/native_input_tests.rs` replays each trace through
+the real paths; every test is `#[ignore = "native-redesign RED — GREEN at P6"]`. P2 adds no
+production caller, so they stay ignored until the cutover:
+
+| Trace | Test |
+|---|---|
+| R1 + `/clear` | `r1_shared_history_publish_latch_of_one_channel_holds_no_other_channel` |
+| R2 | `r2_finalizer_db_wait_of_one_channel_holds_no_other_native_settlement_pg` |
+| R3 | `r3_not_sent_sibling_never_contests_the_absorbed_attempt_across_restart_pg` |
+| cost | `handler_cost_and_latch_are_independent_of_another_channels_passive` |

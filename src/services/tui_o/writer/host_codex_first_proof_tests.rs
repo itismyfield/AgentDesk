@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use crate::services::tui_o::channel_policy::first_prompt_digest;
 use crate::services::tui_o::cutover::BodySend;
 use crate::services::tui_prompt_dedupe::{
@@ -65,10 +66,7 @@ async fn scenario(
     )
     .unwrap();
     candidate.attach_first_execution(&prepared.context, "hi", token.turn_nonce());
-    let marker = PathBuf::from(crate::services::tmux_common::session_temp_path(
-        "tmux-codex",
-        "spawn_nonce",
-    ));
+    let marker = PathBuf::from(session_host::session_temp_path("tmux-codex", "spawn_nonce"));
     std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
     std::fs::write(&marker, &prepared.context.execution_nonce).unwrap();
     crate::services::tmux_common::write_tmux_runtime_kind_marker("tmux-codex", CodexTui).unwrap();

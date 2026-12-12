@@ -307,8 +307,8 @@ module_layers base=56fad66678 head=e6d4ae3e48 errors=0 warnings=12
 | 18 | R `module_layers.py:435` | `hard_gate=True` | 변경 없음(필수 판정 유지) |
 | 19 | R `scripts/audit_maintainability.py:52` | check 등록 | 변경 없음 |
 | 20 | R `scripts/audit_maintainability/layer_moves.toml:1` | 이동 3건 | 삭제(B2). 3건은 이미 main에 반영돼 델타 아님 |
-| 21 | R `scripts/ci-script-checks.sh:877` | 래칫 시험 묶음 | `tests.test_module_layer_gate` 추가(B1) |
-| 22 | R `scripts/ci-script-checks.sh:890` | "Maintainability audit" 실행 | 변경 없음 |
+| 21 | R `scripts/ci/checks.d/0920-maintainability-audit-tests.sh` | 래칫 시험 묶음 | `tests.test_module_layer_gate` 추가(B1) |
+| 22 | R `scripts/ci/checks.d/0950-maintainability-audit.sh` | "Maintainability audit" 실행 | 변경 없음 |
 | 23 | R `.github/workflows/ci-pr.yml:1380` | Script checks runner, `:1457` 실행 단계, `:1030` `CI required`의 needs | 변경 없음. base는 이벤트 payload |
 | 24 | R `.github/workflows/ci-main.yml:462` | Main script checks | 변경 없음. base=`before` 사후 검사 |
 | 25 | R `.github/workflows/ci-nightly.yml:639` | nightly scripts(`SCRIPT_CHECK_SELF_TESTS_ONLY`) | 변경 없음. 현행 self-test-only 경로에서는 이 검사가 **실행되지 않는다**(필수 PR·main 경로가 검사) |

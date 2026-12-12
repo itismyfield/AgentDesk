@@ -176,6 +176,7 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
             channel, provider,
         ))
         .with_tool_cards(inputs)
+        .restore_tool_cards(ledger)
         .with_turn_summary(summary)
         .with_tool_images(ledger.tool_result_keys())
 }
