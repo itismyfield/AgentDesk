@@ -81,7 +81,7 @@ jobs:
           fetch-depth: 0
       - name: Detect changed areas
         id: filter
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           list-files: json
           filters: |
@@ -2106,7 +2106,7 @@ jobs:
       # Filter mutation setup and execution; a missing output still runs the gate.
       - name: Detect relay-authority mutation sources
         id: mutation_paths
-        uses: dorny/paths-filter@v3
+        uses: dorny/paths-filter@v4
         with:
           filters: |
             mutation_sources:
