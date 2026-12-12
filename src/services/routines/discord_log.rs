@@ -5,6 +5,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 
+use crate::db::agents::AgentChannelBindings;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::{
     DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundMessageId,
@@ -328,8 +329,8 @@ impl RoutineDiscordLogger {
         if let Some(target) = discord_thread_id.and_then(channel_target_from_id) {
             let bot = match normalized_agent_id(agent_id) {
                 Some(agent_id) => {
-                    match resolve_agent_log_bot(&self.pool, self.bot_http.as_deref(), agent_id)
-                        .await
+                    let bindings = load_routine_log_bindings(&self.pool, agent_id).await;
+                    match resolve_agent_log_bot(self.bot_http.as_deref(), agent_id, bindings).await
                     {
                         Ok(bot) => bot,
                         Err(error) => {
@@ -377,22 +378,13 @@ impl RoutineDiscordLogger {
             }
         }
 
-        let target = match resolve_agent_channel_target(&self.pool, agent_id).await {
-            Ok(target) => target,
-            Err(error) => {
-                return Err(error);
-            }
-        };
-
-        let bot = match resolve_agent_log_bot(&self.pool, self.bot_http.as_deref(), agent_id).await
-        {
-            Ok(bot) => bot,
-            Err(error) => {
-                tracing::warn!("routine log bot resolution failed for {agent_id}: {error}");
-                return Err(error);
-            }
-        };
-
+        let bindings = load_routine_log_bindings(&self.pool, agent_id).await?;
+        let target = agent_channel_target(&bindings, agent_id)?;
+        let bot = resolve_agent_log_bot(self.bot_http.as_deref(), agent_id, Ok(bindings))
+            .await
+            .inspect_err(|error| {
+                tracing::warn!("routine log bot resolution failed for {agent_id}: {error}")
+            })?;
         Ok(Some(RoutineLogTarget { target, bot }))
     }
 
@@ -844,11 +836,17 @@ pub(crate) fn stale_paused_session_key(routine_id: &str) -> String {
     format!("routine:{routine_id}:paused_stale")
 }
 
-async fn resolve_agent_channel_target(pool: &PgPool, agent_id: &str) -> Result<String, String> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id)
+async fn load_routine_log_bindings(
+    pool: &PgPool,
+    agent_id: &str,
+) -> Result<AgentChannelBindings, String> {
+    crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id)
         .await
         .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
-        .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
+        .ok_or_else(|| format!("agent {agent_id} not found for routine log"))
+}
+
+fn agent_channel_target(bindings: &AgentChannelBindings, agent_id: &str) -> Result<String, String> {
     let primary_channel = bindings
         .primary_channel()
         .ok_or_else(|| format!("agent {agent_id} has no primary channel for routine log"))?;
@@ -862,31 +860,24 @@ async fn resolve_agent_channel_target(pool: &PgPool, agent_id: &str) -> Result<S
     Ok(format!("channel:{channel_id}"))
 }
 
-async fn resolve_agent_provider_bot(pool: &PgPool, agent_id: &str) -> Result<String, String> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id)
-        .await
-        .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
-        .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
-    bindings
-        .resolved_primary_provider_kind()
-        .map(|provider| provider.as_str().to_string())
-        .ok_or_else(|| format!("agent {agent_id} has no primary provider for routine log"))
-}
-
 async fn resolve_agent_log_bot(
-    pool: &PgPool,
     bot_http: Option<&dyn RoutineBotHttpPort>,
     agent_id: &str,
+    bindings: Result<AgentChannelBindings, String>,
 ) -> Result<String, String> {
-    let provider_bot = match resolve_agent_provider_bot(pool, agent_id).await {
-        Ok(bot) => Some(bot),
-        Err(error) => {
+    let provider_bot = bindings
+        .and_then(|bindings| {
+            bindings
+                .resolved_primary_provider_kind()
+                .map(|provider| provider.as_str().to_string())
+                .ok_or_else(|| format!("agent {agent_id} has no primary provider for routine log"))
+        })
+        .inspect_err(|error| {
             tracing::warn!(
                 "routine log provider bot lookup failed for {agent_id}: {error}; trying fallback bots"
-            );
-            None
-        }
-    };
+            )
+        })
+        .ok();
     let candidates = routine_log_bot_candidates(provider_bot.as_deref(), Some(agent_id));
     resolve_available_log_bot(bot_http, &candidates).await
 }
