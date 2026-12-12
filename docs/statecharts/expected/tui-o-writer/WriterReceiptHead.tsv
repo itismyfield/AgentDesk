@@ -1,0 +1,3 @@
+tui-o-writer/WriterReceiptHeadAfter.cfg	WriterReceiptHead	-	-
+tui-o-writer/WriterReceiptHeadBefore.cfg	WriterReceiptHead	-	NewEventuallyComplete,NextInputInjected
+tui-o-writer/WriterReceiptHeadSkip.cfg	WriterReceiptHead	NoOvertakeUncommitted

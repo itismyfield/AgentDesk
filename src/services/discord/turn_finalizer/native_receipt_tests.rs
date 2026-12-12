@@ -437,3 +437,164 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         db.drop().await;
     }
 }
+
+#[tokio::test]
+async fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_open_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::turn_finalizer::native_prepare;
+    use crate::services::tui_input::human_frame::history::v2::native::{Episode, Ticket};
+    use serde_json::json;
+    use std::io::Write;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let root = runtime.path().join("runtime");
+    let mut shared = b2b_shared(Some(pool.clone()));
+    let channel = ChannelId::new(9_054_401);
+    let namespace = format!("claude/{}", shared.token_hash);
+    let frames = root.join("injected_frames.json");
+    let target =
+        |execution| json!({"host":"herdr", "owner":"fixture-pane", "execution_nonce":execution});
+    let sibling = Fixture::at_namespace(
+        frames.clone(),
+        channel.get(),
+        channel.get() + 1,
+        false,
+        target("incarnation-0"),
+        &namespace,
+    );
+    sibling
+        .history
+        .native_not_sent_blocking(&namespace, &sibling.ticket)
+        .unwrap();
+    let old = Fixture::at_namespace(
+        frames.clone(),
+        channel.get(),
+        channel.get() + 1,
+        false,
+        target("incarnation-1"),
+        &namespace,
+    );
+    let source = old.ticket.source.as_ref().unwrap().clone();
+    let frame = old.input["payload"]["frame"].as_str().unwrap();
+    let pasted = format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
+    let user = |id, text| json!({"type":"user", "uuid":id, "sessionId":"native", "message":{"content":text}});
+    let answer = |id, text| {
+        json!({
+            "type":"assistant", "uuid":id, "sessionId":"native", "apiBlockIndex":0,
+            "message":{"id":id, "role":"assistant", "stop_reason":"end_turn",
+                       "content":[{"type":"text", "text":text}]}
+        })
+    };
+    let queue =
+        |operation| json!({"type":"queue-operation", "operation":operation, "sessionId":"native"});
+    let close = json!({"type":"system", "subtype":"turn_duration"});
+    let mut absorbed = queue("remove");
+    absorbed["content"] = json!(pasted);
+    absorbed["reason"] = json!("absorbed_mid_turn");
+    let mut enqueue = queue("enqueue");
+    enqueue["content"] = json!(pasted);
+    let mut transcript = std::fs::File::create(&source.transcript).unwrap();
+    for row in [
+        queue("enqueue"),
+        queue("dequeue"),
+        user("slot-turn", "slot turn"),
+    ] {
+        writeln!(transcript, "{row}").unwrap();
+    }
+    old.history
+        .note_native_any_key(&namespace, &old.ticket)
+        .unwrap();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    native_prepare::BootInputs::prepare_off_worker(root.clone(), 2)
+        .await
+        .unwrap()
+        .restore(&shared)
+        .await
+        .unwrap();
+    let mut capture = SupplyCapture::new(&old, &root.join("writer"), true);
+    capture.poll(&shared).await;
+    for row in [
+        enqueue,
+        absorbed,
+        json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
+            "type":"queued_command", "prompt":pasted, "commandMode":"prompt",
+            "origin":{"kind":"human"}
+        }}),
+        answer("own-answer", "the absorbed answer"),
+        close.clone(),
+    ] {
+        writeln!(transcript, "{row}").unwrap();
+    }
+
+    let message = channel.get() + 2;
+    let body = "새 턴 입력";
+    let key = json!({"identity":{"primary":message,"sources":[{"message_id":message,"queued_generation":1}]},
+        "attempt":{"nonce":format!("attempt-{message}"),"provider":"claude","target":target("incarnation-1"),
+            "source":{"kind":"existing","session_id":"native","transcript":source.transcript,
+                "file":source.file,"offset":0}}});
+    let input = json!({"identity":key["identity"],"attempt":key["attempt"],
+        "original":{"author_id":7},"payload":{"frame":body}});
+    old.history.prepare(&namespace, &input).unwrap();
+    let ticket = Ticket {
+        key: key.clone(),
+        channel_id: channel.get(),
+        source: Some(old.history.source(&namespace, &key).unwrap()),
+        extra: Default::default(),
+        owning_episode: Some(Episode {
+            user_message_id: message,
+            turn_nonce: format!("episode-{message}"),
+            generation: 2,
+            extra: Default::default(),
+        }),
+    };
+    old.history.prepare_native(&namespace, &ticket).unwrap();
+    let next = Fixture {
+        history: old.history.clone(),
+        ticket,
+        input,
+    };
+    let (turn, actor) = b2b_active(&next, &shared).await;
+    b2b_row(&next);
+    supply_register_in(&next, &shared, turn, Some(actor.clone()), &namespace).await;
+    let mut events =
+        crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
+    for row in [
+        user("next-turn", body),
+        answer("next-answer", "the next answer"),
+        close,
+    ] {
+        writeln!(transcript, "{row}").unwrap();
+    }
+    for _ in 0..4 {
+        capture.poll(&shared).await;
+    }
+
+    let old_receipts: Vec<String> = old
+        .history
+        .native_evidence_registrations_for_test()
+        .unwrap()
+        .iter()
+        .filter(|r| r.ticket == old.ticket)
+        .flat_map(|r| r.receipts.clone())
+        .collect();
+    let settled = next
+        .history
+        .native_settlement(&namespace, &next.ticket)
+        .unwrap();
+    let cancel_token = shared.mailbox(channel).snapshot().await.cancel_token;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(old_receipts, ["own-command"]);
+    let outcome = settled
+        .outcome
+        .expect("the next turn completes behind the old receipt");
+    assert_eq!(outcome.disposition, Disposition::Executed);
+    assert!(settled.cleanup_complete);
+    assert!(cancel_token.is_none());
+    assert!(events.try_recv().unwrap().queue_is_eligible());
+}

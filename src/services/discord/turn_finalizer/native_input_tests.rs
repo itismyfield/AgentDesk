@@ -2743,6 +2743,16 @@ async fn supply_register(
     key: TurnKey,
     actor: Option<Arc<CancelToken>>,
 ) {
+    supply_register_in(f, shared, key, actor, "native-fixture").await;
+}
+
+async fn supply_register_in(
+    f: &Fixture,
+    shared: &Arc<SharedData>,
+    key: TurnKey,
+    actor: Option<Arc<CancelToken>>,
+    namespace: &str,
+) {
     shared.turn_finalizer.register_start(
         key,
         ProviderKind::Claude,
@@ -2758,7 +2768,7 @@ async fn supply_register(
                 key,
                 actor,
                 history: f.history.clone(),
-                namespace: "native-fixture".into(),
+                namespace: namespace.into(),
                 ticket: Box::new(f.ticket.clone()),
                 shared: shared.clone(),
                 ack,
