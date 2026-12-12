@@ -122,7 +122,7 @@ class IdentityAdmissionTests(unittest.TestCase):
         path.chmod(0o644)
         with self.assertRaises(files.InstanceError): self.probe()
         path.chmod(0o600)
-        extra = self.root/'credential/driver_bot_token'
+        extra = self.root/'credential/antigravity_bot_token'
         extra.write_bytes(b'SYNTHETIC_LEGACY'); extra.chmod(0o600)
         with self.assertRaises(files.InstanceError): self.probe()
         extra.unlink()
@@ -203,7 +203,7 @@ class IdentityAdmissionTests(unittest.TestCase):
 
     def test_late_extra_credential_invalidates_observed_inventory(self):
         identity = self.identity(); observed = self.probe()
-        extra = self.root/'credential/driver_bot_token'
+        extra = self.root/'credential/antigravity_bot_token'
         extra.write_bytes(b'SYNTHETIC_LEGACY'); extra.chmod(0o600)
         with self.assertRaises(files.InstanceError): identity.recheck_credentials(self.root, observed)
 

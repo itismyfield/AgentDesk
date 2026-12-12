@@ -323,6 +323,7 @@ fi
 
 run_registered_checks() {
   local check_file
+  local _module_inventory_refreshed=""
   local -a check_files=(scripts/ci/checks.d/*.sh)
   if [ ! -f "${check_files[0]}" ]; then
     echo "ERROR: no checks registered under scripts/ci/checks.d" >&2
