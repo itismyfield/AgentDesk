@@ -41,17 +41,17 @@ mod session_owner;
 pub use session_owner::{SessionOwnerResolution, resolve_session_owner};
 
 pub use super::intake_routing_config::{
-    EffectiveIntakeRoutingConfig, IntakeRoutingMode, effective_intake_routing_config,
-    intake_routing_status_json,
+    EffectiveIntakeRoutingConfig, effective_intake_routing_config, intake_routing_status_json,
 };
 
 mod model;
 mod placement;
 pub use model::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis,
-    ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner, TransientIntake,
+    IntakeRoutingMode, ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner,
+    TransientIntake,
 };
-use model::{build_payload_for_insert, open_route_precheck};
+use model::{apply_observe_mode, build_payload_for_insert, open_route_precheck, required_block};
 use placement::route_by_preference;
 
 /// How long a fallback switch waits for the old owner before its cleanup fallback.
@@ -69,12 +69,6 @@ fn worker_heartbeat_lease_secs() -> u64 {
         .map(|config| config.cluster.lease_ttl_secs)
         .unwrap_or_else(|| crate::config::ClusterConfig::default().lease_ttl_secs)
         .max(1)
-}
-
-fn required_block(detail: String) -> IntakeRouterDecision {
-    IntakeRouterDecision::Blocked {
-        reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
-    }
 }
 
 fn required_node_reasons(
@@ -467,40 +461,6 @@ enum ObserveTargetKind {
     NodeOverride,
     AgentDefault,
     PreferredLabels,
-}
-
-fn apply_observe_mode(
-    mode: IntakeRoutingMode,
-    decision: IntakeRouterDecision,
-) -> IntakeRouterDecision {
-    if !matches!(mode, IntakeRoutingMode::Observe) {
-        return decision;
-    }
-
-    let outcome = match decision {
-        IntakeRouterDecision::RanLocal {
-            reason: RanLocalReason::LiveSessionOwnerIsLocal,
-        } => ObservedIntakeOutcome::WouldKeepLocalExistingOwner,
-        IntakeRouterDecision::RanLocal { reason } => {
-            ObservedIntakeOutcome::WouldKeepNoOwnerLocal { reason }
-        }
-        IntakeRouterDecision::SkippedDuplicate { resolved_owner } => {
-            ObservedIntakeOutcome::WouldSkipDuplicate { resolved_owner }
-        }
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id,
-            resolved_owner,
-            ..
-        } => ObservedIntakeOutcome::WouldDeferOpenRoute {
-            target_instance_id,
-            resolved_owner,
-        },
-        IntakeRouterDecision::Blocked { reason } => ObservedIntakeOutcome::WouldBlock { reason },
-        IntakeRouterDecision::Observed { .. } | IntakeRouterDecision::Forwarded { .. } => {
-            unreachable!("observe conversion accepts only a mutation-free routing decision")
-        }
-    };
-    IntakeRouterDecision::Observed { outcome }
 }
 
 async fn existing_open_route(

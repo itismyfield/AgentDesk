@@ -1,25 +1,5 @@
+pub use super::intake_router_hook::IntakeRoutingMode;
 use crate::config::{ClusterIntakeRoutingConfig, ClusterIntakeRoutingMode};
-
-enum_labels!(
-    /// How aggressively to apply the Phase-2 routing decision in front of
-    /// the existing leader intake path.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum IntakeRoutingMode {
-        /// Hook is a no-op; the leader runs every intake locally as today.
-        /// Default until Phase 5 flips the global flag — keeps prod
-        /// behaviour byte-identical while phases 1-4 land.
-        Disabled => "disabled",
-        /// The hook does the full decision (label match, worker eligibility,
-        /// 23505 classification) but never INSERTs. Logs the decision so
-        /// operators can verify routing behaviour against real traffic
-        /// before promoting to `Enforce`.
-        Observe => "observe",
-        /// The hook actually INSERTs into `intake_outbox` and tells the
-        /// caller to skip local execution.
-        Enforce => "enforce",
-    }
-    pub fn as_str(self) -> &'static str
-);
 
 impl IntakeRoutingMode {
     fn from_config(mode: ClusterIntakeRoutingMode) -> Self {

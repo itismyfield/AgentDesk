@@ -1,7 +1,16 @@
 //! Placement inputs and outcomes; transport and ownership remain in the routing hook.
-use super::IntakeRoutingMode;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
+
+enum_labels!(
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum IntakeRoutingMode {
+        Disabled => "disabled",
+        Observe => "observe",
+        Enforce => "enforce",
+    }
+    pub fn as_str(self) -> &'static str
+);
 
 /// Evidence used to choose the execution node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +216,46 @@ pub(super) fn build_payload_for_insert(
     }
 }
 
+pub(super) fn required_block(detail: String) -> IntakeRouterDecision {
+    IntakeRouterDecision::Blocked {
+        reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
+    }
+}
+
+pub(super) fn apply_observe_mode(
+    mode: IntakeRoutingMode,
+    decision: IntakeRouterDecision,
+) -> IntakeRouterDecision {
+    if !matches!(mode, IntakeRoutingMode::Observe) {
+        return decision;
+    }
+
+    let outcome = match decision {
+        IntakeRouterDecision::RanLocal {
+            reason: RanLocalReason::LiveSessionOwnerIsLocal,
+        } => ObservedIntakeOutcome::WouldKeepLocalExistingOwner,
+        IntakeRouterDecision::RanLocal { reason } => {
+            ObservedIntakeOutcome::WouldKeepNoOwnerLocal { reason }
+        }
+        IntakeRouterDecision::SkippedDuplicate { resolved_owner } => {
+            ObservedIntakeOutcome::WouldSkipDuplicate { resolved_owner }
+        }
+        IntakeRouterDecision::DeferredOpenRoute {
+            target_instance_id,
+            resolved_owner,
+            ..
+        } => ObservedIntakeOutcome::WouldDeferOpenRoute {
+            target_instance_id,
+            resolved_owner,
+        },
+        IntakeRouterDecision::Blocked { reason } => ObservedIntakeOutcome::WouldBlock { reason },
+        IntakeRouterDecision::Observed { .. } | IntakeRouterDecision::Forwarded { .. } => {
+            unreachable!("observe conversion accepts only a mutation-free routing decision")
+        }
+    };
+    IntakeRouterDecision::Observed { outcome }
+}
+
 type OpenRouteLookupRow = (i64, String, String, IntakeOutboxStatus, Option<i64>);
 
 pub(super) fn open_route_precheck(
@@ -229,7 +278,7 @@ pub(super) fn open_route_precheck(
                 resolved_owner,
             }
         }
-        Err(error) => super::required_block(format!("open route lookup: {error}")),
+        Err(error) => required_block(format!("open route lookup: {error}")),
     };
-    Some(super::apply_observe_mode(mode, decision))
+    Some(apply_observe_mode(mode, decision))
 }
