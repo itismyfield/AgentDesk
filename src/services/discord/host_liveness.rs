@@ -11,17 +11,17 @@ use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::session_probe::SessionLiveness;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::operation_policy::historical_execution_liveness;
+use crate::services::session_host::read_host_kind_marker;
 use crate::services::session_host::{
-    HostLiveness, HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
+    self, HostLiveness, HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
-use crate::services::tmux_common::host_marker::read_host_kind_marker;
 use crate::services::tmux_turn_liveness::IndependentTmuxReadiness;
 
 /// Tmux only when neither the `.host_kind` marker nor the inflight row records another
 /// host; only the hosted binding writes a row locator, so any locator is such a record.
 pub fn local_tmux(name: &str, row: Option<&InflightTurnState>) -> bool {
     let marker = read_host_kind_marker(name);
-    let marker_tmux = crate::services::session_host::operation_policy::marker_is_tmux(&marker);
+    let marker_tmux = session_host::operation_policy::marker_is_tmux(&marker);
     let row_tmux = row.map(|row| row.host_locator.is_none() && !row.runtime_kind_unknown_on_disk);
     let admitted = marker_tmux && row_tmux.unwrap_or(true);
 
@@ -126,8 +126,7 @@ pub fn tui_structurally_idle(provider: &ProviderKind, token: &Arc<CancelToken>) 
     }
     let runtime_kind =
         crate::services::tmux_common::resolve_tmux_runtime_kind_marker(&tmux_session);
-    let output_path =
-        crate::services::tmux_common::resolve_session_temp_path(&tmux_session, "jsonl");
+    let output_path = session_host::resolve_session_temp_path(&tmux_session, "jsonl");
     Some(readiness_is_structurally_idle(
         crate::services::tmux_turn_liveness::independent_tmux_readiness(
             &tmux_session,

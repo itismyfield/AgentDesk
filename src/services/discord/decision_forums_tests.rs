@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 const GUILD: u64 = 500;

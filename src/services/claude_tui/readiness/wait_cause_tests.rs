@@ -14,13 +14,6 @@ fn restarted() -> Rig {
     r
 }
 
-#[cfg(test)]
-fn idle() -> Option<String> {
-    Some(crate::services::claude_tui::input::submission::tests::view(
-        "", false,
-    ))
-}
-
 #[test]
 fn a_lost_source_settles_only_for_an_opted_in_launch_older_than_this_run() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -28,7 +21,7 @@ fn a_lost_source_settles_only_for_an_opted_in_launch_older_than_this_run() {
     tui_prompt_dedupe::clear_tmux_runtime_binding(&older.session);
     let mut seen = watched(&older.session, None).settling_lost_source();
     assert_eq!(
-        seen.expired(idle),
+        seen.expired(),
         Expiry::Unproven(Unproven::Lost),
         "nothing in flight can publish an older launch's source"
     );
@@ -41,7 +34,7 @@ fn a_lost_source_settles_only_for_an_opted_in_launch_older_than_this_run() {
     tui_prompt_dedupe::clear_tmux_runtime_binding(&fresh.session);
     let mut seen = watched(&fresh.session, None);
     assert_eq!(
-        seen.expired(idle),
+        seen.expired(),
         Expiry::Waits(WaitCause::NoSource),
         "a launch of this run may still publish its source"
     );
@@ -54,6 +47,6 @@ fn an_open_fence_waits_and_names_it() {
     let key = (r.path.clone(), Some(r.ctx.execution_nonce.clone()));
     ledger().unread_continuations.insert(key.clone());
     let mut seen = watched(&r.session, None);
-    assert_eq!(seen.expired(idle), Expiry::Waits(WaitCause::Fenced));
+    assert_eq!(seen.expired(), Expiry::Waits(WaitCause::Fenced));
     ledger().unread_continuations.remove(&key);
 }

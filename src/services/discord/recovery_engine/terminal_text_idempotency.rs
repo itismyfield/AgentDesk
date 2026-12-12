@@ -1,5 +1,4 @@
 //! Idempotency helpers for recovery's no-anchor terminal-text delivery.
-
 use std::sync::Arc;
 
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
@@ -787,7 +786,8 @@ mod tests {
     }
 
     fn write_generation_marker(tmux_session_name: &str) {
-        let path = crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+        let path =
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = std::path::Path::new(&path).parent() {
             std::fs::create_dir_all(parent).expect("generation parent");
         }

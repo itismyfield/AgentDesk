@@ -29,7 +29,6 @@ struct Payload {
     cause: String,
 }
 
-#[cfg(unix)]
 pub fn new_payload() -> Value {
     serde_json::json!({
         "token": Uuid::new_v4(),

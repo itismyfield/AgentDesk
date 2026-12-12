@@ -18,13 +18,13 @@ try:
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
     from rust_cfg import cfg_requires_test as _shared_cfg_requires_test
-    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments
+    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments, match_lines
 except ModuleNotFoundError:  # loaded by path from another cwd
     sys.path.append(str(Path(__file__).resolve().parent))
     from rust_cfg import attribute_conditions, cfg_conditions_gate, demote_uncomposed_feature_mounts
     from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts
     from rust_cfg import cfg_requires_test as _shared_cfg_requires_test
-    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments
+    from rust_lex import COMMENT, LITERAL, RustSource, blank_segments, match_lines
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src"
@@ -653,9 +653,8 @@ def build_function_index(paths: list[Path]) -> tuple[dict[Path, dict[str, int]],
     for path in paths:
         text = read_text(path)
         functions: dict[str, int] = {}
-        for match in FN_RE.finditer(text):
+        for match, fn_line in match_lines(FN_RE, text):
             fn_name = match.group(1)
-            fn_line = offset_to_line(text, match.start())
             functions[fn_name] = fn_line
             by_name.setdefault(fn_name, []).append((path, fn_line))
         by_file[path] = functions

@@ -280,7 +280,7 @@ REGISTRY_PATTERNS = {
     "remove_locked_helper": re.compile(r"\bremove_tmux_session_locked\s*\("),
 }
 REGISTRY_OWNER = "src/services/discord/tmux_watcher_registry.rs"
-REGISTRY_STORAGE_OWNER = "src/services/engine_runtime/relay_state.rs"
+REGISTRY_STORAGE_OWNER = "src/services/discord/health/relay_state.rs"
 REGISTRY_OWNERS = frozenset((REGISTRY_OWNER, REGISTRY_STORAGE_OWNER))
 # #5071 relay-tail S4: the binder for `WatcherIdentityFence`, and (r2) the
 # chained binder for `TerminalDeliveryFence`.  Counted with the registry

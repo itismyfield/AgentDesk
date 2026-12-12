@@ -2,8 +2,8 @@ use super::*;
 
 use crate::services::discord::inflight::KeyedTeardown;
 use crate::services::discord::tmux_lifecycle::DispatchTmuxProtection;
-use crate::services::session_host::HostLiveness;
-use crate::services::tmux_common::current_tmux_owner_marker;
+use crate::services::session_host::current_tmux_owner_marker;
+use crate::services::session_host::{self, HostLiveness};
 
 #[path = "restore_core.rs"]
 mod restore_core;
@@ -302,71 +302,67 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
 
         let mut selected_claude_tui_fallback_transcript: Option<std::path::PathBuf> = None;
         let mut codex_direct_resume_fallback = None;
-        let output_path =
-            match crate::services::tmux_common::resolve_session_temp_path(session_name, "jsonl") {
-                Some(path) => path,
-                None => {
-                    if let Some(path) =
-                        codex_restore::rollout_fallback_for_session(&provider, *channel_id)
-                    {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] ↻ watcher restore for {} — codex rollout fallback {}",
-                            session_name,
-                            path
-                        );
+        let output_path = match session_host::resolve_session_temp_path(session_name, "jsonl") {
+            Some(path) => path,
+            None => {
+                if let Some(path) =
+                    codex_restore::rollout_fallback_for_session(&provider, *channel_id)
+                {
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::info!(
+                        "  [{ts}] ↻ watcher restore for {} — codex rollout fallback {}",
+                        session_name,
                         path
-                    } else if let Some(path) =
-                        codex_restore::rollout_fallback_for_live_direct_resume(
-                            &provider,
-                            session_name,
-                            *channel_id,
-                            &shared.router_ports,
-                        )
-                        .or_else(|| {
-                            codex_restore::rollout_fallback_for_rehydrated_binding(
-                                &provider,
-                                session_name,
-                                *channel_id,
-                                &shared.tmux_watchers,
-                            )
-                        })
-                    {
-                        let output_path = path.output_path().to_string();
-                        codex_direct_resume_fallback = Some(path);
-                        output_path
-                    } else if let Some(path) = claude_tui_transcript_fallback_path(
+                    );
+                    path
+                } else if let Some(path) = codex_restore::rollout_fallback_for_live_direct_resume(
+                    &provider,
+                    session_name,
+                    *channel_id,
+                    &shared.router_ports,
+                )
+                .or_else(|| {
+                    codex_restore::rollout_fallback_for_rehydrated_binding(
                         &provider,
                         session_name,
-                        configured_workspace.as_deref(),
-                        restored_cwd.as_deref(),
-                        shared,
-                        None,
-                        &restore_claimed_claude_tui_transcripts,
-                    ) {
-                        // #2853: claude_tui never lands the wrapper JSONL, so
-                        // recover the watcher onto the freshest safe Claude
-                        // rollout transcript for the actual launched cwd,
-                        // bounded by launch time and other live-session claims.
-                        selected_claude_tui_fallback_transcript =
-                            Some(std::path::PathBuf::from(&path));
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] ↻ watcher restore for {} — claude transcript fallback {}",
-                            session_name,
-                            path
-                        );
+                        *channel_id,
+                        &shared.tmux_watchers,
+                    )
+                }) {
+                    let output_path = path.output_path().to_string();
+                    codex_direct_resume_fallback = Some(path);
+                    output_path
+                } else if let Some(path) = claude_tui_transcript_fallback_path(
+                    &provider,
+                    session_name,
+                    configured_workspace.as_deref(),
+                    restored_cwd.as_deref(),
+                    shared,
+                    None,
+                    &restore_claimed_claude_tui_transcripts,
+                ) {
+                    // #2853: claude_tui never lands the wrapper JSONL, so
+                    // recover the watcher onto the freshest safe Claude
+                    // rollout transcript for the actual launched cwd,
+                    // bounded by launch time and other live-session claims.
+                    selected_claude_tui_fallback_transcript = Some(std::path::PathBuf::from(&path));
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::info!(
+                        "  [{ts}] ↻ watcher restore for {} — claude transcript fallback {}",
+                        session_name,
                         path
-                    } else {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] ⏭ watcher skip for {} — no output file",
-                            session_name
-                        );
-                        continue;
-                    }
+                    );
+                    path
+                } else {
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::info!(
+                        "  [{ts}] ⏭ watcher skip for {} — no output file",
+                        session_name
+                    );
+                    continue;
                 }
-            };
+            }
+        };
 
         if let Some((owner_channel_id, cancelled, paused, existing_output_path)) =
             find_watcher_by_tmux_session(&shared.tmux_watchers, session_name)
@@ -400,8 +396,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
         // The tmux session and Claude CLI process are still alive from the
         // previous dcserver — just update the generation marker and re-attach
         // a watcher. Auto-retry handles stale Claude session IDs if needed.
-        let gen_marker_path =
-            crate::services::tmux_common::session_temp_path(session_name, "generation");
+        let gen_marker_path = session_host::session_temp_path(session_name, "generation");
         let session_gen = std::fs::read_to_string(&gen_marker_path)
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
@@ -881,7 +876,7 @@ async fn clean_dead_startup_session(
             }
         }
         record_tmux_exit_reason(&name, reason);
-        crate::services::session_host::TmuxHost.kill(&name, reason);
+        session_host::TmuxHost.kill(&name, reason);
     })
     .await;
     true
@@ -930,7 +925,7 @@ mod keyed_teardown_tests {
     #[tokio::test]
     async fn startup_cleanup_runs_only_after_the_host_guard_admits_the_stored_rows_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let claude = ProviderKind::Claude;
         let channel = |n: u64| 1_479_671_301_387_059_600 + n;
@@ -949,10 +944,8 @@ mod keyed_teardown_tests {
         ] {
             seed_session_row_keyed(&pool, &key(channel_name), channel(n), raw).await;
         }
-        let marker = crate::services::tmux_common::session_temp_path(
-            &tmux("p4c3w1-start-missing-herdr"),
-            "host_kind",
-        );
+        let marker =
+            session_host::session_temp_path(&tmux("p4c3w1-start-missing-herdr"), "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
 
@@ -980,8 +973,7 @@ mod keyed_teardown_tests {
                 &[]
             };
             assert_eq!(*effects.0.lock().unwrap(), changed, "{channel_name}");
-            let exit_reason =
-                crate::services::tmux_common::session_temp_path(&session_name, "exit_reason");
+            let exit_reason = session_host::session_temp_path(&session_name, "exit_reason");
             let killed = std::path::Path::new(&exit_reason).exists();
             assert_eq!(killed, cleaned, "{channel_name}");
         }

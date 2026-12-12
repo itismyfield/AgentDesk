@@ -63,7 +63,7 @@ mod tests {
         // A failed replacement must not make the old resume token look safe.
         assert!(!prepare(&name, "default"));
         assert!(tmux_session_auth_profile_matches(&name, "work"));
-        let _ = std::fs::remove_file(crate::services::tmux_common::session_temp_path(
+        let _ = std::fs::remove_file(crate::services::session_host::session_temp_path(
             &name,
             "auth_profile",
         ));

@@ -292,7 +292,7 @@ mod retention_pg_tests {
     /// a year old, so a friction that keeps recurring is never filed as a second issue.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retention_keeps_the_issue_of_a_recurring_friction() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_api_friction_issue_retention",
             "api friction issue retention",
         )

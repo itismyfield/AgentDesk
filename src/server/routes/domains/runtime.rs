@@ -12,6 +12,10 @@ use axum::{
 };
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
+    let driver = dirs::home_dir()
+        .unwrap_or_default()
+        .join(".local/bin/cua-driver");
+    let handoff = super::super::desktop_handoff::router(state.clone(), driver);
     protected_api_domain(
         Router::new()
             .route(
@@ -180,6 +184,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .merge(herdr_routes()),
         state,
     )
+    .merge(handoff)
 }
 
 /// Herdr hosting exists only on unix; elsewhere `/herdr/terminate` answers 404.

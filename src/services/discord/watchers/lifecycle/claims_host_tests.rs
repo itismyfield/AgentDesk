@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc;
 
 use super::*;
-use crate::services::tmux_common::{
+use crate::services::session_host::{
     source_authority_contention_key_for_tests, with_tmux_source_authority,
 };
 use crate::services::tui_prompt_dedupe::{

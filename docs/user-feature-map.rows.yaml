@@ -950,8 +950,7 @@ host_parity:
     herdr: common route를 재사용하는 경로와 기존 종속 start의 제한이 함께 있음. child host 및 origin 전파 미확인
     verdict: 다름
     owner: '#8117 실행 모드 분류는 main 충족. #8118/#8125 스레드·start, #8120 원래 예약 provenance 실기'
-    evidence: '`src/services/routines/agent_executor.rs:112,549,1146,1179`, `src/services/routines/agent_executor/launch.rs:5,72,144,198`,
-      `src/services/scheduled_messages.rs:194,287,308,379,390`, `src/services/scheduled_messages/owner_input.rs:223`'
+    evidence: '`src/services/routines/agent_executor.rs:112,549,1146,1179`, `src/services/routines/agent_executor/launch.rs:5,72,144,198`'
   - feature_id: routines
     scope: persistent `POST /api/routines/{id}/session/kill`
     tmux: 요청에 귀속된 실행을 종료. host guard가 보존하면 세션 row도 유지

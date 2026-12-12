@@ -1,7 +1,7 @@
 mod command_streaming;
 mod effort;
 pub(crate) mod fresh_start;
-use crate::services::process::reaping::CommandReapExt;
+use crate::services::{process::reaping::CommandReapExt, session_host};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use effort::from_env as codex_reasoning_effort_from_env;
 mod direct_reader;
@@ -76,9 +76,8 @@ use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
 use crate::services::provider::{
-    CancelToken, FollowupResult, ProviderKind, SessionProbe, cancel_requested,
-    fold_read_output_result, is_readonly_tool_policy, register_child_pid, spawn_cancel_watchdog,
-    tmux_followup_fallback_after_read_error,
+    CancelToken, ProviderKind, cancel_requested, fold_read_output_result, is_readonly_tool_policy,
+    register_child_pid, spawn_cancel_watchdog,
 };
 use crate::services::provider_teardown::TeardownClearance;
 use crate::services::remote_stub::RemoteProfile;
@@ -89,6 +88,7 @@ use crate::services::session_backend::{
 };
 #[cfg(unix)]
 use crate::services::{
+    provider::{FollowupResult, SessionProbe, tmux_followup_fallback_after_read_error},
     provider_teardown::{report_tmux_death, teardown_tmux},
     session_host::legacy_collapse::{tmux_live_pane_bool, tmux_present_bool},
     tmux_diagnostics::{
@@ -582,8 +582,7 @@ fn codex_tui_idle_relay_binding(
     tmux_session_name: &str,
     tail_result: &crate::services::codex_tui::rollout_tail::CodexTuiTailResult,
 ) -> crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-    let relay_output_path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+    let relay_output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
     let relay_last_offset = std::fs::metadata(&relay_output_path)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
@@ -718,9 +717,7 @@ fn codex_wrapper_script_input_mode(script: &str) -> CodexWrapperInputMode {
 
 #[cfg(unix)]
 fn codex_tmux_wrapper_session_input_mode(tmux_session_name: &str) -> CodexWrapperInputMode {
-    let Some(script_path) =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "sh")
-    else {
+    let Some(script_path) = session_host::resolve_session_temp_path(tmux_session_name, "sh") else {
         return CodexWrapperInputMode::Unknown;
     };
     std::fs::read_to_string(script_path)
@@ -1257,7 +1254,7 @@ fn cleanup_existing_codex_tui_session(
     );
     record_tmux_exit_reason(tmux_session_name, reason_text);
     if !pane_already_stopped {
-        crate::services::session_host::TmuxHost.kill(tmux_session_name, reason_text);
+        session_host::TmuxHost.kill(tmux_session_name, reason_text);
     }
 }
 
@@ -1400,8 +1397,7 @@ fn resolve_codex_tui_tail_result(
                 None,
             );
             record_tmux_exit_reason(tmux_session_name, &format!("rollout tail failed: {error}"));
-            crate::services::session_host::TmuxHost
-                .kill(tmux_session_name, "codex rollout tail failed");
+            session_host::TmuxHost.kill(tmux_session_name, "codex rollout tail failed");
             Err(error)
         }
     }
@@ -1456,20 +1452,17 @@ fn execute_streaming_local_tmux(
     // change recreates the wrapper and deliberately begins a fresh provider
     // session instead of leaking that token into another account.
     let session_id = profile_matches.then_some(session_id).flatten();
-    let output_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
-    let input_fifo_path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "input");
-    let prompt_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "prompt");
+    let output_path = session_host::session_temp_path(tmux_session_name, "jsonl");
+    let input_fifo_path = session_host::session_temp_path(tmux_session_name, "input");
+    let prompt_path = session_host::session_temp_path(tmux_session_name, "prompt");
     let owner_path = tmux_owner_path(tmux_session_name);
 
     // Accept either the new persistent location or the legacy /tmp location
     // so that dcserver restarts that lost /tmp files still re-attach to a
     // live tmux pane owned by an older wrapper. See issue #892.
     let has_live_pane = tmux_live_pane_bool(tmux_session_name) && profile_matches;
-    let resolved_output =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "jsonl");
-    let resolved_input =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "input");
+    let resolved_output = session_host::resolve_session_temp_path(tmux_session_name, "jsonl");
+    let resolved_input = session_host::resolve_session_temp_path(tmux_session_name, "input");
     let wrapper_input_mode = codex_tmux_wrapper_session_input_mode(tmux_session_name);
     let session_usable = codex_fifo_wrapper_session_usable(
         has_live_pane,
@@ -1595,7 +1588,7 @@ fn execute_streaming_local_tmux(
         .ok_or_else(|| "Codex CLI not found".to_string())?;
 
     // Write launch script to file to avoid tmux "command too long" errors
-    let script_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "sh");
+    let script_path = session_host::session_temp_path(tmux_session_name, "sh");
 
     let mut env_lines = build_tmux_launch_env_lines(
         resolution.exec_path.as_deref(),
@@ -1747,10 +1740,10 @@ fn codex_pipe_prompt_buffer_text(prompt: &str) -> String {
 #[cfg(unix)]
 fn send_codex_pipe_prompt_to_fifo(input_fifo_path: &str, prompt: &str) -> Result<(), String> {
     let encoded = codex_pipe_prompt_buffer_text(prompt);
-    crate::services::session_host::TmuxHost
+    session_host::TmuxHost
         .submit_wrapper_frame(
             input_fifo_path,
-            crate::services::session_host::WrapperFrame::Encoded(&encoded),
+            session_host::WrapperFrame::Encoded(&encoded),
             true,
         )
         .into_wrapper()
@@ -2491,7 +2484,7 @@ mod verified_admission_tests {
         let fake = crate::services::provider_teardown::test_support::FakeTmux::install(CANARY_TMUX);
         let binary = root.path().join("codex");
         let _binary = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary);
-        let marker = crate::services::tmux_common::session_temp_path(CANARY_TMUX, "spawn_nonce");
+        let marker = session_host::session_temp_path(CANARY_TMUX, "spawn_nonce");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         let legacy = PreparedIncarnation::prepare_pinned(
             "codex",
@@ -2645,7 +2638,7 @@ mod verified_admission_tests {
             (None, Some("verified".to_owned())),
         )
         .unwrap();
-        let nonce = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+        let nonce = session_host::session_temp_path(&tmux, "spawn_nonce");
         std::fs::create_dir_all(std::path::Path::new(&nonce).parent().unwrap()).unwrap();
         std::fs::write(&nonce, &prepared.context.execution_nonce).unwrap();
         dedupe::register_tmux_channel(&tmux, 584_533);
@@ -2658,7 +2651,7 @@ mod verified_admission_tests {
         verified(|tmux, root| {
             let fake = crate::services::provider_teardown::test_support::FakeTmux::install(tmux);
             let _ = fake.take_calls();
-            let nonce = crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce");
+            let nonce = session_host::session_temp_path(tmux, "spawn_nonce");
             let before = std::fs::read(&nonce).unwrap();
             let token = Arc::new(CancelToken::new());
             token
@@ -2705,7 +2698,7 @@ mod verified_admission_tests {
         verified(|tmux, _| {
             let fake = crate::services::provider_teardown::test_support::FakeTmux::install(tmux);
             let _ = fake.take_calls();
-            let nonce = crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce");
+            let nonce = session_host::session_temp_path(tmux, "spawn_nonce");
             let before = std::fs::read(&nonce).unwrap();
             let token = Arc::new(CancelToken::new());
             let delayed = token.clone();

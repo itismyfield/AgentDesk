@@ -132,6 +132,7 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
         };
         channel
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 serial: 0,
                 unit_key: key.clone(),
@@ -147,6 +148,7 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
             .append_ledger(LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 200,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             })
             .unwrap();
@@ -307,6 +309,7 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
     }
     channel
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             serial: 0,
             unit_key: key.clone(),
@@ -322,6 +325,7 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
         .append_ledger(LedgerEntry::Posted {
             serial: 0,
             msg_id: 200,
+            tool_card_members: Vec::new(),
             confirmation: None,
         })
         .unwrap();

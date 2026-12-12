@@ -129,7 +129,8 @@ class InstanceLiveFilesTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
         self.worktree = self.base / "worktree"
-        self.worktree.mkdir()
+        (self.worktree / "policies").mkdir(parents=True)
+        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
         self.instance_id = str(uuid.uuid4())
         with patch.object(manifest, "worktree_identity", return_value="1" * 40), \
                 patch.object(manifest, "check_port", side_effect=lambda port, pool: port):
