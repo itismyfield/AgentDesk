@@ -1,6 +1,8 @@
+import contextlib
+import io
+from collections.abc import Iterator
 from pathlib import Path
 import re
-import shutil
 import sys
 import tempfile
 import textwrap
@@ -82,11 +84,18 @@ class SourceTreeFixture(unittest.TestCase):
     )
     READER = 'fn beta() { let _ = std::env::var("AGENTDESK_BETA"); let _ = std::env::var("AGENTDESK_ALPHA"); }\n'
 
-    def create_tree(self, sources: list[tuple[str, str]]) -> None:
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root)
-        for path, source in sources:
-            self.write(path, source)
+    @contextlib.contextmanager
+    def source_tree(self, sources: list[tuple[str, str]]) -> Iterator[None]:
+        with tempfile.TemporaryDirectory() as directory:
+            self.root = Path(directory)
+            for path, source in sources:
+                self.write(path, source)
+            with (
+                mock.patch.object(gen, "REPO_ROOT", self.root),
+                mock.patch.object(gen, "SRC_ROOT", self.root / "src"),
+                mock.patch.dict(gen.DESCRIPTIONS, {"AGENTDESK_ALPHA": "`AGENTDESK_ALPHA` picks the alpha mode."}),
+            ):
+                yield
 
     def write(self, rel: str, text: str) -> None:
         path = self.root / rel
@@ -94,12 +103,7 @@ class SourceTreeFixture(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def render(self) -> str:
-        with (
-            mock.patch.object(gen, "REPO_ROOT", self.root),
-            mock.patch.object(gen, "SRC_ROOT", self.root / "src"),
-            mock.patch.dict(gen.DESCRIPTIONS, {"AGENTDESK_ALPHA": "`AGENTDESK_ALPHA` picks the alpha mode."}),
-        ):
-            return gen.render(gen.collect_variables(gen.production_rust_files()))
+        return gen.render(gen.collect_variables(gen.production_rust_files()))
 
     def row(self, rendered: str, name: str) -> str:
         return next(line for line in rendered.splitlines() if line.startswith(f"| `{name}` |"))
@@ -107,7 +111,7 @@ class SourceTreeFixture(unittest.TestCase):
 
 class SourceTreeStabilityTests(SourceTreeFixture):
     def setUp(self) -> None:
-        self.create_tree([("src/config/alpha.rs", self.DEFINING), ("src/reader.rs", self.READER)])
+        self.enterContext(self.source_tree([("src/config/alpha.rs", self.DEFINING), ("src/reader.rs", self.READER)]))
 
     def test_cfg_test_item_does_not_enter_production_reference(self) -> None:
         self.write("src/items.rs", '''
@@ -137,6 +141,27 @@ class SourceTreeStabilityTests(SourceTreeFixture):
         self.write("src/lib.rs", '#[cfg(any(test, feature = "test-support"))]\nmod fixture;\n')
         self.write("src/fixture.rs", 'fn f() { let _ = std::env::var("ADK_TEST_CHILD"); }\n')
         self.assertNotIn("ADK_TEST_CHILD", self.render())
+
+    def test_stdout_reads_each_production_file_once(self) -> None:
+        self.write("src/lib.rs", '#[cfg(test)]\nmod fixture;\nmod reader;\nfn f() { let _ = std::env::var("AGENTDESK_LIB"); }\n')
+        self.write("src/fixture.rs", 'fn f() { let _ = std::env::var("ADK_TEST_CHILD"); }\n')
+        reads: list[Path] = []
+        real_read_text = Path.read_text
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            reads.append(path.resolve())
+            return real_read_text(path, *args, **kwargs)
+
+        stdout = io.StringIO()
+        with mock.patch.object(Path, "read_text", counting_read_text), contextlib.redirect_stdout(stdout):
+            self.assertEqual(gen.main(["--stdout"]), 0)
+        output = stdout.getvalue()
+        self.assertEqual(output, self.render())
+        for name in ("AGENTDESK_LIB", "AGENTDESK_ALPHA", "AGENTDESK_BETA"):
+            self.assertIn(name, output)
+        self.assertNotIn("ADK_TEST_CHILD", output)
+        for rel in ("src/lib.rs", "src/reader.rs", "src/config/alpha.rs"):
+            self.assertEqual(reads.count((self.root / rel).resolve()), 1, rel)
 
     def test_named_helper_argument_records_the_reader_file(self) -> None:
         self.write("src/names.rs", 'pub const FLAG_ENV: &str = "AGENTDESK_DYNAMIC";')
@@ -207,9 +232,7 @@ class SourceTreeStabilityTests(SourceTreeFixture):
                 self.write('src/boundary.rs', 'fn f() { match k { #[cfg(test)] ' + gated + ' } }')
                 destination = self.root / 'env.md'
                 destination.write_text('previous reference')
-                with mock.patch.object(gen, 'REPO_ROOT', self.root), mock.patch.object(
-                    gen, 'SRC_ROOT', self.root / 'src'
-                ), self.assertRaisesRegex(gen.ParseError, message):
+                with self.assertRaisesRegex(gen.ParseError, message):
                     gen.main(['--output', str(destination)])
                 self.assertEqual(destination.read_text(), 'previous reference')
 
@@ -268,11 +291,11 @@ class RepositoryTests(SourceTreeFixture):
             ("src/reader.rs", 'fn read() { std::env::var(crate::config::alpha::ALPHA_ENV); }\n'),
             ("src/beta.rs", 'fn beta() { std::env::var("AGENTDESK_BETA"); }\n'),
         ]
-        self.create_tree(sources)
-        first = self.render()
-        self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
-        self.create_tree(sources[::-1])
-        self.assertEqual(first, self.render())
+        with self.source_tree(sources):
+            first = self.render()
+            self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
+        with self.source_tree(sources[::-1]):
+            self.assertEqual(first, self.render())
 
         variables = gen.collect_variables(gen.production_rust_files())
         reference = gen.render(variables)
