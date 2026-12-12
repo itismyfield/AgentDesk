@@ -14,7 +14,8 @@ impl RoutineStore {
             UPDATE routine_runs
             SET action = 'agent',
                 turn_id = $2,
-                result_json = $3,
+                result_json = CASE WHEN run_spec->>'conditional_hash' IS NOT NULL OR run_spec->>'conditional_once' = 'true'
+                    THEN jsonb_set($3::jsonb,'{status}','"start_pending"') ELSE $3 END,
                 lease_expires_at = NOW() + ($4::bigint * INTERVAL '1 second'),
                 next_retry_at = NULL,
                 -- The first start pins the backend; retries and fallbacks keep it.
@@ -30,7 +31,8 @@ impl RoutineStore {
                 owned_tmux_session = NULL,
                 attempts = COALESCE(attempts, '[]'::jsonb) || jsonb_build_array(
                     jsonb_build_object(
-                        'event', 'started',
+                        'event', CASE WHEN run_spec->>'conditional_hash' IS NOT NULL OR run_spec->>'conditional_once' = 'true'
+                            THEN 'input_pending' ELSE 'started' END,
                         'agent_id', $5,
                         'kind', $6,
                         'turn_id', $2,
@@ -58,15 +60,28 @@ impl RoutineStore {
         Ok(result.rows_affected() == 1)
     }
 
-    pub async fn confirm_agent_turn_started(&self, run_id: &str, turn_id: &str) -> Result<bool> {
-        let result = sqlx::query(CONFIRM_AGENT_TURN_STARTED_QUERY)
+    pub async fn confirm_agent_turn_started(
+        &self,
+        run_id: &str,
+        turn_id: &str,
+        fresh: bool,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let record = if fresh {
+            CONFIRM_AGENT_TURN_STARTED_QUERY
+        } else {
+            "SELECT id FROM routine_runs WHERE id=$1 AND turn_id=$2 AND action='agent' FOR UPDATE"
+        };
+        let confirmed = sqlx::query(record)
             .bind(run_id)
             .bind(turn_id)
-            .execute(&*self.pool)
-            .await
-            .map_err(|e| anyhow!("confirm routine agent turn started {run_id}: {e}"))?;
-
-        Ok(result.rows_affected() == 1)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1;
+        Self::apply_conditional(&mut tx, run_id, Some(turn_id), None).await?;
+        tx.commit().await?;
+        Ok(confirmed)
     }
 
     /// Records the concrete tmux session a fresh-strategy run owns (#3022).

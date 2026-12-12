@@ -337,12 +337,6 @@ impl RoutineAgentExecutor {
         }
         let disposition = owner_input::disposition(outcome.status);
         let started = disposition == AgentStartDisposition::Started;
-        if started {
-            store
-                .settle_conditional(&claimed.run_id, Some(&turn_id), None)
-                .await
-                .map_err(|error| run_policy::SubmittedStartError(error.to_string()))?;
-        }
         let provider_fresh_context = fresh_context_guaranteed(&claimed.execution_strategy, started);
         if !started && let Some(object) = result_json.as_object_mut() {
             object.insert(
@@ -354,33 +348,18 @@ impl RoutineAgentExecutor {
                 Value::String("headless_start_outcome".to_string()),
             );
         }
-        let durable_confirmation_persisted = if provider_fresh_context {
-            let confirmed_result = result_with_fresh_context_guarantee(result_json.clone(), true);
+        let durable_confirmation_persisted = if started {
             match store
-                .confirm_agent_turn_started(&claimed.run_id, &turn_id)
+                .confirm_agent_turn_started(&claimed.run_id, &turn_id, provider_fresh_context)
                 .await
             {
-                Ok(true) => {
-                    result_json = confirmed_result;
-                    true
-                }
+                Ok(true) => true,
                 Ok(false) => {
-                    tracing::warn!(
-                        routine_id = %claimed.routine_id,
-                        run_id = %claimed.run_id,
-                        turn_id = %turn_id,
-                        "fresh provider start confirmation found no matching routine agent turn"
-                    );
+                    tracing::warn!(run_id = %claimed.run_id, %turn_id, "provider start confirmation found no matching routine agent turn");
                     false
                 }
                 Err(error) => {
-                    tracing::warn!(
-                        routine_id = %claimed.routine_id,
-                        run_id = %claimed.run_id,
-                        turn_id = %turn_id,
-                        error = %error,
-                        "failed to persist fresh provider start confirmation"
-                    );
+                    tracing::warn!(run_id = %claimed.run_id, %turn_id, %error, "provider start awaits durable evidence");
                     false
                 }
             }

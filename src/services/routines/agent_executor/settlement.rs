@@ -121,9 +121,6 @@ impl RoutineAgentExecutor {
         &self,
         store: &RoutineStore,
     ) -> Result<Vec<RecoveredRoutineRun>> {
-        if let Err(error) = store.record_late_owner_completions().await {
-            tracing::warn!(%error, "routine late completion evidence remains pending");
-        }
         let mut recovered = store.recover_stale_running_runs().await?;
         let pending = match store.begin_owner_recovery().await {
             Ok(pending) => pending,
@@ -157,12 +154,11 @@ impl RoutineAgentExecutor {
                     continue;
                 }
             };
-            if matches!(&settled, Ok(RoutineInputSettlement::Submitted)) {
-                store
-                    .settle_conditional(&run_id, Some(run.identity().1), None)
-                    .await?;
-            }
-            match store.finish_owner_recovery(run, (status, error)).await {
+            let submitted = matches!(&settled, Ok(RoutineInputSettlement::Submitted));
+            match store
+                .finish_owner_recovery(run, (status, error), submitted)
+                .await
+            {
                 Ok(Some(run)) => recovered.push(run),
                 Ok(None) => {}
                 Err(error) => {

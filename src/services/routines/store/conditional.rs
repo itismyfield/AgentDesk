@@ -11,9 +11,13 @@ impl RoutineStore {
             "UPDATE routine_runs rr SET run_spec = rr.run_spec || $2::jsonb
              FROM routines r WHERE rr.id = $1 AND rr.status = 'running'
                AND r.in_flight_run_id = rr.id AND r.id = rr.routine_id
+               AND r.checkpoint#>>'{$adk,once_completed}' IS DISTINCT FROM 'true'
+               AND (r.checkpoint#>'{$adk,detection_hashes}' ? ($2->>'conditional_hash')) IS NOT TRUE
                AND NOT EXISTS (
                    SELECT 1 FROM routine_runs prior WHERE prior.routine_id = r.id
                      AND prior.result_json->>'status' = 'completion_unconfirmed'
+                     AND prior.result_json->>'start_confirmed' IS DISTINCT FROM 'true'
+                     AND NOT (prior.result_json ? 'late_completion')
                      AND (prior.run_spec->>'conditional_once' = 'true'
                           OR prior.run_spec->>'conditional_hash' = $2->>'conditional_hash'))",
         )
@@ -43,14 +47,26 @@ impl RoutineStore {
         failures: Option<u64>,
     ) -> Result<()> {
         let row: Option<(String, Option<Value>, Value)> = sqlx::query_as(
-            "SELECT r.id, r.checkpoint, rr.run_spec FROM routines r JOIN routine_runs rr ON rr.id = r.in_flight_run_id
-             WHERE rr.id = $1 AND rr.routine_id = r.id AND rr.status = 'running' AND rr.turn_id IS NOT DISTINCT FROM $2
+            "SELECT r.id, r.checkpoint, rr.run_spec FROM routines r JOIN routine_runs rr ON rr.routine_id = r.id
+             WHERE rr.id = $1 AND rr.turn_id IS NOT DISTINCT FROM $2
+               AND ((rr.status = 'running' AND rr.id = r.in_flight_run_id)
+                    OR ($2 IS NOT NULL AND rr.status IN ('failed','interrupted','succeeded')
+                        AND rr.result_json->>'status' IN ('completion_unconfirmed','completed','provider_error','turn_failed')))
                AND ($2 IS NULL OR rr.run_spec->>'conditional_hash' IS NOT NULL
                     OR rr.run_spec->>'conditional_once' = 'true') FOR UPDATE OF rr, r",
         ).bind(run_id).bind(turn_id).fetch_optional(&mut **tx).await?;
         let Some((routine_id, previous, spec)) = row else {
             return Ok(());
         };
+        if turn_id.is_some() {
+            sqlx::query(r#"UPDATE routine_runs SET
+                attempts = CASE WHEN result_json->>'status'='start_pending'
+                    THEN jsonb_set(attempts,'{-1,event}','"started"') ELSE attempts END,
+                result_json = CASE WHEN status='running' THEN jsonb_set(result_json,'{status}','"started"')
+                    ELSE jsonb_set(result_json,'{start_confirmed}','true') END
+                WHERE id=$1 AND result_json->>'status' IN ('start_pending','completion_unconfirmed')"#)
+                .bind(run_id).execute(&mut **tx).await?;
+        }
         let mut state = checkpoint::engine_state(previous.as_ref());
         if let Some(hash) = spec["conditional_hash"].as_str() {
             let hashes = state

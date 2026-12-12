@@ -103,6 +103,22 @@ impl RoutineStore {
             tx.commit().await?;
             return Ok(false);
         };
+        let mut confirmed_turn = None;
+        if let Some(intent) = current_result_json
+            .as_ref()
+            .filter(|v| v["status"] == "start_pending")
+            && let Some(result) = result_json.as_mut()
+            && result["run_id"] == run_id
+            && result["turn_id"] == intent["turn_id"]
+        {
+            match result["status"].as_str() {
+                Some("completed" | "provider_error" | "turn_failed") => {
+                    confirmed_turn = intent["turn_id"].as_str()
+                }
+                Some("consumed" | "failed_to_start") => {}
+                _ => result["status"] = json!("completion_unconfirmed"),
+            }
+        }
         result_json = preserve_fresh_context_evidence(result_json, current_result_json.as_ref());
         let scheduled_next_due_at = if from_hook {
             None
@@ -204,6 +220,9 @@ impl RoutineStore {
         if run_updated.rows_affected() != 1 {
             return Err(anyhow!("close run {run_id}: running run guard lost row"));
         }
+        if let Some(turn) = confirmed_turn {
+            Self::apply_conditional(&mut tx, run_id, Some(turn), None).await?;
+        }
         if run_status == "failed" {
             Self::reserve_headless_failure_event(&mut tx, &routine_id, run_id, close.pause_routine)
                 .await?;
@@ -241,8 +260,10 @@ impl RoutineStore {
         &self,
         run: RecoveringOwnerRun,
         (status, error): (&str, &str),
+        submitted: bool,
     ) -> Result<Option<RecoveredRoutineRun>> {
-        Ok(sqlx::query_as(
+        let mut tx = self.pool.begin().await?;
+        let recovered = sqlx::query_as(
             "WITH exact AS (
                 SELECT rr.id FROM routine_runs rr JOIN routines r ON r.id = rr.routine_id
                 WHERE rr.id = $1 AND rr.turn_id = $2 AND rr.status = 'running'
@@ -271,23 +292,30 @@ impl RoutineStore {
                     NULL::text AS owned_tmux_session
              FROM closed JOIN cleared ON cleared.id = closed.routine_id",
         )
-        .bind(run.run_id)
-        .bind(run.turn_id)
+        .bind(&run.run_id)
+        .bind(&run.turn_id)
         .bind(run.owner_input)
         .bind(status)
         .bind(error)
-        .fetch_optional(&*self.pool)
-        .await?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if submitted && recovered.is_some() {
+            Self::apply_conditional(&mut tx, &run.run_id, Some(&run.turn_id), None).await?;
+        }
+        tx.commit().await?;
+        Ok(recovered)
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn record_late_owner_completions_for_test(&self) -> Result<()> {
-        self.record_late_owner_completions().await
+        let mut tx = self.pool.begin().await?;
+        Self::record_late_completions(&mut tx).await?;
+        Ok(tx.commit().await?)
     }
 
     /// Late evidence annotates the exact closed run without changing its terminal outcome.
-    pub(in crate::services::routines) async fn record_late_owner_completions(&self) -> Result<()> {
-        sqlx::query(
+    pub(super) async fn record_late_completions(tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+        let receipts: Vec<(String, String)> = sqlx::query_as(
             "WITH evidence AS (
                 SELECT rr.id, observed.created_at, observed.kind
                 FROM routine_runs rr
@@ -307,18 +335,24 @@ impl RoutineStore {
                 ) observed
                 WHERE rr.status IN ('failed', 'interrupted')
                   AND rr.result_json->>'status' = 'completion_unconfirmed'
-                  AND rr.result_json#>>'{owner_input,context,run_id}' = rr.id
-                  AND rr.result_json#>>'{owner_input,context,turn_id}' = rr.turn_id
+                  AND ((rr.result_json#>>'{owner_input,context,run_id}' = rr.id
+                    AND rr.result_json#>>'{owner_input,context,turn_id}' = rr.turn_id)
+                    OR (rr.result_json->'owner_input' IS NULL AND rr.result_json->>'run_id' = rr.id
+                        AND rr.result_json->>'turn_id' = rr.turn_id))
                   AND NOT (rr.result_json ? 'late_completion')
              )
              UPDATE routine_runs rr SET result_json = jsonb_set(
                 rr.result_json, '{late_completion}',
                 jsonb_build_object('observed_at', evidence.created_at, 'kind', evidence.kind)
              ), updated_at = NOW()
-             FROM evidence WHERE rr.id = evidence.id AND NOT (rr.result_json ? 'late_completion')",
+             FROM evidence WHERE rr.id = evidence.id AND NOT (rr.result_json ? 'late_completion')
+             RETURNING rr.id, rr.turn_id",
         )
-        .execute(&*self.pool)
+        .fetch_all(&mut **tx)
         .await?;
+        for (run_id, turn_id) in receipts {
+            Self::apply_conditional(tx, &run_id, Some(&turn_id), None).await?;
+        }
         Ok(())
     }
 

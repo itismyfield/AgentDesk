@@ -31,6 +31,8 @@ impl RoutineStore {
             closed AS (
                 UPDATE routine_runs AS rr
                 SET status = 'interrupted',
+                    result_json = CASE WHEN rr.result_json->>'status'='start_pending'
+                        THEN jsonb_set(rr.result_json,'{status}','"completion_unconfirmed"') ELSE rr.result_json END,
                     finished_at = NOW(),
                     updated_at = NOW(),
                     lease_expires_at = NULL,
@@ -64,6 +66,7 @@ impl RoutineStore {
             Error::msg(prefix.to_owned() + &error.to_string())
         })?;
 
+        Self::record_late_completions(&mut tx).await?;
         if recovered.is_empty() {
             tx.commit().await?;
             return Ok(Vec::new());
