@@ -125,6 +125,21 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
                    'fn initialize() { crate::services::discord_config_audit::load_runtime_config(root); }'}
         return sources, entry
 
+    def test_repeated_wrapper_calls_compute_caller_scopes_once_per_file(self):
+        sources, entry = self.approved_reader()
+        reader_call = 'crate::services::discord_config_audit::load_runtime_config(root); '
+        code = 'fn initialize() { ' + reader_call * 3 + '}\nfn unrelated() {}'
+        sources['src/bootstrap.rs'] = code
+        caller = 'src/bootstrap.rs::initialize'
+        entry['callers'][caller] = 3
+        with patch.object(guard, 'enclosing', wraps=guard.enclosing) as enclosing:
+            self.assertEqual(guard.audit(sources, [entry], required=())[0], [])
+        offsets = [call.args[1] for call in enclosing.call_args_list]
+        self.assertEqual(offsets.count(code.index('fn unrelated')), 1)
+        entry['callers'][caller] -= 1
+        errors, _ = guard.audit(sources, [entry], required=())
+        self.assertEqual(errors, [f"{caller}: caller count mismatch for {entry['file']}:{entry['function']}: 3"])
+
     def test_new_caller_of_approved_fresh_reader_is_red(self):
         sources, entry = self.approved_reader()
         self.assertEqual(guard.audit(sources, [entry], required=())[0], [])
