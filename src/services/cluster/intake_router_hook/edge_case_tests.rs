@@ -3,7 +3,7 @@ use super::pg_tests::{
     ctx_for_channel, seed_agent_with_preference, seed_worker_node_with_capabilities,
 };
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::cluster::execution_requirements::tests::ready_node;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -85,4 +85,51 @@ async fn duplicate_message_race_and_replay_after_primary_change_do_not_execute_t
     assert_eq!(count, 1);
     pool.close().await;
     fixture.drop().await;
+}
+
+#[test]
+fn open_route_keeps_duplicate_and_deferred_evidence() {
+    use IntakeOutboxStatus::{Accepted, Claimed, Pending};
+    use IntakeRouterDecision::{DeferredOpenRoute, Observed, SkippedDuplicate};
+    use ObservedIntakeOutcome::{WouldDeferOpenRoute, WouldSkipDuplicate};
+    use ResolvedSessionOwner::{LiveForeign, LiveLocal, NoOwner};
+
+    let route = |status, age| (42, "peer".to_owned(), "first".to_owned(), status, age);
+    for resolved_owner in [NoOwner, LiveLocal, LiveForeign] {
+        let duplicate = model::open_route_decision(route(Pending, None), "first", resolved_owner);
+        assert_eq!(duplicate, SkippedDuplicate { resolved_owner });
+        assert_eq!(
+            apply_observe_mode(IntakeRoutingMode::Observe, duplicate),
+            Observed {
+                outcome: WouldSkipDuplicate { resolved_owner },
+            }
+        );
+
+        for (status, age, expected) in [
+            (Pending, Some(-1), Some(0)),
+            (Claimed, None, None),
+            (Accepted, Some(17), Some(17)),
+        ] {
+            let decision = model::open_route_decision(route(status, age), "next", resolved_owner);
+            assert_eq!(
+                decision,
+                DeferredOpenRoute {
+                    target_instance_id: "peer".into(),
+                    open_route_id: Some(42),
+                    open_route_status: Some(status),
+                    open_route_age_secs: expected,
+                    resolved_owner,
+                }
+            );
+            assert_eq!(
+                apply_observe_mode(IntakeRoutingMode::Observe, decision),
+                Observed {
+                    outcome: WouldDeferOpenRoute {
+                        target_instance_id: "peer".into(),
+                        resolved_owner,
+                    },
+                }
+            );
+        }
+    }
 }

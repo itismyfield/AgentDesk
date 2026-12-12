@@ -136,6 +136,56 @@ class CountingTests(unittest.TestCase):
         total, locs = self._count(build)
         self.assertEqual(total, 0, locs)
 
+    def test_discord_source_read_once_with_external_cfg_mount(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            production = "src/services/discord/engine.rs"
+            _write(root, production, "fn run() {\n    save_inflight_state(&state);\n}\n")
+            _write(
+                root,
+                "src/services/discord/fixture_test_support.rs",
+                "fn setup() { save_inflight_state(&fixture); }\n",
+            )
+            _write(
+                root,
+                "src/test_helpers.rs",
+                '#[cfg(test)]\n#[path = "services/discord/fixture_test_support.rs"]\n'
+                "mod fixture;\n",
+            )
+
+            with mock.patch.object(
+                Path, "read_text", autospec=True, side_effect=Path.read_text
+            ) as read:
+                result = ratchet.count_blind_saves(root)
+
+            self.assertEqual(result, (1, [f"{production}:2"]))
+            paths = [call.args[0] for call in read.call_args_list]
+            self.assertEqual(paths.count(root / production), 1)
+
+    def test_only_files_with_save_literal_are_lexed_from_first_line(self):
+        candidate = "src/services/discord/save.rs"
+        body = (
+            "/*\n"
+            "save_inflight_state(&comment);\n"
+            "*/\n"
+            "fn run() {\n"
+            '    let text = r#"\n'
+            "save_inflight_state(&string);\n"
+            '    "#;\n'
+            "    save_inflight_state /* gap */ (&state);\n"
+            "}\n"
+        )
+
+        def build(root: Path) -> None:
+            _write(root, "src/services/discord/other.rs", "fn unrelated() {}\n")
+            _write(root, candidate, body)
+
+        with mock.patch.object(ratchet, "strip_line", wraps=ratchet.strip_line) as strip:
+            result = self._count(build)
+
+        self.assertEqual([call.args[0] for call in strip.call_args_list], body.splitlines())
+        self.assertEqual(result, (1, [f"{candidate}:8"]))
+
     def test_ungated_test_support_file_still_counted(self):
         # (b3) the support name alone is not enough: an ungated mount stays production.
         call = "fn t() { let _ = save_inflight_state(&x); }\n"

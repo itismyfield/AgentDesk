@@ -500,7 +500,7 @@ pub async fn run_terminal_commit_epilogue(
                     // row `restored_finalizer_turn_id` was pinned from for the
                     // finalize-time marker ensure.
                     finalizer_claim_row.map(
-                        crate::services::discord::turn_finalizer::SyntheticClaimSnapshot::from_row,
+                        crate::services::discord::turn_finalizer::SyntheticClaimSnapshot::for_completed_input,
                     ),
                     // #4106: when the pre-panel early release already drove the
                     // release of this pinned id, the late submit here is a

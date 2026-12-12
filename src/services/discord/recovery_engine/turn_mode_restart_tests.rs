@@ -2,6 +2,7 @@
 //! settles it from the saved fact and turn mode returns; rows without the fact keep the hold.
 use super::*;
 use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind};
+use crate::services::session_host;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::turn_mode::{TestConfirmation, transcript_turns};
 
@@ -55,7 +56,7 @@ fn boot() -> (
 fn saved_row(case: &Case, nonce: &str) {
     let provider = ProviderKind::Codex;
     let name = provider.build_tmux_session_name(&format!("turn-mode-restart-{:?}", case.stop));
-    let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+    let marker = session_host::session_temp_path(&name, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
     let mut row = inflight::InflightTurnState::new(

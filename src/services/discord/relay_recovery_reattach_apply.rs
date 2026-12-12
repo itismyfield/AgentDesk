@@ -29,15 +29,6 @@ pub(super) async fn apply_rebind(
     };
     recovery
         .run(async {
-            if let Some(pin) = episode.map(circuit_breaker::RelayReattachEpisode::pin) {
-                super::health::reclaim_watcherless_session_bound_relay(
-                    registry,
-                    provider,
-                    ChannelId::new(decision.channel_id),
-                    pin,
-                )
-                .await;
-            }
             match registry
                 .rebind_inflight(
                     provider,

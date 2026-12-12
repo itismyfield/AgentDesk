@@ -1,17 +1,16 @@
 stateDiagram-v2
-    [*] --> Observed
-    Observed --> Resolved: Matching native result
-    Observed --> Unconfirmed: Boundary before result
-    Resolved --> Projected
-    Unconfirmed --> Projected
-    Projected --> Settled: Fresh empty card, record exclusion
-    Projected --> Prepared: Fresh visible card, save payload
-    Projected --> Reconcile: Existing Prepared, read saved payload
-    Projected --> Settled: Existing Posted or Excluded
-    Prepared --> Sent: Post saved payload
-    Prepared --> Observed: Restart
-    Sent --> Settled: Record Posted
-    Sent --> Observed: Restart before receipt
-    Reconcile --> Settled: History confirms saved payload
-    Reconcile --> Sent: Proven absent, retry saved payload
-    Settled --> Observed: Replay records
+    [*] --> Collecting: First call starts the three-second window
+    Collecting --> Collecting: Call joins or result updates its row
+    Collecting --> Closed: Eighth call, deadline, or native boundary
+    Closed --> Prepared: Record membership and payload
+    Closed --> Settled: Record empty card exclusion
+    Prepared --> Sent: POST prepared payload
+    Sent --> Published: Record Posted and message ID
+    Prepared --> Replay: Restart before receipt
+    Sent --> Replay: Restart before receipt
+    Replay --> Prepared: Confirm absent, retry saved payload
+    Replay --> Published: Restore Posted ID or confirm from history
+    Published --> Published: Restart restores membership and the same ID
+    Published --> EditDue: Matching late result
+    EditDue --> EditDue: More results in the three-second window
+    EditDue --> Published: PATCH the recorded ID and save the applied statuses

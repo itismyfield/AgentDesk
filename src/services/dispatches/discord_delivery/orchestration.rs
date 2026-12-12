@@ -11,13 +11,13 @@ use super::{
 use crate::db::dispatches::{
     CardIssueInfo, DispatchDeliveryMetadata, SlotThreadBinding, dispatch_context_value,
 };
+use crate::services::discord::health::health_port::SlotRowGuard;
 use crate::services::dispatches::outbox_route::resolve_channel_alias;
 use crate::services::dispatches::outbox_route::{
     build_minimal_dispatch_message, format_dispatch_message, prefix_dispatch_message,
     review_submission_hint, review_target_hint,
 };
 use crate::services::dispatches::result_header::prepend_review_result_header;
-use crate::services::engine_runtime::health_port::SlotRowGuard;
 use sqlx::PgPool;
 use std::sync::OnceLock;
 

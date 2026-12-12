@@ -15,7 +15,11 @@ use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::herdr_admission::{self, StopCause};
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::thread_host::{self, PolicyHost};
+use crate::services::session_host::host_decision::HoldReason;
+use crate::services::session_host::thread_host;
+use crate::services::session_host::thread_launch::{
+    HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts, ThreadLaunchQuery,
+};
 use crate::services::tui_prompt_dedupe::clear_relaunch::herdr_bootstrap;
 
 #[derive(Debug)]
@@ -323,8 +327,9 @@ async fn resolve(
     session_key: Option<&str>,
     (execution, recorded): (bool, Option<&RecordedStdio>),
 ) -> (TurnHost, bool) {
-    let configured_endpoint = |channel_id| session_hosts::herdr_endpoint(channel_id);
-    if let Some(endpoint) = configured_endpoint(channel_id) {
+    let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
+    let preflight = facts.preflight(Some(provider));
+    if let Some(ThreadLaunch::Herdr { endpoint, .. }) = preflight {
         let host = match recorded {
             Some(plan) => {
                 recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
@@ -340,12 +345,13 @@ async fn resolve(
         let held = HerdrRefusal::RecordedPlanHeld { detail: "endpoint" };
         return (TurnHost::Refused(held), false);
     }
+
     let row = read_row(pool, session_key).await;
-    let policy = crate::services::session_host::surface_policy::policy_channel(channel_id);
-    if policy != channel_id
-        && let Some(endpoint) = configured_endpoint(policy)
-    {
-        if is_live_thread_endpoint(channel_id, provider, session_key, &row, &endpoint) {
+    let unconfigured = preflight.is_some();
+    let launch =
+        preflight.unwrap_or_else(|| facts.with_observation(session_key, &row).judge(provider));
+    match launch {
+        ThreadLaunch::Herdr { endpoint, kind } => {
             let host = configured_turn(
                 pool,
                 provider,
@@ -353,30 +359,34 @@ async fn resolve(
                 session_key,
                 (endpoint, execution),
                 Some(row),
-            );
-            return (host.await, true);
+            )
+            .await;
+            (host, kind == HerdrLaunchKind::Bound)
         }
-        if let Err(detail) = &row {
-            let detail = detail.clone();
-            return (
-                TurnHost::Refused(HerdrRefusal::HostedRowUnreadable { detail }),
-                false,
-            );
+        ThreadLaunch::Hold(reason) => {
+            let refusal = match herdr_trace(&row) {
+                Some(state) => HerdrRefusal::HostedHerdrUnconfigured { state },
+                None => {
+                    let detail = match reason {
+                        HoldReason::Execution(detail) => detail,
+                        reason => reason.to_string(),
+                    };
+                    HerdrRefusal::HostedRowUnreadable { detail }
+                }
+            };
+            (TurnHost::Refused(refusal), false)
         }
-        let host = match herdr_trace(&row) {
-            Some(state) => TurnHost::Refused(HerdrRefusal::HostedHerdrUnconfigured { state }),
-            None => TurnHost::Tmux,
-        };
-        return (host, false);
+        ThreadLaunch::Tmux if unconfigured => {
+            if let Some(plan) = return_plan(provider, &row) {
+                return (TurnHost::Return(Box::new(plan)), false);
+            }
+            let host = herdr_trace(&row).map_or(TurnHost::Tmux, |state| {
+                TurnHost::Refused(HerdrRefusal::HostedHerdrUnconfigured { state })
+            });
+            (host, false)
+        }
+        ThreadLaunch::Tmux => (TurnHost::Tmux, false),
     }
-    if let Some(plan) = return_plan(provider, &row) {
-        return (TurnHost::Return(Box::new(plan)), false);
-    }
-    let host = match herdr_trace(&row) {
-        Some(state) => TurnHost::Refused(HerdrRefusal::HostedHerdrUnconfigured { state }),
-        None => TurnHost::Tmux,
-    };
-    (host, false)
 }
 
 /// A checked child can keep its current Herdr pane under its parent's configured endpoint.
@@ -425,8 +435,7 @@ pub async fn refusal_before_turn<F>(
 where
     F: std::future::Future<Output = Option<String>>,
 {
-    // An unknown policy is judged below rather than passed as tmux.
-    if matches!(thread_host::parent_policy(channel_id), PolicyHost::Tmux) {
+    if !ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn).needs_turn_key() {
         return None;
     }
     let key = session_key().await;

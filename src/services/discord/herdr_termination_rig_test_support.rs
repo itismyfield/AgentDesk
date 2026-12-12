@@ -1,5 +1,6 @@
 //! Herdr termination fixture with a scripted OS and a fake socket server.
 
+use crate::services::session_host;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -372,7 +373,7 @@ impl P11TerminationRig {
         evidence: bool,
     ) -> LiveSwitches {
         let logical = session_key.rsplit_once(':').unwrap().1;
-        let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
+        let marker = session_host::session_temp_path(logical, "host_kind");
         std::fs::write(marker, "herdr").unwrap();
         self.os
             .swap(Arc::new(FakeOs::launched(env_naming(&context(NONCE)))));
@@ -417,7 +418,7 @@ impl P11TerminationRig {
         context: &std::path::Path,
     ) -> LiveSwitches {
         let logical = session_key.rsplit_once(':').unwrap().1;
-        let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
+        let marker = session_host::session_temp_path(logical, "host_kind");
         std::fs::write(marker, "herdr").unwrap();
         self.os
             .swap(Arc::new(FakeOs::launched(env_naming(context))));

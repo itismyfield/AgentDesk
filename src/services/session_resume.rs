@@ -14,7 +14,7 @@ use crate::db::dispatched_sessions::{
     load_session_rebind_context_pg, rebind_session_provider_by_id_pg,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
-use crate::services::engine_runtime::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};
+use crate::services::discord::health::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_with_verdict, force_kill_verdict,

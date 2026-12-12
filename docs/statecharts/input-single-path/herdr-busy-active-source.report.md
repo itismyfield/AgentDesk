@@ -15,7 +15,7 @@
 | `knownBusy` | `src/services/claude_tui/host_input/busy/herdr.rs:247-252` | first record 검증과 별개인 transcript turn-state 관측이다. unknown cfg는 이 관측만 Unknown이다. |
 | source snapshot+request 선택 | `src/services/discord/router/message_handler/intake_turn/owned_busy.rs:223-259` | prepare는 observation의 동일 source로 Registration/attempt/request를 채운다. |
 | `SubmitActive` | `src/services/claude_tui/host_input/busy/herdr.rs:53-57,79-83,107-113`; `src/services/claude_tui/host_input/busy.rs:231-248` | 빈 path는 metadata에서 Held. 관측한 source는 첫 키 직전 immutable snapshot과 재독 값이 같아야 한다. |
-| 활성 행이 뒤늦게 채워짐 | `src/services/claude/herdr_turn/first_input.rs:204-265,279,299`; `src/services/discord/turn_bridge/runtime_handoff_loop.rs:751`; `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs:88` | native terminal 뒤 RuntimeReady를 받아야 frozen 행의 path가 채워진다. |
+| 활성 행이 뒤늦게 채워짐 | `src/services/claude/herdr_turn/first_input.rs:204-265,279,299`; `src/services/discord/turn_bridge/runtime_handoff_loop.rs` `handle_runtime_handoff_loop_message`; `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs:88` | native terminal 뒤 RuntimeReady를 받아야 frozen 행의 path가 채워진다. |
 
 SourceId의 네 값만 tuple로 묶었다. session/path/ino=1은 옛 값, 2는 현재 값, 0은 없는 값이다. dev=1은 동일 장치다. `historyCurrent`는 UI에서 독립적으로 읽은 실제 세션이 아니라 `claude_history_at`이 같은 writer에서 읽은 history.current.pin/session이다(`binding_events.rs:526-536`). 정상 PublishSource는 registry/pin/historyCurrent를 Current2로 함께 옮긴다. foreign-source는 그 정상 발행 뒤 파일을 같은 path/dev/ino에서 다시 쓴 조건으로, `openedFirstSession`만3이다. 정상 producer가 pin과 history를 다르게 발행한다고 가정하지 않는다.
 

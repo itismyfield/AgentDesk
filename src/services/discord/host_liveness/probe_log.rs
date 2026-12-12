@@ -2,8 +2,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use crate::logging::observation::{Change, Observations};
-use crate::services::tmux_common::host_marker::HostKindMarker;
-use crate::services::tmux_common::session_dead_marker_path;
+use crate::services::{session_host::HostKindMarker, tmux_common::session_dead_marker_path};
 
 pub(super) fn observe(name: &str, marker: &HostKindMarker, row_tmux: Option<bool>, admitted: bool) {
     // A new wrapper death marker changes the evidence for a deferred liveness probe.

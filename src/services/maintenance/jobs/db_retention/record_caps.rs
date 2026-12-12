@@ -386,7 +386,7 @@ mod tests {
     /// past it; a transcript archived in the same pass stays in the archive.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_caps_record_tables_to_their_windows() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_record_caps",
             "db_retention record table caps",
         )
@@ -503,7 +503,7 @@ mod tests {
     /// and phase-gate readers answer as before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_keeps_ledger_rows_live_readers_still_use() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_record_caps_excluded",
             "db_retention excluded ledger rows",
         )
@@ -718,7 +718,7 @@ mod tests {
     /// skips share a timestamp, and runs of unknown status keep every transition.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn db_retention_keeps_the_phase_gate_skip_on_ties_and_null_runs() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_db_retention_record_caps_ties",
             "db_retention transition ties and null runs",
         )

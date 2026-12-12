@@ -1,5 +1,6 @@
 //! A Claude TUI fresh turn that fails to start, from the provider driver intake calls through
 //! its own teardown and the bridge that settles the turn's mailbox episode.
+use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -374,7 +375,7 @@ async fn run_case(
         );
     }
     let calls = tmux.take_calls();
-    let reason_path = crate::services::tmux_common::session_temp_path(NAME, "exit_reason");
+    let reason_path = session_host::session_temp_path(NAME, "exit_reason");
     let exit_reason = std::fs::read_to_string(reason_path).unwrap_or_default();
 
     let mut successor_saved = None;

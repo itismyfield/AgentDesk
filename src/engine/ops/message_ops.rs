@@ -114,7 +114,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn policy_dynamic_source_rejected_before_insert_pg() {
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_policy_message_source",
             "policy message source validation tests",
         )

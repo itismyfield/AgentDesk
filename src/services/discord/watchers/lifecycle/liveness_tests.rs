@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use super::*;
+use crate::services::session_host::session_temp_path;
 use crate::services::session_host::test_support::InjectedLivenessGuard;
 use crate::services::session_host::{HostLiveness, HostSessionRef};
-use crate::services::tmux_common::{session_dead_marker_path, session_temp_path};
+use crate::services::tmux_common::session_dead_marker_path;
 
 fn write(path: &str, text: &str) {
     std::fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();

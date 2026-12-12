@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use std::collections::{HashMap, VecDeque};
 
 // Put an immutable clock before pg_catalog so the real queries see exact boundaries,

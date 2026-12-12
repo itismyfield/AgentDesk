@@ -18,6 +18,5 @@
   "src/services/session_host/herdr/wire.rs": 1,
   "src/services/session_host/herdr_host.rs": 1,
   "src/services/session_host/herdr_registry.rs": 1,
-  "src/services/session_host/resolve.rs": 1,
-  "src/services/tmux_common/host_marker.rs": 1
+  "src/services/session_host/resolve.rs": 1
 }

@@ -15,13 +15,16 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 from audit_maintainability.checks import module_layer_gate as gate  # noqa: E402
+from audit_maintainability.checks import module_layer_baseline as provider  # noqa: E402
 from audit_maintainability.checks.module_layer_baseline import BASELINE, _id  # noqa: E402
+from scripts.ci.script_check_registry import registry_text
 
 LAYERS = """schema_version = 1
 rules = [{prefix="",layer="assembly",reason="fixture assembly"},
@@ -49,7 +52,9 @@ class Repo:
 
     def git(self, *args):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
-        result = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, env=env)
+        result = subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, env=env)
         if result.returncode:
             raise AssertionError(result.stderr)
         return result.stdout.strip()
@@ -77,14 +82,10 @@ class GateFixture(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         repo = Repo(Path(temporary.name))
         repo.git("init", "-q", "-b", "work")
-        repo.git("config", "user.name", "Fixture")
-        repo.git("config", "user.email", "fixture@example.invalid")
-        repo.git("config", "commit.gpgsign", "false")
         repo.put("Cargo.toml", '[package]\nname="fixture"\nversion="0.1.0"\nedition="2024"\n')
         repo.put("src/lib.rs", source(lower_body, extra))
         repo.put("scripts/audit_maintainability/layers.toml", layers)
-        repo.commit("main")
-        repo.main()
+        repo.main(repo.commit("main"))
         return repo
 
     def run_gate(self, repo, env=None):
@@ -109,7 +110,12 @@ class GateFixture(unittest.TestCase):
 
 class IncreaseAndDecrease(GateFixture):
     def test_new_reverse_debt_blocks(self):
-        repo = self.repo()
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            repo = self.repo()
+        commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
+        self.assertLessEqual(len(commands), 5)
+        self.assertFalse(any("config" in command for command in commands))
+        self.assertEqual(repo.git("rev-parse", "origin/main"), repo.git("rev-parse", "HEAD"))
         repo.put("src/lib.rs", source("crate::upper::hit(); crate::spare::hit();"))
         repo.commit("candidate")
         result = self.run_gate(repo)
@@ -129,6 +135,23 @@ class IncreaseAndDecrease(GateFixture):
         result = self.run_gate(repo)
         self.assertEqual(self.codes(result), [])
         self.assertIn("reverse 1 id/1 occ", result["summary"])
+
+    def test_unchanged_comparison_projects_the_candidate_once(self):
+        repo = self.repo(lower_body="crate::upper::hit(); crate::upper::absent();")
+        calls, real = [], provider.project
+
+        def counted(*args):
+            calls.append(args)
+            return real(*args)
+
+        with mock.patch.object(provider, "project", counted), mock.patch.object(gate, "project", counted):
+            result = self.run_gate(repo)
+        self.assertEqual(self.codes(result), [], result["errors"])
+        head = result["draft"]["head"]
+        self.assertEqual(self.edge(result, LOWER, UPPER)["count"], 1)
+        self.assertEqual(len(head["uncertainties"]), 1)
+        self.assertEqual(head, result["draft"]["base"])
+        self.assertEqual(len(calls), 1)
 
     def test_base_is_main_not_an_earlier_branch_commit(self):
         repo = self.repo()
@@ -438,6 +461,26 @@ class BaseResolution(GateFixture):
         self.assertEqual(self.codes(result), ["new-id"], result["errors"])
         self.assertEqual(result["errors"][0]["id"], self.edge(result, LOWER, SPARE)["id"])
 
+    def test_base_archive_is_restored_from_a_file_into_the_dependency_verdict(self):
+        repo, base = self.workspace_base()
+        repo.put("src/lib.rs", source("store::upper::hit(); crate::spare::hit();"))
+        repo.commit("add real reverse debt")
+        archives, run = [], subprocess.run
+
+        def recording_run(command, *args, **kwargs):
+            if "archive" in command:
+                archives.append(kwargs)
+            return run(command, *args, **kwargs)
+
+        gate.subprocess.run = recording_run
+        self.addCleanup(setattr, gate.subprocess, "run", run)
+        result = self.run_gate(repo, self.push_env(repo, base))
+        self.assertTrue(archives)
+        self.assertTrue(all(hasattr(kwargs.get("stdout"), "fileno") for kwargs in archives), archives)
+        self.assertEqual(self.codes(result), ["new-id"], result["errors"])
+        self.assertEqual([(row["source"], row["target"]) for row in result["draft"]["base"]["reverse_dependencies"]],
+                         [(LOWER, "src/store_lib.rs::crate::upper")])
+
     def test_ci_refuses_a_candidate_with_only_a_dirty_member_manifest(self):
         repo, base = self.workspace_base()
         repo.commit("empty follow-up")
@@ -570,6 +613,50 @@ class BaseResolution(GateFixture):
 
 
 class AnalyzerChange(GateFixture):
+    def test_code_hash_matches_individual_git_queries_in_two_processes(self):
+        repo = self.repo()
+
+        def individual_hash(rev):
+            parts = []
+            for path in gate.MEASURING_CODE:
+                if rev is None:
+                    blob = repo.git("hash-object", path) if (repo.root / path).is_file() else "missing"
+                else:
+                    args = ["git", "-C", str(repo.root), "rev-parse", "-q", "--verify", f"{rev}:{path}"]
+                    result = subprocess.run(args, capture_output=True, text=True)
+                    blob = result.stdout.strip() or "missing"
+                parts.append((path, blob))
+            return sha256(provider._json(parts).encode()).hexdigest()
+
+        empty = individual_hash(None)
+        with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as children:
+            self.assertEqual(gate.code_hash(repo.root), empty)
+        children.assert_not_called()
+
+        modified, deleted, added = gate.MEASURING_CODE[1:4]
+        for path in gate.MEASURING_CODE:
+            if path != added:
+                repo.put(path, path)
+        base = repo.commit()
+        repo.put(modified, "working tree")
+        repo.remove(deleted)
+        repo.put(added, "new file")
+        expected = {rev: individual_hash(rev) for rev in (None, base)}
+        with mock.patch.object(subprocess, "Popen", wraps=subprocess.Popen) as children:
+            actual = {rev: gate.code_hash(repo.root, rev) for rev in expected}
+        self.assertEqual(actual, expected)
+        self.assertLessEqual(sum(call.args[0][0] == "git" for call in children.call_args_list), 2)
+
+        for rev, digest in expected.items():
+            count = len(gate.MEASURING_CODE) - 1 if rev is None else len(gate.MEASURING_CODE)
+            row = "0" * len(base) + "\n"
+            for rc, output in ((1, row * count), (0, row * (count - 1)), (0, "bad missing\n" * count)):
+                with self.subTest(rev=rev, rc=rc, output=output[:12]), mock.patch.object(
+                        subprocess, "run", wraps=subprocess.run) as run:
+                    failure = subprocess.CompletedProcess(["git"], rc, output, "")
+                    run.side_effect = [failure] + [mock.DEFAULT] * count
+                    self.assertEqual(gate.code_hash(repo.root, rev), digest)
+
     def test_measuring_code_change_that_moves_reverse_debt_needs_approval(self):
         repo = self.repo()
         scripts = repo.root / "scripts"
@@ -631,7 +718,7 @@ class RequiredPath(unittest.TestCase):
                "SCRIPT_CHECK_CHANGED_FILES": json.dumps(["docs/README.md"])}
         self.assertNotIn("Maintainability audit", inputs.skipped_checks(env))
         self.assertNotIn("Maintainability audit", inputs.SELF_TEST_INPUTS)
-        text = (ROOT / "scripts/ci-script-checks.sh").read_text("utf-8")
+        text = registry_text(ROOT)
         self.assertIn('run_check cargo "Maintainability audit"', text)
         self.assertIn('"$PYTHON" scripts/audit_maintainability.py --check', text)
         self.assertIn("tests.test_module_layer_gate", text)

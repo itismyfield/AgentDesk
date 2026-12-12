@@ -76,6 +76,32 @@ impl MaterializedUploads {
     }
 }
 
+pub(crate) fn uploaded_hash(channel: &str, path: &std::path::Path) -> Option<String> {
+    let parent = path.parent()?;
+    let stem = path.file_stem()?.to_str()?;
+    let retained = crate::services::discord::runtime_store::discord_uploads_root()
+        .is_some_and(|root| parent == root.join(channel));
+    let file = if retained {
+        stem.split_once('_')?.1
+    } else {
+        if parent.parent()? != super::temporary::root().ok()?
+            || !parent.file_name()?.to_str()?.starts_with("bundle-")
+        {
+            return None;
+        }
+        stem
+    };
+    let (owner, hash) = file.rsplit_once('-')?;
+    let ordinal = match owner.split_once('-') {
+        Some((owner, ordinal)) if owner == channel => ordinal,
+        None if retained => owner,
+        _ => return None,
+    };
+    ordinal.parse::<usize>().ok()?;
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
 pub async fn prepare(
     uploads: &[Upload],
     pool: Option<&sqlx::PgPool>,
@@ -128,7 +154,13 @@ pub async fn prepare(
                         .as_ref()
                         .ok_or("attachment directory missing")?
                         .path();
-                    for entry in &bundle.as_bundle().entries {
+                    let bundle = bundle.as_bundle();
+                    let channel = bundle
+                        .identity
+                        .channel_id
+                        .parse::<u64>()
+                        .map_err(|_| "invalid attachment channel")?;
+                    for entry in &bundle.entries {
                         // No client-controlled component enters a path. Retain only
                         // a short alphanumeric extension for image/tool detection.
                         let extension = entry
@@ -140,7 +172,8 @@ pub async fn prepare(
                             })
                             .map(|s| format!(".{s}"))
                             .unwrap_or_default();
-                        let dest = root.join(format!("{ordinal}-{}{extension}", entry.sha256));
+                        let dest =
+                            root.join(format!("{channel}-{ordinal}-{}{extension}", entry.sha256));
                         std::fs::write(&dest, &entry.bytes).map_err(|e| e.to_string())?;
                         files.push(MaterializedFile {
                             record: records.len(),

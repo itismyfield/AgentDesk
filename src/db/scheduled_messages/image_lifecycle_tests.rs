@@ -16,7 +16,7 @@ async fn undeclared_claim_sqlstate(pool: &PgPool, id: &str) -> Option<String> {
 
 #[tokio::test]
 async fn postgres_old_scheduled_image_claim_is_rejected_and_capability_is_transaction_local() {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "image_claim_guard",
         "scheduled image claim guard",
     )
@@ -52,7 +52,7 @@ async fn postgres_old_scheduled_image_claim_is_rejected_and_capability_is_transa
 
 #[tokio::test]
 async fn postgres_terminal_image_retention_reclaims_one_shots_and_preserves_recurring() {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "image_retention",
         "image retention boundaries",
     )
@@ -144,7 +144,7 @@ async fn postgres_terminal_image_retention_reclaims_one_shots_and_preserves_recu
 
 #[tokio::test]
 async fn postgres_image_retention_job_wiring_pg() {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "image_retention_job",
         "image retention job wiring",
     )

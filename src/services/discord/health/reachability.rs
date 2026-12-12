@@ -1,10 +1,10 @@
 //! Relay reachability observation (#5071 T4-B2c). Everything except
 //! [`composite`] is pure observation (no relay delivery/recovery/health effect).
 //!
-//! * [`composite`] — sole authority, over polarity only:
-//!   `worst(ReachabilityVerdict, ExternalRelayVerdict)` via `RelayVerdictSource`.
+//! * [`composite`] — sole authority over the in-band verdict's polarity, gated
+//!   by `RelayVerdictSource`.
 //! * [`verdict`] — `ReachabilityVerdict` type set; no composition, no threshold.
-//! * [`discovery`] — row-independent transcript resolution, fail-closed to
+//! * [`discovery`] — registry transcript resolution, fail-closed to
 //!   `Unknown{TranscriptUnresolved}`.
 //! * [`tail`] — bounded incremental reader (1 MiB/tick cap, file-identity
 //!   revalidation).
@@ -23,7 +23,6 @@ pub(in crate::services::discord) mod composite;
 pub(in crate::services::discord) mod coverage;
 pub(in crate::services::discord) mod discovery;
 pub(in crate::services::discord) mod divergence;
-pub(in crate::services::discord) mod external_verdict;
 pub(in crate::services::discord) mod ledger;
 pub(in crate::services::discord) mod ledger_ttl;
 pub(in crate::services::discord) mod obligation;

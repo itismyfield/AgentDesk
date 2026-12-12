@@ -1,7 +1,7 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
 use crate::db::relay_dead_letter::{self as dlq, RelayDeadLetterRecord};
+use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::{Connection, PgConnection};
 
 fn runtime_options() -> PgPoolOptions {
@@ -331,5 +331,35 @@ async fn returned_connection_disposition_pg() {
         pool.close().await;
     }
     observer.close().await.unwrap();
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migrate_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut holder = PgConnection::connect(&db.database_url).await.unwrap();
+    sqlx::raw_sql("BEGIN; LOCK TABLE _sqlx_migrations IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let error = crate::test_support::wait::await_within(
+        migrate(&pool),
+        crate::test_support::wait::WAIT_CAP,
+    )
+    .await
+    .expect_err("migrate must give up behind a held table lock");
+    assert!(error.starts_with("run postgres migrations: "), "{error}");
+    assert!(error.contains("lock timeout"), "{error}");
+    let lock_timeout: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        lock_timeout, "0",
+        "migration session settings leaked into the pool"
+    );
+    holder.close().await.unwrap();
+    pool.close().await;
     db.drop().await;
 }

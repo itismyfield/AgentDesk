@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::make_shared_data_for_tests;
+use crate::services::session_host;
 
 #[cfg(unix)]
 #[path = "post_terminal_disposal_tests/compact_summary_tests.rs"]
@@ -223,12 +224,12 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
         let channel =
             ChannelId::new(57_550_000 + u64::from(std::process::id()) * 10 + index as u64);
         let session = format!("disposal-{}", channel.get());
-        let generation = crate::services::tmux_common::session_temp_path(&session, "generation");
+        let generation = session_host::session_temp_path(&session, "generation");
         std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
         std::fs::write(&generation, "fixture-generation").unwrap();
         let generation_mtime = read_generation_file_mtime_ns(&session);
         assert_ne!(generation_mtime, 0);
-        let path = crate::services::tmux_common::session_temp_path(&session, "jsonl");
+        let path = session_host::session_temp_path(&session, "jsonl");
         std::fs::write(&path, &disk_payload).unwrap();
         use crate::services::discord::outbound::delivery_record::{
             DeliveredCommit, DeliveryRecord, delivery_record_path,
@@ -453,10 +454,10 @@ async fn poll_resume_branch_scopes_the_delivery_marker_to_the_current_turn_5943(
         let channel =
             ChannelId::new(59_430_000 + u64::from(std::process::id()) * 10 + index as u64);
         let session = format!("resume-{}", channel.get());
-        let generation = crate::services::tmux_common::session_temp_path(&session, "generation");
+        let generation = session_host::session_temp_path(&session, "generation");
         std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
         std::fs::write(&generation, "fixture-generation").unwrap();
-        let path = crate::services::tmux_common::session_temp_path(&session, "jsonl");
+        let path = session_host::session_temp_path(&session, "jsonl");
         std::fs::write(&path, payload).unwrap();
 
         // The bridge's marker is SET — which, since #5943 removed the redrive's

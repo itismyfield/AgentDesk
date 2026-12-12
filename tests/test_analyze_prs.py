@@ -13,6 +13,7 @@ from scripts.analyze_prs import (
     has_template_summary,
     is_scratch_file_path,
 )
+from scripts.ci.script_check_registry import registry_text
 
 
 class PrAnalyzerBodyFieldTests(unittest.TestCase):
@@ -450,13 +451,13 @@ class PrAnalyzerScratchPathTests(unittest.TestCase):
 
 class CiScriptScratchGuardTests(unittest.TestCase):
     def test_ci_guard_includes_root_sql_scratch_files(self):
-        script = Path("scripts/ci-script-checks.sh").read_text()
+        script = registry_text()
 
         self.assertIn("test.sql", script)
         self.assertIn("scratch[._-]*.sql", script)
 
     def test_ci_guard_includes_root_json_and_log_scratch_files(self):
-        script = Path("scripts/ci-script-checks.sh").read_text()
+        script = registry_text()
 
         self.assertIn("prs.json", script)
         self.assertIn("scratch.json", script)
@@ -466,14 +467,14 @@ class CiScriptScratchGuardTests(unittest.TestCase):
         self.assertIn("bun_output.txt", script)
 
     def test_ci_guard_scans_nested_global_scratch_files(self):
-        script = Path("scripts/ci-script-checks.sh").read_text()
+        script = registry_text()
 
         self.assertIn("git ls-files -z", script)
         self.assertIn("while IFS= read -r -d '' tracked_file", script)
         self.assertIn("pr_body.md|prs.json|scratch.json", script)
 
     def test_ci_guard_includes_root_shell_scratch_globs(self):
-        script = Path("scripts/ci-script-checks.sh").read_text()
+        script = registry_text()
 
         self.assertIn("scratch.sh", script)
         self.assertIn("verify.sh", script)
@@ -482,7 +483,7 @@ class CiScriptScratchGuardTests(unittest.TestCase):
         self.assertIn("scratchpad[._-]*.sh", script)
 
     def test_ci_guard_includes_analyzer_md_txt_rs_scratch_globs(self):
-        script = Path("scripts/ci-script-checks.sh").read_text()
+        script = registry_text()
 
         self.assertIn("scratch[._-]*.md", script)
         self.assertIn("scratchpad[._-]*.txt", script)

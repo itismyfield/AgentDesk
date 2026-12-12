@@ -28,7 +28,7 @@ def checkout(repo, sha):
             git(repo, "worktree", "remove", str(root))
 
 
-def render_revision(repo, sha, baseline, *, candidate=False):
+def render_revision(repo, sha, baseline, rows_by_sha, *, candidate=False):
     with checkout(repo, sha) as root:
         if candidate and os.path.lexists(root / gen.RETIRED_REPORT):
             raise ReportError(f"{gen.RETIRED_REPORT}: remove the retired coverage JSON from the candidate")
@@ -36,12 +36,10 @@ def render_revision(repo, sha, baseline, *, candidate=False):
             return None
         with gen.input_context(sha):
             options = runpy.run_path(str(root / gen.REGISTRY))["ASSERTION_OPTIONS"]
-            markdown, coverage = gen.generate(
-                root, baseline, assertion_options=options, allow_legacy_host_parity=not candidate,
+            return gen.generate(
+                root, baseline, assertion_options=options,
+                allow_legacy_host_parity=not candidate, include_removals=True, rows_by_sha=rows_by_sha,
             )
-            rows = gen.load_yaml(root / gen.ROWS)
-        removed = {entry["key"]: entry["reason"] for entry in rows.get("removal_reasons", [])}
-        return markdown, coverage, removed
 
 
 def tuple_changes(old, new):
@@ -69,7 +67,8 @@ def tuple_changes(old, new):
 
 def report(repo, directory, baseline_sha, env):
     comparison = resolve_comparison(repo, env)
-    markdown, coverage, removals = render_revision(repo, comparison.head, baseline_sha, candidate=True)
+    rows_by_sha = {}
+    markdown, coverage, removals = render_revision(repo, comparison.head, baseline_sha, rows_by_sha, candidate=True)
     source_link = "summary.md#source-inputs"
     files = {"head.md": gen.with_rows_link(markdown, source_link).encode(),
              "head.json": gen.report_bytes(coverage)}
@@ -83,7 +82,7 @@ def report(repo, directory, baseline_sha, env):
     if comparison.mode != "self":
         ancestry = git(repo, "rev-list", "--parents", "-n", "1", comparison.base).decode().split()
         base_baseline = ancestry[1] if len(ancestry) > 1 else comparison.base
-        base = render_revision(repo, comparison.base, base_baseline)
+        base = render_revision(repo, comparison.base, base_baseline, rows_by_sha)
         if base is None:
             lines.append(f"Comparison unavailable. `{comparison.base}` predates the handwritten feature rows.")
         else:

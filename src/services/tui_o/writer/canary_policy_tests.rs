@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::InitSource;
 use crate::services::tui_o::writer::actor::run_channel;
@@ -33,7 +34,7 @@ fn context(root: &Path, tmux: &str, policy: &str) -> BindingContext {
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: tmux.into(),
         channel_id: Some(CANARY_CHANNEL),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: None,
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -45,8 +46,7 @@ fn context(root: &Path, tmux: &str, policy: &str) -> BindingContext {
 }
 
 fn publish_nonce(context: &BindingContext) {
-    let marker =
-        crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
+    let marker = session_host::session_temp_path(&context.tmux_session, "spawn_nonce");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &context.execution_nonce).unwrap();
 }

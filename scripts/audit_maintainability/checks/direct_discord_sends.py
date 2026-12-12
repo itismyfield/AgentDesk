@@ -29,14 +29,12 @@ ALLOWED_PARENTS = (
     "src/services/discord/http.rs",
 )
 
+_METHOD_NAMES = ("send_message", "send_files", "edit_message", "create_message")
+_METHOD_PATTERN = "|".join(map(re.escape, _METHOD_NAMES))
+
 PATTERN = re.compile(
-    # serenity-style call: `<receiver>.send_message(http, ...)` /
-    # `.send_files(...)` / `.edit_message(...)`. The await is optional but
-    # we anchor on the open-paren so the call itself is unambiguous.
-    r"\.\s*(?:send_message|send_files|edit_message|create_message)\s*\("
-    # explicit type-qualified calls are a stronger signal — keep them too.
-    r"|\b(?:ChannelId|UserId|GuildChannel|PrivateChannel|Http)::"
-    r"(?:send_message|send_files|edit_message|create_message)\b",
+    rf"\.\s*(?:{_METHOD_PATTERN})\s*\("
+    rf"|\b(?:ChannelId|UserId|GuildChannel|PrivateChannel|Http)::(?:{_METHOD_PATTERN})\b",
 )
 
 FN_PATTERN = re.compile(r"\b(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(")
@@ -64,6 +62,8 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
             continue
         text = read_text(path)
+        if "/*" not in text and not any(name in text for name in _METHOD_NAMES):
+            continue
         stripped = strip_rust_comments(text)
         for match in PATTERN.finditer(stripped):
             line = line_of(stripped, match.start())

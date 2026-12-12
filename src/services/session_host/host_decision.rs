@@ -3,18 +3,17 @@
 
 use sqlx::PgPool;
 
-use super::thread_host::{self, PolicyHost};
+use super::thread_launch::{ThreadLaunch, ThreadLaunchFacts, ThreadLaunchQuery};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
 };
-use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-use crate::services::platform::tmux::SessionPresence;
-use crate::services::provider::ProviderKind;
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::session_host::SessionPresence;
 use crate::services::session_host::{
     HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
-use crate::services::turn_host;
+use crate::services::{provider::ProviderKind, turn_host};
 
 /// Why no host is decided; every consumer leaves both hosts untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,7 +77,14 @@ pub async fn host_decision(
     provider: Option<&ProviderKind>,
     channel: u64,
 ) -> HostDecision {
-    decide(pool, Source::Token(token_hash), provider, channel, true).await
+    decide(
+        pool,
+        Source::Token(token_hash),
+        provider,
+        channel,
+        ThreadLaunchQuery::Command,
+    )
+    .await
 }
 
 /// The decision for a caller holding `channel`'s session key: its row is read by that key, a
@@ -95,7 +101,7 @@ pub async fn host_decision_for_key(
         Source::Key(session_key),
         derived.as_ref(),
         channel,
-        true,
+        ThreadLaunchQuery::Command,
     )
     .await
 }
@@ -103,8 +109,9 @@ pub async fn host_decision_for_key(
 /// The decision for a slot thread from every row it has (`channel_id` or `thread_channel_id`).
 /// No row at all, read without error, is no execution; any row decides by its own key.
 pub async fn host_decision_for_rows(pool: &PgPool, channel: u64) -> HostDecision {
-    if let Err(decided) = thread_endpoint(channel) {
-        return decided;
+    let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Command);
+    if let Some(decided) = facts.preflight(None) {
+        return decided.into();
     }
     let rows: Result<Vec<(Option<String>, Option<String>)>, _> = sqlx::query_as(
         "SELECT provider, session_key FROM sessions
@@ -155,9 +162,15 @@ pub async fn input_runs_herdr(
     channel: u64,
 ) -> bool {
     let source = Source::Token(Some(token_hash));
-    decide(pool, source, Some(provider), channel, false)
-        .await
-        .is_herdr()
+    decide(
+        pool,
+        source,
+        Some(provider),
+        channel,
+        ThreadLaunchQuery::Input,
+    )
+    .await
+    .is_herdr()
 }
 
 /// How a thread's row is found: by its canonical identity under a token, or by a key in hand.
@@ -167,17 +180,31 @@ enum Source<'a> {
     Key(&'a str),
 }
 
-/// The parent endpoint of a thread under a Herdr parent; any other channel is decided here.
-fn thread_endpoint(channel: u64) -> Result<ChannelEndpoint, HostDecision> {
-    match thread_host::parent_policy(channel) {
-        PolicyHost::Herdr {
-            endpoint,
-            via_parent: None,
-        } => Err(HostDecision::herdr(endpoint)),
-        PolicyHost::Tmux => Err(HostDecision::Tmux),
-        PolicyHost::Unknown(_) => Err(HostDecision::Hold(HoldReason::RelationUnresolved)),
-        PolicyHost::Herdr { endpoint, .. } => Ok(endpoint),
+impl From<ThreadLaunch> for HostDecision {
+    fn from(launch: ThreadLaunch) -> Self {
+        match launch {
+            ThreadLaunch::Herdr { endpoint, .. } => Self::herdr(endpoint),
+            ThreadLaunch::Tmux => Self::Tmux,
+            ThreadLaunch::Hold(reason) => Self::Hold(reason),
+        }
     }
+}
+
+pub async fn admits_thread_bootstrap(
+    pool: Option<&PgPool>,
+    token_hash: &str,
+    provider: &ProviderKind,
+    channel: u64,
+) -> bool {
+    decide(
+        pool,
+        Source::Token(Some(token_hash)),
+        Some(provider),
+        channel,
+        ThreadLaunchQuery::Bootstrap,
+    )
+    .await
+        == HostDecision::Tmux
 }
 
 async fn decide(
@@ -185,24 +212,22 @@ async fn decide(
     source: Source<'_>,
     provider: Option<&ProviderKind>,
     channel: u64,
-    probe_tmux: bool,
+    query: ThreadLaunchQuery,
 ) -> HostDecision {
-    let endpoint = match thread_endpoint(channel) {
-        Ok(endpoint) => endpoint,
-        Err(decided) => return decided,
-    };
+    let facts = ThreadLaunchFacts::new(channel, query);
+    if let Some(decided) = facts.preflight(provider) {
+        return decided.into();
+    }
     let Some(provider) = provider else {
         return HostDecision::Hold(HoldReason::ProviderUnknown);
     };
-    let observed = observe_thread(pool, source, provider, channel, &endpoint, probe_tmux);
-    match observed.await {
-        Observed::Herdr => HostDecision::herdr(endpoint),
-        Observed::Tmux => HostDecision::Tmux,
-        // Nothing runs: before activation the next execution of a thread is tmux, as
-        // `thread_host::next_host` answers for any thread without a Herdr execution.
-        Observed::Nothing => HostDecision::Tmux,
-        Observed::Unknown(detail) => HostDecision::Hold(HoldReason::Execution(detail)),
-    }
+    let (key, row) = observe_thread(pool, source, provider, channel)
+        .await
+        .unwrap_or_else(|detail| (None, Err(detail)));
+    facts
+        .with_observation(key.as_deref(), &row)
+        .judge(provider)
+        .into()
 }
 
 /// The key of `channel`'s canonical row under `token_hash`, if it has one.
@@ -224,71 +249,25 @@ async fn canonical_key(
         .map_err(|error| format!("session row: {error:?}"))
 }
 
-/// A thread's execution now, from its own row and its tmux session.
-#[derive(Debug, PartialEq, Eq)]
-enum Observed {
-    /// Its Bound row matches its owner and its parent's endpoint.
-    Herdr,
-    Tmux,
-    /// No row, a legacy or retired row with no tmux session.
-    Nothing,
-    Unknown(String),
-}
-
 async fn observe_thread(
     pool: Option<&PgPool>,
     source: Source<'_>,
     provider: &ProviderKind,
     channel: u64,
-    endpoint: &ChannelEndpoint,
-    probe_tmux: bool,
-) -> Observed {
-    let Some(pool) = pool else {
-        return Observed::Unknown("no database".into());
-    };
+) -> Result<(Option<String>, turn_host::RowRead), String> {
+    let pool = pool.ok_or("no database")?;
     let key = match source {
-        Source::Key(key) => key.to_owned(),
-        Source::Token(None) => return Observed::Unknown("no token".into()),
+        Source::Key(key) => Some(key.to_owned()),
+        Source::Token(None) => return Err("no token".into()),
         Source::Token(Some(token_hash)) => {
-            match canonical_key(pool, token_hash, provider, channel).await {
-                Ok(Some(key)) => key,
-                Ok(None) => return Observed::Nothing,
-                Err(detail) => return Observed::Unknown(detail),
-            }
+            canonical_key(pool, token_hash, provider, channel).await?
         }
     };
-    let row = turn_host::read_row(Some(pool), Some(&key)).await;
-    match &row {
-        Err(detail) => return Observed::Unknown(detail.clone()),
-        Ok(Some(observed)) => match &observed.record {
-            HostedRecord::Known(record)
-                if matches!(record.state, HostedState::Pending | HostedState::Bound) =>
-            {
-                let live = turn_host::is_live_thread_endpoint;
-                return if live(channel, provider, Some(&key), &row, endpoint) {
-                    Observed::Herdr
-                } else {
-                    Observed::Unknown("hosted row is not this thread's pane".into())
-                };
-            }
-            HostedRecord::Unknown(_) => {
-                return Observed::Unknown("hosted execution record is unreadable".into());
-            }
-            HostedRecord::Known(_) | HostedRecord::Legacy => {}
-        },
-        Ok(None) => {}
-    }
-    if !probe_tmux {
-        return Observed::Nothing;
-    }
-    let Some(name) = crate::domain::session_identity::tmux_name_from_session_key(&key) else {
-        return Observed::Unknown("session key names no tmux session".into());
+    let row = match key.as_deref() {
+        Some(key) => turn_host::read_row(Some(pool), Some(key)).await,
+        None => Ok(None),
     };
-    match presence(&name) {
-        SessionPresence::Present => Observed::Tmux,
-        SessionPresence::Missing => Observed::Nothing,
-        SessionPresence::ProbeFailed => Observed::Unknown("tmux probe failed".into()),
-    }
+    Ok((key, row))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -296,17 +275,13 @@ static FORCED_PRESENCE: std::sync::Mutex<
     std::collections::BTreeMap<String, (SessionPresence, usize)>,
 > = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
-fn presence(name: &str) -> SessionPresence {
+pub(super) fn tmux_presence(name: &str) -> HostPresence {
     #[cfg(any(test, feature = "test-support"))]
     if let Some((forced, probes)) = FORCED_PRESENCE.lock().unwrap().get_mut(name) {
         *probes += 1;
-        return *forced;
+        return (*forced).into();
     }
-    match TmuxHost.presence(HostSessionRef::tmux(name)) {
-        HostPresence::Present => SessionPresence::Present,
-        HostPresence::Missing => SessionPresence::Missing,
-        HostPresence::ProbeFailed => SessionPresence::ProbeFailed,
-    }
+    TmuxHost.presence(HostSessionRef::tmux(name))
 }
 
 /// Answers the tmux probe of `name` with `presence` for this test.

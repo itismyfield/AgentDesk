@@ -38,7 +38,6 @@ fn probe_child(mode: &str) {
     if let Some(gate) = decision_gate::installed() {
         let scope = decision_gate::Scope {
             feature: decision_gate::Feature::Api,
-            repository: Some("ADK".into()),
         };
         println!("availability={:?}", gate.availability(&scope));
     }

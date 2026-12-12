@@ -2,7 +2,7 @@
 
 use super::identity::SourceFailure as Failure;
 use super::{attempt, capture, confirm};
-use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tui_o::store::codex_end::{
     self, Appended, CodexEnd, ContextSnapshot, SuccessorSeal,
 };
@@ -45,7 +45,7 @@ impl LaunchObservation {
                 return Some(OldEnd::Stored(end));
             }
             if crate::services::platform::tmux::session_presence(pane)
-                != crate::services::platform::tmux::SessionPresence::Present
+                != session_host::SessionPresence::Present
             {
                 return None;
             }
@@ -109,7 +109,7 @@ impl LaunchObservation {
             old,
             first: None,
         };
-        tc::with_tmux_source_authority(id.pane(), |authority| {
+        session_host::with_tmux_source_authority(id.pane(), |authority| {
             let phase = attempt::phase_under(id, authority);
             if !attempt::put_candidate_under(id, authority, candidate) {
                 tracing::debug!(channel = id.channel(), pane = id.pane(), pid = ?None::<u32>,
@@ -129,7 +129,7 @@ impl LaunchObservation {
         let Some(id) = &self.id else {
             return;
         };
-        tc::with_tmux_source_authority(id.pane(), |authority| {
+        session_host::with_tmux_source_authority(id.pane(), |authority| {
             if attempt::bound_under(id, authority, &context.execution_nonce) {
                 retry_bound_candidate(id.channel(), authority, &context.execution_nonce);
             } else {
@@ -146,7 +146,7 @@ pub(crate) fn warm_bound(channel: Option<u64>, pane: &str) {
     let Some(id) = channel.and_then(|channel| attempt::current(channel, pane)) else {
         return;
     };
-    tc::with_tmux_source_authority(pane, |authority| {
+    session_host::with_tmux_source_authority(pane, |authority| {
         if let SpawnNonceMarker::Known(nonce) = contexts::observe_spawn_nonce_marker(pane) {
             attempt::bound_under(&id, authority, &nonce);
         }
@@ -233,7 +233,7 @@ impl Candidate {
             || context.tmux_session != authority.session()
             || context.host.is_none()
             || context.host != contexts::stable_host_identity()
-            || context.owner_runtime_root != tc::current_tmux_owner_marker()
+            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
             || contexts::observe_spawn_nonce_marker(authority.session())
                 != SpawnNonceMarker::Known(context.execution_nonce.clone())
         {

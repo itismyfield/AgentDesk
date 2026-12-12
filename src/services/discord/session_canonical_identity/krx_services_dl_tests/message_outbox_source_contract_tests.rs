@@ -4,7 +4,7 @@ use crate::services::message_outbox::*;
 
 #[tokio::test]
 async fn enqueue_acceptance_matches_worker_loopback_source_gate_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_message_outbox_source_parity",
         "message_outbox enqueue/send parity tests",
     )

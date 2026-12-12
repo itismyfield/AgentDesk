@@ -6,6 +6,7 @@
 use super::binary_resolver;
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
+use crate::services::session_host::SessionPresence;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -106,13 +107,6 @@ pub fn version() -> Result<String, String> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionPresence {
-    Present,
-    Missing,
-    ProbeFailed,
-}
-
 /// Check whether a named tmux session definitely exists or definitely does not.
 /// Transport, socket, permission, timeout, and unexpected tmux errors remain
 /// distinguishable from a confirmed missing session so destructive callers can
@@ -126,6 +120,7 @@ pub(crate) fn classify_has_session_output(output: &Output) -> SessionPresence {
     if stderr.contains("can't find session")
         || stderr.contains("no such session")
         || stderr.contains("no server running")
+        || stderr.contains("no current target")
     {
         SessionPresence::Missing
     } else {

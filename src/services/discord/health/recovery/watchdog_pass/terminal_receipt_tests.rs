@@ -32,7 +32,7 @@ impl Fixture {
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let source_root = tempfile::tempdir().unwrap();
         let binding = discord::health::BindingRoot::enter(source_root.path());
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared)

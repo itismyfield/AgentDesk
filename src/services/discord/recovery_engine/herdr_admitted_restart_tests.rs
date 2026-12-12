@@ -1,6 +1,7 @@
 //! The admitted-kind restart terminal: which rows it takes, what each kind shows, and that each
 //! refused or unconfirmed step keeps the row.
 use super::*;
+use crate::services::session_host;
 
 const CHANNEL: u64 = 1_479_671_301_387_170_000;
 const NONCE: &str = "nonce-restart-kind";
@@ -22,7 +23,7 @@ impl Fixture {
         let env = crate::config::set_agentdesk_root_for_test(root.path());
         let provider = ProviderKind::Claude;
         let name = provider.build_tmux_session_name(&format!("restart-kind-{tag}"));
-        let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let marker = session_host::session_temp_path(&name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
         let mut row = inflight::InflightTurnState::new(

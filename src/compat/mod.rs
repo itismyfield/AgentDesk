@@ -22,7 +22,6 @@
 //!
 //! | Shim | Purpose | Removal condition |
 //! | --- | --- | --- |
-//! | [`legacy_tmp_session_path`] | Re-export of `services::tmux_common::legacy_tmp_session_path`. Older wrappers (pre-#?? migration) hold open file descriptors under `/tmp/` — this helper lets read-side code discover those files. | #1076: all tmux wrappers have been respawned post-migration (no caller is dated before the `agentdesk_temp_dir()` switchover). Verified when `rg 'legacy_tmp_session_path'` returns only the `src/compat/` reference + this module. |
 //!
 //! ## Adding a shim
 //!
@@ -33,7 +32,3 @@
 //! 4. Update the inventory table above.
 
 pub mod legacy_db_paths;
-pub mod legacy_tmp_paths;
-
-// Re-exports so callers can `use crate::compat::legacy_tmp_session_path`
-// directly — mirrors the original symbol names so migration is search/replace.

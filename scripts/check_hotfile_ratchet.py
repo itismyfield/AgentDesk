@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -38,6 +39,7 @@ from ratchet_admission import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = REPO_ROOT / "scripts" / "hotfile_ratchet.toml"
 PIN_POLICY_METADATA = frozenset(("scripts/hotfile_ratchet.toml", HISTORY_REL_PATH))
+BLOB_HEADER = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64}) blob ([0-9]+)\n")
 REQUIRED_HOTFILES = (
     "src/services/discord/tmux_watcher.rs",
     "src/services/discord/tui_prompt_relay.rs",
@@ -47,6 +49,44 @@ REQUIRED_HOTFILES = (
 
 def line_count(path: Path) -> int:
     return len(path.read_text(encoding="utf-8").splitlines())
+
+
+def base_line_counts(base: str, paths: set[str]) -> dict[str, int]:
+    if not paths:
+        return {}
+    specs = {path: f"{base}:{path}".encode() for path in sorted(paths)}
+    result = subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "--batch", "-z"],
+                            input=b"\0".join(specs.values()) + b"\0", capture_output=True)
+    if result.returncode:
+        raise ValueError(f"git cat-file failed at {base}: {result.stderr.decode(errors='replace').strip()}")
+    data, offset = result.stdout, 0
+    counts, missing = {}, []
+    for path, spec in specs.items():
+        absent = spec + b" missing\n"
+        if data.startswith(absent, offset):
+            missing.append(path)
+            offset += len(absent)
+            continue
+        header = BLOB_HEADER.match(data, offset)
+        if not header:
+            raise ValueError(f"git could not read {path} at {base}: invalid blob header")
+        start = header.end()
+        end = start + int(header[1])
+        if data[end:end + 1] != b"\n":
+            raise ValueError(f"truncated base blob: {path}")
+        counts[path] = len(data[start:end].decode("utf-8").splitlines())
+        offset = end + 1
+    if offset != len(data):
+        raise ValueError("unexpected base blob data")
+    if missing:
+        tree = _run_git(REPO_ROOT, ["--literal-pathspecs", "ls-tree", "--name-only", "-z",
+                                    base, "--", *missing])
+        if tree.returncode:
+            raise ValueError(f"git ls-tree failed at {base}: {tree.stderr.strip()}")
+        if tree.stdout:
+            unreadable = tree.stdout.partition("\0")[0]
+            raise ValueError(f"git could not read {unreadable} at {base}: missing blob")
+    return counts
 
 
 def changes(base: str, candidate: str) -> list[tuple[str, str, str]]:
@@ -129,7 +169,7 @@ def check() -> int:
         print(warning, file=sys.stderr)
     for error in audit.errors:
         print(f"FAIL: {error}", file=sys.stderr)
-    transferred = {}
+    transferred, base_counts = {}, {}
     if audit.base_sha:
         prior_text, exists = _git_text(REPO_ROOT, audit.base_sha, "scripts/hotfile_ratchet.toml")
         prior_caps = parse_cap_table(prior_text, "hotfile_ratchet") if exists else {}
@@ -141,6 +181,7 @@ def check() -> int:
                 raise ValueError("cannot resolve hotfile retirement candidate object")
             candidate_sha = resolved.stdout.strip()
             transferred = pin_transfers(audit.base_sha, candidate_sha, prior_caps, ceilings)
+        base_counts = base_line_counts(audit.base_sha, ceilings.keys() - transferred.keys())
     for rel, ceiling in sorted(ceilings.items()):
         if (REPO_ROOT / rel).is_symlink():
             raise ValueError(f"ratcheted hotfile is a symlink: {rel}")
@@ -148,10 +189,8 @@ def check() -> int:
         limit, label = ceiling, "ceiling"
         if rel in transferred:
             limit, label = transferred[rel], f"transferred base {audit.base_sha}"
-        elif audit.base_sha:
-            prior, exists = _git_text(REPO_ROOT, audit.base_sha, rel)
-            if exists:
-                limit, label = len(prior.splitlines()), f"base {audit.base_sha}"
+        elif rel in base_counts:
+            limit, label = base_counts[rel], f"base {audit.base_sha}"
         if current > limit:
             print(f"WARNING: giant growth: {rel}: +{current - limit} raw lines "
                   f"({limit} -> {current}); {label} is advisory.", file=sys.stderr)

@@ -70,12 +70,12 @@ unset TMUX TMUX_PANE
 export TLA2TOOLS="$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar"
 export JAVA=/opt/homebrew/opt/openjdk/bin/java
 scratch_dir=$(mktemp -d)
-mkdir "$scratch_dir/input-single-path"
+mkdir -p "$scratch_dir/input-single-path" "$scratch_dir/expected/input-single-path"
 cp docs/statecharts/input-single-path/HerdrWatcherCompletion.tla \
   docs/statecharts/input-single-path/HerdrWatcherCompletion*.cfg \
   docs/statecharts/input-single-path/herdr-watcher-completion.view.mjs \
   "$scratch_dir/input-single-path/"
-rg '^input-single-path/HerdrWatcherCompletion' docs/statecharts/expected.tsv > "$scratch_dir/expected.tsv"
+cp docs/statecharts/expected/input-single-path/HerdrWatcherCompletion.tsv "$scratch_dir/expected/input-single-path/"
 python3 scripts/ci/statecharts_tlc.py --root "$scratch_dir"
 suffix=After
 "$HOME/.codex/skills/statechart/scripts/statechart" \
@@ -100,7 +100,7 @@ suffix=After
 
 | 진입점 | 모델 값 또는 전이 | 코드 |
 | --- | --- | --- |
-| `SoftStopHookSummary` 생성 | watcher terminal 후보 | `tmux_output_stream.rs:583–595`(`stop_hook_summary` → `soft_terminal_candidate`) |
+| `SoftStopHookSummary` 생성 | watcher terminal 후보 | `turn_finalizer/transcript_lines.rs:463–475`(`stop_hook_summary` → `soft_terminal_candidate`) |
 | `SoftStopHookSummary` 확정 | watcher terminal 제출 | `tmux_watcher/turn_stream_collector/stream_chunk.rs:206–214`, `idle_read.rs:141–148`(ready-for-input), `idle_read.rs:216–226`(debounce) |
 | watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs:73–83` |
 | strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | `reconcile.rs:330–418` |

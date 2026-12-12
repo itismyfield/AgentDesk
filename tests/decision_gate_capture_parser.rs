@@ -27,7 +27,6 @@ pub mod services {
                 request::body(&DecisionRequest {
                     scope: Scope {
                         feature: Feature::Api,
-                        repository: Some("ADK".into()),
                     },
                     template_version: "raw_contract_v1".into(),
                     input_text: "Synthetic capture".into(),

@@ -19,6 +19,10 @@ impl LedgerState {
     pub fn excluded_count_for_test(&self) -> usize {
         self.excluded.keys().count()
     }
+
+    pub fn notice_bytes_for_test(&self) -> usize {
+        self.estimated_bytes().notices
+    }
 }
 
 pub fn append_for_test(

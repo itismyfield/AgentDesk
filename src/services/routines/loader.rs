@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::engine::loader::compute_policy_version;
-
 mod discovery;
 use discovery::{
     add_cached_candidates_for_root, candidate_failure_key, collect_routine_script_paths,
@@ -667,7 +665,7 @@ fn load_single_routine_script_from_source(
         .to_string_lossy()
         .to_string();
     let script_ref = script_ref(root, path);
-    let script_version = compute_policy_version(&source);
+    let script_version = full_source_version(&source)[..12].to_owned();
 
     let (name, metadata) =
         evaluate_routine_script_metadata(&source, &fallback_name, &script_ref, path)?;

@@ -274,7 +274,6 @@ pub async fn enqueue_headless_delivery(
 ) -> HeadlessDeliveryOutcome {
     let runtime = arguments.into_runtime_arguments();
     use crate::services::discord::outbound::body_census::BodyOffer;
-    use crate::services::discord::outbound::notification_policy;
     use crate::services::tui_o::{channel_policy::ClaimReason, cutover::BodySite};
     let body_source = runtime.body_source.clone().reason(ClaimReason::NoClaim);
     let HeadlessDeliveryRuntimeArguments {
@@ -286,7 +285,6 @@ pub async fn enqueue_headless_delivery(
         provider,
         intake_outbox_id,
         process_thread,
-        delivery_reason,
         content,
         cancel_token,
         ..
@@ -510,9 +508,8 @@ pub async fn enqueue_headless_delivery(
             body_source.observe(
                 BodySite::BridgeHeadless,
                 BodyOffer::body(!content.trim().is_empty()),
-                super::super::outbound::body_census::forward(notification_policy::scoped(
-                    notification_policy::outbox_class("headless_turn", Some(delivery_reason)),
-                    send_long_message_raw(&http, channel_id, content, shared),
+                super::super::outbound::body_census::forward(send_long_message_raw(
+                    &http, channel_id, content, shared,
                 )),
             ),
         )

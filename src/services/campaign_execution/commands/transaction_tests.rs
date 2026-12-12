@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sqlx::PgPool;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::server_campaigns::{
     self as store, CommandOutcome, ReceiptResponse, StoreError, StoreResult,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::campaign::model::{Command, CommandEnvelope};
 use crate::services::campaign_execution::control::test_support as domain;
 
@@ -18,6 +18,17 @@ fn render(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
         },
         body: serde_json::to_value(outcome)?,
     })
+}
+
+#[test]
+fn internal_and_http_not_found_receipts_share_only_the_body() {
+    let outcome = CommandOutcome::NotFound;
+    let internal = super::render_internal_receipt(&outcome).unwrap();
+    let http = render(&outcome).unwrap();
+    assert_eq!(internal.status, 200);
+    assert_eq!(http.status, 404);
+    assert_eq!(internal.body, http.body);
+    assert_eq!(internal.body, serde_json::to_value(outcome).unwrap());
 }
 
 fn edit(key: &str, revision: u64, title: &str) -> CommandEnvelope {

@@ -76,18 +76,6 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
             "decision_gate.features.api",
             fields_of::<decision_gate::FeaturePolicy>(),
         ),
-        (
-            "decision_gate.features.host_assignment",
-            fields_of::<decision_gate::FeaturePolicy>(),
-        ),
-        (
-            "decision_gate.features.routine_precheck",
-            fields_of::<decision_gate::FeaturePolicy>(),
-        ),
-        (
-            "decision_gate.repositories.*",
-            fields_of::<decision_gate::Repository>(),
-        ),
         ("discord", fields_of::<DiscordConfig>()),
         ("discord.bots.*", fields_of::<BotConfig>()),
         ("discord.bots.*.auth", fields_of::<DiscordBotAuthConfig>()),
@@ -131,7 +119,6 @@ fn struct_registry() -> Vec<(&'static str, Vec<&'static str>)> {
         ("memory", fields_of::<MemoryConfig>()),
         ("memory.file", fields_of::<FileMemoryConfig>()),
         ("memory.mcp", fields_of::<McpMemoryConfig>()),
-        ("mcp", fields_of::<McpConfig>()),
         (
             "prompt_manifest_retention",
             fields_of::<PromptManifestRetentionConfig>(),

@@ -6,12 +6,15 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from unittest import mock
 import zipfile
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/ci/rust_test_failure_history.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import rust_test_failure_history as history  # noqa: E402
 REPO = "repos/itismyfield/AgentDesk/actions/"
 END = "2026-11-22T02:11:00Z"
 WINDOW = f"2026-10-23T02:11:00Z..{END}"
@@ -120,6 +123,33 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         assert proc.returncode == 0 and cached["tests"] == result["tests"]
         assert (tmp_path / "calls").read_text() == before
 
+    def test_large_response_replays_from_gzip_cache(self):
+        endpoint = "jobs/11/logs"
+        raw = (b"compile output " * 40 + b"\n") * 4_000
+        raw += b"FAIL [ 2.0s] agentdesk m::broken\nSummary [2s] 1 test run: 0 passed, 1 failed\n"
+        install(self.tmp, {endpoint: raw})
+        cache = self.tmp / "cache"
+        online = history.GitHub("itismyfield/AgentDesk", cache, 1)
+        offline = history.GitHub("itismyfield/AgentDesk", cache, 0)
+        with mock.patch.object(history.gzip, "compress", side_effect=AssertionError("full-response gzip compression")):
+            fetched = online.get(endpoint)
+
+        read_bytes = Path.read_bytes
+
+        def read_non_gzip(path):
+            self.assertNotEqual(path.suffix, ".gz", "full gzip cache read")
+            return read_bytes(path)
+
+        with (
+            mock.patch.object(Path, "read_bytes", read_non_gzip),
+            mock.patch.object(history.gzip, "decompress", side_effect=AssertionError("one-shot gzip decompression")),
+        ):
+            replayed = offline.get(endpoint)
+        self.assertEqual(fetched, raw)
+        self.assertEqual(replayed, raw)
+        self.assertEqual(history.rust_log(replayed), ({("agentdesk", "m::broken"): ("failed", 2.0)}, None, True))
+        self.assertEqual((online.calls, offline.calls, offline.hits), (1, 0, 1))
+        self.assertEqual((self.tmp / "calls").read_text().splitlines(), [REPO + endpoint])
 
     def test_missing_log_and_exhausted_budget_cannot_report_complete(self):
         tmp_path = self.tmp
@@ -158,6 +188,38 @@ class RustTestFailureHistoryTest(unittest.TestCase):
         self.assertEqual(result["timing_run_ids"], [1, 2, 3, 5, 6])
         self.assertEqual(len(result["coverage"]), 48)
         self.assertFalse(result["collection"]["partial"])
+
+    def test_long_log_streams_lines_without_full_line_list(self):
+        def sample(repeat, endings):
+            head = (f"{END} [command]/usr/bin/git log -1 --format=%H\r\n{END} \x1b[32m{SHA}\x1b[0m\r"
+                    f"TRY 1 FAIL [ 1.50s] agentdesk m::recovers\x0bTRY 2 PASS [ 0.50s] agentdesk m::recovers\n"
+                    "FAIL [ 2.0s] agentdesk m::broken\u2028bad ").encode() + b"\xff\xc3(\xe2\x82\n"
+            filler = "".join((f"{END} \x1b[0mtest m::filler_{i} ... ok" if i % 2 else f"noise \u00e9 {i}")
+                             + endings[i % len(endings)] for i in range(repeat))
+            return head + filler.encode() + b"tail \xf0\x9f without newline"
+
+        raw = sample(20_000, ("\v", "\r\n", "\u2028", "\n", "\f", "\r", "\x85", "\r\n"))
+        expected = [history.LOG_TIME.sub("", history.ANSI.sub("", line)).strip()
+                    for line in raw.decode(errors="replace").splitlines()]
+        self.assertEqual(list(history.log_lines(raw)), expected)
+        cases, sha, _ = history.rust_log(raw)
+        self.assertEqual(sha, SHA)
+        self.assertEqual(cases["agentdesk", "m::recovers"], ("retry-pass", 2.0))
+        self.assertEqual(cases["agentdesk", "m::broken"], ("failed", 2.0))
+        self.assertEqual(cases["agentdesk", "m::filler_19999"], ("passed", None))
+
+        def streaming_peak(size):
+            log = sample(size, ("\v", "\u2028", "\f", "\x1e"))
+            tracemalloc.start()
+            try:
+                for _ in history.log_lines(log):
+                    pass
+                return tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+
+        small, large = streaming_peak(2_000), streaming_peak(80_000)
+        self.assertLess(large, small * 2 + 65_536, (small, large))
 
 
 if __name__ == "__main__":

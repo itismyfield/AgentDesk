@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Episode, Intent};
 use crate::services::tui_o::writer::binding::BindingEvents;
 use crate::services::turn_orchestrator::BindingIntent;
@@ -53,14 +54,12 @@ impl Fixture {
             resume_start: None,
         };
         binding_context::PreparedIncarnation::create(context).unwrap();
-        let marker = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(
-            &logical,
-            "spawn_nonce",
-        ));
+        let marker =
+            std::path::PathBuf::from(session_host::session_temp_path(&logical, "spawn_nonce"));
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(marker, &nonce).unwrap();
         dedupe::register_tmux_channel(&logical, channel);
-        crate::services::tmux_common::with_tmux_source_authority(&logical, |authority| {
+        session_host::with_tmux_source_authority(&logical, |authority| {
             assert!(
                 dedupe::pane_registration::register_claude_pane_under_source_authority(
                     authority,
@@ -396,7 +395,7 @@ async fn native_8148_coldsource_pending_successor_is_untouched() {
     f.pin_and_submit().await;
     f.transcript();
     let port = f.port();
-    let marker = crate::services::tmux_common::session_temp_path(&f.logical, "spawn_nonce");
+    let marker = session_host::session_temp_path(&f.logical, "spawn_nonce");
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let session = uuid::Uuid::new_v4().to_string();
     let path = f.path.with_file_name(format!("{session}.jsonl"));
@@ -405,7 +404,7 @@ async fn native_8148_coldsource_pending_successor_is_untouched() {
     context.expected_native_session_id = Some(session.clone());
     binding_context::PreparedIncarnation::create(context).unwrap();
     std::fs::write(&marker, &nonce).unwrap();
-    crate::services::tmux_common::with_tmux_source_authority(&f.logical, |authority| {
+    session_host::with_tmux_source_authority(&f.logical, |authority| {
         assert!(
             dedupe::pane_registration::register_claude_pane_under_source_authority(
                 authority,
@@ -687,7 +686,7 @@ async fn native_8148_coldsource_cap_preserves_debt_and_reclaims_only_after_ack()
 }
 
 async fn actual_o_recovery(boot: bool) {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::{inflight, turn_finalizer as finalizer};
     let f = Fixture::new().await;
     let db = TestPostgresDb::create().await;

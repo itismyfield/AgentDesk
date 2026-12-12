@@ -20,9 +20,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::provider::ProviderKind;
 
-use super::outbound::restart_report_types::{
-    RestartAttempt, RestartCompletionReport, RestartReportContext,
-};
+use super::outbound::restart_report_types::RestartCompletionReport;
 use super::{
     ModelPickerPendingState, QueueExitVisibleCard, SharedData, placeholder_cleanup,
     placeholder_controller, placeholder_live_events,
@@ -38,8 +36,6 @@ type CatchUpRetrySweep = for<'a> fn(
 /// Catch-up, restart and recovery operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
-    pub announce_restart: fn(&RestartReportContext) -> Result<RestartAttempt, String>,
-    pub clear_restart_report: fn(&ProviderKind, u64, &RestartAttempt),
     pub clear_restart_report_for_orphan: fn(&ProviderKind, u64),
     pub load_restart_report: fn(&ProviderKind, u64) -> Option<RestartCompletionReport>,
     pub clear_loaded_restart_report: fn(Option<&RestartCompletionReport>),
@@ -78,7 +74,7 @@ pub struct RuntimeHttpCache {
     pub cached_bot_token: tokio::sync::OnceCell<String>,
 }
 
-pub use crate::services::engine_runtime::PolicyRuntime;
+pub use crate::services::discord::health::state::PolicyRuntime;
 
 impl SharedData {
     /// Returns an `Arc<Http>` for posting to Discord outside the gateway

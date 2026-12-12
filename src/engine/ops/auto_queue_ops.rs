@@ -665,7 +665,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::complete_run_raw;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use sqlx::{PgPool, Row};
 
     async fn setup_complete_wrapper_pool(pg_db: &TestPostgresDb) -> PgPool {

@@ -1,5 +1,6 @@
 //! A discovered Pending source must yield to its later explicit re-pin.
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_o::store::rotation::SourceLink;
 
 fn hook_request(f: &Fixture, cause: &str) -> impl FnOnce() + Send + 'static {
@@ -7,11 +8,9 @@ fn hook_request(f: &Fixture, cause: &str) -> impl FnOnce() + Send + 'static {
         IngressOutcome, observe_binding_hook,
     };
     use crate::services::tui_prompt_dedupe::binding_context::*;
-    let nonce = std::fs::read_to_string(crate::services::tmux_common::session_temp_path(
-        &f.pane.tmux,
-        "spawn_nonce",
-    ))
-    .unwrap();
+    let nonce =
+        std::fs::read_to_string(session_host::session_temp_path(&f.pane.tmux, "spawn_nonce"))
+            .unwrap();
     let envelope = HookBindingEnvelope {
         context: CapturedContext::Captured(execution_context("claude", &nonce).unwrap().into()),
         observed: ObservedHookProcess::default(),

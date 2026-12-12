@@ -7,13 +7,13 @@ use crate::db::session_agent_resolution::{
 use crate::db::session_status::{is_user_wait_status, normalize_incoming_session_status};
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::engine_runtime::health_port::ManagedResetPort;
-use crate::services::provider::ProviderKind;
+use crate::services::discord::health::health_port::ManagedResetPort;
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_resume_selector_with_claude_home, selected_provider_session,
 };
 use crate::services::turn_lifecycle::{ForceKillRow, TurnLifecycleTarget, force_kill_turn_for_row};
+use crate::services::{provider::ProviderKind, session_host};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -519,9 +519,7 @@ pub(crate) fn provider_output_evidence(tmux_session_name: &str) -> ProviderOutpu
         return evidence;
     };
     let mut sources: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(path) =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "jsonl")
-    {
+    if let Some(path) = session_host::resolve_session_temp_path(tmux_session_name, "jsonl") {
         sources.push(path.into());
     }
     if let Some(marker) =
@@ -759,9 +757,9 @@ mod kill_tmux_resume_tests {
             Some("session-runtime-activity"),
         )
         .expect("write marker");
-        let marker = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(
+        let marker = std::path::PathBuf::from(crate::services::session_host::session_temp_path(
             &tmux,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            crate::services::session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ));
         let old = filetime::FileTime::from_unix_time(1_700_000_000, 0);
         let new = filetime::FileTime::from_unix_time(1_700_000_600, 0);
@@ -930,10 +928,9 @@ mod kill_tmux_resume_tests {
         );
         let touched = filetime::FileTime::from_unix_time(now / 1_000_000_000, 0);
         filetime::set_file_mtime(&transcript, touched).expect("touch transcript");
-        let generation = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(
-            &tmux,
-            "generation",
-        ));
+        let generation = std::path::PathBuf::from(
+            crate::services::session_host::session_temp_path(&tmux, "generation"),
+        );
         std::fs::create_dir_all(generation.parent().expect("marker parent")).expect("marker dir");
         std::fs::write(&generation, "7").expect("write generation marker");
 
@@ -1028,7 +1025,7 @@ mod kill_tmux_resume_tests {
         let now = super::now_unix_nanos();
         let last_seen = now - 14 * 60 * minute;
         let tmux = format!("AgentDesk-claude-relay-{}", uuid::Uuid::new_v4());
-        let relay = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(
+        let relay = std::path::PathBuf::from(crate::services::session_host::session_temp_path(
             &tmux, "jsonl",
         ));
         std::fs::create_dir_all(relay.parent().expect("relay parent")).expect("relay dir");

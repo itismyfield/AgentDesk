@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use std::path::PathBuf;
 use std::sync::MutexGuard;
 
@@ -67,7 +68,7 @@ impl Fixture {
         )
         .unwrap();
         let source = source_id_for(session, &path).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(LOGICAL, "spawn_nonce");
+        let marker = session_host::session_temp_path(LOGICAL, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, nonce).unwrap();
         let proposal = Proposal {
@@ -92,7 +93,7 @@ impl Fixture {
             execution_nonce: nonce.into(),
             tmux_session: LOGICAL.into(),
             channel_id: Some(CHANNEL),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: Some(session.into()),
             launch_mode: "resume".into(),
@@ -138,7 +139,7 @@ impl Fixture {
         writeln!(log, "{}", serde_json::to_string(&event).unwrap()).unwrap();
         log.sync_all().unwrap();
         std::fs::write(
-            crate::services::tmux_common::session_temp_path(LOGICAL, "spawn_nonce"),
+            session_host::session_temp_path(LOGICAL, "spawn_nonce"),
             nonce,
         )
         .unwrap();

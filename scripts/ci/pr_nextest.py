@@ -130,17 +130,14 @@ def _phase_complete(verdict, indices):
     return True
 
 
-def _scope_seconds(results, count):
-    # An Actions partial rerun may reuse successful workers from older attempts.
+def _scope_seconds(results, count, run_attempts):
     attempt = os.environ["GITHUB_RUN_ATTEMPT"]
     windows = []
     for index in range(count):
+        if run_attempts.get(index) != attempt:
+            return None
         try:
-            record = results / f"worker-{index}"
-            meta = json.loads((record / "worker.json").read_text())
-            if not isinstance(meta, dict) or meta.get("run_attempt") != attempt:
-                return None
-            start, end = map(int, (record / "scope-time").read_text().split())
+            start, end = map(int, (results / f"worker-{index}" / "scope-time").read_text().split())
             if start <= 0 or start > end:
                 return None
             windows.append((start, end))
@@ -171,7 +168,7 @@ def write_observation(path, summary, *, mode, reason, **fields):
             output.write(line + "\n\n")
 
 
-def audit_observation(ci, args, plan, verdict, cases):
+def audit_observation(ci, args, plan, verdict, cases, run_attempts):
     count = validate_layout(ci, plan)
     phase = plan["pr_scope"]
     scope_ids = {tuple(t) for w in plan["workers"][:count] for t in w["tests"]}
@@ -194,7 +191,7 @@ def audit_observation(ci, args, plan, verdict, cases):
         full_state = "complete"
     write_observation(
         args.pr_scope_out, os.environ.get("GITHUB_STEP_SUMMARY"), mode=phase["mode"], reason=phase["reason"],
-        scope_ids=sorted(scope_ids), scope_seconds=_scope_seconds(Path(args.results), count),
+        scope_ids=sorted(scope_ids), scope_seconds=_scope_seconds(Path(args.results), count, run_attempts),
         scope_state=scope_state, full_state=full_state, scope_failure_ids=sorted(early),
         full_failure_ids=sorted(late), scope_miss_ids=sorted(late) if count else [],
     )

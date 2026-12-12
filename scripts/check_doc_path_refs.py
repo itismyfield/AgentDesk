@@ -139,12 +139,12 @@ def _declared_removed(path: str, removed: list[str]) -> bool:
 
 def _check_line_refs(doc, lineno, line, index, findings, seen, removed) -> None:
     """Check `path:N` refs and the bare `:N` refs that continue the last one."""
-    events = [(m.start(), m) for m in LINE_REF_RE.finditer(line)]
-    events += [(m.start(), m) for m in CONT_REF_RE.finditer(line)]
+    events = [(m.start(), True, m) for m in LINE_REF_RE.finditer(line)]
+    events += [(m.start(), False, m) for m in CONT_REF_RE.finditer(line)]
     candidates: list[str] = []
     label = ""
-    for _, match in sorted(events, key=lambda e: e[0]):
-        if match.re is LINE_REF_RE:
+    for _, is_path_ref, match in sorted(events, key=lambda e: e[0]):
+        if is_path_ref:
             seen.add(match.start(1))
             path, first, last = match.group(1), int(match.group(2)), match.group(3)
             candidates, label = [], match.group(0)
@@ -247,9 +247,10 @@ def scan_doc(doc: str, text: str, index: RepoIndex) -> list[Finding]:
         _check_links(doc, lineno, raw, index, findings)
         if links_only:
             continue
-        _check_line_refs(doc, lineno, line, index, findings, seen, removed)
+        if ":" in line or "#L" in line:
+            _check_line_refs(doc, lineno, line, index, findings, seen, removed)
 
-        for match in ANCHORED_RE.finditer(line):
+        for match in ANCHORED_RE.finditer(line) if "/" in line else ():
             token = _clean(match.group(1))
             end = match.start(1) + len(token)
             if match.start(1) in seen or "/" not in token or _marked_removed(line, end):
@@ -269,7 +270,7 @@ def scan_doc(doc: str, text: str, index: RepoIndex) -> list[Finding]:
             if not local and not index.exists(token):
                 findings.append(Finding(doc, lineno, token, "path missing"))
 
-        for match in RUST_PARTIAL_RE.finditer(line):
+        for match in RUST_PARTIAL_RE.finditer(line) if ".rs" in line else ():
             token = match.group(1)
             if match.start(1) in seen or _marked_removed(line, match.end()):
                 continue

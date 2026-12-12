@@ -84,11 +84,15 @@ impl Entry {
     }
 }
 type FileKey = (PathBuf, (u64, u64), Option<String>);
+struct FinalStop {
+    stamp: Stamp,
+    reply: Option<(u64, DateTime<Utc>)>,
+}
 #[derive(Default)]
 struct Ledger {
     entries: HashMap<Source, Entry>,
     continuations: HashMap<FileKey, (u64, DateTime<Utc>)>,
-    final_stops: HashMap<FileKey, u64>,
+    final_stops: HashMap<FileKey, FinalStop>,
     revision: u64,
     starts: HashMap<(String, String), (DateTime<Utc>, Source)>,
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
@@ -106,6 +110,29 @@ fn ledger() -> MutexGuard<'static, Ledger> {
 fn changed(state: &mut Ledger) {
     state.revision += 1;
     CHANGED.notify_all();
+}
+
+pub(super) fn final_stop(
+    path: &Path,
+    nonce: &str,
+    range: &std::ops::Range<u64>,
+    since: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let stamp = Stamp::read(path)?;
+    let key = (path.to_path_buf(), stamp.file, Some(nonce.to_owned()));
+    let state = LEDGER.try_lock().ok()?;
+    let stop = state.final_stops.get(&key)?;
+    let (reply_start, published) = stop.reply?;
+    let legacy = (key.0.clone(), key.1, None);
+    (stop.stamp == stamp
+        && stamp.len == range.end
+        && range.contains(&reply_start)
+        && published >= since
+        && state.published.get(&key) == Some(&published)
+        && !state.continuations.contains_key(&legacy)
+        && !state.unread_continuations.contains(&(key.0, key.2))
+        && !state.unread_continuations.contains(&(legacy.0, None)))
+    .then_some(published)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -253,7 +280,7 @@ fn evidence(
     let final_stop = file
         .as_ref()
         .and_then(|key| state.final_stops.get(key))
-        .copied();
+        .map(|stop| stop.stamp.len);
     let entry = state
         .entries
         .entry(source.clone())
@@ -771,7 +798,28 @@ pub fn note_hook(
         }) {
             state.unread_continuations.remove(&(path.clone(), nonce));
             state.continuations.remove(&key);
-            state.final_stops.insert(key, tail.stamp.len);
+            let reply = published
+                .filter(|at| {
+                    tail.end == End::Reply
+                        && tail.terminal == tail.activity
+                        && tail.native.as_deref() == Some(native)
+                        && *at <= Utc::now()
+                        && context.is_some_and(|ctx| {
+                            crate::services::tui_prompt_dedupe::binding_context::execution_context(
+                                "claude",
+                                &ctx.execution_nonce,
+                            )
+                            .is_ok_and(|canonical| canonical == *ctx)
+                        })
+                })
+                .map(|at| (tail.activity_start, at));
+            state.final_stops.insert(
+                key,
+                FinalStop {
+                    stamp: tail.stamp,
+                    reply,
+                },
+            );
             for (source, entry) in &mut state.entries {
                 if source.path == path
                     && entry

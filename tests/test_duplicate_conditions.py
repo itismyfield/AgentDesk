@@ -12,6 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
+from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -55,6 +56,18 @@ class DuplicateConditionsTests(unittest.TestCase):
             self.assertEqual(list(self.check._run(set())), [])
         self.assertEqual(self.check.scan(self.repo), [])
         self.assertEqual([r["count"] for r in self.check.scan(self.repo, mode="normalized")], [3])
+
+    def test_exact_mode_skips_local_binding_analysis(self):
+        shadowed = self.repeated("x && y.is_some_and(|x| x && y)", 2) + "\n" + self.repeated(
+            "x && y.is_some_and(|z| x && y)", 1)
+        self.write("src/consumer.rs", self.repeated("x && y") + "\n" + shadowed.replace("fn f", "fn g"))
+        with mock.patch.object(self.check, "_bindings", wraps=self.check._bindings) as bindings:
+            exact = self.check.scan(self.repo, mode="exact")
+            self.assertEqual(bindings.call_count, 0)
+            normalized = self.check.scan(self.repo, mode="normalized")
+        self.assertGreater(bindings.call_count, 0)
+        self.assertEqual([(r["count"], r["sites"][0]["expression"]) for r in exact], [(6, "x && y")])
+        self.assertFalse(any("is_some_and" in s["expression"] for r in normalized for s in r["sites"]))
 
     def test_cli_default_is_exact_and_normalized_is_opt_in(self):
         self.scan("""
@@ -301,7 +314,7 @@ class DuplicateConditionsTests(unittest.TestCase):
                 mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self.assertEqual(harness.main(["--check"]), 0)
         self.assertIn("warning `duplicate_conditions`", stderr.getvalue())
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         self.assertIn('if run_check guards "Repeated condition advisory tests"; then\n'
                       '"$PYTHON" -m unittest tests.test_duplicate_conditions\nfi', aggregate)
         self.assertIn('"$PYTHON" scripts/audit_maintainability.py --check', aggregate)

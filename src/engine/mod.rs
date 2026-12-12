@@ -19,7 +19,7 @@ use anyhow::Result;
 use rquickjs::{Context, Function, Persistent, Runtime};
 
 use crate::config::Config;
-use crate::services::engine_runtime::health_port::SlotRowGuard;
+use crate::services::discord::health::health_port::SlotRowGuard;
 
 use hooks::Hook;
 use loader::PolicyStore;

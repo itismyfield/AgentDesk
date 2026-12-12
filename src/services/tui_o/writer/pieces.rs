@@ -2,8 +2,10 @@
 //! split text kept so it can be posted.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
+use super::input_notices::{NoticeOrigin, needs_origin};
 use super::reply_anchor::{Coord, ReplyRef};
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
@@ -14,7 +16,8 @@ use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify
 use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey, UnitKind,
+    CapturedRecord, IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
+    UnitKind,
 };
 use crate::services::tui_turn_state::TuiTurnState;
 
@@ -24,6 +27,7 @@ pub use crate::services::tui_o::store::ledger::exclusion_reason::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceWork {
+    pub tool_card_members: Vec<String>,
     pub unit_key: UnitKey,
     pub index: u32,
     pub payload: String,
@@ -38,6 +42,7 @@ pub struct ImageAttachment {
     pub(super) sha256: String,
     pub(super) bytes: Vec<u8>,
     pub(super) filename: String,
+    pub(super) already_uploaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,19 +69,27 @@ pub(crate) struct OwedWork {
         Option<crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin>,
 }
 
+#[derive(Default)]
+struct UserUploads {
+    turn: Option<String>,
+    hashes: HashSet<String>,
+    calls: HashSet<String>,
+}
+
 pub struct UnitDeriver {
     channel: u64,
     provider: ShadowProvider,
     seals: SealRegistry,
-    cards: Option<ToolCardRun>,
+    pub(super) cards: Option<ToolCardRun>,
     summary: Option<TurnSummaryRun>,
     committed_tool_results: Option<HashSet<String>>,
     output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Origin>,
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
-    classifier_source: Option<SourceId>,
+    source: Option<SourceId>,
     classifier_prompts: HashMap<Option<SourceId>, String>,
+    user_uploads: UserUploads,
 }
 
 impl UnitDeriver {
@@ -96,8 +109,9 @@ impl UnitDeriver {
             output_origin: None,
             notices: super::input_notices::Projection::default(),
             restart: super::restart_end::Projection::default(),
-            classifier_source: None,
+            source: None,
             classifier_prompts: HashMap::new(),
+            user_uploads: UserUploads::default(),
         }
     }
 
@@ -112,6 +126,16 @@ impl UnitDeriver {
     /// Delivery actors opt in; identity and fork-boundary scratch derivation stays unchanged.
     pub fn with_tool_cards(mut self, inputs: ToolCardInputs) -> Self {
         self.cards = Some(ToolCardRun::new(inputs));
+        self
+    }
+
+    pub(super) fn restore_tool_cards(
+        mut self,
+        ledger: &crate::services::tui_o::store::ledger::LedgerState,
+    ) -> Self {
+        if let Some(cards) = &mut self.cards {
+            cards.restore(ledger);
+        }
         self
     }
 
@@ -145,15 +169,26 @@ impl UnitDeriver {
         self.notices.take_evidence()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn derive_scoped(
         &mut self,
         record: &CapturedRecord,
-        source: &crate::services::tui_o::shadow::SourceId,
+        source: &SourceId,
         version: u32,
-        origin: Result<super::input_notices::NoticeOrigin, String>,
+        origin: Result<NoticeOrigin, String>,
         logical_session: impl Fn() -> Option<String>,
     ) -> Vec<Derived> {
-        let mut derived = self.derive_with_session(record, version, logical_session);
+        let derived = self.derive_with_session(record, version, logical_session);
+        self.scope(derived, source, record, origin)
+    }
+
+    fn scope(
+        &mut self,
+        mut derived: Vec<Derived>,
+        source: &SourceId,
+        record: &CapturedRecord,
+        origin: Result<NoticeOrigin, String>,
+    ) -> Vec<Derived> {
         let coord = Coord {
             source: source.clone(),
             range: record.start..record.end,
@@ -167,57 +202,87 @@ impl UnitDeriver {
                 }
             }
         }
-        if self.notices.enabled() {
-            match self
-                .notices
-                .project_record(self.channel, self.provider, source, record, origin)
-            {
-                Ok(Some(mut piece)) => {
-                    // A notice is fenced by the same owner generation as the outputs it precedes.
-                    if let Some(origin) = &self.output_origin {
-                        piece.output_origin = Some(origin.seal(&piece.payload));
-                    }
-                    derived.insert(0, Derived::Piece(piece))
-                }
-                Ok(None) => {}
-                Err(_) => {}
+        if self.notices.enabled()
+            && let Ok(Some(mut piece)) =
+                self.notices
+                    .project_record(self.channel, self.provider, source, record, origin)
+        {
+            if let Some(origin) = &self.output_origin {
+                piece.output_origin = Some(origin.seal(&piece.payload));
             }
+            derived.insert(0, Derived::Piece(piece))
         }
         derived
     }
 
     /// Names the transcript the next records come from; turn summaries stay per transcript.
-    pub(crate) fn enter_source(&mut self, source: &crate::services::tui_o::shadow::SourceId) {
-        if self.provider == ShadowProvider::Claude
-            && self.classifier_source.as_ref() != Some(source)
-        {
-            self.classifier_source = Some(source.clone());
+    pub(crate) fn enter_source(&mut self, source: &SourceId) {
+        if self.source.as_ref() != Some(source) {
+            self.source = Some(source.clone());
+            self.user_uploads = UserUploads::default();
         }
         if let Some(summary) = &mut self.summary {
             summary.enter(&source.path);
         }
     }
 
+    pub(super) fn upload_input_source(&self) -> Option<&SourceId> {
+        self.source
+            .as_ref()
+            .filter(|_| !self.user_uploads.hashes.is_empty())
+    }
+
     pub(super) fn restart_projection(&mut self) -> &mut super::restart_end::Projection {
         &mut self.restart
     }
 
-    pub(super) fn restart_before(
+    pub(super) fn derive_owed(
         &mut self,
-        source: &crate::services::tui_o::shadow::SourceId,
+        (source, key): (&SourceId, &str),
         record: &CapturedRecord,
+        version: u32,
+        notice_origin: impl Fn() -> Result<NoticeOrigin, String>,
     ) -> Vec<Derived> {
-        let binding = crate::services::tui_o::shadow::SourceBinding {
-            channel_id: self.channel,
-            provider: self.provider,
-            source: source.clone(),
+        self.enter_source(source);
+        let mut parsed = self.classify_record(record, IDENTITY_VERSION);
+        let mut ended = self
+            .restart
+            .before(
+                (self.channel, self.provider),
+                (source, key),
+                record,
+                parsed.as_ref().ok(),
+            )
+            .map_or_else(Vec::new, |ended| self.end_projection(&ended));
+        if version != IDENTITY_VERSION
+            && let Ok((value, facts)) = &mut parsed
+        {
+            *facts = classify_with_version(self.provider, value, version);
+        }
+        let origin = self.notices.enabled().then(|| {
+            if needs_origin(record) {
+                notice_origin()
+            } else {
+                Err("input notice candidate absent".into())
+            }
+        });
+        let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
+        let derived = self.derive_parsed(record, version, logical_session, parsed);
+        let derived = match origin {
+            Some(origin) => self.scope(derived, source, record, origin),
+            None => derived,
         };
-        self.restart
-            .before(&binding, record)
-            .map_or_else(Vec::new, |ended| self.end_projection(&ended))
+        if ended.is_empty() {
+            return derived;
+        }
+        ended.extend(derived);
+        ended
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
+        if self.source.as_ref() == Some(&ended.source) {
+            self.user_uploads = UserUploads::default();
+        }
         self.classifier_prompts.remove(&Some(ended.source.clone()));
         self.seals.end_announced(&ended.release);
         let mut out = self
@@ -240,7 +305,7 @@ impl UnitDeriver {
 
     /// Units in record order; a repeated key with the same plan (a fork copy) yields nothing.
     pub fn derive(&mut self, record: &CapturedRecord) -> Vec<Derived> {
-        self.derive_with_version(record, crate::services::tui_o::shadow::IDENTITY_VERSION)
+        self.derive_with_version(record, IDENTITY_VERSION)
     }
 
     pub fn derive_with_version(
@@ -257,11 +322,30 @@ impl UnitDeriver {
         identity_version: u32,
         logical_session: impl Fn() -> Option<String>,
     ) -> Vec<Derived> {
-        if record.line.iter().all(u8::is_ascii_whitespace) {
-            return Vec::new();
-        }
-        let value = match serde_json::from_slice(&record.line) {
-            Ok(value) => value,
+        let parsed = self.classify_record(record, identity_version);
+        self.derive_parsed(record, identity_version, logical_session, parsed)
+    }
+
+    fn classify_record(
+        &self,
+        record: &CapturedRecord,
+        version: u32,
+    ) -> serde_json::Result<(serde_json::Value, Vec<RecordFact>)> {
+        let value = serde_json::from_slice(&record.line)?;
+        let facts = classify_with_version(self.provider, &value, version);
+        Ok((value, facts))
+    }
+
+    fn derive_parsed(
+        &mut self,
+        record: &CapturedRecord,
+        identity_version: u32,
+        logical_session: impl Fn() -> Option<String>,
+        parsed: serde_json::Result<(serde_json::Value, Vec<RecordFact>)>,
+    ) -> Vec<Derived> {
+        let (value, facts) = match parsed {
+            Ok(parsed) => parsed,
+            Err(_) if record.line.iter().all(u8::is_ascii_whitespace) => return Vec::new(),
             Err(error) => {
                 return vec![Derived::Blocked {
                     reason: format!("unparseable record at {}: {error}", record.start),
@@ -271,8 +355,9 @@ impl UnitDeriver {
         if let Some(summary) = &mut self.summary {
             summary.observe(&value);
         }
+        let mut out = Vec::new();
         let mut tools = if let Some(cards) = &mut self.cards {
-            cards.observe(&value);
+            out.extend(cards.observe(&value));
             cards.tools(self.provider, &value).into_iter()
         } else {
             Vec::new().into_iter()
@@ -285,8 +370,16 @@ impl UnitDeriver {
                 }
             }
         }
-        let mut out = self.classifier_notice(&value, identity_version);
-        for fact in classify_with_version(self.provider, &value, identity_version) {
+        out.extend(self.classifier_notice(&value, identity_version));
+        let track_uploads = self.committed_tool_results.is_some()
+            && self.source.as_ref().is_some_and(|source| {
+                self.provider != ShadowProvider::Claude
+                    || (!crate::services::tui_turn_state::claude_sidechain_record(&value)
+                        && value["sessionId"]
+                            .as_str()
+                            .is_none_or(|session| session == source.session_id.as_str()))
+            });
+        for fact in facts {
             match fact {
                 RecordFact::Unit(native_key, kind, content) => {
                     let (channel_id, provider) = (self.channel, self.provider);
@@ -297,6 +390,12 @@ impl UnitDeriver {
                         kind,
                     };
                     let meta = (kind == UnitKind::Tool).then(|| tools.next()).flatten();
+                    if track_uploads
+                        && !self.user_uploads.hashes.is_empty()
+                        && let Some(meta) = &meta
+                    {
+                        self.user_uploads.calls.insert(meta.id.clone());
+                    }
                     let failed = match self.provider {
                         ShadowProvider::Claude => Some(matches!(content, UnitContent::Payload(_))),
                         ShadowProvider::Codex => value
@@ -309,7 +408,8 @@ impl UnitDeriver {
                     };
                     let bodies = (kind == UnitKind::ToolResult)
                         .then(|| images.remove(&unit_key.native_key))
-                        .flatten();
+                        .flatten()
+                        .map(|bodies| (bodies, track_uploads));
                     out.extend(self.unit(
                         unit_key,
                         content,
@@ -335,6 +435,9 @@ impl UnitDeriver {
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)
                 | RecordFact::Idle(..)) => {
+                    if track_uploads {
+                        self.observe_upload_boundary(&boundary, &value);
+                    }
                     if let Some(cards) = &mut self.cards {
                         out.extend(cards.close());
                     }
@@ -366,6 +469,35 @@ impl UnitDeriver {
         out
     }
 
+    fn observe_upload_boundary(&mut self, boundary: &RecordFact, row: &serde_json::Value) {
+        match boundary {
+            RecordFact::TurnStart(turn) => {
+                self.user_uploads = UserUploads {
+                    turn: turn.clone(),
+                    ..UserUploads::default()
+                };
+            }
+            RecordFact::Idle(end)
+                if end.is_none() || self.user_uploads.turn.as_ref() == end.as_ref() =>
+            {
+                self.user_uploads = UserUploads::default();
+            }
+            RecordFact::Prompt(claude, text) => {
+                let user_input = if *claude {
+                    TuiTurnState::claude_prompt_id(row).is_some()
+                } else {
+                    crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt(row)
+                        .is_some()
+                };
+                if user_input {
+                    self.user_uploads.calls.clear();
+                    self.user_uploads.hashes = user_upload_hashes(self.channel, text);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
         use crate::services::provider::ProviderKind;
         use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
@@ -373,7 +505,7 @@ impl UnitDeriver {
         if self.provider != ShadowProvider::Claude {
             return Vec::new();
         }
-        let source = &self.classifier_source;
+        let source = &self.source;
         let session = source.as_ref().map(|source| source.session_id.as_str());
         if crate::services::tui_turn_state::claude_sidechain_record(row)
             || session
@@ -443,11 +575,12 @@ impl UnitDeriver {
         !self.seals.unsealed().is_empty()
     }
 
-    /// Projection buffers must be empty before a fresh-incarnation rebuild drops this deriver.
+    pub(super) fn tool_card_debt(&self) -> usize {
+        self.cards.as_ref().map_or(0, ToolCardRun::projection_debt)
+    }
+
     pub(super) fn has_pending_projection_probe(&self) -> bool {
-        self.cards
-            .as_ref()
-            .is_some_and(|run| run.has_pending_projection_probe())
+        self.tool_card_debt() > 0
             || self
                 .summary
                 .as_ref()
@@ -455,9 +588,7 @@ impl UnitDeriver {
     }
 
     pub(super) fn has_pending_parked_projection(&self, path: &std::path::Path) -> bool {
-        self.cards
-            .as_ref()
-            .is_some_and(|run| run.has_pending_projection_probe())
+        self.tool_card_debt() > 0
             || self
                 .summary
                 .as_ref()
@@ -471,7 +602,7 @@ impl UnitDeriver {
         meta: Option<ToolMeta>,
         failed: Option<bool>,
         identity_version: u32,
-        images: Option<Vec<ImageBody>>,
+        images: Option<(Vec<ImageBody>, bool)>,
     ) -> Vec<Derived> {
         if self.cards.is_some()
             && unit_key.kind == UnitKind::Tool
@@ -516,18 +647,18 @@ impl UnitDeriver {
         if unit_key.kind == UnitKind::ToolResult {
             let reason = TOOL_RESULT_INTERNAL.into();
             let id = unit_key.native_key.clone();
-            out.extend(
-                images
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|body| image_work(&unit_key, body)),
-            );
+            if let Some((bodies, track_uploads)) = images {
+                let uploads = (track_uploads && self.user_uploads.calls.contains(&id))
+                    .then_some(&self.user_uploads.hashes);
+                out.extend(
+                    bodies
+                        .into_iter()
+                        .filter_map(|body| image_work(&unit_key, body, uploads)),
+                );
+            }
             out.push(Derived::Excluded { unit_key, reason });
             if let Some(cards) = &mut self.cards {
-                out.extend(match failed {
-                    Some(failed) => cards.result(&id, failed),
-                    None => cards.result_unknown(&id),
-                });
+                cards.resolve(&id, failed);
             }
             return out;
         }
@@ -547,6 +678,7 @@ impl UnitDeriver {
         let (pieces, labelled) = split_payload(&content, identity_version);
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
+                tool_card_members: Vec::new(),
                 output_origin: None,
                 unit_key: unit_key.clone(),
                 index: u32::try_from(index).unwrap_or(u32::MAX),
@@ -566,7 +698,30 @@ impl UnitDeriver {
     }
 }
 
-fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
+fn user_upload_hashes(channel: u64, prompt: &str) -> HashSet<String> {
+    let channel = channel.to_string();
+    prompt
+        .lines()
+        .filter_map(|line| {
+            let record = line.strip_prefix("[File uploaded] ")?;
+            let mut fields = serde_json::Deserializer::from_str(record).into_iter::<String>();
+            fields.next()?.ok()?;
+            let upload = record.get(fields.byte_offset()..)?.strip_prefix(" → ")?;
+            let (path, size) = upload.strip_suffix(" bytes)")?.rsplit_once(" (")?;
+            size.parse::<u64>().ok()?;
+            crate::services::cluster::attachment_transfer::materialize::uploaded_hash(
+                &channel,
+                Path::new(path),
+            )
+        })
+        .collect()
+}
+
+fn image_work(
+    result: &UnitKey,
+    body: ImageBody,
+    uploads: Option<&HashSet<String>>,
+) -> Option<Derived> {
     let (sha256, media_type, bytes) = match body {
         ImageBody::Inline {
             sha256,
@@ -582,6 +737,7 @@ fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
     let ext = media_type.strip_prefix("image/")?;
     let filename = format!("{}.{ext}", &sha256[..12]);
     let piece = PieceWork {
+        tool_card_members: Vec::new(),
         unit_key: UnitKey {
             native_key: format!("image:{sha256}"),
             kind: UnitKind::ToolImage,
@@ -596,6 +752,7 @@ fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
     Some(Derived::Image(
         piece,
         Arc::new(ImageAttachment {
+            already_uploaded: uploads.is_some_and(|hashes| hashes.contains(&sha256)),
             sha256,
             bytes,
             filename,

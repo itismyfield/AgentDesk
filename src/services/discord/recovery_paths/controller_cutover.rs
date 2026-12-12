@@ -50,7 +50,6 @@
 //! `should_advance_recovery_dispatch_after_relay` is NOT an offset commit and is
 //! left untouched. #3016/#3419 (inflight finalizer reregister) and #3418 D1
 //! (`recovery_text.rs`) are not delivery surfaces and are untouched.
-
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 use std::sync::Arc;
@@ -611,7 +610,8 @@ pub(in crate::services::discord) mod tests {
 
     #[cfg(unix)]
     fn write_generation_marker(tmux_session_name: &str) {
-        let path = crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+        let path =
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = std::path::Path::new(&path).parent() {
             std::fs::create_dir_all(parent).expect("generation parent");
         }

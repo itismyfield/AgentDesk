@@ -6,6 +6,12 @@ use std::io::Write;
 const NS: &str = "native-fixture";
 const FRAME: &str = "한국어 원본 입력";
 
+thread_local! { static DIGESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
+pub(in super::super) fn record_digest(hasher: &blake3::Hasher) {
+    DIGESTED.with(|digested| digested.set(digested.get() + hasher.count()));
+}
+
 fn scratch() -> (crate::config::TestRuntimeRootGuard, tempfile::TempDir) {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");
@@ -532,4 +538,169 @@ fn another_channels_write_keeps_this_channels_view_and_revision() {
     let changed = view(first.ticket.channel_id);
     assert!(!changed.registrations[0].candidate);
     assert_eq!(derived(), derived_before + 1, "only the written item");
+}
+
+#[test]
+fn a_write_and_the_next_channel_view_do_not_reencode_a_large_passive_history() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810001, true);
+    let mut synthetic = f.history.json().unwrap();
+    let registration = synthetic["live"][0]["registration"].clone();
+    synthetic["passive"] = (0..2000)
+        .map(|at| {
+            let mut registration = registration.clone();
+            registration["key"]["attempt"]["nonce"] = json!(format!("passive-{at}"));
+            json!({"registration": registration, "entry": null, "state": "abandoned"})
+        })
+        .collect();
+    let raw = synthetic.to_string();
+    std::fs::write(&path, &raw).unwrap();
+    let history = Registry::at(path);
+    let channel = f.ticket.channel_id;
+    history.native_classification_for_channel(channel).unwrap();
+    history.transaction(|_| Ok(())).unwrap();
+    history.native_classification_for_channel(channel).unwrap();
+
+    DIGESTED.with(|digested| digested.set(0));
+    history.try_native_not_sent(NS, &f.ticket).unwrap();
+    let view = history.native_classification_for_channel(channel).unwrap();
+    assert!(!view.registrations[0].candidate);
+    let digested = DIGESTED.with(std::cell::Cell::get);
+    assert!(
+        digested < raw.len() as u64 / 10,
+        "digested {digested} bytes of a {} byte history",
+        raw.len()
+    );
+}
+
+fn passive_history(path: &Path, f: &Fixture, others: usize) {
+    let mut synthetic = f.history.json().unwrap();
+    let bound = synthetic["live"][0].clone();
+    let registration = bound["registration"].clone();
+    let mut entry = bound;
+    entry.as_object_mut().unwrap().remove("registration");
+    let mut passive: Vec<Value> = (0..others)
+        .map(|at| {
+            let mut other = registration.clone();
+            other["key"]["attempt"]["nonce"] = json!(format!("passive-{at}"));
+            other.as_object_mut().unwrap().remove("native_settlement");
+            json!({"registration": other, "entry": null, "state": "settled"})
+        })
+        .collect();
+    passive.push(json!({"registration": registration, "entry": entry, "state": "retained"}));
+    synthetic["live"] = json!([]);
+    synthetic["passive"] = json!(passive);
+    std::fs::write(path, synthetic.to_string()).unwrap();
+}
+
+#[test]
+fn native_lookups_in_a_7000_entry_passive_history_do_not_scan_every_entry() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810301, true);
+    passive_history(&path, &f, 7000);
+    let history = Registry::at(path);
+    let ticket = &f.ticket;
+    history.ack_native_withdrawal_notice(NS, ticket).unwrap();
+    history.native_settlement(NS, ticket).unwrap();
+
+    let before = super::slots::tests::key_work();
+    for _ in 0..20 {
+        history.native_settlement(NS, ticket).unwrap();
+        history.native_ticket(NS, &ticket.key).unwrap();
+        history.native_boot_record(NS, ticket).unwrap();
+        history.source(NS, &ticket.key).unwrap();
+    }
+    let outcome = Fixture::outcome(Disposition::Executed);
+    assert!(history.record_native_outcome(NS, ticket, &outcome).unwrap());
+    assert_eq!(
+        history.native_settlement(NS, ticket).unwrap().outcome,
+        Some(outcome)
+    );
+    let work = super::slots::tests::key_work() - before;
+    assert!(
+        work < 7000,
+        "82 lookups did {work} key comparisons or hashes"
+    );
+}
+
+type Found<'a> = Option<(&'a Registration, Option<&'a Entry>)>;
+
+fn linear<'a>(state: &'a Snapshot, namespace: &str, key: &Value) -> (Found<'a>, bool) {
+    let same = |r: &Registration| r.namespace == namespace && r.key == *key;
+    let found = (state.live.iter().map(|b| (&b.registration, Some(&b.entry))))
+        .chain(state.planned.iter().map(|r| (r, None)))
+        .chain(
+            (state.passive.iter())
+                .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref()))),
+        )
+        .find(|(r, _)| same(r));
+    let abandoned = state
+        .passive
+        .iter()
+        .any(|p| p.state == collision::ABANDONED && p.registration.as_ref().is_some_and(same));
+    (found, abandoned)
+}
+
+fn assert_indexed_is_linear(state: &Snapshot, probes: &[(String, Value)]) {
+    let address = |found: Found<'_>| {
+        found.map(|(r, e)| (r as *const Registration, e.map(|e| e as *const Entry)))
+    };
+    for (namespace, key) in probes {
+        let (expected, abandoned) = linear(state, namespace, key);
+        let at = format!("{namespace} {key}");
+        assert_eq!(
+            address(state.locate(namespace, key)),
+            address(expected),
+            "{at}"
+        );
+        assert_eq!(state.abandoned(namespace, key), abandoned, "{at}");
+    }
+}
+
+#[test]
+fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810302, true);
+    passive_history(&path, &f, 64);
+    let mut cache = Cache::default();
+    cache.refresh(&path, later(), fstat).unwrap();
+    let state = cache.state_mut().unwrap();
+    let template = state.passive[0].clone();
+    let key_of = |p: &Digested<Passive>| p.registration.as_ref().unwrap().key.clone();
+    let with_key = |key: &Value, state: &str| {
+        let mut passive = template.clone();
+        passive.registration.as_mut().unwrap().key = key.clone();
+        passive.state = state.into();
+        passive
+    };
+    let (mut renamed, mut added) = (key_of(&template), key_of(&template));
+    renamed["attempt"]["nonce"] = json!("renamed");
+    added["attempt"]["nonce"] = json!("added");
+    let mut probes: Vec<(String, Value)> = (state.passive.iter())
+        .map(|p| (NS.to_string(), key_of(p)))
+        .collect();
+    let duplicate = probes[5].1.clone();
+    probes.extend([
+        ("other".into(), key_of(&template)),
+        (NS.into(), renamed.clone()),
+        (NS.into(), added.clone()),
+    ]);
+    assert_indexed_is_linear(state, &probes);
+
+    state.passive.push(with_key(&added, collision::ABANDONED));
+    assert_indexed_is_linear(state, &probes);
+    state.passive.push(with_key(&duplicate, "settled"));
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(3).registration.as_mut().unwrap().key = renamed;
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(5).state = collision::ABANDONED.into();
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(7).registration = None;
+    assert_indexed_is_linear(state, &probes);
+    state.passive.remove(0);
+    state.planned.push(template.registration.clone().unwrap());
+    assert_indexed_is_linear(state, &probes);
 }

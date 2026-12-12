@@ -164,13 +164,22 @@ fn refusing_another_input_keeps_the_unsubmitted_effort_original() {
     }
 }
 
-fn delivered_after_unkeyed_hold(channel: u64) -> Owner {
+fn deliver(owner: &mut Owner, nonce: &str) {
+    let delivered = owner.reserve_unit(attempt(nonce), named).unwrap();
+    let _ = owner.arm(&delivered, 0).unwrap();
+    owner.settle(&delivered, true, 0).unwrap();
+}
+
+#[test]
+fn unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out() {
     use crate::services::claude_tui::owner_input;
+    let _root = TestRuntimeRootGuard::new();
+    let channel = 872_001;
     let _hold = owner_input::force_pre_key_hold_for_test(channel);
-    let mut owner = owner(channel);
-    admit(&mut owner, 1, "held then delivered");
-    let held = owner.reserve_unit(attempt("held"), named).unwrap();
-    let _ = owner.arm(&held, 0).unwrap();
+    let mut live = owner(channel);
+    admit(&mut live, 1, "held then delivered");
+    let held = live.reserve_unit(attempt("held"), named).unwrap();
+    let _ = live.arm(&held, 0).unwrap();
     let (_, proof) = owner_input::capture_scope(
         "claude".into(),
         json!({"host":"none","_attempt":held}),
@@ -180,28 +189,25 @@ fn delivered_after_unkeyed_hold(channel: u64) -> Owner {
         std::sync::Arc::new(|_| Ok(())),
         || owner_input::vetoed("readiness unproven"),
     );
-    owner.hold_not_sent(&held, proof.unwrap(), 0).unwrap();
-    let delivered = owner.reserve_unit(attempt("delivered"), named).unwrap();
-    let _ = owner.arm(&delivered, 0).unwrap();
-    owner.settle(&delivered, true, 0).unwrap();
-    assert!(owner.snapshot.items.is_empty());
-    assert_eq!(owner.snapshot.unkeyed_attempts.len(), 1);
-    owner
-}
+    live.hold_not_sent(&held, proof.unwrap()).unwrap();
+    let mut evidence = live.json().unwrap()["unkeyed_attempts"][0].clone();
+    deliver(&mut live, "delivered");
+    assert!(live.snapshot.items.is_empty());
+    assert!(live.json().unwrap().get("unkeyed_attempts").is_none());
+    drop(live);
 
-#[test]
-fn expired_unkeyed_evidence_leaves_on_the_next_commit_without_a_tick() {
-    let _root = TestRuntimeRootGuard::new();
-    let channel = 872_001;
-    drop(delivered_after_unkeyed_hold(channel));
     let file = path(channel);
     let mut stored: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let at = &mut stored["unkeyed_attempts"][0]["at_ms"];
-    *at = json!(at.as_u64().unwrap() - 86_400_001);
+    evidence["key"]["identity"]["primary"] = json!(1_580_561_472_742_760_553u64);
+    evidence["key"]["identity"]["queued_generation"] = json!(791);
+    evidence["at_ms"] = json!(super::origin::now_ms());
+    stored["unkeyed_attempts"] = json!([evidence]);
     std::fs::write(&file, serde_json::to_string_pretty(&stored).unwrap()).unwrap();
-    let mut owner = owner(channel);
-    admit(&mut owner, 2, "next input");
-    assert!(owner.snapshot.unkeyed_attempts.is_empty());
-    assert!(owner.json().unwrap().get("unkeyed_attempts").is_none());
+    let mut live = owner(channel);
+    admit(&mut live, 2, "next turn");
+    deliver(&mut live, "next");
+    assert!(live.json().unwrap().get("unkeyed_attempts").is_none());
+    let stored = std::fs::read_to_string(&file).unwrap();
+    assert!(!stored.contains("unkeyed_attempts"));
 }

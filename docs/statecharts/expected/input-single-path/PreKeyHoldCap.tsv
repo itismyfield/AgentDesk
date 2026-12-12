@@ -1,0 +1,5 @@
+input-single-path/PreKeyHoldCapAfter.cfg	PreKeyHoldCap	-	-
+input-single-path/PreKeyHoldCapBefore.cfg	PreKeyHoldCap	-	HeldFrontLeaves
+input-single-path/PreKeyHoldCapBootSplit.cfg	PreKeyHoldCap	RetainOnlyAtCap,RetainNotInTurn,RetainAfterRead	-
+input-single-path/PreKeyHoldCapNoRevoke.cfg	PreKeyHoldCap	NoSendAfterRetain	-
+input-single-path/PreKeyHoldCapTurnRuns.cfg	PreKeyHoldCap	ClockCountsOnlyAbnormal,RetainOnlyAtCap	-

@@ -109,6 +109,7 @@ async fn a_retry_debt_below_the_migration_floor_is_excluded_and_never_posted() {
             entry: Box::new(NoticeEntry::MigrationStarted { snapshot }),
         },
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: past.notice_origin.clone(),
             serial: 0,

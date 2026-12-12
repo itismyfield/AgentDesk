@@ -7,7 +7,7 @@ use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
-pub use event::{SessionTranscriptEvent, SessionTranscriptEventKind};
+pub use event::{NO_REPLY_RESULT_STATUS, SessionTranscriptEvent, SessionTranscriptEventKind};
 
 mod channel_clear_boundary;
 pub use channel_clear_boundary::{
@@ -166,15 +166,6 @@ where
         channel_pairs_after_clear_boundary(rows),
     ))
 }
-
-// #4658: frontier-bounded transcript reads for immutable context snapshots.
-//
-// The capture path (scheduled-message context snapshots) freezes a channel's
-// conversation at the last-observed `session_transcripts.id`. It reads the
-// frontier and the frontier-bounded recent pairs on the SAME transaction that
-// inserts the reservation, so the boundary is atomic with respect to concurrent
-// transcript inserts. Rendering/digesting happens in
-// `services::scheduled_messages::context_snapshot`.
 
 const FETCH_CHANNEL_PAIRS_UP_TO_FRONTIER_SQL: &str = "SELECT transcript.user_message,
             transcript.assistant_message,

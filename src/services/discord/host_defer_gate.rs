@@ -1,6 +1,10 @@
 //! Host check for router, idle and resume paths that act on a channel's tmux name, or hold
 //! none: Herdr, unknown or conflicting evidence defers before any kill, clear, evict or release.
 
+use crate::services::session_host::{
+    HostKindMarker, TmuxSourceAuthority, marker_is_tmux, read_host_kind_marker,
+    with_tmux_source_authority,
+};
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 #[cfg(unix)]
@@ -261,20 +265,19 @@ pub struct TmuxMirrorEpoch {
 #[cfg(unix)]
 impl TmuxMirrorEpoch {
     pub fn capture(name: &str) -> Option<Self> {
-        crate::services::tmux_common::with_tmux_source_authority(name, Self::read)
+        with_tmux_source_authority(name, Self::read)
     }
 
-    fn read(authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>) -> Option<Self> {
-        use crate::services::tmux_common::{host_marker, spawn_markers};
+    fn read(authority: &TmuxSourceAuthority<'_>) -> Option<Self> {
+        use crate::services::tmux_common::spawn_markers;
         use crate::services::tui_prompt_dedupe::binding_context::{
             SpawnNonceMarker, observe_spawn_nonce_marker,
         };
         let name = authority.session();
-        let marker = host_marker::read_host_kind_marker(name);
-        let marker_allows_eviction = host_marker::marker_is_tmux(&marker);
+        let marker = read_host_kind_marker(name);
+        let marker_allows_eviction = marker_is_tmux(&marker);
         if crate::services::tui_prompt_dedupe::herdr_listing(name).is_some()
-            || !(marker_allows_eviction
-                || matches!(marker, host_marker::HostKindMarker::Unrecognized(_)))
+            || !(marker_allows_eviction || matches!(marker, HostKindMarker::Unrecognized(_)))
         {
             return None;
         }
@@ -290,17 +293,12 @@ impl TmuxMirrorEpoch {
         })
     }
 
-    pub fn is_current(
-        &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    ) -> bool {
+    pub fn is_current(&self, authority: &TmuxSourceAuthority<'_>) -> bool {
         Self::read(authority).as_ref() == Some(self)
     }
 
     pub fn probe<T>(&self, name: &str, probe: impl FnOnce() -> T) -> Option<T> {
-        crate::services::tmux_common::with_tmux_source_authority(name, |authority| {
-            self.is_current(authority).then(probe)
-        })
+        with_tmux_source_authority(name, |authority| self.is_current(authority).then(probe))
     }
 
     pub fn evict_confirmed_orphan(
@@ -312,9 +310,9 @@ impl TmuxMirrorEpoch {
         channels: (Option<u64>, u64),
         restored_owner: Option<ChannelId>,
     ) -> Option<()> {
-        use crate::services::{tmux_common, tui_prompt_dedupe as dedupe};
+        use crate::services::tui_prompt_dedupe as dedupe;
         let (mirror_channel, loss_channel) = channels;
-        tmux_common::with_tmux_source_authority(name, |authority| {
+        with_tmux_source_authority(name, |authority| {
             if !self.marker_allows_eviction
                 || !self.is_current(authority)
                 || shared.tmux_watchers.has_live_watcher_handle(name)

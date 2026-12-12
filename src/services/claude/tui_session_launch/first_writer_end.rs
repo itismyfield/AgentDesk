@@ -7,9 +7,8 @@ use crate::services::process::{
     ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe, process_group_probe,
 };
 use crate::services::session_host::{
-    HostLiveness, HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
+    self, HostLiveness, HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
-use crate::services::tmux_common;
 use crate::services::tui_o::store::{clear_end, no_channel_store};
 use crate::services::tui_prompt_dedupe::{
     binding_context::{self, SpawnNonceMarker},
@@ -30,7 +29,7 @@ pub(in crate::services::claude) fn presence(
         return host_gate::session_exists(tmux);
     };
     // Hold the pane's source authority across the existing presence observation and its record.
-    tmux_common::try_with_tmux_source_authority(tmux, |_| {
+    session_host::try_with_tmux_source_authority(tmux, |_| {
         let present = host_gate::session_exists(tmux)?;
         if !present
             && crate::services::session_backend::process_session_pid(tmux).is_none()
@@ -116,7 +115,7 @@ impl End {
 
 /// The stop already removed the session. Check absence before the caller erases its markers.
 pub(crate) fn before_missing_cleanup(tmux: &str) {
-    tmux_common::try_with_tmux_source_authority(tmux, |_| {
+    session_host::try_with_tmux_source_authority(tmux, |_| {
         if let Some(end) = capture(tmux, None)
             && session_missing(tmux)
         {
@@ -127,7 +126,7 @@ pub(crate) fn before_missing_cleanup(tmux: &str) {
 
 /// Surround the existing kill, keeping evidence before callers delete the pane's markers.
 pub(crate) fn kill(tmux: &str, close: impl FnOnce() -> bool) -> bool {
-    let old = tmux_common::try_with_tmux_source_authority(tmux, |_| {
+    let old = session_host::try_with_tmux_source_authority(tmux, |_| {
         let end = capture(tmux, None)?;
         Some((end, PaneProcess::capture(tmux)?))
     })
@@ -139,7 +138,7 @@ pub(crate) fn kill(tmux: &str, close: impl FnOnce() -> bool) -> bool {
         while !process.gone() && std::time::Instant::now() < deadline && killed {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        tmux_common::try_with_tmux_source_authority(tmux, |_| {
+        session_host::try_with_tmux_source_authority(tmux, |_| {
             let same = capture(tmux, Some(end.record.channel)).is_some_and(|current| {
                 current.record.binding_seq == end.record.binding_seq
                     && current.record.execution_nonce == end.record.execution_nonce

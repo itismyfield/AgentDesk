@@ -561,6 +561,7 @@ fn episode_evidence(dir: &Path, episode: &Value, provider: &ProviderKind) -> Evi
             evidence.delivery = delivery;
             evidence.replay = replay_row.as_ref().and_then(|row| {
                 replay
+                    .or_else(|| output_replay::Slice::from_row(row, episode, provider))
                     .or(evidence.replay.take())
                     .filter(|slice| slice.matches_row(row))
             });

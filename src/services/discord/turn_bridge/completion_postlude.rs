@@ -89,7 +89,6 @@ pub(super) async fn run_completion_postlude(
     let provider_failure = state.provider_failure;
     let api_friction_reports = state.api_friction_reports;
     let cancelled = state.cancelled;
-    let restart_followup_pending = state.restart_followup_pending;
     let bridge_skip_holder_owns_inflight = state.bridge_skip_holder_owns_inflight;
     let mut completion_guard = state.completion_guard;
     let mut inflight_guard = state.inflight_guard;
@@ -745,17 +744,6 @@ pub(super) async fn run_completion_postlude(
             memory_input_tokens,
             memory_output_tokens,
         });
-    }
-
-    if completion_r3.permits_channel_effects()
-        && let Some(attempt) = restart_followup_pending.as_ref()
-    {
-        (shared_owned.runtime_ports.clear_restart_report)(&provider, channel_id.get(), attempt);
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] ✓ Cleared restart report for channel {} (turn completed normally)",
-            channel_id
-        );
     }
 
     let synthetic_cleanup_owned = ownership

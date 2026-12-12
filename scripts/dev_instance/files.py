@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import uuid
 from pathlib import Path
 
 
-CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "driver_bot_token"})
 LIVE_CREDENTIAL_NAMES = frozenset({"claude_bot_token", "codex_bot_token", "announce_bot_token", "notify_bot_token"})
 AGY_CREDENTIAL_NAMES = frozenset({"antigravity_bot_token", "announce_bot_token", "notify_bot_token"})
 # Optional agy provider key beside the bot tokens; it is never probed on Discord.
 AGY_PROVIDER_CREDENTIAL_NAMES = frozenset({"gemini_api_key"})
 # Each live profile admits exactly one of these credential sets.
 ADMISSION_NAME_SETS = (LIVE_CREDENTIAL_NAMES, AGY_CREDENTIAL_NAMES)
-STORED_CREDENTIAL_NAMES = CREDENTIAL_NAMES | LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
+STORED_CREDENTIAL_NAMES = LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
 LAYOUT_DIRS = (
     "config", "runtime", "data", "logs", "outputs", "policies", "workspaces",
     "credential", "postgres", "postgres/data", "postgres/socket",
@@ -130,7 +130,8 @@ def _socket_witnesses(root, live_sockets):
             path = safe_absolute(value)
             if path == root / "runtime/tmux/socket" and declaration["hosts"]["tmux"]["socket"] != str(path):
                 raise ValueError()
-            if path not in allowed or type(identity) is not tuple or len(identity) != 2 \
+            pane = path.parent == root / "tmp/cc-socks" and re.fullmatch(r"[1-9][0-9]*\.sock", path.name)
+            if (path not in allowed and not pane) or type(identity) is not tuple or len(identity) != 2 \
                     or any(type(item) is not int or item < 0 for item in identity):
                 raise ValueError()
             relative = path.relative_to(root)
@@ -146,22 +147,6 @@ def _socket_witnesses(root, live_sockets):
         return result
     except (OSError, ValueError, TypeError, KeyError):
         raise InstanceError("live socket witness differs from its declaration") from None
-
-
-def _tmux_witness(root):
-    if not safe_absolute(root/'runtime/tmux/socket').exists():
-        return {}
-    parent, name = _open_parent(root, 'runtime/tmux/socket', private=True)
-    try:
-        try:
-            metadata = os.stat(name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            return {}
-        if not stat.S_ISSOCK(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1:
-            raise InstanceError('invalid instance tmux socket')
-        return {str(root/'runtime/tmux/socket'): (metadata.st_dev, metadata.st_ino)}
-    finally:
-        os.close(parent)
 
 
 def credential_alias(root, relative, descriptor, metadata):
@@ -193,7 +178,7 @@ def credential_alias(root, relative, descriptor, metadata):
     return True
 
 
-def validate_tree(root: str | Path, require_credentials: bool = False, live_sockets=None) -> None:
+def validate_tree(root: str | Path, live_sockets=None) -> None:
     root = safe_absolute(root)
     sockets = _socket_witnesses(root, live_sockets)
     descriptor = _open_dir(root)
@@ -201,22 +186,29 @@ def validate_tree(root: str | Path, require_credentials: bool = False, live_sock
         if stat.S_IMODE(os.fstat(descriptor).st_mode) != 0o700:
             raise InstanceError("instance root permissions must be 0700")
         _validate_directory(descriptor, (), sockets, root)
-        if require_credentials:
-            credentials = _open_dir(root / "credential")
-            try:
-                if set(os.listdir(credentials)) != CREDENTIAL_NAMES:
-                    raise InstanceError("all three root credentials are required")
-                values = []
-                for name in sorted(CREDENTIAL_NAMES):
-                    leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=credentials)
-                    with os.fdopen(leaf, "rb") as source:
-                        values.append(_token_bytes(source.read(4098)))
-                if len(set(values)) != 3:
-                    raise InstanceError("credentials must be distinct")
-            finally:
-                os.close(credentials)
     finally:
         os.close(descriptor)
+
+
+def check_profile_credential_names(listed, names) -> None:
+    optional = AGY_PROVIDER_CREDENTIAL_NAMES if names == AGY_CREDENTIAL_NAMES else frozenset()
+    if names not in ADMISSION_NAME_SETS or set(listed) - optional != names:
+        raise InstanceError("explicit live mode requires exactly the profile credentials")
+
+
+def require_profile_credentials(root: str | Path, names) -> None:
+    credentials = _open_dir(safe_absolute(root) / "credential")
+    try:
+        check_profile_credential_names(os.listdir(credentials), names)
+        values = set()
+        for name in names:
+            leaf = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=credentials)
+            with os.fdopen(leaf, "rb") as source:
+                values.add(_token_bytes(source.read(4098)))
+        if len(values) != len(names):
+            raise InstanceError("credentials must be distinct")
+    finally:
+        os.close(credentials)
 
 
 def _validate_directory(descriptor: int, relative: tuple[str, ...], sockets, root) -> None:
@@ -321,11 +313,6 @@ def publish_runtime(root, relative, data, expected_identity=None, live_sockets=N
              or any(type(item) is not int or item < 0 for item in expected_identity))):
         raise InstanceError("invalid bounded runtime publication")
     root = safe_absolute(root)
-    if live_sockets is not None:
-        if type(live_sockets) is not dict:
-            raise InstanceError("invalid live socket witnesses")
-        # Native creates tmux after startup; both owner publications must witness that exact endpoint.
-        live_sockets = {**_tmux_witness(root), **live_sockets}
     validate_tree(root, live_sockets=live_sockets)
     parent, name = _open_parent(root, relative, private=True)
     descriptor = None

@@ -76,8 +76,10 @@ def _sites(path, text, production, *, module=(), exports=None):
         scope, function = metadata[i]
         names = resolve(names, scope, aliases, module=module, exports=exports)
         accessor = names[-1]
-        method = values[max(0, start - 1):start] == ["."]
         rule = accessor if accessor in RULES and accessor != "boot_channels" else None
+        if rule is None and accessor != "channels":
+            continue
+        method = values[max(0, start - 1):start] == ["."]
         if accessor == "channels" and names[-2:-1] == ["BootSessionHosts"]:
             rule = "boot_channels"
         receiver = receiver_start(values, start, matched) if method else start

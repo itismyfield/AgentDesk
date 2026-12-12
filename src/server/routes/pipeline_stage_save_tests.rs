@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{AppState, GetStagesQuery, PutStagesBody, get_stages, put_stages};
-use crate::dispatch::test_support::DispatchPostgresTestDb;
+use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 

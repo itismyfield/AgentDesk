@@ -12,11 +12,11 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 from hashlib import sha256
-import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -27,8 +27,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from audit_maintainability.checks.module_layer_baseline import (  # noqa: E402
-    BASELINE, MAPPING, MEASUREMENT_INPUTS, _edges, _id, _json, _matches_prefix, baseline, load_mapping, project,
-    uncertainty_sources)
+    BASELINE, MAPPING, MEASUREMENT_INPUTS, _edges, _id, _json, _matches_prefix, baseline_from_projection, load_mapping,
+    project, uncertainty_sources)
 from audit_maintainability.checks.module_layer_ratchet import SECTIONS, _path_targets, compare  # noqa: E402
 
 APPROVALS = "scripts/audit_maintainability/layer_approvals"
@@ -163,17 +163,24 @@ def _materialize(repo, sha, destination, paths):
     listing = _git(repo, "ls-tree", "-r", "--name-only", sha, "--", *paths).splitlines()
     if not listing or any(Path(p).name in {"agentdesk.yaml", "launchd.env"} for p in listing):
         raise GateError(f"source of {sha[:10]} is unavailable for measurement")
-    archive = _git(repo, "archive", sha, "--", *sorted({p.split("/", 1)[0] for p in listing}), binary=True)
-    with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-        for entry in source:
-            target = destination / entry.name
-            if not target.resolve().is_relative_to(destination.resolve()):
-                raise GateError("archive escapes its measurement directory")
-            if entry.isfile():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(source.extractfile(entry).read())
-            elif not entry.isdir():
-                raise GateError("measurement requires regular files")
+    roots = sorted({p.split("/", 1)[0] for p in listing})
+    with tempfile.TemporaryFile() as archive:
+        result = subprocess.run(["git", "-C", str(repo), "archive", sha, "--", *roots],
+                                stdout=archive, stderr=subprocess.PIPE)
+        if result.returncode:
+            raise GateError(f"git archive {sha[:10]} failed: {result.stderr!s:.200}")
+        archive.seek(0)
+        with tarfile.open(fileobj=archive, mode="r|") as source:
+            for entry in source:
+                target = destination / entry.name
+                if not target.resolve().is_relative_to(destination.resolve()):
+                    raise GateError("archive escapes its measurement directory")
+                if entry.isfile():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("wb") as copy:
+                        shutil.copyfileobj(source.extractfile(entry), copy)
+                elif not entry.isdir():
+                    raise GateError("measurement requires regular files")
 
 
 def _start_measurement(code, tree, mapping_text, sha, workdir, label):
@@ -193,15 +200,44 @@ def _finish(process, out, label):
     return json.loads(out.read_text("utf-8"))
 
 
+def _batch_object_ids(repo, paths, rev):
+    if not paths:
+        return {}
+    if rev is None:
+        args = ["hash-object", *paths]
+        queries = None
+    else:
+        args = ["cat-file", "--batch-check=%(objectname)"]
+        queries = "".join(f"{rev}:{path}\n" for path in paths)
+    try:
+        result = subprocess.run(["git", "-C", str(repo), *args], input=queries, capture_output=True, text=True)
+    except (OSError, UnicodeError):
+        return None
+    rows = result.stdout.splitlines()
+    if result.returncode or len(rows) != len(paths):
+        return None
+    blobs = {}
+    for path, row in zip(paths, rows):
+        if COMMIT.fullmatch(row) or SHA256.fullmatch(row):
+            blobs[path] = row
+        elif rev is not None and row == f"{rev}:{path} missing":
+            blobs[path] = "missing"
+        else:
+            return None
+    return blobs
+
+
 def code_hash(repo, rev=None):
     """Blob ids of the measuring code at ``rev`` (None: the working tree)."""
-    parts = []
-    for path in MEASURING_CODE:
+    paths = [path for path in MEASURING_CODE if rev is not None or (Path(repo) / path).is_file()]
+    blobs = _batch_object_ids(repo, paths, rev)
+    if blobs is None:
         if rev is None:
-            blob = _git(repo, "hash-object", path, check=False) if (Path(repo) / path).is_file() else "missing"
+            blobs = {path: _git(repo, "hash-object", path, check=False) for path in paths}
         else:
-            blob = _git(repo, "rev-parse", "-q", "--verify", f"{rev}:{path}", check=False) or "missing"
-        parts.append((path, blob))
+            blobs = {path: _git(repo, "rev-parse", "-q", "--verify", f"{rev}:{path}", check=False) or "missing"
+                     for path in paths}
+    parts = [(path, blobs.get(path, "missing")) for path in MEASURING_CODE]
     return sha256(_json(parts).encode()).hexdigest()
 
 
@@ -530,11 +566,11 @@ def _evaluate(repo, env):
         occurrences = []
         graph = analyze(repo, occurrence_projection=occurrences)
         mapping = load_mapping(repo)
-        head = baseline(graph, mapping, head_sha, occurrences)
         projection = project(graph, mapping, occurrences)
+        head = baseline_from_projection(projection, mapping, head_sha)
         head_layers = {r["module"]: r["layer"] for r in projection["classifications"]}
         ranks = mapping.get("layers", {}) if isinstance(mapping.get("layers"), dict) else {}
-        sources = uncertainty_sources(graph, mapping, occurrences)
+        sources = uncertainty_sources(projection)
         if pending:
             base_side = _finish(*pending, "base")
             if cache is not None:

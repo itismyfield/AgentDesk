@@ -2863,7 +2863,7 @@ mod stall_watchdog_auto_heal_tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_long_active_turn",
             "stall watchdog long-active-turn paging tests",
         )
@@ -2997,7 +2997,7 @@ mod stall_watchdog_auto_heal_tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_genuine_stall",
             "stall watchdog genuine-stall paging tests",
         )
@@ -3245,9 +3245,6 @@ mod stall_watchdog_auto_heal_tests {
             )
             .await;
 
-        // Live incumbent on the same tmux session and output path with a fresh
-        // heartbeat: the reattach apply's claim reuses it instead of spawning,
-        // which is what makes the lane answer `HandledWithoutRepair`.
         let watcher_cancel = Arc::new(AtomicBool::new(false));
         shared.tmux_watchers.insert(
             channel,
@@ -3374,13 +3371,9 @@ mod stall_watchdog_auto_heal_tests {
         .expect("the live turn's inflight row must survive the tick");
         assert_eq!(survivor.user_msg_id, user_msg.get());
         assert!(
-            survivor.readopted_from_inflight,
-            "the readoption marker proves the reattach apply really ran on this tick"
+            !survivor.readopted_from_inflight,
+            "a native TUI turn is owned without a legacy reattach"
         );
-        // The mailbox authority the destructive branch would have torn down.
-        // (The runtime `DiscordSession` is deliberately not asserted here: the
-        // reattach apply legitimately re-registers it with the adopted row's
-        // session id.)
         let mailbox = super::super::super::mailbox_snapshot(&shared, channel).await;
         assert_eq!(mailbox.active_user_message_id, Some(user_msg));
         assert!(mailbox.cancel_token.is_some());

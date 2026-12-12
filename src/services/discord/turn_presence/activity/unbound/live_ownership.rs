@@ -5,6 +5,7 @@ use crate::services::discord::shared_state::health_ports::{RuntimeHealth, Unboun
 use crate::services::discord::tmux_watcher_registry::{
     owner_observation_epoch, with_owner_publication,
 };
+use crate::services::session_host::legacy_tmp_session_path;
 
 #[derive(Clone)]
 pub(super) struct Membership {
@@ -96,8 +97,7 @@ fn nonce(name: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(Some(bytes))
     }
     let canonical = marker_path(name, "spawn_nonce");
-    let legacy =
-        std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, "spawn_nonce"));
+    let legacy = std::path::PathBuf::from(legacy_tmp_session_path(name, "spawn_nonce"));
     match std::fs::read(&canonical) {
         Ok(bytes) => present(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && canonical != legacy => {
@@ -119,6 +119,7 @@ impl OwnerInputs {
         epoch: u64,
         names: &[String],
         ports: Arc<LivePorts>,
+        channel: u64,
     ) -> Result<Self, String> {
         let watchers = membership
             .with_current(|| {
@@ -129,7 +130,8 @@ impl OwnerInputs {
             .and_then(std::convert::identity)
             .map_err(rejected)?;
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
-        let evidence = OwnerEvidence::collect(watchers, pool, &membership.snapshot.entries).await?;
+        let evidence =
+            OwnerEvidence::collect(watchers, pool, &membership.snapshot.entries, channel).await?;
         let completed_scheduled =
             completed_scheduled::collect(pool, &evidence.routines, ports.clone()).await;
         let nonces = names
@@ -195,6 +197,13 @@ impl OwnerInputs {
 
     /// Whether every runtime's watcher owner and routine receipt for `name` was read and names no
     /// channel but `target`; a conflicting claim or an unread source leaves the owner unresolved.
+    pub(super) fn routine_thread_running(&self) -> bool {
+        self.evidence
+            .routines
+            .as_ref()
+            .is_ok_and(|routines| routines.thread_running)
+    }
+
     pub(super) fn admits(&self, name: &str, target: u64) -> bool {
         self.admission_guard(name, target).is_ok()
     }
@@ -329,8 +338,12 @@ impl OwnerInputs {
         }
     }
 
-    pub(super) fn nonces_valid<'a>(&self, mut names: impl Iterator<Item = &'a str>) -> bool {
-        names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
+    pub(super) fn recovery_reads_valid<'a>(
+        &self,
+        mut names: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        self.evidence.routines.is_ok()
+            && names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
     }
 }
 

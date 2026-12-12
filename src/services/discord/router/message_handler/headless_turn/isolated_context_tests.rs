@@ -13,7 +13,9 @@ use crate::services::discord::router::message_handler::headless_turn::STARTS_RES
 use crate::services::discord::{SharedData, host_teardown_fixture_test_host};
 use crate::services::provider::ProviderKind;
 use crate::services::routines::agent_executor::RoutineAgentExecutor;
-use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
+use crate::services::routines::execution_mode::{
+    ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
+};
 use crate::services::routines::store::{ClaimedRoutineRun, NewRoutine, RoutineStore};
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
@@ -33,7 +35,7 @@ struct Fixture {
     /// Records every runtime API call, the session status hook among them.
     api: Recorder,
     discord: crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     pool: PgPool,
     shared: Arc<SharedData>,
     registry: Arc<HealthRegistry>,
@@ -501,7 +503,7 @@ async fn attach_routine(
         agent_id: Some("agent8117".into()),
         fallback_agent_id: fallback.map(str::to_string),
         max_retries: Some(retries),
-        script_ref: "nightly.js".into(),
+        script_ref: Some("nightly.js".into()),
         name: "nightly".into(),
         status: None,
         execution_strategy: "fresh".into(),
@@ -513,7 +515,7 @@ async fn attach_routine(
     };
     let definition = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
-        runner: json!({"kind": "quickjs", "script_ref": "nightly.js"}),
+        runner: RunnerSpec::quickjs(&"nightly.js"),
     };
     let definition = headless.then_some(&definition);
     let attached = store

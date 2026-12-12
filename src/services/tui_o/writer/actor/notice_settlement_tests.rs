@@ -275,3 +275,201 @@ async fn waiting_alarm_from_a_held_body_clears_when_the_stalled_body_posts() {
         "no OutputOwed(Queue)"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt() {
+    use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};
+    use crate::services::tui_o::store::ledger::{
+        LocalRetryMark, PieceOutcome, input_notices::RetainedNoticeEvidence,
+    };
+    use crate::services::tui_o::writer::local_retry;
+    use std::sync::atomic::Ordering;
+
+    fn prep(
+        serial: u64,
+        anchor_id: u64,
+        ev: &RetainedNoticeEvidence,
+        local_retry: Option<LocalRetryMark>,
+    ) -> LedgerEntry {
+        LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
+            serial,
+            unit_key: ev.unit_key.clone().unwrap(),
+            piece_index: 0,
+            payload: ev.payload.clone().unwrap(),
+            anchor_id,
+            epoch: 1,
+            local_retry,
+            notice_origin: ev.origin.clone(),
+            reply_to: None,
+        }
+    }
+    fn seed_notice(
+        label: &str,
+        build: impl FnOnce(u64, &RetainedNoticeEvidence) -> Vec<LedgerEntry>,
+    ) -> Case {
+        let c = Case::new(label);
+        let mut actor = c.open();
+        append(&c.path, &row(label, "closed notice input"));
+        actor.read_sources_for_test();
+        let ledger = actor.writer_mut_for_test().store().ledger();
+        let ev = ledger
+            .input_notices()
+            .evidence
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let anchor = ledger.anchor();
+        for entry in build(anchor, &ev) {
+            actor.writer_mut_for_test().record_for_test(entry).unwrap();
+        }
+        c
+    }
+    async fn check_reboot(
+        c: &Case,
+        progress: &crate::services::tui_o::writer::progress::Publisher,
+        overdue: std::time::Duration,
+        reason: &str,
+        expected_posts: usize,
+        label: &str,
+    ) {
+        let health = Arc::new(AlarmHealth::default());
+        let router = Arc::new(AlarmRouter::new(None, None, health.clone()));
+        let alarms = Alarms(Default::default(), Some(router));
+        let mut actor = host(&c.o, c.port.clone(), alarms.clone(), u64::MAX);
+        resume(&mut actor);
+        actor.prepare_notices_for_test(&[]).await;
+        assert!(actor.owed_for_test().is_empty(), "{label}");
+        assert_eq!(actor.progress_for_test().debt, 0, "{label}");
+        assert_eq!(actor.notice_debt_extra_for_test(), 0, "{label}");
+        actor.deliver_owed_for_test(progress).await;
+        actor.observe_waiting_for_test(true);
+        tokio::time::advance(overdue).await;
+        actor.observe_waiting_for_test(true);
+        assert!(actor.waiting_incident_for_test().is_none(), "{label}");
+        assert!(
+            !health
+                .current_at(std::time::Instant::now())
+                .iter()
+                .any(|e| e == reason)
+        );
+        assert!(
+            alarms
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|a| !matches!(a, WriterAlarm::WaitingTooLong { .. }))
+        );
+        assert_eq!(c.notices(), expected_posts, "{label}");
+    }
+
+    let reason = format!("tui_o:waiting_too_long:{CHANNEL}");
+    let overdue = WAIT_LIMIT_FOR_TEST + std::time::Duration::from_secs(1);
+    let progress = crate::services::tui_o::writer::progress::Publisher::new(CHANNEL);
+
+    {
+        let live = Case::new("closed-live-unresolved");
+        live.port.unreadable.store(true, Ordering::SeqCst);
+        let mut actor = live.open();
+        append(&live.path, &row("live-unres", "live unresolved input"));
+        live.run(&mut actor).await;
+        assert!(matches!(
+            actor.writer_mut_for_test().store().ledger().latest_piece(&input_key("live-unres"), 0),
+            Some((_, p)) if matches!(p.outcome, Some(PieceOutcome::Unresolved(_)))
+        ));
+        assert!(actor.owed_for_test().is_empty());
+        assert_eq!(actor.progress_for_test().debt, 0);
+        drop(actor);
+        live.port.unreadable.store(false, Ordering::SeqCst);
+        check_reboot(&live, &progress, overdue, &reason, 1, "live-unresolved").await;
+    }
+    {
+        let c = seed_notice("closed-ambiguous", |a, ev| {
+            vec![
+                prep(0, a, ev, Some(LocalRetryMark::Budget)),
+                LedgerEntry::Ambiguous {
+                    serial: 0,
+                    candidates: vec![1001, 1002],
+                },
+            ]
+        });
+        check_reboot(&c, &progress, overdue, &reason, 0, "closed-ambiguous").await;
+    }
+    {
+        let c = seed_notice("closed-notfound", |a, ev| {
+            vec![
+                prep(0, a, ev, Some(LocalRetryMark::Budget)),
+                LedgerEntry::NotFound { serial: 0 },
+                prep(1, a, ev, Some(LocalRetryMark::Attempt { root_serial: 0 })),
+                LedgerEntry::NotFound { serial: 1 },
+            ]
+        });
+        check_reboot(&c, &progress, overdue, &reason, 0, "closed-notfound").await;
+    }
+    {
+        let retry = seed_notice("notice-notfound-budget-kept", |a, ev| {
+            vec![
+                prep(0, a, ev, Some(LocalRetryMark::Budget)),
+                LedgerEntry::NotFound { serial: 0 },
+            ]
+        });
+        let mut actor = retry.open();
+        actor.prepare_notices_for_test(&[]).await;
+        let pending = local_retry::pending(actor.writer_mut_for_test().store().ledger())
+            .expect("budgeted NotFound keeps local retry");
+        assert!(actor.progress_for_test().debt > 0);
+        assert_eq!(
+            actor
+                .writer_mut_for_test()
+                .retry_local_for_test(pending.due)
+                .await,
+            crate::services::tui_o::writer::deliver::Step::Done
+        );
+        assert_eq!(retry.notices(), 1);
+    }
+    {
+        let body_case = Case::new("body-unresolved-keeps-debt");
+        let mut actor = body_case.open();
+        append(&body_case.path, &body("body-u", "body answer"));
+        actor.read_sources_for_test();
+        let piece = actor
+            .owed_for_test()
+            .iter()
+            .find_map(|item| match item {
+                Derived::Piece(p) if p.unit_key.kind == UnitKind::Body => Some(p.clone()),
+                _ => None,
+            })
+            .expect("body piece derived");
+        let anchor_id = actor.writer_mut_for_test().store().ledger().anchor();
+        for entry in [
+            LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
+                serial: 0,
+                unit_key: piece.unit_key.clone(),
+                piece_index: piece.index,
+                payload: piece.payload.clone(),
+                anchor_id,
+                epoch: 1,
+                local_retry: None,
+                notice_origin: None,
+                reply_to: None,
+            },
+            LedgerEntry::Unresolved {
+                serial: 0,
+                reason: "uncertain body".into(),
+            },
+        ] {
+            actor.writer_mut_for_test().record_for_test(entry).unwrap();
+        }
+        drop(actor);
+        let actor = body_case.open();
+        assert!(
+            actor
+                .owed_for_test()
+                .iter()
+                .any(|item| matches!(item, Derived::Piece(p) if p.unit_key == piece.unit_key))
+        );
+    }
+}

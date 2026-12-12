@@ -3,6 +3,7 @@ use crate::services::tui_o::store::ledger::input_notices::NoticeEvidence;
 
 fn piece(evidence: &NoticeEvidence) -> Derived {
     Derived::Piece(PieceWork {
+        tool_card_members: Vec::new(),
         output_origin: None,
         unit_key: evidence.unit_key.clone().unwrap(),
         index: 0,

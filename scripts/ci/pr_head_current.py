@@ -14,10 +14,14 @@ def pr_head_is_current(repo: str, run: dict) -> bool:
         return False
     if not isinstance(pulls, list) or not pulls:
         return False
+    looked_up = set()
     for pull in pulls:
         number = pull.get("number") if isinstance(pull, dict) else None
         if type(number) is not int or number <= 0:
             return False
+        if number in looked_up:
+            continue
+        looked_up.add(number)
         result = subprocess.run(
             ["gh", "api", f"repos/{repo}/pulls/{number}"],
             check=True, text=True, capture_output=True,

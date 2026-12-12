@@ -1,9 +1,13 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
+
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -32,9 +36,7 @@ class ScriptPythonPolicyTests(unittest.TestCase):
         return fake_python
 
     def test_ci_script_checks_declares_python_311_runtime(self) -> None:
-        script = (REPO_ROOT / "scripts" / "ci-script-checks.sh").read_text(
-            encoding="utf-8"
-        )
+        script = registry_text(REPO_ROOT)
 
         self.assertIn('PYTHON="${PYTHON:-python3}"', script)
         self.assertIn("AgentDesk script checks require Python 3.11+", script)
@@ -133,6 +135,43 @@ class ScriptPythonPolicyTests(unittest.TestCase):
         )
         self.assertIn("requires Python 3.11+", source)
         self.assertIn("for stdlib tomllib", source)
+
+    def test_o_shadow_scan_enumerates_rust_tokens_once(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        try:
+            import check_o_shadow_write_zero as checker
+        finally:
+            sys.path.remove(str(REPO_ROOT / "scripts"))
+        source = (
+            "fn f() {\n"
+            '    let s = "mailbox /* not a comment";\n'
+            "    // std::fs::write only in a comment\n"
+            "    /* multi\n"
+            "       line */ let _ = std::fs::write(p, b);\n"
+            "    let c = '\"';\n"
+            "}\n"
+        )
+        enumerations = []
+        token = checker.TOKEN
+
+        class CountingToken:
+            def __getattr__(self, method):
+                enumerations.append(method)
+                return getattr(token, method)
+
+        with mock.patch.object(checker, "TOKEN", CountingToken()):
+            hits = checker.scan_text(
+                "case.rs", source, f"{checker.SHADOW_MODULE}::case", False
+            )
+
+        self.assertEqual(len(enumerations), 1, enumerations)
+        self.assertEqual(
+            hits,
+            [
+                'case.rs:2: relay state: let s = "mailbox /* not a comment";',
+                "case.rs:5: effect-capable path: std::fs::write",
+            ],
+        )
 
 
 if __name__ == "__main__":

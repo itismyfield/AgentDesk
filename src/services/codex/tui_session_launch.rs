@@ -602,12 +602,7 @@ mod tests {
                         )
                         .is_err()
                     );
-                    assert!(
-                        !PathBuf::from(crate::services::tmux_common::session_temp_path(
-                            &tmux, "sh"
-                        ))
-                        .exists()
-                    );
+                    assert!(!PathBuf::from(session_host::session_temp_path(&tmux, "sh")).exists());
                 }
             },
         );
@@ -978,11 +973,8 @@ mod tests {
             assert_eq!(result.err(), Some(format!("CodexTuiNotAttempted:{reason}")));
             assert!(!std::path::Path::new(&tmux_owner_path("source-mode-held")).exists());
             assert!(
-                !std::path::Path::new(&crate::services::tmux_common::session_temp_path(
-                    "source-mode-held",
-                    "sh"
-                ))
-                .exists()
+                !std::path::Path::new(&session_host::session_temp_path("source-mode-held", "sh"))
+                    .exists()
             );
             assert!(!root.path().join("runtime/binding_contexts").exists());
         }
@@ -1044,7 +1036,7 @@ mod tests {
         );
         assert_eq!(refused.err().as_deref(), Some(HERDR_NOT_ADMITTED));
         assert!(!std::path::Path::new(&tmux_owner_path(tmux)).exists());
-        let script = crate::services::tmux_common::session_temp_path(tmux, "sh");
+        let script = session_host::session_temp_path(tmux, "sh");
         assert!(!std::path::Path::new(&script).exists());
         assert!(!root.path().join("tmux.calls").exists());
     }

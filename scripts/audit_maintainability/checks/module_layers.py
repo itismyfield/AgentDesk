@@ -425,14 +425,14 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
     manifest = repo / "Cargo.toml"
     root_package = (manifest, {})
     try:
-        packages = {path.parent.resolve(): (path, cargo) for path, cargo in workspace_packages(repo)}
-        library_packages = {lib.resolve(): path.parent.resolve() for path, lib in workspace_lib_roots(repo).values()}
+        root_cargo = tomllib.loads(manifest.read_text("utf-8")) if manifest.is_file() else {}
+        listed = workspace_packages(repo, root_cargo)
+        library_roots = workspace_lib_roots(repo, listed)
+        packages = {path.parent.resolve(): (path, cargo) for path, cargo in listed}
+        library_packages = {lib.resolve(): path.parent.resolve() for path, lib in library_roots.values()}
         libraries = {package: lib.relative_to(repo_path).as_posix() for lib, package in library_packages.items()}
-        roots = crate_roots(repo)
-        if repo_path in packages:
-            root_package = packages[repo_path]
-        elif manifest.is_file():
-            root_package = (manifest, tomllib.loads(manifest.read_text("utf-8")))
+        roots = crate_roots(repo, listed, library_roots)
+        root_package = (manifest, root_cargo)
     except (OSError, UnicodeError, ValueError) as exc:
         coverage["read_failures"].append(f"Cargo.toml: {exc}")
         packages, library_packages, libraries, roots = {}, {}, {}, []

@@ -1,8 +1,8 @@
 //! A fresh admission's delivery hold and immutable launch proof share the adoption lock.
 
 use super::*;
-use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
+use crate::services::{session_host, tui_o::shadow::SourceId};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug)]
@@ -52,12 +52,12 @@ impl FirstProof {
         &self,
         action: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
-        use crate::services::{tmux_common as tc, tui_prompt_dedupe as dedupe};
-        tc::with_tmux_source_authority(&self.context.tmux_session, |authority| {
+        use crate::services::tui_prompt_dedupe as dedupe;
+        session_host::with_tmux_source_authority(&self.context.tmux_session, |authority| {
             let nonce = binding_context::observe_spawn_nonce_marker(authority.session());
             if nonce
                 != binding_context::SpawnNonceMarker::Known(self.context.execution_nonce.clone())
-                || self.context.owner_runtime_root != tc::current_tmux_owner_marker()
+                || self.context.owner_runtime_root != session_host::current_tmux_owner_marker()
                 || binding_context::execution_context("codex", &self.context.execution_nonce)?
                     != self.context
             {

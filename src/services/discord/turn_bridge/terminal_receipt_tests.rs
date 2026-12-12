@@ -241,7 +241,7 @@ async fn each_real_ending_commits_its_receipt_before_the_row_goes_pg() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (n, (ending, outcome)) in [
         (Ending::Answer, "completed"),
@@ -310,7 +310,7 @@ async fn a_blocked_commit_keeps_the_row_marked_until_admission_records_it_pg() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_340_530;
     let message = 7_340_000_000 + channel % 1_000;

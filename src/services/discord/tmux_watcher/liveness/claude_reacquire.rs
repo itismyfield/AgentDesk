@@ -7,7 +7,7 @@ use crate::services::discord::{
     live_bridge,
     session_transition::SessionTransitionLease,
 };
-use crate::services::tmux_common::{TmuxSourceAuthority, try_with_tmux_source_authority};
+use crate::services::session_host::{TmuxSourceAuthority, try_with_tmux_source_authority};
 use crate::services::tui_o::turn_mode::transcript_turns;
 use poise::serenity_prelude::MessageId;
 use std::ops::Range;

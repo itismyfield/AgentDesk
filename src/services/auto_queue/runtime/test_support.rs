@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use sqlx::PgPool;
 
-use crate::services::engine_runtime::health_port::SlotResetOutcome;
+use crate::services::discord::health::health_port::SlotResetOutcome;
 
 /// Each spawned slot-thread runtime clear, in order, for the tests that wait on it.
 static RUNTIME_CLEARS: Mutex<Vec<(u64, SlotResetOutcome)>> = Mutex::new(Vec::new());

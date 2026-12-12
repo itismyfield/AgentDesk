@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::{eligibility::*, schedules::pending_schedule};
 use crate::{
     config::{RuntimeSettingsConfig, TestRuntimeRootGuard},
-    db::{auto_queue::test_support::TestPostgresDb, transcript_rotation_requests},
+    db::{test_postgres_db::TestPostgresDb, transcript_rotation_requests},
     services::{
         tui_o::{channel_policy::Adoption, writer::actor::Undelivered},
         turn_orchestrator::queued_head::{

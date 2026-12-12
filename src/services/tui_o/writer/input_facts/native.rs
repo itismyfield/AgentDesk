@@ -21,7 +21,7 @@ pub(crate) use receipt::MembershipReceipt;
 
 /// What one record says about the queue.
 pub enum QueueRecord {
-    Enqueue(String),
+    Enqueue(Option<String>),
     /// Removed without running (`remove` other than mid-turn absorption).
     Withdraw(String),
     /// Handed to another agent (`remove`, `delivered_to_agent`); Claude writes no dequeue for it.
@@ -44,7 +44,7 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
     let text = |key: &str| value.get(key).and_then(body);
     match value["type"].as_str()? {
         "queue-operation" => match value["operation"].as_str()? {
-            "enqueue" => Some(QueueRecord::Enqueue(text("content")?)),
+            "enqueue" => Some(QueueRecord::Enqueue(text("content"))),
             "remove" if value["reason"] == "absorbed_mid_turn" => {
                 Some(QueueRecord::Absorbed(text("content")?))
             }
@@ -514,7 +514,9 @@ mod projection {
             }
             let queued = (!strict).then(|| super::classify(&value)).flatten();
             let event = queued.map(|event| match event {
-                QueueRecord::Enqueue(b) => Event::Enqueue(frame_hashes(&b)),
+                QueueRecord::Enqueue(b) => {
+                    Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
+                }
                 QueueRecord::Withdraw(b) => Event::Withdraw(frame_hashes(&b)),
                 QueueRecord::Delivered(b) => Event::Delivered(frame_hashes(&b)),
                 QueueRecord::WithdrawAll => Event::WithdrawAll,

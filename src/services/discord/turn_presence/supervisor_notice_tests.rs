@@ -31,6 +31,32 @@ async fn constant_unknown_is_successfully_noticed_once_through_3661_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn open_without_progress_notice_explains_next_step() {
+    let channel = 6_218_704;
+    let _confirmed = TestConfirmation::new(channel);
+    let observed = Observed {
+        activity: Activity::Unknown,
+        reason: "open_without_progress",
+    };
+    let fake = Fake::new(&[channel], observed);
+    *lock(&fake.head) = Some(7);
+    let run = supervise(&fake);
+    wait(3661).await;
+    assert_eq!(status(channel).unwrap()["reason"], "open_without_progress");
+    run.abort();
+
+    let notices = fake.notices();
+    assert_eq!(notices.len(), 1);
+    let notice = notices[0].1.strip_prefix("-# ⚠️ ").unwrap();
+    let (time, message) = notice.split_once(' ').unwrap();
+    assert!(chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok());
+    assert_eq!(
+        message,
+        "답변이 끝났는지 확인하지 못해 진행 표시를 멈췄어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요."
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn recovered_unknown_can_notice_again_before_half_an_hour() {
     let channel = 6_218_702;
     let _confirmed = TestConfirmation::new(channel);

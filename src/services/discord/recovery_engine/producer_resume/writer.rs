@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::provider::CancelToken;
+use crate::services::{provider::CancelToken, session_host};
 use std::io::Write;
 use std::sync::mpsc;
 
@@ -47,24 +47,29 @@ fn guarded<T>(
             if !context.pin.matches_state(&state) {
                 return Err("episode_changed".into());
             }
-            if let Some(result) = tc::try_with_tmux_source_authority(&context.tmux, |authority| {
-                if !context.authority(authority) || !context.current() {
-                    return Err("source_or_owner_changed".into());
-                }
-                let generation = context
-                    .reservation
-                    .0
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                if *generation != context.reservation.1 {
-                    return Err("producer_superseded".into());
-                }
-                let _reset = context
-                    .shared
-                    .acquire_relay_frontier_mutation_for_incarnation(context.channel, context.reset)
-                    .ok_or("relay_reset_changed")?;
-                action()
-            }) {
+            if let Some(result) =
+                session_host::try_with_tmux_source_authority(&context.tmux, |authority| {
+                    if !context.authority(authority) || !context.current() {
+                        return Err("source_or_owner_changed".into());
+                    }
+                    let generation = context
+                        .reservation
+                        .0
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if *generation != context.reservation.1 {
+                        return Err("producer_superseded".into());
+                    }
+                    let _reset = context
+                        .shared
+                        .acquire_relay_frontier_mutation_for_incarnation(
+                            context.channel,
+                            context.reset,
+                        )
+                        .ok_or("relay_reset_changed")?;
+                    action()
+                })
+            {
                 return result;
             }
         }

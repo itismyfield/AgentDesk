@@ -1,7 +1,7 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, http_force};
+use crate::db::test_postgres_db::TestPostgresDb;
 
 fn fixture(channel: &str) -> HostedOwner {
     let mut owner = owner(channel);

@@ -54,7 +54,10 @@ def _starts_item(tokens, index):
 def _macro_or_feature(path, chains):
     if any("feature" in cfg for chain in chains for cfg in chain):
         return True
-    tokens = rust_test_sources.rust_tokens(path.read_text(encoding="utf-8"), extended=True)
+    text = path.read_text(encoding="utf-8")
+    if not any(marker in text for marker in ("!", "macro", "feature")):
+        return False
+    tokens = rust_test_sources.rust_tokens(text, extended=True)
     depth, modules = 0, {0}
     for index, token in enumerate(tokens):
         if token.kind == "ident":

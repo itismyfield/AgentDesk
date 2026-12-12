@@ -472,7 +472,7 @@ pub fn review_tuning_guidance_path() -> std::path::PathBuf {
 #[cfg(test)]
 mod retention_pg_tests {
     use super::aggregate_review_tuning_core_pg;
-    use crate::dispatch::test_support::DispatchPostgresTestDb;
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 
     type Totals = (i64, i64, i64, i64, i64, usize);
 

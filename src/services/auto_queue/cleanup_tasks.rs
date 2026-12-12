@@ -125,7 +125,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use super::AutoQueueLogContext;
 use super::cancel_run::{SlotCleanupResult, clear_sessions_for_dispatches_pg};
 use crate::dispatch::CancelTransitionMeta;
-use crate::services::engine_runtime::health_port::{SlotRowGuard, SlotRuntimeHealth};
+use crate::services::discord::health::health_port::{SlotRowGuard, SlotRuntimeHealth};
 
 /// A slot this task released (or found already released) and therefore still
 /// owes a slot-thread clear for.

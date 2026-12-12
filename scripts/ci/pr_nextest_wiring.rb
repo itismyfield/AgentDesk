@@ -27,7 +27,7 @@ module PrNextestWiring
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   CACHE_LOOKUP_SHA = "8bbee47aaee85b170569b2ebf668143cd114f662c48ddfa0190fe269f19ba629"
-  MAIN_REUSE_JOB_SHA = "80d6ac7739dd788735ece5e86748acf96e149d37282f793bee59ab0dccdf1658"
+  MAIN_REUSE_JOB_SHA = "fdeac8e61ba47ead138b862714df1b3f1160416341005aaba9289e7b05b7bb1c"
 
   def self.proof_upload
     {
@@ -43,7 +43,7 @@ module PrNextestWiring
   end
 
   MAIN_JOB_SHA = {
-    "rust_build" => "e6a1f191fbd2c5c6cc2bf421a77551e610a15ef6bc0e0bac7886562a4c4fea0b",
+    "rust_build" => "75f220aec46bad90b51ea6cfe12c480f3caf4b68fa8d938cd10c5ff22db1ee4c",
     "rust_tests" => "be5533f7c9b5f4a723ca3bdbfdcdeeaa4a4d87ff75105267b8429a202b4a8355",
     "test_evidence" => "e33db54573815b05b6fb731bf1dfe8331bb74f318c062d5bdbd87161d8955c77",
   }.freeze

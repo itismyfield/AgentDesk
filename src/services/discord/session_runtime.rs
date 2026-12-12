@@ -36,8 +36,8 @@ pub use self::worktree::{
 };
 use self::worktree::{is_managed_worktree_path, sync_inflight_worktree_context};
 
-use crate::services::engine_runtime::session::EngineSession;
-pub use crate::services::engine_runtime::session::EngineSession as DiscordSession;
+use crate::services::discord::health::state::session::EngineSession;
+pub use crate::services::discord::health::state::session::EngineSession as DiscordSession;
 
 /// Return the usable path, or log and clear the stale path and worktree.
 pub fn validated_path(
@@ -388,8 +388,14 @@ pub async fn bootstrap_thread_session(
     http: &Arc<serenity::http::Http>,
     cache: Option<&Arc<serenity::cache::Cache>>,
 ) -> bool {
-    // A Herdr-configured thread gets no tmux-side session, worktree or inflight context here.
-    if crate::config::session_hosts::herdr_endpoint(thread_channel_id.get()).is_some() {
+    if !crate::services::session_host::host_decision::admits_thread_bootstrap(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        &shared.provider,
+        thread_channel_id.get(),
+    )
+    .await
+    {
         return false;
     }
     let (thread_title, cat_name) = resolve_channel_category(http, cache, thread_channel_id).await;
@@ -647,7 +653,7 @@ mod worktree_reuse_channel_isolation_tests {
     //! #3216 extends this with the safe legacy NULL-channel_id fallback (GAP 1)
     //! and the live-tmux recovery-cwd reconcile policy (GAP 2).
     use super::{restore_session_cwd_from_db, restore_thread_worktree_path_from_db};
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::adk_session::build_namespaced_session_key;
     use crate::services::provider::ProviderKind;
 
@@ -1126,7 +1132,7 @@ mod engine_session_value_tests {
     fn clone_preserves_all_session_values_and_both_upload_formats() {
         let session = session_value();
         let cloned = session.clone();
-        let canonical: &crate::services::engine_runtime::session::EngineSession = &cloned;
+        let canonical: &crate::services::discord::health::state::session::EngineSession = &cloned;
         assert_eq!(canonical.session_id, session.session_id);
         assert_eq!(
             canonical.memento_context_loaded,

@@ -71,7 +71,7 @@ SPEC.loader.exec_module(common)
 
 
 def load_expectations(root):
-    rows = common.read_expected(root / 'expected.tsv')
+    rows = common.read_expected(root / common.EXPECTED_DIR)
     # admission/ is its own model; this adapter owns only the top-level lease configs.
     scoped = {cfg: value for cfg, value in rows.items()
               if cfg.startswith('e2e-run-lease/') and cfg.count('/') == 1}

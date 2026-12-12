@@ -9,6 +9,7 @@ use crate::services::discord::{
     inflight::{CodexRange, InflightTurnIdentity, RelayOwnerKind, load_inflight_state_read_only},
     outbound::{self, delivery_record as dr},
 };
+use crate::services::session_host::with_tmux_source_authority;
 use crate::services::tui_o::cutover::{BodySend, BodySite, IdentityError, claim_then_send_at};
 
 /// Settle a receipt or preserve detached output before any publish-only phase.
@@ -736,16 +737,13 @@ pub(super) async fn resume_with_gateway(
             channel,
         )
     {
-        crate::services::tmux_common::with_tmux_source_authority(
-            &admitted.source.tmux_session_name,
-            |authority| {
-                if admitted.source_receipt_is_live(authority) {
-                    dr::record_historical_pinned_delivery(&admitted.source, *message_id)
-                } else {
-                    Ok(())
-                }
-            },
-        )?;
+        with_tmux_source_authority(&admitted.source.tmux_session_name, |authority| {
+            if admitted.source_receipt_is_live(authority) {
+                dr::record_historical_pinned_delivery(&admitted.source, *message_id)
+            } else {
+                Ok(())
+            }
+        })?;
     }
     drop(held_lease);
     if snapshot.cancelled {

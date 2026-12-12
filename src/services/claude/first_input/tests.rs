@@ -4,6 +4,7 @@ use crate::services::claude_tui::input::submission::tests::{frame_renderer, scre
 use crate::services::discord::health::v2_cold_bootstrap;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 
 #[test]
@@ -20,12 +21,12 @@ fn cold_claude_submit_returns_before_missing_source_and_keeps_payload_once() {
         .build()
         .unwrap();
     let nonce = "00112233445566778899aabbccddee02";
-    let owner_root = crate::services::tmux_common::current_tmux_owner_marker();
+    let owner_root = session_host::current_tmux_owner_marker();
     let context:crate::services::tui_prompt_dedupe::binding_context::BindingContext=serde_json::from_value(serde_json::json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":nonce,"tmux_session":name,"channel_id":727395,"owner_runtime_root":owner_root,"host":"scope-test","expected_native_session_id":null,"launch_mode":"fresh","provider_root":f.root.path()})).unwrap();
     let _prepared =
         crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(context)
             .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    let marker = session_host::session_temp_path(name, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, nonce).unwrap();
     let _entered = runtime.enter();
@@ -84,7 +85,7 @@ fn owned_first_prompt_keeps_its_ticket_for_the_observer() {
     let prompt = "owned first prompt";
     frame_renderer(&f, name, prompt, &screen(""), &screen(prompt), &screen(""));
     let nonce = "00112233445566778899aabbccddee03";
-    let owner_root = crate::services::tmux_common::current_tmux_owner_marker();
+    let owner_root = session_host::current_tmux_owner_marker();
     let context: crate::services::tui_prompt_dedupe::binding_context::BindingContext =
         serde_json::from_value(serde_json::json!({"schema":1,"provider":"claude",
             "created_at":chrono::Utc::now(),"execution_nonce":nonce,"tmux_session":name,
@@ -94,7 +95,7 @@ fn owned_first_prompt_keeps_its_ticket_for_the_observer() {
     let _prepared =
         crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(context)
             .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    let marker = session_host::session_temp_path(name, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, nonce).unwrap();
     let transcript = f.root.path().join("project/owned-sid.jsonl");
@@ -137,7 +138,7 @@ fn b1_owned_launch_passes_writer_source_across_the_owner_callback() {
         &screen(""),
     );
     let nonce = "00112233445566778899aabbccddee12";
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let root = session_host::current_tmux_owner_marker();
     let context = serde_json::json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),
         "execution_nonce":nonce,"tmux_session":name,"channel_id":7212801,"owner_runtime_root":root,
         "host":"owned-source-test","expected_native_session_id":null,"launch_mode":"fresh","provider_root":fixture.root.path()});
@@ -145,7 +146,7 @@ fn b1_owned_launch_passes_writer_source_across_the_owner_callback() {
         serde_json::from_value(context).unwrap(),
     )
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    let marker = session_host::session_temp_path(name, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, nonce).unwrap();
     let path = fixture.root.path().join("project/owned-sid.jsonl");

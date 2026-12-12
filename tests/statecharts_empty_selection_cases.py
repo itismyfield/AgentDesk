@@ -1,7 +1,9 @@
 """Empty-selection fixtures shared by the TLC check and aggregation CLI tests."""
 
 import json
+from collections import Counter
 from contextlib import nullcontext
+from pathlib import Path
 from unittest import mock
 
 
@@ -18,7 +20,9 @@ def empty_reports(test, count, name="reports"):
 
 def assert_documentation_coverage_skip(test) -> None:
     reports = empty_reports(test, 4)
-    rc, out, err, checked = test.run_main("--aggregate-reports", str(reports), "--shard-count", "4")
+    with mock.patch.object(Path, "rglob", autospec=True, side_effect=Path.rglob) as rglob:
+        rc, out, err, checked = test.run_main("--aggregate-reports", str(reports), "--shard-count", "4")
+    test.assertEqual(rglob.call_args_list.count(mock.call(test.root.resolve(), "*.cfg")), 1)
     test.assertEqual((rc, err), (0, ""))
     test.assertIn("NO_TARGETS(skip)", out)
     test.assertNotIn("PASS", out)
@@ -63,7 +67,7 @@ def assert_documentation_skip(test) -> None:
         for args in ((), aggregate):
             rc, out, err, _ = test.run_main(*args)
             test.assertEqual(rc, 1)
-            test.assertIn("M.cfg: listed in expected.tsv but the file is gone", err)
+            test.assertIn("M.cfg: listed in expectations but the file is gone", err)
             test.assertNotIn("NO_TARGETS(skip)", out + err)
     finally:
         missing.write_bytes(original)
@@ -76,7 +80,7 @@ def assert_documentation_skip(test) -> None:
 
 
 def assert_non_model_paths_skip(test) -> None:
-    fixture_path = "tests/fixtures/list_merge/delete-modify/ours/expected.tsv"
+    fixture_path = "tests/fixtures/statecharts/expected/M.tsv"
     fixture = test.repo / fixture_path
     fixture.parent.mkdir(parents=True)
     fixture.write_text("original\n", encoding="utf-8")
@@ -107,7 +111,7 @@ def assert_model_change_failures(test, tlc) -> None:
     cases = {
         "Unselected.tla": "---- MODULE Unselected ----\n====\n",
         "M.cfg": "INIT Init\nNEXT Next\n\\* Changed config\n",
-        "expected.tsv": test.expected.read_text() + "# Changed comment\n",
+        test.expected.relative_to(test.root).as_posix(): test.expected.read_text() + "# Changed comment\n",
     }
     for name, content in cases.items():
         with test.subTest(path=name):
@@ -129,10 +133,31 @@ def assert_model_change_failures(test, tlc) -> None:
 def assert_empty_full_fallback(test) -> None:
     for path in test.root.glob("*.cfg"):
         path.unlink()
-    test.expected.write_text("", encoding="utf-8")
+    test.expected.unlink()
+    test.other_expected.unlink()
     rc, out, err, checked = test.run_main()
     test.assertEqual(rc, 1)
     test.assertIn("FULL_FALLBACK", err)
     test.assertIn("FAIL NO_TARGETS:", err)
     test.assertNotRegex(out + err, r"(?m)^NO_TARGETS")
     checked.assert_not_called()
+
+
+def assert_partial_report(test, tlc, report, check) -> None:
+    calls = []
+    original_problems = tlc.Result.problems
+
+    def problems(result):
+        calls.append(result.cfg)
+        return original_problems(result)
+
+    with mock.patch.object(tlc.Result, "problems", problems):
+        try:
+            test.run_main("--jobs", "3", "--report-json", str(report), checked=check)
+        except KeyboardInterrupt:
+            snapshot = json.loads(report.read_text())
+            test.assertEqual([row["cfg"] for row in snapshot["results"]], ["M0001.cfg", "M0002.cfg"])
+            test.assertEqual(snapshot["pending"], ["M0000.cfg"])
+            test.assertEqual(snapshot["problems"], ["M0001.cfg: New: newly broken (not in expectations)"])
+            test.assertEqual(Counter(calls), {"M0001.cfg": 1, "M0002.cfg": 1})
+            raise

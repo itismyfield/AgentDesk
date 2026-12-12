@@ -15,6 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 P = PROGRESS = importlib.import_module("giant_file_progress")
+C = importlib.import_module("audit_maintainability.common")
 G = P.inventory
 META_ROOT = ("shrink", "team", "2026-08-31", "#4712", "")
 
@@ -325,6 +326,39 @@ class GiantRealSnapshotTest(unittest.TestCase):
             else:
                 self.assertIn("WARNING:", err)
 
+    def test_real_snapshot_archive_spools_tar_and_rejects_symlink(self):
+        runs = []
+        real_run = P.subprocess.run
+
+        def recording_run(*args, **kwargs):
+            result = real_run(*args, **kwargs)
+            runs.append((args[0], kwargs, result))
+            return result
+
+        snapshot = Path(self.temp.name) / "snapshot"
+        snapshot.mkdir()
+        with mock.patch.object(P.subprocess, "run", side_effect=recording_run):
+            P.archive(self.base, snapshot)
+        archive_runs = [(kwargs, result) for command, kwargs, result in runs if "archive" in command]
+        self.assertEqual(len(archive_runs), 1)
+        kwargs, result = archive_runs[0]
+        self.assertFalse(kwargs.get("capture_output"))
+        self.assertIsNone(result.stdout)
+        expected = sorted(self.git("ls-tree", "-r", "--name-only", self.base).splitlines())
+        extracted = sorted(path.relative_to(snapshot).as_posix()
+                           for path in snapshot.rglob("*") if path.is_file())
+        self.assertEqual(extracted, expected)
+        self.assertEqual((snapshot / "src/fixture.rs").read_text(), "pub fn fixture() {}\n" * 1200)
+
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs/link").symlink_to("../src/fixture.rs")
+        linked = self.commit("symlink")
+        rejected = Path(self.temp.name) / "rejected"
+        rejected.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "non-regular or unsafe path"):
+            P.archive(linked, rejected)
+        self.assertEqual(list(rejected.iterdir()), [])
+
     def test_real_snapshot_new_giant_warns(self):
         rc, evidence, err = self.run_pr({"src/new.rs": "pub fn new() {}\n" * 1000})
         self.assertEqual(rc, 0, evidence)
@@ -435,3 +469,28 @@ class GiantProtectedMainDispatchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditRustFileListTest(unittest.TestCase):
+    def test_one_tree_walk_per_audit_with_isolated_lists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "src"
+            for name in ("a.rs", "a_tests.rs", "tests.rs", "m/integration_tests.rs", "m/b.rs"):
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text("fn f() {}\n")
+            walk = Path.rglob
+            with mock.patch.object(C, "REPO_ROOT", root), mock.patch.object(C, "SRC_ROOT", src), \
+                    mock.patch.object(Path, "rglob", autospec=True, side_effect=walk) as rglob:
+                with C.run_cache():
+                    production, everything = C.production_rust_files(), C.all_rust_files()
+                    production.clear()
+                    everything.append(src / "ghost.rs")
+                    self.assertEqual([p.relative_to(src).as_posix() for p in C.production_rust_files()],
+                                     ["a.rs", "m/b.rs"])
+                    self.assertEqual(len(C.all_rust_files()), 5)
+                    self.assertEqual(rglob.call_count, 1)
+                (src / "c.rs").write_text("fn g() {}\n")
+                with C.run_cache():
+                    self.assertIn(src / "c.rs", C.production_rust_files())
+                    self.assertEqual(rglob.call_count, 2)

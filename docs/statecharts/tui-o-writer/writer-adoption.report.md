@@ -222,6 +222,15 @@ TLC 1.7.4에서 `WriterAdoptionFooterBefore.cfg`는 등록 → 요청 → 본문
 | `WriterAdoptionD07Before.cfg` | 삭제 전 `f6ed5c5ae4`의 반례. legacy TUI 턴 시작 → tick이 본문 경로에 들어가 `D07NoTuiBridgeWrites` 위반 |
 | `WriterAdoptionD07Reviewed.cfg` | 리뷰 대상 `1eba338262`의 반례. 바인딩된 legacy TUI 턴 시작 → 상태 edit 없이 tick을 끝내 `D07StatusAtBoundAnchor` 위반 |
 
+## #8118 스레드 자식의 채택 대기
+
+저장 세션의 transcript가 없고 `/clear` 뒤 다른 세션이 관측되는 경우를 모델링합니다. 소스 검증과 전달 펜스 준비는 독립적으로 진행합니다. 둘 다 끝나면 writer가 검증된 세션을 채택하고 그 본문을 게시해야 합니다.
+
+| cfg | `ChildDeliveryHeldEventuallyReleased` | `ChildDeliveryEventuallyAnswered` | `ChildDeliveryVerifiedSource` |
+|---|---|---|---|
+| `WriterAdoptionChildDeliveryBefore.cfg` | RED | RED | 통과 |
+| `WriterAdoptionChildDeliveryAfter.cfg` | GREEN | GREEN | 통과 |
+
 아래 그림은 회전 결과와 실행 신원의 세부 변형을 접고 Discord에서 관찰되는 전이를 표시한다.
 
 ```mermaid
@@ -244,3 +253,15 @@ stateDiagram-v2
     [*] --> Other
     Other --> Preview: 브리지 미리보기
 ```
+
+## 모든 TUI 채널의 O 소유 (#8705 o-all)
+
+코드 기준 `7967de1fd2`. `AllOSpec`은 늦은 예약 하나를 provider(claude·codex), 바인딩 기록(없음·소스 있음), Legacy 유휴 여부로 나눈다.
+Legacy 전달(`AllOLegacyDelivers`)과 새 세션(`AllONewSession`)에는 공정성을 두지 않는다. 운영의 쉬는 채널은 둘 다 일어나지 않을 수 있다.
+
+| cfg | 대상 | `EventuallyOwned` | `AllOLossOnlyAfterStall` |
+|---|---|---|---|
+| `WriterAdoptionAllOBefore.cfg` | 늦은 예약은 stall EOF 인계를 건너뜀(`deferred.rs:408`), 바인딩이 없으면 새 세션만 기다림 | RED: Claude·소스 있음·Legacy 바쁨에서 stall 뒤에도 Deferred | 유지 |
+| `WriterAdoptionAllOAfter.cfg` | 늦은 예약도 stall 뒤 EOF 인계(Claude는 LateClearing 핀, Codex는 변하지 않은 rollout의 끝), 바인딩이 없으면 바로 init | GREEN | 유지: 미전달분은 stall 뒤 EOF 인계에서만 버린다 |
+
+코드 대응: `deferred.rs` EOF 인계와 `pin_late`, `late_adopt.rs` `unbound`, `host/first_init.rs` `prelaunch_once`, `late_adopt/codex/eof.rs`.

@@ -1,8 +1,8 @@
 //! Stale-turn reconcile tests that read inflight episodes through the ROOT lookup and warrant fixture.
 use crate::domain::lifecycle::STALE_TURN_GRACE;
-use crate::services::engine_runtime::health_port::AxisBSite;
+use crate::services::discord::health::health_port::AxisBSite;
 #[cfg(unix)]
-use crate::services::engine_runtime::health_port::StaleSweepPort;
+use crate::services::discord::health::health_port::StaleSweepPort;
 use crate::services::provider::ProviderKind;
 use crate::services::stale_turn_reconciler::*;
 use crate::services::stale_turn_reconciler::{
@@ -106,7 +106,7 @@ async fn transport_unknown_warrant_vetoes_the_destructive_apply_and_reachable_re
         crate::services::discord::health::StaleSweepWarrantFixture::transport_unknown(5_464_101)
             .await
             .unwrap();
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let key = fixture.session_key();
     seed_session(
@@ -170,7 +170,7 @@ async fn transport_unknown_warrant_vetoes_the_destructive_apply_and_reachable_re
 
 #[tokio::test]
 async fn stale_busy_candidates_reconcile_only_after_terminal_liveness_pg() {
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     allow_legacy_working_status(&pool).await;
     let stale_age = STALE_TURN_GRACE.as_secs() as i64 + 60;
@@ -225,7 +225,7 @@ async fn stale_busy_candidates_reconcile_only_after_terminal_liveness_pg() {
 
 #[tokio::test]
 async fn automatic_sweep_abstains_without_registry_but_operator_stays_outside_warrant_pg() {
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let stale_age = STALE_TURN_GRACE.as_secs() as i64 + 60;
     let automatic = "host:AgentDesk-claude-5464001";
@@ -263,7 +263,7 @@ async fn automatic_sweep_abstains_without_registry_but_operator_stays_outside_wa
 
 #[tokio::test]
 async fn preserved_live_tmux_evidence_keeps_stale_row_busy_pg() {
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let stale_age = STALE_TURN_GRACE.as_secs() as i64 + 60;
     seed_session(&pool, "host:preserved-live", "turn_active", None, stale_age).await;
@@ -287,7 +287,7 @@ async fn preserved_live_tmux_evidence_keeps_stale_row_busy_pg() {
 
 #[tokio::test]
 async fn probe_failure_spinner_and_provider_mismatch_preserve_rows_pg() {
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let stale_age = STALE_TURN_GRACE.as_secs() as i64 + 60;
     for key in [
@@ -358,7 +358,7 @@ async fn unreadable_inflight_provider_maps_unknown_and_preserves_busy_session_pg
         "the production session-key mapping must retain Unprobeable as Unknown"
     );
 
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_session(&pool, &session_key, "turn_active", None, 30).await;
     assert_eq!(
@@ -387,7 +387,7 @@ async fn unreadable_inflight_provider_maps_unknown_and_preserves_busy_session_pg
 /// when every local probe looks terminal.
 #[tokio::test]
 async fn periodic_sweep_pg_still_requires_an_expired_heartbeat() {
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_session(&pool, "host:sweep-fresh", "turn_active", None, 30).await;
 
@@ -408,7 +408,7 @@ async fn periodic_sweep_pg_still_requires_an_expired_heartbeat() {
 
 #[tokio::test]
 async fn keyed_unchanged_outcome_keeps_live_row_turn_active_pg() {
-    let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let stale_age = STALE_TURN_GRACE.as_secs() as i64 + 60;
     seed_session(

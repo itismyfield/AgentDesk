@@ -1,5 +1,6 @@
 use super::prepare_and_create_claude_tui_session as launch;
 use crate::config::TestEnvVarGuard as Guard;
+use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::tests};
 use std::os::unix::fs::PermissionsExt;
@@ -199,10 +200,10 @@ fn claude_launch_guarded_and_other_channels_use_regular_sessions() {
         let geometry = lab.geometry(name);
         for evidence in [
             tc::tmux_owner_path(name),
-            tc::session_temp_path(name, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT),
-            tc::session_temp_path(name, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
-            tc::session_temp_path(name, tc::TMUX_RUNTIME_KIND_TEMP_EXT),
-            tc::session_temp_path(name, "host_kind"),
+            session_host::session_temp_path(name, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT),
+            session_host::session_temp_path(name, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
+            session_host::session_temp_path(name, tc::TMUX_RUNTIME_KIND_TEMP_EXT),
+            session_host::session_temp_path(name, "host_kind"),
         ] {
             assert!(std::path::Path::new(&evidence).is_file(), "{evidence}");
         }
@@ -215,7 +216,7 @@ fn claude_launch_guarded_and_other_channels_use_regular_sessions() {
                 .status
                 .success()
         );
-        let script = tc::session_temp_path(name, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+        let script = session_host::session_temp_path(name, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
         let command = format!("bash {}", super::shell_escape(&script));
         let dir = lab.root.path().to_str().unwrap();
         crate::services::platform::tmux::create_session_with_identity(

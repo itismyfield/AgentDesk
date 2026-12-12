@@ -191,7 +191,7 @@ fn p5_actual_own_restart_and_foreign_orphan_preserve_the_authority_boundary_pg()
     let root = runtime_store::agentdesk_root().unwrap();
     std::fs::create_dir_all(root.join("runtime")).unwrap();
     runtime().block_on(async {
-        let db=crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db=crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool=db.connect_and_migrate().await;
         let target=crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
         let name=concat!(module_path!(),"::p5_actual_own_restart_and_foreign_orphan_preserve_the_authority_boundary_pg").strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::")).unwrap();
@@ -234,7 +234,7 @@ async fn p5_db_locked_recovery_rejects_each_unproved_local_identity_pg() {
     let root = runtime_store::agentdesk_root().unwrap();
     std::fs::create_dir_all(root.join("runtime")).unwrap();
     let lock = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let target = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     for (n, case) in [
@@ -369,7 +369,7 @@ async fn p5_db_locked_recovery_rejects_each_unproved_local_identity_pg() {
 #[tokio::test]
 async fn p5_null_unfinished_identity_and_withheld_only_pagination_pg() {
     let _env = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for n in 0..72_u64 {
         let disposition = match n {
@@ -442,7 +442,7 @@ fn p5_live_no_effect_handoff_survives_local_and_foreign_recovery_pg() {
     std::fs::create_dir_all(root.join("runtime")).unwrap();
     let lock = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
     runtime().block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let target = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
         let mut s = state(30);
@@ -485,7 +485,7 @@ async fn sealed_snapshot_retains_the_original_root_lock_after_loader_handle_drop
     let root = runtime_store::agentdesk_root().unwrap();
     std::fs::create_dir_all(root.join("runtime")).unwrap();
     let loader = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let target = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let mut saved = state(80);
@@ -540,7 +540,7 @@ async fn sealed_snapshot_retains_the_original_root_lock_after_loader_handle_drop
 #[tokio::test]
 async fn existing_withheld_current_owner_restores_without_a_local_root_proof_pg() {
     let _env = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let target = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let mut saved = state(81);

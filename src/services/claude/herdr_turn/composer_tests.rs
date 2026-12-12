@@ -2,8 +2,8 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
-use crate::services::session_host::herdr_endpoints;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::{self, herdr_endpoints};
 
 const NONCE: &str = "00112233445566778899aabbccddee01";
 fn pane(above: &str, input: &str) -> String {
@@ -58,7 +58,7 @@ fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
     rig.run_provider(&context, false);
     let logical = "e-claude-composer";
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(logical, "host_kind"),
+        session_host::session_temp_path(logical, "host_kind"),
         "herdr",
     )
     .unwrap();
@@ -228,7 +228,7 @@ fn herdr_claude_composer_waits_from_busy_to_ready_before_exactly_one_submit() {
     rig.run_provider(&context, false);
     let logical = "i7309-claude-composer";
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(logical, "host_kind"),
+        session_host::session_temp_path(logical, "host_kind"),
         "herdr",
     )
     .unwrap();
@@ -320,7 +320,7 @@ fn herdr_ready_revalidates_a_source_changed_by_the_capture_before_any_key() {
     rig.run_provider(&context, false);
     let logical = "composer-source-flip";
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(logical, "host_kind"),
+        session_host::session_temp_path(logical, "host_kind"),
         "herdr",
     )
     .unwrap();
@@ -426,7 +426,7 @@ fn a_resumed_execution_takes_its_first_input_before_any_new_turn_ends() {
         let launch = binding_context::PreparedIncarnation::create(context.clone()).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            let marker = session_host::session_temp_path(&logical, marker);
             std::fs::write(marker, value).unwrap();
         }
         let (_owner, target) = bound_target(&rig, &logical);
@@ -601,7 +601,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
         let launch = binding_context::PreparedIncarnation::create(context).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            let marker = session_host::session_temp_path(&logical, marker);
             std::fs::write(marker, value).unwrap();
         }
         let (_owner, target) = bound_target(&rig, &logical);
@@ -728,7 +728,7 @@ fn a_held_first_input_names_its_wait_and_a_lost_older_source_settles() {
         let launch = binding_context::PreparedIncarnation::create(context).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            let marker = session_host::session_temp_path(&logical, marker);
             std::fs::write(marker, value).unwrap();
         }
         let (_owner, target) = bound_target(&rig, &logical);
@@ -852,11 +852,7 @@ Sonnet 5.5's safeguards flagged this session.
         let launch = binding_context::PreparedIncarnation::create(context).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            std::fs::write(
-                crate::services::tmux_common::session_temp_path(&logical, marker),
-                value,
-            )
-            .unwrap();
+            std::fs::write(session_host::session_temp_path(&logical, marker), value).unwrap();
         }
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &logical,
@@ -875,15 +871,30 @@ Sonnet 5.5's safeguards flagged this session.
             readiness::observe_restored(&logical, Some(&path)).is_some(),
             "{name}"
         );
-        let reply = |source| {
+        let read = |source, text: &str| {
             json!({"type":"pane_read", "read":{
-                "pane_id":PANE, "source":source, "text":screen, "revision":1, "truncated":false
+                "pane_id":PANE, "source":source, "text":text, "revision":1, "truncated":false
             }})
         };
+        let reply = |source| read(source, &screen);
         rig.answer("pane.read", reply("recent_unwrapped"));
+        let captures = || {
+            std::fs::read_dir(root.path().join("captures").join("session-paused"))
+                .map(|dir| {
+                    dir.map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
         let recheck = super::super::first_input::held_input_screen(
             &logical, &target, false, NONCE, &path, &path,
         );
+        let kept = if kind == Some(DialogKind::SessionPaused) {
+            vec![screen.clone()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(captures(), kept, "{name}: kept screen");
         let result = run_ready(
             &logical,
             &path,
@@ -910,6 +921,7 @@ Sonnet 5.5's safeguards flagged this session.
         );
         assert_eq!(result, expected_result, "{name}");
         assert_eq!(recheck, expected_recheck, "{name}: held input recheck");
+        assert_eq!(captures(), kept, "{name}: kept once while paused");
         rig.answer("pane.read", reply("visible"));
         let registry = herdr_endpoints();
         let host = registry.sole_host_for_test().unwrap();
@@ -919,6 +931,24 @@ Sonnet 5.5's safeguards flagged this session.
             kind,
             "{name}"
         );
+        if kind == Some(DialogKind::SessionPaused) {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&path).unwrap();
+            let file = (meta.dev(), meta.ino());
+            crate::services::claude::herdr_unanswered_stop::record_settled(
+                &path,
+                file,
+                meta.len(),
+                None,
+            );
+            for (screen, count) in [("✻ Baked for 2s", 1), (paused, 2)] {
+                rig.answer("pane.read", read("recent_unwrapped", screen));
+                super::super::first_input::held_input_screen(
+                    &logical, &target, false, NONCE, &path, &path,
+                );
+                assert_eq!(captures().len(), count, "{name}: re-entry after {screen:?}");
+            }
+        }
         tui_prompt_dedupe::clear_tmux_runtime_binding(&logical);
     }
 }

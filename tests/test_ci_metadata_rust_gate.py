@@ -4,12 +4,17 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from tests import test_comment_only_ci_gate as harness
 from tests.test_fast_check_ci_wiring import job_block
 from tests.test_high_risk_recovery_path_filter import load_filters, pattern_to_regex
+
+sys.path.insert(0, str(harness.REPO_ROOT / "scripts/ci"))
+import rust_test_workflow_gate as workflow_gate
 
 
 WORKFLOW = ".github/workflows/ci-pr.yml"
@@ -91,6 +96,17 @@ class CiMetadataRustGateTests(unittest.TestCase):
 
     def test_changed_test_step_runs_workers(self):
         self.assert_full_run(self.run_case({WORKFLOW: BASE.replace("cargo nextest run", "cargo nextest run --no-fail-fast")}, skip=False))
+
+    def test_shared_anchor_job_is_visited_once_and_command_change_flags_every_alias(self):
+        visits, real = [], workflow_gate.mapping
+        with mock.patch.object(workflow_gate, "mapping", side_effect=lambda node: visits.append(node) or real(node)):
+            before = workflow_gate.test_wiring(BASE)
+        self.assertEqual(len(visits), len({id(node) for node in visits}))
+        changed_yaml = BASE.replace("cargo nextest run", "cargo nextest run --no-fail-fast")
+        after = workflow_gate.test_wiring(changed_yaml)
+        self.assertEqual(sorted(key for key in before if before[key] != after.get(key)),
+                         ["jobs.rust_scope", "jobs.rust_tests"])
+        self.assert_full_run(self.run_case({WORKFLOW: changed_yaml}, skip=False))
 
     def test_rust_source_mixed_with_workflow_runs_workers(self):
         self.assert_full_run(self.run_case({WORKFLOW: BASE.replace("run: build", "run: build-new"),

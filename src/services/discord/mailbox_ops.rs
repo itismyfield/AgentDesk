@@ -65,6 +65,9 @@ pub fn cleanup_retry_inflight_blocks_idle_kickoff(
     let Some(state) = inflight::load_inflight_state(provider, channel_id.get()) else {
         return false;
     };
+    if state.requires_pinned_terminal_recovery() && !state.terminal_delivery_committed {
+        return true;
+    }
     let Some(current_msg_id) = inflight::opt_message_id(state.current_msg_id) else {
         return false;
     };

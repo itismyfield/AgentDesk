@@ -3,11 +3,9 @@ use chrono::{DateTime, Utc};
 use sqlx::Row;
 
 use crate::domain::automation_contract::PIPELINE_STAGE_ID;
-use crate::services::automation_candidate_contract::has_complete_loop_contract;
 
 use super::{
-    RoutineStore, bounded_observation_push, include_automation_candidate_card_observations,
-    precomputed_observation_from_kv, truncate_chars,
+    RoutineStore, bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
 };
 
 // Observation warnings share the routine store's tracing target.
@@ -70,8 +68,6 @@ impl RoutineStore {
         let dispatch_obs = self.fetch_dispatch_retry_observations(CAP_DISPATCHES).await;
         let session_obs = self.fetch_session_pattern_observations(CAP_SESSION).await;
         let audit_obs = self.fetch_audit_log_observations(CAP_AUDIT_LOGS).await;
-        let kanban_ready_obs = self.fetch_kanban_ready_observations().await;
-        let kanban_dispatched_obs = self.fetch_kanban_dispatched_observations().await;
 
         // --- Fair merge: round-robin across all sources so no single source starves others ---
         use std::collections::VecDeque;
@@ -85,10 +81,6 @@ impl RoutineStore {
             session_obs.into(),
             audit_obs.into(),
         ];
-        if include_automation_candidate_card_observations(current_script_ref) {
-            sources.push(kanban_ready_obs.into());
-            sources.push(kanban_dispatched_obs.into());
-        }
         let mut observations = Vec::with_capacity(max_items.min(100));
         let mut total_bytes: usize = 0;
         'merge: loop {
@@ -671,123 +663,5 @@ impl RoutineStore {
             }));
         }
         audit_obs
-    }
-
-    /// Source 9: kanban_ready – automation-candidate cards awaiting execution.
-    async fn fetch_kanban_ready_observations(&self) -> Vec<serde_json::Value> {
-        let kanban_ready_rows = match sqlx::query(
-            r#"
-            SELECT id,
-                   COALESCE(NULLIF(TRIM(title), ''), id) AS title,
-                   COALESCE(assigned_agent_id, '') AS assigned_agent_id,
-                   metadata,
-                   created_at,
-                   updated_at
-            FROM kanban_cards
-            WHERE status = 'ready'
-              AND pipeline_stage_id = $1
-              AND NULLIF(metadata->'program'->>'repo_dir', '') IS NOT NULL
-              AND jsonb_typeof(metadata->'program'->'allowed_write_paths') = 'array'
-              AND jsonb_array_length(metadata->'program'->'allowed_write_paths') > 0
-              AND NULLIF(metadata->'program'->>'metric_name', '') IS NOT NULL
-              AND metadata->'program' ? 'metric_target'
-            ORDER BY updated_at ASC
-            LIMIT 20
-            "#,
-        )
-        .bind(PIPELINE_STAGE_ID)
-        .fetch_all(&*self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping kanban_ready observation source");
-                Vec::new()
-            }
-        };
-
-        let mut kanban_ready_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &kanban_ready_rows {
-            let card_id: String = row.try_get("id").unwrap_or_default();
-            let title: String = row.try_get("title").unwrap_or_default();
-            let assigned: String = row.try_get("assigned_agent_id").unwrap_or_default();
-            let updated_at: DateTime<Utc> =
-                row.try_get("updated_at").unwrap_or_else(|_| Utc::now());
-            let metadata: serde_json::Value = row
-                .try_get::<serde_json::Value, _>("metadata")
-                .unwrap_or(serde_json::Value::Null);
-            if !has_complete_loop_contract(&metadata) {
-                continue;
-            }
-            kanban_ready_obs.push(serde_json::json!({
-                "timestamp": updated_at.to_rfc3339(),
-                "source": "kanban_ready",
-                "category": "automation-candidate",
-                "pipeline_stage_id": PIPELINE_STAGE_ID,
-                "signature": format!("kanban-ready:{card_id}"),
-                "summary": format!("automation candidate ready: {} (agent={})", truncate_chars(&title, 100), assigned),
-                "weight": 3,
-                "occurrences": 1,
-                "evidence_ref": format!("kanban_cards:{card_id}"),
-                "card_id": card_id,
-                "metadata": metadata,
-            }));
-        }
-        kanban_ready_obs
-    }
-
-    /// Source 10: kanban_dispatched – recently completed automation-candidate cards.
-    async fn fetch_kanban_dispatched_observations(&self) -> Vec<serde_json::Value> {
-        let kanban_dispatched_rows = match sqlx::query(
-            r#"
-            SELECT id,
-                   COALESCE(NULLIF(TRIM(title), ''), id) AS title,
-                   metadata,
-                   updated_at
-            FROM kanban_cards
-            WHERE status = 'done'
-              AND pipeline_stage_id = $1
-              AND updated_at > NOW() - INTERVAL '7 days'
-            ORDER BY updated_at DESC
-            LIMIT 20
-            "#,
-        )
-        .bind(PIPELINE_STAGE_ID)
-        .fetch_all(&*self.pool)
-        .await
-        {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, error = %error, "skipping kanban_dispatched observation source");
-                Vec::new()
-            }
-        };
-
-        let mut kanban_dispatched_obs: Vec<serde_json::Value> = Vec::new();
-        for row in &kanban_dispatched_rows {
-            let card_id: String = row.try_get("id").unwrap_or_default();
-            let title: String = row.try_get("title").unwrap_or_default();
-            let updated_at: DateTime<Utc> =
-                row.try_get("updated_at").unwrap_or_else(|_| Utc::now());
-            let metadata: serde_json::Value = row
-                .try_get::<serde_json::Value, _>("metadata")
-                .unwrap_or(serde_json::Value::Null);
-            if !has_complete_loop_contract(&metadata) {
-                continue;
-            }
-            kanban_dispatched_obs.push(serde_json::json!({
-                "timestamp": updated_at.to_rfc3339(),
-                "source": "kanban_dispatched",
-                "category": "automation-candidate",
-                "pipeline_stage_id": PIPELINE_STAGE_ID,
-                "signature": format!("kanban-dispatched:{card_id}"),
-                "summary": format!("automation candidate dispatched: {}", truncate_chars(&title, 120)),
-                "weight": 1,
-                "occurrences": 1,
-                "evidence_ref": format!("kanban_cards:{card_id}"),
-                "card_id": card_id,
-            }));
-        }
-        kanban_dispatched_obs
     }
 }

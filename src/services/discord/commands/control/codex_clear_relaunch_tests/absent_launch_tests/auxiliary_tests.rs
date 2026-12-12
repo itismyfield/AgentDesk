@@ -2,6 +2,7 @@
 
 use super::super::CanaryFixture;
 use super::*;
+use crate::services::session_host;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use std::sync::Mutex;
 use tokio::sync::oneshot;
@@ -125,9 +126,9 @@ async fn warm_diagnostic(fixture: &CanaryFixture, context: &BindingContext) {
         CANARY_TMUX,
     )
     .await;
-    let marker = fs::read(crate::services::tmux_common::session_temp_path(
+    let marker = fs::read(session_host::session_temp_path(
         CANARY_TMUX,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     ))
     .ok()
     .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
@@ -851,9 +852,9 @@ async fn recovery_diagnostic(
             )
         });
     let marker =
-        fs::read(crate::services::tmux_common::session_temp_path(
+        fs::read(session_host::session_temp_path(
             CANARY_TMUX,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ))
         .map(|bytes| {
             serde_json::from_slice::<serde_json::Value>(&bytes).map(|marker| json!({

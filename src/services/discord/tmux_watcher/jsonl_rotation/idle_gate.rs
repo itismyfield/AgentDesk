@@ -246,7 +246,7 @@ mod rotation_idle_gate_tests {
         let _host = crate::config::pin_runtime_host_for_test();
 
         let session = "AgentDesk-claude-rot-5452-row";
-        let relay = crate::services::tmux_common::session_temp_path(session, "jsonl");
+        let relay = crate::services::session_host::session_temp_path(session, "jsonl");
         std::fs::create_dir_all(Path::new(&relay).parent().expect("parent")).expect("create dir");
         std::fs::write(&relay, b"{\"type\":\"assistant\"}\n").expect("write fixture");
         let target = std::fs::canonicalize(&relay).expect("relay resolves");

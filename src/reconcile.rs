@@ -314,7 +314,7 @@ pub async fn reconcile_boot_db_pg(
         crate::services::stale_turn_reconciler::reconcile_stale_turns_pg(
             pool,
             health_registry,
-            crate::services::engine_runtime::health_port::AxisBSite::BootReconcileSweep,
+            crate::services::discord::health::health_port::AxisBSite::BootReconcileSweep,
             inflight_lookup,
         )
         .await?;
@@ -1097,7 +1097,7 @@ mod dispatch_delivery_reconcile_tests {
 
     #[tokio::test]
     async fn review_candidates_exclude_only_active_review_dispatches_pg() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "review_candidates",
             "review dispatch candidate query",
         )

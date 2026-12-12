@@ -98,4 +98,79 @@ PreparedBytesPreserved ==
 
 AtMostOnePost == Len(posts) <= 1
 
+CONSTANT CloseOnCalls
+VARIABLE batch
+
+InitialBatch == [phase |-> "collecting", time |-> 0, calls |-> 0,
+             boundary |-> 0, durableBoundary |-> 0, posts |-> 0,
+             id |-> 0, durableId |-> 0, results |-> 0, applied |-> 0,
+             editId |-> 0, firstResult |-> 0]
+
+ProjectionInit == Init /\ batch = InitialBatch
+ProjectionNext == Next /\ UNCHANGED batch
+
+CallInit == /\ batch = InitialBatch
+            /\ phase = 0 /\ native = 0 /\ projected = 0
+            /\ saved = 0 /\ receipt = 0 /\ posts = 0
+
+ObserveCall ==
+    /\ batch.phase = "collecting" /\ batch.calls < 8 /\ batch.time < 3
+    /\ LET count == batch.calls + 1 IN
+       batch' = IF CloseOnCalls /\ count = 8
+                THEN [batch EXCEPT !.calls = count, !.phase = "closed",
+                                   !.boundary = count, !.durableBoundary = count]
+                ELSE [batch EXCEPT !.calls = count]
+
+CloseOnTime ==
+    /\ CloseOnCalls /\ batch.phase = "collecting" /\ batch.time = 2 /\ batch.calls > 0
+    /\ batch' = [batch EXCEPT !.time = 3, !.phase = "closed",
+                              !.boundary = batch.calls, !.durableBoundary = batch.calls]
+
+CloseOnBody ==
+    /\ batch.phase = "collecting" /\ batch.calls > 0
+    /\ batch' = [batch EXCEPT !.phase = "closed", !.boundary = batch.calls,
+                              !.durableBoundary = batch.calls]
+
+AdvanceTime ==
+    /\ batch.calls > 0 /\ batch.time < 6
+    /\ ~(CloseOnCalls /\ batch.phase = "collecting" /\ batch.time = 2)
+    /\ batch' = [batch EXCEPT !.time = @ + 1]
+
+PublishCallCard ==
+    /\ batch.phase = "closed" /\ batch.durableId = 0
+    /\ batch' = [batch EXCEPT !.phase = "posted", !.id = 100,
+                              !.durableId = 100, !.posts = @ + 1]
+
+ReplayCallCard ==
+    /\ batch.phase = "replay"
+    /\ batch' = [batch EXCEPT !.phase = IF batch.durableId = 0 THEN "closed" ELSE "posted",
+                              !.boundary = batch.durableBoundary, !.id = batch.durableId]
+
+CrashCallCard ==
+    /\ batch.phase \in {"closed", "posted"}
+    /\ batch' = [batch EXCEPT !.phase = "replay", !.boundary = 0, !.id = 0]
+
+ObserveResult ==
+    /\ batch.phase = "posted" /\ batch.results < batch.durableBoundary
+    /\ batch' = [batch EXCEPT !.results = @ + 1,
+                              !.firstResult = IF batch.results = batch.applied THEN batch.time ELSE @]
+
+EditCallCard ==
+    /\ batch.phase = "posted" /\ batch.applied < batch.results
+    /\ batch.time >= batch.firstResult + 3
+    /\ batch' = [batch EXCEPT !.editId = batch.durableId,
+                              !.applied = batch.results]
+
+CallNext == /\ ObserveCall \/ CloseOnTime \/ CloseOnBody \/ AdvanceTime \/ PublishCallCard
+               \/ ReplayCallCard \/ CrashCallCard \/ ObserveResult \/ EditCallCard
+            /\ UNCHANGED vars
+
+CallDeadline == (batch.calls = 8 \/ (batch.calls > 0 /\ batch.time >= 3))
+                => batch.phase # "collecting"
+
+ReplayKeepsBoundary == batch.phase \in {"closed", "posted"} => batch.boundary = batch.durableBoundary
+ReplayKeepsMessage == /\ batch.phase = "posted" => batch.id = batch.durableId /\ batch.id # 0
+                     /\ batch.applied > 0 => batch.editId = batch.durableId /\ batch.editId # 0
+CallCardPostsOnce == batch.posts <= 1
+
 =============================================================================

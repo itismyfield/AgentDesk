@@ -1,8 +1,9 @@
 //! A kept source policy is reused only while every input it was judged from stands still.
 
 use super::*;
+use crate::services::session_host;
+use crate::services::tui_prompt_dedupe as dedupe;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
-use crate::services::tui_prompt_dedupe::{self as dedupe};
 use std::{fs, path::Path};
 
 fn codex_context(root: &Path, policy: Option<&str>) -> BindingContext {
@@ -13,7 +14,7 @@ fn codex_context(root: &Path, policy: Option<&str>) -> BindingContext {
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: format!("cache-{}", uuid::Uuid::new_v4().simple()),
         channel_id: Some(584_505),
-        owner_runtime_root: tc::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: None,
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -26,7 +27,7 @@ fn codex_context(root: &Path, policy: Option<&str>) -> BindingContext {
 
 /// `Some(context)` for a verified pin, `None` for legacy, judged through the cache.
 fn judge(tmux: &str) -> Option<String> {
-    match tc::with_tmux_source_authority(tmux, super::super::disposition) {
+    match session_host::with_tmux_source_authority(tmux, super::super::disposition) {
         SourcePolicyState::Legacy => None,
         SourcePolicyState::VerifiedUnavailable => Some("unavailable".into()),
         SourcePolicyState::VerifiedCurrent(pin) => Some(pin.into_context().execution_nonce),
@@ -55,7 +56,10 @@ impl Pane {
     fn new(root: &Path, policy: Option<&str>) -> Self {
         let context = codex_context(root, policy);
         PreparedIncarnation::create(context.clone()).unwrap();
-        let marker = PathBuf::from(tc::session_temp_path(&context.tmux_session, "spawn_nonce"));
+        let marker = PathBuf::from(session_host::session_temp_path(
+            &context.tmux_session,
+            "spawn_nonce",
+        ));
         fs::create_dir_all(marker.parent().unwrap()).unwrap();
         fs::write(&marker, &context.execution_nonce).unwrap();
         Self { context }

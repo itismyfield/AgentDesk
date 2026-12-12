@@ -86,7 +86,8 @@ VARIABLES running,     \* AgentDesk process is up
           modelReplies, \* replies agy wrote and the actor has not read; each arrives once, later
           childInc,    \* incarnation of the latest spawned child
           childWrites, \* request ids the latest child has used
-          http         \* explicit cancel state in HttpInit and HttpNext
+          http,        \* explicit cancel state in HttpInit and HttpNext
+          nativePrompt
 
 vars == <<running, proc, attached, stored, nextGen, clearedGen, loading, st, sentCount, turnOf,
           open, done, outcome, posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone,
@@ -148,7 +149,7 @@ InitBase ==
     /\ modelReq = [i \in Inputs |-> NoReq] /\ confirmedBy = [i \in Inputs |-> NoReq]
     /\ pendingModel = {} /\ modelReplies = {} /\ childInc = 0 /\ childWrites = 0
 
-Init == InitBase /\ http = 0
+Init == InitBase /\ http = 0 /\ nativePrompt = 0
 
 \* A person posts in Discord (or an authenticated iMessage arrives); the mailbox keeps it.
 Arrive(i) ==
@@ -167,12 +168,14 @@ Spawn ==
                    budgetVars, steerFailed, noticed, orphan, clearedSent, receiptVars, forceReq,
                    forceAsked, intentDue, pathVars>>
 
-NewSession ==
-    /\ running /\ proc = "up" /\ attached = NoGen /\ stored = NoGen /\ nextGen <= 3
+CreateSession ==
+    /\ running /\ proc = "up" /\ attached = NoGen /\ nextGen <= 3
     /\ attached' = nextGen /\ stored' = nextGen /\ nextGen' = nextGen + 1
     /\ UNCHANGED <<running, proc, clearedGen, loading, st, sentCount, turnOf, open, done, outcome,
                    posts, refusedIn, cancelReq, cancelSent, zombie, wrongDone, badSend, served,
                    budgetVars, extraVars>>
+
+NewSession == stored = NoGen /\ CreateSession
 
 \* session/resume (or session/load) of the stored id.
 Reattach ==
@@ -250,26 +253,28 @@ StreamTick(i) ==
 
 EndCancel(o) == IF o = {} THEN FALSE ELSE cancelReq
 EndCancelSent(o) == IF o = {} THEN FALSE ELSE cancelSent
-Finish(L, ends) ==
+Finish(L, ends, kind) ==
     /\ done' = IF ends THEN [done EXCEPT ![L] = TRUE] ELSE done
     /\ outcome' = IF ends /\ ~done[L]
-                    THEN [outcome EXCEPT ![L] = IF cancelSent THEN "cancelled" ELSE "answer"]
+                    THEN [outcome EXCEPT ![L] = IF cancelSent THEN "cancelled" ELSE kind]
                     ELSE outcome
 
 \* agy answers the oldest open prompt; a steered earlier prompt gets end_turn while the newer
 \* one carries the turn on. The turn ends only when none of its prompts is still open.
-AgyResponds ==
+Respond(kind) ==
     /\ running /\ proc = "up" /\ open # {}
     /\ LET i == Min(open)
            L == turnOf[i]
            rest == open \ {i}
            ends == SteerMode = "early_close" \/ L \notin OpenTurns(rest, turnOf)
        IN /\ open' = rest
-          /\ Finish(L, ends)
+          /\ Finish(L, ends, kind)
           /\ cancelReq' = EndCancel(rest) /\ cancelSent' = EndCancelSent(rest)
     /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, posts, refusedIn, zombie,
                    wrongDone, badSend, served, budgetVars, steerFailed, noticed, orphan,
                    clearedSent, receiptVars, childVars, pathVars>>
+
+AgyResponds == Respond("answer")
 
 \* The steer prompt fails: rejected before execution, or an unknown outcome (internal error,
 \* request aborted, any other code, deadline or lost pipe after the write). Either way the
@@ -288,7 +293,7 @@ SteerErrored ==
               /\ st' = IF requeue THEN [st EXCEPT ![i] = "queued"] ELSE st
               /\ refusedIn' = IF requeue THEN [refusedIn EXCEPT ![i] = L] ELSE refusedIn
               /\ steerFailed' = IF requeue THEN steerFailed ELSE [steerFailed EXCEPT ![i] = TRUE]
-              /\ Finish(L, L \notin OpenTurns(rest, t2))
+              /\ Finish(L, L \notin OpenTurns(rest, t2), "answer")
               /\ cancelReq' = EndCancel(rest) /\ cancelSent' = EndCancelSent(rest)
     /\ steerFailLeft' = steerFailLeft - 1
     /\ UNCHANGED <<running, proc, sessionVars, sentCount, posts, zombie, wrongDone, badSend,
@@ -331,7 +336,7 @@ ZombieResponse ==
          THEN LET j == Min(open)
                   rest == open \ {j}
               IN /\ open' = rest
-                 /\ Finish(turnOf[j], turnOf[j] \notin OpenTurns(rest, turnOf))
+                 /\ Finish(turnOf[j], turnOf[j] \notin OpenTurns(rest, turnOf), "answer")
                  /\ wrongDone' = TRUE
          ELSE UNCHANGED <<open, done, outcome, wrongDone, pathVars>>
     /\ UNCHANGED <<running, proc, sessionVars, st, sentCount, turnOf, posts, refusedIn, cancelReq,
@@ -517,7 +522,7 @@ CoreNext ==
     \/ ForceStop \/ ForceIntent \/ SendTerminate \/ \E latest \in BOOLEAN : ExitReported(latest)
     \/ Reload \/ PrintTurn
 
-Next == (SendPrompt \/ (CoreNext /\ UNCHANGED modelVars)) /\ UNCHANGED http
+Next == (SendPrompt \/ (CoreNext /\ UNCHANGED modelVars)) /\ UNCHANGED <<http, nativePrompt>>
 
 Fairness ==
     /\ WF_coreVars(Spawn) /\ WF_coreVars(NewSession) /\ WF_coreVars(Reattach) /\ WF_coreVars(LoadAnswered)
@@ -527,7 +532,7 @@ Fairness ==
     /\ WF_coreVars(PrintTurn)
     /\ \A i \in Inputs : WF_coreVars(Settle(i))
 
-Spec == Init /\ [][Next]_<<vars, http>> /\ Fairness
+Spec == Init /\ [][Next]_<<vars, http, nativePrompt>> /\ Fairness
 
 \* First prompts with an explicit selection requiring a write. Two inputs model both a
 \* fresh session and the next turn on its resident child. Each child numbers its requests
@@ -675,8 +680,8 @@ ModelSteps ==
            \/ RequestModel(i) \/ UnavailableModel(i) \/ CancelModel(i)
            \/ \E r \in modelReplies : ConfirmModel(i, r) \/ RejectModel(i, r) \/ BrokenModel(i, r)
 
-ModelNext == ModelSteps /\ UNCHANGED http
-ModelSpec == Init /\ [][ModelNext]_<<vars, http>>
+ModelNext == ModelSteps /\ UNCHANGED <<http, nativePrompt>>
+ModelSpec == Init /\ [][ModelNext]_<<vars, http, nativePrompt>>
 \* A first prompt goes out only after the reply to its own write, from the child that
 \* received the write, confirmed the requested model.
 ModelConfirmedBeforePrompt ==
@@ -740,6 +745,67 @@ CancelSettles == \A i \in Inputs : (i \in open /\ cancelSent) ~> (posts[i] >= 1)
 ForceEndsTurn == forceReq ~> (open = {})
 \* Liveness: a forced stop ends its child, also when agy's answer closed the turn first.
 ForceEndsChild == forceAsked ~> (proc # "up")
+
+NativeInit ==
+    /\ InitBase /\ http = 0
+    /\ nativePrompt = [inc |-> 0, lastError |-> 0, baseline |-> 0, proved |-> FALSE,
+                       replies |-> {}, discarded |-> {}]
+
+NativeSpawn ==
+    /\ Spawn
+    /\ nativePrompt' = [nativePrompt EXCEPT !.inc = @ + 1, !.lastError = 0]
+
+NativeSend ==
+    /\ open = {} /\ SendPrompt
+    /\ \E proved \in BOOLEAN :
+           nativePrompt' = [nativePrompt EXCEPT !.baseline = nativePrompt.lastError,
+                                                !.proved = proved]
+
+NativeErrorStep ==
+    /\ open # {} /\ nativePrompt.lastError = nativePrompt.baseline
+    /\ nativePrompt' = [nativePrompt EXCEPT !.lastError = @ + 1]
+    /\ UNCHANGED vars
+
+NativeResponse(key, readable) ==
+    /\ open # {}
+    /\ LET i == Min(open)
+           live == [inc |-> nativePrompt.inc, id |-> IF nativePrompt.inc = 1 THEN i ELSE 1]
+           newer == nativePrompt.lastError > nativePrompt.baseline
+           verified == nativePrompt.proved /\ readable
+           kind == IF cancelReq THEN "cancelled"
+                   ELSE IF verified /\ newer THEN "failure" ELSE "answer"
+           reply == [input |-> i, key |-> key, live |-> live, newer |-> newer,
+                     verified |-> verified, cancelled |-> cancelReq]
+       IN IF key = live
+          THEN /\ Respond(kind)
+               /\ nativePrompt' = [nativePrompt EXCEPT !.replies = @ \cup {reply}]
+          ELSE /\ nativePrompt' = [nativePrompt EXCEPT !.discarded = @ \cup
+                       {IF key.inc # live.inc THEN "incarnation" ELSE "request"}]
+               /\ UNCHANGED vars
+
+NativeSteps ==
+    \/ NativeSpawn \/ NativeSend \/ NativeErrorStep
+    \/ \E inc \in 0..2, id \in Inputs, readable \in BOOLEAN :
+           NativeResponse([inc |-> inc, id |-> id], readable)
+    \/ (CreateSession \/ UserStop \/ SendCancel \/ CancelDeadline \/
+        (\E i \in Inputs : Arrive(i) \/ Settle(i))) /\ UNCHANGED nativePrompt
+
+NativeNext == NativeSteps /\ UNCHANGED <<http, modelVars>>
+
+NativeSpec ==
+    /\ NativeInit /\ [][NativeNext]_<<vars, http, nativePrompt>>
+    /\ WF_coreVars(NativeSpawn) /\ WF_coreVars(CreateSession) /\ WF_coreVars(NativeSend)
+    /\ WF_coreVars(SendCancel) /\ WF_coreVars(CancelDeadline)
+    /\ \A i \in Inputs : WF_coreVars(Settle(i))
+
+NativeResponseSettles ==
+    /\ \A r \in nativePrompt.replies :
+           r.key = r.live /\ done[r.input] /\ outcome[r.input] =
+               IF r.cancelled THEN "cancelled"
+               ELSE IF r.verified /\ r.newer THEN "failure" ELSE "answer"
+    /\ \A i \in Inputs : outcome[i] \in {"answer", "failure"} =>
+           \E r \in nativePrompt.replies : r.input = i
+
 \* Explicit HTTP cancel of the surviving recorded relay. Keep this state space
 \* separate from the direct actor's turn and process-lifetime model.
 Proof(owner, log) == [channel |-> 1, owner |-> owner, nonce |-> 1, log |-> log]
@@ -750,7 +816,7 @@ OtherChannel == [Original EXCEPT !.channel = 2]
 NoHttpRequest == [Original EXCEPT !.log = 0]
 
 HttpInit ==
-    /\ InitBase
+    /\ InitBase /\ nativePrompt = 0
     /\ http = [status |-> "turn_active", row |-> Original, relay |-> Original,
             request |-> NoHttpRequest, count |-> 0, waiting |-> {2}, wrong |-> FALSE]
 
@@ -784,7 +850,7 @@ HttpSteps ==
     \/ HttpExpire \/ HttpOwnerMoves \/ HttpSocketReused \/ HttpReceive
     \/ \E proof \in {Original, Successor, ReusedNonce, OtherChannel} : HttpForward(proof)
 
-HttpNext == HttpSteps /\ UNCHANGED vars
+HttpNext == HttpSteps /\ UNCHANGED <<vars, nativePrompt>>
 
 HttpAtMostOnce == http.count <= 1
 HttpRejectsForeign == ~http.wrong

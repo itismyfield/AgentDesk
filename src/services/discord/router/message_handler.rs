@@ -43,7 +43,7 @@ mod pre_admission_control;
 mod provider_dispatch;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
@@ -62,11 +62,11 @@ use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
 #[cfg(test)]
 pub(in crate::services::discord) use self::provider_dispatch::producer_error_test_support::producer_error_frame;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
 };
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe,
 };
@@ -311,7 +311,7 @@ pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core, star
 // #4270 — pre-teardown hosted-TUI readiness probe + live-dispatch defer for the
 // queued-turn promote entrypoints (idle kickoff in discord/mod.rs, live
 // dispatch in gateway.rs).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::tui_followup::set_hosted_tui_promote_busy_for_tests;
 pub(in crate::services::discord) use self::tui_followup::{
     defer_promoted_dispatch_if_hosted_tui_busy, hosted_tui_promote_readiness_blocked,
@@ -341,7 +341,7 @@ pub(super) async fn finish_admitted_local(
 }
 
 /// Test seam: holds the next provider effect on `channel` until the returned sender fires.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn hold_input_effect_for_tests(
     channel: u64,
 ) -> (
@@ -376,7 +376,7 @@ mod turn_context;
 use input_payload::TurnContext;
 pub(super) use turn_context::render_input_chunks;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn input_result_for_tests(at: (u64, String)) -> impl Drop {
-    provider_dispatch::tests::set_result(at.0, at.1)
+    provider_dispatch::input_result::set_result(at.0, at.1)
 }

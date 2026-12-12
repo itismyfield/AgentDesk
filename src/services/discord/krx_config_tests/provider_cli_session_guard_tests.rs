@@ -4,6 +4,7 @@
 use crate::services::provider_cli::io::save_launch_artifact;
 use crate::services::provider_cli::registry::LaunchArtifact;
 use crate::services::provider_cli::session_guard::*;
+use crate::services::session_host;
 use chrono::Utc;
 
 // An old-channel launch whose tmux session another host's marker claims reads as unknown,
@@ -17,7 +18,7 @@ fn another_hosts_launch_reads_unknown_not_ended() {
         "AgentDesk-claude-p4c2-guard-h",
         "AgentDesk-claude-p4c2-guard-t",
     );
-    let marker = crate::services::tmux_common::session_temp_path(herdr, "host_kind");
+    let marker = session_host::session_temp_path(herdr, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "herdr").unwrap();
     for (agent, name) in [("agent-h", herdr), ("agent-t", legacy)] {

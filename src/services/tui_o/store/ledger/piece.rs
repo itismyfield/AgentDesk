@@ -6,6 +6,7 @@ use crate::services::tui_o::shadow::UnitKey;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PieceRecord {
+    pub tool_card_members: Vec<String>,
     pub unit_key: UnitKey,
     pub piece_index: u32,
     /// The writer ledger drops this allocation after Posted. Disk evidence retains the body.

@@ -11,7 +11,7 @@ use crate::services::claude_tui::source_verify::{
     Observation, OpenedTranscript, PinJudgment, is_top_level_transcript, judge_pin,
     observe_transcript,
 };
-use crate::services::tmux_common::{TmuxSourceAuthority, with_tmux_source_authority};
+use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{
     SpawnNonceMarker, observe_spawn_nonce_marker,
 };

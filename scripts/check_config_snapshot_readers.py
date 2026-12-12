@@ -12,12 +12,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 try:
-    from scripts.rust_lex import StripState, strip_line
+    from scripts.rust_lex import RustSource, StripState, strip_line
     from scripts.rust_production import _production_text
     from scripts import test_only_module_skip_pin as skip_pin
     from scripts.ci import rust_test_sources
 except ModuleNotFoundError:
-    from rust_lex import StripState, strip_line
+    from rust_lex import RustSource, StripState, strip_line
     from rust_production import _production_text
     import test_only_module_skip_pin as skip_pin
     from ci import rust_test_sources
@@ -534,10 +534,11 @@ def production_sources(root, files, skipped, entries):
     wrapper_files = {(root / row['file']).resolve() for row in entries if row.get('kind') in WRAPPER_KINDS
                      and isinstance(row.get('file'), str)}
     for path in files:
-        raw = path.read_text('utf-8')
+        parsed = None if path in skipped else RustSource.read(path)
+        raw = parsed.text if parsed is not None else path.read_text('utf-8')
         errors.extend(lexical_errors(str(path.relative_to(root)), raw))
-        if path not in skipped:
-            production = sources[path.relative_to(root).as_posix()] = _production_text(path)
+        if parsed is not None:
+            production = sources[path.relative_to(root).as_posix()] = _production_text(path, parsed=parsed)
             errors.extend(mount_errors(root, path, raw, production, skipped_targets, wrapper_files))
     return sources, errors
 

@@ -1,6 +1,6 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::server_campaigns::command_transaction::StoreRequest;
 use crate::db::server_campaigns::*;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::campaign::definition;
 use crate::domain::campaign::definition::DefinitionInput;
 use crate::domain::campaign::model::*;
@@ -1101,6 +1101,15 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "!table:kakao_calendar_requests",
                 "!table:kakao_calendar_events",
                 "!table:kakao_calendar_bindings",
+            ],
+        ),
+        (227, &["constraint:routines_script_ref_runner_check"]),
+        (228, &["!constraint:routines_command_runner_inactive_check"]),
+        (
+            229,
+            &[
+                "table:github_open_issues",
+                "validated_constraint:public.github_open_issues:github_open_issues_pkey",
             ],
         ),
     ];

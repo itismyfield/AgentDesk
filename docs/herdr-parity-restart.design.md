@@ -560,7 +560,7 @@ r1 보고서는 [`session-lifecycle/herdr-restart.report.md`](statecharts/sessio
 - dispatch 실행 중 재시작, clear 우선(직렬·overtake·launch 중·임의 시점), seed 없는 재시작, 전송 중 단위, seed 제출의 세 단계와 각 사이의 crash, 롤백, 시작 row 여섯 가지를 포함한다.
 - 모델은 새 코드가 아닌 설계 포트를 검사한다. seed의 headless 진입, provider별 I/O, 실제 부팅 복원, tmux의 dispatch 기준선은 5절의 시험으로 증명해야 한다.
 
-`docs/statecharts/expected.tsv`에 r1 23행과 r3 63행을 등록했다(행 추가는 코디네이터 사전 허용). r1 23행은 A 레인도 같은 내용을 추가하므로
+`docs/statecharts/expected.tsv` (삭제됨)에 r1 23행과 r3 63행을 등록했다(행 추가는 코디네이터 사전 허용). r1 23행은 A 레인도 같은 내용을 추가하므로
 병합 때 같은 자리에서 겹친다. A 쪽 행을 남기고 `HerdrRestartOwner` 63행을 그 뒤에 두면 된다.
 
 ## 7. A 조각의 재개 경계 계약

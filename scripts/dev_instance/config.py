@@ -54,11 +54,9 @@ def validate_claude_login(value, home, root=None):
         raise InstanceError('explicit non-company Claude login required')
     home = safe_absolute(home)
     # Keep old declarations removable; new prepares select the instance data home.
-    allowed_data = {home / '.claude'}
+    allowed_data = {claude_slot_dir(home, value['account_slot'])} if value['mode'] == 'test_slot' else {home / '.claude'}
     if root is not None:
         allowed_data.add(provider_home(safe_absolute(root), 'claude'))
-    if value['mode'] == 'test_slot':
-        allowed_data = {claude_slot_dir(home, value['account_slot'])}
     if (safe_absolute(value['login_home']) != home
             or safe_absolute(value['config_dir']) not in allowed_data
             or not safe_absolute(value['cli']).is_relative_to(home / '.local')):
@@ -95,7 +93,7 @@ class BlockedClaudeLogin(InstanceError):
 
     def __init__(self, value):
         super().__init__('Claude test login slot has no login')
-        slot = value['config_dir']
+        slot = claude_slot_dir(value['login_home'], value['account_slot'])
         self.login = [f'install -d -m 700 {slot}', f'CLAUDE_CONFIG_DIR={slot} {value["cli"]} --dangerously-skip-permissions',
                       'accept the prompts, run /login once, then /exit']
 
@@ -119,9 +117,10 @@ def check_claude_slot(value):
     """Admit a test slot by metadata only; its credential file is never opened."""
     if value['mode'] != 'test_slot':
         return
-    slot = safe_absolute(value['config_dir'])
+    slot = claude_slot_dir(value['login_home'], value['account_slot'])
+    credential = safe_absolute(slot / '.credentials.json')
     try:
-        for path, kind in ((slot, stat.S_ISDIR), (slot / '.credentials.json', stat.S_ISREG)):
+        for path, kind in ((slot, stat.S_ISDIR), (credential, stat.S_ISREG)):
             metadata = path.lstat()
             if not kind(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
                 raise ValueError()
@@ -330,7 +329,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         },
         "github": {"repos": [], "repo_dirs": {}},
         "mcp_servers": {}, "review_mcp_allowlist": [],
-        "mcp": {"watch_credentials": False},
         "review": {"enabled": False},
         "memory": {
             "backend": "file", "shared_knowledge_injection": "off",

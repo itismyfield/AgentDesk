@@ -419,7 +419,7 @@ fn normalize_channel_id(channel_id: &str) -> String {
     if trimmed.parse::<u64>().is_ok() {
         return trimmed.to_string();
     }
-    crate::services::dispatches::outbox_route::resolve_channel_alias_pub(trimmed)
+    crate::config::resolve_channel_alias(trimmed)
         .map(|value| value.to_string())
         .unwrap_or_else(|| trimmed.to_string())
 }

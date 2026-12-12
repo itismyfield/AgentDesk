@@ -95,7 +95,7 @@ fn tmux_metadata_only_readiness_hold_refuses_once_without_another_wake_pg() {
     );
     let elsewhere = tempfile::tempdir().unwrap();
     let (db, pool) = rig.runtime.block_on(async {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         (db, pool)
     });

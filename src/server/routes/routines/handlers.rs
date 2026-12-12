@@ -22,7 +22,7 @@ use super::responses::{
 };
 use super::{
     AttachRoutineBody, ListRoutinesQuery, ListRunsQuery, PatchRoutineBody, ResumeRoutineBody,
-    RoutineMetricsQuery, SearchRoutineRunResultsQuery,
+    RoutineMetricsQuery, RoutineRunArchiveQuery, SearchRoutineRunResultsQuery,
 };
 use crate::api_caller_observability::RequestPrincipal;
 use crate::error::{AppError, AppResult};
@@ -34,7 +34,9 @@ use crate::services::routines::execution_mode::{
 use crate::services::routines::provider_choice::{self, ProviderChoice, choice_for_request};
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
-use crate::services::routines::store::{ClaimedRoutineRun, RoutineRecord, RoutineRunRecord};
+use crate::services::routines::store::{
+    ClaimedRoutineRun, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
+};
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand, RoutineStore,
     execute_claimed_script_run, hook_token_hash, validate_migrated_launchd_activation,
@@ -134,6 +136,70 @@ pub async fn routine_metrics(
     })))
 }
 
+const ROUTINE_RUN_ARCHIVE_MAX_DAYS: usize = 31;
+
+fn kst_day_start(date: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    date.and_time(chrono::NaiveTime::MIN).and_utc() - chrono::Duration::hours(9)
+}
+
+pub async fn routine_run_archive(
+    State(state): State<AppState>,
+    Query(query): Query<RoutineRunArchiveQuery>,
+) -> AppResult<Json<Value>> {
+    let days: Vec<_> = query
+        .from
+        .iter_days()
+        .take_while(|day| *day <= query.to)
+        .take(ROUTINE_RUN_ARCHIVE_MAX_DAYS + 1)
+        .collect();
+    if days.is_empty() || days.len() > ROUTINE_RUN_ARCHIVE_MAX_DAYS {
+        return Err(AppError::bad_request(format!(
+            "from..to must cover 1 to {ROUTINE_RUN_ARCHIVE_MAX_DAYS} KST days"
+        )));
+    }
+    let store = routine_store(&state)?;
+    let mut counts: HashMap<_, _> = store
+        .run_day_counts(
+            kst_day_start(query.from),
+            kst_day_start(query.to + chrono::Days::new(1)),
+        )
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|day| (day.date, day))
+        .collect();
+    let days: Vec<RoutineRunDayCounts> = days
+        .into_iter()
+        .map(|date| {
+            counts.remove(&date).unwrap_or(RoutineRunDayCounts {
+                date,
+                ..Default::default()
+            })
+        })
+        .collect();
+    let limit = normalize_routine_run_limit(query.limit);
+    let runs = match query.date {
+        Some(date) => store
+            .runs_started_between(
+                kst_day_start(date),
+                kst_day_start(date + chrono::Days::new(1)),
+                limit,
+            )
+            .await
+            .map_err(store_error)?,
+        None => Vec::new(),
+    };
+    Ok(Json(json!({
+        "timezone": "Asia/Seoul",
+        "from": query.from,
+        "to": query.to,
+        "days": days,
+        "date": query.date,
+        "limit": limit,
+        "runs": runs,
+    })))
+}
+
 pub async fn search_routine_run_results(
     State(state): State<AppState>,
     Query(query): Query<SearchRoutineRunResultsQuery>,
@@ -202,8 +268,11 @@ pub async fn attach_routine(
     Json(body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
     let store = routine_store(&state)?;
-    let script_ref = normalize_script_ref(&body.script_ref)?;
-    let name = body.name.unwrap_or_else(|| fallback_name(&script_ref));
+    let script_ref = body
+        .script_ref
+        .as_deref()
+        .map(normalize_script_ref)
+        .transpose()?;
     let execution_strategy = body
         .execution_strategy
         .unwrap_or_else(|| "fresh".to_string());
@@ -223,9 +292,16 @@ pub async fn attach_routine(
         body.execution_mode.as_deref(),
         body.runner.as_ref(),
         Some(&execution_strategy),
-        &script_ref,
+        script_ref.as_deref(),
     )
     .map_err(unprocessable)?;
+    let source = execution
+        .as_ref()
+        .map(|definition| definition.runner.source())
+        .or(script_ref.as_deref())
+        .unwrap_or_default();
+    let name = body.name.unwrap_or_else(|| fallback_name(source));
+    let initial_status = initial_attach_status(source).to_string();
     let notice_limit =
         notice_limit_for_create(body.headless_failure_notice_limit).map_err(unprocessable)?;
     let choice = choice_for_request(body.provider.as_deref(), body.model.as_deref())
@@ -236,7 +312,6 @@ pub async fn attach_routine(
         &[agent_id.as_deref(), fallback_agent_id.as_deref()],
     )
     .await?;
-    let initial_status = initial_attach_status(&script_ref).to_string();
     let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
     let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store
@@ -381,17 +456,19 @@ pub async fn resume_routine(
         .map_err(store_error)?
         .filter(|routine| routine.status == "paused")
         .ok_or_else(|| missing("paused ", &routine_id))?;
-    let metadata = migrated_launchd_metadata_for_state(&state, &routine.script_ref).await?;
-    validate_migrated_launchd_activation(
-        &routine.script_ref,
-        routine.checkpoint.as_ref(),
-        metadata.as_ref(),
-        &state.config.routines.script_dirs(),
-    )?;
+    if let Some(script_ref) = routine.script_ref.as_deref() {
+        let metadata = migrated_launchd_metadata_for_state(&state, script_ref).await?;
+        validate_migrated_launchd_activation(
+            script_ref,
+            routine.checkpoint.as_ref(),
+            metadata.as_ref(),
+            &state.config.routines.script_dirs(),
+        )?;
+    }
     let changed = store
         .resume_routine(&routine_id, body.next_due_at_update())
         .await
-        .map_err(store_error)?;
+        .map_err(definition_store_error)?;
     if !changed {
         return Err(missing("paused ", &routine_id));
     }
@@ -449,7 +526,11 @@ pub async fn delete_routine(
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let store = routine_store(&state)?;
     let caller_agent_id =
-        crate::services::kanban::resolve_requesting_agent_id_with_pg(store.pool(), &headers).await;
+        crate::services::agents::request_identity::resolve_requesting_agent_id_with_pg(
+            store.pool(),
+            &headers,
+        )
+        .await;
     let result = store
         .delete_detached_routine(
             &routine_id,
@@ -472,13 +553,15 @@ pub async fn run_routine_now(
     let routine = require_routine(&store, &routine_id).await?;
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
-    let metadata = migrated_launchd_metadata(&loader, &routine.script_ref)?;
-    validate_migrated_launchd_activation(
-        &routine.script_ref,
-        routine.checkpoint.as_ref(),
-        metadata.as_ref(),
-        &dirs,
-    )?;
+    if let Some(script_ref) = routine.script_ref.as_deref() {
+        let metadata = migrated_launchd_metadata(&loader, script_ref)?;
+        validate_migrated_launchd_activation(
+            script_ref,
+            routine.checkpoint.as_ref(),
+            metadata.as_ref(),
+            &dirs,
+        )?;
+    }
 
     let claimed = store
         .claim_run_now(&routine_id)

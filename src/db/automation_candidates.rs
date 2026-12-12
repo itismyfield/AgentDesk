@@ -149,44 +149,6 @@ pub(crate) fn ensure_one_card_row_affected(
 #[cfg(test)]
 mod verdict_tests;
 
-#[allow(dead_code)] // staged-rollout automation-candidate repo helper; not on every target. See #3034
-pub async fn insert_iteration_pg(
-    pool: &PgPool,
-    params: InsertIterationParams,
-) -> Result<IterationRecord, String> {
-    let row = sqlx::query(
-        r#"
-        INSERT INTO automation_candidate_iterations (
-            card_id, iteration, branch, commit_hash,
-            metric_before, metric_after, is_simplification,
-            status, description, allowed_write_paths_used,
-            run_seconds, crash_trace
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-        RETURNING id::text AS id, card_id, iteration, branch, commit_hash,
-                  metric_before, metric_after, is_simplification,
-                  status, description, allowed_write_paths_used,
-                  run_seconds, crash_trace, created_at
-        "#,
-    )
-    .bind(&params.card_id)
-    .bind(params.iteration)
-    .bind(&params.branch)
-    .bind(params.commit_hash.as_deref())
-    .bind(params.metric_before)
-    .bind(params.metric_after)
-    .bind(params.is_simplification)
-    .bind(&params.status)
-    .bind(params.description.as_deref())
-    .bind(&params.allowed_write_paths_used)
-    .bind(params.run_seconds)
-    .bind(params.crash_trace.as_deref())
-    .fetch_one(pool)
-    .await
-    .map_err(|error| format!("insert iteration: {error}"))?;
-
-    row_to_record(&row)
-}
-
 pub async fn persist_iteration_outcome_pg(
     pool: &PgPool,
     params: InsertIterationParams,
@@ -321,36 +283,6 @@ pub async fn list_iterations_for_card_pg(
     .map_err(|error| format!("list iterations: {error}"))?;
 
     rows.iter().map(|row| row_to_record(row)).collect()
-}
-
-/// Load `title` and `metadata` JSON for a card — used by the discard path to seed child cards.
-#[allow(dead_code)] // staged-rollout automation-candidate repo helper; not on every target. See #3034
-pub async fn load_card_header_pg(
-    pool: &PgPool,
-    card_id: &str,
-) -> Result<Option<(String, serde_json::Value)>, String> {
-    let row = sqlx::query(
-        r#"
-        SELECT title, metadata::text AS metadata
-        FROM kanban_cards
-        WHERE id = $1
-          AND pipeline_stage_id = $2
-        "#,
-    )
-    .bind(card_id)
-    .bind(PIPELINE_STAGE_ID)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("load card header: {e}"))?;
-
-    let Some(row) = row else { return Ok(None) };
-    let title: String = row.try_get("title").unwrap_or_else(|_| card_id.to_string());
-    let meta_raw: Option<String> = row.try_get("metadata").unwrap_or(None);
-    let meta = meta_raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(serde_json::Value::Object(Default::default()));
-    Ok(Some((title, meta)))
 }
 
 async fn load_card_header_in_tx(
@@ -656,17 +588,6 @@ async fn lock_candidate_dedupe_key_in_tx(
         .await
         .map_err(|error| format!("lock automation candidate dedupe_key: {error}"))?;
     Ok(())
-}
-
-#[allow(dead_code)] // staged-rollout automation-candidate repo helper; not on every target. See #3034
-pub async fn iteration_count_for_card_pg(pool: &PgPool, card_id: &str) -> Result<i64, String> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM automation_candidate_iterations WHERE card_id = $1",
-    )
-    .bind(card_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| format!("count iterations: {error}"))
 }
 
 fn row_to_record(row: &sqlx::postgres::PgRow) -> Result<IterationRecord, String> {

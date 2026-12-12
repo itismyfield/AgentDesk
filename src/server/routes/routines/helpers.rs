@@ -221,7 +221,7 @@ pub(super) async fn validate_agent_id_request(
         return Ok(None);
     };
     let pool = routine_pool(state)?;
-    match crate::db::kanban_cards::resolve_existing_agent_id_with_pg(&pool, agent_id).await {
+    match crate::db::agents::resolve_existing_agent_id_with_pg(&pool, agent_id).await {
         Some(existing) => Ok(Some(existing)),
         None => Err(AppError::bad_request(format!(
             "routine {field_name} references unknown agent '{agent_id}'"

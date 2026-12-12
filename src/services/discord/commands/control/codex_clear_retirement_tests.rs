@@ -13,6 +13,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::{
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{
     BINDING_HEADER, CapturedContext, HookBindingEnvelope, ObservedHookProcess, PreparedIncarnation,
     SpawnNonceMarker,
@@ -66,7 +67,7 @@ async fn clear(fixture: &CanaryFixture, provider: &ProviderKind, channel: u64) -
 
 fn late_pending_hook(fixture: &CanaryFixture) {
     fs::write(
-        crate::services::tmux_common::session_temp_path(CANARY_TMUX, "spawn_nonce"),
+        session_host::session_temp_path(CANARY_TMUX, "spawn_nonce"),
         &fixture.context.execution_nonce,
     )
     .unwrap();
@@ -122,7 +123,7 @@ async fn relaunch_predicate_closes_on_any_live_or_newer_evidence_pg() {
     assert_launch_held();
     let _ = crate::services::session_backend::remove_process_session(CANARY_TMUX);
 
-    let nonce = crate::services::tmux_common::session_temp_path(CANARY_TMUX, "spawn_nonce");
+    let nonce = session_host::session_temp_path(CANARY_TMUX, "spawn_nonce");
     fs::write(&nonce, &fixture.context.execution_nonce).unwrap();
     assert_launch_held();
     fs::remove_file(&nonce).unwrap();
@@ -130,9 +131,9 @@ async fn relaunch_predicate_closes_on_any_live_or_newer_evidence_pg() {
     assert_launch_held();
     fs::remove_dir(&nonce).unwrap();
 
-    let marker = crate::services::tmux_common::session_temp_path(
+    let marker = session_host::session_temp_path(
         CANARY_TMUX,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     );
     fs::write(&marker, br#"{"codex_ownership":{"proof_seq":1}}"#).unwrap();
     assert_launch_held();
@@ -177,7 +178,7 @@ async fn clear_commits_watermark_only_after_confirmed_end_pg() {
     assert!(lost_ack.end_unconfirmed);
     assert_eq!(
         crate::services::platform::tmux::session_presence(CANARY_TMUX),
-        crate::services::platform::tmux::SessionPresence::Missing,
+        session_host::SessionPresence::Missing,
         "vacancy alone must not replace the failed kill acknowledgement"
     );
     assert!(

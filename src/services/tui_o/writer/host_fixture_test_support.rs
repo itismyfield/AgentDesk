@@ -1,6 +1,7 @@
 //! Scripted host gateway, binding logs and Claude pane the hosted writer tests share.
 
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+use crate::services::session_host;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::test_override;
 use crate::services::tui_o::repost::admission::OriginalGate;
@@ -465,7 +466,7 @@ impl ProducerPane {
         p5::set_test_root(Some(root.path()));
         let tmux = "o-superseded-pane";
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let marker = crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(tmux, "spawn_nonce");
         std::fs::write(marker, nonce).unwrap();
         dedupe::register_tmux_channel(tmux, CHANNEL);
         dedupe::register_provider_session("claude", a, tmux);

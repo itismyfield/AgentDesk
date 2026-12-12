@@ -2,6 +2,7 @@
 //! turn it read; the end-to-end scenarios run in `rig`.
 use super::row_end_hook_tests::{CURRENT, PRIOR};
 use super::*;
+use crate::services::session_host;
 
 const CHANNEL: u64 = 5_340_871_001;
 const NONCE: &str = "turn-row-end";
@@ -28,7 +29,7 @@ fn root() -> Root {
 fn session(provider: &ProviderKind, tag: &str, herdr: bool) -> String {
     let name = provider.build_tmux_session_name(&format!("row-end-{tag}"));
     if herdr {
-        let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let marker = session_host::session_temp_path(&name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
     }
@@ -110,14 +111,14 @@ fn the_exact_clear_removes_only_the_turn_the_pass_read() {
     for (case, change) in kept {
         let read = saved();
         rewrite(change);
-        let outcome = read.clear_restarted_herdr_row(&claude, CURRENT, false);
+        let outcome = read.clear_restarted_pathless_row(&claude, CURRENT, false);
         assert_ne!(outcome, inflight::GuardedClearOutcome::Cleared, "{case}");
         assert!(path().exists(), "{case} keeps the row");
     }
     // A silent clear stands on O owning the output, reread under the lock.
     let _no_o = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let read = saved();
-    let silent = read.clear_restarted_herdr_row(&claude, CURRENT, true);
+    let silent = read.clear_restarted_pathless_row(&claude, CURRENT, true);
     assert_ne!(
         silent,
         inflight::GuardedClearOutcome::Cleared,
@@ -130,7 +131,7 @@ fn the_exact_clear_removes_only_the_turn_the_pass_read() {
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
     )]);
     let read = saved();
-    let silent = read.clear_restarted_herdr_row(&claude, CURRENT, true);
+    let silent = read.clear_restarted_pathless_row(&claude, CURRENT, true);
     assert_eq!(
         silent,
         inflight::GuardedClearOutcome::Cleared,
@@ -141,7 +142,7 @@ fn the_exact_clear_removes_only_the_turn_the_pass_read() {
     let mut drained = read.clone();
     drained.restart_mode = Some(InflightRestartMode::DrainRestart);
     assert_eq!(
-        drained.clear_restarted_herdr_row(&claude, CURRENT, false),
+        drained.clear_restarted_pathless_row(&claude, CURRENT, false),
         inflight::GuardedClearOutcome::Cleared,
         "a drain-restart mark is not a hand-off"
     );

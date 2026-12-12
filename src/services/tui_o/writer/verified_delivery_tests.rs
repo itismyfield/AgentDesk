@@ -115,6 +115,7 @@ async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
     for (serial, unit_key, anchor_id) in [(0, body.unit_key.clone(), 100), (1, image_key, 1000)] {
         store
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 serial,
                 unit_key,
                 piece_index: 0,
@@ -131,6 +132,7 @@ async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
                 .append_ledger(LedgerEntry::Posted {
                     serial,
                     msg_id: 1000,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 })
                 .unwrap();

@@ -774,9 +774,18 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    report = build_report(doc=args.doc)
+    doc = args.doc
+    doc_text = doc.read_text(encoding="utf-8") if doc.is_file() else None
+    report = build_report(
+        doc=doc,
+        doc_anchors=extract_doc_anchors(doc_text) if doc_text is not None else None,
+    )
     print(format_report(report))
-    promise_errors = check_forward_promises(args.doc)
+    promise_errors = (
+        check_forward_promises(doc)
+        if doc_text is None
+        else forward_promise_errors(doc_text)
+    )
     print(
         "forward-promise check: " + "\n".join(promise_errors)
         if promise_errors

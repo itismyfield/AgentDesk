@@ -8,11 +8,11 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::super::{GhIssue, GhPullRequestReference, sync_github_issues_for_repo_pg_with_adapter};
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::campaigns::{
     self, Campaign, CampaignError, CampaignInput, DriftReason, Node, NodeStatus,
     issue_sync::AUTO_COMPLETED_STAGE,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 
 const REPO: &str = "Owner/Repo";
 
@@ -173,7 +173,9 @@ impl crate::github::GitHubAdapter for ScriptedGitHub {
         _timeout_context: String,
     ) -> crate::github::GitHubFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            if let Some((entered, release)) = &self.gate {
+            if let Some((entered, release)) = &self.gate
+                && args.iter().any(|arg| arg.starts_with("query="))
+            {
                 entered.notify_one();
                 release.notified().await;
             }
@@ -185,6 +187,12 @@ impl crate::github::GitHubAdapter for ScriptedGitHub {
 fn node(id: &str, status: &str, stage: &str, issue: Option<i64>) -> Value {
     json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1,
            "issue_url": issue.map(issue_url)})
+}
+
+fn blocked(mut node: Value) -> Value {
+    node["wait"] = json!({"kind": "human", "ref": "operator merges the window"});
+    node["due_at"] = json!("2999-01-01T00:00:00Z");
+    node
 }
 
 async fn seed(pool: &sqlx::PgPool, id: &str, status: &str, nodes: Vec<Value>) -> Campaign {
@@ -258,7 +266,7 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
         vec![
             node("listed-pr", "pending", "implement", Some(1)),
             node("listed-manual", "running", "review", Some(2)),
-            node("window-pr", "blocked", "merge", Some(3)),
+            blocked(node("window-pr", "blocked", "merge", Some(3))),
             node("window-manual", "failed", "fix", Some(4)),
             node("unconfirmed", "pending", "implement", Some(5)),
             node("unlinked", "pending", "implement", None),
@@ -368,7 +376,7 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
         &pool,
         "reopen",
         "active",
-        vec![node("a", "running", "review r2", Some(7))],
+        vec![blocked(node("a", "blocked", "review r2", Some(7)))],
     )
     .await;
     let github = ScriptedGitHub::new([closed(7, "COMPLETED", at(0), pr_closer(907), 0)]);
@@ -404,7 +412,12 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
     let restored = stored(&pool, "reopen", "a").await;
     assert_eq!(
         (restored.input.status, restored.input.stage.as_str()),
-        (NodeStatus::Running, "review r2")
+        (NodeStatus::Blocked, "review r2")
+    );
+    assert_eq!(
+        serde_json::to_value(&restored.input.wait).unwrap(),
+        json!({"kind": "human", "ref": "operator merges the window"}),
+        "the wait survives a save while the node was auto-closed"
     );
     assert!(restored.auto_closed_from.is_none());
     assert_eq!(last_evidence(&restored).result.as_deref(), Some("restored"));
@@ -536,6 +549,30 @@ async fn postgres_post_merge_hold_keeps_a_node_open_when_its_issue_closes_pg() {
         "inactive campaigns are not touched"
     );
     assert_eq!(paused_after.nodes[0].input.status, NodeStatus::Pending);
+
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_deploy_check_node_stays_open_when_its_issue_closes_pg() {
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut checking = node("checking", "running", "merged", Some(31));
+    checking["phase"] = json!("deploy_check");
+    checking["head_sha"] = json!("abc1234");
+    checking["checks"] = json!([{"kind": "log", "cmd": "grep relay-ok dcserver.log", "due_h": 24}]);
+    let seeded = seed(&pool, "checking", "active", vec![checking]).await;
+    let github = ScriptedGitHub::new([closed(31, "COMPLETED", at(0), pr_closer(931), 0)]);
+    sync(&pool, &[listed(31, "CLOSED", Some(at(0)), &[931])], &github).await;
+
+    let after = campaigns::get(&pool, "checking").await.unwrap();
+    assert_eq!(
+        after.revision, seeded.revision,
+        "a deploy_check node is not written"
+    );
+    assert_eq!(after.nodes[0].input.status, NodeStatus::Running);
+    assert!(after.nodes[0].auto_closed_from.is_none());
 
     pool.close().await;
     fixture.drop().await;
@@ -831,14 +868,6 @@ async fn postgres_a_stale_closed_list_keeps_the_report_of_a_reopened_node_pg() {
 async fn postgres_a_failed_campaign_issue_read_is_reported_and_changes_nothing_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    sqlx::query(
-        "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
-         VALUES ('card-81', 'card-81', 'in_progress', $1, 81)",
-    )
-    .bind(REPO)
-    .execute(&pool)
-    .await
-    .unwrap();
     seed(
         &pool,
         "outage",
@@ -854,7 +883,6 @@ async fn postgres_a_failed_campaign_issue_read_is_reported_and_changes_nothing_p
     let before = campaigns::get(&pool, "outage").await.unwrap();
     assert!(before.nodes[1].auto_closed_from.is_some());
 
-    // The card sync still works while every campaign issue read fails.
     github.script([
         closed(81, "COMPLETED", at(5), pr_closer(981), 0),
         reopened(82),
@@ -867,11 +895,10 @@ async fn postgres_a_failed_campaign_issue_read_is_reported_and_changes_nothing_p
         &github,
     )
     .await
-    .expect("card sync succeeds");
-    assert_eq!(result.closed_count, 1);
-    assert_eq!(result.campaign_nodes.fetch_errors, 1);
-    assert_eq!(result.campaign_nodes.changed_nodes, 0);
-    assert!(result.campaign_nodes.failed());
+    .expect("sync records the issue read failure");
+    assert_eq!(result.fetch_errors, 1);
+    assert_eq!(result.changed_nodes, 0);
+    assert!(result.failed());
     let after = campaigns::get(&pool, "outage").await.unwrap();
     assert_eq!(after.revision, before.revision);
     assert_eq!(after.nodes[0].input.status, NodeStatus::Pending);

@@ -1,8 +1,9 @@
-#[cfg(test)]
 use super::test_support::forget_session;
 pub use super::test_support::{after_first_look, daemon_restart};
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+#[cfg(test)]
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use serde_json::json;
 use std::fs::{self, OpenOptions};
@@ -54,7 +55,7 @@ impl Rig {
             ctx.clone(),
         )
         .unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&session, "spawn_nonce");
+        let marker = crate::services::session_host::session_temp_path(&session, "spawn_nonce");
         fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &ctx.execution_nonce).unwrap();
         tui_prompt_dedupe::register_tmux_runtime_binding(
@@ -209,17 +210,16 @@ fn resumed_start_closes_on_the_first_turn_record_or_permission_marker_after_it()
     );
 }
 
-// The warm follow-up's timed-out hold says whether a later look can clear it: an idle restored
-// source that proves nothing cannot, a turn still running can.
 #[cfg(unix)]
 #[test]
 fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     use super::super::guarded_outcome::SubmissionError;
-    use super::super::host_input::{InputRefusal, InputRun};
+    use super::super::host_input::{InputRefusal, InputRun, SpyGuard, SpyState};
+    use super::super::input::PromptReadinessKind;
     use super::super::input::submission::tests::{ScriptedTmux, view};
     use crate::services::claude::herdr_turn::composer;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let r = Rig::new();
+    let r = std::rc::Rc::new(Rig::new());
     r.assistant("old answer");
     r.terminal();
     daemon_restart(&r.session);
@@ -235,52 +235,52 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         Some(Unproven::Retained),
         "nothing in flight can supply the evidence"
     );
-    // Was "a source that moved waits": that hold had no wake, so a moved idle source now runs
-    // counted windows and then settles on an idle screen.
-    let idle = || Some(view("", false));
     let mut seen = watched(&r.session, None);
     for window in 0..3 {
         r.append(json!({"type":"ai-title"}));
-        assert_eq!(seen.expired(idle), Expiry::Requiet, "window {window}");
+        assert_eq!(seen.expired(), Expiry::Requiet, "window {window}");
     }
     r.append(json!({"type":"ai-title"}));
     assert_eq!(
-        seen.expired(idle),
+        seen.expired(),
         Expiry::Unproven(Unproven::Refused),
         "the windows end"
     );
-    // A window keeps the wait's first source: a relaunch over the same transcript is not its.
-    let mut seen = watched(&r.session, None);
-    r.append(json!({"type":"ai-title"}));
-    assert_eq!(seen.expired(idle), Expiry::Requiet);
-    // A blank screen shows no turn, so an unread screen no longer holds; a running footer does.
-    let blank = || Some(" \n".to_owned());
-    assert_eq!(
-        seen.expired(blank),
-        Expiry::Unproven(Unproven::Refused),
-        "a blank screen shows no turn"
+    let narrow_pane = format!(
+        "✻ Thinking… (3s · esc to inter\nrupt)\n{border}\n❯\u{a0}\n{border}\n",
+        border = "─".repeat(29),
     );
-    let running = || {
-        Some(format!(
-            "✻ Thinking… (3s · esc to interrupt)\n{}",
-            view("", false)
-        ))
+    let mut source = Some(r.clone());
+    let spy = SpyGuard::install(SpyState {
+        captures: vec![Some(narrow_pane.clone()); 3].into(),
+        on_alive: Some(Box::new(move |_| {
+            if let Some(source) = source.take() {
+                source.append(json!({"type":"ai-title"}));
+            }
+        })),
+        ..SpyState::default()
+    });
+    let Err(stopped) = wait::prepare(
+        &r.session,
+        None,
+        None,
+        Duration::ZERO,
+        PromptReadinessKind::LocalControl,
+    ) else {
+        panic!("the wait cannot prove readiness after metadata alone");
     };
     assert_eq!(
-        seen.expired(running),
-        Expiry::Waits(WaitCause::Screen),
-        "a running turn on screen waits"
+        stopped.unproven,
+        Some(Unproven::Refused),
+        "a wrapped stale footer cannot extend an expired quiet window"
     );
-    let wrapped = || {
-        Some(format!(
-            "✻ Thinking… (3s · esc to\ninterrupt)\n{}",
-            view("", false)
-        ))
-    };
+    assert_eq!(spy.calls(), ["capture", "alive", "capture", "alive"]);
+    drop(spy);
+    let wrapped = || Some(narrow_pane.clone());
     let mut herdr = watched(&r.session, None).settling_lost_source();
     r.append(json!({"type":"ai-title"}));
-    assert_eq!(herdr.expired(wrapped), Expiry::Requiet);
-    assert_eq!(herdr.expired(wrapped), Expiry::Unproven(Unproven::Refused));
+    assert_eq!(herdr.expired(), Expiry::Requiet);
+    assert_eq!(herdr.expired(), Expiry::Unproven(Unproven::Refused));
     let keys = std::cell::Cell::new(0);
     composer::READY_WAIT_FOR_TESTS.with(|budget| budget.set(Some(Duration::ZERO)));
     let run = composer::when_idle(&r.session, &r.path, wrapped, None, || {
@@ -293,19 +293,23 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
         InputRun::Refused(InputRefusal::Unproven(Unproven::Retained))
     );
     assert!(keys.get() <= 1, "the settlement writes at most one key");
+    let mut seen = watched(&r.session, None);
+    r.append(json!({"type":"ai-title"}));
+    assert_eq!(seen.expired(), Expiry::Requiet);
+    r.assistant("still Running");
+    assert!(matches!(seen.expired(), Expiry::ConfirmedTurn(_)));
+    assert_eq!(unproven(), None, "a running turn ends by itself");
+    r.terminal();
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-    let marker = crate::services::tmux_common::session_temp_path(&r.session, "spawn_nonce");
+    let marker = session_host::session_temp_path(&r.session, "spawn_nonce");
     fs::write(&marker, &relaunch.execution_nonce).unwrap();
     tui_prompt_dedupe::binding_context::PreparedIncarnation::create(relaunch).unwrap();
     assert_eq!(
-        seen.expired(idle),
+        seen.expired(),
         Expiry::Waits(WaitCause::SourceMoved),
         "a relaunched source waits"
     );
-    fs::write(&marker, &r.ctx.execution_nonce).unwrap();
-    r.assistant("still Running");
-    assert_eq!(unproven(), None, "a running turn ends by itself");
     assert!(tmux.sends().is_empty());
     super::super::input::FOLLOWUP_TIMEOUT_FOR_TESTS.with(|budget| budget.set(None));
 }

@@ -1,0 +1,5 @@
+input-single-path/InputOwnershipReset.cfg	InputOwnershipReset	-	-
+input-single-path/InputOwnershipResetCatchUpRejected.cfg	InputOwnershipReset	-	PendingEventuallyAdmittedOnce
+input-single-path/InputOwnershipResetPending.cfg	InputOwnershipReset	-	-
+input-single-path/InputOwnershipResetPendingCatchUpRejected.cfg	InputOwnershipReset	-	PendingEventuallyAdmittedOnce
+input-single-path/InputOwnershipResetRawWriter.cfg	InputOwnershipReset	NoThirdPartyQueueWrites	-

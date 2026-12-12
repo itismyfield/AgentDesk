@@ -305,6 +305,7 @@ pub fn local(
                 epoch,
                 local_retry,
                 notice_origin,
+                ..
             } => {
                 if serial != next_serial {
                     return None;
@@ -327,6 +328,7 @@ pub fn local(
                     (
                         serial,
                         ledger::PieceRecord {
+                            tool_card_members: Vec::new(),
                             unit_key,
                             piece_index,
                             payload,
@@ -349,6 +351,7 @@ pub fn local(
                         serial,
                         msg_id,
                         confirmation,
+                        ..
                     } => {
                         posted_confirmation = confirmation;
                         (serial, ledger::PieceOutcome::Posted(msg_id))

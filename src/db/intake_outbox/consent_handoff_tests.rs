@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(test)]
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::session_host::ServerWitness;
 use crate::services::session_host::policy::consent::{
     ConsentKey, ConsentStore, IntentRef, Preview, Question,
@@ -66,6 +66,43 @@ pub async fn setup(
         .unwrap()
         .into_consent();
     (row, temp, store, consent, intent)
+}
+
+#[tokio::test]
+async fn consent_owner_stamp_validation_preserves_generation() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (row, _root, _store, _consent, _) = setup(&pool, "891200").await;
+    let before = super::super::owner_fence_pg_tests::snapshot(&pool, row.id).await;
+    let identity = OwnerIdentity::new(&row.provider, &row.channel_id);
+    let owner = row.owner_instance_id.as_deref().unwrap();
+    let generation = row.owner_generation.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    for (instance, stamp, expected) in [
+        (Some(owner), Some(generation), true),
+        (Some(owner), Some(generation + 1), false),
+        (Some(owner), None, false),
+        (None, Some(generation), false),
+        (None, None, true),
+    ] {
+        let candidate = IntakeOutboxRow {
+            owner_instance_id: instance.map(str::to_owned),
+            owner_generation: stamp,
+            ..row.clone()
+        };
+        assert_eq!(
+            owner_valid(&mut tx, &identity, &candidate).await.unwrap(),
+            expected,
+            "owner={instance:?} generation={stamp:?}"
+        );
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(
+        super::super::owner_fence_pg_tests::snapshot(&pool, row.id).await,
+        before
+    );
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test]

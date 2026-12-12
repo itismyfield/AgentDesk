@@ -13,8 +13,8 @@ mod dispatched_origin_ghost_order_pg_tests {
     //! proof → state mutation) and the return-value contract. RED before the
     //! probe was hoisted ahead of the clear, GREEN after.
     use super::consume_dispatched_origin_ghost_if_current;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
     use crate::db::dispatched_sessions::{HookSessionUpsert, upsert_hook_session_pg};
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::inflight::{
         InflightTurnState, load_inflight_state, save_inflight_state,
     };

@@ -21,7 +21,7 @@ fn queued(context: Option<String>, text: &str) -> Intervention {
 async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_save_pg() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "prelude_seven",
         "prelude borrowing and durable handback",
     )

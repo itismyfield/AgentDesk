@@ -23,6 +23,8 @@ pub(crate) mod native_tests;
 mod read_stamp;
 pub(super) mod reader;
 mod retention;
+mod slots;
+use slots::Slots;
 
 /// A 64-bit content digest; equal digests stand for equal bytes.
 fn digest(bytes: &[u8]) -> u64 {
@@ -32,9 +34,21 @@ fn digest(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(head)
 }
 
+#[cfg(all(test, unix))]
+mod digest_observation {
+    pub(super) use super::read_stamp::tests::record_digest;
+}
+
+#[cfg(not(all(test, unix)))]
+mod digest_observation {
+    #[inline(always)]
+    pub(super) fn record_digest(_: &blake3::Hasher) {}
+}
+
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
     let mut hasher = blake3::Hasher::new();
     serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
+    digest_observation::record_digest(&hasher);
     let mut head = [0; 8];
     head.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
     Ok(u64::from_le_bytes(head))
@@ -115,6 +129,43 @@ struct Passive {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retired_at: Option<u64>,
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Digested<T> {
+    value: T,
+    #[serde(skip)]
+    digest: Option<u64>,
+}
+impl<T> From<T> for Digested<T> {
+    fn from(value: T) -> Self {
+        Self {
+            value,
+            digest: None,
+        }
+    }
+}
+impl<T> std::ops::Deref for Digested<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+impl<T> std::ops::DerefMut for Digested<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.digest = None;
+        &mut self.value
+    }
+}
+impl<T: Serialize> Digested<T> {
+    fn digest(&mut self) -> Result<u64, String> {
+        if let Some(digest) = self.digest {
+            return Ok(digest);
+        }
+        let digest = encoded_digest(&self.value)?;
+        self.digest = Some(digest);
+        Ok(digest)
+    }
+}
 impl Passive {
     /// Settled or abandoned queue evidence keeps every key and matched field; only display text no
     /// reader of it reads is emptied. Migrated V1 and retained entries keep everything.
@@ -147,10 +198,10 @@ impl Passive {
 #[derive(Default, Serialize, Deserialize)]
 struct Snapshot {
     version: u32,
-    live: Vec<Bound>,
+    live: Slots<Bound>,
     #[serde(default)]
-    planned: Vec<Registration>,
-    passive: Vec<Passive>,
+    planned: Slots<Registration>,
+    passive: Slots<Digested<Passive>>,
 }
 impl Snapshot {
     fn write(&self, out: impl std::io::Write) -> std::io::Result<()> {
@@ -161,28 +212,35 @@ impl Snapshot {
     fn digest(&self) -> Result<blake3::Hash, String> {
         let mut hasher = blake3::Hasher::new();
         self.write(&mut hasher).map_err(|e| e.to_string())?;
+        digest_observation::record_digest(&hasher);
         Ok(hasher.finalize())
     }
+    fn shape(&mut self) -> Result<u64, String> {
+        let mut parts = vec![
+            u64::from(self.version),
+            encoded_digest(&self.live)?,
+            encoded_digest(&self.planned)?,
+        ];
+        for at in 0..self.passive.len() {
+            parts.push(self.passive.digest_at(at)?);
+        }
+        let bytes: Vec<u8> = parts.into_iter().flat_map(u64::to_le_bytes).collect();
+        Ok(digest(&bytes))
+    }
     fn locate(&self, namespace: &str, key: &Value) -> Option<(&Registration, Option<&Entry>)> {
-        self.live
-            .iter()
-            .map(|b| (&b.registration, Some(&b.entry)))
-            .chain(self.planned.iter().map(|r| (r, None)))
-            .chain(
-                self.passive
-                    .iter()
-                    .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref()))),
-            )
-            .find(|(r, _)| r.namespace == namespace && r.key == *key)
+        if let Some(at) = self.live.find(namespace, key) {
+            return Some((&self.live[at].registration, Some(&self.live[at].entry)));
+        }
+        if let Some(at) = self.planned.find(namespace, key) {
+            return Some((&self.planned[at], None));
+        }
+        let passive = &self.passive[self.passive.find(namespace, key)?];
+        Some((passive.registration.as_ref()?, passive.entry.as_ref()))
     }
     /// The queue proved this attempt was never sent, so no native row can be its own.
     fn abandoned(&self, namespace: &str, key: &Value) -> bool {
-        self.passive.iter().any(|p| {
-            p.state == collision::ABANDONED
-                && p.registration
-                    .as_ref()
-                    .is_some_and(|r| r.namespace == namespace && r.key == *key)
-        })
+        (self.passive.positions(namespace, key))
+            .any(|at| self.passive[at].state == collision::ABANDONED)
     }
     fn entries(&self) -> impl Iterator<Item = (Option<&Registration>, &Entry)> {
         self.live
@@ -325,33 +383,33 @@ impl Registry {
             }
             Ok(result)
         });
-        let (result, candidate) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
+        let (result, shape) = match applied.and_then(|result| Ok((result, cached.changed()?))) {
             Ok(value) => value,
             Err(error) => {
                 cached.clear();
                 return Err(error);
             }
         };
-        let Some(candidate) = candidate else {
+        let Some(shape) = shape else {
             cached.measure();
             return Ok(result);
         };
         let published = cached.publish(&self.path, context());
         match published {
-            Ok(FlushStatus::Flushed) => {
-                cached.published(candidate)?;
+            Ok((FlushStatus::Flushed, candidate)) => {
+                cached.published(candidate, shape)?;
                 #[cfg(unix)]
                 self.note_confirmed();
                 Ok(result)
             }
             // The V1 writer it replaces confirms a rename alone on Windows (no directory fsync).
-            Ok(FlushStatus::UnflushedPlatform) if keyless => {
-                cached.published(candidate)?;
+            Ok((FlushStatus::UnflushedPlatform, candidate)) if keyless => {
+                cached.published(candidate, shape)?;
                 Ok(result)
             }
             status => {
                 let old = cached.take_digest();
-                if status.is_ok() {
+                if let Ok((_, candidate)) = status {
                     *pending = old.map(|old| (old, candidate));
                 }
                 Err(PUBLICATION_UNCONFIRMED.into())
@@ -442,11 +500,7 @@ impl Registry {
                     .then_some(())
                     .ok_or_else(|| "source already bound".into());
             }
-            if let Some(at) = state
-                .planned
-                .iter()
-                .position(|r| r.namespace == namespace && r.key == *key)
-            {
+            if let Some(at) = state.planned.find(namespace, key) {
                 let mut registration = state.planned.remove(at);
                 registration.source = Some(source.clone());
                 if let Some(native) = &mut registration.native_settlement {
@@ -458,15 +512,9 @@ impl Registry {
                 });
                 return Ok(());
             }
-            let passive = state
-                .passive
-                .iter_mut()
-                .find(|p| {
-                    p.registration
-                        .as_ref()
-                        .is_some_and(|r| r.namespace == namespace && r.key == *key)
-                })
-                .ok_or("attempt registration missing")?;
+            let at = (state.passive.find(namespace, key)).ok_or("attempt registration missing")?;
+            let mut slot = state.passive.item_mut(at);
+            let passive: &mut Passive = &mut slot;
             let registration = passive.registration.as_mut().ok_or("legacy registration")?;
             registration.source = Some(source.clone());
             if let Some(native) = &mut registration.native_settlement {
@@ -529,12 +577,12 @@ impl Registry {
                         retired_at: None,
                     };
                     passive.compact();
-                    state.passive.push(passive);
+                    state.passive.push(passive.into());
                 } else {
                     live.push(bound);
                 }
             }
-            state.live = live;
+            state.live = live.into();
             let mut planned = Vec::new();
             for registration in state.planned.drain(..) {
                 if let Some(status) = disposition(&registration) {
@@ -545,26 +593,28 @@ impl Registry {
                         retired_at: None,
                     };
                     passive.compact();
-                    state.passive.push(passive);
+                    state.passive.push(passive.into());
                 } else {
                     planned.push(registration);
                 }
             }
-            state.planned = planned;
+            state.planned = planned.into();
             // Evidence only advances: retained to abandoned or settled, abandoned to settled.
             let rank = |state: &str| {
                 ["retained", collision::ABANDONED, "settled"]
                     .iter()
                     .position(|s| *s == state)
             };
-            for passive in &mut state.passive {
-                if let Some(r) = &passive.registration
-                    && let Some(next) = disposition(r)
-                    && rank(next) > rank(&passive.state)
-                {
-                    passive.state = next.into();
-                    passive.compact();
-                }
+            let advanced: Vec<_> = (state.passive.iter().enumerate())
+                .filter_map(|(at, passive)| {
+                    let next = disposition(passive.registration.as_ref()?)?;
+                    (rank(next) > rank(&passive.state)).then_some((at, next))
+                })
+                .collect();
+            for (at, next) in advanced {
+                let mut passive = state.passive.item_mut(at);
+                passive.state = next.into();
+                passive.compact();
             }
             Ok(())
         })
@@ -657,18 +707,10 @@ impl Registry {
                 row: row.map(str::to_string),
                 kind: kind.into(),
             };
-            if let Some(bound) = state
-                .live
-                .iter_mut()
-                .find(|b| b.registration.namespace == namespace && b.registration.key == *key)
-            {
-                bound.entry.events.push(event);
-            } else if let Some(passive) = state.passive.iter_mut().find(|p| {
-                p.registration
-                    .as_ref()
-                    .is_some_and(|r| r.namespace == namespace && r.key == *key)
-            }) {
-                passive
+            if let Some(at) = state.live.find(namespace, key) {
+                state.live.item_mut(at).entry.events.push(event);
+            } else if let Some(at) = state.passive.find(namespace, key) {
+                (state.passive.item_mut(at))
                     .entry
                     .as_mut()
                     .ok_or("unbound passive")?

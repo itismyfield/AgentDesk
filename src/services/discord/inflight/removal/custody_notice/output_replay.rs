@@ -12,7 +12,28 @@ pub(super) struct Slice {
     channel: u64,
     path: PathBuf,
     file: (u64, u64),
-    range: (u64, u64),
+    start: u64,
+    end: Option<u64>,
+}
+
+fn herdr_start(row: &Value) -> Option<(PathBuf, (u64, u64), u64)> {
+    let start = row.get("herdr_turn_start")?;
+    let nonce = row["turn_nonce"]
+        .as_str()
+        .filter(|nonce| !nonce.is_empty())?;
+    if start["turn_nonce"].as_str() != Some(nonce) {
+        return None;
+    }
+    if let Some(exec) = row["hosted_execution_nonce"].as_str()
+        && start["execution_nonce"].as_str() != Some(exec)
+    {
+        return None;
+    }
+    let path = PathBuf::from(start["source"].as_str()?);
+    let file = start["file"].as_array().filter(|pair| pair.len() == 2)?;
+    let file = (file[0].as_u64()?, file[1].as_u64()?);
+    let offset = start["offset"].as_u64()?;
+    path.is_absolute().then_some((path, file, offset))
 }
 
 impl Slice {
@@ -21,8 +42,6 @@ impl Slice {
         episode: &Value,
         provider: &ProviderKind,
     ) -> Option<Self> {
-        // The manifest records the source coordinates even when the custody copy exceeds its
-        // budget. Replay checks the live source against the writer's captured prefix.
         if entry["source_changed"] == true {
             return None;
         }
@@ -34,15 +53,36 @@ impl Slice {
             channel: episode["channel_id"].as_u64()?,
             path,
             file: (entry["dev"].as_u64()?, entry["ino"].as_u64()?),
-            range: (start, end),
+            start,
+            end: Some(end),
+        })
+    }
+
+    pub(super) fn from_row(row: &Value, episode: &Value, provider: &ProviderKind) -> Option<Self> {
+        let (path, file, start) = herdr_start(row)?;
+        Some(Self {
+            provider: provider.clone(),
+            channel: episode["channel_id"].as_u64()?,
+            path,
+            file,
+            start,
+            end: None,
         })
     }
 
     pub(super) fn matches_row(&self, row: &Value) -> bool {
+        if row
+            .get("herdr_turn_start")
+            .is_some_and(|start| !start.is_null())
+        {
+            return herdr_start(row).is_some_and(|(path, file, offset)| {
+                self.path == path && self.file == file && self.start == offset
+            });
+        }
         row["output_path"]
             .as_str()
             .is_some_and(|path| self.path == std::path::Path::new(path))
-            && row["turn_start_offset"].as_u64().unwrap_or(0) == self.range.0
+            && row["turn_start_offset"].as_u64().unwrap_or(0) == self.start
     }
 }
 
@@ -126,14 +166,22 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
     use tokio::time::Instant;
 
-    let (channel, path, file, range) =
-        (slice.channel, slice.path.as_path(), slice.file, slice.range);
+    let (channel, path, file) = (slice.channel, slice.path.as_path(), slice.file);
+    let probe_end = slice.end.unwrap_or_else(|| {
+        std::fs::metadata(path)
+            .ok()
+            .map_or(slice.start, |meta| meta.len())
+    });
     let deadline = Instant::now() + Duration::from_millis(500);
-    let Some((cursor, version)) =
-        delivery_evidence::source_for_turn(root, channel, path, file, range, None, deadline)
-    else {
-        // A bound source may still be waiting for capture. Its cursor can justify waiting
-        // but cannot supply a layout for interpreting already-posted pieces.
+    let Some((cursor, version)) = delivery_evidence::source_for_turn(
+        root,
+        channel,
+        path,
+        file,
+        (slice.start, probe_end),
+        None,
+        deadline,
+    ) else {
         return if replaying
             && delivery_evidence::source_cursor(root, channel, path, file)
                 .is_some_and(|cursor| !cursor.retired)
@@ -148,6 +196,14 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     } else {
         Verdict::Unsettled
     };
+    let end = match slice.end {
+        Some(end) => end,
+        None => match turn_end(slice, &cursor.source, version, deadline) {
+            Some(end) => end,
+            None => return pending,
+        },
+    };
+    let range = (slice.start, end);
     let captured_through = cursor.captured_through;
     let query = Query {
         provider: &slice.provider,
@@ -194,5 +250,84 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
         Verdict::Posted
     } else {
         pending
+    }
+}
+
+#[cfg(unix)]
+fn turn_end(
+    slice: &Slice,
+    source: &crate::services::tui_o::shadow::SourceId,
+    version: u32,
+    deadline: tokio::time::Instant,
+) -> Option<u64> {
+    use crate::services::tui_o::shadow::{
+        ShadowProvider, UnitKind, capture,
+        identity::{self, RecordFact, UnitContent},
+    };
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+
+    const MAX_TURN_BYTES: u64 = 2 * 1024 * 1024;
+    let shadow = match slice.provider {
+        ProviderKind::Claude => ShadowProvider::Claude,
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => return None,
+    };
+    let mut file = std::fs::File::open(&slice.path).ok()?;
+    let meta = file.metadata().ok()?;
+    if capture::file_match(source, capture::file_identity(&meta)) == capture::FileMatch::Other {
+        return None;
+    }
+    if meta.len() <= slice.start {
+        return Some(slice.start);
+    }
+    file.seek(SeekFrom::Start(slice.start)).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut offset = slice.start;
+    let mut saw_start = false;
+    let mut saw_input = false;
+    let mut saw_body = false;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        line.clear();
+        let read = reader
+            .by_ref()
+            .take(MAX_TURN_BYTES + 1)
+            .read_until(b'\n', &mut line)
+            .ok()? as u64;
+        if read == 0 {
+            return Some(offset);
+        }
+        if read > MAX_TURN_BYTES {
+            return None;
+        }
+        if line.last() != Some(&b'\n') {
+            return Some(offset + read);
+        }
+        let value: Value = serde_json::from_slice(&line).ok()?;
+        for fact in identity::classify_with_version(shadow, &value, version) {
+            match fact {
+                RecordFact::TurnStart(_) if saw_start || saw_input || saw_body => {
+                    return Some(offset);
+                }
+                RecordFact::Prompt(_, _) if saw_input || saw_body => {
+                    return Some(offset);
+                }
+                RecordFact::TurnStart(_) => saw_start = true,
+                RecordFact::Prompt(_, _) => saw_input = true,
+                RecordFact::Unit(
+                    _,
+                    UnitKind::Body,
+                    UnitContent::Payload(_) | UnitContent::Progress(_) | UnitContent::Thinking(_),
+                ) => saw_body = true,
+                _ => {}
+            }
+        }
+        offset += read;
+        if offset - slice.start > MAX_TURN_BYTES {
+            return None;
+        }
     }
 }

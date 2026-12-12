@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 #[tokio::test]
 async fn node_pg_commit_readback_reset_and_late_seed_without_owner_pg() {

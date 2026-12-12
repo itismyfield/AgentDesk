@@ -23,7 +23,7 @@ pub(in crate::services::discord::router::message_handler) fn selected(
     )
     .driver;
     // The execution stub owns a direct effect; native runtime capability still uses the real path.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if driver == ProviderSessionDriver::LegacyPrompt
         && super::INPUT_EFFECT_PROBE
             .lock()

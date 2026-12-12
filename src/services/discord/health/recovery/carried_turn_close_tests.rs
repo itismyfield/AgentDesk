@@ -1,6 +1,7 @@
 //! The public watchdog pass over a turn-mode channel whose turn crossed a restart: real native
 //! reader, O answering through the real demand/watch read.
 
+use crate::services::session_host;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -197,7 +198,7 @@ mod cases {
             let runtime = crate::config::TestRuntimeRootGuard::new();
             let root = tempfile::tempdir().unwrap();
             let binding = discord::health::BindingRoot::enter(root.path());
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
             let path = root.path().join(format!("{channel}.jsonl"));
@@ -954,7 +955,7 @@ mod cases {
             .unwrap();
         assert_eq!(token.turn_nonce(), row.turn_nonce.as_deref());
         let session = row.tmux_session_name.as_deref().unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(session, "spawn_nonce");
+        let marker = session_host::session_temp_path(session, "spawn_nonce");
         std::fs::write(marker, "managed-interrupted-incarnation").unwrap();
         tui_prompt_dedupe::register_tmux_runtime_binding(
             session,

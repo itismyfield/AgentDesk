@@ -24,11 +24,6 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
 
     def test_all_rust_actionable_producers_use_announce_primary(self) -> None:
         for relative, source, reason in [
-            (
-                "src/github/sync.rs",
-                "github_sync",
-                "github_sync.terminal_open_issue",
-            ),
             ("src/services/slo/mod.rs", "slo_alerter", "slo_threshold_breach"),
             (
                 "src/services/dispatch_watchdog.rs",

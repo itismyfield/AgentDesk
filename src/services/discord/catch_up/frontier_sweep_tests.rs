@@ -869,11 +869,11 @@ pub(super) mod exhausted_recovery_tests {
         label: &str,
     ) -> (
         Fixture,
-        crate::dispatch::test_support::DispatchPostgresTestDb,
+        crate::db::dispatch_test_db::DispatchPostgresTestDb,
         sqlx::PgPool,
     ) {
         let mut fx = Fixture::new().await;
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_catch_up_hold_ttl",
             label,
         )

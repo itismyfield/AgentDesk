@@ -86,3 +86,15 @@ fn measure() -> Memory {
         ..Memory::default()
     }
 }
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut libc::c_void, goal: libc::size_t) -> libc::size_t;
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn release_malloc_pressure() {
+    // SAFETY: null targets all malloc zones and goal 0 requests maximal relief.
+    let released_bytes = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    tracing::debug!(released_bytes, "malloc_zone_pressure_relief completed");
+}

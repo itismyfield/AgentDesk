@@ -11,8 +11,8 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::tests::{Driver, mailbox, parked_runtime, parked_turn, read_failures, reasons};
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::pg_wire_proxy::PgWireProxy;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::host_teardown_gate::test_support::nameless_turn;
 

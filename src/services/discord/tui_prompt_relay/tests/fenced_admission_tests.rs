@@ -5,6 +5,7 @@ use crate::services::discord::gateway::DiscordGateway;
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::recovery_engine;
 use crate::services::discord::{mailbox_snapshot, make_shared_data_for_tests};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, TuiRuntimeBinding};
 use axum::{Json, body::Bytes, http::Uri};
 use poise::serenity_prelude::UserId;
@@ -30,7 +31,7 @@ fn run<Fut: std::future::Future<Output = ()>>(body: impl FnOnce(PathBuf) -> Fut)
     let output = temp.path().join("transcript.jsonl");
     std::fs::write(&output, "{}\n".repeat(64)).unwrap();
     for tmux in [TMUX, OTHER_TMUX] {
-        let generation = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        let generation = session_host::session_temp_path(tmux, "generation");
         std::fs::write(generation, b"1").unwrap();
     }
     let runtime = tokio::runtime::Builder::new_current_thread()

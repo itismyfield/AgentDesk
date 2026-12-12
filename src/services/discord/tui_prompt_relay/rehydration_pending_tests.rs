@@ -1,6 +1,7 @@
 //! The rehydrate pass restores a durable Pending after a restart with no hook to redo it.
 use super::*;
 use crate::services::claude_tui::hook_server::adoption_retry::reset_deferred_adoptions_for_tests;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::pending::{
     ExactPathWait, PendingRestore, last_restore_outcome, reset_restore_outcomes_for_tests,
 };
@@ -55,7 +56,7 @@ impl Pane {
             resume_start: None,
         };
         let prepared = PreparedIncarnation::create(context).unwrap();
-        let script = tc::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+        let script = session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
         std::fs::create_dir_all(Path::new(&script).parent().unwrap()).unwrap();
         let exec = format!(
             "cd '{}'\nexec 'claude' '--session-id' '{a}'\n",
@@ -63,7 +64,7 @@ impl Pane {
         );
         std::fs::write(&script, format!("{}{exec}", prepared.env_lines())).unwrap();
         let nonce = &prepared.context.execution_nonce;
-        std::fs::write(tc::session_temp_path(&tmux, "spawn_nonce"), nonce).unwrap();
+        std::fs::write(session_host::session_temp_path(&tmux, "spawn_nonce"), nonce).unwrap();
         VIEW.with_borrow_mut(|v| {
             *v = Some(View {
                 tmux: tmux.clone(),

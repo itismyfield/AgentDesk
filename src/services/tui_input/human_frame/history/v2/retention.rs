@@ -42,7 +42,7 @@ fn reader_paths() -> Option<HashSet<PathBuf>> {
 }
 
 /// The transcript holding the entry's rows; `None` when it names none.
-fn transcript(passive: &Passive) -> Option<&Path> {
+fn transcript(passive: &Digested<Passive>) -> Option<&Path> {
     let entry = passive.entry.as_ref().map(|e| e.path.as_path());
     let source = (passive.registration.as_ref())
         .and_then(|r| r.source.as_ref())
@@ -121,7 +121,9 @@ impl Snapshot {
         self.passive.retain_mut(|passive| {
             let path = transcript(passive);
             if !retired(passive) || path.is_some_and(|path| read.contains(path)) {
-                passive.retired_at = None;
+                if passive.retired_at.is_some() {
+                    passive.retired_at = None;
+                }
                 return true;
             }
             let expired = passive

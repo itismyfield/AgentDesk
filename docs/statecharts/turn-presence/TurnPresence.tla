@@ -503,10 +503,14 @@ RestartInputs ==
     {RestartTrace("current", "present", "clear", FALSE),
      RestartTrace("read-failed", "absent", "clear", FALSE)}
     \cup {RestartTrace(kind, inventory, "clear", FALSE) :
-           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"},
+           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected",
+                    "routine-thread-settled", "routine-thread-running",
+                    "routine-thread-active-row"},
            inventory \in {"absent", "present", "failed"}}
     \cup {RestartTrace(kind, "absent", "conflict", FALSE) :
-           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"}}
+           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected",
+                    "routine-thread-settled", "routine-thread-running",
+                    "routine-thread-active-row"}}
     \cup {RestartTrace(kind, "absent", "clear", TRUE) :
            kind \in {"legacy-disconnected", "binding-history"}}
     \* The local Legacy row survives idle cleanup. The remaining pane has a terminal scheduled
@@ -546,7 +550,8 @@ RestartReconnect ==
 RestartStable == history.before = history.after /\ history.after = history.observed
 RestartAbsent(e) ==
     /\ e.owner = "clear" /\ ~e.inflight
-    /\ \/ /\ e.row \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"}
+    /\ \/ /\ e.row \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected",
+                       "routine-thread-settled"}
           /\ e.inventory = "absent"
        \/ e.row = "local-legacy-disconnected" /\ e.inventory = "completed-scheduled"
 \* activity/unbound/live.rs:573-620 filters local completed reservations before the verdict.
@@ -619,4 +624,60 @@ RestartLocalScheduledInputStarts ==
        /\ ~history.observed.inflight /\ history.input)) => <>history.started
 RestartReconnectedReadsTranscript ==
     (<>[] history.reconnected) => <>(history.reason \in {"open", "closed", "binding_unreadable"})
+
+ReleaseInit ==
+    /\ CoreInit
+    /\ \E pane \in BOOLEAN, hook \in {"absent", "same-turn", "other-turn"}:
+        history = [phase |-> "open", pane |-> pane, hook |-> hook,
+                   boundary |-> FALSE, change |-> "none", sampled |-> "none",
+                   answer |-> "unknown", published |-> "unknown"]
+
+ReleaseCapture ==
+    /\ history.phase = "open"
+    /\ history' = [history EXCEPT !.phase = "captured"]
+
+ReleaseApply ==
+    /\ history.phase = "captured"
+    /\ \E exact \in BOOLEAN:
+        history' = [history EXCEPT !.phase = "observe",
+            !.boundary = exact /\ history.change \in {"none", "hook"}]
+
+ReleaseStopArrives ==
+    /\ history.phase \in {"open", "captured", "observe"}
+    /\ history.hook = "absent" /\ history.change = "none"
+    /\ history' = [history EXCEPT !.hook = "same-turn"]
+
+ReleaseChange ==
+    /\ history.phase \in {"captured", "observe", "publish"}
+    /\ history.change = "none"
+    /\ \E kind \in {"successor", "source", "generation", "revision", "hook"}:
+        history' = [history EXCEPT !.change = kind]
+
+ReleaseSameBoundary == history.boundary /\ history.change \in {"none", "hook"}
+ReleaseSameStop == history.hook = "same-turn" /\ history.change # "hook"
+
+ReleaseObserve ==
+    /\ history.phase = "observe"
+    /\ history' = [history EXCEPT !.phase = "publish", !.sampled = history.change,
+            !.answer = CASE history.change = "successor" -> "busy"
+              [] ReleaseSameBoundary /\ (IF FinalMode = "pane" THEN history.pane ELSE ReleaseSameStop) -> "idle"
+              [] OTHER -> "unknown"]
+
+ReleasePublish ==
+    /\ history.phase = "publish"
+    /\ LET current == history.change = history.sampled
+                     \/ (history.change = "hook" /\ (FinalMode = "pane" \/ history.answer # "idle"))
+       IN history' = [history EXCEPT !.phase = IF current THEN "settled" ELSE "observe",
+                      !.published = IF current THEN history.answer ELSE "unknown"]
+
+ReleaseNext ==
+    /\ UNCHANGED coreVars
+    /\ ReleaseCapture \/ ReleaseApply \/ ReleaseStopArrives
+       \/ ReleaseChange \/ ReleaseObserve \/ ReleasePublish
+
+ReleaseIdleNeedsSameStop == history.published = "idle" => ReleaseSameBoundary /\ ReleaseSameStop
+ReleaseSameStopSettles ==
+    (history.phase = "settled" /\ ReleaseSameBoundary /\ ReleaseSameStop) => history.published = "idle"
+ReleaseProtectsSuccessor ==
+    (history.phase = "settled" /\ history.change = "successor") => history.published = "busy"
 =============================================================================

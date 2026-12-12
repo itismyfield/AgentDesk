@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::services::claude_tui::source_verify::boot_time_for_tests;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
 };
@@ -74,7 +75,7 @@ impl Reboot {
             execution_nonce: nonce.clone(),
             tmux_session: self.tmux.clone(),
             channel_id: Some(CHANNEL),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: Some(self.s.clone()),
             launch_mode: mode.into(),
@@ -84,7 +85,7 @@ impl Reboot {
             resume_start: None,
         };
         PreparedIncarnation::create(context.clone()).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&self.tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(&self.tmux, "spawn_nonce");
         fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &nonce).unwrap();
         install_herdr_execution(&self.tmux, &nonce);

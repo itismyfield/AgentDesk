@@ -5,6 +5,7 @@ use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view, 
 use crate::services::claude_tui::readiness::tests::compact_tests::{compact_records, pane};
 use crate::services::claude_tui::readiness::tests::{Rig, after_first_look, daemon_restart};
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
+use crate::services::session_host;
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -33,7 +34,7 @@ fn an_owner_input_whose_idle_transcript_moved_once_ends_refused_without_a_key() 
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
     let attempt = json!({"nonce":"moved-once","provider":"claude",
         "target":{"host":"tmux","owner":r.session,
-            "root":crate::services::tmux_common::current_tmux_owner_marker(),
+            "root":session_host::current_tmux_owner_marker(),
             "execution_nonce":r.ctx.execution_nonce},
         "source":{"kind":"pre_source","expected_session_id":null,
             "expected_transcript":null,"binding_watermark":null}});

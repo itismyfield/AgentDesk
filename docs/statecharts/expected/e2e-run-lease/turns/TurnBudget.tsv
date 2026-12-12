@@ -1,0 +1,5 @@
+e2e-run-lease/turns/turn-detached_writer.cfg	TurnBudget	NoInputAfterDriverDeath	-
+e2e-run-lease/turns/turn-ignore_stop.cfg	TurnBudget	NoInputAfterStop	-
+e2e-run-lease/turns/turn-none.cfg	TurnBudget	-	-
+e2e-run-lease/turns/turn-partial_usage.cfg	TurnBudget	UnmeasuredTurnIsNotReportedAsMeasured	-
+e2e-run-lease/turns/turn-presettle.cfg	TurnBudget	NoInputBeforeSettlement	-

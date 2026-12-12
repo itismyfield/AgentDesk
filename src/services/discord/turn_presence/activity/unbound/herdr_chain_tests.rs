@@ -7,6 +7,7 @@ use crate::services::discord::recovery_engine::herdr_reader::{
 };
 use crate::services::discord::turn_presence::activity::tests::{BindingRoot, log_turn_source};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
@@ -74,12 +75,8 @@ async fn restarted(
     }
     log_turn_source(&provider, id, &name, NONCE, &path);
     // The launch's host marker, which a restart leaves on disk.
-    let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
-    std::fs::write(
-        marker,
-        crate::services::session_host::HostKind::Herdr.as_str(),
-    )
-    .unwrap();
+    let marker = session_host::session_temp_path(&name, "host_kind");
+    std::fs::write(marker, session_host::HostKind::Herdr.as_str()).unwrap();
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     assert!(
         crate::services::tui_prompt_dedupe::herdr_claim_admission(&name, true).is_err(),

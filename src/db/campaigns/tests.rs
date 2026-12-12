@@ -167,7 +167,7 @@ fn campaign_checkpoint_keeps_auto_queue_when_a_writer_omits_it() {
 
 #[tokio::test]
 async fn postgres_campaign_concurrent_cas_and_reconnect_preserve_canonical_history_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let mut initial = input();
     initial.nodes[0].group = Some("  구현  ".into());
@@ -276,7 +276,7 @@ fn campaign_checkpoint_normalizes_optional_groups_without_inference() {
 
 #[tokio::test]
 async fn postgres_campaign_revision_history_stays_bounded_by_retention_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     create(&pool, "bounded".into(), input())
         .await
@@ -316,7 +316,7 @@ async fn postgres_campaign_revision_history_stays_bounded_by_retention_pg() {
 
 #[tokio::test]
 async fn postgres_campaign_revision_prune_keeps_newest_by_rank_across_gaps_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     create(&pool, "gapped".into(), input())
         .await
@@ -419,7 +419,7 @@ fn legacy_node_documents_load_without_glance_fields_and_keep_their_time() {
 
 #[tokio::test]
 async fn postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     for statement in [
         "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
@@ -501,7 +501,7 @@ async fn postgres_live_status_reads_the_issue_card_without_touching_the_ledger_p
 }
 
 async fn assert_live_status_keeps_older_worker(sidecar_status: &str, working_session_status: &str) {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     for statement in [
         "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)

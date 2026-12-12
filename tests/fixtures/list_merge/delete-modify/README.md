@@ -1,8 +1,7 @@
 # Deleted row resurrected by legacy Git union
 
-Each of `base/`, `ours/` and `theirs/` contains the two list snapshots. Map the
-basenames to `docs/statecharts/expected.tsv` and
-`scripts/ci/test-removal-justifications.txt`, with the old `merge=union` attribute for both paths.
+Each of `base/`, `ours/` and `theirs/` contains a snapshot of
+`scripts/ci/test-removal-justifications.txt` with the old `merge=union` attribute applied in the fixture repository.
 
 OURS deletes `agentdesk a::test`; THEIRS changes its reason. A real Git union
 merge succeeds and restores the changed row. Parsing alone accepts it, but the

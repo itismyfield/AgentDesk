@@ -74,13 +74,15 @@ fn reconcile<T>(
         }
     }
     for (at, _, entry) in changed {
-        state.passive[at] = keyless(entry);
+        *state.passive.item_mut(at) = keyless(entry).into();
     }
     removed.sort_unstable_by(|a, b| b.cmp(a));
     for at in removed {
         state.passive.remove(at);
     }
-    state.passive.extend(added.into_iter().map(keyless));
+    state
+        .passive
+        .extend(added.into_iter().map(keyless).map(Digested::from));
     Ok(result)
 }
 

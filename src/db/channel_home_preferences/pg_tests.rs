@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 #[tokio::test]
 async fn channel_home_commit_reset_and_retry_without_owner_pg() {

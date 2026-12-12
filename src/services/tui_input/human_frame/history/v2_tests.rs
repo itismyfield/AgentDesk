@@ -491,12 +491,15 @@ fn v3_fixture(path: &Path) -> Snapshot {
                 entry,
                 registration,
             }),
-            _ => snapshot.passive.push(Passive {
-                registration: Some(registration),
-                entry: Some(entry),
-                state: if id % 3 == 0 { "retained" } else { "settled" }.into(),
-                retired_at: (id % 7 == 0).then_some(id),
-            }),
+            _ => snapshot.passive.push(
+                Passive {
+                    registration: Some(registration),
+                    entry: Some(entry),
+                    state: if id % 3 == 0 { "retained" } else { "settled" }.into(),
+                    retired_at: (id % 7 == 0).then_some(id),
+                }
+                .into(),
+            ),
         }
     }
     snapshot
@@ -589,9 +592,9 @@ fn history_v2_snapshot_decode_peak_is_capped_and_reads_the_same_snapshot() {
     // Field order, spacing, an unknown field, and a record from before `planned` read the same.
     let small = Snapshot {
         version: 3,
-        live: snapshot.live[..2].to_vec(),
-        planned: vec![],
-        passive: snapshot.passive[..2].to_vec(),
+        live: snapshot.live[..2].to_vec().into(),
+        planned: vec![].into(),
+        passive: snapshot.passive[..2].to_vec().into(),
     };
     let canonical = small.encode().unwrap();
     let mut reordered: serde_json::Map<String, Value> = serde_json::from_str(&canonical).unwrap();

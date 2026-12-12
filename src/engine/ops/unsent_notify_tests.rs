@@ -2,7 +2,7 @@ use rquickjs::{Context, Runtime};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 
 async fn setup() -> (TestPostgresDb, PgPool) {
     let db = TestPostgresDb::create().await;
@@ -127,7 +127,7 @@ async fn policy_preserves_two_minute_markers_and_all_outbox_statuses_pg() {
             outbox(&pool, &id, action, status).await;
         }
     }
-    assert_eq!(tick(&pool)["warnings"], json!([]));
+    crate::services::maintenance::run_thirty_second_maintenance_pg(&pool).await;
     let rows = notify_rows(&pool).await;
     assert_eq!(
         rows,

@@ -65,7 +65,7 @@ pub async fn list_dispatched_audit(pool: &PgPool) -> Result<Vec<DispatchedAuditR
 #[cfg(test)]
 mod postgres_tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
 
     async fn seed(
         pool: &PgPool,

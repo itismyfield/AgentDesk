@@ -5,6 +5,7 @@ use super::auxiliary_tests::{
     instruction, kickoff, recorder, restore_instructions, target_missing, wait_idle,
 };
 use super::*;
+use crate::services::session_host;
 
 #[tokio::test(flavor = "current_thread")]
 async fn same_proof_discovery_after_capture_starts_fresh_once_pg() {
@@ -43,9 +44,9 @@ fn republish_after_capture(
     fixture: &CanaryFixture,
     advance_cursor: bool,
 ) -> Box<dyn FnOnce(bool) + Send> {
-    let marker = PathBuf::from(crate::services::tmux_common::session_temp_path(
+    let marker = PathBuf::from(session_host::session_temp_path(
         CANARY_TMUX,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     ));
     let source = fixture.old_source.path.clone();
     Box::new(move |captured| {
@@ -184,12 +185,9 @@ async fn initial_probe_failure_cannot_become_absent_launch_pg() {
     let mut evidence = old_evidence(&fixture);
     for extension in [
         "spawn_nonce",
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     ] {
-        let path = PathBuf::from(crate::services::tmux_common::session_temp_path(
-            CANARY_TMUX,
-            extension,
-        ));
+        let path = PathBuf::from(session_host::session_temp_path(CANARY_TMUX, extension));
         evidence.push((path.clone(), fs::read(path).unwrap()));
     }
     let (setup_tx, setup_rx) = mpsc::channel();
@@ -240,7 +238,7 @@ async fn initial_probe_failure_cannot_become_absent_launch_pg() {
     fixture.fake.fail_probes();
     assert_eq!(
         crate::services::platform::tmux::session_presence(CANARY_TMUX),
-        crate::services::platform::tmux::SessionPresence::ProbeFailed
+        session_host::SessionPresence::ProbeFailed
     );
     start.release();
     assert!(
@@ -250,7 +248,7 @@ async fn initial_probe_failure_cannot_become_absent_launch_pg() {
     fixture.fake.restore_probes();
     assert_eq!(
         crate::services::platform::tmux::session_presence(CANARY_TMUX),
-        crate::services::platform::tmux::SessionPresence::Missing
+        session_host::SessionPresence::Missing
     );
     capture.release();
     let preserved = tokio::select! {
@@ -372,13 +370,10 @@ async fn late_change_holds(change: LateChange, boundary: Boundary) {
     )
     .await;
     let evidence = old_evidence(&fixture);
-    let spawn_path = PathBuf::from(crate::services::tmux_common::session_temp_path(
+    let spawn_path = PathBuf::from(session_host::session_temp_path(CANARY_TMUX, "spawn_nonce"));
+    let ownership_path = PathBuf::from(session_host::session_temp_path(
         CANARY_TMUX,
-        "spawn_nonce",
-    ));
-    let ownership_path = PathBuf::from(crate::services::tmux_common::session_temp_path(
-        CANARY_TMUX,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     ));
     let old_spawn = fs::read(&spawn_path).unwrap();
     let old_ownership = fs::read(&ownership_path).unwrap();

@@ -183,11 +183,8 @@ pub(in crate::services::discord) fn live_intervention_for_tests(id: MessageId) -
     queued_intervention(id, 0)
 }
 
-async fn preferred_node_pg() -> (
-    crate::db::auto_queue::test_support::TestPostgresDb,
-    sqlx::PgPool,
-) {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+async fn preferred_node_pg() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     sqlx::query("INSERT INTO worker_nodes(instance_id,status,last_heartbeat_at,capabilities) VALUES ('tenure-preferred','online',NOW()-INTERVAL '10 seconds','{}')")
         .execute(&pool).await.unwrap();

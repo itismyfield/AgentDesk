@@ -6,6 +6,7 @@ use crate::services::claude_tui::hook_server::{
 };
 use crate::services::codex_tui::canary::{CANARY_CHANNEL, CANARY_TMUX};
 use crate::services::codex_tui::session::source_observation::SOURCE_MODE_TEST;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe,
     binding_context::{
@@ -61,7 +62,7 @@ fn adopt_under_symlinked_home(via_alias: bool) -> IngressOutcome {
     SOURCE_MODE_TEST.with(|m| m.set(None));
     let context = prepared.unwrap().context;
     assert_eq!(context.source_policy.as_deref(), Some("verified"));
-    let marker = crate::services::tmux_common::session_temp_path(CANARY_TMUX, "spawn_nonce");
+    let marker = session_host::session_temp_path(CANARY_TMUX, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &context.execution_nonce).unwrap();
     dedupe::register_tmux_channel(CANARY_TMUX, CANARY_CHANNEL);

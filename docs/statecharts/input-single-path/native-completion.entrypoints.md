@@ -90,7 +90,7 @@ The table covers the completion entry points audited for this slice.
 
 ## TLC configurations
 
-The original 27 configurations cover the reviewed S1 design. Four repair configurations exercise startup before the sessions map is populated and registry contention between prepare and cleanup. One more before configuration covers the channel session selector, which the bridge postlude wrote before native ownership skipped it; four fixed configurations also check `SelectorEventuallyStored` and `SelectorNotRevivedAfterClear`. The full list of expected violations is in `docs/statecharts/expected.tsv`.
+The original 27 configurations cover the reviewed S1 design. Four repair configurations exercise startup before the sessions map is populated and registry contention between prepare and cleanup. One more before configuration covers the channel session selector, which the bridge postlude wrote before native ownership skipped it; four fixed configurations also check `SelectorEventuallyStored` and `SelectorNotRevivedAfterClear`. The full list of expected violations is in `docs/statecharts/expected/input-single-path/NativeCompletionRecord.tsv`.
 
 | Before suffix | Fixed suffix | Failure before |
 |---|---|---|

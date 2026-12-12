@@ -8,6 +8,7 @@ from pathlib import Path
 
 from scripts import check_config_snapshot_readers as guard
 from scripts import check_writer_gate_ci_wiring as wiring
+from scripts.ci.script_check_registry import registry_text
 
 
 class ConfigSnapshotReadersTests(unittest.TestCase):
@@ -382,6 +383,21 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(guard.lexical_errors('src/case.rs', source))
 
+    def test_production_sources_read_once_and_check_skipped_comments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'src').mkdir()
+            reader = root / 'src/reader.rs'
+            skipped = root / 'src/reader_tests.rs'
+            reader.write_text('fn live() { crate::config::load(); }\n#[cfg(test)]\nfn fixture() {}\n')
+            skipped.write_text('/*')
+            with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                sources, errors = guard.production_sources(root, [reader, skipped], {skipped}, [])
+            self.assertEqual([call.args[0] for call in read.call_args_list].count(reader), 1)
+            self.assertEqual(list(sources), ['src/reader.rs'])
+            self.assertEqual(sources['src/reader.rs'].strip(), 'fn live() { crate::config::load(); }')
+            self.assertEqual(errors, ['src/reader_tests.rs: unterminated Rust literal/comment'])
+
     def test_basename_production_mount_and_double_mount_are_rejected(self):
         for declarations in ('mod helper_tests;',
                              '#[cfg(test)] mod helper_tests; mod prod { #[path="../helper_tests.rs"] mod helper; }'):
@@ -397,7 +413,7 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
 
     def test_guard_and_unit_invocations_are_protected_outside_aggregate(self):
         root = Path(__file__).resolve().parents[1]
-        aggregate = (root / 'scripts/ci-script-checks.sh').read_text()
+        aggregate = registry_text(root)
         self.assertEqual(wiring.check_text(aggregate), [])
         for command in ('"$PYTHON" scripts/check_config_snapshot_readers.py',
                         '"$PYTHON" -m unittest tests.test_config_snapshot_readers'):

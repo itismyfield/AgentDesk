@@ -22,21 +22,29 @@ N == Len(Rec)
 Rows == 1..N
 IsImg(r) == Rec[r].k = "img"
 IsTxt(r) == Rec[r].k = "txt"
+InputBoundary(r) == Rec[r].k \in {"o", "i", "s", "p", "u"}
 ImgRows == {r \in Rows : IsImg(r)}
 TxtRows == {r \in Rows : IsTxt(r)}
 H(r) == Rec[r].h
+Call(r) == Rec[r].call
+UserUploadRead(r) ==
+  \E p \in 1..(r-1) :
+    /\ Rec[p].k = "u" /\ H(p) = H(r)
+    /\ \A n \in (p+1)..(r-1) : ~InputBoundary(n)
+    /\ \E c \in (p+1)..(r-1) : Rec[c].k = "call" /\ Call(c) = Call(r)
 Hashes == {H(r) : r \in ImgRows}
 Key(r) == IF HashKey THEN H(r) ELSE 100 + r
 Keys == {Key(r) : r \in ImgRows}
 MinOf(S) == CHOOSE x \in S : \A y \in S : x <= y
+NoInput == [hashes |-> {}, calls |-> {}]
 
 VARIABLES
   bin, cap, committed, pre, bodyPosted, excl, outcome, rej, open, pending,
-  posts, rowPosts, sends, tried, pos, q, filtered, deferredF, snap, mem, stage, permit,
+  posts, rowPosts, sends, tried, pos, q, filtered, deferredF, snap, mem, input, stage, permit,
   opened, stopped, viol, restarts, fails, flips
 
 vars == <<bin, cap, committed, pre, bodyPosted, excl, outcome, rej, open, pending, posts,
-          rowPosts, sends, tried, pos, q, filtered, deferredF, snap, mem, stage, permit, opened,
+          rowPosts, sends, tried, pos, q, filtered, deferredF, snap, mem, input, stage, permit, opened,
           stopped, viol, restarts, fails, flips>>
 
 \* r6: the mark is Excluded{image:{sha}}, which owed::acked already reads as done.
@@ -50,6 +58,7 @@ Init ==
   /\ posts = [h \in Hashes |-> 0] /\ rowPosts = [r \in Rows |-> 0]
   /\ sends = [h \in Hashes |-> 0] /\ tried = {}
   /\ pos = 0 /\ q = <<>> /\ filtered = FALSE /\ deferredF = FALSE /\ snap = {} /\ mem = {}
+  /\ input = NoInput
   /\ stage = "idle" /\ permit = TRUE /\ opened = FALSE /\ stopped = FALSE /\ viol = FALSE
   /\ restarts = 0 /\ fails = 0 /\ flips = 0
 
@@ -57,6 +66,7 @@ Init ==
 Boot(nb) ==
   /\ bin' = nb /\ opened' = FALSE
   /\ pos' = 0 /\ q' = <<>> /\ filtered' = FALSE /\ deferredF' = FALSE /\ mem' = {}
+  /\ input' = NoInput
   /\ stage' = "idle" /\ permit' = FALSE /\ snap' = {r \in ImgRows : committed[r]}
   /\ pending' = FALSE
   /\ \E landed \in BOOLEAN :
@@ -81,13 +91,13 @@ Open ==
      ELSE UNCHANGED <<open, outcome>>
   /\ stopped' = (stopped \/ (bin = "main" /\ rej # {}))
   /\ UNCHANGED <<bin, cap, committed, pre, bodyPosted, excl, rej, pending, posts, rowPosts,
-                 sends, tried, pos, q, filtered, deferredF, snap, mem, stage, permit, viol,
+                 sends, tried, pos, q, filtered, deferredF, snap, mem, input, stage, permit, viol,
                  restarts, fails, flips>>
 
 Capture ==
   /\ cap < N /\ cap' = cap + 1
   /\ UNCHANGED <<bin, committed, pre, bodyPosted, excl, outcome, rej, open, pending, posts,
-                 rowPosts, sends, tried, pos, q, filtered, deferredF, snap, mem, stage, permit,
+                 rowPosts, sends, tried, pos, q, filtered, deferredF, snap, mem, input, stage, permit,
                  opened, stopped, viol, restarts, fails, flips>>
 
 RowDone(r) == IF IsImg(r) THEN committed[r] ELSE bodyPosted[r]
@@ -103,13 +113,13 @@ OldCommit ==
         ELSE /\ bodyPosted' = [bodyPosted EXCEPT ![MinOf(U)] = TRUE]
              /\ UNCHANGED <<committed, pre>>
   /\ UNCHANGED <<bin, cap, excl, outcome, rej, open, pending, posts, rowPosts, sends, tried,
-                 pos, q, filtered, deferredF, snap, mem, stage, permit, opened, stopped, viol,
+                 pos, q, filtered, deferredF, snap, mem, input, stage, permit, opened, stopped, viol,
                  restarts, fails, flips>>
 
 Live == bin = "s2" /\ opened /\ ~stopped /\ ~viol
 Ready == Live /\ filtered /\ q # <<>>
 Front == q[1]
-HeadReaches == Front.k = "commit" \/ ~Verified \/ permit
+HeadReaches == Front.k \in {"commit", "uploaded"} \/ ~Verified \/ permit
 
 \* settle_open: main looks the open piece up (alarm, no stop); s2 closes an image Unresolved
 \* without a lookup, only from deliver_admitted (the queue head).
@@ -120,7 +130,7 @@ Settle ==
   /\ outcome' = [outcome EXCEPT ![Key(open)] =
                    IF bin = "main" /\ rowPosts[open] > 0 THEN "posted" ELSE "unknown"]
   /\ UNCHANGED <<bin, cap, committed, pre, bodyPosted, excl, rej, pending, posts, rowPosts,
-                 sends, tried, pos, q, filtered, deferredF, snap, mem, stage, permit, opened,
+                 sends, tried, pos, q, filtered, deferredF, snap, mem, input, stage, permit, opened,
                  stopped, viol, restarts, fails, flips>>
 
 Derive ==
@@ -128,14 +138,20 @@ Derive ==
   /\ LET r == pos + 1
          stale == Boundary /\ r \in snap
          dup == ~HashKey /\ H(r) \in mem
+         uploaded == H(r) \in input.hashes /\ Call(r) \in input.calls
          commit == [k |-> "commit", r |-> r]
      IN /\ pos' = r
+        /\ input' = CASE Rec[r].k = "u" -> [NoInput EXCEPT !.hashes = {H(r)}]
+                     [] InputBoundary(r) -> NoInput
+                     [] Rec[r].k = "call" /\ input.hashes # {} ->
+                          [input EXCEPT !.calls = @ \cup {Call(r)}]
+                     [] OTHER -> input
         /\ IF IsTxt(r)
            THEN /\ q' = Append(q, [k |-> "body", r |-> r]) /\ mem' = mem
            ELSE IF ~IsImg(r)
            THEN /\ q' = q /\ mem' = IF Rec[r].k = "i" THEN {} ELSE mem
            ELSE /\ q' = IF stale \/ dup THEN Append(q, commit)
-                        ELSE q \o << [k |-> "img", r |-> r], commit >>
+                        ELSE q \o << [k |-> IF uploaded THEN "uploaded" ELSE "img", r |-> r], commit >>
                 /\ mem' = IF ~HashKey /\ ~stale THEN mem \cup {H(r)} ELSE mem
   /\ UNCHANGED <<bin, cap, committed, pre, bodyPosted, excl, outcome, rej, open, pending, posts,
                  rowPosts, sends, tried, filtered, deferredF, snap, stage, permit, opened,
@@ -152,17 +168,17 @@ Filter ==
      THEN /\ q' = q /\ deferredF' = TRUE
      ELSE /\ q' = SelectSeq(q, LAMBDA it : ~Acked(it)) /\ deferredF' = FALSE
   /\ UNCHANGED <<bin, cap, committed, pre, bodyPosted, excl, outcome, rej, open, pending, posts,
-                 rowPosts, sends, tried, pos, snap, mem, stage, permit, opened, stopped, viol,
+                 rowPosts, sends, tried, pos, snap, mem, input, stage, permit, opened, stopped, viol,
                  restarts, fails, flips>>
 
 Refilter ==
   /\ Live /\ deferredF /\ open = 0 /\ deferredF' = FALSE
   /\ q' = SelectSeq(q, LAMBDA it : ~Acked(it))
   /\ UNCHANGED <<bin, cap, committed, pre, bodyPosted, excl, outcome, rej, open, pending, posts,
-                 rowPosts, sends, tried, pos, filtered, snap, mem, stage, permit, opened,
+                 rowPosts, sends, tried, pos, filtered, snap, mem, input, stage, permit, opened,
                  stopped, viol, restarts, fails, flips>>
 
-Keep == UNCHANGED <<bin, cap, pos, filtered, deferredF, snap, mem, permit, opened, restarts,
+Keep == UNCHANGED <<bin, cap, pos, filtered, deferredF, snap, mem, input, permit, opened, restarts,
                     flips, pre>>
 
 DeliverCommit ==
@@ -180,8 +196,9 @@ DeliverBody ==
                  stage, stopped, viol, fails>>
 
 DeliverSkip ==
-  /\ Ready /\ stage = "idle" /\ open = 0 /\ Front.k = "img" /\ Tried(Front.r)
-  /\ (~Verified \/ permit) /\ q' = Tail(q)
+  /\ Ready /\ stage = "idle" /\ open = 0
+  /\ Front.k = "uploaded" \/ (Front.k = "img" /\ Tried(Front.r) /\ HeadReaches)
+  /\ q' = Tail(q)
   /\ Keep
   /\ UNCHANGED <<committed, bodyPosted, excl, outcome, rej, open, pending, posts, rowPosts,
                  sends, tried, stage, stopped, viol, fails>>
@@ -250,6 +267,10 @@ Spec == Init /\ [][Next]_vars
 RestartRepostZero == \A r \in Rows : rowPosts[r] <= 1 /\ (pre[r] => rowPosts[r] = 0)
 \* DoD 2: one ledger (one node, restarts and rollbacks included) posts and sends a hash once.
 SameHashOnce == \A h \in Hashes : posts[h] <= 1 /\ sends[h] <= 1
+UserUploadPostZero == \A r \in ImgRows : UserUploadRead(r) => rowPosts[r] = 0 /\ r \notin tried
+UserUploadCommit == \A r \in ImgRows : UserUploadRead(r) => [](r <= cap => <>committed[r])
+UploadAttribution == \A i \in 1..Len(q) : q[i].k \in {"img", "uploaded"} =>
+  ((q[i].k = "uploaded") = UserUploadRead(q[i].r))
 NoChannelStop == ~stopped /\ ~viol
 Done == cap = N /\ (\A r \in ImgRows \cup TxtRows : RowDone(r)) /\ q = <<>> /\ open = 0
 EventuallyDone == <>[]Done
@@ -257,9 +278,14 @@ AttemptedRowsCommit == \A r \in ImgRows : [](r <= cap /\ Key(r) \in excl => <>co
 InQ(r) == \E i \in 1..Len(q) : q[i].k = "body" /\ q[i].r = r
 PostedBodyLeaves == \A r \in TxtRows : [](bodyPosted[r] => <>~InQ(r))
 
-R(k, h) == [k |-> k, h |-> h]
+A(k, h, call) == [k |-> k, h |-> h, call |-> call]
+R(k, h) == A(k, h, 0)
 RecOne == << R("o", 0), R("img", 1) >>
 RecTwo == << R("o", 0), R("img", 1), R("img", 2), R("i", 0) >>
 RecRepeat == << R("o", 0), R("img", 1), R("i", 0), R("o", 0), R("img", 1) >>
 RecBodyImg == << R("o", 0), R("txt", 0), R("img", 1), R("i", 0) >>
+RecUserUpload == << R("o", 0), R("u", 1), A("call", 0, 1), A("img", 1, 1),
+                    A("call", 0, 2), A("img", 2, 2), R("p", 0), A("img", 1, 1),
+                    R("u", 3), A("call", 0, 3), R("i", 0), A("img", 3, 3),
+                    R("u", 4), A("call", 0, 4), R("s", 0), A("img", 4, 4) >>
 ====

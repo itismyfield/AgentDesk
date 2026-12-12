@@ -154,12 +154,12 @@ script (`.sh`), and an owner marker (`.owner`). These files live in a
 restart does not render a still-alive tmux pane "unusable":
 
 - **Persistent path:** `runtime_root()/runtime/sessions/` (mode `0o700`),
-  resolved via `tmux_common::session_temp_path(session_name, ext)`. The
+  resolved via `session_host::session_temp_path(session_name, ext)`. The
   directory is created at dcserver startup in `src/cli/dcserver.rs` and
   lazily re-created inside `agentdesk_temp_dir()` for early callers.
 - **Legacy `/tmp/` fallback:** wrappers spawned before this migration
   still hold open fds on `/tmp/agentdesk-*` files. Readers go through
-  `tmux_common::resolve_session_temp_path` which prefers the new path
+  `session_host::resolve_session_temp_path` which prefers the new path
   and falls back to the legacy `/tmp` location so `session_usable`
   checks (`claude::execute_streaming_local_tmux`,
   `codex::execute_streaming_local_tmux`,

@@ -5,8 +5,8 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
-use crate::services::session_host::StartIdentity;
 use crate::services::session_host::autostart::real_tests::{FALSE, Home};
+use crate::services::session_host::{self, StartIdentity};
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 
 /// A test that rereads this file's runtime root and the user_default endpoint of `home`.
@@ -22,7 +22,7 @@ impl Real {
         let root = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
         let runtime_root = crate::config::runtime_root().unwrap().display().to_string();
         // The launch marked its session as herdr-hosted.
-        let marker = crate::services::tmux_common::session_temp_path(LOGICAL, "host_kind");
+        let marker = session_host::session_temp_path(LOGICAL, "host_kind");
         let marker = std::path::Path::new(&marker);
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
@@ -128,7 +128,7 @@ fn before_boot(edit: &mut HostedExecution) {
 }
 
 fn boot() -> SystemTime {
-    match crate::services::session_host::boot_time() {
+    match session_host::boot_time() {
         Some(StartIdentity::Darwin { seconds, .. }) => UNIX_EPOCH + Duration::from_secs(seconds),
         other => panic!("boot time {other:?}"),
     }

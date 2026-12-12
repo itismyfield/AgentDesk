@@ -1,5 +1,5 @@
 """Conservative production coverage for ambiguous cfg ranges and missing module paths."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -8,10 +8,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from ci.rust_test_sources import production_tokens, walk
+from ci.rust_test_sources import Inventory, production_tokens, walk
 
 
 class ModuleLayerMeasurementTests(unittest.TestCase):
@@ -70,7 +71,17 @@ mod caller {
             "src/db/queries.rs": '''
 pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
 ''',
+            "src/main.rs": "fn main() {}",
+            "src/bin/tool.rs": "fn main() { store_seed::queries::write(); }",
         }
+        read_text = Path.read_text
+        manifest_reads = defaultdict(int)
+
+        def counted_read(path, *args, **kwargs):
+            if path.name == "Cargo.toml":
+                manifest_reads[path.resolve()] += 1
+            return read_text(path, *args, **kwargs)
+
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             for path, content in files.items():
@@ -78,7 +89,13 @@ pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
             occurrences = []
-            graph = analyze(root, occurrence_projection=occurrences)
+            with mock.patch.object(Path, "read_text", autospec=True, side_effect=counted_read):
+                graph = analyze(root, occurrence_projection=occurrences)
+            manifests = {root.resolve() / path: 1 for path in files if path.endswith("Cargo.toml")}
+
+        self.assertEqual(dict(manifest_reads), manifests)
+        self.assertIn("src/bin/tool.rs", graph["coverage"]["reached_files"])
+        self.assertIn("src/main.rs", graph["coverage"]["reached_files"])
 
         store = "src/db/adk_store_lib.rs::crate"
         caller = "src/lib.rs::crate::caller"
@@ -93,6 +110,7 @@ pub fn write() { url::Url::parse("https://example.test/").unwrap(); }
                 (caller, store, "import"): 1,
                 (caller, store + "::queries", "import"): 1,
                 (caller, store + "::queries", "path"): 2,
+                ("src/bin/tool.rs::crate", store + "::queries", "path"): 1,
             },
         )
         self.assertEqual(graph["coverage"]["module_errors"], [])
@@ -130,13 +148,24 @@ path = "library.rs"
             shared_root: local_alias + "mod child {\n" + local_alias + "}\nmod sibling;\n",
             member_root: local_alias,
             "src/db/sibling.rs": local_alias,
+            "src/plain.rs": "pub fn plain() {}\n",
         }
-        with _FakeSrcTree(files):
+        read_text = Path.read_text
+        reads = Counter()
+
+        def counting_read_text(path, *args, **kwargs):
+            reads[path.as_posix()] += 1
+            return read_text(path, *args, **kwargs)
+
+        with _FakeSrcTree(files), mock.patch.object(Path, "read_text", counting_read_text):
             findings = list(CHECK.runner(set()))
 
         self.assertEqual(
             [(finding.rule, finding.file, finding.line) for finding in findings],
             [("service_server_backflow", root, 2) for root in (member_root, shared_root)],
+        )
+        self.assertEqual(
+            [count for path, count in reads.items() if path.endswith("/src/plain.rs")], [1]
         )
 
     def test_macro_expression_evidence_keeps_literals_operators_and_balanced_groups(self):
@@ -357,14 +386,13 @@ path = "library.rs"
 
     @staticmethod
     def _git(root, *args):
-        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
+        return subprocess.run(
+            ["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout.strip()
 
     def _commit_main(self, root):
         """Commit the fixture as main; the gate measures this commit as the base."""
         self._git(root, "init", "-q")
-        self._git(root, "config", "user.name", "Fixture")
-        self._git(root, "config", "user.email", "fixture@example.invalid")
-        self._git(root, "config", "commit.gpgsign", "false")
         self._git(root, "add", "src", "scripts")
         self._git(root, "commit", "-qm", "fixture main")
         self._git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -446,7 +474,11 @@ path = "library.rs"
                     {"parameter": "[u8; {1}]"}, {"parameter": "Wrapper<{1}>"})
         for context in contexts:
             with self.subTest(context=context), self._tree(self._source("", **context)) as root:
-                self._commit_main(root)
+                with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                    self._commit_main(root)
+                commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
+                self.assertLessEqual(len(commands), 4)
+                self.assertFalse(any("config" in command for command in commands))
                 self.assertEqual(self._runner()[0], 0)
                 (root / "src/lib.rs").write_text(self._source(**context), encoding="utf-8")
                 self._git(root, "commit", "-qam", "add production dependency")
@@ -510,6 +542,36 @@ path = "library.rs"
                     self.assertIn("external.rs", inventory.errors[0])
                     self.assertNotIn(("external",), inventory.logical_modules)
 
+
+    def test_production_walk_reads_each_source_once_across_shared_inventory_walks(self):
+        with TemporaryDirectory() as temporary:
+            repo = Path(temporary).resolve()
+            sources = {
+                "src/lib.rs": "mod a;\n#[cfg(test)]\nmod t;\n#[cfg(unix)]\nmod u;\n",
+                "src/a.rs": "pub fn a() {}\n",
+                "src/t.rs": "pub fn t() {}\n",
+                "src/u.rs": "pub fn u() {}\n",
+            }
+            for name, text in sources.items():
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(text, encoding="utf-8")
+            reads = defaultdict(int)
+            original = Path.read_text
+
+            def counted(path, *args, **kwargs):
+                reads[path.resolve().relative_to(repo).as_posix()] += 1
+                return original(path, *args, **kwargs)
+
+            inventory = Inventory()
+            with mock.patch.object(Path, "read_text", counted):
+                walk(repo / "src/lib.rs", repo, inventory, production=True)
+                first = dict(reads)
+                walk(repo / "src/lib.rs", repo, inventory, production=True)
+            self.assertEqual(first, {"src/lib.rs": 1, "src/a.rs": 1, "src/u.rs": 1})
+            self.assertEqual(dict(reads), first)
+            self.assertEqual(inventory.logical_modules, {(), ("a",), ("u",)})
+            self.assertEqual(inventory.file_cfg_texts[repo / "src/u.rs"], {("unix",)})
+            self.assertNotIn(repo / "src/t.rs", inventory.reached)
 
 if __name__ == "__main__":
     unittest.main()

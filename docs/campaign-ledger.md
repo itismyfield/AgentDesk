@@ -25,9 +25,9 @@ All routes are under `/api` and use the same protected admin middleware as
 
 | Method | Route | Result |
 | --- | --- | --- |
-| GET | `/campaigns?limit=100&offset=0` | `{campaigns: Campaign[], live, issue_drift, limit, offset}`; latest updated first, limit 1–500; `view=summary` drops node `details`/`evidence`/`evidence_records`/`findings` and marks the campaign `nodes_partial: true` |
+| GET | `/campaigns?limit=100&offset=0` | `{campaigns: Campaign[], live, issue_drift, stale, limit, offset}`; latest updated first, limit 1–500; `view=summary` drops node `details`/`evidence`/`evidence_records`/`findings` and marks the campaign `nodes_partial: true` |
 | POST | `/campaigns` | HTTP 201 `{campaign}`; optional client ID, otherwise UUID; existing ID returns 409 |
-| GET | `/campaigns/{id}` | `{campaign, live, issue_drift}`; missing ID returns 404 |
+| GET | `/campaigns/{id}` | `{campaign, live, issue_drift, stale}`; missing ID returns 404 |
 | PUT | `/campaigns/{id}` | `{campaign}`; requires `expected_revision`, replaces complete aggregate |
 | DELETE | `/campaigns/{id}` | `{deleted: id, deleted_revisions: n}`; removes the campaign and its revision history; active campaign returns 409, missing ID returns 404 |
 | PATCH | `/campaigns/{id}/nodes/{node_id}` | `{campaign}`; requires `expected_revision`, updates only supplied fields of an existing node |
@@ -67,7 +67,7 @@ it off by accident. Status is `planned`, `active`, `paused`,
 Node fields: `id`, `title`, `status`, `stage`, `phase`, `group`, `round`, `assignee`, `session_id`,
 `provider`, `dependencies`, `issue_url`, `pr_url`, `head_sha`, `evidence`,
 `next_action`, `blocker`, `summary`, `benefit`, `post_merge_hold`, `details`, `acceptance`, `findings`,
-`evidence_records`, `updated_at`, and the server-owned `attempts`, `auto_closed_from` and `issue_drift`. Status is `pending`, `running`, `blocked`, `completed`, `failed`, or
+`evidence_records`, `wait`, `due_at`, `checks`, `updated_at`, and the server-owned `attempts`, `auto_closed_from` and `issue_drift`. Status is `pending`, `running`, `blocked`, `completed`, `failed`, or
 `skipped`. Stage is a separate free-text workflow label. Optional scalar fields
 may be null; arrays default to empty. `details` defaults to an empty string.
 `phase` is the structured workflow step, one of the values below or null;
@@ -84,12 +84,14 @@ before it existed read it as null. It is independent of the free-text `stage`.
 | `ci` | CI |
 | `deploy_check` | 배포 확인 |
 
-`attempts` counts repair legs: every PUT or PATCH that moves `phase` into
-`repair` from any other value (including null or a new node) adds one; writing
+`attempts` is null until entering a structured phase establishes a count. Older documents
+that lack a count also read as null. A recorded 0 means no repair legs have been
+counted, and clearing `phase` preserves the count. Every write that moves `phase`
+into `repair` from any other value (including null or a new node) adds one. Writing
 `repair` again while it is already `repair` does not. A writer marks the start of a repair leg
 by setting `phase: "repair"`; to count a second leg, the node must leave `repair`
-first (for example to `review`). Clients cannot set it: PUT ignores a supplied
-value and PATCH rejects the field. Older documents read it as 0.
+first (for example to `review`). PUT ignores a client-supplied count. PATCH rejects
+the field.
 `group` is an optional, caller-supplied organizational label independent of
 stage and status. Surrounding whitespace is trimmed; blank, null or omitted
 values become null (unclassified). Existing documents without this field stay
@@ -184,7 +186,8 @@ change, are read by number together with the closing event.
   `skipped`, with stage `완료: 이슈 닫힘 자동 반영` / `건너뜀: 이슈 닫힘 자동 반영`.
   An evidence record names what actually closed the issue (the closing pull
   request or commit, or the person who closed it by hand) and when. Nodes with
-  `post_merge_hold`, and nodes already completed or skipped, are left alone.
+  `post_merge_hold` or `phase: deploy_check`, and nodes already completed or
+  skipped, are left alone.
 - The previous status, stage and time go to `auto_closed_from`. Reopening the
   issue puts them back on the next sync, unless a person changed the node's status
   or stage after the automatic close (even back to the same values); then the node
@@ -205,6 +208,51 @@ change, are read by number together with the closing event.
   response carries `campaign_nodes` (`changed_nodes`, `deferred_nodes`, `errors`,
   `fetch_errors`) and `campaign_nodes_failed`; the periodic sync logs the failure
   and counts the cycle as failed. `deferred_nodes` alone is not a failure.
+
+## Wait, due_at, checks and stale (설계: #9061)
+
+The contract is
+[docs/design/9061-issue-state-single-node.md](design/9061-issue-state-single-node.md).
+
+The nodes of `open-issues-dag-20261025` become the only record of an issue's
+state. Conditions are typed node fields, never free text in `blocker` or `stage`:
+
+- `wait` `{kind, ref}` — what a `blocked` node waits for. `kind` is `node` (a
+  node id of the same campaign), `issue` (a GitHub issue URL), `deploy` (a commit
+  SHA), `decision` (a Decision request UUID), `time` (RFC3339) or `human` (one
+  line naming who unblocks it). Dropped on save once the node is no longer blocked.
+- `due_at` (RFC3339) — when the node must reach its next state.
+- `checks` `[{kind, cmd, due_h}]` — post-deploy checks of a `phase: deploy_check`
+  node; `kind` is `ci`, `log`, `api`, `e2e` or `human`, `due_h` is 1–720 hours.
+
+A write that makes a node `blocked` must carry `wait` and `due_at`; one that moves
+it to `deploy_check` must carry `head_sha` and at least one check (a missing
+`due_at` becomes now plus the largest `due_h`). Both return 400 otherwise. Nodes
+already stored as blocked are not refused when the document is saved again. Issue
+sync does not complete a `deploy_check` node when its issue closes.
+
+`GET /campaigns` adds `stale`, computed on every read and never written back,
+like `issue_drift`. `stale.nodes` maps campaign id to the non-finished nodes of
+active campaigns with `reasons`: `overdue` (past `due_at`), `wait_satisfied`
+(blocked while its `node` wait is completed, its `time` wait has passed, or its
+`issue` wait names an issue missing from a complete open-issue list that
+github-sync read after the node was last written; `deploy`, `decision` and
+`human` are not judged yet and surface only through `due_at`) and
+`blocked_without_wait` (blocked without `wait` or `due_at`, from documents
+written before the fields existed). Each entry carries `node_id`, `issue_url`,
+`status`, `phase`, `due_at`, `wait` and `reasons`.
+
+Each github-sync cycle also reads up to 1000 open issues per repo into
+`github_open_issues` and records the read time in `kv_meta` under
+`github_sync.open_issues_refreshed_at:<owner/repo>`. A read that fails or returns
+the full 1000 changes neither the list nor the time.
+`stale.open_issues_without_node` lists the open issues of repos that active
+campaign nodes link to which no unfinished node of any active campaign links;
+`finished_nodes` names the completed or skipped nodes that do. It is computed
+over all active campaigns regardless of `limit`/`offset`.
+`stale.open_issues_refreshed_at` maps each of those repos to its last complete
+read. `view=digest` omits `stale`. `GET /campaigns/{id}` returns that
+campaign's node entries as `stale`.
 
 Ready nodes that cannot be queued are listed in `waiting` with a reason:
 `no_issue_card`, `no_assigned_agent`, `previous_attempt_stopped` (its last queue

@@ -1,5 +1,5 @@
 use super::set_dispatch_status_on_pg_async;
-use crate::dispatch::test_support::{DispatchPostgresTestDb, seed_pg_dispatch};
+use crate::db::dispatch_test_db::{DispatchPostgresTestDb, seed_pg_dispatch};
 use chrono::{DateTime, Utc};
 use serde_json::json;
 

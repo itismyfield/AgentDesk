@@ -1,6 +1,7 @@
 mod slash_clear;
 pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
 
+use crate::services::session_host;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -286,7 +287,7 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
         .build()
         .expect("command action runtime");
     runtime.block_on(async {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "cancel_command_action",
             "actual stop action",
         )
@@ -400,7 +401,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
         std::fs::write(root.path().join("tmux"), "#!/bin/sh\n[ \"$1\" = -u ] && shift\ncase \"$1\" in capture-pane) printf 'Ready for input (type message + Enter)\\n❯\\n' ;; esac\nexit 0\n").unwrap();
     }
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(Box::pin(async {
-    let db=crate::dispatch::test_support::DispatchPostgresTestDb::create("native_slash_recovery","native slash recovery").await;
+    let db=crate::db::dispatch_test_db::DispatchPostgresTestDb::create("native_slash_recovery","native slash recovery").await;
     let pool=db.connect_and_migrate_with_max_connections(4).await;
     let shared=crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
@@ -408,7 +409,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
     shared.settings.write().await.owner_user_id = Some(author.get());
     let session = "native-idle-slash-recovery";
     assert_eq!(crate::config::runtime_root().as_deref(),Some(root.path()));
-    let transcript=std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(session,"jsonl"));
+    let transcript=std::path::PathBuf::from(session_host::session_temp_path(session,"jsonl"));
     crate::services::tmux_common::write_tmux_runtime_kind_marker(session,crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui).unwrap();
     let mut content = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n{\"type\":\"assistant\",\"message\":{\"content\":[]}}\n".to_string();
     if !missing {

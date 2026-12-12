@@ -5,6 +5,8 @@ import re
 import subprocess
 import tempfile
 import unittest
+from collections import Counter
+from unittest import mock
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_delivery_journal_raw_writer.py"
@@ -21,12 +23,12 @@ class RawWriterAllowlistTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-        write(root, "src/services/discord/session_relay_sink/journal/pg_store.rs", "fn append_delivery_journal_batch() {}\n")
-        write(root, "src/services/discord/session_relay_sink/journal.rs", "fn actor() { append_delivery_journal_batch(); }\n")
+        write(root, "src/services/discord/delivery_journal/pg_store.rs", "fn append_delivery_journal_batch() {}\n")
+        write(root, "src/services/discord/delivery_journal.rs", "fn actor() { append_delivery_journal_batch(); }\n")
         if extra:
             write(root, "src/services/discord/rogue.rs", extra)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-        write(root, "src/services/discord/session_relay_sink/journal.rs", "fn actor() { append_delivery_journal_batch(); }\nfn install() { discord::append_exact_metadata(); }\n")
+        write(root, "src/services/discord/delivery_journal.rs", "fn actor() { append_delivery_journal_batch(); }\nfn install() { discord::append_exact_metadata(); }\n")
         return root
 
     def test_exact_metadata_facade_registration_is_required(self):
@@ -34,13 +36,31 @@ class RawWriterAllowlistTests(unittest.TestCase):
         previous = guard.EXACT_METADATA_FACADES
         try:
             guard.EXACT_METADATA_FACADES = {}
-            self.assertIn("registry drift", guard.exact_facade_error(root))
+            self.assertIn("registry drift", guard.check(root)[1])
         finally:
             guard.EXACT_METADATA_FACADES = previous
 
+    def test_tracked_file_is_read_once_and_untracked_files_feed_only_the_facade_rule(self):
+        root = self.fixture()
+        write(root, "src/untracked_raw.rs", "fn rogue() { append_delivery_journal_batch(); }\n")
+        reads: Counter[str] = Counter()
+        real_read = Path.read_text
+        def counting_read(path: Path, *args, **kwargs) -> str:
+            reads[path.relative_to(root).as_posix()] += 1
+            return real_read(path, *args, **kwargs)
+        with mock.patch.object(Path, "read_text", counting_read):
+            ok, message = guard.check(root)
+        self.assertTrue(ok, message)
+        self.assertEqual(reads["src/services/discord/delivery_journal.rs"], 1)
+        write(root, "src/untracked_facade.rs", "fn rogue() { discord::append_exact_metadata(); }\n")
+        ok, message = guard.check(root)
+        self.assertFalse(ok)
+        self.assertIn("facade count drift", message)
+        self.assertIn("src/untracked_facade.rs", message)
+
     def test_exact_allowlist_passes(self):
         root = self.fixture()
-        write(root, "src/services/discord/session_relay_sink/journal.rs", "fn actor() { append_delivery_journal_batch(); }\nfn install() { discord::append_exact_metadata(); }\n")
+        write(root, "src/services/discord/delivery_journal.rs", "fn actor() { append_delivery_journal_batch(); }\nfn install() { discord::append_exact_metadata(); }\n")
         ok, message = guard.check(root)
         self.assertTrue(ok, message)
 

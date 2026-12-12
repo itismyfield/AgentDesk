@@ -252,9 +252,6 @@ async fn emit_card_updated(state: &AppState, card_id: &str) {
 }
 
 /// POST /api/reviews/verdict
-///
-/// Accepts a review verdict and delegates processing to the policy engine
-/// via OnReviewVerdict hook. No hardcoded card state changes.
 pub async fn submit_verdict(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -453,7 +450,6 @@ pub async fn submit_verdict(
     let _result_str = result_json.to_string();
 
     // #143: Mark dispatch completed via shared helper (DB-only, no OnDispatchCompleted).
-    // Review verdict fires OnReviewVerdict — specialized hook, not the generic completion hook.
     // Cancelled dispatches must NOT be promoted to completed (review loop guard #80).
     // #2765: A watcher can mark a review dispatch failed as stuck_at_ready
     // seconds before the agent submits the final verdict. Accept that narrow
@@ -515,9 +511,6 @@ pub async fn submit_verdict(
                     .map(|value| value.to_string())
             });
 
-    // #100: stamp release marker AFTER dispatch update confirmed, BEFORE hooks.
-    // This ensures: (1) stale/duplicate submissions don't write markers (updated==0 already returned),
-    // (2) marker failure prevents hooks from firing (no partial state).
     if body.overall == "pass" || body.overall == "approved" {
         if let Err(e) = stamp_review_passed_marker(effective_commit.as_deref()) {
             // Roll back the dispatch status since we can't complete the pass flow
@@ -540,40 +533,7 @@ pub async fn submit_verdict(
         }
     }
 
-    // Fire event hooks for review verdict (#134 — pipeline-defined events)
     if let Some(ref cid) = card_id {
-        crate::kanban::fire_event_hooks_with_backends(
-            &state.engine,
-            "on_review_verdict",
-            "OnReviewVerdict",
-            json!({
-                "card_id": cid,
-                "dispatch_id": body.dispatch_id,
-                "verdict": body.overall,
-                "notes": body.notes,
-                "feedback": body.feedback,
-            }),
-        );
-
-        // Drain pending transitions: processVerdict may call setStatus("done"/follow-up state)
-        // which queues transitions in __pendingTransitions. Without draining, OnCardTerminal
-        // (auto-queue continuation) won't fire until some unrelated event drains the queue (#110).
-        loop {
-            let transitions = state.engine.drain_pending_transitions();
-            if transitions.is_empty() {
-                break;
-            }
-            for (t_card_id, old_s, new_s) in &transitions {
-                crate::kanban::fire_transition_hooks_with_backends(
-                    state.pg_pool_ref(),
-                    &state.engine,
-                    t_card_id,
-                    old_s,
-                    new_s,
-                );
-            }
-        }
-
         enforce_session_reset_dilemma_fallback(
             &state,
             cid,
@@ -602,8 +562,6 @@ pub async fn submit_verdict(
     // #119: TN is recorded when a pass-reviewed card reaches done (see kanban.rs
     // record_true_negative_if_pass). FN (false_negative = pass but post-pass bug found)
     // requires an external bug-report signal that does not yet exist in the system.
-
-    // #100: release marker was already stamped before dispatch completion (above).
 
     // Emit kanban_card_updated for real-time dashboard
     if let Some(ref cid) = card_id {

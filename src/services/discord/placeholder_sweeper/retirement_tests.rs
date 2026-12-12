@@ -141,7 +141,7 @@ async fn tick_dead_pane_reclaims_only_legacy_turn_and_requests_tmux_kill_pg() {
     use crate::services::session_host::test_support::InjectedLivenessGuard;
     use crate::services::session_host::{HostLiveness, HostSessionRef};
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let discord = MockDiscord::start().await;

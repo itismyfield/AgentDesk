@@ -1246,7 +1246,7 @@ mod tests {
         // that `try_create` parks in `pg_db`.
         let temp = tempfile::tempdir().expect("runtime root");
         let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_relay_reattach_circuit_alert",
             "relay reattach circuit alert tests",
         )
@@ -1606,7 +1606,7 @@ mod tests {
         // that `try_create` parks in `pg_db`.
         let temp = tempfile::tempdir().expect("runtime root");
         let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_relay_reattach_circuit_linearization",
             "relay reattach circuit linearization test",
         )

@@ -346,3 +346,27 @@ past the base's 2 s fixture deadline, and checks one prompt, one answer and the 
 live child. The existing `a_person_stop_asks_agy_to_cancel_and_teardown_or_silence_ends_the_child`
 covers an ignored cancel, a normal cancel acknowledgement and force teardown.
 `a_reply_from_an_earlier_child_never_closes_the_current_turn` exercises the response fence.
+
+## S2 native prompt outcome
+
+[`AgyAcpNativePrompt.cfg`](AgyAcpNativePrompt.cfg) checks two serial inputs. They share a resident child after a reply. A cancel timeout retires the child, and the next input starts a fresh child whose first request can reuse the old request ID. The model records the transcript boundary at send. The final step can prove failure only when it follows the boundary, the launch and read are verified, the reply owns the pending prompt, and cancellation has not been requested.
+
+| Model transition | Code coordinates and entry points |
+|---|---|
+| `NativeInit`, `Arrive` | Human ACP admission enters `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:196`. `src/services/agy_acp/mod.rs:85` submits the turn through `src/services/agy_acp/turn.rs:27` and `src/services/agy_acp/actor.rs:174`. The destination actor initializes at `src/services/agy_acp/actor.rs:75`. |
+| `NativeSpawn` | A turn without a resident session starts the child at `src/services/agy_acp/actor.rs:207`. `src/services/agy_acp/child.rs:67` captures the transcript profile after the final child environment is applied. Profile resolution is at `src/services/agy_acp/child.rs:113`. |
+| `CreateSession` | Initialize and `session/new` replies reach `src/services/agy_acp/actor.rs:328` and `src/services/agy_acp/actor.rs:352`. |
+| `NativeSend` | No model write takes `src/services/agy_acp/actor.rs:434`. An applied model reply takes `src/services/agy_acp/actor.rs:384`. Both capture a baseline at `src/services/agy_acp/actor.rs:462` via `src/services/agy_acp/turn_outcome.rs:429`, then register the pending request before writing at `src/services/agy_acp/actor.rs:256`. |
+| `NativeErrorStep` | The child appends the SQLite step. The read boundary is the `idx > baseline` query at `src/services/agy_acp/turn_outcome.rs:397`. |
+| `NativeResponse`, discarded reply | The stdout reader at `src/services/agy_acp/child.rs:92` tags each line with its incarnation. `src/services/agy_acp/actor.rs:183` fences the child and `src/services/agy_acp/actor.rs:282` removes the matching request once. Replies from another child or for a missing request leave the turn open. |
+| `NativeResponse`, matched reply | `src/services/agy_acp/actor.rs:394` handles the matching prompt reply. `src/services/agy_acp/actor.rs:514` checks the step through `src/services/agy_acp/turn_outcome.rs:467` and classifies it at `src/services/agy_acp/turn_outcome.rs:334`. A missing proof or unreadable log leaves the typed stop reason in force. |
+| `UserStop`, `SendCancel` | Stop intent reaches the token read at `src/services/agy_acp/turn.rs:43` and the actor notification at `src/services/agy_acp/actor.rs:473`. `src/services/agy_acp/turn.rs:153` gives that token priority at terminal output, including when the provider reply arrives before the actor sees the cancel. |
+| `CancelDeadline` | `src/services/agy_acp/actor.rs:132` detects expiry and `src/services/agy_acp/actor.rs:151` ends the child and settles the turn. |
+| `Settle` | `src/services/agy_acp/actor.rs:506` takes the open turn once. `src/services/agy_acp/turn.rs:167` routes native errors to the single failure record and `StreamMessage::Error` at `src/services/agy_acp/turn.rs:141`. The existing success path emits `Done` at `src/services/agy_acp/turn.rs:191`. |
+
+| TLC run on `AgyAcpNativePrompt.cfg` | Result |
+|---|---|
+| Before, reply uses the former typed `end_turn` mapping | rc 12, `NativeResponseSettles` violated at depth 7. A verified current error produced `answer`. |
+| After, reply uses the current step when verified | rc 0, 2,439 distinct states and depth 18. Safety and both settling properties passed. |
+
+The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①, ⑤) checks the failure record and one stream error for the first prompt, followed by a normal `Done` and success record on the same child with the earlier error still in its transcript.
