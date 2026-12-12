@@ -10,7 +10,7 @@ use super::pieces::UnitDeriver;
 use super::rotation::Owe;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
 use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_identity, file_match};
-use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
+use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, SourceBinding, SourceId, UnitKey,
