@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +20,34 @@ FORMATS = {
 
 
 class ListMergeDriverTest(unittest.TestCase):
+    def test_wait_allowlist_single_pass(self):
+        with patch.object(sys, "path", [str(ROOT / "scripts/ci"), *sys.path]):
+            from list_merge import GuardError, parse
+            from rust_test_sources import WAIT_ALLOWLIST, parse_wait_allowlist
+
+        class CountedText(str):
+            splits = 0
+
+            def splitlines(self, keepends=False):
+                self.splits += 1
+                return super().splitlines(keepends)
+
+        valid = CountedText("  # Waits\r\n\t\r\n src/b.rs \t\r\nsrc/a.rs")
+        self.assertEqual(parse(WAIT_ALLOWLIST, valid, "ours"),
+                         {"src/b.rs": " src/b.rs \t", "src/a.rs": "src/a.rs"})
+        invalid = CountedText(valid + "\n src/a.rs \n  # see #8895\nsrc/b.rs\n")
+        problems = [
+            f"{WAIT_ALLOWLIST}:5 duplicate entry src/a.rs",
+            f"{WAIT_ALLOWLIST}:6 comment names an issue number",
+            f"{WAIT_ALLOWLIST}:7 duplicate entry src/b.rs",
+        ]
+        with self.assertRaises(GuardError) as error:
+            parse(WAIT_ALLOWLIST, invalid, "ours")
+        self.assertEqual(str(error.exception), "ours: " + "\n".join(problems))
+        self.assertEqual(parse_wait_allowlist(str(invalid)),
+                         (["src/b.rs", "src/a.rs", "src/a.rs", "src/b.rs"], problems))
+        self.assertEqual((valid.splits, invalid.splits), (1, 1))
+
     def test_three_way_row_contract(self):
         for path, (header, pattern) in FORMATS.items():
             def row(key, value="base"):
