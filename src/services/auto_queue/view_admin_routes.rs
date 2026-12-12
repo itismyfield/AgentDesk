@@ -598,38 +598,16 @@ pub(super) async fn restore_run_with_pg<R: ManagedResetPort>(
     run_id: &str,
     pool: &sqlx::PgPool,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let run_status = match sqlx::query_scalar::<_, String>(
-        "SELECT status
-         FROM auto_queue_runs
-         WHERE id = $1",
-    )
-    .bind(run_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(status) => status,
-        Err(error) => {
-            return Err(auto_queue_json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("load auto-queue run '{run_id}': {error}")})),
-            ));
-        }
-    };
-    match run_status.as_deref() {
-        None => {
-            return Err(auto_queue_json_error(
-                StatusCode::NOT_FOUND,
-                Json(json!({"error": format!("auto-queue run '{run_id}' not found")})),
-            ));
-        }
-        Some("cancelled") | Some(RUN_STATUS_RESTORING) => {}
-        Some("active") => {
+    let run_status = slot_routes::load_run_status_pg(pool, run_id).await?;
+    match run_status.as_str() {
+        "cancelled" | RUN_STATUS_RESTORING => {}
+        "active" => {
             return Err(auto_queue_json_error(
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error": format!("auto-queue run '{run_id}' is already active")})),
             ));
         }
-        Some(status) => {
+        status => {
             return Ok((
                 StatusCode::BAD_REQUEST,
                 Json(json!({
@@ -649,7 +627,7 @@ pub(super) async fn restore_run_with_pg<R: ManagedResetPort>(
     let mut counts = RestoreRunCounts::default();
     let mut dispatch_candidates = Vec::new();
 
-    match apply_restore_state_changes_pg(pool, run_id, run_status.as_deref()).await {
+    match apply_restore_state_changes_pg(pool, run_id, Some(&run_status)).await {
         Ok((applied_counts, candidates)) => {
             counts = applied_counts;
             dispatch_candidates = candidates;

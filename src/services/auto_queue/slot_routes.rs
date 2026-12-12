@@ -1,5 +1,28 @@
 use super::*;
 
+pub(super) async fn load_run_status_pg(pool: &sqlx::PgPool, run_id: &str) -> AppResult<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT status
+         FROM auto_queue_runs
+         WHERE id = $1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        auto_queue_json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("load auto-queue run '{run_id}': {error}")})),
+        )
+    })?
+    .ok_or_else(|| {
+        auto_queue_json_error(
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("auto-queue run '{run_id}' not found")})),
+        )
+    })
+}
+
 /// POST /api/queue/slots/{agent_id}/{slot_index}/rebind
 pub async fn rebind_slot_with_pg(
     agent_id: &str,
@@ -8,41 +31,16 @@ pub async fn rebind_slot_with_pg(
     pool: &sqlx::PgPool,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let run_id = body.run_id.trim();
-    let run_status = match sqlx::query_scalar::<_, String>(
-        "SELECT status
-         FROM auto_queue_runs
-         WHERE id = $1",
-    )
-    .bind(run_id)
-    .fetch_optional(pool)
-    .await
-    {
-        Ok(status) => status,
-        Err(error) => {
-            return Err(auto_queue_json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("load auto-queue run '{run_id}': {error}")})),
-            ));
-        }
-    };
-    match run_status.as_deref() {
-        None => {
-            return Err(auto_queue_json_error(
-                StatusCode::NOT_FOUND,
-                Json(json!({"error": format!("auto-queue run '{run_id}' not found")})),
-            ));
-        }
-        Some(status) if crate::db::auto_queue::run_status::is_live_run_status(status) => {}
-        Some(status) => {
-            return Ok((
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error": format!("slot rebind requires a live run (status={status})"),
-                    "run_id": run_id,
-                    "status": status,
-                })),
-            ));
-        }
+    let status = load_run_status_pg(pool, run_id).await?;
+    if !crate::db::auto_queue::run_status::is_live_run_status(&status) {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!("slot rebind requires a live run (status={status})"),
+                "run_id": run_id,
+                "status": status,
+            })),
+        ));
     }
 
     let slot_pool_size = match crate::db::auto_queue::run_slot_pool_size_pg(pool, run_id).await {
