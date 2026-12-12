@@ -41,11 +41,9 @@ pub struct Attempt {
 
 impl Attempt {
     fn inputs(&self) -> impl Iterator<Item = u64> + '_ {
-        let sources = self.attribution.iter().flat_map(|a| &a.identity.sources);
-        std::iter::once(self.ticket.input).chain(
-            sources
-                .map(|s| s.message_id)
-                .filter(|&input| input != self.ticket.input),
+        evidence::inputs(
+            self.ticket.input,
+            self.attribution.as_ref().map(|a| &a.identity),
         )
     }
 }

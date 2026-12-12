@@ -2,10 +2,23 @@ use super::*;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, PendingQueueItem,
     queued_head::{
+        QueueIdentity,
         v2::WriterLease,
         v2_types::{AttemptRef, AttemptSource},
     },
 };
+
+pub(super) fn inputs(
+    primary: u64,
+    identity: Option<&QueueIdentity>,
+) -> impl Iterator<Item = u64> + '_ {
+    let sources = identity.into_iter().flat_map(|q| &q.sources);
+    std::iter::once(primary).chain(
+        sources
+            .map(|s| s.message_id)
+            .filter(move |&id| id != primary),
+    )
+}
 
 pub(super) fn registration(namespace: &str, key: &AttemptRef) -> (AttemptId, Ticket) {
     let id = AttemptId {
@@ -50,13 +63,7 @@ impl ChannelStore {
         if original.channel_id != Some(state.channel) {
             return Err(StoreError::Refused(Refusal::ForeignSource));
         }
-        let others = key
-            .identity
-            .sources
-            .iter()
-            .map(|s| s.message_id)
-            .filter(|&input| input != original.message_id);
-        for input in std::iter::once(original.message_id).chain(others) {
+        for input in inputs(original.message_id, Some(&key.identity)) {
             if state.committed.input(input).may_have_sent {
                 return Err(StoreError::Refused(Refusal::KeyAlreadyIssued));
             }
