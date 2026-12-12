@@ -68,9 +68,12 @@ async fn restart(body: &str, sent_footer: bool) {
     Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     gate.acquired();
-    let config = TuiOConfig::default();
     super::super::owner_execution::prepare(&provider, None).await;
-    refresh_writers(&shared, &provider, Some(&config)).await;
+    start_recorded(&shared, &provider)
+        .expect("boot found a pending journal")
+        .await
+        .unwrap();
+    assert!(start_recorded(&shared, &provider).is_none());
     gate.lost();
     if !sent_footer {
         expected.push(DONE_FOOTER.into());

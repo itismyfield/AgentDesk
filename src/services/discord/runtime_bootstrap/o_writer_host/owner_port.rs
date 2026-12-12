@@ -16,7 +16,7 @@ fn key(provider: &str, http: &serenity::Http) -> (String, String) {
 }
 
 /// A REST client is ready only once it names its bot; a failure clears the earlier proof.
-async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> {
+pub(super) async fn identity(provider: &str, http: &serenity::Http) -> Result<u64, String> {
     let key = key(provider, http);
     if let Some((bot, at)) = PREPARED.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
         && at.elapsed() < PREPARED_FOR

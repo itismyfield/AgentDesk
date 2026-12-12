@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
+use super::{GatewayPort, PostOutcome, confirm, serenity};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::agy_delivery::{Evidence, Piece, Post, Transport, hash};
 use serenity::{
@@ -35,14 +35,18 @@ impl Transport for GatewayPort {
         NonZeroU64::new(self.bot_id)
     }
 
-    async fn post(&self, channel: u64, piece: &Piece) -> Post {
+    async fn prepare_post(
+        &self,
+        channel: u64,
+        piece: &Piece,
+    ) -> Result<impl Future<Output = Post> + Send, String> {
         if self
             .owner
             .as_ref()
             .is_some_and(|scope| scope.provider != ProviderKind::Antigravity.as_str())
             || piece.payload_hash != hash(&piece.payload)
         {
-            return Post::NotSent("agy output scope or payload hash changed".into());
+            return Err("agy output scope or payload hash changed".into());
         }
         let port = Self {
             agy_correlation: Some(Correlation {
@@ -52,19 +56,21 @@ impl Transport for GatewayPort {
             reply_to: None,
             ..self.clone()
         };
-        match port
-            .post_origin(channel, piece.payload.clone(), piece.output_origin.clone())
-            .await
-        {
-            PostOutcome::Created(message) => {
-                NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
+        let post = port
+            .prepare_post_origin(channel, piece.payload.clone(), piece.output_origin.clone())
+            .await?;
+        Ok(async move {
+            match post.await {
+                PostOutcome::Created(message) => {
+                    NonZeroU64::new(message.id).map_or(Post::Unknown, Post::Created)
+                }
+                PostOutcome::Refused(status) => {
+                    Post::NotSent(format!("agy Discord POST refused ({status})"))
+                }
+                PostOutcome::Withheld(reason) => Post::NotSent(reason),
+                PostOutcome::Uncertain(_) => Post::Unknown,
             }
-            PostOutcome::Refused(status) => {
-                Post::NotSent(format!("agy Discord POST refused ({status})"))
-            }
-            PostOutcome::Withheld(reason) => Post::NotSent(reason),
-            PostOutcome::Uncertain(_) => Post::Unknown,
-        }
+        })
     }
 
     async fn history_before(
@@ -138,11 +144,8 @@ fn correlation(message: &serenity::Message) -> Option<&str> {
     Some(&footer.text)
 }
 
-#[cfg(any(test, feature = "test-support"))]
 pub use projection::AgyProjection;
 
-// No production caller drives the dormant agy delivery yet; only its tests build the projection.
-#[cfg(any(test, feature = "test-support"))]
 pub mod projection {
     use std::sync::Arc;
     use std::time::Instant;
@@ -155,8 +158,7 @@ pub mod projection {
     };
     use crate::services::turn_orchestrator::QueuePersistenceContext;
 
-    /// SharedData as the dormant agy delivery projection; a local wrapper because the trait lives in the runtime crate.
-    pub struct AgyProjection(pub(crate) Arc<SharedData>);
+    pub struct AgyProjection(pub Arc<SharedData>);
 
     impl Projection for AgyProjection {
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {

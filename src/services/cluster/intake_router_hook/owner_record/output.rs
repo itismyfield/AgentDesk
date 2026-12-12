@@ -25,6 +25,8 @@ pub struct Origin {
 pub struct Artifact {
     origin: Box<Origin>,
     payload_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded_message: Option<String>,
 }
 
 pub(crate) fn hash(payload: &str) -> String {
@@ -32,11 +34,28 @@ pub(crate) fn hash(payload: &str) -> String {
 }
 
 impl Origin {
+    pub(crate) fn recorded_generation(&self, local: &str) -> Result<i64, String> {
+        if self.executor != local
+            || self.provider != crate::services::provider::ProviderKind::Antigravity.as_str()
+        {
+            return Err("agy journal belongs to another executor or provider".into());
+        }
+        Ok(self.generation)
+    }
+
+    pub(crate) fn seal_recorded(&self, payload: &str, message: std::num::NonZeroU64) -> Artifact {
+        Artifact {
+            recorded_message: Some(message.to_string()),
+            ..self.seal(payload)
+        }
+    }
+
     /// Called when the output artifact is created, never by a recovery sender.
     pub fn seal(&self, payload: &str) -> Artifact {
         Artifact {
             origin: Box::new(self.clone()),
             payload_hash: hash(payload),
+            recorded_message: None,
         }
     }
 }
@@ -107,10 +126,10 @@ impl Scope {
         match artifact {
             Some(artifact) => {
                 let o = &artifact.origin;
-                let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='admitted' AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.id=$6 AND r.replay_episode_nonce=$7 AND r.replay_owner_incarnation=$8 AND r.replay_disposition IN ('started_unclassified','classified_normal') AND r.replay_preserved #> '{projection,binding}'=$9::jsonb)")
+                let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='admitted' AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.id=$6 AND r.replay_episode_nonce=$7 AND r.replay_owner_incarnation=$8 AND r.replay_disposition IN ('started_unclassified','classified_normal') AND r.replay_preserved #> '{projection,binding}'=$9::jsonb AND ($10::text IS NULL OR (o.routing_cleanup IS NULL AND (d.user_msg_id=$10 OR $10=ANY(r.replay_source_message_ids)))))")
                     .bind(o.delivery).bind(&o.provider).bind(&o.channel).bind(&o.executor)
                     .bind(o.generation).bind(o.receipt).bind(&o.nonce).bind(&o.incarnation)
-                    .bind(&o.binding).fetch_one(&mut *tx).await?;
+                    .bind(&o.binding).bind(artifact.recorded_message.as_deref()).fetch_one(&mut *tx).await?;
                 if !valid {
                     return Err(AcquireError::Withheld(
                         "output owner or original source revoked",

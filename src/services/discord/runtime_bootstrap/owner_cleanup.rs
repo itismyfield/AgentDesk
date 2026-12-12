@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use tracing::Instrument as _;
 
 pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    let mut deliveries = start_recorded(shared, provider);
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
@@ -46,7 +47,18 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 let tui_o = config
                     .as_ref()
                     .map(|config| crate::services::tui_o::channel_policy::tui_o_of(config));
-                refresh_writers(&shared, &provider, tui_o).await;
+                if provider == ProviderKind::Antigravity
+                    && !inflight::removal::recorded_journals().is_empty()
+                {
+                    if deliveries
+                        .as_ref()
+                        .is_none_or(tokio::task::JoinHandle::is_finished)
+                    {
+                        deliveries = start_recorded(&shared, &provider);
+                    }
+                } else {
+                    refresh_writers(&shared, &provider, tui_o).await;
+                }
                 let configured = crate::services::tui_o::cutover::boot_snapshot()
                     .and_then(|s| s.configured_id().map(str::to_owned));
                 let Some(keep_active) = control else {
@@ -187,6 +199,19 @@ impl ControlCadence {
     }
 }
 
+fn start_recorded(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if *provider != ProviderKind::Antigravity || inflight::removal::recorded_journals().is_empty() {
+        return None;
+    }
+    let shared = shared.clone();
+    Some(tokio::spawn(async move {
+        refresh_writers(&shared, &ProviderKind::Antigravity, None).await;
+    }))
+}
+
 pub(super) async fn refresh_writers(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -195,6 +220,10 @@ pub(super) async fn refresh_writers(
     super::owner_execution::refresh(provider, shared.pg_pool.as_ref())
         .instrument(pg_census::path("owner_cleanup.execution_refresh"))
         .await;
+    if *provider == ProviderKind::Antigravity {
+        super::o_writer_host::recorded_recovery::refresh(shared).await;
+        return;
+    }
     super::o_writer_host::resume_gateway(shared, provider, config).await;
     if config.is_some() {
         super::o_writer_host::spawn_execution(shared, provider, config);

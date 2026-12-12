@@ -127,6 +127,14 @@ impl Transport for Wire {
         Some(id(9))
     }
 
+    async fn prepare_post(
+        &self,
+        channel: u64,
+        piece: &Piece,
+    ) -> Result<impl Future<Output = Post> + Send, String> {
+        Ok(self.post(channel, piece))
+    }
+
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let outcome = self.next.lock().unwrap().take();

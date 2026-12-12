@@ -93,6 +93,12 @@ pub(in crate::services::discord) async fn prepare(
     provider: &ProviderKind,
     pool: Option<&sqlx::PgPool>,
 ) {
+    if *provider == ProviderKind::Antigravity {
+        if let Err(error) = inflight::removal::discover_before_reap(pool, provider).await {
+            tracing::warn!(%error, "agy boot discovery held");
+        }
+        return;
+    }
     let Some(snapshot) = cutover::boot_snapshot() else {
         return;
     };

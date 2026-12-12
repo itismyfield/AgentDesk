@@ -55,6 +55,20 @@ impl GatewayPort {
         }
     }
 
+    fn prepare_post_origin(
+        &self,
+        channel: u64,
+        content: String,
+        origin: Option<
+            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
+        >,
+    ) -> impl Future<Output = Result<impl Future<Output = PostOutcome> + Send + 'static, String>>
+    + Send
+    + 'static {
+        let request = self.post(channel, content.clone());
+        owner_guarded(self.owner.clone(), channel, content, origin, request)
+    }
+
     pub fn with_owner_scope(
         mut self,
         scope: crate::services::cluster::intake_router_hook::owner_record::output::Scope,
@@ -113,32 +127,37 @@ fn refusal(status: Option<u16>) -> Option<u16> {
     status.filter(|status| matches!(status, 400 | 403 | 404))
 }
 
-/// Starts `request` only under the execution owner's guard for `content`.
-fn owner_guarded(
+async fn dispatch_guarded<T: Future<Output = PostOutcome> + Send>(
+    pending: impl Future<Output = Result<T, String>> + Send,
+) -> PostOutcome {
+    match pending.await {
+        Ok(post) => post.await,
+        Err(reason) => PostOutcome::Withheld(reason),
+    }
+}
+
+async fn owner_guarded(
     scope: Option<crate::services::cluster::intake_router_hook::owner_record::output::Scope>,
     channel: u64,
     content: String,
     origin: Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     request: impl Future<Output = PostOutcome> + Send + 'static,
-) -> impl Future<Output = PostOutcome> + Send + 'static {
-    async move {
-        use crate::services::cluster::intake_router_hook::owner_record::output;
-        let guard = match output::acquire(
-            scope.as_ref(),
-            &channel.to_string(),
-            &content,
-            origin.as_ref(),
-        )
-        .await
-        {
-            Ok(guard) => guard,
-            Err(error) => return PostOutcome::Withheld(error.to_string()),
-        };
+) -> Result<impl Future<Output = PostOutcome> + Send + 'static, String> {
+    use crate::services::cluster::intake_router_hook::owner_record::output;
+    let guard = output::acquire(
+        scope.as_ref(),
+        &channel.to_string(),
+        &content,
+        origin.as_ref(),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(async move {
         guard
             .run(request)
             .await
             .unwrap_or_else(PostOutcome::Uncertain)
-    }
+    })
 }
 
 impl DiscordPort for GatewayPort {
@@ -185,7 +204,13 @@ impl DiscordPort for GatewayPort {
                 ),
             }
         };
-        owner_guarded(self.owner.clone(), channel, original, origin, request)
+        dispatch_guarded(owner_guarded(
+            self.owner.clone(),
+            channel,
+            original,
+            origin,
+            request,
+        ))
     }
 
     fn post(
@@ -253,8 +278,7 @@ impl DiscordPort for GatewayPort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        let request = self.post(channel, content.clone());
-        owner_guarded(self.owner.clone(), channel, content, origin, request)
+        dispatch_guarded(self.prepare_post_origin(channel, content, origin))
     }
 
     fn post_origin_reply(
@@ -316,7 +340,13 @@ impl DiscordPort for GatewayPort {
             };
             attachment::post(&transport, channel, payload, bytes, filename).await
         };
-        owner_guarded(self.owner.clone(), channel, caption, origin, request)
+        dispatch_guarded(owner_guarded(
+            self.owner.clone(),
+            channel,
+            caption,
+            origin,
+            request,
+        ))
     }
 
     fn history_after(

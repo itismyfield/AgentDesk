@@ -19,16 +19,19 @@ fn gateway(mock: &Mock) -> GatewayPort {
     )
 }
 
-fn history(id: u64, piece: &Piece) -> Reply {
-    let page = json!([{
+fn message(id: u64, piece: &Piece) -> serde_json::Value {
+    json!({
         "id":id.to_string(),"channel_id":CHANNEL.to_string(),"content":piece.payload,
         "author":{"id":"42","username":"bot","discriminator":"0001","avatar":null},
         "timestamp":"2026-11-02T00:00:00+00:00","edited_timestamp":null,
         "tts":false,"mention_everyone":false,"mentions":[],"mention_roles":[],
         "attachments":[],"embeds":[{"type":"rich","footer":{"text":piece.correlation}}],
         "pinned":false,"type":0
-    }]);
-    reply("200 OK", &[], &page.to_string())
+    })
+}
+
+fn history(id: u64, piece: &Piece) -> Reply {
+    reply("200 OK", &[], &json!([message(id, piece)]).to_string())
 }
 
 #[tokio::test]
@@ -108,4 +111,65 @@ async fn post_checks_current_db_owner() {
         retryable && turn.prepared(),
         "no POST started while waiting for the DB owner"
     );
+}
+
+#[tokio::test]
+async fn routed_boot_uses_admission_binding_without_gateway_pg() {
+    use crate::services::discord::make_shared_data_for_tests_with_storage;
+    use crate::services::tui_o::store::agy_delivery::pending_journals;
+    let provider = ProviderKind::Antigravity;
+    let (_db, pool, origin) =
+        output::tests::fixture_for_provider(&CHANNEL.to_string(), provider.as_str()).await;
+    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let projection = agy::AgyProjection(shared.clone());
+    let leases = ChannelLeases::from_shared(shared);
+    let scope = output::Scope {
+        pool,
+        provider: provider.as_str().into(),
+    };
+    let root = tempfile::tempdir().unwrap();
+    let turn = Scenario::new(root.path(), CHANNEL, 90001, "recorded", Some(&origin));
+    let first = &turn.plan.body[0];
+    let footer = &turn.plan.footer;
+    let mock = Mock::start(vec![
+        history(1 << 22, footer),
+        Reply::Drop,
+        history(2 << 22, first),
+        history(2 << 22, first),
+        reply("200 OK", &[], &message(3 << 22, footer).to_string()),
+    ])
+    .await;
+    let port = gateway(&mock).with_owner_scope(scope.clone());
+    turn.prepare(&port).await;
+    let resume = async |local: &str| {
+        let pending = pending_journals(root.path()).unwrap();
+        assert_eq!(pending.len(), 1);
+        pending[0]
+            .resume(
+                root.path(),
+                Some(&scope),
+                Some(local),
+                &port,
+                &leases,
+                &projection,
+            )
+            .await
+    };
+    assert!(resume("other").await.is_err());
+    assert!(mock.requests().is_empty());
+    assert!(resume("executor").await.is_err());
+    assert_eq!(mock.requests().len(), 2);
+    resume("executor").await.unwrap();
+    assert!(turn.complete());
+    assert!(pending_journals(root.path()).unwrap().is_empty());
+    let posted: Vec<_> = mock
+        .requests()
+        .into_iter()
+        .filter(|(_, body)| !body.is_empty())
+        .map(|(_, body)| {
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["content"].clone()
+        })
+        .collect();
+    assert_eq!(posted, [json!(first.payload), json!(footer.payload)]);
 }

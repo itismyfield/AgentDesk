@@ -5,6 +5,7 @@ use super::*;
 use crate::services::tui_o::ownership::execution::OwnerPermit;
 use std::collections::BTreeMap;
 mod owner_port;
+pub(super) mod recorded_recovery;
 #[cfg(all(test, unix))]
 mod thread_lookup_tests;
 pub(super) use owner_port::prepare as prepare_owner_rest;

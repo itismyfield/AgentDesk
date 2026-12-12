@@ -60,7 +60,7 @@ impl Default for OwnershipGate {
 }
 
 impl OwnershipGate {
-    fn for_execution(generation: i64) -> Self {
+    pub(super) fn for_execution(generation: i64) -> Self {
         let gate = Self::default();
         gate.locked().execution_generation = Some(generation);
         gate.acquired();

@@ -2,6 +2,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedState, http_force::herdr_execution,
 };
+use crate::services::tui_o::store::agy_delivery::{PendingJournal, pending_journals};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,6 +15,7 @@ struct RecordedBoot {
     preserved: Vec<Execution>,
     held: Vec<Execution>,
     failed: bool,
+    journals: Mutex<Vec<Arc<PendingJournal>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,20 +43,61 @@ fn publish(root: PathBuf, provider: &ProviderKind, boot: RecordedBoot) {
     map.insert(key, Arc::new(boot));
 }
 
+pub fn recorded_journals() -> Vec<Arc<PendingJournal>> {
+    let Some(boot) =
+        inflight_runtime_root().and_then(|root| published(&root, &ProviderKind::Antigravity))
+    else {
+        return Vec::new();
+    };
+    boot.journals
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub fn journal_completed(journal: &Arc<PendingJournal>) {
+    if let Some(boot) =
+        inflight_runtime_root().and_then(|root| published(&root, &ProviderKind::Antigravity))
+    {
+        boot.journals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|item| !Arc::ptr_eq(item, journal));
+    }
+}
+
 pub(in super::super) fn verdict(
     root: &Path,
     provider: &ProviderKind,
     row: &InflightTurnState,
 ) -> RecordedVerdict {
-    let Some(nonce) = row.hosted_execution_nonce.as_deref() else {
-        return RecordedVerdict::Existing;
-    };
     if *provider != ProviderKind::Antigravity {
         return RecordedVerdict::Existing;
     }
-    let boot = match published(root, provider) {
-        Some(boot) if !boot.failed => boot,
-        _ => return RecordedVerdict::Hold,
+    let boot = published(root, provider);
+    if boot.as_ref().is_some_and(|boot| {
+        boot.journals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|item| {
+                let key = item.lease.key;
+                key.destination.get() == row.channel_id
+                    && key.id.get() == row.effective_finalizer_turn_id()
+                    && row
+                        .turn_nonce
+                        .as_deref()
+                        .and_then(|value| uuid::Uuid::parse_str(value).ok())
+                        == Some(key.nonce)
+            })
+    }) {
+        return RecordedVerdict::Preserve;
+    }
+    let Some(nonce) = row.hosted_execution_nonce.as_deref() else {
+        return RecordedVerdict::Existing;
+    };
+    let Some(boot) = boot.filter(|boot| !boot.failed) else {
+        return RecordedVerdict::Hold;
     };
     let names = |execution: &Execution| execution.0 == row.channel_id && execution.1 == nonce;
     if boot.preserved.iter().any(names) {
@@ -99,7 +142,7 @@ pub(in crate::services::discord) fn without_recorded(
     states
 }
 
-pub(super) async fn discover_before_reap(
+pub async fn discover_before_reap(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
 ) -> Result<(), String> {
@@ -144,9 +187,16 @@ async fn discover(
         .filter_map(|(identity, raw)| herdr_execution(Some(raw), identity))
         .filter(local)
         .collect();
-    tokio::task::spawn_blocking(move || classify(records))
-        .await
-        .map_err(|error| format!("recorded ACP discovery: {error}"))
+    let root = crate::config::runtime_root().ok_or("agy store root unavailable")?;
+    tokio::task::spawn_blocking(move || {
+        let pending =
+            pending_journals(&root).map_err(|error| format!("agy discovery: {error:?}"))?;
+        let mut boot = classify(records);
+        boot.journals = Mutex::new(pending.into_iter().map(Arc::new).collect());
+        Ok(boot)
+    })
+    .await
+    .map_err(|error| format!("recorded ACP discovery: {error}"))?
 }
 
 async fn session_rows(

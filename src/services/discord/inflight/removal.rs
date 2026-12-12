@@ -831,6 +831,9 @@ pub(in crate::services::discord) use boot_custody::{
 pub(in crate::services::discord) mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
+pub use boot_reaper::recorded_recovery::{
+    discover_before_reap, journal_completed, recorded_journals,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use custody_notice::custody_notice_text;
 pub use custody_notice::fence_custody_notice;

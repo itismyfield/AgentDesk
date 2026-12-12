@@ -471,7 +471,6 @@ pub(super) fn blocks_claims(
 pub mod mend;
 pub mod prefix;
 
-#[cfg(any(test, feature = "test-support"))]
 mod agy_queue;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -546,7 +545,6 @@ mod claim {
 
     pub enum HeadMsg {
         V2(v2::actor::Message),
-        #[cfg(any(test, feature = "test-support"))]
         AgyQueue(agy_queue::Check),
         Claim {
             expected: QueueIdentity,
@@ -567,7 +565,6 @@ mod claim {
         pub(in crate::services::turn_orchestrator) fn refuse(self, error: String) {
             match self {
                 Self::V2(msg) => msg.refuse(),
-                #[cfg(any(test, feature = "test-support"))]
                 Self::AgyQueue(check) => check.refuse(error),
                 Self::Claim { reply, .. } => {
                     let _ = reply.send(QueuedHeadClaim::PersistenceFailed(error));
@@ -586,7 +583,6 @@ mod claim {
         msg: HeadMsg,
     ) {
         match msg {
-            #[cfg(any(test, feature = "test-support"))]
             HeadMsg::AgyQueue(check) => check.run(state, channel_id),
             HeadMsg::V2(msg) => {
                 let v1_holds =
