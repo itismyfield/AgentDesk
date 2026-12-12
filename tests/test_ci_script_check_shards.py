@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -239,7 +240,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
 class ScriptChecksJudgeAggregation(unittest.TestCase):
     """Replay the workflow's judge step for Script checks against upstream shard results."""
 
-    def run_judge(self, job: dict, results: dict[str, str | None]) -> str:
+    def run_judge(self, job: dict, results: dict[str, str | None], root: Path = REPO_ROOT) -> str:
         if job.get("if") != "${{ always() }}":
             raise AssertionError(f"unmodelled judge condition: {job.get('if')}")
         outputs = dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract", "high_risk_recovery",
@@ -255,12 +256,46 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
             raise AssertionError(f"unmodelled expression in judge step: {step}")
         done = subprocess.run(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command],
-            cwd=REPO_ROOT, env={**clean_env(), **env, "NEEDS_JSON": json.dumps(needs), "PINS_OUTCOME": "success"},
+            cwd=root, env={**clean_env(), **env, "NEEDS_JSON": json.dumps(needs), "PINS_OUTCOME": "success"},
             capture_output=True, text=True, timeout=60,
         )
         passed = "Script checks: PASS" in done.stdout.splitlines()
-        self.assertTrue(passed or done.returncode != 0, done.stdout)
+        self.assertEqual(done.returncode, 0 if passed else 1, done.stdout + done.stderr)
+        for context in ("Script checks", "CI required"):
+            self.assertIn(f"{context}: {'PASS' if passed else 'FAIL'}", done.stdout.splitlines())
         return "success" if passed else "failure"
+
+    def test_new_shard_reaches_both_workflows_and_required_gate(self) -> None:
+        from tests.test_fast_check_ci_wiring import FastCheckCiWiringTests, job_block
+
+        def add_runner(path):
+            workflow = path.read_text()
+            guards = job_block(workflow, "scripts_guards")
+            return workflow.replace(guards, guards + guards.replace("guards", "fresh42"), 1)
+
+        pr = add_runner(PR_WORKFLOW).replace("      - scripts_guards\n", "      - scripts_guards\n      - scripts_fresh42\n", 1)
+        main = add_runner(MAIN_WORKFLOW)
+        registration = 'if run_check fresh42 "new"; then\necho "ran new"\nfi\n'
+        extra = {"scripts/ci/checks.d/9999-new.sh": registration}
+        hardening = FastCheckCiWiringTests().run_hardening_fixture
+        result = hardening(pr, {MAIN_WORKFLOW.name: main}, extra_files=extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        missing = hardening(pr.replace("      - scripts_fresh42\n", ""), {MAIN_WORKFLOW.name: main}, extra_files=extra)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("required needs closure", missing.stderr)
+        job = yaml.safe_load(pr)["jobs"][JUDGE_JOB]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checks = registry.runner_root(root)
+            shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", checks, dirs_exist_ok=True)
+            (checks / "9999-new.sh").write_text(registration)
+            self.assertEqual(registry.ran(registry.run_runner(root, "--shard", "fresh42")), ["ran new"])
+            for helper in ("nextest_ci", "nextest_required", "nextest_archives", "nextest_removal", "pr_nextest"):
+                shutil.copy(REPO_ROOT / f"scripts/ci/{helper}.py", checks.parent)
+            results = dict.fromkeys(job["needs"], "success")
+            self.assertEqual(self.run_judge(job, results, root), "success")
+            results["scripts_fresh42"] = "failure"
+            self.assertEqual(self.run_judge(job, results, root), "failure")
 
     def test_required_context_passes_only_when_every_shard_succeeds(self) -> None:
         jobs = load_jobs()

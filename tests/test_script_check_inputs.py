@@ -18,6 +18,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci import script_check_inputs as selector
+from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import check_files, registry_text, runner_prelude
 
 
@@ -229,7 +230,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertIn("script_check_files", select(filters, [path]))
         self.assertEqual(changes["outputs"]["script_check_files"],
                          "${{ steps.filter.outputs.script_check_files_files }}")
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
+        for job_id in SCRIPT_JOBS:
             job = jobs[job_id]
             self.assertEqual(job["needs"], "changes")
             self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")

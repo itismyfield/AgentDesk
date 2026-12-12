@@ -39,9 +39,9 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb a81e3f63259629470eca8e08ece8fcc6d043ef3eb55f8c38b429717dc267f858 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 6f77f42217ddc59c41fd670e6de59cfd624dd1f4601550aaa574cd689a540fea || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 924f809df7ad4dd85c3412a71adcfff7739b1fa060527571922beb20709198e0 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb e94a703017bd6300f72da055faab8c2439a6b5577dd2ddc41a6e272b36d6ec40 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb be18e1d6c3f2bc7dae91d4588b3518d0259262c7bfa7f26532b045480f5e6a25 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1
@@ -395,14 +395,8 @@ unless trigger["pull_request"] == {"types" => %w[opened synchronize reopened rea
   exit 1
 end
 require File.expand_path("scripts/ci/generated_artifact_steps", Dir.pwd)
-script_check_shard_jobs = {
-  "scripts" => "cargo",
-  "scripts_guards" => "guards",
-  "scripts_census" => "census",
-  "scripts_contracts" => "contracts",
-  "scripts_contracts2" => "contracts2",
-  "scripts_contracts3" => "contracts3",
-}
+shard_ids = PrNextestWiring::SCRIPT_JOBS.keys
+script_needs = (Array(jobs.dig("required_contexts", "needs")) & shard_ids) | shard_ids
 script_checks_job = jobs["scripts"]
 unless script_checks_job.is_a?(Hash)
   warn "#{path}: Script checks runner job (scripts) must be a YAML mapping"
@@ -429,15 +423,13 @@ expected_closure_if = {
   "changes" => "${{ !github.event.pull_request.draft }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
   "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_non_lib" => PrNextestWiring::NON_LIB_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
-  "scripts" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_guards" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_census" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_contracts" => "${{ !github.event.pull_request.draft && !cancelled() }}",
-  "scripts_contracts2" => "${{ !github.event.pull_request.draft && !cancelled() }}",
-  "scripts_contracts3" => "${{ !github.event.pull_request.draft && !cancelled() }}",
+  **script_needs.to_h { |id| [id, PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")] },
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 }
-%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 scripts_contracts3 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
+%w[lint dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
 end
 changes_job = jobs.fetch("changes")
@@ -510,8 +502,9 @@ unless canonical_yaml(jobs["required_contexts"]) == canonical_yaml(expected_requ
 end
 required_key_node = jobs_node.children.each_slice(2).find { |key_node, _| key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "required_contexts" }&.first
 required_source = required_key_node && raw_job_source(path, required_key_node).gsub(/\b[0-9a-f]{64}\b/, "<sha256>")
+required_source = required_source&.sub(script_needs.map { |id| "      - #{id}\n" }.join, "      - <script-jobs>\n")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "b9a2a4c26f41dd8bf326b37efa76b98e6cfd551538a0de2dd8587d383d5fae97"
+unless required_source_sha256 == "31739e613a07e6e4ee69ee611dc9daddc6adf747f2665e5fbbd8264077374187"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -637,7 +630,7 @@ unless evidence_steps == [{"name" => "Upload giant-file progress evidence", "if"
   exit 1
 end
 
-script_check_shard_jobs.each do |job_id, shard|
+PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   next if job_id == "scripts"
 
   expected_shard_step_env = expected_script_check_execution["step_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
