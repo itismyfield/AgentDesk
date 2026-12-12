@@ -296,7 +296,7 @@ async fn settle_row(
     }
     diagnostics::phase(provider, channel.get(), "clear");
     let (snapshot, owner) = (row.clone(), provider.clone());
-    let clear = move || snapshot.clear_restarted_herdr_row(&owner, current, silent);
+    let clear = move || snapshot.clear_restarted_pathless_row(&owner, current, silent);
     let cleared = tokio::task::spawn_blocking(clear).await;
     if !matches!(cleared, Ok(inflight::GuardedClearOutcome::Cleared)) {
         kept(&row, "the fresh row is not this turn");
