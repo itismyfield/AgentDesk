@@ -247,6 +247,20 @@ impl ChannelStore {
         self.mutate(|store| Ok(durable::replace(&store.dir.join(BOUNDARY_FILE), &bytes)?))
     }
 
+    fn lock_unresolved_ledger(&self, source: &SourceId) -> Result<durable::LockedFile, StoreError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(self.dir.join(LEDGER_FILE))?;
+        let mut file = durable::LockedFile::try_lock(file)?;
+        if ledger::resolution(&mut file, source)?.is_some() {
+            return Err(StoreError::Rejected(
+                "boundary already resolved; reopen the writer".into(),
+            ));
+        }
+        Ok(file)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn refine_provisional_hot_link_for_test(
         &mut self,
@@ -307,16 +321,7 @@ impl ChannelStore {
             BindingCause::Clear | BindingCause::Startup => (None, Boundary::Owed { from: 0 }),
             _ => return Ok(None),
         };
-        let file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .open(self.dir.join(LEDGER_FILE))?;
-        let mut file = durable::LockedFile::try_lock(file)?;
-        if ledger::resolution(&mut file, source)?.is_some() {
-            return Err(StoreError::Rejected(
-                "boundary already resolved; reopen the writer".into(),
-            ));
-        }
+        let _ledger = self.lock_unresolved_ledger(source)?;
         let mut rotation = self.rotation()?;
         let Some(link) = rotation.links.get_mut(&source_key(source)) else {
             return Ok(None);
@@ -392,16 +397,7 @@ impl ChannelStore {
         from: u64,
         evidence: BoundaryEvidence,
     ) -> Result<(), StoreError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .open(self.dir.join(LEDGER_FILE))?;
-        let mut file = durable::LockedFile::try_lock(file)?;
-        if ledger::resolution(&mut file, source)?.is_some() {
-            return Err(StoreError::Rejected(
-                "boundary already resolved; reopen the writer".into(),
-            ));
-        }
+        let _ledger = self.lock_unresolved_ledger(source)?;
         let rotation = self.rotation()?;
         let link = rotation
             .link(source)
@@ -445,16 +441,7 @@ impl ChannelStore {
         source: &SourceId,
         seq: u64,
     ) -> Result<(), StoreError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .open(self.dir.join(LEDGER_FILE))?;
-        let mut file = durable::LockedFile::try_lock(file)?;
-        if ledger::resolution(&mut file, source)?.is_some() {
-            return Err(StoreError::Rejected(
-                "boundary already resolved; reopen the writer".into(),
-            ));
-        }
+        let _ledger = self.lock_unresolved_ledger(source)?;
         let rotation = self.rotation()?;
         let link = rotation
             .link(source)
