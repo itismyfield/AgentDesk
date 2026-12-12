@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -12,6 +13,7 @@ from scripts.ci.script_check_registry import CHECKS_DIR, RUNNER, check_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SHARED_SOURCES = (Path("scripts/ci/script_check_timing.sh"), Path("scripts/ci/script_check_inputs.py"))
 REGISTRATION = re.compile(r'if run_check ([a-z][a-z0-9]*) "([^"$`\\]*)"; then')
 SPLIT_INVENTORY = (
     ('guards', 'shellcheck scripts'),
@@ -139,6 +141,20 @@ def registration(path: Path) -> tuple[str, str]:
     return opened[0]
 
 
+def runner_root(root: Path) -> Path:
+    for relative in (RUNNER, *SHARED_SOURCES):
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, root / relative)
+    (root / CHECKS_DIR).mkdir()
+    return root / CHECKS_DIR
+
+
+def ran(done: subprocess.CompletedProcess[str]) -> list[str]:
+    if done.returncode:
+        raise AssertionError(done.stdout + done.stderr)
+    return [line for line in done.stdout.splitlines() if line.startswith("ran ")]
+
+
 class ScriptCheckRegistry(unittest.TestCase):
     def test_split_inventory_keeps_every_check_in_shard_order(self) -> None:
         current = iter(listed(ROOT))
@@ -154,12 +170,7 @@ class ScriptCheckRegistry(unittest.TestCase):
     def test_adding_a_check_is_one_new_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-registry-") as tmp:
             root = Path(tmp)
-            for relative in (RUNNER, Path("scripts/ci/script_check_timing.sh"),
-                             Path("scripts/ci/script_check_inputs.py")):
-                (root / relative).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / relative, root / relative)
-            checks = root / CHECKS_DIR
-            checks.mkdir()
+            checks = runner_root(root)
             self.assertNotEqual(run_runner(root, SCRIPT_CHECK_LIST="1").returncode, 0)
             for name, shard, title in (("0010-first.sh", "guards", "fixture first"),
                                        ("0030-other.sh", "census", "fixture other"),
@@ -188,6 +199,32 @@ class ScriptCheckRegistry(unittest.TestCase):
                     self.assertNotEqual(stray.returncode, 0)
                     self.assertIn("runs outside a run_check block", stray.stderr)
                     self.assertNotIn("stray fixture", stray.stdout)
+
+    def test_adding_a_self_test_is_one_new_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-self-test-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            (checks / "0010-source.sh").write_text('if run_check guards "fixture source"; then\necho "ran source"\nfi\n')
+            (checks / "0020-self.sh").write_text('if run_check guards "fixture self-test"; then\n'
+                                                 '# self-test-inputs: fixture/inputs/** @script-tests\n'
+                                                 'echo "ran self-test"\nfi\n')
+            for relative in (RUNNER, *SHARED_SOURCES):
+                self.assertEqual((root / relative).read_bytes(), (ROOT / relative).read_bytes())
+
+            def pull_request(*paths: str) -> dict[str, str]:
+                return {"GITHUB_EVENT_NAME": "pull_request", "SCRIPT_CHECK_CHANGES_RESULT": "success",
+                        "SCRIPT_CHECK_CHANGED_FILES": json.dumps(list(paths))}
+
+            unrelated = run_runner(root, "--shard", "guards", **pull_request("src/unrelated.rs"))
+            self.assertEqual(ran(unrelated), ["ran source"])
+            self.assertIn("skipped: 입력 변경 없음 (", unrelated.stdout)
+            for changed in ("fixture/inputs/nested/a.py", "scripts/helper.py"):
+                with self.subTest(changed=changed):
+                    selected = run_runner(root, "--shard", "guards", **pull_request(changed))
+                    self.assertEqual(ran(selected), ["ran source", "ran self-test"])
+            nightly = run_runner(root, "--shard", "guards", GITHUB_EVENT_NAME="schedule",
+                                 SCRIPT_CHECK_SELF_TESTS_ONLY="1")
+            self.assertEqual(ran(nightly), ["ran self-test"])
 
 
 if __name__ == "__main__":

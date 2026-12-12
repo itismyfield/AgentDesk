@@ -1,4 +1,5 @@
 if run_check guards "PR infrastructure failure rerun classifier (#4392/#5207)"; then
+# self-test-inputs: @script-tests .config/nextest.toml
 # These self-tests also enforce the #5207 sibling-regex sync contract: the
 # classifier's INFRA_TERMINATION_REGEX must stay byte-identical to
 # log_has_infra_termination in scripts/main-ci-triage.sh, and drift fails here.

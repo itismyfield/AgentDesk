@@ -13,6 +13,7 @@ SOURCES = (
     "tests/test_relay_authority_mutations.py",
     "tests/test_relay_authority_mutation_coupling.py",
     "scripts/check_relay_mutation_sources.py",
+    "scripts/ci-script-checks.sh",
     "scripts/ci/checks.d/0480-relay-authority-fixed-mutation-gate-5071.sh",
 )
 

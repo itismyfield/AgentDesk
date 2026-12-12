@@ -421,7 +421,7 @@ exit 101
         test_path = Path("tests/test_relay_authority_mutations.py")
         for relative in (test_path, Path("tests/test_relay_authority_mutation_coupling.py"),
                          Path("scripts/check_relay_mutation_sources.py"),
-                         RELAY_CHECK):
+                         Path("scripts/ci-script-checks.sh"), RELAY_CHECK):
             (root / relative).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / relative, root / relative)
         for args in (("init", "-q"), ("add", "."),
@@ -457,7 +457,7 @@ exit 101
         check(True, 0)
         for relative in (MUTATION_SCRIPT, test_path, Path("tests/test_relay_authority_mutation_coupling.py"),
                          Path("scripts/check_relay_mutation_sources.py"),
-                         RELAY_CHECK):
+                         Path("scripts/ci-script-checks.sh"), RELAY_CHECK):
             with self.subTest(path=relative):
                 original = (root / relative).read_bytes()
                 try:

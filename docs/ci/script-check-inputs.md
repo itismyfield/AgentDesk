@@ -2,7 +2,7 @@
 
 `scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 현재 73묶음(a 56, b 17)이며 과거 76묶음에서 퇴역한 시험을 복원하지 않는다.
 
-선택 입력의 정본은 `scripts/ci/script_check_inputs.py:SELF_TEST_INPUTS`다. 표의 b 경로에는 다음 공통 입력을 항상 더한다. 넓은 scripts/tests glob은 import·source·fixture 복사의 전이 의존성을 보수적으로 포함한다.
+선택 입력의 정본은 각 검사 파일(`scripts/ci/checks.d/*.sh`) 블록 안의 `# self-test-inputs:` 선언이고, `scripts/ci/script_check_inputs.py`가 이를 읽는다. 표의 b 경로에는 다음 공통 입력을 항상 더한다. 넓은 scripts/tests glob은 import·source·fixture 복사의 전이 의존성을 보수적으로 포함한다.
 
 `scripts/ci-script-checks.sh`, `scripts/ci/checks.d/**`, `scripts/ci/script_check_inputs.py`, `tests/test_script_check_inputs.py`, `.github/workflows/**`
 

@@ -363,6 +363,8 @@ class StatechartIndexCIContract(unittest.TestCase):
             self.assertIn("GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts", contracts)
             self.assertIn("path: target/generated-contracts/statechart-index/", contracts)
         self.assertIn('if run_check contracts "Statechart index generator tests"; then\n'
+                      '# self-test-inputs: scripts/ci/statechart_index.py scripts/ci/statechart_index_report.py '
+                      'tests/test_statechart_index.py docs/statecharts/**\n'
                       '"$PYTHON" -m unittest tests.test_statechart_index\nfi', runner)
         self.assertNotIn("Statechart index source contract", script_check_inputs.SELF_TEST_INPUTS)
         for path in ("scripts/ci/statechart_index.py", "tests/test_statechart_index.py",

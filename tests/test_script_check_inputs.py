@@ -286,6 +286,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             helper = root / "scripts/ci/script_check_inputs.py"
             if not remove_helper:
                 helper.write_bytes(HELPER.read_bytes())
+                shutil.copytree(ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
             (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
             runner = root / "scripts/ci-script-checks.sh"
             runner.write_text(prefix + "\n".join(bodies))

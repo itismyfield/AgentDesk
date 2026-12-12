@@ -1,4 +1,5 @@
 if run_check contracts3 "Shell test suites (tests/*.sh)"; then
+# self-test-inputs: @script-tests .github/** .config/** skills/** src/cli/build_info.rs Cargo.toml defaults.json Makefile .gitignore .githooks/** policies/**
 # #4255: these suites existed but NOTHING executed them — `tests/**` appears in
 # ci-pr.yml only as a path filter that triggers the Rust jobs. Their assertions
 # had therefore never run on CI, so a shell guard could regress (or ship broken)
