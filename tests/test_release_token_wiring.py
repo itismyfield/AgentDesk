@@ -93,6 +93,22 @@ class ReleaseTokenWiringTests(unittest.TestCase):
                 if profile == "release-fast":
                     self.assertEqual(build["argv"][1:3], ["--profile", profile])
 
+    def test_linked_stubs_dispatch_by_invoked_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            env = prepare(root, REPO, "build-release.sh")
+            bin_dir = root / "bin"
+            for name, status, output in (("uname", 0, "Darwin\n"),
+                                         ("rustc", 0, "host: aarch64-apple-darwin\n"),
+                                         ("curl", 7, "")):
+                with self.subTest(name=name):
+                    stub = bin_dir / name
+                    self.assertEqual(stub.lstat().st_ino, (bin_dir / "cargo").lstat().st_ino)
+                    result = subprocess.run([str(stub)], env=env, capture_output=True,
+                                            text=True, timeout=5)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(result.stdout, output)
+
     def test_config_resolver_stub_accepts_only_its_fixture_path_and_root(self):
         with tempfile.TemporaryDirectory(prefix="release-resolver-stub-") as temp:
             root = Path(temp).resolve()
