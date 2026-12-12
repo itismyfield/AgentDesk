@@ -94,17 +94,30 @@ pub async fn run_terminal_outcome_delivery(
         state.cancel_token.turn_nonce(),
     )
     .await;
+    let awaiting_takeover = false;
     #[cfg(unix)]
-    if !ctx.cancelled && !ctx.transport_error && !ctx.is_prompt_too_long && !ctx.recovery_retry {
-        let mut captured = state.inflight_state.clone();
-        captured.full_response = state.full_response.clone();
-        #[cfg(unix)]
-        super::super::outbound::completed_turn_ledger::o_pending::capture(
-            &state.provider,
-            &captured,
-        )
-        .await;
-    }
+    let awaiting_takeover =
+        if !ctx.cancelled && !ctx.transport_error && !ctx.is_prompt_too_long && !ctx.recovery_retry
+        {
+            let mut captured = state.inflight_state.clone();
+            captured.full_response = state.full_response.clone();
+            let waiting = state.provider == ProviderKind::Claude
+                && !captured.full_response.trim().is_empty()
+                && cutover::claude_thread::awaiting_takeover(
+                    ctx.channel_id.get(),
+                    captured.tmux_session_name.as_deref(),
+                    captured.output_path.as_deref(),
+                )
+                .await;
+            super::super::outbound::completed_turn_ledger::o_pending::capture(
+                &state.provider,
+                &captured,
+            )
+            .await;
+            waiting
+        } else {
+            awaiting_takeover
+        };
     let claude_tui_followup_busy_readiness_timeout =
         bridge_claude_tui_followup_busy_readiness_timeout(
             &state.provider,
@@ -476,12 +489,10 @@ pub async fn run_terminal_outcome_delivery(
         if preparation_wait {
             // The non-turn outbox owns the waiting notice; it commits no answer or footer.
         } else if o_body_cut.is_err() || silent_turn_handled {
-            // The reserved thread writer posts the held body. Keeping an inflight row
-            // would block its next input, and the bridge records no delivery here.
             body_held_for_child_writer =
                 o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
             preserve_inflight_for_cleanup_retry |=
-                o_body_cut.is_err() && !body_held_for_child_writer;
+                o_body_cut.is_err() && (!body_held_for_child_writer || awaiting_takeover);
         } else if delivery_response.trim().is_empty() {
             if empty_sink_commits_fully_consumed_response(&full_response, response_sent_offset) {
                 if o_body_cut == Ok(true)

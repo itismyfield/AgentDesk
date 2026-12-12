@@ -752,15 +752,26 @@ async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u6
 
 #[tokio::test(start_paused = true)]
 async fn first_claude_thread_answer_before_pending_restore() {
-    first_thread_answer(false).await;
+    first_thread_answer(FirstTurnOrder::AnswerFirst).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn first_claude_thread_answer_after_pending_restore() {
-    first_thread_answer(true).await;
+    first_thread_answer(FirstTurnOrder::RestoreFirst).await;
 }
 
-async fn first_thread_answer(restore_first: bool) {
+#[tokio::test(start_paused = true)]
+async fn first_claude_thread_answer_survives_a_blocked_intake_fence() {
+    first_thread_answer(FirstTurnOrder::FenceBlocked).await;
+}
+
+enum FirstTurnOrder {
+    AnswerFirst,
+    RestoreFirst,
+    FenceBlocked,
+}
+
+async fn first_thread_answer(order: FirstTurnOrder) {
     use crate::services::claude::{emit_claude_tui_watcher_handoff, tui_session_launch};
     use crate::services::discord::inflight;
     use crate::services::discord::turn_bridge::terminal_outcome_delivery::{
@@ -811,7 +822,10 @@ async fn first_thread_answer(restore_first: bool) {
     *f.harness.port.on_post.lock().unwrap() = Some(Box::new(move || posted.notify_one()));
     let start = Instant::now();
     std::fs::write(path, prompted()).unwrap();
-    if restore_first {
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        *f.io.fence_error.lock().unwrap() = Some("intake unavailable".into());
+    }
+    if matches!(order, FirstTurnOrder::RestoreFirst) {
         let (written, init) = tokio::sync::oneshot::channel();
         test_hook::set(CH, Step::AfterWrite, move || {
             written.send(()).unwrap();
@@ -830,7 +844,7 @@ async fn first_thread_answer(restore_first: bool) {
     let (sender, _rx) = std::sync::mpsc::channel();
     emit_claude_tui_watcher_handoff(&sender, path.to_str().unwrap(), TMUX, path);
     assert!(start.elapsed() < limit);
-    if !restore_first {
+    if !matches!(order, FirstTurnOrder::RestoreFirst) {
         assert_eq!(reserved_adoption(CH), Adoption::Deferred);
     }
     let row = &mut driver.inflight;
@@ -860,11 +874,18 @@ async fn first_thread_answer(restore_first: bool) {
             .last()
             .map(|event| &event.new)
     );
+    let retained = inflight::load_inflight_state(&ProviderKind::Claude, CH);
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        assert_eq!(retained.unwrap().full_response, DRIVER_BODY);
+        assert!(f.body_posts().is_empty());
+        *f.io.fence_error.lock().unwrap() = None;
+    } else {
+        assert!(retained.is_none());
+    }
     timeout(limit, post.notified()).await.unwrap();
     assert_eq!(f.init(), [(source_id_for(SESSION, path).unwrap(), 0)]);
     assert_eq!(f.body_posts(), [DRIVER_BODY]);
     assert_eq!(driver.completed_publications(), 0);
-    assert!(inflight::load_inflight_state(&ProviderKind::Claude, CH).is_none());
     f.stop_host().await;
     evict_dead_tmux_mirror(TMUX);
     p5::set_test_root(None);

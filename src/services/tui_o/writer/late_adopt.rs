@@ -15,6 +15,9 @@ pub(super) mod child_run;
 pub mod claude;
 pub(super) mod codex;
 
+pub(in crate::services::tui_o) const DISK_RECHECK: std::time::Duration =
+    std::time::Duration::from_secs(5);
+
 /// Subscribe before reading; a closed notice still gets the bounded disk fallback.
 pub(super) struct Wake {
     binding: watch::Receiver<u64>,
@@ -34,13 +37,12 @@ impl Wake {
     }
 
     pub(super) async fn wait(&mut self) {
-        let retry = std::time::Duration::from_secs(5);
         tokio::select! {
             result = self.binding.changed(), if self.binding_open => {
                 self.binding_open = result.is_ok();
             }
             result = self.config.changed(), if self.config_open => { self.config_open = result.is_ok(); }
-            () = tokio::time::sleep(retry) => {}
+            () = tokio::time::sleep(DISK_RECHECK) => {}
         }
     }
 }
