@@ -47,11 +47,11 @@ pub use super::intake_routing_config::{
 
 mod model;
 mod placement;
-use model::{build_payload_for_insert, open_route_precheck};
 pub use model::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis,
     ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner, TransientIntake,
 };
+use model::{build_payload_for_insert, open_route_precheck};
 use placement::route_by_preference;
 
 /// How long a fallback switch waits for the old owner before its cleanup fallback.
