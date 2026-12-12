@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,12 +23,11 @@ import install_runtime_assets as runtime_assets
 
 
 class ReleasePackagingTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name) / "repo"
-        self.root.mkdir()
-        self.output = Path(self.temp.name) / "dist"
+    @classmethod
+    def setUpClass(cls):
+        seed = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(seed.cleanup)
+        cls.seed = Path(seed.name)
         for name, text in {
             "Cargo.toml": '[package]\nname="agentdesk"\nversion="1.2.3"\n',
             "policies/default-pipeline.yaml": "stages: []\n",
@@ -39,30 +39,57 @@ class ReleasePackagingTests(unittest.TestCase):
             "scripts/_defaults.sh": "# defaults\n",
             "migrations/postgres/0001_initial.sql": "SELECT 1;\n",
         }.items():
-            path = self.root / name
+            path = cls.seed / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         for relative in runtime_assets.runtime_assets(ROOT):
-            path = self.root / relative
+            path = cls.seed / relative
             if relative in {"policies", "routines", "skills"} or (ROOT / relative).is_dir():
                 path = path / "contract-fixture.dat"
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
                 path.write_text("runtime fixture\n", encoding="utf-8")
         for relative in ("scripts/runtime-assets.txt", "scripts/install_runtime_assets.py"):
-            shutil.copyfile(ROOT / relative, self.root / relative)
+            shutil.copyfile(ROOT / relative, cls.seed / relative)
         guide = Path("prompts/agentdesk-runtime-guide.md")
-        (self.root / guide).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / guide, self.root / guide)
+        (cls.seed / guide).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / guide, cls.seed / guide)
         for args in [["init", "-q"], ["add", "."],
                      ["-c", "user.name=Release Test", "-c", "user.email=release@example.invalid", "commit", "-qm", "fixture"]]:
-            subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(cls.seed), *args], check=True, capture_output=True)
         # These local files must never leak into packages, even under assets.
-        (self.root / "agentdesk.yaml").write_text("private configuration")
-        (self.root / "policies/operator-local.yaml").write_text("private policy")
-        dashboard = self.root / "dashboard/dist"
+        (cls.seed / "agentdesk.yaml").write_text("private configuration")
+        (cls.seed / "policies/operator-local.yaml").write_text("private policy")
+        dashboard = cls.seed / "dashboard/dist"
         dashboard.mkdir(parents=True)
         (dashboard / "index.html").write_text("<html>test</html>")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = shutil.copytree(self.seed, Path(self.temp.name) / "repo")
+        self.output = Path(self.temp.name) / "dist"
+
+    def test_case_reuses_git_history_without_sharing_asset_edits(self):
+        dashboard = "dashboard/dist/index.html"
+        asset = "routines/queue.js"
+        head = packaging.git(self.root, "rev-parse", "HEAD")
+        original = packaging.git(self.root, "show", f"HEAD:{asset}")
+        (self.root / dashboard).unlink()
+        (self.root / asset).write_text("local edit")
+
+        other = type(self)()
+        self.addCleanup(other.doCleanups)
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            other.setUp()
+        for call in run.call_args_list:
+            args = call.args[0]
+            if args[0] == "git":
+                self.assertFalse({"init", "add", "commit"}.intersection(args), args)
+        self.assertTrue((other.root / dashboard).is_file())
+        self.assertEqual((other.root / asset).read_text(), original)
+        self.assertEqual(packaging.git(other.root, "rev-parse", "HEAD"), head)
+        self.assertEqual(packaging.git(other.root, "show", f"HEAD:{asset}"), original)
 
     def binary(self, system):
         path = Path(self.temp.name) / f"binary-{system}"

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -119,7 +120,7 @@ else:
         self.assertIn("`regression`", self.summary)
         self.assertFalse((self.directory / "rerun").exists())
 
-    def interrupted_unittest_log(self, verbosity, outcome, prefix):
+    def interrupted_unittest_stderr(self, verbosity, outcome):
         program = '''import sys, unittest
 class Interrupted(unittest.TestCase):
     def test_a_pass(self):
@@ -139,14 +140,15 @@ except KeyboardInterrupt:
         self.assertEqual(result.returncode, 130, result.stderr)
         self.assertIn("." + outcome[0] if verbosity == 1 else "... " + outcome, result.stderr)
         self.assertNotRegex(result.stderr, r"FAIL:|ERROR:|Ran \d+ tests|FAILED \(")
-        return "".join(prefix + line + "\n" for line in result.stderr.splitlines()) + prefix + CANCEL
+        return result.stderr
 
     def assert_interrupted_unittest_vetoes_timeout(self, verbosity):
         for outcome in ("FAIL", "ERROR"):
+            lines = self.interrupted_unittest_stderr(verbosity, outcome).splitlines()
             for prefix in ("", "2026-11-08T06:00:00.0000000Z ",
                            "Script checks runner (guards)\tRun script checks\t2026-11-08T06:00:00Z "):
                 with self.subTest(outcome=outcome, prefix=prefix):
-                    self.log = self.interrupted_unittest_log(verbosity, outcome, prefix)
+                    self.log = "".join(prefix + line + "\n" for line in lines) + prefix + CANCEL
                     self.write("calls.jsonl", "")
                     output = self.run_classifier(dry_run=False)
                     reruns = [call for call in self.calls if call[:2] == ["run", "rerun"]]
@@ -155,7 +157,13 @@ except KeyboardInterrupt:
                     self.assertIn("`regression`", self.summary)
 
     def test_interrupted_compact_unittest_vetoes_timeout(self):
-        self.assert_interrupted_unittest_vetoes_timeout(1)
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.assert_interrupted_unittest_vetoes_timeout(1)
+        commands = [call.args[0] for call in run.call_args_list]
+        samples = [args[-1] for args in commands if args[:2] == [sys.executable, "-c"]]
+        self.assertEqual(len(samples), 2)
+        self.assertCountEqual(samples, ["FAIL", "ERROR"])
+        self.assertEqual(commands.count(["bash", str(SCRIPT)]), 6)
 
     def test_interrupted_verbose_unittest_vetoes_timeout(self):
         self.assert_interrupted_unittest_vetoes_timeout(2)
