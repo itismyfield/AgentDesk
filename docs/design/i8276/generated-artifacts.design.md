@@ -89,11 +89,11 @@
 
 | 순서 | 범위와 진입점 | 추정 prod 파일 / 순증 |
 |---|---|---|
-| S1 | 색인 블록을 간단한 탐색 문서로 바꾸고 `scripts/ci/statechart_index.py:73,97,113`에 검증과 별도 렌더 출력을 둔다. `scripts/ci-script-checks.sh:626`, `scripts/ci/script_check_inputs.py:77`, PR/main contracts job에서 base/head Markdown 및 행 요약을 내보낸다. `tests/test_statechart_index.py`에 실패·동시 브랜치 사례를 둔다. | 9 / +430 |
-| S2 | 기능 지도 생성에 검증·별도 출력·착지용 Markdown 모드를 추가한다. `scripts/generate_user_feature_map.py:184,205,347,375,407`, `scripts/ci-script-checks.sh:596`, `scripts/ci/script_check_inputs.py:22`를 연결한다. `scripts/landing/regen_after_merge.py:20–31`에 Markdown만 등록한다. `tests/test_generate_user_feature_map.py`와 기존 landing 시험에서 범위를 증명한다. | 11 / +520 |
+| S1 | 색인 블록을 간단한 탐색 문서로 바꾸고 `scripts/ci/statechart_index.py:73,97,113`에 검증과 별도 렌더 출력을 둔다. `scripts/ci/checks.d/0590-statechart-index-source-contract.sh`, `scripts/ci/script_check_inputs.py:77`, PR/main contracts job에서 base/head Markdown 및 행 요약을 내보낸다. `tests/test_statechart_index.py`에 실패·동시 브랜치 사례를 둔다. | 9 / +430 |
+| S2 | 기능 지도 생성에 검증·별도 출력·착지용 Markdown 모드를 추가한다. `scripts/generate_user_feature_map.py:184,205,347,375,407`, `scripts/ci/checks.d/0530-user-feature-map-source-contract.sh`, `scripts/ci/script_check_inputs.py:22`를 연결한다. `scripts/landing/regen_after_merge.py:20–31`에 Markdown만 등록한다. `tests/test_generate_user_feature_map.py`와 기존 landing 시험에서 범위를 증명한다. | 11 / +520 |
 | S3 | 상세 SRC TREE를 별도 출력으로 이동한다. `scripts/generate_inventory_docs.py:1859,1900,2060,2131`에는 호출만 두고 출력 선택과 파일 배선은 새 하위 모듈에 둔다. `scripts/landing/regen_after_merge.py:110,167`의 evidence 계약, `ci-pr.yml:1521`, `ci-main.yml:537`, `ci-nightly.yml:776`, `regen-docs.yml:32`, `.githooks/pre-push:26`의 freshness 단계와 대상 목록을 맞춘다. CI는 workflow에서 새 책임을 직접 구현하지 않고 검사 명령을 호출한다. | 17 / +760 |
 | S4 | `change-surfaces.md:179,2444`의 두 블록을 독립 경계로 등록하고 `scripts/ci/sync-required-gate-wiring.py:16,45` 호출을 착지에 붙인다. `tests/test_fast_check_ci_wiring.py:1453`의 workflow 의미 검사와 문서 바이트 검사를 분리하고, `tests/test_landing_regeneration.py`의 수기 바이트·혼합 JSON 보호를 연장한다. | 8 / +280 |
-| S5 | `scripts/audit_maintainability.py:314,409,437`의 한 번의 스캔에서 YAML과 별도 Markdown을 낸다. `scripts/ci-script-checks.sh:905`와 PR/main 감사 artifact에 연결하고 `docs/generated/README.md`의 로컬 재현 명령을 바꾼다. 구조화된 base/head finding diff와 기존 gate code를 시험한다. | 8 / +270 |
+| S5 | `scripts/audit_maintainability.py:314,409,437`의 한 번의 스캔에서 YAML과 별도 Markdown을 낸다. `scripts/ci/checks.d/0950-maintainability-audit.sh`와 PR/main 감사 artifact에 연결하고 `docs/generated/README.md`의 로컬 재현 명령을 바꾼다. 구조화된 base/head finding diff와 기존 gate code를 시험한다. | 8 / +270 |
 
 S1은 일반 README 수정과 두 레인의 서로 다른 `index.d` 추가가 함께 병합돼도 기본 작업 트리가 깨끗한 상태로 끝나게 한다. CI는 동일한 렌더 계약으로 불변 SHA의 base와 후보를 각각 읽고 두 SHA를 summary와 artifact에 기록한다. 삭제 또는 변경된 행을 요약하고 전체 렌더를 올린다. 로컬 렌더는 링크가 기존과 같은 디렉터리에서 풀리게 하고 CI 요약의 파일 링크는 후보 SHA에 고정한다. 이전 base에 조각이 없으면 기존 마커 블록에서 검증 가능한 비교 입력을 읽거나 기준 부재를 명시한다. 없는 base를 빈 색인으로 치환하지 않는다.
 

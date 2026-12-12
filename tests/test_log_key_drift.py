@@ -16,6 +16,7 @@ import textwrap
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_log_key_drift.py"
@@ -172,6 +173,28 @@ class InlineMacroDetectionTest(unittest.TestCase):
 
 class StringAndCommentExclusionTest(unittest.TestCase):
     """codex r1 gap 2: matches inside string literals/comments must not flag."""
+
+    def test_scan_skips_keyless_files_and_lexes_candidates_from_start(self) -> None:
+        candidate = [
+            "/*",
+            "tracing::info!(chan = hidden);",
+            "*/",
+            "tracing::info!(session_id = %id);",
+        ]
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            discord = root / "src/services/discord"
+            discord.mkdir(parents=True)
+            (discord / "clean.rs").write_text("fn clean() {}\n", encoding="utf-8")
+            (discord / "probe.rs").write_text("\n".join(candidate), encoding="utf-8")
+            with patch.object(CHECKER, "strip_line", wraps=CHECKER.strip_line) as strip:
+                violations = CHECKER.scan(root)
+
+        self.assertEqual([call.args[0] for call in strip.call_args_list], candidate)
+        self.assertEqual(
+            violations,
+            [("src/services/discord/probe.rs", 4, "session_id", candidate[3])],
+        )
 
     def test_plain_string_literal_not_flagged(self) -> None:
         violations = _scan_fixture(

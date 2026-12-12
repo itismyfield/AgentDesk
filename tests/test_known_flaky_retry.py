@@ -11,6 +11,8 @@ import unittest
 
 import yaml
 
+from scripts.ci.script_check_registry import registry_text
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/ci/known-flaky-rerun.py"
@@ -495,7 +497,7 @@ class Parser(unittest.TestCase):
         self.assertEqual(flaky["run"], "python3 scripts/ci/known-flaky-rerun.py")
         infra = next(step for step in steps if step.get("run") == "./scripts/ci/infra-failure-rerun.sh")
         self.assertEqual(infra["if"], "${{ !cancelled() && steps.flaky.outputs.handled != 'true' }}")
-        self.assertIn("tests.test_known_flaky_retry", (ROOT / "scripts/ci-script-checks.sh").read_text())
+        self.assertIn("tests.test_known_flaky_retry", registry_text(ROOT))
 
 
 if __name__ == "__main__":

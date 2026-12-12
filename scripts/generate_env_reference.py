@@ -121,9 +121,10 @@ def rel_posix(path: Path) -> str:
     return path.relative_to(REPO_ROOT).as_posix()
 
 
-def production_rust_files() -> list[Path]:
+def production_rust_files(sources: dict[Path, str] | None = None) -> list[Path]:
+    all_files = sorted(SRC_ROOT.rglob("*.rs"))
     files: list[Path] = []
-    for path in sorted(SRC_ROOT.rglob("*.rs")):
+    for path in all_files:
         rel = path.relative_to(SRC_ROOT)
         if "target" in rel.parts:
             continue
@@ -132,8 +133,14 @@ def production_rust_files() -> list[Path]:
         if is_test_file(path):
             continue
         files.append(path)
-    # A file reached only through a test-gated parent `mod` never builds in production.
-    test_only = test_only_module_files(files, all_files=sorted(SRC_ROOT.rglob("*.rs")))
+    texts = {} if sources is None else sources
+
+    def read_once(path: Path) -> str:
+        if path not in texts:
+            texts[path] = path.read_text(encoding="utf-8")
+        return texts[path]
+
+    test_only = test_only_module_files(files, all_files=all_files, read_text_fn=read_once)
     return [path for path in files if path not in test_only]
 
 
@@ -162,7 +169,7 @@ def offset_to_line(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
-def collect_variables(files: list[Path]) -> dict[str, Variable]:
+def collect_variables(files: list[Path], sources: dict[Path, str] | None = None) -> dict[str, Variable]:
     variables: dict[str, Variable] = {}
     # Constant identifiers are resolved per file first (a const is almost
     # always used in the module that defines it), then crate-wide.
@@ -174,7 +181,8 @@ def collect_variables(files: list[Path]) -> dict[str, Variable]:
         variables.setdefault(name, Variable(name)).sites.append(site)
 
     for path in files:
-        text = blank_test_modules(path.read_text(encoding="utf-8"), keep_comments=False)
+        source = sources.get(path.resolve()) if sources is not None else None
+        text = blank_test_modules(path.read_text(encoding="utf-8") if source is None else source, keep_comments=False)
         texts[path] = text
         consts: dict[str, str] = {}
         rel = rel_posix(path)
@@ -290,7 +298,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    variables = collect_variables(production_rust_files())
+    sources: dict[Path, str] = {}
+    variables = collect_variables(production_rust_files(sources), sources)
     rendered = render(variables)
     if args.stdout:
         sys.stdout.write(rendered)

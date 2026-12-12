@@ -11,12 +11,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import yaml
 
 from scripts.ci import script_check_inputs as selector
+from scripts.ci.script_check_registry import check_files, registry_text, runner_prelude
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +66,27 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(set(skipped), set(registered))
         for title, inputs in registered.items():
             self.assertEqual(skipped[title], selector.COMMON_INPUTS + inputs)
+
+    def test_skip_tsv_matches_each_shared_glob_once_per_path(self) -> None:
+        paths = ["README.md", "src/unrelated.rs", "README.md"]
+        env = self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps(paths))
+        selected = {"User feature map static check", "User feature map generation contract"}
+        expected = "".join(
+            f"{title}\t{' '.join(selector.COMMON_INPUTS + inputs)}\n"
+            for title, inputs in selector.SELF_TEST_INPUTS.items() if title not in selected
+        )
+        with (
+            patch.dict(os.environ, env),
+            patch.object(sys, "argv", [str(HELPER)]),
+            patch.object(sys, "stdout", new_callable=StringIO) as output,
+            patch.object(selector, "fnmatchcase", wraps=selector.fnmatchcase) as match,
+        ):
+            selector.main()
+        self.assertEqual(output.getvalue(), expected)
+        pairs = [call.args for call in match.call_args_list]
+        self.assertIn(("src/unrelated.rs", "*.rs"), pairs)
+        self.assertIn(("src/unrelated.rs", "src/**"), pairs)
+        self.assertEqual(len(pairs), len(set(pairs)))
 
     def test_self_test_inventory_is_nonempty_and_independent_of_pr_selection(self) -> None:
         done = subprocess.run([sys.executable, str(HELPER), "--list-self-tests"], cwd=ROOT,
@@ -289,10 +312,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
 
     def fixture_runner(self, *, remove_helper: bool = False, child_probe: bool = False,
                        **extra: str) -> subprocess.CompletedProcess[str]:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
-        marker = 'if run_check guards "shellcheck scripts"; then'
-        self.assertIn(marker, aggregate)
-        prefix = aggregate.split(marker, 1)[0]
+        prefix = runner_prelude(ROOT)
         bodies = []
         for title in ("fixture current source", *selector.SELF_TEST_INPUTS):
             child = ('/bin/bash -c \'test -z "${SCRIPT_CHECK_SELF_TESTS_ONLY:-}"\'\n'
@@ -305,6 +325,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             helper = root / "scripts/ci/script_check_inputs.py"
             if not remove_helper:
                 helper.write_bytes(HELPER.read_bytes())
+                shutil.copytree(ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
             (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
             runner = root / "scripts/ci-script-checks.sh"
             runner.write_text(prefix + "\n".join(bodies))
@@ -313,9 +334,9 @@ class ScriptCheckInputSelection(unittest.TestCase):
                                   capture_output=True, text=True, timeout=30)
 
     def test_shellcheck_batches_file_arguments_and_propagates_failure(self) -> None:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         marker = 'if run_check guards "shellcheck scripts"; then\n'
-        prefix, remainder = aggregate.split(marker, 1)
+        prefix, remainder = runner_prelude(ROOT), aggregate.split(marker, 1)[1]
         block = remainder.split("\nif run_check ", 1)[0]
         files = ("./plain.sh", "./nested/two words.sh", "./nested/line\nbreak.sh")
         with tempfile.TemporaryDirectory(prefix="shellcheck-batch-") as directory:
@@ -363,7 +384,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                                      done.stdout + done.stderr)
 
     def test_tui_o_writer_census_block_keeps_census_without_retired_delete_gate(self) -> None:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
         blocks = [block for block in sections[1:]
                   if '"TUI O writer census: ' in block.splitlines()[0]]
@@ -375,7 +396,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual([call for call in calls if "legacy_body_gate" in call], [])
 
     def test_isolated_guards_execute_real_declarations_without_rust_tools(self) -> None:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
         blocks = [block for block in sections[1:]
                   if ' "Isolated instance ' in block.splitlines()[0]]
@@ -392,7 +413,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertIsNotNone(target)
                 (tools / name).symlink_to(target)
             runner = root / "checks.sh"
-            runner.write_text(sections[0] + "".join(blocks))
+            runner.write_text(runner_prelude(ROOT) + "".join(blocks))
             done = subprocess.run(
                 ["/bin/bash", str(runner)], cwd=ROOT,
                 env={"PATH": str(tools), "PYTHON": sys.executable, "BASH_ENV": "/dev/null",
@@ -459,7 +480,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path])))
 
     def test_src_scan_violation_fails_the_real_block_unless_rust_is_unchanged(self) -> None:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
         block, = [section for section in sections[1:] if f'"{MUTEX_TITLE}"' in section.splitlines()[0]]
         with tempfile.TemporaryDirectory(prefix="src-scan-violation-") as directory:
@@ -473,7 +494,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 "static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());\n"
                 "fn hold() { let _guard = GATE.lock().unwrap(); }\n")
             runner = root / "checks.sh"
-            runner.write_text(sections[0] + block)
+            runner.write_text(runner_prelude(ROOT) + block)
             for changed, failed in ((["src/lib.rs"], True), (["docs/notes.md"], False)):
                 with self.subTest(changed=changed):
                     done = subprocess.run(
@@ -522,6 +543,54 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(done.stdout.splitlines(),
                          [f"guards\t{title}" for title in ("fixture current source", *selector.SELF_TEST_INPUTS)])
 
+    def test_maintenance_gate_reuses_inventory_refreshed_earlier_in_the_same_run(self) -> None:
+        (refresh,), (gate,) = (
+            [path for path in check_files(ROOT) if f'if run_check cargo "{title}' in path.read_text()]
+            for title in ("Generate inventory docs", "Agent maintenance freshness gate")
+        )
+        with tempfile.TemporaryDirectory(prefix="maintenance-inventory-reuse-") as directory:
+            root = Path(directory)
+            checks = root / "scripts/ci/checks.d"
+            checks.mkdir(parents=True)
+            runner = root / "scripts/ci-script-checks.sh"
+            shutil.copyfile(ROOT / "scripts/ci-script-checks.sh", runner)
+            shutil.copyfile(HELPER, checks.parent / HELPER.name)
+            shutil.copyfile(ROOT / TIMING, root / TIMING)
+            shutil.copyfile(gate, checks / gate.name)
+            checker = root / "scripts/check_agent_maintenance_docs.py"
+            checker.write_bytes((ROOT / "scripts/check_agent_maintenance_docs.py").read_bytes())
+            log = root / "generations.log"
+            writer = ("from pathlib import Path\n"
+                      "def record(target):\n"
+                      f"    open({str(log)!r}, 'a').write('generated\\n')\n"
+                      "    target.parent.mkdir(parents=True, exist_ok=True)\n"
+                      "    target.write_text('# Module inventory\\n')\n")
+            (root / "scripts/generate_inventory_docs.py").write_text(
+                writer + "GENERATED_DOCS_DIR = Path(__file__).resolve().parents[1] / 'docs/generated'\n"
+                "collect_modules = list\nrender_module_inventory = str\n"
+                "def write_documents(documents, check):\n    [record(path) for path in documents]\n")
+            (root / "scripts/giant_file_progress.py").write_text(
+                writer + "import os, sys\nif os.environ.get('GFP_FAIL'):\n    sys.exit(2)\n"
+                f"record(Path({str(root / 'docs/generated/module-inventory.md')!r}))\n")
+            python = root / "python"
+            python.write_text(f'#!/bin/sh\n[ "$1 $2" = "-m unittest" ] && exit 0\nexec {sys.executable} "$@"\n')
+            python.chmod(0o755)
+            for run_refresh, fail, status, generations in ((True, "", 0, 1),
+                                                           (False, "", 0, 1),
+                                                           (True, "1", 2, 0)):
+                with self.subTest(run_refresh=run_refresh, fail=fail):
+                    log.write_text("")
+                    if run_refresh:
+                        shutil.copyfile(refresh, checks / refresh.name)
+                    else:
+                        (checks / refresh.name).unlink(missing_ok=True)
+                    done = subprocess.run(["/bin/bash", str(runner)], cwd=root,
+                                          env=self.env(PYTHON=str(python), SCRIPT_CHECK_SHARD="cargo",
+                                                       BASH_ENV="/dev/null", GFP_FAIL=fail),
+                                          capture_output=True, text=True, timeout=60)
+                    self.assertEqual(done.returncode, status, done.stdout + done.stderr)
+                    self.assertEqual(log.read_text().count("generated"), generations,
+                                     done.stdout + done.stderr)
 
 if __name__ == "__main__":
     unittest.main()
