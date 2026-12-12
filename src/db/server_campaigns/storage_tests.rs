@@ -1105,6 +1105,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         ),
         (227, &["constraint:routines_script_ref_runner_check"]),
         (228, &["!constraint:routines_command_runner_inactive_check"]),
+        (
+            229,
+            &[
+                "table:github_open_issues",
+                "validated_constraint:public.github_open_issues:github_open_issues_pkey",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
