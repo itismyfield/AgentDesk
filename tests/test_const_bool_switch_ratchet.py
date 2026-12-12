@@ -57,6 +57,24 @@ class ConstBoolSwitchRatchetTest(unittest.TestCase):
         self.assertIn("src/wrapped.rs:2 new `const WRAPPED: bool` switch", out)
         scan.assert_called_once_with(wrapped)
 
+    def test_declaration_regexes_only_run_on_candidate_lines(self):
+        text = "\n".join([
+            "const A: bool =",
+            "    true;",
+            "let x = 1;",
+            "const B: bool = false;",
+            "#[cfg(test)]",
+            "mod tests {",
+            "    const TEST_ONLY: bool = true;",
+            "}",
+        ])
+        with (
+            patch.object(ratchet, "CONST_RE", wraps=ratchet.CONST_RE) as const_re,
+            patch.object(ratchet, "OPEN_RE", wraps=ratchet.OPEN_RE) as open_re,
+        ):
+            self.assertEqual(declarations(text), [(1, "A"), (4, "B")])
+        self.assertEqual((const_re.finditer.call_count, open_re.search.call_count), (2, 2))
+
     def test_moved_or_repeated_switch_fails(self):
         self.assertTrue(problems({("src/b.rs", "OLD"): [1]}, Counter({("src/a.rs", "OLD"): 1})))
         self.assertTrue(problems({("src/a.rs", "OLD"): [1, 2]}, Counter({("src/a.rs", "OLD"): 1})))
