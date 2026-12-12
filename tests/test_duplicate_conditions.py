@@ -12,6 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
+from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -313,7 +314,7 @@ class DuplicateConditionsTests(unittest.TestCase):
                 mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
             self.assertEqual(harness.main(["--check"]), 0)
         self.assertIn("warning `duplicate_conditions`", stderr.getvalue())
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         self.assertIn('if run_check guards "Repeated condition advisory tests"; then\n'
                       '"$PYTHON" -m unittest tests.test_duplicate_conditions\nfi', aggregate)
         self.assertIn('"$PYTHON" scripts/audit_maintainability.py --check', aggregate)
