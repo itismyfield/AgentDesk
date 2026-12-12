@@ -1,5 +1,3 @@
-//! Parse routine schedules and calculate the next occurrence.
-
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Duration, Timelike, Utc};
 use chrono_tz::Tz;

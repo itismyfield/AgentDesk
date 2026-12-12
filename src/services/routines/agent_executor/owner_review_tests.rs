@@ -305,7 +305,6 @@ async fn owner_observer_binds_the_armed_attempt_on_its_own_pg() {
 }
 
 #[cfg(unix)]
-/// Sends a bootstrap retry through the actual cold Claude leaf and reads the renderer's receipts.
 async fn retry_leaf(
     mailbox: &ChannelMailboxHandle,
     nonce: &str,

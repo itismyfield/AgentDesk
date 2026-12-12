@@ -1,4 +1,3 @@
-//! Preserve scheduled refusal receipts when admission binds are removed.
 use super::*;
 use source_admission::digest;
 use std::collections::BTreeMap;

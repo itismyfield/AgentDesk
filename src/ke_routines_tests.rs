@@ -1,4 +1,3 @@
-//! ROOT-declared routine tests that reach ROOT Discord health or routes.
 #[path = "services/routines/agent_executor/execution_pg_tests.rs"]
 mod agent_executor_execution_pg;
 #[path = "services/routines/agent_executor/owner_input_tests.rs"]
