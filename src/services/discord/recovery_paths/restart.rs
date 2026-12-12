@@ -9,7 +9,6 @@
 //! [`persist_force_clear_report`]) + a termination audit + a structured WARN,
 //! and the preserve path persists the attempt counter through a
 //! restart-marker-preserving identity-guarded bump.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,10 +117,12 @@ pub(in crate::services::discord) async fn dispose_recovery_relay_outcome(
                     provider = %provider.as_str(),
                     channel_id = state.channel_id,
                     branch,
-                    "recovery: clear_inflight_state returned false (row still on disk) after a \
-                     delivered relay — next boot may re-enter this branch (an anchor-repost \
-                     re-run is blocked by the durable 'anchor_reposted' marker)"
+                    ?outcome,
+                    "recovery left the inflight row on disk after terminal settlement"
                 );
+            } else if outcome == RecoveryRelayOutcome::NoticeOnly {
+                let wake = super::super::queue_io::input_owner::closed::closed;
+                wake(shared, provider, channel_id, finish_stop_source);
             }
         }
         disposition => {
@@ -997,7 +998,7 @@ mod tests {
     #[cfg(unix)]
     fn touch_generation_marker(tmux_session_name: &str) -> i64 {
         let generation_path =
-            crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = Path::new(&generation_path).parent() {
             std::fs::create_dir_all(parent).expect("create runtime sessions dir");
         }

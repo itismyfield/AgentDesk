@@ -280,7 +280,7 @@ REGISTRY_PATTERNS = {
     "remove_locked_helper": re.compile(r"\bremove_tmux_session_locked\s*\("),
 }
 REGISTRY_OWNER = "src/services/discord/tmux_watcher_registry.rs"
-REGISTRY_STORAGE_OWNER = "src/services/engine_runtime/relay_state.rs"
+REGISTRY_STORAGE_OWNER = "src/services/discord/health/relay_state.rs"
 REGISTRY_OWNERS = frozenset((REGISTRY_OWNER, REGISTRY_STORAGE_OWNER))
 # #5071 relay-tail S4: the binder for `WatcherIdentityFence`, and (r2) the
 # chained binder for `TerminalDeliveryFence`.  Counted with the registry
@@ -399,11 +399,10 @@ def _load_rust_lex():
 RUST_LEX = _load_rust_lex()
 
 
-def _stripped_text(path: Path) -> str:
+def _stripped_text(text: str) -> str:
     state = RUST_LEXER.StripState()
     return "\n".join(
-        RUST_LEXER.strip_line(line, state)
-        for line in path.read_text(encoding="utf-8").splitlines()
+        RUST_LEXER.strip_line(line, state) for line in text.splitlines()
     )
 
 
@@ -719,9 +718,8 @@ def tmux_adapter_file(rel: str) -> bool:
     )
 
 
-def tmux_command_args_count(path: Path) -> int:
+def tmux_command_args_count(path: Path, text: str) -> int:
     """Count command-argument literal spellings, including shell snippets; not data flow."""
-    text = path.read_text(encoding="utf-8")
     if not any(verb in text for verb in TMUX_COMMAND_VERBS):
         return 0
     tokens = production_tokens(path) or []
@@ -747,8 +745,9 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
         if path.is_symlink():
             raise RatchetError(f"source symlink is outside the lexical model: {path}")
         rel = path.relative_to(root).as_posix()
-        stripped = _stripped_text(path)
-        close_found = host_terminate_count(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+        stripped = _stripped_text(source)
+        close_found = host_terminate_count(source)
         if close_found:
             counts["host_terminate"][rel] = close_found
         for category, pattern in ALL_SOURCE_PATTERNS.items():
@@ -767,7 +766,7 @@ def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
                 found = len(pattern.findall(production))
                 if found:
                     counts[category][rel] = found
-            args_found = tmux_command_args_count(path)
+            args_found = tmux_command_args_count(path, source)
             if args_found:
                 counts["tmux_command_args_outside_adapter"][rel] = args_found
         unlink_found = len(FS_UNLINK_PATTERN.findall(production))
@@ -937,7 +936,8 @@ def controller_detach_errors(repo_root: Path) -> list[str]:
             f"discord_message_ops: {CONTROLLER_PATH} is missing; "
             "point CONTROLLER_PATH at the moved controller"
         ]
-    found = len(CONTROLLER_DETACH_PATTERN.findall(_stripped_text(path)))
+    stripped = _stripped_text(path.read_text(encoding="utf-8"))
+    found = len(CONTROLLER_DETACH_PATTERN.findall(stripped))
     if not found:
         return []
     return [

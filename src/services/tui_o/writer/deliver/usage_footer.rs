@@ -58,6 +58,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }
                 (
                     PieceWork {
+                        tool_card_members: original.tool_card_members.clone(),
                         output_origin: ledger.output_origin(rejected_serial).cloned(),
                         unit_key: original.unit_key.clone(),
                         index: original.piece_index,
@@ -93,6 +94,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             && let Some(mut hook) = self.repost.take()
         {
             let record = PieceRecord {
+                tool_card_members: Vec::new(),
                 notice_origin: piece.notice_origin.clone(),
                 local_retry: None,
                 outcome_at: None,
@@ -113,7 +115,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 // Re-post owns an admitted piece's sends; its original is never sent again.
                 OriginalGate::Admitted => return Step::Done,
                 // Unknown admission holds the piece and retries it on a later poll.
-                OriginalGate::Unknown => return Step::LeaseBusy,
+                OriginalGate::Unknown => {
+                    return super::super::diagnostics::before_prepare(
+                        &piece,
+                        "original_repost_route",
+                        Step::LeaseBusy,
+                    );
+                }
             }
         }
         let local_retry =

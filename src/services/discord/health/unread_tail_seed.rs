@@ -5,6 +5,7 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
 use crate::config::TestEnvVarGuard;
 use crate::config::test_env_lock::SharedTestEnvLockGuard;
+use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -30,6 +31,15 @@ pub(crate) struct UnreadTailSeed {
 
 impl UnreadTailSeed {
     pub(crate) async fn start(channel: u64, shape: UnreadTailShape) -> Option<Self> {
+        Self::start_for(channel, shape, ProviderKind::Claude, None).await
+    }
+
+    pub(super) async fn start_for(
+        channel: u64,
+        shape: UnreadTailShape,
+        provider: ProviderKind,
+        runtime: Option<RuntimeHandoffKind>,
+    ) -> Option<Self> {
         let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         if !crate::services::platform::tmux::is_available() {
             eprintln!("skipping #5996 unread-tail entry fixture: tmux unavailable");
@@ -38,14 +48,17 @@ impl UnreadTailSeed {
         let root = tempfile::tempdir().expect("runtime root");
         let env =
             TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root.path());
-        let provider = ProviderKind::Claude;
         let channel = ChannelId::new(channel);
         let registry = Arc::new(HealthRegistry::new());
         let shared = crate::services::discord::make_shared_data_for_tests();
         registry
             .register(provider.as_str().to_string(), shared.clone())
             .await;
-        let tmux_session = format!("AgentDesk-claude-5996-l2a-{}-{channel}", std::process::id());
+        let tmux_session = format!(
+            "AgentDesk-{}-5996-l2a-{}-{channel}",
+            provider.as_str(),
+            std::process::id()
+        );
         let _ = crate::services::platform::tmux::kill_session(&tmux_session, "#5996 seed reset");
         assert!(
             crate::services::platform::tmux::create_session(&tmux_session, None, "sleep 120")
@@ -102,6 +115,11 @@ impl UnreadTailSeed {
             None,
             last_offset,
         );
+        if let Some(kind) = runtime {
+            crate::services::tmux_common::write_tmux_runtime_kind_marker(&tmux_session, kind)
+                .expect("runtime kind marker");
+            row.runtime_kind = Some(kind);
+        }
         row.turn_nonce = token.turn_nonce().map(str::to_owned);
         if let UnreadTailShape::ForeignWatcher { .. } = shape {
             let foreign = format!("{tmux_session}-other");

@@ -634,19 +634,21 @@ class ResourceFixture(unittest.TestCase):
         git("config", "user.email", "resource@example.invalid")
         git("config", "commit.gpgsign", "false")
         (self.worktree / "fixture").write_text("synthetic resource declaration\n")
-        git("add", "fixture")
+        (self.worktree / "policies").mkdir()
+        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
+        git("add", "fixture", "policies")
         git("commit", "-qm", "resource fixture")
         self.instance_id = str(uuid.uuid4())
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
         self.root = Path(self.manifest["root"])
-        config = self.root / "herdr-home/config.toml"
+        config = self.root / "herdr-home/.config/herdr/config.toml"
         os.utime(config, (time.time() - 3, time.time() - 3))
         fake = self.scratch / "fake-resource"
         fake.write_text("#!/bin/sh\nexit 71\n")
         fake.chmod(0o700)
         self.spec = dict(postgres_bin=str(fake), initdb_bin=str(fake), psql_bin=str(fake),
                          herdr_bin=str(fake), startup_timeout=20, stop_grace=5,
-                         max_aux=2, pg_pool=4, pg_reserve=1)
+                         max_aux=3, pg_pool=4, pg_reserve=1)
 
     def owner(self, **kwargs):
         return resources.ResourceOwner(self.manifest, self.spec, time.monotonic() + 40, **kwargs)
@@ -760,6 +762,16 @@ class ResourceAuthorityTests(ResourceFixture):
                 owner.start()
         spawn.assert_not_called()
 
+    def test_instance_without_tmux_on_its_path_owns_no_tmux_server(self):
+        owner = self.owner()
+        owner._startup = owner.deadline
+        with mock.patch.object(resources.shutil, "which", return_value=None) as which, \
+                mock.patch.object(subprocess, "Popen") as spawn:
+            owner._start_tmux()
+        which.assert_called_once_with("tmux", path=owner.environment["PATH"])
+        spawn.assert_not_called()
+        self.assertEqual((owner.items, owner.tmux), ([], {}))
+
     def test_unreaped_handle_is_retained_as_pending(self):
         owner = self.owner()
         child = mock.Mock()
@@ -809,7 +821,7 @@ class ResourceAuthorityTests(ResourceFixture):
         digest = fixture.binary_fixture()
         fake = str(fixture.binary)
         spec = dict(postgres_bin=fake, initdb_bin=fake, psql_bin=fake, herdr_bin=fake,
-                    startup_timeout=.1, stop_grace=.1, max_aux=2, pg_pool=4, pg_reserve=1)
+                    startup_timeout=.1, stop_grace=.1, max_aux=3, pg_pool=4, pg_reserve=1)
         parent, peer = socket.socketpair()
         peer.close()
         process = mock.Mock()

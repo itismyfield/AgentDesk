@@ -2,6 +2,7 @@
 use super::greeting::{ended_source, launch_owing, retired};
 use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
 use crate::services::codex::herdr_turn::restart_intent::EffortResume;
+use crate::services::session_host;
 
 fn owed(native: &str, retired_nonce: &str, required: bool) -> Option<EffortResume> {
     Some(EffortResume {
@@ -155,7 +156,7 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
         (&launchable, &overlay, root.path()),
     )
     .expect("an effort resume passes the exact resume validator");
-    let script = crate::services::tmux_common::session_temp_path(&logical, "sh");
+    let script = session_host::session_temp_path(&logical, "sh");
     let rendered = std::fs::read_to_string(script).unwrap();
     let exec = rendered.lines().find(|l| l.starts_with("exec ")).unwrap();
     let resume = exec.find("resume").expect("the pane resumes");

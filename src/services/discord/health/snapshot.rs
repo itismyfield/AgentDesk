@@ -10,7 +10,7 @@ mod relay_probe;
 pub(super) mod health_observation;
 
 use super::liveness_authority::CaptureCoordinateObservation;
-use super::mailbox::MailboxHealthSnapshot;
+use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
 use super::reachability::composite::{
@@ -236,6 +236,8 @@ pub struct DiscordHealthSnapshot {
     /// as idle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mailbox_observation_failures: Vec<health_observation::MailboxReadFailure>,
+    #[serde(skip_serializing_if = "PersistedQueues::is_empty")]
+    persisted_queues: PersistedQueues,
 }
 
 impl DiscordHealthSnapshot {
@@ -768,6 +770,7 @@ async fn build_health_snapshot_inner(
     let mut recovery_duration = 0.0f64;
     let mut mailbox_entries = Vec::new();
     let mut read_failures = Vec::new();
+    let mut persisted_queues = PersistedQueues::new();
     let mut provider_active_turns = 0usize;
     // Read the authority switch once per snapshot. Structural polarity is a
     // no-op, so the public build skips channel observation entirely (#5736).
@@ -829,6 +832,7 @@ async fn build_health_snapshot_inner(
                 },
                 mailbox_entries: &mut mailbox_entries,
                 read_failures: &mut read_failures,
+                persisted_queues: &mut persisted_queues,
             },
         )
         .await;
@@ -905,6 +909,7 @@ async fn build_health_snapshot_inner(
         providers: provider_entries,
         mailboxes: mailbox_entries,
         mailbox_observation_failures: read_failures,
+        persisted_queues,
     }
 }
 
@@ -1037,8 +1042,6 @@ mod tests {
     use crate::services::discord::health::reachability::composite::{
         compose_relay_verdict, set_relay_verdict_source_for_tests,
     };
-    #[cfg(unix)]
-    use crate::services::discord::health::reachability::external_verdict::ExternalRelayVerdict;
     #[cfg(unix)]
     use crate::services::discord::health::reachability::verdict::{
         ReachabilityUnknownReason, ReachabilityVerdict,
@@ -1327,15 +1330,14 @@ mod tests {
     #[cfg(unix)]
     const POLARITY_CHANNEL: u64 = 4_987_000_000_071;
 
-    /// An `Unknown{TranscriptUnresolved}` composed with a sidecar that said
-    /// nothing: 4987 §4.1's "an unobservable relay is not a healthy one", and
-    /// the plainest verdict that does not permit health.
+    /// An `Unknown{TranscriptUnresolved}`: 4987 §4.1's "an unobservable relay
+    /// is not a healthy one", and the plainest verdict that does not permit health.
     #[cfg(unix)]
     fn not_green() -> RelayVerdict {
-        let composed = compose_relay_verdict(
-            ReachabilityVerdict::unknown(ReachabilityUnknownReason::TranscriptUnresolved, 0),
-            ExternalRelayVerdict::Unknown,
-        );
+        let composed = compose_relay_verdict(ReachabilityVerdict::unknown(
+            ReachabilityUnknownReason::TranscriptUnresolved,
+            0,
+        ));
         assert!(!composed.permits_health());
         composed
     }

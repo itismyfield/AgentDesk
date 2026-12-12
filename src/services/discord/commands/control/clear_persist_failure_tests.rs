@@ -286,7 +286,7 @@ fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_clear_boundary_6233",
             "clear transcript boundary",
         )
@@ -397,7 +397,7 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         .build()
         .expect("test runtime");
     runtime.block_on(async {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_clear_boundary_reject_6233",
             "rejected clear transcript boundary",
         )

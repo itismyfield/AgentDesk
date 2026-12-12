@@ -1831,7 +1831,7 @@ mod stall_watchdog_auto_heal_tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_long_active_turn",
             "stall watchdog long-active-turn paging tests",
         )
@@ -1965,7 +1965,7 @@ mod stall_watchdog_auto_heal_tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_genuine_stall",
             "stall watchdog genuine-stall paging tests",
         )
@@ -2062,6 +2062,81 @@ mod stall_watchdog_auto_heal_tests {
         );
         let delivery_bot = delivery_bot_for_target_session(&row.0, &row.1, Some(&row.4));
         assert_eq!(delivery_bot.as_ref(), "codex");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_turn_skips_stall_watchdog_legacy_reattach() {
+        use crate::services::agent_protocol::RuntimeHandoffKind;
+        use crate::services::discord::health::test_support::queued;
+        use crate::services::discord::health::unread_tail_seed::{UnreadTailSeed, UnreadTailShape};
+        use crate::services::discord::{self, inflight};
+        use crate::services::turn_orchestrator::queue_holds_source;
+
+        let _absence = super::watcher_respawn::lock_watcher_absence_for_test().await;
+        for (id, provider, kind) in [
+            (
+                7_651_150,
+                ProviderKind::Claude,
+                RuntimeHandoffKind::ClaudeTui,
+            ),
+            (7_651_151, ProviderKind::Codex, RuntimeHandoffKind::CodexTui),
+        ] {
+            let Some(mut seed) = UnreadTailSeed::start_for(
+                id,
+                UnreadTailShape::MeasuredBacklog,
+                provider,
+                Some(kind),
+            )
+            .await
+            else {
+                return;
+            };
+            Arc::get_mut(&mut seed.registry)
+                .unwrap()
+                .age_for_tests(3600);
+            let (shared, provider, channel) = (&seed.shared, &seed.provider, seed.channel);
+            let read = || inflight::load_inflight_state_read_only(provider, id).unwrap();
+            let before = read();
+            assert!(before.is_confirmed_claude_or_codex_tui(id));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let watcher = watcher_handle(
+                &seed.tmux_session,
+                std::path::Path::new(before.output_path.as_ref().unwrap()),
+                cancel.clone(),
+            );
+            watcher
+                .last_heartbeat_ts_ms
+                .store(discord::tmux_watcher_now_ms(), Ordering::Relaxed);
+            shared.tmux_watchers.insert(channel, watcher);
+            let next = MessageId::new(id + 3);
+            let enqueued = discord::mailbox_enqueue_intervention(
+                shared,
+                provider,
+                channel,
+                queued(next.get()),
+            )
+            .await;
+            assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
+
+            assert_eq!(
+                super::run_stall_watchdog_pass(&seed.registry, provider).await,
+                0
+            );
+            let survivor = read();
+            assert_eq!(survivor.user_msg_id, before.user_msg_id);
+            assert!(!survivor.readopted_from_inflight);
+            assert!(seed.turn_kept());
+            assert!(!cancel.load(Ordering::Relaxed));
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
+            let mailbox = discord::mailbox_snapshot(shared, channel).await;
+            assert_eq!(
+                mailbox.active_user_message_id,
+                Some(MessageId::new(before.user_msg_id))
+            );
+            assert!(mailbox.cancel_token.is_some());
+            assert!(queue_holds_source(provider, &shared.token_hash, channel, next).unwrap());
+        }
     }
 }
 

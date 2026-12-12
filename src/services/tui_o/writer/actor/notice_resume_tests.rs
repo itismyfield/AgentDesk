@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
@@ -24,7 +25,7 @@ fn launch(c: &Case, resume: bool, native: &str) -> PreparedIncarnation {
             execution_nonce: OWNER_NONCE.into(),
             tmux_session: c.logical.clone(),
             channel_id: Some(CHANNEL),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: Some(native.into()),
             launch_mode: "fresh".into(),
@@ -36,7 +37,7 @@ fn launch(c: &Case, resume: bool, native: &str) -> PreparedIncarnation {
         .unwrap()
     };
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&c.logical, "spawn_nonce"),
+        session_host::session_temp_path(&c.logical, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();

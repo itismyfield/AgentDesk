@@ -93,7 +93,9 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.git("config", "user.email", "test@example.invalid")
         self.git("config", "commit.gpgsign", "false")
         (self.worktree / "fixture").write_text("committed fixture\n")
-        self.git("add", "fixture")
+        (self.worktree / "policies").mkdir()
+        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
+        self.git("add", "fixture", "policies")
         self.git("commit", "-qm", "fixture")
         self.instance_id = str(uuid.uuid4())
 
@@ -107,6 +109,17 @@ class InstanceDeclarationTests(unittest.TestCase):
         return prepare(self.base, self.instance_id, self.worktree,
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
+
+    def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
+        self.prepare()
+        policy = "policies/default-pipeline.yaml"
+        self.assertEqual((self.base / self.instance_id / policy).read_bytes(), (self.worktree / policy).read_bytes())
+        self.git("rm", "-q", policy)
+        self.git("commit", "-qm", "drop policy")
+        self.instance_id = str(uuid.uuid4())
+        with self.assertRaisesRegex(InstanceError, "pipeline policy"):
+            self.prepare()
+        self.assertFalse((self.base / self.instance_id).exists())
 
     def test_agy_profile_declares_one_pipe_agent_run_from_its_login_home(self):
         login = agy_login(self.home)
@@ -382,7 +395,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         configured = read_json(root / "config/agentdesk.yaml")["session_hosts"]["herdr"]
         self.assertEqual(configured["channels"], {})
         self.assertEqual(configured["endpoints"], {hosts["herdr"]["endpoint_key"]: {
-            "mode": "legacy_dedicated", "execution_node": self.instance_id,
+            "mode": "user_default", "execution_node": self.instance_id,
             "socket_path": hosts["herdr"]["socket"], "herdr_home": hosts["herdr"]["home"],
             "herdr_session": hosts["herdr"]["session"],
         }})
@@ -404,7 +417,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.base.chmod(0o700)
         manifest = self.prepare()
         root = Path(manifest["root"])
-        os.utime(root / "herdr-home/config.toml", (1, 1))
+        os.utime(root / "herdr-home/.config/herdr/config.toml", (1, 1))
         binary = self.home / "fake-herdr"
         binary.write_text("#!/bin/sh\nexit 0\n")
         binary.chmod(0o700)
@@ -442,8 +455,8 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertEqual(calls[0][0], [str(binary), "server"])
         environment = calls[0][1]["env"]
         self.assertEqual(environment["HERDR_SOCKET_PATH"], manifest["hosts"]["herdr"]["socket"])
-        self.assertEqual(environment["HERDR_CONFIG_PATH"], str(root / "herdr-home/config.toml"))
-        self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "herdr-home/xdg"))
+        self.assertEqual(environment["HERDR_CONFIG_PATH"], str(root / "herdr-home/.config/herdr/config.toml"))
+        self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "herdr-home/.config"))
         self.assertNotIn(SENTINEL, json.dumps(environment))
         self.assertTrue(calls[0][1]["close_fds"])
         receipt_path = root / OWNER_FILE
@@ -481,7 +494,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         from scripts.dev_instance.host import start_herdr
         import time
         manifest = self.prepare()
-        config = Path(manifest["root"]) / "herdr-home/config.toml"
+        config = Path(manifest["root"]) / "herdr-home/.config/herdr/config.toml"
         future = time.time_ns() + 60_000_000_000
         os.utime(config, ns=(future, future))
         binary = self.home / "fake-herdr"
@@ -501,7 +514,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         for held in (False, True):
             self.instance_id = str(uuid.uuid4())
             manifest = self.prepare()
-            os.utime(Path(manifest["root"]) / "herdr-home/config.toml", (1, 1))
+            os.utime(Path(manifest["root"]) / "herdr-home/.config/herdr/config.toml", (1, 1))
 
             class Child:
                 pid = 812401

@@ -37,7 +37,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
 pub(crate) use crate::services::session_host::RESTORE_RESUME_NOT_OFF;
-use crate::services::session_host::{EvidenceGap, HostKind, RestoreResume, ServerWitness};
+use crate::services::session_host::{self, EvidenceGap, HostKind, RestoreResume, ServerWitness};
 use crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel;
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -208,11 +208,7 @@ pub trait HerdrLaunchHost: Send + Sync {
     fn create_permit<'a>(&'a self, _: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
         Box::pin(async { Err("user-default policy source unavailable".into()) })
     }
-    fn remember_grant(
-        &self,
-        _: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
-    ) {
-    }
+    fn remember_grant(&self, _: session_host::policy::permit::LaunchAdmissionGrant) {}
     fn grants(&self) -> &dyn LaunchGrantStore {
         &policy::UNINTRODUCED
     }
@@ -646,8 +642,7 @@ async fn launch_as(
     let nonce = incarnation.context.execution_nonce.clone();
     // Held until this call and its create worker are both done, so no resolver judges it meanwhile.
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
-    let pending =
-        HostedExecution::pending(owner.clone(), nonce.clone(), source_ref(&owner, &nonce));
+    let pending = prepared::pending(owner.clone(), &nonce, &relay);
     let root = incarnation.context.provider_root.as_deref();
     let installed = match &preparation {
         Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),
@@ -979,7 +974,7 @@ fn herdr_incarnation(
         execution_nonce: preset_nonce.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
         tmux_session: owner.logical_key.clone(),
         channel_id,
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: stable_host_identity(),
         expected_native_session_id: expected_native_session_id.map(str::to_owned),
         launch_mode: if resume { "resume" } else { "fresh" }.to_owned(),
@@ -1008,7 +1003,7 @@ fn source_ref(owner: &HostedOwner, nonce: &str) -> SourceRef {
 
 /// Written where session cleanup reads `.host_kind`, and only after Pending committed.
 fn record_herdr_host_marker(logical_key: &str) -> Result<(), String> {
-    let path = crate::services::tmux_common::session_temp_path(logical_key, HOST_KIND_TEMP_EXT);
+    let path = session_host::session_temp_path(logical_key, HOST_KIND_TEMP_EXT);
     std::fs::write(&path, HostKind::Herdr.as_str()).map_err(|error| format!("{path}: {error}"))
 }
 

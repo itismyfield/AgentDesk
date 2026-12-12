@@ -4,21 +4,19 @@ pub(super) async fn thread_guard_release_stale_thread(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    _now_unix_secs: i64,
 ) -> bool {
-    let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
-    let Some(reason) = refusal(shared, provider, channel_id).await else {
-        return false;
-    };
     #[cfg(unix)]
     {
-        let release = crate::services::discord::recovery_engine::herdr_stale_turn::release_if_idle;
-        if release(shared, provider, channel_id, _now_unix_secs).await {
-            return true;
-        }
+        use crate::services::discord::recovery_engine::herdr_stale_turn;
+        herdr_stale_turn::release_if_idle(shared, provider, channel_id)
+            .await
+            .unwrap_or(false)
     }
-    tracing::warn!(channel_id = channel_id.get(), %reason, "stale turn release refused");
-    false
+    #[cfg(not(unix))]
+    {
+        let _ = (shared, provider, channel_id);
+        false
+    }
 }
 
 pub(super) async fn mailbox_has_live_active_turn_or_cleanup_stale_proof(
@@ -29,14 +27,7 @@ pub(super) async fn mailbox_has_live_active_turn_or_cleanup_stale_proof(
     if !mailbox_has_active_turn(shared, channel_id).await {
         return restarted_row_holds(shared, provider, channel_id).await;
     }
-    if thread_guard_release_stale_thread(
-        shared,
-        provider,
-        channel_id,
-        chrono::Utc::now().timestamp(),
-    )
-    .await
-    {
+    if thread_guard_release_stale_thread(shared, provider, channel_id).await {
         return mailbox_has_active_turn(shared, channel_id).await
             || restarted_row_holds(shared, provider, channel_id).await;
     }

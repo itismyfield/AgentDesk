@@ -182,7 +182,7 @@ def neutralize_source(text: str) -> tuple[str, bool]:
             continue
 
         # Raw / raw byte string: b?r#*"..."#* (no escapes inside).
-        raw_end, raw_ambiguous = _raw_string_end(text, i)
+        raw_end, raw_ambiguous = _raw_string_end(text, i) if c in "bcr" else (None, False)
         if raw_end is not None:
             if raw_ambiguous:
                 ambiguous = True

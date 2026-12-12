@@ -827,7 +827,6 @@ pub(in crate::services::discord) async fn handle_event(
                             &data.shared,
                             &data.provider,
                             thread_id,
-                            chrono::Utc::now().timestamp(),
                         )
                         .await;
                         if released {

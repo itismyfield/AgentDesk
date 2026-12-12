@@ -4872,7 +4872,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8787/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
-    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies for auto-queue via the rendered `## 의존성` section and kanban metadata. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Before creation, the latest 254 open issues may be checked for duplicate scope using title and background only. HTTP 409 duplicate_candidate creates no issue, kanban card, or announcement; inspect candidate and retry with allow_duplicate=true when needed. Off or NoAnswer continues creation with a safe duplicate_check reason; it does not establish that the issue is new. Validation errors return HTTP 422.",
+    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies for auto-queue via the rendered `## 의존성` section and kanban metadata. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Validation errors return HTTP 422.",
     "dry_run_example": {
       "request": {
         "agent_id": "project-agentdesk",
@@ -4901,19 +4901,13 @@
           3718
         ],
         "capabilities": {
-          "allow_duplicate": true,
           "auto_dispatch": false,
           "block_on": true,
-          "duplicate_candidate_status": 409,
           "unsupported_features": [
             "auto_dispatch"
           ]
         },
         "dry_run": true,
-        "duplicate_check": {
-          "outcome": "not_run",
-          "reason": "dry_run"
-        },
         "issue": {
           "number": null,
           "repo": "itismyfield/AgentDesk",
@@ -4929,33 +4923,6 @@
       },
       "scenario": "dry_run",
       "status": 200
-    },
-    "error_example": {
-      "request": {
-        "background": "Messages arrive out of order",
-        "content": [
-          "preserve order"
-        ],
-        "dod": [
-          "messages stay ordered"
-        ],
-        "repo": "ADK",
-        "title": "Fix relay ordering"
-      },
-      "response": {
-        "candidate": {
-          "number": 819,
-          "probability": 0.8,
-          "title": "Preserve relay order"
-        },
-        "code": "duplicate_candidate",
-        "created": false,
-        "retry": {
-          "allow_duplicate": true
-        }
-      },
-      "scenario": "error",
-      "status": 409
     },
     "example": {
       "request": {
@@ -4976,10 +4943,6 @@
         "applied_labels": [
           "agent:adk-backend"
         ],
-        "duplicate_check": {
-          "outcome": "clear",
-          "reason": "no_open_issues"
-        },
         "issue": {
           "number": 819,
           "repo": "itismyfield/AgentDesk",
@@ -4998,13 +4961,6 @@
         "location": "body",
         "required": false,
         "type": "string"
-      },
-      "allow_duplicate": {
-        "default": false,
-        "description": "Skip duplicate candidate lookup and decision after normal input validation; use after inspecting HTTP 409 duplicate_candidate",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
       },
       "background": {
         "description": "Required `## 배경` body text",
@@ -8390,6 +8346,55 @@
     "path": "/api/channels/{id}/queued-inputs/cancel"
   },
   {
+    "category": "queue",
+    "description": "Clear (reset) a channel's AI session the way the `!clear` text command and `/clear` do, through the same function: discards waiting inputs, stops a running turn, forgets the provider session so the next turn starts a new one, records the reset audit (command `POST /api/channels/{id}/clear`, with the request reason), and posts the same cleared notice in the channel. Like `!clear`, a running turn is stopped and cleared rather than refused; `cleared` is true (HTTP 200) only when every cleanup step was confirmed, the same judgement that marks the reset audit `cleared`; otherwise `cleared` is false (HTTP 500) and `reason` carries the notice's warning line, for example a provider session selector that could not be forgotten. `refused` is true (HTTP 409) only when the clear itself failed, with the failure in `reason`. `turn_stopped` is true when a running turn was stopped by this clear (false on an idle channel), and `discarded_count` is the number of waiting messages it discarded (null when the mailbox could not say). An explicit `provider` picks the runtime; without it the channel's configured provider binding does.",
+    "example": {
+      "request": {
+        "body": {
+          "reason": "stuck session after adoption"
+        },
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "cleared": true,
+        "discarded_count": 0,
+        "notice": "세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.",
+        "notice_message_id": "1311000000000000003",
+        "provider": "claude",
+        "reason": null,
+        "refused": false,
+        "turn_stopped": false
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Discord channel ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Provider runtime to clear; takes precedence over the channel's provider binding, which is used when this is omitted",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Why the session is reset; stored in the reset audit record",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/clear"
+  },
+  {
     "category": "ops",
     "description": "Read-only snapshot of the tmux-watcher lifecycle state for a channel. Core fields (#964): provider, attached, tmux_session, last_relay_offset, inflight_state_present, last_relay_ts_ms, last_capture_offset, unread_bytes, desynced (orphan/cross-owner/stale capture divergence, 30s threshold), reconnect_count, has_pending_queue. unread_bytes is nullable and null means UNMEASURED, never 0: the tail could not be counted against the row's relay frontier (no row output_path, a failed stat on it, or a row/watcher tmux mismatch), so folding null to 0 reads an unknown tail as a drained one. #1133 enriched diagnostics (omitted when source is absent): inflight_started_at, inflight_updated_at, inflight_user_msg_id, inflight_current_msg_id, watcher_owner_channel_id, tmux_session_alive (PID check via `tmux has-session`), mailbox_active_user_msg_id. #4408 phase-2 (I1, omitted when unknown): bound_output_path and bound_session_id expose the transcript path / provider session the relay tail is actually bound to (inflight `output_path`/`session_id` first, else the in-memory tmux runtime binding's relay path), so an out-of-band watchdog can compare the server's asserted selector against its own growth-aware transcript pick. Returns 404 when no watcher / inflight / mailbox engagement exists for the channel.",
     "example": {
@@ -10308,327 +10313,6 @@
     },
     "path": "/api/claude-accounts/switch",
     "subcategory": "claude-accounts"
-  },
-  {
-    "category": "dispatches",
-    "description": "List scheduled-message reservations with status/kind/agent/channel filters and cursor pagination.",
-    "example": {
-      "request": {
-        "query": {
-          "status": "scheduled"
-        }
-      },
-      "response": {
-        "nextCursor": "2026-07-08T01:00:00+00:00",
-        "scheduledMessages": [
-          {
-            "content": "standup agenda",
-            "deliveryKind": "push",
-            "id": "smsg_1",
-            "scheduledAt": "2026-07-09T09:00:00+00:00",
-            "status": "scheduled",
-            "targetChannelId": "123"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "agentId": {
-        "description": "Filter by delivering agent",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "before": {
-        "description": "Cursor: createdAt returned by a prior page",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "deliveryKind": {
-        "description": "Filter by push or agent",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "dueAfter": {
-        "description": "RFC3339 lower bound on scheduledAt",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "dueBefore": {
-        "description": "RFC3339 upper bound on scheduledAt",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "limit": {
-        "description": "Page size (default 50, max 200)",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      },
-      "status": {
-        "description": "Filter by scheduled, firing, sent, failed, canceled, or expired",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "targetChannelId": {
-        "description": "Filter by target Discord channel id",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Create a scheduled reservation delivered by Discord, Kakao friends/My Chatroom, or a delivering agent.",
-    "example": {
-      "request": {
-        "body": {
-          "content": "standup agenda",
-          "providerTargets": {
-            "kakao": {
-              "accountId": "default",
-              "confirmed": true,
-              "friendUuids": [
-                "kakao-friend-uuid"
-              ],
-              "sendToSelf": true
-            }
-          },
-          "scheduledAt": "2026-07-09T09:00:00+09:00",
-          "targetChannelId": "123"
-        }
-      },
-      "response": {
-        "scheduledMessage": {
-          "deliveryKind": "push",
-          "id": "smsg_1",
-          "providerTargets": {
-            "kakao": {
-              "accountId": "default",
-              "contentMode": "text",
-              "enabled": true,
-              "friendCount": 1,
-              "sendToSelf": true
-            }
-          },
-          "scheduledAt": "2026-07-09T00:00:00+00:00",
-          "status": "scheduled",
-          "targetChannelId": "123"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "agentId": {
-        "description": "Delivering agent id (required for agent kind)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "agentInstruction": {
-        "description": "Extra instruction injected into the agent turn",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "bot": {
-        "description": "Delivery bot (default notify; announce intentionally wakes a receiving agent)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "content": {
-        "description": "Message body to deliver",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "dedupeKey": {
-        "description": "Idempotency key; unique among live reservations",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "deliveryKind": {
-        "description": "push (default) or agent",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "expiresAt": {
-        "description": "RFC3339 end of a recurring reservation",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "imageAttachment": {
-        "description": "Discord push image: filename, contentType, dataBase64; max 8 MiB decoded, matching PNG/JPEG/GIF/WebP; excludes providerTargets; 12 MiB request limit",
-        "location": "body",
-        "required": false,
-        "type": "object"
-      },
-      "onAgentFailure": {
-        "description": "fail (default) or push_raw to demote to a direct push",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "providerTargets": {
-        "description": "Confirmed Kakao target: accountId, up to five friendUuids, sendToSelf, and optional public HTTPS imageUrl",
-        "location": "body",
-        "required": false,
-        "type": "object"
-      },
-      "schedule": {
-        "description": "Recurrence: '@every <duration>' or 5-field cron (routine grammar)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "scheduledAt": {
-        "description": "RFC3339 fire time; past values require a schedule and are advanced to the next occurrence",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "targetChannelId": {
-        "description": "Discord channel id; push requires this or providerTargets",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "timezone": {
-        "description": "Cron timezone (default Asia/Seoul)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "title": {
-        "description": "Display title",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Fetch one reservation with five recent deliveries; image attachments contain metadata only.",
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Edit a scheduled reservation; omit imageAttachment to preserve it, null to clear, or supply a replacement object. Invalid images return 400.",
-    "method": "PATCH",
-    "params": {
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "imageAttachment": {
-        "description": "Replacement filename/contentType/dataBase64 object, or null to clear",
-        "location": "body",
-        "required": false,
-        "type": "object"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Cancel a scheduled or firing reservation; in-flight deliveries already handed to the outbox cannot be recalled.",
-    "method": "DELETE",
-    "params": {
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Fire a scheduled reservation immediately in a one-off slot; a recurring reservation keeps its original scheduledAt.",
-    "example": {
-      "request": {},
-      "response": {
-        "delivery": {
-          "id": "smdel_1",
-          "status": "running"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}/trigger-now",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Fire history enriched with Discord outbox state and count-only external delivery results.",
-    "method": "GET",
-    "params": {
-      "before": {
-        "description": "Cursor: createdAt returned by a prior page",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "limit": {
-        "description": "Page size (default 20, max 100)",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}/deliveries",
-    "subcategory": "messages"
   },
   {
     "category": "ops",

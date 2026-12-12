@@ -221,6 +221,7 @@ where
     .await
 }
 
+mod cards;
 mod publishing;
 use publishing::run_publishing;
 
@@ -284,6 +285,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 (
                     rejected,
                     super::pieces::PieceWork {
+                        tool_card_members: Vec::new(),
                         output_origin: self
                             .writer
                             .store()
@@ -406,6 +408,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             Some((serial, _, _, at)) => format!("prepared:{serial}:{}", at.to_rfc3339()),
             None => format!("ready:{}", uuid::Uuid::new_v4()),
         };
+        if let Some(piece) = self
+            .owed
+            .iter()
+            .filter_map(super::diagnostics::piece)
+            .find(|piece| {
+                self.waiting
+                    .ready
+                    .get(&(piece.unit_key.clone(), piece.index))
+                    .is_some_and(|first| now - *first > WAIT_LIMIT)
+            })
+        {
+            super::diagnostics::ready(piece, &incident, ready, prepared.map(|piece| piece.0));
+        }
         self.waiting.incident = Some(incident.clone());
         self.writer.alarm(WriterAlarm::WaitingTooLong {
             incident,
@@ -456,8 +471,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     /// Delivers in order and publishes the position after each piece, so a long drain shows its
     /// progress to health while it runs.
-    async fn deliver_owed(&mut self, progress: &super::progress::Publisher) {
+    async fn deliver_owed(&mut self, progress: &super::progress::Publisher, first_drain: bool) {
+        use super::diagnostics;
+        use tracing::Instrument as _;
         if let Some(log) = &mut self.verified {
+            if first_drain {
+                for piece in self.owed.iter().filter_map(diagnostics::piece) {
+                    diagnostics::drain_piece(piece, "verified_queue", None);
+                }
+            }
             let (legacy, unsealed) = (self.owed.len(), self.deriver.has_unsealed());
             let delivered = |writer: &mut ChannelWriter<P, L, A>, log: &super::owed::OwedLog| {
                 let (retry, owed) = (writer.has_local_retry(), legacy + log.work.len());
@@ -477,18 +499,45 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let mut budget = super::replay::Budget::new();
         let visits = self.owed.len();
         for _ in 0..visits {
-            if self.writer.stopping() || !self.delivery_allowed() {
+            let refusal = if self.writer.stopping() {
+                Some("writer_stopping")
+            } else if !self.delivery_allowed() {
+                Some("source_delivery_denied")
+            } else {
+                None
+            };
+            if let Some(branch) = refusal {
+                if first_drain {
+                    for piece in self.owed.iter().filter_map(diagnostics::piece) {
+                        diagnostics::drain_piece(piece, branch, None);
+                    }
+                }
                 return;
             }
             let Some(item) = self.owed.front() else {
                 return;
             };
             if !self.writer.notice_delivery_ready(item) {
+                if first_drain {
+                    diagnostics::drain(item, "notice_delivery_not_ready", None);
+                }
                 self.owed.rotate_left(1);
                 continue;
             }
             let input = matches!(item, Derived::Piece(piece) if piece.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice);
-            let step = self.writer.deliver(item).await;
+            let step = if first_drain {
+                let step = self
+                    .writer
+                    .deliver(item)
+                    .instrument(tracing::info_span!("tui_o_first_drain"))
+                    .await;
+                if step != Step::Done {
+                    diagnostics::drain(item, "deliver", Some(step));
+                }
+                step
+            } else {
+                self.writer.deliver(item).await
+            };
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
             }
@@ -521,17 +570,21 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let open = self.writer.store().ledger().unresolved().is_some();
         if self.writer.is_stopped()
             || open
+            || !self.owed.is_empty()
             || !self.notice_raw_independent()
+            || self.deriver.tool_card_debt() > 0
             || self.deriver.has_unsealed()
         {
             return;
         }
         let protected = self.verified.as_ref().map(super::owed::protected);
+        let upload_input = self.deriver.upload_input_source();
         let collectable = self.sources.collectable().into_iter();
         let mut collectable = collectable.filter(|(source, _)| {
-            !protected
-                .as_ref()
-                .is_some_and(|keys| keys.contains(&source_key(source)))
+            upload_input != Some(source)
+                && !protected
+                    .as_ref()
+                    .is_some_and(|keys| keys.contains(&source_key(source)))
         });
         for (source, keep) in collectable.by_ref() {
             if !crate::services::tui_prompt_dedupe::codex_verified_o_source_allowed(
@@ -573,7 +626,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     fn progress(&mut self) -> super::progress::ChannelProgress {
         let verified = self.verified.as_ref().map_or(0, |log| log.work.len());
         let (retry, unsealed) = (self.writer.has_local_retry(), self.deriver.has_unsealed());
-        let owed = self.owed.len() + verified + self.notice_debt_open();
+        let owed =
+            self.owed.len() + verified + self.notice_debt_open() + self.deriver.tool_card_debt();
         let notice_pending = self.writer.notice_pending_progress();
         let ledger = self.writer.store().ledger();
         super::progress::position(owed, retry, ledger, unsealed, notice_pending)
@@ -596,7 +650,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 })
                 .count();
         let (owed, unsealed) = (
-            self.owed.len() + usize::from(self.writer.has_local_retry()) + notice_extra,
+            self.owed.len()
+                + usize::from(self.writer.has_local_retry())
+                + notice_extra
+                + self.deriver.tool_card_debt(),
             usize::from(self.deriver.has_unsealed()),
         );
         let store = self.writer.store();

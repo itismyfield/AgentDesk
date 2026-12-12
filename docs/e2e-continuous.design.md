@@ -358,7 +358,7 @@ campaign monitor는 실행·Discord token 소유자가 아니라 결과 소비�
 
 결과는 #8124의 `outputs/e2e/<run-id>/` 아래 원시 report/observer/host/usage를 남긴다.
 기존 `report.<cell>.json` schema2는 유지하고, 별도의 **continuous schema1 summary**를 tmp→atomic rename으로 발행한다.
-summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·running/due·last completed run·outbox pending을 둔다.
+summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·running/due·last completed run을 둔다.
 아래는 **미구현 형식 예시**다.
 
 ```json
@@ -389,8 +389,7 @@ summary와 별도로 단일 supervisor의 `status.json`에 heartbeat·enabled·r
   "attempts": [],
   "usage": {"claude": {"native_turns": null, "input_tokens": null, "output_tokens": null, "cache_read_tokens": null, "cache_write_tokens": null}},
   "elapsed_s": 0.0,
-  "usage_complete": false,
-  "notification_pending": 0
+  "usage_complete": false
 }
 ```
 
@@ -414,17 +413,15 @@ summary mirror를 읽는 순수 소비자를 추가한다. 전체 briefing 명�
 
 ```text
 E2E_CHECK suite=P head=<sha> result=PARTIAL live=4/6 assertions=12/16 age_s=120 stale=0 reason=NOT_RUN_HUMAN
-E2E_MONITOR enabled=0 heartbeat_age_s=30 last_run=<id> pending_alerts=0 next_due=none
+E2E_MONITOR enabled=0 heartbeat_age_s=30 last_run=<id> next_due=none
 ```
 
 활성 주기가 정해진 뒤 freshness 한도는 `interval + 최대 실행시간 + tick 여유`로 계산한다.
 heartbeat는 tick 두 번 누락 시 경고; future timestamp·옛 head·schema 오류는 UNKNOWN이다.
 첫 실행 전은 NO_DATA, 의도적으로 off는 DISABLED다. coordinator가 보는 배포 SHA와 summary SHA가
 다르면 STALE_HEAD이며 최근 완료 시각만으로 green이 되지 않는다.
-실패/기한 초과/runner 사망은 supervisor가 부분 summary를 완성하고 #8124의 notification outbox에 넣는다.
-Notify로 등록 operator에게 제한 재시도하는 전송은 구현 수용에서 한 번 증명한다. 전송 실패는 pending을
-보존해 감시자가 표시한다. GitHub 이슈/PR/DAG 자동 수정·실패마다 이슈 생성은 하지 않는다.
-동일 head·qualifier·실패 사유의 알림은 최초1회와 상태 변경 때만 보내고, 알려진 human/gap 칸을 tick마다 재알림하지 않는다.
+실패/기한 초과/runner 사망은 supervisor가 부분 summary를 완성한다. 결과 알림 대기열·전송은 없다(소비자가 없어 제거).
+GitHub 이슈/PR/DAG 자동 수정·실패마다 이슈 생성은 하지 않는다.
 끄기는 enabled=false 한 곳으로 새 턴 예약을 멈추고 진행 중 run은 소유 수명 계약에 따라 끝낸다.
 launchd unload나 test job pause가 운영 dcserver 중단·배포 중단을 뜻하지 않는다.
 

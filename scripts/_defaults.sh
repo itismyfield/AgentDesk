@@ -1455,6 +1455,28 @@ _restart_nonce_entropy() {
   printf '%s' "$entropy"
 }
 
+_restart_report_origin() {
+  local provider="${AGENTDESK_REPORT_PROVIDER:-}" channel="${AGENTDESK_REPORT_CHANNEL_ID:-}"
+  [[ "$provider" =~ ^[a-zA-Z0-9_-]+$ && "$channel" =~ ^[0-9]+$ ]] || return 0
+  python3 -c '
+import json, pathlib, re, sys
+root, provider, channel = sys.argv[1:]
+runtime = pathlib.Path(root) / "runtime"
+try:
+    generation = int((runtime / "generation").read_text())
+except (OSError, ValueError):
+    sys.exit()
+try:
+    row = json.loads((runtime / "discord_inflight" / provider / f"{int(channel)}.json").read_text())
+    nonce = row.get("turn_nonce") if isinstance(row, dict) else None
+except (OSError, ValueError):
+    nonce = None
+if not isinstance(nonce, str) or not re.fullmatch("[a-zA-Z0-9-]+", nonce):
+    nonce = ""
+print(f"{generation}:{nonce}")
+' "$1" "$provider" "$channel"
+}
+
 # Reserve nonce N for a drain requester or a sweep. Sweep reservations use
 # source=restart-sweep/scope=sweep/label=lock-hold; EEXIST (rc=4) is the sole
 # same-nonce exclusion mechanism.
@@ -1464,7 +1486,7 @@ _restart_stage_marker_identity() {
   local source="$3"
   local scope="$4"
   local label="$5"
-  local stage identity
+  local stage identity report_origin="${6:-}"
 
   _restart_nonce_is_path_safe "$nonce" || return 3
   identity="$(_restart_request_artifact_path "$root" restart_pending "$nonce")" || return 3
@@ -1474,6 +1496,11 @@ _restart_stage_marker_identity() {
     printf 'source=%s\n' "$source"
     printf 'scope=%s\n' "$scope"
     printf 'label=%s\n' "$label"
+    if [[ "${AGENTDESK_REPORT_PROVIDER:-}" =~ ^[a-zA-Z0-9_-]+$ && "${AGENTDESK_REPORT_CHANNEL_ID:-}" =~ ^[0-9]+$ &&
+          "$report_origin" =~ ^[0-9]+:[a-zA-Z0-9-]*$ ]]; then
+      printf 'report_provider=%s\nreport_channel=%s\nreport_generation=%s\nreport_turn=%s\n' \
+        "$AGENTDESK_REPORT_PROVIDER" "$AGENTDESK_REPORT_CHANNEL_ID" "${report_origin%%:*}" "${report_origin#*:}"
+    fi
     date -u '+requested_at=%Y-%m-%dT%H:%M:%SZ'
   } >"$stage"; then
     rm -f "$stage" 2>/dev/null || true
@@ -1882,6 +1909,17 @@ guard_no_foreign_active_turns_or_warn() {
   return 1
 }
 
+wait_for_desktop_handoffs_to_close() {
+  local port="$1" deadline=$((SECONDS + 600)) active
+  while :; do
+    active=$(curl -s --max-time 3 -H "Origin: http://127.0.0.1:${port}" "http://127.0.0.1:${port}/api/handoffs" \
+      | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["active"]))' 2>/dev/null) || return 0
+    { [ "$active" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ]; } || return 0
+    echo "▸ [gate] waiting for ${active} desktop handoff session(s) before restart"
+    sleep 10
+  done
+}
+
 # AGENTDESK_RESTART_REQUEST_NONCE, AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED
 # and AGENTDESK_RESTART_DRAIN_VERDICT are out-parameters read by deploy-release.sh
 # (shellcheck cannot see that, hence SC2034). The operator input
@@ -1918,6 +1956,8 @@ request_restart_drain_mode_or_fail() {
   fi
   _set_restart_marker_root "$runtime_root" || return 1
   root="$RESTART_MARKER_ROOT"
+  local report_origin
+  report_origin="${AGENTDESK_RESTART_REPORT_ORIGIN-$(_restart_report_origin "$root")}"
 
   # 2026-05-26 adk-cdx incident: block restart_pending when any non-exempt
   # channel has a live turn. Without this, destructive E2E that restart
@@ -1961,7 +2001,7 @@ request_restart_drain_mode_or_fail() {
 
   # Reserve the immutable identity before clearing stale same-nonce terminal
   # identities, then publish the sole canonical watched lease.
-  if _restart_stage_marker_identity "$root" "$nonce" "$source" "$scope" "$label"; then
+  if _restart_stage_marker_identity "$root" "$nonce" "$source" "$scope" "$label" "$report_origin"; then
     marker_rc=0
   else
     marker_rc=$?

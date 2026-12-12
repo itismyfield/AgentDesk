@@ -59,7 +59,7 @@ mod terminal_watcher;
 // helper cluster (handoff message, ready-for-input probes, worktree info /
 // spawn-cwd derivation) into a leaf module.
 #[path = "recovery_engine/analytics_transcript.rs"]
-mod analytics_transcript;
+pub(in crate::services::discord) mod analytics_transcript;
 #[cfg(unix)]
 #[path = "recovery_engine/producer_resume.rs"]
 pub mod producer_resume;
@@ -98,6 +98,8 @@ pub mod runtime;
 // their existing names.
 #[path = "recovery_engine/completion_delivery.rs"]
 pub mod completion_delivery;
+#[path = "recovery_engine/restart_notice.rs"]
+mod restart_notice;
 #[path = "recovery_engine/unadopted_answer.rs"]
 mod unadopted_answer;
 // #3834 r2: behavior-preserving extraction of the restart-path inflight recovery
@@ -132,7 +134,7 @@ pub mod o_delivery_progress;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/turn_mode_restart_tests.rs"]
 mod turn_mode_restart_tests;
-// Unix only, like the `tmux::execution_identity` comparison it calls.
+// Unix only, like the `execution_identity` comparison it calls.
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_attach.rs"]
 pub mod herdr_attach;
@@ -327,8 +329,7 @@ impl RecoveryPhase {
 }
 
 use crate::services::discord::host_liveness;
-use crate::services::provider::session_probe::SessionLiveness;
-use crate::services::session_host::HostPresence;
+use crate::services::{provider::session_probe::SessionLiveness, session_host::HostPresence};
 
 /// Restart decisions with side effects use the shared execution guard. An unclear
 /// observation on a host-aware turn leaves its row and restart report in place.

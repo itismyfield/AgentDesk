@@ -60,7 +60,7 @@ async fn stale_mailbox_repair_defers_before_the_tmux_probe_unless_the_row_is_leg
     use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{HostPresence, HostSessionRef};
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = runtime(&pool).await;
     let legacy = [
@@ -121,7 +121,7 @@ async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
     use crate::services::turn_orchestrator::{Intervention, InterventionMode, PendingQueueItem};
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (shared, registry) = runtime(&pool).await;
     let (mailboxes, token) = shared.queue_fixture_parts();

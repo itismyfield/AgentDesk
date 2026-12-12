@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::config::ExecutionIdentityMode;
 
-use super::tmux_session_files::read_spawn_nonce;
+use super::tmux::tmux_session_files::read_spawn_nonce;
 
 // Herdr executions compare the stored hosted record, not a `.spawn_nonce` marker.
 #[path = "execution_identity/herdr_agent_hint.rs"]
@@ -42,7 +42,7 @@ pub(crate) mod herdr_report_order;
 /// #5399: re-exported here because `tmux_session_files` is private to `tmux`,
 /// while the fence whose reads it tallies lives in `tmux_watcher_registry`.
 #[cfg(any(test, feature = "test-support"))]
-pub use super::tmux_session_files::spawn_nonce_reads_for;
+pub use super::tmux::tmux_session_files::spawn_nonce_reads_for;
 
 /// One tmux session's execution identity as the on-disk markers describe it.
 ///

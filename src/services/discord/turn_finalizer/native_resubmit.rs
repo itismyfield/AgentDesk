@@ -104,7 +104,7 @@ pub(super) struct Stamp {
     executed_live: Option<Option<LedgerKey>>,
 }
 
-/// One job's last try: what differed per job, and the backoff of a database failure.
+/// One job's last try: what differed per job, and the backoff of a transient failure.
 struct Tried {
     pool: Option<bool>,
     offer: Option<Offered>,
