@@ -1,6 +1,9 @@
 """Independent checks that memory samples bracket the real build steps."""
 
+import argparse
+import contextlib
 import copy
+import io
 import json
 import os
 import subprocess
@@ -8,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -205,6 +209,28 @@ class RunnerMemoryWiring(unittest.TestCase):
             self.assertEqual((rc, unobserved["status"]), (1, "failed"))
             self.assertEqual(unobserved["failures"], [f"compiler_unobserved:{stems[-1]}"])
             self.assertEqual((unobserved["archives"][-1]["hwm_bytes"], unobserved["archives"][-1]["under_limit"]), (None, None))
+
+    def test_cold_evidence_tallies_samples_in_one_pass_over_the_log(self):
+        stem, read_text = nextest_archives.ROOT_STEM, Path.read_text
+        at = lambda second: f"2026-12-09T00:00:{second:02d}.000000+00:00"  # noqa: E731
+        sample = lambda second, gib, name, rustc, phase="Build": {  # noqa: E731
+            "phase": f"{phase} / {stem}", "timestamp": at(second), "largest_hwm_bytes": gib * 2 ** 30,
+            "largest_hwm_process": {"name": name}, "rustc_sessions": rustc}
+        lines = [sample(20, 50, "other phase", [7], "Other"), sample(10, 40, "at start", [7]), sample(15, 5, "first", []),
+                 sample(20, 5, "tie", [7]), sample(40, 3, "at end", [7]), sample(41, 40, "after", [7])]
+        with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
+                mock.patch.object(nextest_archives, "archive_groups", return_value=[(stem, [])]), \
+                mock.patch.object(Path, "read_text", lambda path, *a, **k: path.suffix != ".jsonl" and read_text(path, *a, **k)):
+            temp = Path(temp)
+            (temp / "archives.json").write_text(json.dumps([{"archive": f"{stem}.tar.zst", "exit_code": 0, "cargo_session": 7,
+                                                             "build_started_at": at(10), "build_finished_at": at(40)}]))
+            (temp / "samples.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines) + "{partial")
+            args = argparse.Namespace(archives=temp / "archives.json", samples=temp / "samples.jsonl",
+                                      memory_phase="Build", output=temp / "out.json")
+            self.assertEqual(nextest_archives.cmd_cold_evidence(None, args), 0)
+            archive, = json.loads(read_text(temp / "out.json"))["archives"]
+        self.assertEqual((archive["build_samples"], archive["hwm_bytes"], archive["hwm_process"]), (3, 5 * 2 ** 30, {"name": "first"}))
 
     @unittest.skipUnless(sys.platform == "linux", "requires Linux process counters")
     def test_cold_evidence_requires_a_compiler_from_the_archive_session(self):

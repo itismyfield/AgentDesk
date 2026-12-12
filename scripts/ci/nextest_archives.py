@@ -280,13 +280,34 @@ def _now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def _within(timestamp, started, finished):
-    """A sample taken while the archive Cargo call ran; the sampler and archive share the UTC format."""
+def _moment(value):
     try:
-        moment = datetime.datetime.fromisoformat(timestamp)
-        return datetime.datetime.fromisoformat(started) < moment <= datetime.datetime.fromisoformat(finished)
+        return datetime.datetime.fromisoformat(value)
     except (TypeError, ValueError):
+        return None
+
+
+def _within(moment, started, finished):
+    try:
+        return started < moment <= finished
+    except TypeError:
         return False
+
+
+def _tally_sample(tallies, line):
+    try:
+        sample = json.loads(line)
+    except ValueError:
+        return
+    tally = tallies.get(sample.get("phase"))
+    if tally is None or not _within(_moment(sample.get("timestamp")), *tally["window"]):
+        return
+    tally["samples"] += 1
+    session = tally["session"]
+    tally["compiled"] |= session is not None and session in (sample.get("rustc_sessions") or ())
+    hwm, peak = sample.get("largest_hwm_bytes"), tally["peak"]
+    if hwm is not None and (not peak or hwm > peak["largest_hwm_bytes"]):
+        tally["peak"] = sample
 
 
 def _gib(value):
@@ -297,24 +318,23 @@ def cmd_cold_evidence(ci, args):
     """One verdict per run: every archive built, and each archive phase has a sampled process HWM."""
     archives_path, samples_path = Path(args.archives), Path(args.samples)
     rows = json.loads(archives_path.read_text()) if archives_path.is_file() else []
-    samples = []
-    for line in samples_path.read_text().splitlines() if samples_path.is_file() else []:
-        try:
-            samples.append(json.loads(line))
-        except ValueError:
-            continue  # the sampler may be writing its idle-phase line
     failures = [error for row in rows for error in row.get("errors", [])]
     built = {row.get("archive"): row for row in rows}
+    stems = [stem for stem, _ in archive_groups(Path.cwd())]
+    tallies = {f"{args.memory_phase} / {stem}": {
+        "window": (_moment(row.get("build_started_at")), _moment(row.get("build_finished_at"))),
+        "session": row.get("cargo_session"), "samples": 0, "compiled": False, "peak": {},
+    } for stem in stems if (row := built.get(f"{stem}.tar.zst"))}
+    if samples_path.is_file():
+        with samples_path.open() as lines:
+            for line in lines:
+                _tally_sample(tallies, line)
     archives = []
-    for stem, _ in archive_groups(Path.cwd()):
+    for stem in stems:
         row = built.get(f"{stem}.tar.zst")
-        phase = f"{args.memory_phase} / {stem}"
-        window = [sample for sample in samples if row and sample.get("phase") == phase
-                  and _within(sample.get("timestamp"), row.get("build_started_at"), row.get("build_finished_at"))]
-        cargo_session = row and row.get("cargo_session")
-        compiled = cargo_session is not None and any(cargo_session in (sample.get("rustc_sessions") or ()) for sample in window)
-        peak = max((s for s in window if s.get("largest_hwm_bytes") is not None),
-                   key=lambda s: s["largest_hwm_bytes"], default={}) if compiled else {}
+        tally = tallies.get(f"{args.memory_phase} / {stem}") or {"samples": 0, "compiled": False}
+        window, compiled = tally["samples"], tally["compiled"]
+        peak = tally["peak"] if compiled else {}
         hwm, process = peak.get("largest_hwm_bytes"), peak.get("largest_hwm_process")
         if row is None:
             failures.append(f"archive_evidence_missing:{stem}")
@@ -326,7 +346,7 @@ def cmd_cold_evidence(ci, args):
             failures.append(f"compiler_unobserved:{stem}")
         elif hwm is None:
             failures.append(f"hwm_evidence_missing:{stem}")
-        archives.append({"archive": stem, "exit_code": row and row["exit_code"], "build_samples": len(window),
+        archives.append({"archive": stem, "exit_code": row and row["exit_code"], "build_samples": window,
                          "hwm_bytes": hwm, "hwm_process": process,
                          "under_limit": None if hwm is None else hwm < HWM_LIMIT_BYTES})
     first = rows[0] if rows else {}
