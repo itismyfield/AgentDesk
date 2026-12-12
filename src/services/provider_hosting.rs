@@ -654,9 +654,6 @@ mod tests {
 
     #[test]
     fn any_requested_tui_hosting_picks_up_explicit_runtime_tui() {
-        // Phase 0 counter-review MAJOR-2: an operator who only sets
-        // `runtime: tui` (without the legacy `tui_hosting` boolean) must
-        // still cause the hook endpoint to be published at boot.
         let _guard = TEST_CONFIG_LOCK
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
