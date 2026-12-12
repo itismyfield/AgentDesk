@@ -88,6 +88,10 @@ fn json_object_from_text(
         .ok_or_else(|| "dispatch context must be a JSON object".to_string())
 }
 
+fn decode<T>(field: Result<T, sqlx::Error>, label: &str) -> Result<T, String> {
+    field.map_err(|error| format!("decode {label}: {error}"))
+}
+
 async fn load_review_recovery_dispatch_pg(
     pool: &sqlx::PgPool,
     dispatch_id: Option<&str>,
@@ -125,12 +129,8 @@ async fn load_review_recovery_dispatch_pg(
         return Ok(None);
     };
 
-    let loaded_dispatch_id: String = row
-        .try_get("id")
-        .map_err(|error| format!("decode dispatch id: {error}"))?;
-    let loaded_card_id: Option<String> = row
-        .try_get("kanban_card_id")
-        .map_err(|error| format!("decode dispatch card id: {error}"))?;
+    let loaded_dispatch_id: String = decode(row.try_get("id"), "dispatch id")?;
+    let loaded_card_id: Option<String> = decode(row.try_get("kanban_card_id"), "dispatch card id")?;
     let Some(loaded_card_id) = loaded_card_id.filter(|value| !value.trim().is_empty()) else {
         return Err(format!(
             "dispatch {loaded_dispatch_id} is not attached to a card"
@@ -144,9 +144,7 @@ async fn load_review_recovery_dispatch_pg(
         }
     }
 
-    let dispatch_type: Option<String> = row
-        .try_get("dispatch_type")
-        .map_err(|error| format!("decode dispatch type: {error}"))?;
+    let dispatch_type: Option<String> = decode(row.try_get("dispatch_type"), "dispatch type")?;
     if dispatch_type.as_deref() != Some("review") {
         return Err(format!(
             "review recovery only accepts review dispatches, got {}",
@@ -154,13 +152,9 @@ async fn load_review_recovery_dispatch_pg(
         ));
     }
 
-    let status: String = row
-        .try_get("status")
-        .map_err(|error| format!("decode dispatch status: {error}"))?;
-    let context = serde_json::Value::Object(json_object_from_text(
-        row.try_get("context")
-            .map_err(|error| format!("decode dispatch context: {error}"))?,
-    )?);
+    let status: String = decode(row.try_get("status"), "dispatch status")?;
+    let raw_context = decode(row.try_get("context"), "dispatch context")?;
+    let context = serde_json::Value::Object(json_object_from_text(raw_context)?);
 
     Ok(Some(ReviewRecoveryDispatch {
         id: loaded_dispatch_id,
@@ -553,9 +547,8 @@ async fn resolve_review_card_id_pg(
     .await
     .map_err(|error| format!("load review decision card: {error}"))?
     {
-        let card_id = row
-            .try_get::<Option<String>, _>("kanban_card_id")
-            .map_err(|error| format!("decode review decision card: {error}"))?;
+        let card_id: Option<String> =
+            decode(row.try_get("kanban_card_id"), "review decision card")?;
         if card_id.is_some() {
             return Ok(card_id);
         }
@@ -572,9 +565,7 @@ async fn resolve_review_card_id_pg(
     .map_err(|error| format!("load dispatch card: {error}"))?;
 
     match row {
-        Some(row) => row
-            .try_get::<Option<String>, _>("kanban_card_id")
-            .map_err(|error| format!("decode dispatch card: {error}")),
+        Some(row) => decode(row.try_get("kanban_card_id"), "dispatch card"),
         None => Ok(None),
     }
 }
