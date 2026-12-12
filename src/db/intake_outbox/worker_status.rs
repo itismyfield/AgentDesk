@@ -37,17 +37,6 @@ async fn begin(pool: &PgPool) -> Result<Transaction<'_, Postgres>, sqlx::Error> 
         .await
 }
 
-async fn lock_owner(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &OwnerIdentity,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(id.advisory_key())
-        .execute(&mut **tx)
-        .await?;
-    Ok(())
-}
-
 // Bind Rust's normalized identity; SQL btrim/lower do not have identical Unicode semantics.
 fn push_fence(sql: &mut QueryBuilder<Postgres>, row: &WorkerSnapshot, stamp: &Stamp) {
     sql.push(" AND io.provider = ")
@@ -250,7 +239,7 @@ async fn update_status(
     let stamp = row.stamp();
     match &stamp {
         Stamp::Invalid => return Ok(false),
-        Stamp::Owned(identity) => lock_owner(tx, identity).await?,
+        Stamp::Owned(identity) => crate::db::channel_custody_lock::lock(tx, identity).await?,
         Stamp::Legacy => {}
     }
     // This statement gets its snapshot after the owner lock and keeps that lock through commit.
