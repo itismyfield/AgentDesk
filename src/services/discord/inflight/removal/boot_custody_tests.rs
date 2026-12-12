@@ -645,3 +645,45 @@ async fn recorded_acp_boot_preserves_only_matching_execution() {
     );
     assert!(restore(vec![old_generation]).is_empty());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn corrupt_canonical_journal_preserves_matching_stale_inflight() {
+    use super::boot_reaper::recorded_recovery::{RecordedVerdict, verdict};
+    let env = Env::new();
+    let provider = ProviderKind::Antigravity;
+    let channel = 5_997_304;
+    let seed = |channel| {
+        let mut state = row(channel, None);
+        state.provider = provider.as_str().into();
+        let path = inflight_state_path(&env.dir(), &provider, channel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        super::super::stale_read_test_support::rewrite(&path, &state, STALE);
+        (state, path)
+    };
+    let (state, path) = seed(channel);
+    let (_, other) = seed(channel + 1);
+    let journal = crate::config::runtime_root().unwrap().join(format!(
+        "o_store/{channel}/agy-delivery/{}.json",
+        state.effective_finalizer_turn_id()
+    ));
+    fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    let truncated = br#"{"version":2,"key":"#;
+    fs::write(&journal, truncated).unwrap();
+    let original = fs::read(&path).unwrap();
+    let report =
+        reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &provider, None).await;
+    assert_eq!(
+        verdict(&env.dir(), &provider, &state),
+        RecordedVerdict::Hold
+    );
+    assert_eq!(
+        (report.incomplete, report.reaped_stale),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(fs::read(path).unwrap(), original);
+    assert!(!other.exists());
+    assert!(recorded_journals().is_empty());
+    assert_eq!(fs::read(journal).unwrap(), truncated);
+}

@@ -522,7 +522,7 @@ mod tests {
 
     const DESTINATION: u64 = 8339401;
 
-    async fn restart(body: &str, sent_footer: bool) {
+    async fn restart(body: &str, sent_footer: bool, restored: Option<&sqlx::PgPool>) {
         let root = crate::config::TestRuntimeRootGuard::new();
         assert!(!crate::services::agy_acp::ENABLED.load(Ordering::Relaxed));
         let turn = Scenario::new(root.path(), DESTINATION, 8339402, body, None);
@@ -577,15 +577,34 @@ mod tests {
         drop(port);
         let _rest = rest_for_test(http);
         let provider = ProviderKind::Antigravity;
-        let mut shared = make_shared_data_for_tests();
+        let mut shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(restored.cloned());
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let gate = crate::services::tui_o::ownership::gate(provider.as_str());
         gate.acquired();
-        super::super::owner_execution::prepare(&provider, None).await;
-        start_recorded(&shared, &provider)
-            .expect("boot found a pending journal")
-            .await
-            .unwrap();
+        if let Some(pool) = restored {
+            let offline = sqlx::postgres::PgPoolOptions::new()
+                .connect_lazy_with((*pool.connect_options()).clone());
+            offline.close().await;
+            super::super::owner_execution::prepare(&provider, Some(&offline)).await;
+            assert!(
+                inflight::removal::discover_before_reap(Some(&offline), &provider)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                inflight::removal::recorded_journals().len(),
+                1,
+                "session DB failure hid the journal"
+            );
+            refresh_writers(&shared, &provider, None).await;
+        } else {
+            super::super::owner_execution::prepare(&provider, None).await;
+            start_recorded(&shared, &provider)
+                .expect("boot found a pending journal")
+                .await
+                .unwrap();
+        }
         assert!(start_recorded(&shared, &provider).is_none());
         gate.lost();
         if !sent_footer {
@@ -607,12 +626,21 @@ mod tests {
 
     #[tokio::test]
     async fn discover_orphan_journal_with_real_port() {
-        restart("already posted", true).await;
+        let _drain = crate::services::stream_json_cli::child_ownership::drain_for_restart()
+            .await
+            .unwrap();
+        restart("already posted", true, None).await;
+    }
+
+    #[tokio::test]
+    async fn rowless_journal_discovery_survives_session_db_failure() {
+        let fx = Fixture::with_native(DESTINATION + 100, None).await;
+        restart(&"rowless answer ".repeat(180), false, Some(&fx.pool)).await;
     }
 
     #[tokio::test]
     async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repost() {
-        restart(&"긴 답입니다.\n".repeat(750), false).await;
+        restart(&"긴 답입니다.\n".repeat(750), false, None).await;
     }
 
     #[tokio::test]

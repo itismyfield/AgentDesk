@@ -104,6 +104,7 @@ struct Wire {
     history_access_denied: AtomicBool,
     next: Mutex<Option<Post>>,
     minted: Mutex<Option<NonZeroU64>>,
+    before_send: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     after_created: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     blocked: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
@@ -136,6 +137,10 @@ impl Transport for Wire {
     }
 
     async fn post(&self, channel: u64, piece: &Piece) -> Post {
+        let before = self.before_send.lock().unwrap().take();
+        if let Some(before) = before {
+            before.await.unwrap();
+        }
         self.calls.fetch_add(1, Ordering::Relaxed);
         let outcome = self.next.lock().unwrap().take();
         if let Some(Post::NotSent(_)) = outcome {
@@ -584,4 +589,87 @@ async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millise
     assert_eq!(wire.calls.load(Ordering::Relaxed), 2);
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
+}
+
+#[tokio::test]
+async fn restart_after_handoff_persisted_before_http_send() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan("not on the wire");
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    let (_send, before) = tokio::sync::oneshot::channel();
+    *wire.before_send.lock().unwrap() = Some(before);
+    tokio::select! {
+        biased;
+        result = replay.advance(&wire, &Delivery, &effects) => panic!("unexpected send {result:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    drop(replay);
+    drop(store);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    assert!(matches!(
+        replay.journal.state().attempt,
+        Some(Attempt::HandedOffWithHistory { .. })
+    ));
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
+    assert!(replay.journal.state().receipts.is_empty());
+    assert_eq!(replay.journal.state().ended, None);
+}
+
+#[tokio::test]
+async fn v1_complete_is_read_without_replaying_terminal_effects() {
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    let plan = Plan::derive(
+        Seal {
+            key: fixture.key,
+            last_seq: 8,
+            terminal: Terminal::Failed,
+        },
+        None,
+    )
+    .unwrap();
+    let fingerprint: [u8; 32] = Sha256::new()
+        .chain_update(Sha256::digest(8u64.to_be_bytes()))
+        .chain_update(0u64.to_be_bytes())
+        .chain_update(hash("-# Antigravity 실행 실패"))
+        .finalize()
+        .into();
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "version":1, "key":fixture.key, "revision":1, "fingerprint":fingerprint, "last_seq":8,
+        "receipts":[], "footer":{"message":101, "bot":9}, "attempt":null, "ended":"Complete"
+    }))
+    .unwrap();
+    std::fs::create_dir_all(fixture.dir()).unwrap();
+    let file = fixture.dir().join("100.json");
+    std::fs::write(&file, &bytes).unwrap();
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Complete
+    );
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(effects.wake_requests.get(), 0);
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
 }
