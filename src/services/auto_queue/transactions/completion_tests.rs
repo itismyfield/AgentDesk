@@ -2,7 +2,11 @@
 //! completing writes and every notice, census metadata failures and racing callers.
 
 use super::{finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg};
-use crate::db::auto_queue::{ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, RunCompletionOutcome};
+use crate::db::auto_queue::{
+    ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, PhaseGateReconciliation, PhaseGateStateWrite,
+    RunCompletionOutcome, save_phase_gate_state_on_pg,
+};
+use crate::services::auto_queue::transactions::reconcile_phase_gate_for_terminal_dispatch_on_pg_tx;
 use crate::db::test_postgres_db::TestPostgresDb;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
@@ -119,6 +123,101 @@ async fn seed_entry(pool: &PgPool, entry_id: &str, agent_id: &str, status: &str)
     .execute(pool)
     .await
     .unwrap();
+}
+
+fn gate_context() -> Value {
+    let mut gate = crate::phase_gate::resolve_declaration_value("pr-confirm").unwrap();
+    gate["run_id"] = json!("run-1");
+    gate["batch_phase"] = json!(0);
+    json!({"phase_gate": gate})
+}
+
+async fn seed_dispatch(pool: &PgPool, id: &str, kind: &str, status: &str, context: Value) {
+    let result = json!({
+        "verdict": "phase_gate_passed",
+        "checks": {"merge_verified": "pass", "issue_closed": "pass", "build_passed": "pass"}
+    });
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, to_agent_id, dispatch_type, status, context, result)
+         VALUES ($1, 'agent-0', $2, $3, CAST($4 AS jsonb), CAST($5 AS jsonb))",
+    )
+    .bind(id)
+    .bind(kind)
+    .bind(status)
+    .bind(context.to_string())
+    .bind(result.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn publish_gate(pool: &PgPool, ids: &[&str], final_phase: bool) {
+    sqlx::query(
+        "UPDATE auto_queue_runs SET phase_gate_grace_until = NOW() + INTERVAL '30 seconds'
+         WHERE id = 'run-1'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    save_phase_gate_state_on_pg(
+        pool,
+        "run-1",
+        0,
+        &PhaseGateStateWrite {
+            dispatch_ids: ids.iter().map(|id| id.to_string()).collect(),
+            final_phase,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn reconcile_gate(pool: &PgPool, id: &str) -> PhaseGateReconciliation {
+    let mut tx = pool.begin().await.unwrap();
+    let (status, context, result): (String, String, String) = sqlx::query_as(
+        "SELECT status, context::text, result::text FROM task_dispatches WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let outcome = reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
+        &mut tx,
+        id,
+        &status,
+        Some(&context),
+        Some(&result),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    outcome
+}
+
+#[tokio::test]
+async fn persisted_final_gate_completes_during_grace_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    let (db, pool) = completable_run("final gate", &["7353401", "7353402"]).await;
+    let context = gate_context();
+    assert!(context["phase_gate"].get("final_phase").is_none());
+    seed_dispatch(&pool, "gate-a", "phase-gate", "completed", context).await;
+    publish_gate(&pool, &["gate-a"], true).await;
+
+    let outcome = reconcile_gate(&pool, "gate-a").await;
+    assert_eq!(run_state(&pool).await, ("completed".to_string(), None), "{outcome:?}");
+    assert!(matches!(
+        outcome,
+        PhaseGateReconciliation::Cleared {
+            final_phase: true,
+            run_finalized: true,
+            ..
+        }
+    ));
+    let targets: Vec<_> = notices(&pool).await.into_iter().map(|n| n.0).collect();
+    assert_eq!(targets, ["channel:7353401", "channel:7353402"]);
+    pool.close().await;
+    db.drop().await;
 }
 
 /// Row trigger on `message_outbox` that runs `action` for rows whose target is `target`.
