@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -212,10 +212,19 @@ pub async fn history(
     ))
 }
 
+fn ledger_body<T>(body: Result<Json<T>, JsonRejection>) -> AppResult<T> {
+    body.map(|Json(body)| body)
+        .map_err(|rejection| match rejection {
+            JsonRejection::JsonDataError(error) => AppError::bad_request(error.body_text()),
+            other => AppError::new(other.status(), ErrorCode::Validation, other.body_text()),
+        })
+}
+
 pub async fn create(
     State(state): State<AppState>,
-    Json(body): Json<CreateCampaign>,
+    body: Result<Json<CreateCampaign>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
+    let body = ledger_body(body)?;
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let pool = state.require_pg_pool()?;
     let campaign = campaigns::create(pool, id, body.campaign)
@@ -230,8 +239,9 @@ pub async fn create(
 pub async fn replace(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<ReplaceCampaign>,
+    body: Result<Json<ReplaceCampaign>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
+    let body = ledger_body(body)?;
     if body.nodes_partial {
         return Err(AppError::bad_request(
             "summary view documents cannot be saved; GET /api/campaigns/{id} first",

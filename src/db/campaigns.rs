@@ -183,6 +183,8 @@ pub struct AutoClosedFrom {
     /// A later write changed status or stage; stays set even if the values come back.
     #[serde(default)]
     pub manually_changed: bool,
+    #[serde(default)]
+    pub wait: Option<NodeWait>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -353,8 +355,10 @@ fn validate_transitions(
         .collect();
     for node in &input.nodes {
         let old = previous_nodes.get(node.id.as_str());
-        let becomes = |status| node.status == status && old.is_none_or(|old| old.status != status);
-        if becomes(NodeStatus::Blocked) && (node.wait.is_none() || node.due_at.is_none()) {
+        let unplanned_hold = |node: &NodeInput| {
+            node.status == NodeStatus::Blocked && (node.wait.is_none() || node.due_at.is_none())
+        };
+        if unplanned_hold(node) && !old.is_some_and(|old| unplanned_hold(old)) {
             return Err(invalid(format!(
                 "node {} blocked requires wait and due_at",
                 node.id

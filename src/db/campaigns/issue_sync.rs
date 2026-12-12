@@ -320,6 +320,7 @@ fn on_closed(
         issue_closed_at: fact.closed_at,
         synced_at: now,
         manually_changed: false,
+        wait: node.input.wait.take(),
     });
     node.input.status = to_status;
     node.input.stage = to_stage.to_owned();
@@ -351,6 +352,7 @@ fn on_open(
         if untouched {
             node.input.status = auto.status;
             node.input.stage = auto.stage.clone();
+            node.input.wait = auto.wait.clone();
             node.issue_drift = None;
             node.input.evidence_records.push(EvidenceRecord {
                 summary: format!(
