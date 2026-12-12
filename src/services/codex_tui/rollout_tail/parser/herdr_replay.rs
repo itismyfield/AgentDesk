@@ -78,6 +78,7 @@ impl super::RolloutRecordDecoder {
         Some((
             end?,
             output
+                || state.own_task_complete_error.is_some()
                 || !state.final_text.trim().is_empty()
                 || state.agent_message_item_completed_seen
                 || state.dropped_assistant_content,

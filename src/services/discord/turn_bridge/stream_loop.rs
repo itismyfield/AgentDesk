@@ -18,6 +18,7 @@ use tool_arms::{
     stop_on_tool_authority_loss,
 };
 mod content_arms;
+pub(in crate::services::discord) use content_arms::codex_error_guidance;
 pub mod exit_reconcile;
 mod expected_identity;
 #[cfg(test)]

@@ -354,6 +354,73 @@ async fn a_herdr_codex_terminal_is_admitted_only_from_this_tokens_own_turn() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn codex_quota_error_is_admitted_and_rendered_as_the_terminal_result() {
+    use crate::services::discord::recovery_engine::codex_rebind_stream_message_json;
+    use crate::services::discord::turn_bridge::stream_loop::codex_error_guidance;
+    use crate::services::discord::turn_finalizer::transcript_lines::{
+        WatcherToolState, process_watcher_lines,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let _env = env(temp.path());
+    let quota = "You’ve hit your usage limit. Try again at 2026-12-13T01:29:00Z";
+    let terminal = serde_json::json!({"type": "event_msg", "payload": {
+        "type": "task_complete", "turn_id": "t1", "last_agent_message": null,
+        "error": {"message": quota, "codex_error_info": "usage_limit_exceeded"}
+    }});
+    let mut body = codex("task_started", Some("t1")) + &format!("{terminal}\n");
+    let mut case = Case::new(temp.path(), 91, ProviderKind::Codex, &body, 0, None).await;
+    let frame = case.read(0);
+    let replay = codex_rebind_stream_message_json(frame.clone()).unwrap();
+    assert_eq!(replay["subtype"], "error");
+    assert_eq!(replay["result"], format!("{quota}\nusage_limit_exceeded"));
+    let (message, range, native, kind) = case
+        .local
+        .admit_tui_terminal_frame(
+            &mut case.baseline,
+            &case.expected,
+            true,
+            (&case.shared, &case.actor),
+            "",
+            frame,
+        )
+        .await
+        .unwrap();
+    assert!(native && range.is_none());
+    assert_eq!(kind, Some(NativeTerminalKind::Completed));
+    assert_eq!(case.durable_kind(), kind);
+    assert_eq!(
+        crate::services::discord::turn_bridge::stream_loop::exit_reconcile::herdr_exit_decision(
+            &case.actor,
+            false,
+            range.is_some() || kind.is_some(),
+        ),
+        crate::services::provider::herdr_before_start::ExitDecision::Normal
+    );
+    let StreamMessage::Error {
+        message, stderr, ..
+    } = message
+    else {
+        panic!("the admitted quota failure must remain an error");
+    };
+    let guidance = codex_error_guidance(&message, &stderr);
+    assert!(
+        guidance.contains("Codex 계정 사용량 한도에 도달"),
+        "{guidance}"
+    );
+    assert!(guidance.contains("2026-12-13 10:29:00 KST"), "{guidance}");
+    assert!(!guidance.contains("응답 내용 없이"));
+
+    let mut tools = WatcherToolState::new();
+    tools.set_provider(&ProviderKind::Codex);
+    let mut response = String::new();
+    let mut state = crate::services::session_backend::StreamLineState::new();
+    let outcome = process_watcher_lines(&mut body, &mut state, &mut response, &mut tools);
+    assert!(outcome.found_result);
+    assert_eq!(response, guidance);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_herdr_range_holding_another_turns_head_or_tail_is_refused() {
     let temp = tempfile::tempdir().unwrap();
     let _env = env(temp.path());

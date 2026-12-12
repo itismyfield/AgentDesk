@@ -86,6 +86,7 @@ impl InflightTurnState {
             complete_record_end,
             captured_source: None,
             kind,
+            ..
         } = message
         else {
             return (message, None, false);
@@ -792,6 +793,7 @@ mod tests {
             let expected = InflightTurnIdentity::from_state(&local);
             let mut baseline = local.clone();
             let frame = |nonce: &str| StreamMessage::CodexTuiTerminalDone {
+                error: None,
                 captured_source: None,
                 result: "answer".into(),
                 session_id: Some("raw-session".into()),
@@ -945,7 +947,7 @@ impl InflightTurnState {
     /// Captured native completions require the reader's file, generation and
     /// original actor. Invalid evidence never degrades to an unpinned Done;
     /// Codex callers without a captured source retain their established gate.
-    pub async fn admit_tui_terminal_frame(
+    async fn admit_terminal_source(
         &mut self,
         baseline: &mut InflightTurnState,
         expected: &InflightTurnIdentity,
@@ -956,15 +958,7 @@ impl InflightTurnState {
         ),
         observed_response: &str,
         message: StreamMessage,
-    ) -> Result<
-        (
-            StreamMessage,
-            Option<TuiTerminalRange>,
-            bool,
-            Option<NativeTerminalKind>,
-        ),
-        GuardedSaveOutcome,
-    > {
+    ) -> captured_terminal_admission::Admission {
         let provider = if matches!(
             &message,
             StreamMessage::CodexTuiTerminalDone {
@@ -1011,6 +1005,7 @@ impl InflightTurnState {
                     actor,
                 }),
             kind,
+            ..
         }) = message
         else {
             let admitted = captured_terminal_admission::admit_uncaptured_terminal(
@@ -1122,15 +1117,7 @@ impl InflightTurnState {
         can_deliver_directly: bool,
         actor: std::sync::Arc<crate::services::provider::CancelToken>,
         frame: herdr_terminal_admission::HerdrFrame,
-    ) -> Result<
-        (
-            StreamMessage,
-            Option<TuiTerminalRange>,
-            bool,
-            Option<NativeTerminalKind>,
-        ),
-        GuardedSaveOutcome,
-    > {
+    ) -> captured_terminal_admission::Admission {
         let (mut local, mut persisted, expected) =
             (self.clone(), baseline.clone(), expected.clone());
         let done = StreamMessage::Done {

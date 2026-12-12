@@ -163,6 +163,23 @@ pub struct CapturedTuiTerminalSource {
     pub actor: std::sync::Weak<crate::services::provider::CancelToken>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexTurnError {
+    pub message: String,
+    pub code: String,
+}
+
+impl From<CodexTurnError> for StreamMessage {
+    fn from(error: CodexTurnError) -> Self {
+        Self::Error {
+            message: error.message,
+            stdout: String::new(),
+            stderr: error.code,
+            exit_code: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum StreamMessage {
     /// A newly started provider process proved that it resumed this session.
@@ -220,6 +237,7 @@ pub enum StreamMessage {
     },
     /// Codex TUI completion with one cancel-fenced raw rollout witness.
     CodexTuiTerminalDone {
+        error: Option<CodexTurnError>,
         result: String,
         session_id: Option<String>,
         rollout_path: String,

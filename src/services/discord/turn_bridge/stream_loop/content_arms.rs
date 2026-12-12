@@ -15,6 +15,13 @@ pub(super) use types::{
     StreamContentArmState,
 };
 
+pub(in crate::services::discord) fn codex_error_guidance(message: &str, stderr: &str) -> String {
+    match resolve_tui_error(&ProviderKind::Codex, message, stderr).presentation {
+        ProviderErrorPresentation::PromptTooLong(guidance)
+        | ProviderErrorPresentation::Failure(guidance) => guidance,
+    }
+}
+
 fn active_usage_snapshot_is_eligible_for_compact(
     provider: &ProviderKind,
     turn_source: crate::services::discord::inflight::TurnSource,
@@ -50,7 +57,11 @@ pub(super) async fn handle_stream_content_message(
     let watcher_owns_assistant_relay = ctx.watcher_owns_assistant_relay;
     let watcher_relay_available_for_turn = ctx.watcher_relay_available_for_turn;
     let standby_relay_owns_output = ctx.standby_relay_owns_output;
-    let terminal_control_ready_observed = ctx.terminal_control_ready_observed;
+    let handoff_deadline = || {
+        (!ctx.terminal_control_ready_observed).then(|| {
+            std::time::Instant::now() + std::time::Duration::from_millis(250)
+        })
+    };
     let streaming_rollover_frozen_msg_ids = ctx.streaming_rollover_frozen_msg_ids;
     let context_compact_lower_bound_tokens = ctx.context_compact_lower_bound_tokens;
     let context_window_tokens = ctx.context_window_tokens;
@@ -399,14 +410,7 @@ pub(super) async fn handle_stream_content_message(
                             }
                             state_dirty = true;
                             done = true;
-                            // #2449: only arm the 250ms drain when handoff is still
-                            // ambiguous; fresh managed turns may pre-stamp runtime_kind.
-                            if !terminal_control_ready_observed {
-                                terminal_control_drain_until = Some(
-                                    std::time::Instant::now()
-                                        + std::time::Duration::from_millis(250),
-                                );
-                            }
+                            terminal_control_drain_until = handoff_deadline();
                         }
         StreamContentArmMessage::Error { message, .. } if message.starts_with("NotSent(") => {
                             // A held input never started a provider turn or a queue-completion edge.
@@ -500,7 +504,11 @@ pub(super) async fn handle_stream_content_message(
                             .await;
                             state_dirty = true;
                             done = true;
-                            terminal_control_drain_until = None;
+                            terminal_control_drain_until = if provider == ProviderKind::Codex {
+                                handoff_deadline()
+                            } else {
+                                None
+                            };
                         }
         StreamContentArmMessage::ActiveUsageSnapshot {
                             model,

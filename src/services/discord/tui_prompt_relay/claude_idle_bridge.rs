@@ -683,7 +683,25 @@ fn forward_idle_stream_into_bridge_with_logging(
             session_id: None,
         });
         let message = match (completed, source, done) {
-            (Some(completed), Some(source), StreamMessage::Done { result, session_id }) => {
+            (Some(completed), Some(source), terminal) => {
+                let (result, session_id, error) = match terminal {
+                    StreamMessage::Done { result, session_id } => (result, session_id, None),
+                    StreamMessage::Error {
+                        message, stderr, ..
+                    } if source.provider == ProviderKind::Codex => {
+                        let error = crate::services::agent_protocol::CodexTurnError {
+                            message,
+                            code: stderr,
+                        };
+                        (String::new(), None, Some(error))
+                    }
+                    _ => {
+                        return (
+                            text_frames_forwarded,
+                            Err("TUI terminal source witness missing".into()),
+                        );
+                    }
+                };
                 let Some(crate::services::cluster::stream_relay::SourceFileIdentity::Unix {
                     dev,
                     ino,
@@ -696,6 +714,7 @@ fn forward_idle_stream_into_bridge_with_logging(
                 };
                 if source.provider == ProviderKind::Codex {
                     StreamMessage::CodexTuiTerminalDone {
+                        error,
                         result,
                         session_id,
                         rollout_path: source.transcript_path,

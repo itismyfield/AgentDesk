@@ -1,5 +1,19 @@
 use super::*;
 
+pub(super) fn error_result(mut message: String, stderr: String) -> serde_json::Value {
+    if !stderr.trim().is_empty() {
+        message.push('\n');
+        message.push_str(stderr.trim());
+    }
+    serde_json::json!({
+        "type": "result",
+        "subtype": "error",
+        "is_error": true,
+        "result": message,
+        "errors": [message],
+    })
+}
+
 pub(in crate::services::discord::recovery_engine) fn write_stream(
     receiver: std::sync::mpsc::Receiver<StreamMessage>,
     already_relayed_response: String,
@@ -23,7 +37,9 @@ pub(in crate::services::discord::recovery_engine) fn write_stream(
         };
         if let crate::services::agent_protocol::StreamMessage::Done { result, .. }
         | crate::services::agent_protocol::StreamMessage::CodexTuiTerminalDone {
-            result, ..
+            result,
+            error: None,
+            ..
         } = &message
             && let Some(suffix) = codex_rebind_done_result_suffix(&known_response_for_done, result)
         {

@@ -72,6 +72,16 @@ pub(super) fn process_native_codex_messages(
                 canonical_terminal_response = Some(result.clone());
                 serde_json::json!({"type": "result", "result": result, "session_id": session_id})
             }
+            StreamMessage::Error {
+                message, stderr, ..
+            } => {
+                let guidance =
+                    crate::services::discord::turn_bridge::stream_loop::codex_error_guidance(
+                        &message, &stderr,
+                    );
+                canonical_terminal_response = Some(guidance.clone());
+                serde_json::json!({"type": "result", "is_error": true, "result": guidance})
+            }
             _ => continue,
         };
         let mut normalized = format!("{value}\n");

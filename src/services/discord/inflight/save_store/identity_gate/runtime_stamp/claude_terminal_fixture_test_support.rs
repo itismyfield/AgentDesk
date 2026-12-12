@@ -101,6 +101,7 @@ impl Fixture {
     pub fn frame(&self) -> StreamMessage {
         if self.local.provider_kind() == Some(ProviderKind::Codex) {
             return StreamMessage::CodexTuiTerminalDone {
+                error: None,
                 result: "answer".into(),
                 session_id: None,
                 rollout_path: self.transcript.display().to_string(),

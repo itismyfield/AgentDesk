@@ -638,7 +638,7 @@ fn codex_rebind_message_after_relayed_prefix(
     Some(crate::services::agent_protocol::StreamMessage::Text { content })
 }
 
-pub(super) fn codex_rebind_stream_message_json(
+pub(in crate::services::discord) fn codex_rebind_stream_message_json(
     message: crate::services::agent_protocol::StreamMessage,
 ) -> Option<serde_json::Value> {
     match message {
@@ -716,10 +716,11 @@ pub(super) fn codex_rebind_stream_message_json(
             "summary": summary,
             "task_notification_kind": kind.as_str(),
         })),
-        crate::services::agent_protocol::StreamMessage::Done { result, session_id }
-        | crate::services::agent_protocol::StreamMessage::CodexTuiTerminalDone {
+        StreamMessage::Done { result, session_id }
+        | StreamMessage::CodexTuiTerminalDone {
             result,
             session_id,
+            error: None,
             ..
         } => Some(serde_json::json!({
             "type": "result",
@@ -727,22 +728,12 @@ pub(super) fn codex_rebind_stream_message_json(
             "result": result,
             "session_id": session_id,
         })),
-        crate::services::agent_protocol::StreamMessage::Error {
+        StreamMessage::Error {
             message, stderr, ..
-        } => {
-            let result = if stderr.trim().is_empty() {
-                message
-            } else {
-                format!("{message}\n{}", stderr.trim())
-            };
-            Some(serde_json::json!({
-                "type": "result",
-                "subtype": "error",
-                "is_error": true,
-                "result": result.clone(),
-                "errors": [result],
-            }))
-        }
+        } => Some(normalized_writer::error_result(message, stderr)),
+        StreamMessage::CodexTuiTerminalDone {
+            error: Some(error), ..
+        } => Some(normalized_writer::error_result(error.message, error.code)),
         crate::services::agent_protocol::StreamMessage::StatusUpdate {
             duration_ms,
             num_turns,

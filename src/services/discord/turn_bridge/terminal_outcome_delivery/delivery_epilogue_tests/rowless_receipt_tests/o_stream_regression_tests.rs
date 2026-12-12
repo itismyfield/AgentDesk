@@ -445,6 +445,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
                 use std::os::unix::fs::MetadataExt;
                 let metadata = std::fs::metadata(&path).unwrap();
                 StreamMessage::CodexTuiTerminalDone {
+                    error: None,
                     result: if control == "nonprefix" {
                         "replacement 답".into()
                     } else {

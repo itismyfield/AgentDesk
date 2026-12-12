@@ -1,6 +1,52 @@
 use super::*;
 use crate::services::session_host::with_tmux_source_authority;
 
+pub type Admission = Result<
+    (
+        StreamMessage,
+        Option<TuiTerminalRange>,
+        bool,
+        Option<NativeTerminalKind>,
+    ),
+    GuardedSaveOutcome,
+>;
+
+impl InflightTurnState {
+    pub async fn admit_tui_terminal_frame(
+        &mut self,
+        baseline: &mut Self,
+        expected: &InflightTurnIdentity,
+        can_deliver_directly: bool,
+        actor_authority: (
+            &SharedData,
+            &std::sync::Arc<crate::services::provider::CancelToken>,
+        ),
+        observed_response: &str,
+        mut message: StreamMessage,
+    ) -> Admission {
+        let error = match &mut message {
+            StreamMessage::CodexTuiTerminalDone { error, .. } => error.take(),
+            _ => None,
+        };
+        let (terminal, range, native, kind) = self
+            .admit_terminal_source(
+                baseline,
+                expected,
+                can_deliver_directly,
+                actor_authority,
+                observed_response,
+                message,
+            )
+            .await?;
+        Ok((
+            error.map_or(terminal, StreamMessage::from),
+            range,
+            native,
+            kind,
+        ))
+    }
+}
+
 pub(super) async fn admit_uncaptured_terminal(
     local: &mut InflightTurnState,
     baseline: &mut InflightTurnState,

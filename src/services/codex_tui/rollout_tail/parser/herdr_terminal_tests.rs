@@ -222,8 +222,8 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
 }
 
 #[test]
-fn own_task_complete_error_is_delivered_once_before_native_done() {
-    use crate::services::agent_recovery::detector::has_account_quota_marker;
+fn own_task_complete_error_is_the_only_terminal_outcome() {
+    use super::RolloutRecordDecoder;
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("quota.jsonl");
@@ -241,30 +241,63 @@ fn own_task_complete_error_is_delivered_once_before_native_done() {
     let offset = rollout.len() as u64;
     std::fs::write(&path, rollout).unwrap();
     let (result, frames) = read_rollout(&path, &token, true, |_, _| true);
-    let errors: Vec<_> = frames
-        .iter()
-        .filter_map(|frame| match frame {
-            StreamMessage::Error {
-                message,
-                stdout,
-                stderr,
-                exit_code,
-            } => Some((message, stdout, stderr, exit_code)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(errors.len(), 1, "{frames:?}");
-    let (message, stdout, stderr, exit_code) = errors[0];
-    assert_eq!(message, quota);
-    assert_eq!(stderr, "usage_limit_exceeded");
-    assert!(stdout.is_empty() && exit_code.is_none());
-    assert!(has_account_quota_marker(
-        &format!("{message} {stderr}").to_lowercase()
-    ));
     assert_eq!(result, ReadOutputResult::Completed { offset });
+    let [
+        StreamMessage::CodexTuiTerminalDone {
+            error: Some(error),
+            complete_record_end,
+            turn_nonce,
+            captured_source: Some(_),
+            ..
+        },
+    ] = frames.as_slice()
+    else {
+        panic!("expected one witnessed terminal, got {frames:?}");
+    };
+    assert_eq!(error.message, quota);
+    assert_eq!(error.code, "usage_limit_exceeded");
+    assert_eq!(*complete_record_end, offset);
+    assert_eq!(Some(turn_nonce.as_str()), token.turn_nonce());
     assert_eq!(terminal_frames(&frames), ["native:Completed:"]);
-    assert!(matches!(
-        frames.last(),
-        Some(StreamMessage::CodexTuiTerminalDone { .. })
-    ));
+    let mut file = std::fs::File::open(&path).unwrap();
+    assert_eq!(
+        RolloutRecordDecoder::closed_own_herdr_turn(&mut file, 0, offset),
+        Some((offset, true))
+    );
+
+    let (result, frames) = read_rollout(&path, &token, false, |_, _| true);
+    assert_eq!(result, ReadOutputResult::Completed { offset });
+    assert!(
+        matches!(
+            frames.as_slice(),
+            [StreamMessage::Error { message, stdout, stderr, exit_code: None }]
+                if message == quota && stderr == "usage_limit_exceeded" && stdout.is_empty()
+        ),
+        "{frames:?}"
+    );
+
+    let mut decoder = RolloutRecordDecoder::default();
+    let mut decoded = Vec::new();
+    for payload in [
+        json!({"type": "task_started", "turn_id": "t1"}),
+        json!({"type": "task_complete", "turn_id": "t1", "error": {
+            "message": "connection failed",
+            "codex_error_info": {"http_connection_failed": {"http_status_code": 429, "account_id": "private"}}
+        }}),
+        json!({"type": "token_count"}),
+    ] {
+        decoded.extend(
+            decoder
+                .decode(&json!({"type": "event_msg", "payload": payload}))
+                .unwrap(),
+        );
+    }
+    assert!(
+        matches!(
+            decoded.as_slice(),
+            [StreamMessage::Error { message, stderr, .. }]
+                if message == "connection failed" && stderr == "http_connection_failed"
+        ),
+        "{decoded:?}"
+    );
 }
