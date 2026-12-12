@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -74,12 +75,25 @@ class WiringDigestTests(unittest.TestCase):
     """Run the digest step as CI does: cwd at a pull_request merge commit whose
     first parent is the base branch, reading the GITHUB_OUTPUT it appends to."""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.template = Path(tmp.name)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=cls.template,
+                       env=GIT_ENV, check=True, capture_output=True)
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name) / "repo"
-        self.repo.mkdir()
-        self.git("init", "-q", "-b", "main")
+        shutil.copytree(self.template, self.repo)
+
+    def fresh_cases(self, cases):
+        for index, case in enumerate(cases):
+            if index:
+                self.setUp()
+            yield case
 
     def git(self, *args: str) -> None:
         subprocess.run(["git", *args], cwd=self.repo, env=GIT_ENV, check=True,
@@ -125,13 +139,12 @@ class WiringDigestTests(unittest.TestCase):
         self.assertEqual(self.judge(REAL_WORKFLOW, head), "wiring_changed=true\n")
 
     def test_workflow_level_edit_runs_the_gate(self) -> None:
-        for old, new in (
+        for old, new in self.fresh_cases((
             ("  CARGO_TERM_COLOR: always", "  CARGO_TERM_COLOR: never"),
             # PyYAML loads the bare `on:` key as True; a trigger edit must still count.
             ("    types: [opened, synchronize, reopened, ready_for_review]", "    types: [opened]"),
-        ):
+        )):
             with self.subTest(edit=old.strip()):
-                self.setUp()
                 self.assertEqual(self.judge(REAL_WORKFLOW, edit(REAL_WORKFLOW, old, new)),
                                  "wiring_changed=true\n")
 
@@ -142,9 +155,9 @@ class WiringDigestTests(unittest.TestCase):
     def test_hardening_repin_alone_does_not_run_the_gate(self) -> None:
         pin = next(line for line in REAL_WORKFLOW.split("\n")
                    if line.strip().startswith("pin scripts/check-ci-runner-hardening.sh "))
-        for new, expected in ((pin[:-64] + "0" * 64, "false"), (pin + " || true", "true")):
+        cases = ((pin[:-64] + "0" * 64, "false"), (pin + " || true", "true"))
+        for new, expected in self.fresh_cases(cases):
             with self.subTest(new=new.strip()):
-                self.setUp()
                 self.assertEqual(self.judge(REAL_WORKFLOW, edit(REAL_WORKFLOW, pin, new)),
                                  f"wiring_changed={expected}\n")
 
@@ -158,9 +171,8 @@ class WiringDigestTests(unittest.TestCase):
         self.assertEqual(self.judge(ANCHORED, local), "wiring_changed=false\n")
 
     def test_scalars_yaml_1_1_merges_still_count_as_changed(self) -> None:
-        for old, new in MERGED_BY_YAML_1_1:
+        for old, new in self.fresh_cases(MERGED_BY_YAML_1_1):
             with self.subTest(old=old, new=new):
-                self.setUp()
                 self.assertEqual(self.judge(SCALAR.format(value=old), SCALAR.format(value=new)),
                                  "wiring_changed=true\n")
 
@@ -201,21 +213,32 @@ class WiringDigestTests(unittest.TestCase):
                                  result.stdout + result.stderr)
 
     def test_missing_parent_or_unreadable_workflow_runs_the_gate(self) -> None:
+        git = mock.Mock(wraps=self.git)
+
+        def fresh_repo():
+            with mock.patch.object(self, "git", git):
+                self.setUp()
+            self.assertFalse((Path(self.tmp.name) / "github_output").exists())
+            status = subprocess.check_output(
+                ["git", "status", "--porcelain=v2", "--branch"], cwd=self.repo, env=GIT_ENV, text=True)
+            self.assertEqual(status, "# branch.oid (initial)\n# branch.head main\n")
+
         with self.subTest(case="no HEAD^1"):
             self.commit(REAL_WORKFLOW, "root")
             self.assertEqual(self.run_digest(), "wiring_changed=true\n")
         with self.subTest(case="YAML parse error"):
-            self.setUp()
+            fresh_repo()
             self.assertEqual(self.judge(REAL_WORKFLOW, REAL_WORKFLOW + "\n  bad: [\n"),
                              "wiring_changed=true\n")
         with self.subTest(case="workflow absent at HEAD^1"):
-            self.setUp()
+            fresh_repo()
             self.commit(None, "base without workflow")
             self.git("checkout", "-q", "-b", "pr")
             self.commit(REAL_WORKFLOW, "pr")
             self.git("checkout", "-q", "main")
             self.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
             self.assertEqual(self.run_digest(), "wiring_changed=true\n")
+        self.assertEqual([c.args for c in git.call_args_list if c.args[0] == "init"], [])
 
 
 if __name__ == "__main__":
