@@ -3,6 +3,7 @@
 pub mod http_force;
 mod never_started;
 pub mod restart_recovery;
+mod retired_mirror;
 mod retired_wake;
 pub mod root_replaced;
 
@@ -381,7 +382,7 @@ pub async fn terminate_explicit_herdr(
             let result = match after {
                 Some(after) => after(exclusion).await,
                 None => {
-                    evict_retired_mirror(&exclusion).await;
+                    retired_mirror::evict(&exclusion).await;
                     drop(exclusion);
                     TerminationResult::Retired
                 }
@@ -390,57 +391,6 @@ pub async fn terminate_explicit_herdr(
             result
         }
         Err(result) => result,
-    }
-}
-
-async fn evict_retired_mirror(held: &RetiredExclusion) {
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    use crate::services::tui_o::shadow::binding_reader::source_id_for;
-    use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context, binding_events};
-    use binding_events::BindingTarget::{Rejected, Resolved, Source};
-    use dedupe::evict_tmux_mirror_if_current_under_source_authority as evict;
-
-    let Some(row) = held.execution() else { return };
-    let pin = row.source_ref.clone();
-    let channel = held.channel().get();
-    let task = tokio::task::spawn_blocking(move || {
-        crate::services::session_host::with_tmux_source_authority(&pin.logical_key, |auth| {
-            let (logical, nonce) = (auth.session(), &pin.execution_nonce);
-            if logical != pin.logical_key
-                || dedupe::herdr_listing(logical) != Some((nonce.clone(), false))
-                || binding_context::observe_spawn_nonce_marker(logical)
-                    != binding_context::SpawnNonceMarker::Known(nonce.clone())
-            {
-                return None;
-            }
-            let binding = dedupe::runtime_binding_for_tmux_session_under_source_authority(auth)?;
-            if !matches!(
-                (pin.provider.as_str(), binding.runtime_kind),
-                ("claude", ClaudeTui) | ("codex", CodexTui)
-            ) {
-                return None;
-            }
-            let events = binding_events::records_strict(channel).ok()?.ok()?;
-            let event = events
-                .iter()
-                .rfind(|e| e.tmux_session == logical && !matches!(e.new, Rejected { .. }))?;
-            let (Source(source) | Resolved { source, .. }) = &event.new else {
-                return None;
-            };
-            let id = binding.session_id.as_deref()?;
-            if event.channel_id != channel
-                || event.provider != pin.provider
-                || event.execution_nonce.as_deref() != Some(nonce.as_str())
-                || id.trim().is_empty()
-                || source_id_for(id, binding.output_path.as_ref()).ok()? != *source
-            {
-                return None;
-            }
-            evict(auth, Some(&binding), Some(channel))
-        })
-    });
-    if let Err(error) = task.await {
-        tracing::warn!(%error, "herdr terminate: mirror cleanup task failed");
     }
 }
 
@@ -489,18 +439,7 @@ async fn terminate_scoped(
     if never_started.is_some_and(|asked| !asked.admits(record)) {
         return Err(Refused("execution is not a never-started pending".into()));
     }
-    let Some(provider) = ProviderKind::from_str(&record.owner.provider) else {
-        return Err(Refused("unknown provider".into()));
-    };
-    let channel = record
-        .owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|c| *c != 0);
-    let Some(channel) = channel.map(ChannelId::new) else {
-        return Err(Refused("unknown channel".into()));
-    };
+    let (provider, channel) = execution_owner(record)?;
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
@@ -774,6 +713,20 @@ pub async fn terminate_registered_herdr(
         .unwrap_or_else(|_| TerminationResult::Indeterminate("terminate task cancelled".into()))
 }
 
+fn execution_owner(
+    record: &HostedExecution,
+) -> Result<(ProviderKind, ChannelId), TerminationResult> {
+    use TerminationResult::Refused;
+    let owner = &record.owner;
+    let provider = ProviderKind::from_str(&owner.provider)
+        .ok_or_else(|| Refused("unknown provider".into()))?;
+    let channel = owner
+        .channel_id
+        .parse::<std::num::NonZeroU64>()
+        .map_err(|_| Refused("unknown channel".into()))?;
+    Ok((provider, ChannelId::new(channel.get())))
+}
+
 /// The runtime owning the row's channel; a refusal here took and wrote nothing.
 async fn runtime_of(
     registry: &(impl ChannelRuntimeLookup + ?Sized),
@@ -784,17 +737,9 @@ async fn runtime_of(
     let HostedRecord::Known(record) = &row.record else {
         return Err(TerminationResult::Refused("unknown execution".into()));
     };
-    let provider = ProviderKind::from_str(&record.owner.provider)
-        .ok_or_else(|| TerminationResult::Refused("unknown provider".into()))?;
-    let channel = record
-        .owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|c| *c != 0);
-    let channel = channel.ok_or_else(|| TerminationResult::Refused("unknown channel".into()))?;
+    let (provider, channel) = execution_owner(record)?;
     registry
-        .shared_for_provider_on_channel(&provider, ChannelId::new(channel))
+        .shared_for_provider_on_channel(&provider, channel)
         .await
         .ok_or_else(|| TerminationResult::Refused("no runtime owns the channel".into()))
 }
