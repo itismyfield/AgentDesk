@@ -167,6 +167,117 @@ async fn a_pinned_record_never_borrows_a_later_thread_dispatch_pg() {
     db.drop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_codex_tool_offsets_persist_pg() {
+    use crate::services::discord::tmux::{WatcherToolState, process_watcher_lines_for_turn};
+    use serde_json::json;
+    let (db, pool) = create_pool().await;
+    let line = |timestamp: &str, kind: &str, payload: serde_json::Value| {
+        format!(
+            "{}\n",
+            json!({"timestamp": timestamp, "type": kind, "payload": payload})
+        )
+    };
+    let run = |turn: &str, call: &str, at: [&str; 4]| {
+        [
+            line(
+                at[0],
+                "event_msg",
+                json!({"type": "task_started", "turn_id": turn}),
+            ),
+            line(
+                at[1],
+                "response_item",
+                json!({"type": "function_call", "name": "shell",
+                "arguments": "{\"command\":[\"ls\"]}", "call_id": call}),
+            ),
+            line(
+                at[2],
+                "response_item",
+                json!({"type": "function_call_output",
+                "call_id": call, "output": "ok"}),
+            ),
+            line(
+                at[3],
+                "event_msg",
+                json!({"type": "task_complete", "turn_id": turn,
+                "last_agent_message": format!("{turn} done")}),
+            ),
+        ]
+        .concat()
+    };
+    let previous = run(
+        "turn-old",
+        "call-old",
+        [
+            "2026-12-12T00:00:00.000Z",
+            "2026-12-12T00:00:00.100Z",
+            "2026-12-12T00:00:00.200Z",
+            "2026-12-12T00:00:00.300Z",
+        ],
+    );
+    let current = run(
+        "turn-new",
+        "call-new",
+        [
+            "2026-12-12T00:01:00.000Z",
+            "2026-12-12T00:01:02.345Z",
+            "2026-12-12T00:01:03.000Z",
+            "2026-12-12T00:01:04.000Z",
+        ],
+    );
+    let start = previous.len() as u64;
+    let mut buffer = format!("{previous}{current}");
+    let mut state = crate::services::session_backend::StreamLineState::new();
+    let mut response = String::new();
+    let mut tools = WatcherToolState::new();
+    tools.set_provider(&ProviderKind::Codex);
+    let outcome = process_watcher_lines_for_turn(
+        &mut buffer,
+        &mut state,
+        &mut response,
+        &mut tools,
+        Some(0),
+        Some(start),
+    );
+    assert!(outcome.found_result);
+    let turn = row(1_420_000_000_000_000_031, start);
+    PathBRecord::select(None, Some(&turn), TMUX, start + current.len() as u64)
+        .unwrap()
+        .persist_transcript(
+            PathBTranscript {
+                pool: Some(&pool),
+                channel_id: ChannelId::new(CHANNEL),
+                provider: &ProviderKind::Codex,
+                agent_id: None,
+                assistant_message: &response,
+                events: &tools.transcript_events,
+                channel_effects: crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+                completion_range: ("", 0),
+                settle_pin: None,
+                native_held: (false, false),
+                herdr_held: false,
+            },
+            || async { None },
+        )
+        .await;
+    let events: String =
+        sqlx::query_scalar("SELECT events_json::text FROM session_transcripts WHERE turn_id = $1")
+            .bind(format!("discord:{CHANNEL}:{}", turn.user_msg_id))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let events: Vec<serde_json::Value> = serde_json::from_str(&events).unwrap();
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "tool_use")
+        .map(|event| (event["span_id"].clone(), event["offset_ms"].clone()))
+        .collect();
+    assert_eq!(calls, vec![(json!("call-new"), json!(2345))]);
+    pool.close().await;
+    db.drop().await;
+}
+
 fn marked(user_msg_id: u64, start: u64, turn_id: Option<&str>) -> InflightTurnState {
     let mut state = row(user_msg_id, start);
     state.scheduled = match turn_id {
