@@ -425,6 +425,65 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
 }
 
 #[tokio::test]
+async fn postgres_auto_closed_node_wait_keeps_its_target_node_until_reopen_pg() {
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut waiting = node("a", "blocked", "review", Some(8));
+    waiting["wait"] = json!({"kind": "node", "ref": "b"});
+    waiting["due_at"] = json!("2999-01-01T00:00:00Z");
+    seed(
+        &pool,
+        "reopen-node",
+        "active",
+        vec![
+            waiting,
+            node("b", "pending", "implement", None),
+            node("c", "pending", "implement", None),
+        ],
+    )
+    .await;
+    let github = ScriptedGitHub::new([closed(8, "COMPLETED", at(0), pr_closer(908), 0)]);
+    sync(&pool, &[], &github).await;
+    assert_eq!(
+        stored(&pool, "reopen-node", "a").await.input.status,
+        NodeStatus::Completed
+    );
+
+    let current = campaigns::get(&pool, "reopen-node").await.unwrap();
+    let mut document = serde_json::to_value(&current).unwrap();
+    document["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|node| node["id"] != "b");
+    let without_target: CampaignInput = serde_json::from_value(document).unwrap();
+    let removed = campaigns::replace(&pool, "reopen-node", current.revision, without_target).await;
+
+    github.script([reopened(8)]);
+    sync(&pool, &[], &github).await;
+    let renamed = put_node(&pool, "reopen-node", "c", |node| {
+        node["title"] = json!("C renamed");
+    })
+    .await;
+    assert!(
+        matches!(removed, Err(CampaignError::Validation(_))),
+        "the auto-close record still waits on b: {removed:?}"
+    );
+    assert!(
+        renamed.is_ok(),
+        "an unrelated node stays writable: {renamed:?}"
+    );
+    let restored = stored(&pool, "reopen-node", "a").await;
+    assert_eq!(restored.input.status, NodeStatus::Blocked);
+    assert_eq!(
+        serde_json::to_value(&restored.input.wait).unwrap(),
+        json!({"kind": "node", "ref": "b"})
+    );
+
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
 async fn postgres_reopen_keeps_a_hand_changed_node_and_reports_drift_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
