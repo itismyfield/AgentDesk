@@ -10,10 +10,9 @@ use tower::ServiceExt;
 
 #[path = "provider_dispatch_herdr_internal_start_tests.rs"]
 mod internal_start;
-#[path = "provider_dispatch_herdr_http_start_tests/residual_tests.rs"]
-mod residual;
 #[path = "provider_dispatch_herdr_http_start_tests/thread_ingress_tests.rs"]
 mod thread_ingress;
+use thread_ingress::ResidualCase;
 pub(in crate::services::discord::router::message_handler) use thread_ingress::run_persistent_thread_routine;
 
 pub(super) async fn app(fx: &Fixture, intake: &Intake) -> Router {
@@ -793,7 +792,7 @@ fn external_herdr_http_driver_rechecks_idle_after_its_new_reservation_pg() {
 }
 
 /// `foreign` hands the channel's hosted record to another execution before the raw closer lands.
-fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<residual::Case>) {
+fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<ResidualCase>) {
     let tag = match (terminal, foreign) {
         (None, _) => "missing",
         (Some(false), false) => "raw",
@@ -1054,6 +1053,34 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<residu
     drop(hook_endpoint);
     drop(admission_guard);
     drop(registry_guard);
+}
+
+mod residual {
+    use super::{ResidualCase, execution_gone};
+
+    #[test]
+    fn residual_after_posted_prefix_at_json_eof_pg() {
+        execution_gone(None, false, Some(ResidualCase::Residual));
+    }
+
+    #[test]
+    fn residual_fully_posted_turn_gets_one_exit_notice_pg() {
+        for case in [ResidualCase::Posted, ResidualCase::Torn] {
+            execution_gone(None, false, Some(case));
+        }
+    }
+
+    #[test]
+    fn residual_pending_post_holds_queued_input_pg() {
+        execution_gone(None, false, Some(ResidualCase::Delayed));
+    }
+
+    #[test]
+    fn residual_replaced_or_mixed_source_is_held_pg() {
+        for case in [ResidualCase::Replaced, ResidualCase::Mixed] {
+            execution_gone(None, false, Some(case));
+        }
+    }
 }
 
 #[test]

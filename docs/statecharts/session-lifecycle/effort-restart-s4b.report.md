@@ -31,7 +31,7 @@ stateDiagram-v2
 | 종료 원인 기록 | `record_turn_stop_tombstone(.., "effort_restart")` | watcher가 이 종료를 crash handoff로 읽지 않게 함 |
 | 물리 종료 | `commands/tmux_recreate.rs` `end_channel_tmux_keeping_session`(busy 판정 없음, host guard·계정 marker 보존) | `EffortInterrupt`/`EffortStopTui`. 거절·kill 실패 → `Kept` |
 | 옛 턴 정산 | `herdr_terminate.rs` `settle_captured` → `TerminalEvent::HostTerminated` | `EffortCloseInterrupted`: 잡은 row·token만, 큐 보존, 취소 표시 없음 |
-| 물리 종료 기록 | `commands/effort_restart/witness.rs` `bound`·`record` → `tui_o/store/restart_end.rs` `append` | 옛 Open을 닫는 witness. native closer가 있으면 쓰지 않음 |
+| 물리 종료 기록 | `recovery_engine/witness.rs` `bound`·`record` → `tui_o/store/restart_end.rs` `append` | 옛 Open을 닫는 witness. native closer가 있으면 쓰지 않음 |
 | 이어하기 접수 | `tmux.rs` `admit`: `prepare_effort(Some(ready))` → `owner_admit_start` | `EffortResume`의 ready + `EffortContinue`(C 1개, 앞자리) |
 | Claude 첫 제출 소유 | `claude_tui/session/effort.rs` `expect_owner_first_submit` → `claude/tui_session_launch/prepared.rs` | resume launch가 native 자동 이어하기를 끔 |
 | owner 깨움 | `SessionTransitionCompletion` drop | `wake` |
