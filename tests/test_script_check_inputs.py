@@ -458,7 +458,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path])))
 
     def test_src_scan_violation_fails_the_real_block_unless_rust_is_unchanged(self) -> None:
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
         block, = [section for section in sections[1:] if f'"{MUTEX_TITLE}"' in section.splitlines()[0]]
         with tempfile.TemporaryDirectory(prefix="src-scan-violation-") as directory:
@@ -472,7 +472,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 "static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());\n"
                 "fn hold() { let _guard = GATE.lock().unwrap(); }\n")
             runner = root / "checks.sh"
-            runner.write_text(sections[0] + block)
+            runner.write_text(runner_prelude(ROOT) + block)
             for changed, failed in ((["src/lib.rs"], True), (["docs/notes.md"], False)):
                 with self.subTest(changed=changed):
                     done = subprocess.run(
