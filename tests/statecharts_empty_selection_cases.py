@@ -155,6 +155,6 @@ def assert_partial_report(test, tlc, report, check) -> None:
             snapshot = json.loads(report.read_text())
             test.assertEqual([row["cfg"] for row in snapshot["results"]], ["M0001.cfg", "M0002.cfg"])
             test.assertEqual(snapshot["pending"], ["M0000.cfg"])
-            test.assertEqual(snapshot["problems"], ["M0001.cfg: New: newly broken (not in expected.tsv)"])
+            test.assertEqual(snapshot["problems"], ["M0001.cfg: New: newly broken (not in expectations)"])
             test.assertEqual(Counter(calls), {"M0001.cfg": 1, "M0002.cfg": 1})
             raise
