@@ -397,8 +397,8 @@ src/services/discord/router/herdr_consent.rs:34:        let mapped = boot.herdr_
 src/services/discord/router/herdr_consent/return_input.rs:14:    let Some(mapped) = session_hosts::herdr_endpoint(channel.get()) else {
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
 src/services/discord/router/intake_gate/busy_inject.rs:86:    let herdr = crate::services::herdr_launch::herdr_configured_for_tui_launch;
-src/services/discord/router/intake_gate/stale_turn.rs:191:    let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
-src/services/discord/router/intake_gate/stale_turn_host_tests.rs:9:use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
+https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate/stale_turn.rs#L191     let refusal = crate::services::discord::admin_host_guard::turn_release_refusal;
+https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate/stale_turn_host_tests.rs#L9 use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
 src/services/discord/router/message_handler/attachments.rs:261:        use crate::services::discord::admin_host_guard::tests::Recorder;
 src/services/discord/router/message_handler/goal_lifecycle.rs:282:    use crate::services::discord::admin_host_guard::tests::{Recorder, api_child, process};
 src/services/discord/router/message_handler/headless_turn/replay_start_tests.rs:4:use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};

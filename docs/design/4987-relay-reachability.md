@@ -590,7 +590,7 @@ E0 의무는 `ExactJsonlSourceIdentity`를 **그대로 재사용**한다 [확인
 
 | 주기 | 무엇 | 근거 |
 |---|---|---|
-| **30s** | in-process stall watchdog 틱 (provider별) | `STALL_WATCHDOG_INTERVAL_SECS = 30`, `health/recovery/watchdog_decisions.rs:286`; 루프 `health/recovery.rs:2184` |
+| **30s** | in-process stall watchdog 틱 (provider별) | `STALL_WATCHDOG_INTERVAL_SECS = 30`, `health/recovery/watchdog_decisions.rs`의 주기와 `health/recovery/stall_watchdog_task.rs`의 `spawn_stall_watchdog` 루프 |
 | 매 health 호출 | `tmux has-session` **서브프로세스** (채널당 1회, `spawn_blocking`) | `session_enrichment.rs:159-172` |
 | 매 health 호출 | `fs::metadata(output_path)` 1회 | `session_enrichment.rs:239` |
 | **120s** | out-of-band 워치독 폴 (`agentdesk discord read` 1회/채널) | `relay_watchdog.py:255 poll_secs=120`, `:4756` |
