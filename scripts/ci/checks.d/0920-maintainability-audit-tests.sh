@@ -1,0 +1,3 @@
+if run_check cargo "Maintainability audit tests"; then
+"$PYTHON" -m unittest tests.test_audit_maintainability tests.test_module_layer_baseline_records tests.test_module_layer_measurement tests.test_module_layer_ratchet tests.test_module_layer_classification tests.test_module_layer_gate
+fi
