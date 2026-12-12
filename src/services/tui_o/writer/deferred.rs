@@ -17,6 +17,26 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::OStore;
 
+type RetainedTerminal = fn(u64, ShadowProvider) -> Result<bool, String>;
+static RETAINED_TERMINAL: std::sync::OnceLock<RetainedTerminal> = std::sync::OnceLock::new();
+
+impl Candidate {
+    pub fn install_retained_terminal_probe(probe: RetainedTerminal) {
+        RETAINED_TERMINAL.get_or_init(|| probe);
+    }
+
+    pub fn awaiting_answer(channel: u64) -> Option<Self> {
+        let candidate =
+            crate::services::tui_o::cutover::boot_snapshot()?.output_candidate(channel)?;
+        matches!(candidate.peek(), Adoption::Pending | Adoption::Deferred).then_some(candidate)
+    }
+
+    pub fn retain_answer<R>(&self, save: impl FnOnce() -> R) -> Option<R> {
+        let adoption = self.lock();
+        matches!(*adoption, Adoption::Pending | Adoption::Deferred).then(save)
+    }
+}
+
 /// How often a deferred channel is looked at again.
 const RETRY: Duration = Duration::from_secs(5);
 /// How long the current source stays unchanged before a retry, so Legacy's chrome lands first.
@@ -567,6 +587,14 @@ async fn commit<I: HostIo>(
                     }
                     if &now != token {
                         return Err(Refused::retry("Legacy moved before O took the channel"));
+                    }
+                    if let Some(retained) = RETAINED_TERMINAL.get()
+                        && retained(channel, provider).map_err(Refused::retry)?
+                    {
+                        return Err(Refused::new(
+                            Hold::Final,
+                            "retained terminal awaiting delivery",
+                        ));
                     }
                     snapshot.recheck_past_stall(&*waiting.legacy, waiting.log, channel)
                 } else {
