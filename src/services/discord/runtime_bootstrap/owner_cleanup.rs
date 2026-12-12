@@ -481,3 +481,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+mod recorded_recovery_tests;

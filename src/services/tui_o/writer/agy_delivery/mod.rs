@@ -441,3 +441,6 @@ async fn guarded<T>(
 
 #[cfg(all(test, unix))]
 mod agy_delivery_tests;
+
+#[cfg(all(feature = "test-support", unix))]
+pub mod replay_test_support;
