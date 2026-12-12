@@ -346,10 +346,7 @@ fn on_open(
         // Consuming the record is a write, so older reads must not act on this node any more.
         node.auto_closed_from = None;
         node.updated_at = now;
-        let untouched = !auto.manually_changed
-            && node.input.status == auto.to_status
-            && node.input.stage == auto.to_stage;
-        if untouched {
+        if auto.can_restore(&node.input) {
             node.input.status = auto.status;
             node.input.stage = auto.stage.clone();
             node.input.wait = auto.wait.clone();
