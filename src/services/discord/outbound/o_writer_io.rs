@@ -62,8 +62,9 @@ impl GatewayPort {
         origin: Option<
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
-    ) -> impl Future<Output = Result<impl Future<Output = PostOutcome> + Send + 'static, String>>
-    + Send
+    ) -> impl Future<
+        Output = Result<impl Future<Output = PostOutcome> + Send + 'static + use<>, String>,
+    > + Send
     + 'static {
         let request = self.post(channel, content.clone());
         owner_guarded(self.owner.clone(), channel, content, origin, request)
