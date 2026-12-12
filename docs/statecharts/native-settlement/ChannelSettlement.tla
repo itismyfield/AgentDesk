@@ -250,6 +250,7 @@ StoreOnly == UNCHANGED oldVars
 Issue(c) ==
     /\ open[c]
     /\ \A f \in flights[c] : f.epoch # epoch[c]
+    /\ ~(disk[c].epoch = epoch[c] /\ disk[c].rev > rev[c])
     /\ rev[c] < MaxRev
     /\ flights' = [flights EXCEPT ![c] = @ \cup {[rev |-> rev[c] + 1, epoch |-> epoch[c]]}]
     /\ UNCHANGED <<open, epoch, rev, disk, durable, high, used, reused, crashed>> /\ StoreOnly

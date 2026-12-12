@@ -53,7 +53,8 @@ pub struct ChannelStore {
     root: OwnedRuntimeRoot,
     namespace: String,
     settlement: ChannelSettlement,
-    flight: Option<(u64, Worker)>,
+    flight: Option<(u64, usize, Worker)>,
+    size: usize,
     slot: Slot,
 }
 
@@ -87,6 +88,7 @@ impl ChannelStore {
             namespace: namespace.into(),
             settlement,
             flight: None,
+            size: bytes.len(),
             slot,
         })
     }
@@ -96,7 +98,6 @@ impl ChannelStore {
     }
 
     pub fn apply(&mut self, epoch: u64, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
-        let admission = matches!(event, SettlementEvent::Plan { .. });
         let Some(revision) = (self.settlement)
             .apply(epoch, event)
             .map_err(StoreError::Refused)?
@@ -114,16 +115,22 @@ impl ChannelStore {
         };
         let (root, path) = (self.root.path().to_path_buf(), self.slot.0.clone());
         let refused = match encoded {
-            Ok(bytes) if admission && bytes.len() > self.settlement.budget.bytes => {
-                StoreError::Refused(Refusal::AdmissionHeld)
+            Ok(bytes)
+                if bytes.len() > self.settlement.budget.candidate_bytes
+                    && bytes.len() > self.size =>
+            {
+                StoreError::Refused(Refusal::OverBudget)
             }
-            Ok(bytes) => match publish(root, path, bytes) {
-                Ok(worker) => {
-                    self.flight = Some((revision, worker));
-                    return Ok(Some(revision));
+            Ok(bytes) => {
+                let len = bytes.len();
+                match publish(root, path, bytes) {
+                    Ok(worker) => {
+                        self.flight = Some((revision, len, worker));
+                        return Ok(Some(revision));
+                    }
+                    Err(error) => StoreError::PublishFailed(error),
                 }
-                Err(error) => StoreError::PublishFailed(error),
-            },
+            }
             Err(error) => StoreError::PublishFailed(error),
         };
         self.settlement.commit_failed(revision);
@@ -131,7 +138,7 @@ impl ChannelStore {
     }
 
     pub fn wait_commit(&mut self) -> Result<Option<u64>, StoreError> {
-        let Some((revision, worker)) = self.flight.take() else {
+        let Some((revision, len, worker)) = self.flight.take() else {
             return Ok(None);
         };
         let Ok(written) = worker.join() else {
@@ -139,7 +146,10 @@ impl ChannelStore {
         };
         let result = confirmed(written);
         match &result {
-            Ok(()) => self.settlement.commit_ack(revision),
+            Ok(()) => {
+                self.size = len;
+                self.settlement.commit_ack(revision)
+            }
             Err(StoreError::PublishFailed(_)) => self.settlement.commit_failed(revision),
             Err(_) => false,
         };
@@ -149,7 +159,7 @@ impl ChannelStore {
 
 impl Drop for ChannelStore {
     fn drop(&mut self) {
-        if let Some((_, worker)) = self.flight.take() {
+        if let Some((_, _, worker)) = self.flight.take() {
             let _ = worker.join();
         }
     }

@@ -206,11 +206,11 @@ impl ChannelSettlement {
         if !next.inputs.contains_key(&ticket.input) && ticket.input <= next.input_fence {
             return Err(Refusal::BelowFloor);
         }
+        next.attempts.insert(attempt, planned);
+        next.inputs.entry(ticket.input).or_default().planned += 1;
         if !self.budget.admits(next) {
             return Err(Refusal::AdmissionHeld);
         }
-        next.attempts.insert(attempt, planned);
-        next.inputs.entry(ticket.input).or_default().planned += 1;
         Ok(true)
     }
 

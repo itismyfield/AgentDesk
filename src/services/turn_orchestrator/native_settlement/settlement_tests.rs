@@ -784,7 +784,7 @@ mod store {
     fn an_over_budget_snapshot_reopens_whole_and_its_passive_is_pruned_by_bytes() {
         let (_dir, root, _file) = owned_root();
         let roomy = Budget {
-            bytes: 32 << 20,
+            debt_bytes: 32 << 20,
             ..Budget::default()
         };
         let mut store = open(&root, roomy).unwrap();

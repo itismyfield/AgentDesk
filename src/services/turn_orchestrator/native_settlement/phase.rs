@@ -146,6 +146,7 @@ pub enum Refusal {
     UnknownAttempt,
     AttemptExists,
     AdmissionHeld,
+    OverBudget,
     ForeignSource,
     Unbound,
     InvalidOutcome,

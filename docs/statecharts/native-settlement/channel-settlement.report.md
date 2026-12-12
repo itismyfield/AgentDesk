@@ -38,7 +38,8 @@ independent of `c1` and also runs `/clear`.
 | `CommittedIsDurable` | invariant (`StoreSpec`) | An open owner's committed revision is never ahead of the file a crash keeps. |
 
 `StoreSpec` (P3a) checks the channel store alone: `Issue` hands one candidate to the I/O worker,
-`Rename` publishes it durably, `SyncFail` leaves it visible without a confirmed flush,
+`Rename` publishes it durably, `SyncFail` leaves it visible without a confirmed flush and keeps
+the owner from issuing another candidate,
 `FailRename` loses it, `Close` drops the store, `Reopen` opens a successor at the visible file's
 revision with the file's epoch + 1, and `Crash` (once) closes every store, loses the unrenamed
 candidates and the unflushed rename. Before, `Close` unlinks the store without joining its worker
@@ -103,7 +104,8 @@ After: `src/services/turn_orchestrator/native_settlement.rs` is not wired into t
 | `Issue` / `Rename` / `FailRename` | `ChannelStore::apply` hands the format 4 envelope to one `native-settlement-io` thread; `wait_commit` acks or drops the candidate |
 | `Close` waits for the join | `Drop for ChannelStore` joins the worker before its `Slot` leaves the open set |
 | `Reopen` | `ChannelStore::open` refuses `PredecessorLive`, loads the file, takes epoch + 1 and republishes it; a failed or unconfirmed republish refuses the open |
-| `SyncFail` | `critical_publish_status` returns `FlushStatus::SyncFailed`; `wait_commit` keeps the candidate pending |
+| `SyncFail` | `critical_publish_status` returns `FlushStatus::SyncFailed`; `wait_commit` keeps the candidate pending, so `apply` refuses `CommitPending` |
+| byte budgets (not modelled) | `Budget::admits` holds a Plan over the debt count or `debt_bytes`; `Budget::prune` drops compressible passive over the count or `passive_bytes`; `ChannelStore::apply` refuses `OverBudget` for a growing candidate over `candidate_bytes` |
 | P1 regressions | tests `a_reopen_without_a_commit_never_reuses_the_previous_epoch`, `an_unconfirmed_rename_is_not_committed_by_a_reopen`, `the_store_keeps_the_singleton_root_until_its_worker_joined`, `an_admission_over_the_byte_budget_is_held_and_debt_still_settles` |
 | `Crash` | tests `a_crash_before_rename_reopens_at_the_last_durable_revision`, `a_successor_opens_only_after_the_late_rename_of_its_predecessor_joined` |
 
