@@ -8,7 +8,7 @@ use tracing::Instrument as _;
 
 use super::*;
 
-pub(super) type UnboundDbDigest = Vec<(String, Option<String>)>;
+pub(super) type UnboundDbDigest = (Vec<String>, Index);
 type Index = HashMap<String, String>;
 
 type DigestDbKey = (String, u16, String);
@@ -82,17 +82,10 @@ impl Snapshot {
         );
         keys.sort_unstable();
         keys.dedup();
-        let mut index = query_index(shared.pg_pool.as_ref()?, Some(&keys))
+        let index = query_index(shared.pg_pool.as_ref()?, Some(&keys))
             .await
             .ok()?;
-        Some(
-            keys.into_iter()
-                .map(|k| {
-                    let v = index.remove(&k);
-                    (k, v)
-                })
-                .collect(),
-        )
+        Some((keys, index))
     }
 }
 
@@ -134,7 +127,7 @@ impl Stamp {
         read_at: Instant,
         refresh: Duration,
     ) -> Option<Instant> {
-        let expected = self.snapshot.as_ref()?.db_digest.as_ref()?;
+        let (keys, expected) = self.snapshot.as_ref()?.db_digest.as_ref()?;
         let shared = self.shared.upgrade()?;
         let pool = shared.pg_pool.as_ref()?;
         let slot = {
@@ -156,9 +149,8 @@ impl Stamp {
             *guard = Some((now, fresh));
         }
         let (at, index) = guard.as_ref()?;
-        expected
-            .iter()
-            .all(|(key, value)| index.get(key) == value.as_ref())
+        keys.iter()
+            .all(|key| index.get(key) == expected.get(key))
             .then_some(*at)
     }
 
