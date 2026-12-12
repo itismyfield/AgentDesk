@@ -3,10 +3,17 @@ use std::cell::Cell;
 
 thread_local! {
     static PARSES: Cell<usize> = const { Cell::new(0) };
+    static CLONES: Cell<usize> = const { Cell::new(0) };
 }
 
-#[derive(Clone)]
 struct Counted(BindingEvent);
+
+impl Clone for Counted {
+    fn clone(&self) -> Self {
+        CLONES.with(|count| count.set(count.get() + 1));
+        Self(self.0.clone())
+    }
+}
 
 impl<'de> Deserialize<'de> for Counted {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -72,6 +79,62 @@ fn failed_append_invalidates_even_when_rollback_restores_file_stamp() {
         1,
         "an unchanged log is not parsed again"
     );
+}
+
+#[test]
+fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
+    let dir = tempfile::tempdir().unwrap();
+    set_test_root(Some(dir.path()));
+    let path = log_path(7573).unwrap().unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = Writer::default();
+    for seq in 1..=3 {
+        writer
+            .append(
+                &path,
+                &BindingEvent {
+                    channel_id: 7573,
+                    ..event(seq)
+                },
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let judged = binding_events_judged_since(7573, 0).unwrap();
+    PARSES.with(|count| count.set(0));
+    CLONES.with(|count| count.set(0));
+    for _ in 0..20 {
+        assert_eq!(read_log::<Counted>(&path).unwrap().records.len(), 3);
+        assert_eq!(binding_events_judged_since(7573, 0).unwrap(), judged);
+    }
+    assert_eq!(PARSES.with(Cell::get), 3, "an unchanged log is parsed once");
+    assert_eq!(
+        CLONES.with(Cell::get),
+        0,
+        "an unchanged log is shared, not copied"
+    );
+
+    writer
+        .append(
+            &path,
+            &BindingEvent {
+                channel_id: 7573,
+                ..event(4)
+            },
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+    let grown = binding_events_judged_since(7573, 3).unwrap();
+    assert_eq!(
+        grown.iter().map(|(e, _)| e.seq).collect::<Vec<_>>(),
+        vec![4]
+    );
+    assert_eq!(read_log::<Counted>(&path).unwrap().records.len(), 4);
+    set_test_root(None);
 }
 
 #[test]
