@@ -28,6 +28,7 @@ import ast
 import re
 import sys
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 
@@ -175,17 +176,20 @@ def _defines_test_case(path: Path) -> bool:
     return bool(local_cases)
 
 
-def check_test_module_wiring(repo_root: Path) -> list[str]:
+def check_test_module_wiring(
+    repo_root: Path, *, registry: dict[Path, str] | None = None
+) -> list[str]:
     """Return test modules that no CI entry point names outside a comment."""
-    ci_files = registry_files(repo_root)
+    ci_files = registry_files(repo_root) if registry is None else []
     ci_files += sorted((repo_root / ".github/workflows").glob("*.yml"))
     ci_files += sorted((repo_root / "tests").glob("*.sh"))
+    registered = registry.values() if registry is not None else ()
+    remaining = (path.read_text(encoding="utf-8") for path in ci_files if path.is_file())
     # Full-line and whitespace-led trailing comments do not run anything.
     ci_text = "\n".join(
         re.sub(r"(^|\s)#.*$", "", line)
-        for path in ci_files
-        if path.is_file()
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for source in chain(registered, remaining)
+        for line in source.splitlines()
     )
     candidates = sorted((repo_root / "tests").glob("test_*.py"))
     candidates += sorted((repo_root / "scripts").rglob("test_*.py"))
@@ -207,10 +211,12 @@ def registry_files(repo_root: Path) -> list[Path]:
 
 def check(repo_root: Path) -> list[str]:
     try:
-        text = "".join(path.read_text(encoding="utf-8") for path in registry_files(repo_root))
+        registry = {
+            path: path.read_text(encoding="utf-8") for path in registry_files(repo_root)
+        }
     except OSError as error:
         return [f"cannot read {CI_SCRIPT}: {error}"]
-    errors = check_text(text)
+    errors = check_text("".join(registry.values()))
     hardening_path = repo_root / Path("scripts/check-ci-runner-hardening.sh")
     try:
         hardening_text = hardening_path.read_text(encoding="utf-8")
@@ -218,7 +224,7 @@ def check(repo_root: Path) -> list[str]:
         errors.append(f"cannot read scripts/check-ci-runner-hardening.sh: {error}")
     else:
         errors.extend(check_hardening_text(hardening_text))
-    errors.extend(check_test_module_wiring(repo_root))
+    errors.extend(check_test_module_wiring(repo_root, registry=registry))
     return errors
 
 
