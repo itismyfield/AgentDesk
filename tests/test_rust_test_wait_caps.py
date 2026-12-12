@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -132,6 +133,27 @@ class UnboundedWaitCheckTest(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_walk_resolves_prod_once_per_visit(self):
+        src = self.repo.resolve() / "src"
+        lib, prod = src / "lib.rs", src / "prod.rs"
+        test_files = {src / "joins_tests.rs", src / "recv_tests.rs"}
+        test_ids = {"joins_tests::joins", "recv_tests::recvs", "tests::capped", "tests::bare_recv"}
+        for production in (False, True):
+            with self.subTest(production=production):
+                with patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve:
+                    inv = rts.walk(lib, self.repo, production=production)
+                self.assertEqual(sum(call.args[0] == prod for call in resolve.call_args_list), 1)
+                self.assertEqual(inv.reached, {lib, prod} if production else {lib, prod} | test_files)
+                self.assertEqual(inv.modules[prod], {("prod",)})
+                self.assertEqual(inv.module_dirs[prod], {src / "prod"})
+                self.assertEqual(inv.file_cfgs[prod], {()})
+                self.assertEqual(inv.file_cfg_texts[prod], {()})
+                self.assertEqual(set(inv.tests), set() if production else test_ids)
+                if production:
+                    self.assertIn((prod, ("prod",), ()), inv.sources)
+                    self.assertEqual(inv.source_texts[prod], PROD)
+                    self.assertTrue(inv.source_tokens[prod])
 
     def test_only_test_code_waits_are_found_and_the_allowlist_passes_them(self):
         found = wait_problems(self.repo)

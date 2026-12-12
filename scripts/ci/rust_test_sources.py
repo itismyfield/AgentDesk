@@ -338,32 +338,33 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
     seen = set()
     while queue:
         source, outer, base_dir, path_dir, file_cfgs, file_texts = queue.pop()
-        identity = (source.resolve(), outer, file_cfgs, file_texts)
+        resolved = source.resolve()
+        identity = (resolved, outer, file_cfgs, file_texts)
         if identity in seen:
             continue
         seen.add(identity)
         if production and any(_cfg_requires_test_text(cfg) for cfg in file_texts):
             continue
-        if production and not source.resolve().is_relative_to(repo_root.resolve()):
+        if production and not resolved.is_relative_to(repo_root):
             inv.errors.append(f"{source}: source is outside repository root")
             continue
         if not source.is_file():
             if production:
                 inv.read_failures.append(f"{source}: source is missing or not a file")
             continue
-        inv.reached.add(source.resolve())
-        inv.file_cfgs.setdefault(source.resolve(), set()).add(file_cfgs)
-        inv.file_cfg_texts.setdefault(source.resolve(), set()).add(file_texts)
-        inv.modules.setdefault(source.resolve(), set()).add(outer)
-        inv.module_dirs.setdefault(source.resolve(), set()).add(base_dir)
+        inv.reached.add(resolved)
+        inv.file_cfgs.setdefault(resolved, set()).add(file_cfgs)
+        inv.file_cfg_texts.setdefault(resolved, set()).add(file_texts)
+        inv.modules.setdefault(resolved, set()).add(outer)
+        inv.module_dirs.setdefault(resolved, set()).add(base_dir)
         try:
             if production:
-                if source.resolve() not in inv.source_tokens:
-                    inv.source_texts[source.resolve()] = source.read_text("utf-8")
-                    inv.source_tokens[source.resolve()] = production_tokens(
-                        source, raw=inv.source_texts[source.resolve()], unreadable=inv.unreadable,
+                if resolved not in inv.source_tokens:
+                    inv.source_texts[resolved] = source.read_text("utf-8")
+                    inv.source_tokens[resolved] = production_tokens(
+                        source, raw=inv.source_texts[resolved], unreadable=inv.unreadable,
                         diagnostic_path=source.relative_to(repo_root).as_posix())
-                text, tokens = inv.source_texts[source.resolve()], inv.source_tokens[source.resolve()]
+                text, tokens = inv.source_texts[resolved], inv.source_tokens[resolved]
             else:
                 text = source.read_text("utf-8")
                 tokens = rust_tokens(text)
@@ -375,10 +376,9 @@ def walk(root, repo_root, inventory=None, *, production=False, manifest_dir=None
         if production and tokens is None:
             continue
         if production:
-            inv.sources.append((source.resolve(), outer, file_cfgs))
+            inv.sources.append((resolved, outer, file_cfgs))
             inv.logical_modules.add(outer)
         # A `#[path = "../x.rs"]` load must name the file the same way as a plain `mod` does.
-        resolved = source.resolve()
         rel = resolved.relative_to(repo_root) if resolved.is_relative_to(repo_root) else source.relative_to(repo_root)
         scopes, cfg_stack = [], [(0, file_cfgs, file_texts)]
         depth, pending_path, pending_test, pending_cfgs, pending_ignore, pending_attrs = 0, None, False, (), (), ()
