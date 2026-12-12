@@ -124,7 +124,11 @@ pub(crate) async fn review_has_active_work_pg(pool: &sqlx::PgPool, card_id: &str
     .await?)
 }
 
-fn review_work_context(id: &str, result: &Value, work: &Value) -> (Value, Option<String>) {
+pub(super) fn review_work_context(
+    id: &str,
+    result: &Value,
+    work: &Value,
+) -> (Value, Option<String>) {
     let first = |keys: &[&str]| {
         [result, work].into_iter().find_map(|obj| {
             keys.iter()
@@ -960,7 +964,3 @@ pub struct TransitionResult {
     pub from: String,
     pub to: String,
 }
-
-#[cfg(test)]
-#[path = "transition_core_tests.rs"]
-mod tests;
