@@ -220,6 +220,12 @@ fn new_tui_turn_behind_row(
 }
 
 #[test]
+fn foreign_cancel_and_complete_share_finalize_context() {
+    let recovery = include_str!("../foreign_recovery.rs");
+    assert_eq!(recovery.matches("foreign_finalize_context()").count(), 2);
+}
+
+#[test]
 fn a_restart_preserved_row_on_a_headless_transcript_yields_to_the_next_tui_turn() {
     let outcome = new_tui_turn_behind_misbound_row(&[SDK_RECORD], false, 6_332_010);
 
