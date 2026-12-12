@@ -160,5 +160,33 @@ async fn a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_s
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() {
+    const CODEX: u64 = 61_824;
+    let Takeover {
+        harness,
+        io,
+        tasks: _tasks,
+        _reserved,
+    } = hosted_over_old(CODEX).await;
+    let old = harness._runtime.path().join("rollout-old.jsonl");
+    tokio::time::sleep(std::time::Duration::from_secs(41 * 60)).await;
+    polls(3).await;
+    assert_eq!(
+        adoption(CODEX),
+        Adoption::Committed,
+        "{:?}",
+        io.alarms.halted()
+    );
+    let len = std::fs::metadata(&old).unwrap().len();
+    let starts: Vec<u64> = (init_sources(&harness, CODEX).into_iter())
+        .map(|(_, start)| start)
+        .collect();
+    assert_eq!(starts, [len]);
+    append(&old, &answer("msg_1", "after the takeover"));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), ["after the takeover"]);
+}
+
 #[path = "host_codex_first_proof_tests.rs"]
 mod first_proof;
