@@ -26,6 +26,7 @@ from pathlib import Path
 
 import yaml
 from tests.test_high_risk_recovery_path_filter import pattern_to_regex, select
+from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_contract_symbol_refs.py"
@@ -524,7 +525,7 @@ class ReportTest(unittest.TestCase):
 
 class WiringTest(unittest.TestCase):
     def test_checker_invoked_by_ci_script_checks(self) -> None:
-        script = (REPO_ROOT / "scripts" / "ci-script-checks.sh").read_text(encoding="utf-8")
+        script = registry_text(REPO_ROOT)
         self.assertIn('"$PYTHON" scripts/check_contract_symbol_refs.py', script)
         self.assertIn('"$PYTHON" -m unittest tests.test_contract_symbol_refs', script)
 

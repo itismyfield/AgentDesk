@@ -24,6 +24,7 @@ if str(ROOT / "scripts") not in sys.path:
 from audit_maintainability.checks import module_layer_gate as gate  # noqa: E402
 from audit_maintainability.checks import module_layer_baseline as provider  # noqa: E402
 from audit_maintainability.checks.module_layer_baseline import BASELINE, _id  # noqa: E402
+from scripts.ci.script_check_registry import registry_text
 
 LAYERS = """schema_version = 1
 rules = [{prefix="",layer="assembly",reason="fixture assembly"},
@@ -670,7 +671,7 @@ class RequiredPath(unittest.TestCase):
                "SCRIPT_CHECK_CHANGED_FILES": json.dumps(["docs/README.md"])}
         self.assertNotIn("Maintainability audit", inputs.skipped_checks(env))
         self.assertNotIn("Maintainability audit", inputs.SELF_TEST_INPUTS)
-        text = (ROOT / "scripts/ci-script-checks.sh").read_text("utf-8")
+        text = registry_text(ROOT)
         self.assertIn('run_check cargo "Maintainability audit"', text)
         self.assertIn('"$PYTHON" scripts/audit_maintainability.py --check', text)
         self.assertIn("tests.test_module_layer_gate", text)
