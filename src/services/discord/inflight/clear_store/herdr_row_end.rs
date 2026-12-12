@@ -1,12 +1,7 @@
-//! Exact clear of a prior process's path-less Herdr row once recovery has shown its end notice.
-
 use super::*;
 
 impl InflightTurnState {
-    /// Clears this row only while the locked fresh row is still this episode from a prior process,
-    /// path-less and without kind or receipt; a planned drain restart does not keep it. A `silent`
-    /// clear, with no notice sent, also needs O to still own the output under the row's lock.
-    pub(in crate::services::discord) fn clear_restarted_herdr_row(
+    pub(in crate::services::discord) fn clear_restarted_pathless_row(
         &self,
         provider: &ProviderKind,
         current_generation: u64,
@@ -58,7 +53,7 @@ impl InflightTurnState {
             provider,
             self.channel_id,
             fresh.user_msg_id,
-            "clear_restarted_herdr_row",
+            "clear_restarted_pathless_row",
             &path,
         );
         super::remove_row(&path).unwrap_or(GuardedClearOutcome::IoError)
