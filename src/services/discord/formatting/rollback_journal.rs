@@ -331,25 +331,7 @@ pub(super) fn clear_replace_continuation_rollback_memory_only(
 pub(super) fn clear_replace_continuation_rollback(
     key: &ReplaceContinuationRollbackKey,
 ) -> Result<(), String> {
-    let mut rollbacks = REPLACE_CONTINUATION_ROLLBACKS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    match persist_replace_continuation_rollback(key, &[])? {
-        PersistReplaceContinuationRollbackOutcome::ClearedMarkerWritten => {
-            rollbacks.insert(
-                key.clone(),
-                ReplaceContinuationRollback {
-                    message_ids: Vec::new(),
-                    claimed: false,
-                },
-            );
-        }
-        PersistReplaceContinuationRollbackOutcome::Removed
-        | PersistReplaceContinuationRollbackOutcome::Recorded => {
-            rollbacks.remove(key);
-        }
-    }
-    Ok(())
+    record_replace_continuation_rollback(key, Vec::new())
 }
 
 pub(super) fn unclaim_replace_continuation_rollback(key: &ReplaceContinuationRollbackKey) {
