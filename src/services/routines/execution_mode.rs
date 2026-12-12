@@ -14,11 +14,10 @@ pub use runner::RunnerSpec;
 use runner::validate_runner;
 
 /// DB constraints that back the API checks when a concurrent writer races past them.
-const DEFINITION_CONSTRAINTS: [&str; 7] = [
+const DEFINITION_CONSTRAINTS: [&str; 6] = [
     "routines_execution_mode_check",
     "routines_runner_shape_check",
     "routines_script_ref_runner_check",
-    "routines_command_runner_inactive_check",
     "routines_explicit_mode_fresh_check",
     "routines_headless_failure_notice_limit_check",
     "routines_model_requires_provider_check",
@@ -50,9 +49,17 @@ impl RoutineExecutionMode {
     /// provider capability rather than the legacy `headless_fresh_agents` flag.
     fn is_available(self) -> bool {
         match self {
-            Self::Headless | Self::Thread | Self::Channel | Self::Script => false,
+            Self::Headless | Self::Script => true,
+            Self::Thread | Self::Channel => false,
         }
     }
+}
+
+pub fn run_attention_in_routine_thread(mode: Option<&str>) -> bool {
+    !matches!(
+        mode.and_then(RoutineExecutionMode::parse),
+        Some(RoutineExecutionMode::Headless | RoutineExecutionMode::Script)
+    )
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -190,17 +197,18 @@ pub fn definition_for_patch(
         return Err("runner cannot be cleared".into());
     }
     let mode = mode.flatten();
-    let runner = runner.flatten();
+    let requested_runner = runner.flatten();
+    let runner = requested_runner.or(current.runner.as_ref());
     let current_mode = current.explicit_mode();
     if mode.is_some() || current_mode.is_some() {
         reject_strategy_conflict(strategy)?;
     }
     match (mode, current_mode) {
         (Some(mode), _) => definition(mode, runner, current.script_ref.as_deref()).map(Some),
-        (None, Some(current_mode)) if runner.is_some() => {
+        (None, Some(current_mode)) if requested_runner.is_some() => {
             definition(current_mode.as_str(), runner, current.script_ref.as_deref()).map(Some)
         }
-        (None, None) if runner.is_some() => Err("runner requires execution_mode".into()),
+        (None, None) if requested_runner.is_some() => Err("runner requires execution_mode".into()),
         _ => Ok(None),
     }
 }
@@ -364,12 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn create_refuses_every_explicit_mode_until_its_runtime_exists() {
+    fn create_refuses_explicit_modes_without_a_runtime() {
         assert_eq!(
             definition_for_create(None, None, None, Some("daily.js")),
             Ok(None)
         );
-        for mode in ["headless", "thread", "channel", "script"] {
+        for mode in ["thread", "channel"] {
             let message = reason(definition_for_create(
                 Some(mode),
                 None,
@@ -444,13 +452,7 @@ mod tests {
             message.contains("requires execution_mode 'script'"),
             "{message}"
         );
-        let message = reason(definition_for_create(
-            Some("script"),
-            Some(&command),
-            None,
-            None,
-        ));
-        assert!(message.contains("not available"), "{message}");
+        assert!(definition_for_create(Some("script"), Some(&command), None, None).is_ok());
     }
 
     #[test]

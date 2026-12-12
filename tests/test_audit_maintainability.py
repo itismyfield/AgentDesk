@@ -54,6 +54,7 @@ from audit_maintainability.checks import giant_files  # noqa: E402
 from audit_maintainability.checks import giant_file_ratchet  # noqa: E402
 from audit_maintainability.checks import parent_test_residue  # noqa: E402
 from rust_production import _production_text  # noqa: E402
+from scripts.ci.script_check_registry import registry_text
 
 
 def _write(root: Path, rel: str, body: str) -> None:
@@ -1501,7 +1502,7 @@ class HarnessCli(unittest.TestCase):
 
 class ModuleLayersCheck(unittest.TestCase):
     def test_all_module_layer_suites_are_registered_in_ci(self):
-        script = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text("utf-8")
+        script = registry_text(REPO_ROOT)
         invocation = next(line for line in script.splitlines()
                           if '-m unittest tests.test_audit_maintainability ' in line)
         selected = set(invocation.split())
