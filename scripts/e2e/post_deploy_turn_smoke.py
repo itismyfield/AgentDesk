@@ -4,12 +4,13 @@
 ``cell-reset`` clears configured TUI cells once, before the smoke's first preflight.
 ``cell-path`` names the session host the configured cell channel really runs on.
 ``gateway-ready`` waits, up to a deadline, until the gateway can take Discord input.
+``quota`` names the cell provider's quota bucket that ``/api/rate-limits`` reports exhausted.
 ``preflight`` proves the E2E cell idle, with its O writer accepting, before the deploy smoke posts prompts.
 ``judge`` folds one ``run_tui_relay.py`` report and the dcserver log bytes
 written during that run into one smoke line. Only a fully evidenced clean run
 passes; missing or unreadable evidence is a FAIL, never a PASS.
 
-Exit codes: 0 pass/idle/ready, 1 fail/busy/not ready, 2 unreadable input, 3 foreign reset lease,
+Exit codes: 0 pass/idle/ready/quota exhausted, 1 fail/busy/not ready/quota available, 2 unreadable input, 3 foreign reset lease,
 4 failed reset state.
 """
 
@@ -23,6 +24,7 @@ import sys
 import time
 import urllib.request
 from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -51,6 +53,7 @@ CHANGED_FIELDS = re.compile(r'changed_fields="([^"]*)"')
 FOLLOWUP_KILL_REASON = "follow-up"
 AFTER_CLEAR_LABEL = "AFTER_CLEAR"
 LOG_COUNTERS = ("composer_not_detected", "warm_followup_kill", "cold_resume")
+KST = timezone(timedelta(hours=9))
 
 
 def scan_log(
@@ -240,6 +243,30 @@ def classify(
                            channel_id=channel_id, launch_options=launch_options)
     outcome.update(classification="PASS" if passed else "FAIL", observed_reason=detail)
     return outcome
+
+
+def provider_quota_exhausted(base_url: str, cell: str) -> str | None:
+    try:
+        _, payload = cell_driver._read_api_json(base_url, "/api/rate-limits")  # noqa: SLF001
+    except Exception:  # noqa: BLE001
+        return None
+    provider, now = cell_driver.cell_provider(cell), time.time()
+    rows = payload.get("providers") if isinstance(payload, dict) else None
+    fresh = [row for row in rows if isinstance(row, dict) and row.get("provider") == provider
+             and row.get("stale") is False] if isinstance(rows, list) else []
+    spent = []
+    for row in fresh:
+        buckets = row.get("buckets") if isinstance(row.get("buckets"), list) else []
+        bucket = next((bucket for bucket in buckets if isinstance(bucket, dict)
+                       and type(bucket.get("remaining")) is int and bucket["remaining"] == 0
+                       and type(bucket.get("reset")) is int and bucket["reset"] > now), None)
+        if bucket is None:
+            return None
+        spent.append(bucket)
+    if not spent:
+        return None
+    reset = datetime.fromtimestamp(spent[0]["reset"], KST).strftime("%m-%d %H:%M KST")
+    return f"{provider} {spent[0].get('name')} reset={reset}"
 
 
 def cell_path(config_path: Path, cell: str, channel_id: str) -> str:
@@ -606,6 +633,9 @@ def main(argv: list[str] | None = None) -> int:
     path.add_argument("--config", required=True)
     path.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     path.add_argument("--channel-id", required=True)
+    quota = sub.add_parser("quota")
+    quota.add_argument("--base-url", required=True)
+    quota.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     ready = sub.add_parser("gateway-ready")
     ready.add_argument("--base-url", required=True)
     ready.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
@@ -650,6 +680,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{type(error).__name__}: {error}", file=sys.stderr)
             return 2
         return 0
+
+    if args.command == "quota":
+        exhausted = provider_quota_exhausted(args.base_url, args.cell)
+        print(exhausted or "available")
+        return 0 if exhausted else 1
 
     if args.command == "gateway-ready":
         ready_now, detail = wait_gateway_ready(base_url=args.base_url, cell=args.cell,

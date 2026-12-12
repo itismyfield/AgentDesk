@@ -161,6 +161,9 @@ def run(args, config, spawn=subprocess.run):
     if (not markers or type(limit) is not int or limit <= 0 or remaining["turns"] < len(markers)
             or remaining["tokens"] < len(markers) * limit or remaining["time_s"] < cell["deadline_s"]):
         return refuse("BUDGET_TOO_SMALL_FOR_SCENARIO")
+    quota = smoke.provider_quota_exhausted(host["base_url"], harness_cell)
+    if quota:
+        return refuse(f"PROVIDER_QUOTA_EXHAUSTED: {quota}")
     relay = [sys.executable, str(REPO / "scripts/e2e/post_deploy_turn_smoke.py"), "preflight", "--failure-json",
              "--base-url", host["base_url"], "--cell", harness_cell, "--channel-id", channel,
              "--queue-runtime-root", host["runtime_root"], *host_args]

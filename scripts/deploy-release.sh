@@ -4555,10 +4555,16 @@ _post_deploy_smoke_run_turn_scenario() {
     local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}.log"
     local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}.log"
     local idle start_stat start_size="" head_bytes=0 start_head=""
-    local verdict rc=0 judge_rc=0 streak
+    local verdict rc=0 judge_rc=0 streak quota
     local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}"
     # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
     local streak_cmd=(python3 "$REPO/scripts/e2e/post_deploy_skip_streak.py" --state "$ADK_REL/runtime/post-deploy-smoke-idle-skips.json" --scenario "$scenario" --cell "$cell")
+    if quota=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py quota \
+        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
+        _post_deploy_smoke_note "relay ${scenario}=skipped: provider quota exhausted (${quota})" || return 1
+        POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=skipped"
+        return 0
+    fi
     # Same idle proof as E-1, read fresh: an earlier phase may have left the cell busy.
     if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \

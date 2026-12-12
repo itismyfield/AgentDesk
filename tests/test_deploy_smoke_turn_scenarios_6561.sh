@@ -114,7 +114,7 @@ run_case() {
     (
         for assignment in "$@"; do export "${assignment?}"; done
         export FAKE_ARGV_LOG="$root/argv" FAKE_SERVER_LOG="$root/release/logs/dcserver.stdout.log" FIXTURES
-        ADK_REL="$root/release"; REPO="$REPO_ROOT"; ADK_DEFAULT_LOOPBACK=127.0.0.1; REL_PORT=1
+        ADK_REL="$root/release"; REPO="$REPO_ROOT"; ADK_DEFAULT_LOOPBACK=127.0.0.1; REL_PORT="${FAKE_REL_PORT:-1}"
         POST_DEPLOY_SMOKE_STAMP=fixture; POST_DEPLOY_SMOKE_EVIDENCE="$root/evidence"
         POST_DEPLOY_SMOKE_TMP_DIR="$root/tmp"; POST_DEPLOY_SMOKE_LOG_PATH="$ADK_REL/logs/dcserver.stdout.log"
         POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
@@ -245,6 +245,40 @@ grep -q '^COVERAGE=E-50=skipped E-51=skipped$' "$root/out" || fail_test "standby
 root=$(run_case busy 1000000000000047611 "$two_cells" 1)
 grep -q '^COVERAGE=E-50=skipped E-51=skipped$' "$root/out" || fail_test "busy: coverage $(cat "$root/out")"
 [ ! -s "$root/argv" ] || fail_test "busy: driver ran"
+
+QUOTA_ROOT="$TMP_ROOT/quota-server"
+mkdir -p "$QUOTA_ROOT/api"
+mkfifo "$QUOTA_ROOT/port"
+python3 - "$QUOTA_ROOT" <<'PY' &
+import functools, http.server, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+http.server.SimpleHTTPRequestHandler.log_message = lambda *_args: None
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
+    http.server.SimpleHTTPRequestHandler, directory=str(root)))
+(root / "port").write_text(f"{server.server_port}\n")
+server.serve_forever()
+PY
+QUOTA_SERVER_PID=$!
+trap 'kill "$QUOTA_SERVER_PID" 2>/dev/null; rm -rf "$TMP_ROOT"' EXIT
+read -r quota_port < "$QUOTA_ROOT/port"
+python3 - "$QUOTA_ROOT/api/rate-limits" <<'PY'
+import json, sys, time
+now = int(time.time())
+json.dump({"providers": [{"provider": "codex", "profile_id": "default", "fetched_at": now, "stale": False,
+                          "unsupported": False, "buckets": [
+                              {"name": "5h", "limit": 100, "used": 10, "remaining": 90, "reset": now + 60},
+                              {"name": "7d", "limit": 100, "used": 100, "remaining": 0, "reset": now + 3600}]}]},
+          open(sys.argv[1], "w"))
+PY
+
+# 7. Codex quota exhausted per /api/rate-limits: E-51 is a skip note, not a FAIL or SMOKE_REGRESSION.
+root=$(run_case quota_exhausted 1000000000000047611 "$two_cells" 0 "FAKE_REL_PORT=$quota_port" FAKE_MODE_E_51=withheld)
+grep -q '^RC=0$' "$root/out" || fail_test "quota_exhausted: rc $(cat "$root/out")"
+grep -q '^COVERAGE=E-50=pass E-51=skipped$' "$root/out" || fail_test "quota_exhausted: coverage $(cat "$root/out")"
+grep -Eq '^relay E-51=skipped: provider quota exhausted \(codex 7d reset=[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} KST\)$' "$root/evidence" \
+    || fail_test "quota_exhausted: note $(cat "$root/evidence")"
+! grep -q -- '--filter E-51 ' "$root/argv" || fail_test "quota_exhausted: E-51 driver ran"
+! grep -q '^FAIL:' "$root/evidence" || fail_test "quota_exhausted: FAIL recorded"
 
 herdr_cells="$two_cells
 session_hosts:

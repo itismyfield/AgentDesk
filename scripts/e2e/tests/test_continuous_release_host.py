@@ -11,6 +11,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -471,6 +472,34 @@ class Driver(Fixture):
                 report, prompts, _ = self.drive(**options)
                 self.assertEqual((report["status"], report["reason"][:len(reason)], prompts, self.writer), ("UNEVALUABLE", reason, [], None))
                 self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
+
+    def test_exhausted_provider_quota_is_unevaluable_and_sends_nothing(self):
+        cell_driver, now = smoke_driver._smoke()[0].cell_driver, int(time.time())  # noqa: SLF001
+
+        def rates(**entry):
+            return {"providers": [{"provider": "codex", "profile_id": "default", "fetched_at": now, "stale": False,
+                                   "unsupported": False, "buckets": [
+                                       {"name": "5h", "limit": 100, "used": 10, "remaining": 90, "reset": now + 60},
+                                       {"name": "7d", "limit": 100, "used": 100, "remaining": 0, "reset": now + 3600}],
+                                   **entry}]}
+
+        def serve(payload):
+            def read(_base_url, path, **_kwargs):
+                if path != "/api/rate-limits":
+                    return 200, self.detail.return_value
+                if isinstance(payload, Exception):
+                    raise payload
+                return 200, payload
+            return mock.patch.object(cell_driver, "_read_api_json", side_effect=read)
+
+        with serve(rates()):
+            report, prompts, _ = self.drive(scenario="E-51", prompts=0)
+        self.assertEqual((report["status"], prompts, report["native_turns"]), ("UNEVALUABLE", [], 0))
+        self.assertRegex(report["reason"], r"^PROVIDER_QUOTA_EXHAUSTED: codex 7d reset=\d\d-\d\d \d\d:\d\d KST$")
+        for payload in (rates(stale=True), cell_driver.HarnessEvidenceError("unable to read /api/rate-limits")):
+            with self.subTest(payload=payload), serve(payload):
+                report, prompts, _ = self.drive(scenario="E-51")
+                self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
 
     def test_lost_observation_is_unevaluable_but_a_seen_or_unsent_failure_is_fail(self):
         def timeout(state, duplicate=False, reason="TimeoutError: timed out"):
