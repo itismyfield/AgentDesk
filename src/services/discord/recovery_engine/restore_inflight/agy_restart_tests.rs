@@ -77,7 +77,11 @@ async fn agy_drain_restart_closes_the_turn_once_without_posting_partial_output_p
             }
         })
         .await;
-        assert!(inflight::load_inflight_state_read_only(&provider, channel).is_none());
+        assert!(
+            inflight::load_inflight_state_read_only(&provider, channel).is_none(),
+            "channel={channel} events={events:?} calls={:?}",
+            discord.calls()
+        );
         let turn = crate::db::turns::discord_turn_id(channel, message);
         let outcome: String =
             sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id = $1")
