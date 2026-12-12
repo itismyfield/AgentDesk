@@ -24,7 +24,7 @@ const QUIET: Duration = Duration::from_secs(10);
 /// How long a refusal with nothing cheaper to watch waits, unless the current source moves.
 const REREAD: Duration = Duration::from_secs(60);
 /// No delivery progress for longer than Legacy's first redrive cycle permits an EOF handoff.
-const STALLED: Duration = Duration::from_secs(40 * 60);
+pub(super) const STALLED: Duration = Duration::from_secs(40 * 60);
 /// Frontier progress alone resets this cap, so failed sends or redrive churn cannot defer forever.
 const STALLED_HARD: Duration = Duration::from_secs(80 * 60);
 
@@ -120,6 +120,18 @@ pub(super) async fn pin(
     });
     let pinned = pinned.await.map_err(|error| format!("pin task: {error}"));
     pinned.map_err(Refused::retry).and_then(|pinned| pinned)
+}
+
+async fn pin_late(
+    legacy: Arc<dyn LegacyView>,
+    events: Vec<BindingEvent>,
+    channel: u64,
+    at: At,
+) -> Result<Snapshot, Refused> {
+    tokio::task::spawn_blocking(move || adoption::pin_late_clearing(&*legacy, &events, channel, at))
+        .await
+        .map_err(|error| Refused::retry(format!("late pin task: {error}")))
+        .and_then(|pinned| pinned)
 }
 
 /// Delivery progress, independent of transcript growth and Legacy's activity markers.
@@ -352,13 +364,7 @@ pub(super) async fn retry<I: HostIo>(
             (pinned_at, read_at) = (Instant::now(), version);
             let pinned = if waiting.late {
                 let legacy = Arc::clone(&waiting.legacy);
-                let read = observed.clone();
-                let pinned = tokio::task::spawn_blocking(move || {
-                    adoption::pin_late_clearing(&*legacy, &read, channel)
-                })
-                .await
-                .map_err(|error| Refused::retry(format!("late pin task: {error}")))
-                .and_then(|pinned| pinned);
+                let pinned = pin_late(legacy, observed.clone(), channel, At::Cursor).await;
                 sample = sampled(&waiting, &observed, sends, &pinned).or(sample);
                 pinned.and_then(|snapshot| match owing(&waiting, &observed) {
                     Some(detail) => Err(Refused::retry(detail)),
@@ -405,7 +411,7 @@ pub(super) async fn retry<I: HostIo>(
             );
             refused = again;
         }
-        if waiting.late || clocks.expired().is_none() {
+        if clocks.expired().is_none() {
             continue;
         }
         // A failed normal commit may have changed a source; EOF handoff still waits for quiet.
@@ -447,7 +453,11 @@ pub(super) async fn retry<I: HostIo>(
             note_wait(channel, &again, &mut last_logged, true);
             continue;
         }
-        let pinned = pin(Arc::clone(&waiting.legacy), Ok(observed), channel, At::End).await;
+        let legacy = Arc::clone(&waiting.legacy);
+        let pinned = match waiting.late {
+            true => pin_late(legacy, observed, channel, At::End).await,
+            false => pin(legacy, Ok(observed), channel, At::End).await,
+        };
         let snapshot = match pinned {
             Ok(snapshot) => snapshot,
             Err(again) => {

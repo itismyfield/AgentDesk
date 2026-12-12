@@ -1550,4 +1550,56 @@ ChildDeliveryVerifiedSource ==
 
 ChildDeliveryHeldEventuallyReleased == (agy.state = "Halted") ~> (agy.state = "Owned")
 ChildDeliveryEventuallyAnswered == <>(agy.posted = agy.actual)
+
+AllOFixed == Fix = "allOAfter"
+
+AllOInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E provider \in {"claude", "codex"}, log \in {"empty", "source"},
+          legacyIdle \in BOOLEAN :
+        agy = [adoption |-> "Deferred", provider |-> provider, log |-> log,
+               legacyIdle |-> legacyIdle, owed |-> (log = "source"), stalled |-> FALSE,
+               newBind |-> FALSE, lost |-> FALSE]
+
+AllOUnchanged == UNCHANGED <<vars, lateVars>>
+
+AllOStall ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.log = "source" /\ ~agy.stalled
+    /\ agy' = [agy EXCEPT !.stalled = TRUE]
+
+AllOLegacyDelivers ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.owed /\ agy.legacyIdle
+    /\ agy' = [agy EXCEPT !.owed = FALSE]
+
+AllONewSession ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ ~agy.newBind
+    /\ agy' = [agy EXCEPT !.newBind = TRUE, !.log = "source"]
+
+AllOTakeover ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.newBind
+    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
+
+AllOCursorPin ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.provider = "claude"
+    /\ agy.log = "source" /\ agy.legacyIdle /\ ~agy.owed
+    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
+
+AllOUnbound ==
+    /\ AllOFixed /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.log = "empty"
+    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
+
+AllOEof ==
+    /\ AllOFixed /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.stalled
+    /\ agy' = [agy EXCEPT !.adoption = "Committed", !.lost = agy.owed]
+
+AllONext ==
+    AllOStall \/ AllOLegacyDelivers \/ AllONewSession \/ AllOTakeover \/ AllOCursorPin
+    \/ AllOUnbound \/ AllOEof \/ UNCHANGED <<vars, lateVars, agy>>
+
+AllOSpec == AllOInit /\ [][AllONext]_<<vars, lateVars, agy>>
+    /\ WF_agy(AllOStall) /\ WF_agy(AllOTakeover) /\ WF_agy(AllOCursorPin)
+    /\ WF_agy(AllOUnbound) /\ WF_agy(AllOEof)
+
+AllOLossOnlyAfterStall == agy.lost => agy.stalled
+EventuallyOwned == <>(agy.adoption = "Committed")
 ====

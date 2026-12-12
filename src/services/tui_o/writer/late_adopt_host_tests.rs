@@ -474,3 +474,52 @@ async fn late_adopt_history_logged_before_the_reservation_commits_and_posts_new_
     );
     handle.stop_and_join().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn late_adopt_under_a_busy_legacy_takes_eof_after_the_stall() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_under_a_busy_legacy_takes_eof_after_the_stall"
+    )) {
+        return;
+    }
+    let f = Late::new();
+    f.io.busy.store(true, Ordering::SeqCst);
+    let source = source_id_for("s1", &f.path).unwrap();
+    startup_binds(&f, &[source]);
+    let history = [
+        row("late-old", "old payload legacy never delivered"),
+        closed(),
+    ]
+    .concat();
+    append(&f.path, &history);
+    let handle = f.start();
+    tokio::time::sleep(Duration::from_secs(41 * 60)).await;
+    f.assert_new_once(history.len() as u64).await;
+    await_within(handle.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_adopt_with_no_bound_source_commits_before_any_turn() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_with_no_bound_source_commits_before_any_turn"
+    )) {
+        return;
+    }
+    let f = Late::new();
+    let handle = f.start();
+    f.adopted().await;
+    assert_eq!(adoption(CHANNEL), Adoption::Committed);
+    let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
+    assert!(init.sources.is_empty());
+    await_within(handle.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+}
