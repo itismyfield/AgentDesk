@@ -893,9 +893,10 @@ mod registry_membership_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn originless_turn_audit_flushes_without_next_request_pg() {
         use crate::db::imsg_reply::DeliveryAuditEntry;
+        use crate::services::discord::runtime_store::runtime_root;
         use crate::services::imsg_reply::audit_receipts::record_originless;
 
-        let root = crate::config::TestRuntimeRootGuard::new();
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         sqlx::raw_sql(
@@ -917,7 +918,7 @@ mod registry_membership_tests {
         };
         record_originless(&pool, entry).await;
         let receipts = || {
-            let store = root.path().join("turn_delivery_audit");
+            let store = runtime_root().unwrap().join("turn_delivery_audit");
             std::fs::read_dir(store)
                 .into_iter()
                 .flatten()
