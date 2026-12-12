@@ -4,6 +4,9 @@
 mod cancel;
 mod journal;
 pub mod launch;
+#[cfg(test)]
+mod normalization_tests;
+pub mod output;
 mod transport;
 
 use std::collections::HashSet;
