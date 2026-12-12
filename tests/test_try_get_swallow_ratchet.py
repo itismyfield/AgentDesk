@@ -64,6 +64,9 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
             ('row.try_get("a").map(|_| row.try_get("b").ok())?', 1),
             ('row.try_get("a").unwrap().unwrap_or_default()', 0),
             ('Some(row.try_get("a")).unwrap_or_default()', 0),
+            ('wrap::<_>((row.try_get("a"))).unwrap_or_default()', 0),
+            ('factory()(row.try_get("a")).unwrap_or_default()', 0),
+            ('wrap!(row.try_get("a")).unwrap_or_default()', 0),
             ('pipeline::try_get().map(f).unwrap_or_default()', 0),
             ('row.r#try_get::<_, _>("a").inspect_err(f).unwrap_or_else(g)', 1),
             ('row.try_get("a").map(|_| row.try_get("b").ok()).ok()', 2),
@@ -77,6 +80,25 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
         self.check(1, "actual=2")
         self.source(SWALLOW + 'row.try_get("b")?;')
         self.check(0, "PASS")
+
+    def test_negated_group_increases_count(self):
+        self.source(SWALLOW + 'let free = !(row.try_get("busy")).unwrap_or(false);')
+        self.check(1, "actual=2 baseline=1 base=1")
+
+    def test_test_only_generic_arm_preserves_production_arm(self):
+        self.source('''match key {
+            #[cfg(test)]
+            n if n < 1 => row.try_get::<Option<bool>, _>("b").ok().or_else(|| {
+                row.try_get("c").ok()
+            }),
+            _ => row.try_get("a").ok(),
+        }''')
+        self.check(0, "actual=1 baseline=1 base=1")
+        self.assertEqual(gate.collect(self.root), {"src/lib.rs": [6]})
+
+    def test_uncertain_generic_boundary_fails(self):
+        self.source(SWALLOW + 'match key { #[cfg(test)] 0 => row.try_get::<bool, _ ("b"), _ => None }')
+        self.check(1, "ERROR")
 
     def test_removed_requires_lower_baseline(self):
         self.source("")

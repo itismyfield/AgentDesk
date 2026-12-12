@@ -19,7 +19,19 @@ TERMINALS = {
     "err", "expect", "expect_err", "unwrap", "unwrap_err", "unwrap_unchecked", "unwrap_err_unchecked",
     "map_or", "map_or_else", "map_or_default", "transpose", "into_iter", "iter", "iter_mut",
 }
-GROUP_AFTER = {"(", "[", "{", ";", ",", "=", "=>", "return", "if", "match", "while", "|", "&"}
+
+
+def group_ends(values, matched):
+    calls = set()
+    for i, value in enumerate(values):
+        if value.isidentifier() and value not in {"if", "while", "match", "return", "break", "in", "yield"}:
+            if values[i + 1:i + 2] == ["!"]:
+                calls.add(i + 2)
+            else:
+                calls.add(call_arguments(values, i))
+        elif value in {")", "]", "}", "?"}:
+            calls.add(i + 1)
+    return {end for start, end in matched.items() if values[start] == "(" and start not in calls}
 
 
 def swallows(values, matched, groups, index):
@@ -53,8 +65,7 @@ def sites(text, production):
     ts = tokens(text)
     matched = pairs(ts)
     values = [t.value for t in ts]
-    groups = {end for start, end in matched.items()
-              if values[start] == "(" and (not start or values[start - 1] in GROUP_AFTER)}
+    groups = group_ends(values, matched)
     return [
         t.line for i, t in enumerate(ts)
         if t.start in offsets and t.kind == "code" and t.value == "try_get"
@@ -74,12 +85,8 @@ def collect(root: Path = ROOT) -> dict[str, list[int]]:
     inventory = scanned.inventory
     if not inventory.sources:
         raise ValueError("no Rust production sources found")
-    for diagnostic in inventory.unreadable:
-        if not diagnostic.endswith(" uncertain test-only range: generic field boundary is uncertain"):
-            raise ValueError(diagnostic)
     if inventory.unreadable:
-        print(f"try_get: production walker used generic-field fallback {len(inventory.unreadable)} time(s)",
-              file=sys.stderr)
+        raise ValueError("; ".join(inventory.unreadable))
     found = {}
     for path, production in sorted(inventory.source_tokens.items()):
         if production is None:

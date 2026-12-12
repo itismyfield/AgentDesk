@@ -275,10 +275,10 @@ path = "library.rs"
 
     def test_production_const_type_does_not_hide_a_later_test_parameter_boundary(self):
         for visible in ("[u8; {crate::visible_only::N}]", "Wrapper<{crate::visible_only::N}>"):
-            for unknown in (False, True):
-                with self.subTest(visible=visible, other_uncertainty=unknown), TemporaryDirectory() as temporary:
+            for field in ("", "Pair<u8, u16>", "Pair<u8, u16"):
+                with self.subTest(visible=visible, field=field), TemporaryDirectory() as temporary:
                     source = Path(temporary) / "consumer.rs"
-                    prefix = "struct Record {\n#[cfg(test)] hidden: Pair<u8, u16>,\n}\n" if unknown else ""
+                    prefix = "struct Record {\n#[cfg(test)] hidden: " + field + ",\n}\n" if field else ""
                     source.write_text(prefix + "fn run() {\nlet _f = |#[cfg(test)] first: (), visible: " + visible
                                       + ", #[cfg(test)] last: ()| {\ncrate::prod::keep();\n};\n}", encoding="utf-8")
                     uncertainty = []
@@ -286,8 +286,10 @@ path = "library.rs"
                     self.assertIn("visible_only", values)
                     self.assertIn("prod", values)
                     self.assertTrue(uncertainty)
-                    if unknown:
-                        self.assertTrue(any("generic field boundary" in row for row in uncertainty))
+                    self.assertEqual(any("generic field boundary" in row for row in uncertainty),
+                                     field == "Pair<u8, u16")
+                    if field.endswith(">"):
+                        self.assertNotIn("u16", values)
 
     def test_test_only_match_arms_following_or_patterns_are_not_parameters(self):
         cases = (

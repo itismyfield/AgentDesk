@@ -60,11 +60,14 @@ def _cfg_item_end(code: str, start: int, scan_balanced) -> int:
     item = re.match(r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:fn|const|static|struct|enum|union|impl|mod|use|type|trait|macro_rules|async|unsafe|extern)\b", code[pos:])
     binding = re.match(r"\s*let\b", code[pos:])
     statement = re.match(r"\s*(?:'\w+\s*:\s*)?(?:(?:if|match|for|while|loop)\b|\{)", code[pos:])
+    angles = 0
     while pos < len(code):
         char = code[pos]
         if char in "([{":
             block_element = char == "{" and re.search(r"(?:=>\s*(?:unsafe\s*|'\w+\s*:\s*)?|!)\s*$", code[start:pos])
             _, pos = scan_balanced(code, pos, char, {"(": ")", "[": "]", "{": "}"}[char])
+            if angles:
+                continue
             if item and char == "{":
                 return pos
             if char == "{" and not binding:
@@ -74,12 +77,25 @@ def _cfg_item_end(code: str, start: int, scan_balanced) -> int:
                 continuation = r"(?:else\b|[.?])" if statement else r"(?:else\b|if\b|=>|[|.?+*/%&^<>-]|as\b|==|!=)"
                 if block_element or not re.match(r"\s*" + continuation, code[pos:]):
                     return pos
+        elif char == "<" and not (item or binding or statement):
+            prefix = code[start:pos].rstrip()
+            if angles or prefix.endswith(("::", "=>")) or not re.search(r"\bif\b|=>", prefix):
+                angles += 1
+            pos += 1
+        elif angles:
+            if char in "})];" or code.startswith("=>", pos):
+                raise ParseError("generic field boundary is uncertain")
+            if char == ">" and code[pos - 1] != "-":
+                angles -= 1
+            pos += 1
         elif char in "})]":
             return pos
         elif char == ";" or (not (item or binding) and char == ","):
             return pos + 1
         else:
             pos += 1
+    if angles:
+        raise ParseError("generic field boundary is uncertain")
     return pos
 
 

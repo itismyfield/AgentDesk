@@ -201,8 +201,6 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
                                           f"{raw.count(chr(10), 0, start) + 1} uncertain test-only range: closure parameter boundary is uncertain")
                     continue
                 end = cfg_item_end(code, start, scan_balanced)
-                if code[end - 1:end] == "," and "<" in code[start:end]:
-                    raise ValueError("generic field boundary is uncertain")
         except ValueError as exc:
             exact = False
             if unreadable is not None:
