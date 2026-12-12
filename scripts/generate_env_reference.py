@@ -196,6 +196,8 @@ def collect_variables(files: list[Path], sources: dict[Path, str] | None = None)
 
     for path in files:
         text = texts[path]
+        if "env" not in text:
+            continue
         rel = rel_posix(path)
         for match in _LITERAL_READ_RE.finditer(text):
             line = offset_to_line(text, match.start())
