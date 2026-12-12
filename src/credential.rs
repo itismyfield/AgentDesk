@@ -107,11 +107,13 @@ mod tests {
 
     #[test]
     fn configured_bot_token_takes_precedence_over_file() {
+        let source = include_str!("services/discord/agentdesk_config.rs");
+        assert!(
+            source.contains("adk_runtime::credential::resolve_bot_token(")
+                && !source.contains("fn resolve_bot_token("),
+            "discord/agentdesk_config.rs must use the shared bot token resolver without a local copy"
+        );
         for (path, source) in [
-            (
-                "discord/agentdesk_config.rs",
-                include_str!("services/discord/agentdesk_config.rs"),
-            ),
             (
                 "discord/settings.rs",
                 include_str!("services/discord/settings.rs"),
@@ -122,9 +124,12 @@ mod tests {
             ),
         ] {
             assert!(
-                source.contains("adk_runtime::credential::resolve_bot_token(")
-                    && !source.contains("fn resolve_bot_token("),
-                "{path} must use the shared bot token resolver without a local copy"
+                !source.contains("fn resolved_config_bot_name("),
+                "{path} must not define a local bot name resolver"
+            );
+            assert!(
+                source.contains("use adk_runtime::credential::resolved_config_bot_name;"),
+                "{path} must import the shared bot name resolver"
             );
         }
 
