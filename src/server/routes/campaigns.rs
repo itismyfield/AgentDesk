@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use crate::db::campaigns::issue_sync::drift_entries;
+use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
 use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput, CampaignStatus};
 use crate::error::{AppError, AppResult, ErrorCode};
 
@@ -155,10 +156,25 @@ async fn list_with_live(
             (!entries.is_empty()).then(|| (campaign.id.clone(), json!(entries)))
         })
         .collect();
+    let now = chrono::Utc::now();
+    let closed = closed_issue_waits(pool, &campaigns).await.map_err(error)?;
+    let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
+    let stale: serde_json::Map<String, Value> = campaigns
+        .iter()
+        .filter_map(|campaign| {
+            let entries = stale_nodes(campaign, now, &closed);
+            (!entries.is_empty()).then(|| (campaign.id.clone(), json!(entries)))
+        })
+        .collect();
     Ok(json!({
         "campaigns": campaign_list_json(&campaigns, view),
         "live": live,
         "issue_drift": issue_drift,
+        "stale": {
+            "nodes": stale,
+            "open_issues_without_node": without_node,
+            "open_issues_refreshed_at": refreshed_at,
+        },
     }))
 }
 
@@ -174,7 +190,12 @@ pub async fn get(
         .map_err(error)?;
     let live = live.remove(&campaign.id).unwrap_or_default();
     let issue_drift = drift_entries(&campaign);
-    let body = json!({ "campaign": campaign, "live": live, "issue_drift": issue_drift });
+    let closed = closed_issue_waits(pool, std::slice::from_ref(&campaign))
+        .await
+        .map_err(error)?;
+    let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed);
+    let body =
+        json!({ "campaign": campaign, "live": live, "issue_drift": issue_drift, "stale": stale });
     Ok(revalidated_json(&headers, &body))
 }
 
@@ -200,10 +221,19 @@ pub async fn history(
     ))
 }
 
+fn ledger_body<T>(body: Result<Json<T>, JsonRejection>) -> AppResult<T> {
+    body.map(|Json(body)| body)
+        .map_err(|rejection| match rejection {
+            JsonRejection::JsonDataError(error) => AppError::bad_request(error.body_text()),
+            other => AppError::new(other.status(), ErrorCode::Validation, other.body_text()),
+        })
+}
+
 pub async fn create(
     State(state): State<AppState>,
-    Json(body): Json<CreateCampaign>,
+    body: Result<Json<CreateCampaign>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
+    let body = ledger_body(body)?;
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let pool = state.require_pg_pool()?;
     let campaign = campaigns::create(pool, id, body.campaign)
@@ -218,8 +248,9 @@ pub async fn create(
 pub async fn replace(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<ReplaceCampaign>,
+    body: Result<Json<ReplaceCampaign>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
+    let body = ledger_body(body)?;
     if body.nodes_partial {
         return Err(AppError::bad_request(
             "summary view documents cannot be saved; GET /api/campaigns/{id} first",
@@ -761,7 +792,15 @@ mod tests {
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let app = app(pool.clone());
-        let node = |id: &str, status: &str, stage: &str| json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1});
+        let node = |id: &str, status: &str, stage: &str| {
+            let mut node =
+                json!({"id": id, "title": id, "status": status, "stage": stage, "round": 1});
+            if status == "blocked" {
+                node["wait"] = json!({"kind": "human", "ref": "approver decides"});
+                node["due_at"] = json!("2999-01-01T00:00:00Z");
+            }
+            node
+        };
         let mut current = node("current", "running", "리뷰 → 착지 승인 대기 -> → ");
         current["title"] = json!("Ready for landing");
         current["assignee"] = json!("worker");
