@@ -1,0 +1,5 @@
+session-lifecycle/CodexHerdrBootstrapFrontBefore.cfg	CodexHerdrBootstrapFront	NoFutileRedrive	PersonStarts
+session-lifecycle/CodexHerdrBootstrapFrontDesign.cfg	CodexHerdrBootstrapFront	-	-
+session-lifecycle/CodexHerdrBootstrapFrontMutKey.cfg	CodexHerdrBootstrapFront	NoFutileRedrive	-
+session-lifecycle/CodexHerdrBootstrapFrontMutPlaceFront.cfg	CodexHerdrBootstrapFront	-	PersonStarts
+session-lifecycle/CodexHerdrBootstrapFrontMutPrefer.cfg	CodexHerdrBootstrapFront	-	PersonStarts

@@ -22,6 +22,7 @@ mod decision_api;
 mod decisions;
 #[cfg(test)]
 mod decisions_tests;
+mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
 pub mod dispatches;
@@ -66,7 +67,6 @@ pub mod reviews;
 pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
-pub mod scheduled_messages;
 mod search;
 mod server_campaigns;
 pub(crate) mod session_activity;

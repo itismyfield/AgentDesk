@@ -185,7 +185,7 @@ async fn catch_up_live_entry(reserved: bool) {
         "AGENTDESK_CONFIG",
         &config,
     );
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         register_inject_runtime(&HealthRegistry::new(), &[channel.get()], Some(pool)).await;
@@ -386,7 +386,7 @@ async fn catch_up_live_entry(reserved: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn catch_up_reuse_keeps_foreign_merged_rich_and_disabled_heads_queued_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     for (offset, case) in [
         "foreign", "merged", "upload", "reply", "command", "backlog", "disabled",
@@ -506,7 +506,7 @@ async fn catch_up_mended_head_clears_pending_marker_without_another_paste_pg() {
     use std::io::Write;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(940_720_200_000_300);
     let message = MessageId::new(channel.get() + 100);

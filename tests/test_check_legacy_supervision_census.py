@@ -7,6 +7,7 @@ from unittest.mock import patch
 from pathlib import Path
 from scripts import check_legacy_supervision_census as guard
 from scripts.rust_lex import RustSource, StripState, strip_line
+from scripts.ci.script_check_registry import registry_text
 
 
 class SkipPromotionTests(unittest.TestCase):
@@ -458,6 +459,6 @@ class DormantCensusTests(unittest.TestCase):
         self.assertTrue(any('unclassified primitive file' in error for error in errors))
 
     def test_ci_wires_both_gate_and_self_tests(self):
-        code = Path('scripts/ci-script-checks.sh').read_text()
+        code = registry_text()
         self.assertIn('scripts/check_legacy_supervision_census.py', code)
         self.assertIn('tests.test_check_legacy_supervision_census', code)

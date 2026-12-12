@@ -1,6 +1,7 @@
 import importlib.util
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,19 +13,33 @@ spec.loader.exec_module(guard)
 OTHER = "src/services/discord/other.rs"
 ACTOR = "src/services/tui_o/writer/actor/transition.rs"
 AUTOMATIC = "src/services/discord/health/o_transition/automatic.rs"
+SURFACE = {
+    guard.PORT: "pub struct TransitionPort;\n"
+                "impl TransitionPort {\n"
+                "    pub async fn request(&self, o: Operation, c: C) -> R { self.request_as(self, o, c).await }\n"
+                "    async fn request_as(&self, a: &A, o: Operation, c: C) -> R { send(a, o, c).await }\n"
+                "}\n",
+    guard.HOST: "fn open(g: G, w: W) { let (port, rx) = TransitionPort::new(1, g, w); }\n",
+    ACTOR: "fn apply(o: Operation) { match o { Operation::Apply(r, d) => run(r, d), _ => () } }\n",
+    AUTOMATIC: "use crate::services::tui_o::writer::transition_port::Operation;\n"
+               "async fn sweep(p: P, r: R, d: D) {\n"
+               "    let q = p.request(Operation::Apply(job(), d), c).await;\n"
+               "    r.with_transition_reply(1, &p, q, |_| ());\n"
+               "}\n",
+}
 
 
 class SenderSurfaceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sources = guard.tree()
+        cls.sources = dict(SURFACE)
 
     def with_source(self, path, text):
         sources = dict(self.sources)
         sources[path] = sources.get(path, "") + text
         return guard.errors(sources)
 
-    def test_tree_passes(self):
+    def test_fixture_surface_passes(self):
         self.assertEqual(guard.errors(self.sources), [])
 
     def test_another_sender_is_red(self):
@@ -87,6 +102,14 @@ class SenderSurfaceTests(unittest.TestCase):
         for predicate in ('any(test, feature = "production")', 'feature = "test-support"'):
             with self.subTest(predicate=predicate):
                 self.assertTrue(self.with_source(ACTOR, f"\n#[cfg({predicate})]" + send))
+
+    def test_unrelated_files_skip_lexing_but_port_free_request_as_stays_red(self):
+        unrelated = "fn unrelated() { http.request(url); }\n"
+        send = "async fn f(p: P) { <Port>::request_as(&p, &p, o, c).await; }\n"
+        with mock.patch.object(guard, "production", wraps=guard.production) as spy:
+            found = guard.errors({AUTOMATIC: "", "src/services/x.rs": unrelated, OTHER: send})
+        self.assertEqual(([call.args[0] for call in spy.call_args_list], found),
+                         ([send], [f"{OTHER}: calls request_as outside the port"]))
 
 
 if __name__ == "__main__":

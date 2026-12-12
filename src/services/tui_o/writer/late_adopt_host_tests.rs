@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::config::Config;
+use crate::services::session_host;
 use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::sync::atomic::AtomicU64;
@@ -196,7 +197,7 @@ async fn late_claude_first_output_after_failed_first_session() {
                 (None, None),
             )
             .unwrap();
-            tc::host_marker::record_tmux_host_marker(&tmux);
+            session_host::record_tmux_host_marker(&tmux);
             launch
                 .finish_spawn(tc::spawn_markers::stamp_spawn_markers(&tmux, Some(&launch)))
                 .unwrap();

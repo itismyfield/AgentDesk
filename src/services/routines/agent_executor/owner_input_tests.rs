@@ -1,7 +1,7 @@
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::discord::health::health_port::owner_input::OwnerInput;
 use crate::services::discord::health::reserve_headless_agent_turn;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
-use crate::services::engine_runtime::health_port::owner_input::OwnerInput;
 use crate::services::routines::agent_executor::owner_hook_tests::{
     LEGACY_TEARDOWNS, OWNER, ReservedStart, STARTS,
 };
@@ -75,7 +75,7 @@ async fn scenario(retry: bool, fallback: bool) {
             agent_id: Some("primary".into()),
             fallback_agent_id: Some("fallback".into()),
             max_retries: Some(0),
-            script_ref: "accepted.js".into(),
+            script_ref: Some("accepted.js".into()),
             name: "accepted".into(),
             status: None,
             execution_strategy: "fresh".into(),
@@ -189,7 +189,7 @@ async fn custody_projection_cut_and_stale_completion_stay_on_the_same_ticket_pg(
             agent_id: Some("primary".into()),
             fallback_agent_id: None,
             max_retries: Some(3),
-            script_ref: "cut.js".into(),
+            script_ref: Some("cut.js".into()),
             name: "cut".into(),
             status: None,
             execution_strategy: "fresh".into(),

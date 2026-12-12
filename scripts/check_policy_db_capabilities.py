@@ -358,7 +358,12 @@ def method_alias_call_regex(alias: str) -> re.Pattern[str]:
 
 
 def newline_offsets(text: str) -> list[int]:
-    return [match.start() for match in re.finditer("\n", text)]
+    offsets: list[int] = []
+    offset = text.find("\n")
+    while offset >= 0:
+        offsets.append(offset)
+        offset = text.find("\n", offset + 1)
+    return offsets
 
 
 def callsite_from_match(
@@ -386,8 +391,8 @@ def scan_callsites(path: Path, repo_root: Path = REPO_ROOT) -> list[Callsite]:
     path = (repo_root / path).resolve() if not path.is_absolute() else path.resolve()
     text = path.read_text(encoding="utf-8")
     masked_text = mask_js_comments_and_strings(text)
-    rel_path = path.relative_to(repo_root).as_posix()
     newlines = newline_offsets(text)
+    rel_path = path.relative_to(repo_root).as_posix()
     callsites: list[Callsite] = []
     seen: set[tuple[int, int]] = set()
     for match in RAW_DB_CALL_RE.finditer(masked_text):

@@ -115,39 +115,58 @@ db:
             self.assertEqual(count, 2)
             self.assertEqual(self.run_checker(root, "--no-silent-growth"), 0)
 
-    def test_callsite_lines_do_not_recount_source_prefix_per_call(self):
-        source = """module.exports = {
-  // 한글 주석 ✓
-  onTick: function() {
-    var db = agentdesk.db;
-    const execute = agentdesk.db["execute"];
-    agentdesk.db.query("SELECT '줄 하나'");
-    db.query(
-      "SELECT ✓"
-    );
-    execute("DELETE FROM kv_meta WHERE key = ?", ["é"]);
-  }
-};
-"""
-        prefix_counts: list[tuple[int, int]] = []
+    def test_callsite_lines_scan_newlines_once_per_file(self):
+        class ScanCountingText(str):
+            scanned = 0
 
-        class PrefixCountingStr(str):
-            def count(self, sub, start=None, end=None):
-                if start == 0 and end:
-                    prefix_counts.append((start, end))
-                return super().count(sub, start, end)
+            def count(self, sub, start=0, end=None):
+                stop = len(self) if end is None else end
+                ScanCountingText.scanned += max(0, stop - start)
+                return str.count(self, sub, start, end)
 
+            def find(self, sub, start=0, end=None):
+                found = str.find(self, sub, start, end)
+                stop = (len(self) if end is None else end) if found < 0 else found + len(sub)
+                ScanCountingText.scanned += max(0, stop - start)
+                return found
+
+        filler = "".join(f'    var pad{i} = "한글 ✓ {i}";\n' for i in range(40))
+        source = (
+            "module.exports = {\n"
+            "  onTick: function() {\n"
+            "    var db = agentdesk.db;\n"
+            '    const run = agentdesk.db["execute"];\n'
+            + filler
+            + '    agentdesk.db.query("SELECT 1");\n'
+            + filler
+            + '    db["execute"]("DELETE FROM kv_meta WHERE key = ?", ["x"]);\n'
+            + filler
+            + '    run("UPDATE kv_meta SET value = 1");\n'
+            + filler
+            + "    db.query(\n      \"SELECT 2\"\n    );\n"
+            "  }\n"
+            "};\n"
+        )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             policy_path = self.write(root, "policies/example.js", source)
-            with mock.patch.object(Path, "read_text", return_value=PrefixCountingStr(source)):
+            original_read_text = Path.read_text
+
+            def counting_read_text(path, *args, **kwargs):
+                return ScanCountingText(original_read_text(path, *args, **kwargs))
+
+            with mock.patch.object(Path, "read_text", counting_read_text):
                 callsites = checker.scan_callsites(policy_path, root)
 
-        self.assertEqual(
-            [(callsite.line, callsite.op) for callsite in callsites],
-            [(6, "query"), (7, "query"), (10, "execute")],
-        )
-        self.assertEqual(prefix_counts, [])
+            self.assertEqual(
+                [(callsite.line, callsite.op) for callsite in callsites],
+                [(45, "query"), (86, "execute"), (127, "execute"), (168, "query")],
+            )
+            self.assertEqual(
+                checker.callsite_baseline(callsites),
+                (4, "sha256:691fd2c3ba92debf232d00db014ca9c20ed49efc04636e150212b586c53dd0f4"),
+            )
+            self.assertLessEqual(ScanCountingText.scanned, len(source))
 
     def test_legacy_baseline_counts_agentdesk_db_method_alias_callsites(self):
         with tempfile.TemporaryDirectory() as tmp:
