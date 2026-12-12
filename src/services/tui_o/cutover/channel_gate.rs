@@ -397,6 +397,8 @@ pub enum BodySite {
     TaskResponse,
     #[serde(rename = "W01g")]
     WatcherTaskResponse,
+    #[serde(rename = "W05")]
+    PlaceholderSuppression,
 }
 
 /// Observation remains separate from a Legacy send guard, including unclaimed transports.

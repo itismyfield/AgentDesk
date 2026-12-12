@@ -3,7 +3,9 @@ use std::sync::Arc;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
+use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::cutover::BodySite;
 
 use super::super::super::placeholder_cleanup::{
     PlaceholderCleanupOperation, PlaceholderCleanupOutcome, PlaceholderCleanupRecord,
@@ -555,11 +557,17 @@ async fn edit_placeholder_with_operation(
     source: &'static str,
 ) -> PlaceholderCleanupOutcome {
     rate_limit_wait(shared, channel_id).await;
-    let outcome =
-        match discord::http::edit_channel_message(http, channel_id, message_id, content).await {
-            Ok(_) => PlaceholderCleanupOutcome::Succeeded,
-            Err(error) => PlaceholderCleanupOutcome::failed(error.to_string()),
-        };
+    let outcome = match BodySource::inherited()
+        .observe(
+            BodySite::PlaceholderSuppression,
+            BodyOffer::body(!content.trim().is_empty()),
+            discord::http::edit_channel_message(http, channel_id, message_id, content),
+        )
+        .await
+    {
+        Ok(_) => PlaceholderCleanupOutcome::Succeeded,
+        Err(error) => PlaceholderCleanupOutcome::failed(error.to_string()),
+    };
     record_placeholder_cleanup(
         shared,
         provider,

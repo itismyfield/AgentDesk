@@ -347,7 +347,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "subagent_card.rs": ("SUBAGENT-CARD", "KEEP_NONBODY"),
     # Shared transport still called by the watcher and non-TUI delivery routes.
     "task_notification_delivery/response_chunks.rs": ("W21", "CUT_D"),
-    "tmux_placeholder_suppression/ops.rs": ("W05", "KEEP_NONBODY"),
+    "tmux_placeholder_suppression/ops.rs": ("W05", "KEEP_36"),
     "tmux_restart_handoff.rs": ("W34", "CUT_D"),
     "tmux_watcher.rs": ("W01,W03", "CUT_D", "tmux_watcher/terminal_direct_fallback.rs"),
     "tmux_watcher/no_result_exits.rs": ("1-A-notice", "KEEP_NONBODY"),
