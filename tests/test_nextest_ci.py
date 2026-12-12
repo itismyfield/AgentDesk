@@ -3215,14 +3215,11 @@ fn opaque() { run(&pick()); }
 
 class CensusEvidence(Fixture):
     def evidence_fixture(self, outcome="pass"):
-        raw = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())
-        names = set()
-        for group in ("probes", "transport_probes", "claim_probes"):
-            for index, row in enumerate(raw[group]):
-                if not row["verified_by"]:
-                    row["verified_by"] = [f"fixture::{group}_{index}"]
-                names.update(row["verified_by"])
-        self.write("scripts/tui_o_body_probes.json", raw)
+        manifest = (ROOT / "scripts/tui_o_body_probes.json").read_text()
+        raw = json.loads(manifest)
+        names = {name for group in ("probes", "transport_probes", "claim_probes")
+                 for row in raw[group] for name in row["verified_by"]}
+        self.write("scripts/tui_o_body_probes.json", manifest)
         shutil.copyfile(ROOT / "Cargo.lock", self.dir / "Cargo.lock")
         self.write(".gitignore", "*\n!Cargo.lock\n!.gitignore\n!scripts/\n!scripts/tui_o_body_probes.json\n")
         for argv in (["init", "-q"], ["add", "."], ["-c", "user.name=Evidence Test", "-c",

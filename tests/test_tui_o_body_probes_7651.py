@@ -39,12 +39,8 @@ class BodyProbeManifestTests(unittest.TestCase):
 
         fixture = json.loads((ROOT / "tests/fixtures/legacy_body_census_evidence.json").read_text())
         base = copy.deepcopy(data)
-        names = set()
-        for group in ("probes", "transport_probes", "claim_probes"):
-            for index, row in enumerate(base[group]):
-                if not row["verified_by"]:
-                    row["verified_by"] = [f"fixture::{group}_{index}"]
-                names.update(row["verified_by"])
+        names = {name for group in ("probes", "transport_probes", "claim_probes")
+                 for row in base[group] for name in row["verified_by"]}
         def edit(target, edits):
             for path, value in edits:
                 keys = path.lstrip("/").split("/")

@@ -254,6 +254,19 @@
       ],
       "coverage": false,
       "linked": false
+    },
+    {
+      "name": "unlinked_row",
+      "edits": [],
+      "missing": false,
+      "manifest_edits": [
+        [
+          "/probes/0/verified_by",
+          []
+        ]
+      ],
+      "coverage": false,
+      "linked": false
     }
   ]
 }

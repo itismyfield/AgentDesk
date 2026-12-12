@@ -279,14 +279,10 @@ fn manifest_coverage_and_hash_follow_the_same_embedded_bytes() {
         "../../../tests/fixtures/legacy_body_census_evidence.json"
     ))
     .unwrap();
-    let mut base: Value = serde_json::from_str(raw).unwrap();
+    let base: Value = serde_json::from_str(raw).unwrap();
     let mut names = std::collections::BTreeSet::new();
     for group in ["probes", "transport_probes", "claim_probes"] {
-        for (index, row) in base[group].as_array_mut().unwrap().iter_mut().enumerate() {
-            // These synthetic IDs exercise the verifier, never certify production probes.
-            if row["verified_by"].as_array().unwrap().is_empty() {
-                row["verified_by"] = json!([format!("fixture::{group}_{index}")]);
-            }
+        for row in base[group].as_array().unwrap() {
             for id in row["verified_by"].as_array().unwrap() {
                 names.insert(id.as_str().unwrap().to_owned());
             }
