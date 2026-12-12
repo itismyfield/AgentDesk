@@ -34,7 +34,7 @@ fn transaction_statements_never_discard_their_result() {
     );
 }
 
-fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
+pub(super) fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read source dir") {
         let path = entry.expect("source dir entry").path();
         if path.is_dir() {
@@ -46,7 +46,7 @@ fn collect_rs_files(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 /// Whole-file test modules by naming convention; inline `#[cfg(test)]` code is blanked instead.
-fn is_test_file(path: &Path) -> bool {
+pub(super) fn is_test_file(path: &Path) -> bool {
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
@@ -63,7 +63,7 @@ fn is_test_file(path: &Path) -> bool {
 
 /// Blanks `#[cfg(test)]` items (rustfmt layout: a braced item closes at its own indent) and
 /// keeps line numbers.
-fn production_text(text: &str) -> String {
+pub(super) fn production_text(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let indent = |line: &str| line.len() - line.trim_start().len();
     let mut keep = vec![true; lines.len()];

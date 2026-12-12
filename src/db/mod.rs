@@ -46,6 +46,8 @@ pub mod prompt_manifests;
 pub use adk_store::provider_session_prompts;
 pub mod relay_dead_letter;
 pub mod replay_disposition;
+#[cfg(test)]
+mod rust_sql_schema_pg_tests;
 pub mod scheduled_messages;
 pub mod search;
 pub mod server_campaigns;
