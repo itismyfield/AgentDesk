@@ -1,6 +1,7 @@
 //! The judgment's inputs as the actor holds them: its cursors and readers, what it owes, the
 //! stored rotation, the pane's current execution, and the probes a job took so far.
 
+use crate::services::session_host::{TmuxSourceAuthority, try_with_tmux_source_authority};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "codex_history.rs"]
 mod codex_history;
@@ -162,7 +163,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         context: &Context,
         gate: &OwnershipGate,
         probes: &BTreeMap<String, Probe>,
-        authority: Option<&crate::services::tmux_common::TmuxSourceAuthority<'_>>,
+        authority: Option<&TmuxSourceAuthority<'_>>,
         prepared_legacy: Option<LegacyHops>,
     ) -> Result<(Snapshot, Common), String> {
         #[cfg(any(test, feature = "test-support"))]
@@ -373,14 +374,14 @@ pub fn force_execution_for_tests(read: Execution) -> impl Drop {
 fn codex_read(
     channel: u64,
     context: &Context,
-    authority: Option<&crate::services::tmux_common::TmuxSourceAuthority<'_>>,
+    authority: Option<&TmuxSourceAuthority<'_>>,
 ) -> CodexObservation {
     let read = || {
         let observer = context
             .codex
             .as_ref()
             .ok_or("Codex context observer unavailable")?;
-        let observe = |authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>| {
+        let observe = |authority: &TmuxSourceAuthority<'_>| {
             if authority.session() != context.tmux {
                 return Err("Codex source authority belongs to another pane".to_owned());
             }
@@ -395,10 +396,8 @@ fn codex_read(
         };
         match authority {
             Some(authority) => observe(authority),
-            None => {
-                crate::services::tmux_common::try_with_tmux_source_authority(&context.tmux, observe)
-                    .ok_or("Codex source authority busy")?
-            }
+            None => try_with_tmux_source_authority(&context.tmux, observe)
+                .ok_or("Codex source authority busy")?,
         }
     };
     read().unwrap_or_else(CodexObservation::Unknown)

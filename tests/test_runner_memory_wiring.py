@@ -61,9 +61,8 @@ class RunnerMemoryWiring(unittest.TestCase):
         for name in (NAMES[0], *NAMES[-2:]):
             self.assertEqual(names.count(name), 1)
         for label, begin, end in zip(phases, begins, ends):
-            first = "Protect writer gate aggregate wiring (#5308)" if workflow == "ci-pr.yml" and job_id == "scripts" else label
             last = "Production PR cap" if workflow == "ci-pr.yml" and job_id == "scripts" else label
-            self.assertEqual(begin + 1, names.index(first))
+            self.assertEqual(begin + 1, names.index(label))
             self.assertEqual(end - 1, names.index(last))
             build = steps[names.index(label)]
             self.assertNotIn("continue-on-error", build)

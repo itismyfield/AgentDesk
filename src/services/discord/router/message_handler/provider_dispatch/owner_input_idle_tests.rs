@@ -3,6 +3,7 @@
 use super::super::root_recovery_probe::{SETTLEMENT_PROBES, SettlementProbe};
 use super::*;
 use crate::services::agent_protocol::StreamMessage;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtime_binding};
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -1518,7 +1519,7 @@ impl AttachedOwner {
             .unwrap()
             .join("runtime/binding_contexts/claude")
             .join(format!("{}.json", self.rig.nonce));
-        let script = crate::services::tmux_common::session_temp_path(
+        let script = session_host::session_temp_path(
             &self.rig.name,
             crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
         );
@@ -1707,7 +1708,7 @@ fn pending_observer_becomes_readable(via_hook: bool) {
     let (session, path) = owner.launch_source();
     let command_session = if via_hook {
         let command = uuid::Uuid::new_v4().to_string();
-        let script = crate::services::tmux_common::session_temp_path(
+        let script = session_host::session_temp_path(
             &owner.rig.name,
             crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
         );

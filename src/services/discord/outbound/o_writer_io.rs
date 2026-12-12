@@ -155,6 +155,39 @@ impl DiscordPort for GatewayPort {
         self.bot_id
     }
 
+    fn edit_tool_card(
+        &self,
+        channel: u64,
+        message: u64,
+        content: String,
+        original: String,
+        origin: Option<
+            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
+        >,
+    ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        let http = Arc::clone(&self.http);
+        let request = async move {
+            let edit = serenity::EditMessage::new()
+                .content(content)
+                .allowed_mentions(serenity::CreateAllowedMentions::new());
+            match crate::services::discord::http::dispatch_channel_edit(
+                &http,
+                ChannelId::new(channel),
+                MessageId::new(message),
+                edit,
+            )
+            .await
+            {
+                Ok(message) => PostOutcome::Created(seen(message)),
+                Err(error) => refusal(http_status(&error)).map_or_else(
+                    || PostOutcome::Uncertain(error.to_string()),
+                    PostOutcome::Refused,
+                ),
+            }
+        };
+        owner_guarded(self.owner.clone(), channel, original, origin, request)
+    }
+
     fn post(
         &self,
         channel: u64,

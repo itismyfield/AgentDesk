@@ -19,7 +19,7 @@
 | D07 | 지움 | `src/services/discord/turn_bridge/stream_tick/output.rs:71–99,299–322,341`, `src/services/discord/turn_bridge/stream_tick/rollover_guard.rs:24–82`, `src/services/discord/turn_bridge/stream_loop/types.rs:85–121` | W14 및 W10e의 TUI preview·rollover·direct body 쓰기. |
 | D08 | 지움 | `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:441,649,779–805,909–925`, `src/services/discord/turn_bridge/terminal_controller_cutover.rs:274–290,414–438,558`, `src/services/discord/turn_bridge/terminal_delivery.rs:163–182`, `src/services/discord/tui_prompt_relay/bridge_gateway.rs:3` | W10 short/controller/long/new-chunks의 TUI 본문만. O 결과·queue/dispatch completion 유지. |
 | D09 | 지움 | `src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:238–269,353–378`, `src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs:575–614` | W11/W13 TUI partial·foreign fallback 본문. 취소·목적지 판정과 비본문 유지. |
-| D10 | 지움 | `src/services/discord/session_relay_sink.rs:619–710`, `src/services/discord/session_relay_sink/journal.rs:95–119`, `src/services/discord/session_relay_sink/short_controller.rs:84–111`, `src/services/discord/session_relay_sink/task_notification_context.rs:343–370,474–498`, `src/services/discord/task_notification_delivery/response_chunks.rs:132–153,330–351` | W20/W21의 TUI 본문 생성·수정·task fallback만. 범위/영수증 소비, 비TUI delivery 유지. |
+| D10 | 지움 | `src/services/discord/session_relay_sink.rs:619–710`, `src/services/discord/session_relay_sink/journal.rs:14–48`, `src/services/discord/session_relay_sink/short_controller.rs:84–111`, `src/services/discord/session_relay_sink/task_notification_context.rs:343–370,474–498`, `src/services/discord/task_notification_delivery/response_chunks.rs:132–153,330–351` | W20/W21의 TUI 본문 생성·수정·task fallback만. 범위/영수증 소비, 비TUI delivery 유지. |
 | D11 | 지움 | `src/services/discord/tui_prompt_relay/source_tick.rs`의 `codex_source_phase`, `src/services/discord/watchers/lifecycle/restore_retry.rs`의 `after_rehydration` (삭제됨) | Codex 재수화 뒤 legacy watcher retry와 완료 표식을 삭제했다. 확인된 소스는 기존 입력 큐를 깨운다. `restore.rs`의 부팅 `restore_tmux_watchers`와 그 안의 `DeadSessionCleanup` 호출을 유지한다. |
 | D12 | 지움 | `src/services/discord/router/message_handler/intake_turn.rs:2020`, `src/services/discord/router/message_handler/watchdog.rs:128–167,204–241,300–407` | ingress·paused watcher 복구 중 본문 릴레이 생성만. 인계/정지/held wake 유지. |
 | D13 | 지움 | `src/services/discord/turn_bridge/runtime_handoff_loop.rs:520–553`, `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs`의 `handle_watcher_runtime_handoff` | 라이브 handoff에서 legacy 출력 watcher 재생성만. standby와 공유 사용자 세션 인계는 S16. |
@@ -180,6 +180,31 @@ stateDiagram-v2
 | 생존 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:597` | 같은 watcher 종료 통지 |
 | 결과 없이 빠져나갈 때 감지한 종료 `src/services/discord/tmux_watcher/no_result_exits.rs:574` | 같은 watcher 종료 통지 |
 | 공용 종료 통지 이후 `src/services/discord/tmux_restart_handoff.rs:500` | 행이 있으면 `src/services/discord/tmux_restart_handoff.rs:588`에서 편집 진입. 행이 없고 mailbox가 유휴면 기존 대기열 wake. |
+
+### D13 라이브 RuntimeReady 전이
+
+`I7651RestartD13Before`와 `I7651RestartD13After`는 라이브 Claude·Codex TUI 턴의 `RuntimeReady → 종료 영수증 → 대기열 진행`을 더한다. `RuntimeReady`는 기존 실행·새 실행·후속 턴의 행 재소유(stamp 거절)를 고르고, 시작 직후 종료로 `RuntimeReady` 없이 끝나는 경우와 재부팅으로 끊기는 경우도 포함한다. 대기열 drive는 이 영수증이 정산된 뒤에만 움직인다. 수정 전 소유 stamp는 출력 watcher를 claim해 영수증을 watcher가 쥐고, watcher는 본문 뒤에서 재개할 수 있어 종료가 보장되지 않는다. 수정 후 stamp는 locator만 기록하고 bridge가 영수증을 정산한다.
+
+| 설정 | `NoLiveRuntimeWatcher` | `LiveReceiptEventuallySettled` | `NoticeAtMostOnce` | `NoInputLoss` | `NextInputEventuallyProcessed` |
+|---|---|---|---|---|---|
+| 수정 전 (`I7651RestartD13Before`) | **RED** | **RED** | GREEN | GREEN | **RED** |
+| 수정 후 (`I7651RestartD13After`) | **GREEN** | **GREEN** | GREEN | GREEN | **GREEN** |
+
+| 전이 | 코드 좌표 |
+|---|---|
+| `LiveRuntimeReady` | stream loop 수신 `src/services/discord/turn_bridge/stream_loop.rs:676`. Claude·Codex·ProcessBackend는 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:605`에서 `RuntimeLocator`로 바뀌고 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:637`에서 `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:188`의 guarded stamp만 한다. 재소유 행은 같은 stamp가 거절하고 행·watcher를 건드리지 않는다. wrapper만 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:559`에서 기존 watcher 인계를 유지한다. |
+| `LiveEndsBeforeReady` | Herdr Claude 미확인 종료는 `RuntimeReady`를 보내지 않는다 `src/services/claude/herdr_turn/first_input.rs:666`. Codex는 `Completed`가 아니면 보내지 않는다 `src/services/codex/herdr_turn.rs:862`. |
+| `BridgeSettlesReceipt` | watcher 위임 판정 `src/services/discord/turn_bridge/post_loop_finalize.rs:389`가 거짓이 되어 bridge가 종료 전달을 소유하고, `src/services/discord/turn_bridge/completion_postlude.rs` `run_completion_postlude`에서 `src/services/discord/turn_bridge/finalize_epilogue.rs:44`가 대기 턴 하나를 진행한다. |
+| `WatcherSettlesReceipt` | 수정 전에만 도달. 지운 watcher claim·spawn은 `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs`의 wrapper 경로로만 남는다. |
+| `Reboot` | 끊긴 턴은 기존 `RecoverNotice`·`Queue` 전이로 간다. |
+
+| 진입점 | `RuntimeReady` 생산 | 합류 |
+|---|---|---|
+| Discord | `src/services/discord/router/message_handler/intake_turn.rs:2128` | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:605`. |
+| HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 provider 생산자와 같은 합류. |
+| 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 생산자와 같은 합류. |
+| 직접 TUI | bridge와 `RuntimeReady`가 없다. 본문은 tui_o가 맡는다. | 해당 없음. |
+| 부팅 | `src/services/discord/recovery_engine/restore_inflight.rs:2292`의 복원 bridge, 생산 `src/services/discord/recovery_engine/restore_inflight.rs:2423` | 같은 합류. 복원된 TUI 턴도 watcher 없이 bridge가 정산한다. 부팅 watcher 복원 자체는 범위 밖. |
 
 ### W35 확정 완료 행
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_host;
 
 fn lease(channel_id: ChannelId, tmux: &str) -> ExternalInputRelayLease {
     let lease = ExternalInputRelayLease {
@@ -26,7 +27,7 @@ async fn the_idle_tail_reads_a_session_dead_only_through_its_tmux_host() {
         fake.mark_missing();
         let channel = ChannelId::new(940_000_000_005_340 + n as u64);
         if let Some(body) = marker {
-            let path = crate::services::tmux_common::session_temp_path(&tmux, "host_kind");
+            let path = session_host::session_temp_path(&tmux, "host_kind");
             std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
             std::fs::write(path, body).unwrap();
         }

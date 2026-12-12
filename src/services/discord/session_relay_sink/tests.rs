@@ -3,6 +3,7 @@ use super::*;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::cluster::session_matcher::{MatchedChannel, expected_rollout_path_for};
 use crate::services::discord::inflight::RelayOwnerKind;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{ExternalInputRelayLease, ExternalInputRelayOwner};
 
 mod idle_replace_tests;
@@ -889,7 +890,7 @@ fn idle_range_commit_requires_current_generation_and_persists_frontier() {
     let session = ProviderKind::Claude.build_tmux_session_name(&channel.get().to_string());
     let output_path =
         crate::services::cluster::session_matcher::expected_rollout_path_for(&session);
-    let generation_path = crate::services::tmux_common::session_temp_path(&session, "generation");
+    let generation_path = session_host::session_temp_path(&session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&output_path).parent().unwrap())
         .expect("output dir");
     std::fs::write(&output_path, vec![b'x'; 256]).expect("output file");
@@ -1099,7 +1100,7 @@ fn cutover_short_replace_production_path_advance_is_fresh_identity_gated() {
     // A real ordered [start,end) so the cut-over guard-skip applies and the
     // controller acquires the SINGLE lease.
     let (start, end) = (0u64, 256u64);
-    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let generation_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
     std::fs::write(&generation_path, b"1").unwrap();
     let mut delivery =
@@ -1255,7 +1256,7 @@ fn sink_short_controller_post_reset_is_landed_stale_without_replacement_poison_4
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(80_414_911);
     let session = "AgentDesk-claude-sink-short-4911";
-    let generation_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let generation_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
     std::fs::write(&generation_path, b"source-a").unwrap();
     let generation = dr::current_generation_mtime_ns(session);
@@ -1413,8 +1414,7 @@ fn sink_long_and_legacy_short_post_reset_keep_replacement_authority_4911() {
             let provider = ProviderKind::Claude;
             let channel = ChannelId::new(8_041_492_000 + index);
             let session = format!("AgentDesk-claude-{path_name}-4911");
-            let generation_path =
-                crate::services::tmux_common::session_temp_path(&session, "generation");
+            let generation_path = session_host::session_temp_path(&session, "generation");
             std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap())
                 .unwrap();
             std::fs::write(&generation_path, b"same-generation").unwrap();
@@ -1558,7 +1558,7 @@ fn session_sink_short_replace_raw_body_fingerprint_refuses_watcher_rerelay_4081(
         "the regression pin needs formatted/raw divergence"
     );
 
-    let gen_path = crate::services::tmux_common::session_temp_path(session, "generation");
+    let gen_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&gen_path).parent().unwrap())
         .expect("generation dir");
     std::fs::write(&gen_path, b"1").expect("generation file");
@@ -2884,7 +2884,7 @@ async fn dc1_isolated_scanner_child() {
         "generation" => {
             std::fs::write(&path, payload).unwrap();
             assert_eq!(dc1_tick().await[&name].0, 0);
-            let marker = crate::services::tmux_common::session_temp_path(&name, "generation");
+            let marker = session_host::session_temp_path(&name, "generation");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             for (i, present) in [true, false, true, true].into_iter().enumerate() {
                 if present {
@@ -2915,7 +2915,7 @@ async fn dc1_isolated_scanner_child() {
             assert_eq!(dc1_tick().await[&name].0, 1);
         }
         "durable" => {
-            let marker = crate::services::tmux_common::session_temp_path(&name, "generation");
+            let marker = session_host::session_temp_path(&name, "generation");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "generation").unwrap();
             let generation = dr::current_generation_mtime_ns(&name);
