@@ -1,5 +1,3 @@
-//! Native collision candidates, kept apart from live slot accounting: returning a slot after a
-//! local submit never releases a candidate; only a native event or an exact abandon does.
 use super::*;
 
 /// Passive state of a registration the queue proved was never sent; it can own no native row.
@@ -56,13 +54,15 @@ fn rival(
     live.chain(planned)
         .chain(passive)
         .any(|(owner, other, status)| {
-            if status == ABANDONED || skip(owner) {
+            if status == ABANDONED
+                || skip(owner)
+                || owner.is_some_and(|r| r.native_settlement.as_ref().is_some_and(|s| s.not_sent()))
+            {
                 return false;
             }
             let Some(other) = other else {
                 return owner.is_some_and(&planned_rival);
             };
-            // Only legacy rows the old writer settled count as natively seen without an event.
             let unconfirmed = status != "settled" || owner.is_some();
             let native = other
                 .events
