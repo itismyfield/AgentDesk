@@ -16,6 +16,7 @@ COMMON_INPUTS = (
     "scripts/ci-script-checks.sh",
     "scripts/ci/checks.d/**",
     "scripts/ci/script_check_inputs.py",
+    "scripts/ci/script_check_gate.py",
     "scripts/ci/script_check_timing.sh",
     "tests/test_script_check_inputs.py",
     ".github/workflows/**",
@@ -195,6 +196,23 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
         all_inputs = COMMON_INPUTS + inputs
         if not any(fnmatchcase(path, pattern) for path in paths for pattern in all_inputs):
             skipped[title] = all_inputs
+    return skipped
+
+
+GATE_EXCLUSIONS: dict[str, str] = {}
+
+
+def gate_skips(env: Mapping[str, str], root: Path) -> set[str]:
+    import yaml
+
+    skipped = set(skipped_checks(env))
+    paths = changed_files(env)
+    if paths:
+        jobs = yaml.safe_load((root / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        step = next(step for step in jobs["changes"]["steps"] if step.get("id") == "filter")
+        patterns = yaml.safe_load(step["with"]["filters"])["dashboard"]
+        if not any(fnmatchcase(path, pattern) for path in paths for pattern in patterns):
+            skipped.add("dashboard build/test")
     return skipped
 
 

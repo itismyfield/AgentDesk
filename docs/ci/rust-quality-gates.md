@@ -18,6 +18,14 @@ repository is already clippy-clean.
   --features adk-base/test-support -- -D warnings`. Required CI uses the staged
   command.
 
+Run `./scripts/ci-script-checks.sh --gate` on a committed head with
+`TEST_LANE_BASELINE_REF=<base>`, `GFP_EVENT_NAME=pull_request`,
+`SCRIPT_CHECK_CHANGES_RESULT=success` and `SCRIPT_CHECK_CHANGED_FILES` set to a
+JSON array of changed paths. It checks a temporary merge worktree, selects from
+all CI shards by input and ends with `GATE_OK` or `FAILED_CHECKS:` and the
+failed titles. Register checks once with `run_check` in `scripts/ci/checks.d/`.
+Do not maintain a separate gate checklist.
+
 ## Current Staging
 
 The root `Cargo.toml` defines eleven denies in `[workspace.lints.clippy]`.

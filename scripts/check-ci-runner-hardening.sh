@@ -42,7 +42,8 @@ verify_helper_hash() {
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb a81e3f63259629470eca8e08ece8fcc6d043ef3eb55f8c38b429717dc267f858 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 1a7dd3b804f07cd25d4653ab26e3690ed0498f689453a03c0a6b756d956744bb || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 18ef2f7a8133c42aaa47a3dd0d0edf4e6ad08de5583be2f7040d99aca4d4c763 || exit 1
+verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb b5967588627a80bd942d4d97a4149e8c4ef0dec0fedf00bbb1af9c20a7975aa7 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1
@@ -152,7 +153,7 @@ targets.each do |path, jobs_with_memory|
       begin_step = begin_step.merge("if" => build_if) if build_if
       expected.concat([begin_step, specs.fetch("End runner memory step")])
       index = steps.index(begin_step)
-      span_names = path == pr_path && job_id == "scripts" ? [label, "Production PR cap"] : [label]
+      span_names = [label]
       span = index && steps[index + 1, span_names.length]
       unless span && span.map { |step| step["name"] } == span_names && steps[index + span_names.length + 1] == specs.fetch("End runner memory step")
         errors << "#{path}: job #{job_id} runner memory boundaries must surround exactly #{span_names.inspect}"
@@ -564,7 +565,7 @@ script_check_execution = effective_execution(
 )
 expected_script_check_execution = {
   "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-  "protected_step_inventory" => {"protected_indices" => [11]},
+  "protected_step_inventory" => {"protected_indices" => [10]},
   "shell_candidates" => {
     "step" => "bash",
     "job_defaults" => nil,
@@ -590,6 +591,7 @@ expected_script_check_execution = {
     "GFP_BASE_SHA" => "${{ github.event.pull_request.base.sha }}",
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
+    "PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}",
     "SCRIPT_CHECK_SHARD" => "cargo",
     "SCRIPT_CHECK_CHANGES_RESULT" => PrNextestWiring::FULL_SCRIPT_SELECTOR,
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
@@ -609,6 +611,7 @@ expected_script_check_execution = {
     "GFP_BASE_SHA" => "${{ github.event.pull_request.base.sha }}",
     "GFP_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",
     "TEST_LANE_BASELINE_REF" => "HEAD^1",
+    "PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}",
     "SCRIPT_CHECK_SHARD" => "cargo",
     "SCRIPT_CHECK_CHANGES_RESULT" => PrNextestWiring::FULL_SCRIPT_SELECTOR,
     "SCRIPT_CHECK_CHANGED_FILES" => "${{ needs.changes.outputs.script_check_files }}",
@@ -618,19 +621,13 @@ expected_script_check_execution = {
   ),
 }
 unless script_check_execution["protected_step_inventory"] == expected_script_check_execution["protected_step_inventory"]
-  warn "#{path}: Script checks protected step inventory changed; expected index [11], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
+  warn "#{path}: Script checks protected step inventory changed; expected index [10], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
   exit 1
 end
 unless execution_contract(script_check_execution, expected_script_check_execution)
   expected = JSON.generate(canonical_yaml(expected_script_check_execution))
   found = JSON.generate(canonical_yaml(script_check_execution))
   warn "#{path}: Script checks aggregate effective execution changed; expected #{expected}; found #{found}"
-  exit 1
-end
-expected_cap = {"name" => "Production PR cap", "shell" => "bash", "run" => "bash scripts/pr_cap_check.sh", "env" => {"PR_CAP_CI" => "1", "PR_CAP_MODE" => "${{ vars.PR_CAP_MODE || 'enforce' }}", "BASH_ENV" => "/dev/null"}}
-cap_steps = Array(script_checks_job["steps"]).select { |step| step.is_a?(Hash) && step["name"] == "Production PR cap" }
-unless cap_steps == [expected_cap] && Array(script_checks_job["steps"]).index(expected_cap) == script_check_step_index + 1
-  warn "#{path}: production PR cap must retain its unconditional exact post-aggregate execution"
   exit 1
 end
 evidence_steps = Array(script_checks_job["steps"]).select { |step| step.is_a?(Hash) && step["name"] == "Upload giant-file progress evidence" }
@@ -642,7 +639,7 @@ end
 script_check_shard_jobs.each do |job_id, shard|
   next if job_id == "scripts"
 
-  expected_shard_step_env = expected_script_check_execution["step_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
+  expected_shard_step_env = expected_script_check_execution["step_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG PR_CAP_MODE].include?(key) }.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
   shard_timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
   expected_raw_shard_job = {
     "name" => "Script checks runner (#{shard})",
@@ -668,7 +665,7 @@ script_check_shard_jobs.each do |job_id, shard|
   expected_shard_execution = expected_script_check_execution.reject { |key, _| key == "protected_step_inventory" }
   expected_shard_execution = expected_shard_execution.merge(
     "step_env" => expected_shard_step_env,
-    "effective_env" => expected_shard_execution["effective_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }.merge(expected_shard_step_env),
+    "effective_env" => expected_shard_execution["effective_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG PR_CAP_MODE].include?(key) }.merge(expected_shard_step_env),
   )
   unless canonical_yaml(shard_execution) == canonical_yaml(expected_shard_execution)
     expected = JSON.generate(canonical_yaml(expected_shard_execution))

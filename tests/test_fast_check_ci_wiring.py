@@ -398,16 +398,21 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_large_file_guard_uses_nul_delimited_tracked_paths(self) -> None:
-        scripts_job = job_block(PR_WORKFLOW.read_text(encoding="utf-8"), "scripts")
-        guard = scripts_job.split("- name: Large file guard", 1)[1].split(
-            "- name: Install shellcheck", 1
-        )[0]
+        from tests.test_ci_script_checks_registry import runner_root, run_runner
 
-        self.assertIn("shell: bash", guard)
-        self.assertIn("while IFS= read -r -d '' path; do", guard)
-        self.assertIn("done < <(git ls-files -z)", guard)
-        self.assertNotIn("while IFS= read -r path; do", guard)
-        self.assertNotIn("done < <(git ls-files)\n", guard)
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            block = "0005-large-file-guard.sh"
+            (runner_root(root) / block).write_bytes((REPO_ROOT / "scripts/ci/checks.d" / block).read_bytes())
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            path = root / "space and\nnewline"
+            for size, expected in ((10 * 1024 * 1024, 0), (10 * 1024 * 1024 + 1, 1)):
+                path.write_bytes(b"a" * size)
+                subprocess.run(["git", "add", "."], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                "commit", "-qm", str(size)], cwd=root, check=True)
+                result = run_runner(root, "--check", "Large file guard")
+                self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_verified_skip_is_shared_by_independent_rust_jobs_and_mirrors(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -1184,6 +1189,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "GFP_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                 "GFP_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
                 "TEST_LANE_BASELINE_REF": "HEAD^1",
+                "PR_CAP_MODE": "${{ vars.PR_CAP_MODE || 'enforce' }}",
                 "SCRIPT_CHECK_SHARD": "cargo",
                 "SCRIPT_CHECK_CHANGES_RESULT": "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}",
                 "SCRIPT_CHECK_CHANGED_FILES": "${{ needs.changes.outputs.script_check_files }}",
@@ -1355,7 +1361,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected index [11]",
+                    "protected step inventory changed; expected index [10]",
                     result.stderr,
                 )
 
@@ -1636,12 +1642,12 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if code:
                     self.assertIn("content hash mismatch", result.stdout + result.stderr)
 
-    def test_warning_ceiling_and_cap_adjacency_reject_bypass(self) -> None:
+    def test_warning_ceiling_and_cap_mode_reject_bypass(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         command = 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref '
         variants = (
-            (workflow.replace("      - name: Production PR cap\n", '      - run: echo PR_CAP_CI=0 >> "$GITHUB_ENV"\n\n      - name: Production PR cap\n', 1), main, "production PR cap"),
+            (workflow.replace("          SCRIPT_CHECK_SHARD: cargo", "          SCRIPT_CHECK_SHARD: cargo\n          PR_CAP_CI: '0'", 1), main, "aggregate effective execution changed"),
             (workflow.replace(command + '"$CLIPPY_BASE_REF"', 'true', 1), main, "PR warning ceiling"),
             (workflow, main.replace(command + "HEAD^1", "true", 1), "main Clippy observation"),
         )
@@ -2186,7 +2192,9 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / "scripts/required-check-mirror.sh").write_text(
                 helper, encoding="utf-8"
             )
-            (root / "scripts/ci").mkdir()
+            (root / "scripts/ci/checks.d").mkdir(parents=True)
+            cap = "scripts/ci/checks.d/0970-production-pr-cap.sh"
+            (root / cap).write_bytes((REPO_ROOT / cap).read_bytes())
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
                            "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh"):
@@ -2327,7 +2335,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_rejection_catalog_pr_aggregate(self) -> None:
         scripts = "scripts"
         aggregate = "Run script checks"
-        cap = "Production PR cap"
         evidence = "Upload giant-file progress evidence"
         cases = (
             (scripts, aggregate, None, "", 'must retain exactly one "Run script checks" step'),
@@ -2335,7 +2342,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
             (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
-            (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
+            (scripts, aggregate, "vars.PR_CAP_MODE || 'enforce'", "'off'", "aggregate effective execution changed"),
             (scripts, evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
             ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
             # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.

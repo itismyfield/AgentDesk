@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
+from scripts.ci.script_check_inputs import GATE_EXCLUSIONS
 from scripts.ci.script_check_registry import registry_text
 
 
@@ -48,6 +52,96 @@ end''',
 
 
 class WriterGateCiWiringTests(unittest.TestCase):
+    def test_required_jobs_reject_inline_script_checks(self) -> None:
+        jobs = yaml.safe_load((REPO_ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+
+        def outside_registry():
+            plumbing = re.compile(
+                r"^(?:bash scripts/ci/(?:runner-memory|preinstalled-tool|nextest-base-diff|nextest-pr-worker)\.sh "
+                r"|(?:timeout 45s )?python3 scripts/ci/(?:comment_only_gate|reuse_pr_sweep|nextest_ci|lib-test-artifact)\.py\b"
+                r"|mapfile -t timings < <\(bash scripts/ci/nextest-timings\.sh "
+                r"|python3? scripts/ci/rust_test_sources\.py compare |python3 scripts/check_relay_authority_contract\.py --nextest-list "
+                r"|python3 scripts/run_test_lane\.py |python3 scripts/relay_mutation_wiring_digest\.py$"
+                r"|python3 -c 'import yaml' |python3 -m pip install |bash scripts/run_relay_authority_mutations\.sh$"
+                r"|\./scripts/ci/(?:postgres-service|run-writer-namespace-windows-targets)\.sh\b)"
+            )
+            required = set(jobs["required_contexts"]["needs"])
+            for job in list(required):
+                needs = jobs[job].get("needs", [])
+                required.update([needs] if isinstance(needs, str) else needs)
+            for job in required - {"lint"}:
+                for step in jobs[job]["steps"]:
+                    run = step.get("run", "").strip()
+                    if not run or re.fullmatch(r'\./scripts/ci-script-checks\.sh(?: --check "[^"]+")?', run):
+                        continue
+                    for line in run.splitlines():
+                        command = line.strip().removeprefix("env -u AGENTDESK_ROOT_DIR ")
+                        if re.search(r"\b(?:python[0-9.]*|bash)\b|\S+\.sh\b", command) and not plumbing.match(command):
+                            yield job, command
+                    if job.startswith("scripts") and not plumbing.match(run) and "apt-get install" not in run:
+                        yield job, step.get("name")
+                    elif step.get("shell", "").startswith(("bash", "python")) and not any(
+                        plumbing.match(line.strip()) for line in run.splitlines()
+                    ) and not run.startswith(("deferred=false", "single_wave=0", "printf 'RUSTC_WRAPPER=",
+                                              "cargo ", 'version="$(docker exec ', "{\n", "sccache ")):
+                        yield job, step.get("name")
+
+        self.assertEqual(list(outside_registry()), [])
+        for job, command in (("scripts", "bash scripts/guard.sh"), ("dashboard", "python3 -m unittest tests.extra")):
+            jobs[job]["steps"].append({"run": command})
+            self.assertIn((job, command), list(outside_registry()))
+            jobs[job]["steps"].pop()
+
+    def test_gate_inventory_matches_all_ci_shards(self) -> None:
+        from tests.test_ci_script_checks_registry import listed, run_runner
+
+        gate = run_runner(REPO_ROOT, "--gate", SCRIPT_CHECK_LIST="1", SCRIPT_CHECK_SHARD="guards")
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        self.assertEqual(GATE_EXCLUSIONS, {})
+        expected = [(shard, title) for shard, title in listed(REPO_ROOT) if title not in GATE_EXCLUSIONS]
+        self.assertEqual([tuple(row.split("\t", 1)) for row in gate.stdout.splitlines()], expected)
+
+    def test_gate_checks_merge_and_reports_all_failures_after_input_selection(self) -> None:
+        from tests.test_ci_script_checks_registry import runner_root, run_runner
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            checks = runner_root(root)
+            for rel in ("scripts/ci/script_check_gate.py", ".github/workflows/ci-pr.yml"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes((REPO_ROOT / rel).read_bytes())
+            (checks / "0010-parents.sh").write_text(
+                'if run_check guards "merge candidate"; then\n'
+                'test "$(git rev-parse HEAD^1)" = "$TEST_LANE_BASELINE_REF"\n'
+                'test "$(git rev-parse HEAD^2)" = "$GFP_HEAD_SHA"\nfi\n')
+            for shard in ("contracts2", "cargo"):
+                (checks / f"0020-{shard}.sh").write_text(
+                    f'if run_check {shard} "{shard} test"; then\n'
+                    '# self-test-inputs: changed/**\nfalse\necho unreachable\nfi\n')
+
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                                *args], cwd=root, text=True).strip()
+
+            git("init", "-q")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            for path, summary, status in (("docs/note", "GATE_OK", "SKIP"),
+                                           ("changed/input", "FAILED_CHECKS: cargo test | contracts2 test", "FAIL")):
+                (root / path).parent.mkdir()
+                (root / path).touch()
+                git("add", path)
+                git("commit", "-qm", path)
+                result = run_runner(root, "--gate", TEST_LANE_BASELINE_REF=base, GFP_EVENT_NAME="pull_request",
+                                    SCRIPT_CHECK_CHANGES_RESULT="success", SCRIPT_CHECK_CHANGED_FILES=f'["{path}"]')
+                self.assertEqual(result.returncode, int(status == "FAIL"), result.stderr)
+                first, second, third, last = result.stdout.splitlines()
+                self.assertTrue(first.startswith("PASS\tguards\t"), result.stderr)
+                self.assertEqual([line.split("\t")[0] for line in (second, third)], [status, status])
+                self.assertEqual(last, summary)
+                self.assertEqual(git("worktree", "list", "--porcelain").count("worktree "), 1)
+
     def fixture_text(self) -> str:
         return "\n".join(("#!/usr/bin/env bash", *EXPECTED_COMMANDS, ""))
 

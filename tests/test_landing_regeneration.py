@@ -602,7 +602,8 @@ class LandingRequiredCI(unittest.TestCase):
     def setUp(self) -> None:
         self.jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
         self.steps = self.jobs["scripts"]["steps"]
-        self.gate = next(step for step in self.steps if step.get("name") == "Check generated documentation at PR head")
+        self.gate = next(step for step in self.steps if step.get("name") == "Run script checks")
+        self.block = ROOT / "scripts/ci/checks.d/0980-generated-documentation.sh"
 
     def test_head_check_and_diff_upload_are_required_and_unconditional(self) -> None:
         self.assertIn("scripts", self.jobs["required_contexts"]["needs"])
@@ -611,10 +612,13 @@ class LandingRequiredCI(unittest.TestCase):
         gate = self.gate
         self.assertNotIn("if", gate)
         self.assertNotIn("continue-on-error", gate)
-        self.assertIn("set -euo pipefail", gate["run"])
-        self.assertIn('git worktree add --detach "$worktree" "$PR_HEAD_SHA"', gate["run"])
-        self.assertEqual(gate["env"]["PR_HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
-        self.assertIn("python3 scripts/landing/regen_after_merge.py --check --pr-head", gate["run"])
+        self.assertEqual(gate["run"], "./scripts/ci-script-checks.sh")
+        self.assertEqual(gate["env"]["SCRIPT_CHECK_SHARD"], "cargo")
+        block = self.block.read_text()
+        self.assertIn('if run_check cargo "Check generated documentation at PR head"; then', block)
+        self.assertIn('git worktree add --detach "$worktree" "$GFP_HEAD_SHA"', block)
+        self.assertEqual(gate["env"]["GFP_HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
+        self.assertIn('"$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head', block)
         upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
@@ -642,9 +646,12 @@ class LandingRequiredCI(unittest.TestCase):
             script = repo / "scripts/landing/regen_after_merge.py"
             script.parent.mkdir(parents=True)
             script.write_text("import sys\nfrom pathlib import Path\nassert Path(sys.argv[4], '.git').is_file()\n")
-            env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "PR_HEAD_SHA": sha}
+            from tests.test_ci_script_checks_registry import runner_root, run_runner
+
+            (runner_root(repo) / self.block.name).write_bytes(self.block.read_bytes())
             for _ in range(2):
-                result = subprocess.run(["bash", "-c", self.gate["run"]], cwd=repo, env=env, capture_output=True, text=True)
+                result = run_runner(repo, "--check", "Check generated documentation at PR head",
+                                    RUNNER_TEMP=str(runner_temp), GFP_HEAD_SHA=sha, GFP_EVENT_NAME="pull_request")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(worktree.exists())
                 self.assertNotIn(str(worktree), git(["git", "worktree", "list", "--porcelain"]))
