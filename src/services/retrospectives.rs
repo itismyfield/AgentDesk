@@ -1,11 +1,11 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
-use std::future::Future;
 
 use crate::domain::memory::MemoryBackendKind;
 use crate::services::channel_roles::resolve_memory_settings;
 use crate::services::memory::sanitize_memento_workspace_segment;
+use crate::utils::async_bridge::run_async_bridge_pg;
 use crate::utils::format::normalize_whitespace;
 
 const MAX_SUMMARY_CHARS: usize = 220;
@@ -176,17 +176,6 @@ fn automatic_memory_sync_status(backend: MemoryBackendKind) -> &'static str {
         MemoryBackendKind::Memento => "skipped_no_new_knowledge",
         _ => "skipped_backend",
     }
-}
-
-fn run_async_bridge_pg<F, T>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| error)
 }
 
 async fn build_retrospective_draft_pg(
