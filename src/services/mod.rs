@@ -28,7 +28,6 @@ pub use adk_engine::services::dispatch_watchdog;
 pub use adk_engine::services::dispatched_sessions;
 pub use adk_engine::services::dispatches;
 pub use adk_engine::services::dispatches_followup;
-pub(crate) use adk_engine::services::engine_runtime;
 pub use adk_engine::services::explicit_auth_route;
 pub use adk_engine::services::github_issue_creation;
 pub(crate) use adk_engine::services::hang_forensics;
@@ -51,10 +50,6 @@ pub use adk_runtime::services::memory;
 pub use adk_runtime::services::message_outbox;
 pub use adk_runtime::services::monitoring_store;
 pub(crate) use adk_runtime::services::tui_input;
-
-// Flat path of `dispatches::discord_delivery`, kept for existing import sites.
-#[allow(unused_imports)]
-pub(crate) use dispatches::discord_delivery;
 
 pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.
@@ -89,7 +84,6 @@ pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
 pub(crate) use adk_runtime::services::legacy_body_census;
-pub(crate) use adk_runtime::services::org_catalog;
 pub use adk_runtime::services::pipeline_override;
 pub use adk_runtime::services::pipeline_routes;
 pub use adk_runtime::services::platform;
@@ -110,7 +104,6 @@ pub use adk_engine::services::review_decision;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
 pub use adk_engine::services::scheduled_messages;
-pub(crate) use adk_engine::services::scheduling;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
 pub(crate) mod skills_manifest_audit;
@@ -120,7 +113,6 @@ pub(crate) use adk_engine::services::stale_turn_reconciler;
 pub(crate) use adk_engine::services::tmux_turn_liveness;
 pub use adk_engine::services::tmux_wrapper;
 pub(crate) use adk_runtime::services::release_source;
-pub use adk_runtime::services::remote_stub;
 pub(crate) use adk_runtime::services::resident_loops;
 pub use adk_runtime::services::session_backend;
 pub use adk_runtime::services::session_forwarding;

@@ -44,7 +44,7 @@ import yaml
 
 parser = argparse.ArgumentParser()
 for flag in ("--base-url", "--cell", "--channel-id", "--scenarios", "--filter", "--output",
-             "--queue-runtime-root", "--phase-deadline-s", "--required-agent-mode",
+             "--queue-runtime-root", "--phase-deadline-s", "--phase-deadline-per-turn-s", "--required-agent-mode",
              "--required-coverage-class", "--run-id"):
     parser.add_argument(flag)
 parser.add_argument("--no-reset-before-each", action="store_true")
@@ -120,7 +120,7 @@ run_case() {
         POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
         POST_DEPLOY_SMOKE_RELAY_CELL=claude-tui; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID="$relay_channel"
         POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-tui
-        POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S=120; POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
+        POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
         POST_DEPLOY_SMOKE_FAILURES=(); POST_DEPLOY_SMOKE_KNOWN_GAPS=(); POST_DEPLOY_SMOKE_UNEXPECTED_PASSES=()
         POST_DEPLOY_SMOKE_TURN_COVERAGE='not run'
         POST_DEPLOY_SMOKE_CREATE_ISSUE=off
@@ -201,7 +201,7 @@ grep -q '^COVERAGE=E-50=pass E-51=pass$' "$root/out" || fail_test "clean: covera
 grep -q '^relay E-50 cell=claude-tui result=pass path=tui deliveries T1=1 T2=1 AFTER_CLEAR=1 composer_not_detected=0 warm_followup_kill=0 cold_resume=0 steps: unrecorded$' "$root/evidence" \
     || fail_test "clean: E-50 pass line missing"
 grep -q '^relay E-51 cell=codex-tui result=pass ' "$root/evidence" || fail_test "clean: E-51 pass line missing"
-grep -q -- '--cell claude-tui --channel-id 1000000000000047611 .*--filter E-50 --run-id fixture-E-50-claude-tui --no-reset-before-each --phase-deadline-s 120 ' "$root/argv" \
+grep -q -- '--cell claude-tui --channel-id 1000000000000047611 .*--filter E-50 --run-id fixture-E-50-claude-tui --no-reset-before-each --phase-deadline-per-turn-s 60 ' "$root/argv" \
     || fail_test "clean: E-50 driver args $(cat "$root/argv")"
 grep -q -- '--cell codex-tui --channel-id 1000000000000084751 .*--filter E-51 --run-id fixture-E-51-codex-tui --no-reset-before-each --phase-deadline-s 150 ' "$root/argv" \
     || fail_test "clean: E-51 driver args"

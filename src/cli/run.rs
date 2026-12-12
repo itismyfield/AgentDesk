@@ -1,7 +1,7 @@
 use anyhow::Result;
 
 use super::args::{
-    ActivityArgs, AddmcptoolArgs, AdvanceArgs, AgentHandoffChannelKindArg, ApiArgs, CardAction,
+    ActivityArgs, AddmcptoolArgs, AdvanceArgs, AgentHandoffChannelKindArg, ApiArgs,
     CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands,
     ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs,
     DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
@@ -70,7 +70,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::TurnLease(..)
         | Commands::Monitoring { .. }
         | Commands::Discord { .. }
-        | Commands::Card { .. }
         | Commands::CherryMerge(_)
         | Commands::Status
         | Commands::Dispatch(..)
@@ -176,13 +175,11 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             target,
             source,
             bot,
-            notice_class,
             content,
         }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send(
             &target,
             source.as_deref(),
             bot.as_deref(),
-            notice_class,
             &content,
         ))),
         Commands::SendToAgent(SendToAgentArgs {
@@ -298,22 +295,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 &thread,
                 &expect_parent,
             )),
-        }),
-        Commands::Card { action } => exit_for_cli(match action {
-            CardAction::Create {
-                issue_number,
-                repo,
-                status,
-                agent_id,
-            } => super::direct::run_async(super::direct::cmd_card_create_from_issue(
-                issue_number,
-                repo.as_deref(),
-                status.as_deref(),
-                agent_id.as_deref(),
-            )),
-            CardAction::Status { card_ref, repo } => {
-                super::direct::run_async(super::direct::cmd_card_status(&card_ref, repo.as_deref()))
-            }
         }),
         Commands::CherryMerge(CherryMergeArgs {
             branch,

@@ -39,27 +39,27 @@ static PENDING_PAUSED_WATCHER_ATTACHES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<PendingPausedWatcherAttachKey>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const PAUSED_WATCHER_COLD_START_RETRY_ATTEMPTS: u32 = 180;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const PAUSED_WATCHER_COLD_START_RETRY_ATTEMPTS: u32 = 20;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
     std::time::Duration::from_secs(1);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
     std::time::Duration::from_millis(10);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE: std::sync::OnceLock<
     std::sync::Mutex<Option<std::collections::HashSet<String>>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn set_test_paused_watcher_tmux_live_override(names: Option<&[&str]>) {
     let lock = TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
     let mut guard = lock
@@ -68,14 +68,14 @@ fn set_test_paused_watcher_tmux_live_override(names: Option<&[&str]>) {
     *guard = names.map(|slice| slice.iter().map(|name| (*name).to_string()).collect());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn set_test_suppress_paused_watcher_task_spawn(suppress: bool) {
     TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN.store(suppress, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(unix)]
 fn paused_watcher_tmux_session_has_live_pane(tmux_session_name: &str) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(lock) = TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE.get()
             && let Ok(guard) = lock.lock()
@@ -103,7 +103,7 @@ fn active_watcher_owner_for_tmux(
     .then_some(owner_channel_id)
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 fn pending_paused_watcher_attach_count_for_tests() -> usize {
     PENDING_PAUSED_WATCHER_ATTACHES
         .lock()
@@ -111,7 +111,7 @@ fn pending_paused_watcher_attach_count_for_tests() -> usize {
         .len()
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 fn clear_pending_paused_watcher_attaches_for_tests() {
     PENDING_PAUSED_WATCHER_ATTACHES
         .lock()
@@ -203,7 +203,7 @@ fn schedule_pending_paused_turn_watcher_attach(request: PausedTurnWatcherAttachR
 }
 
 /// Test builds: a legacy-host paused attach that may schedule the cold retry.
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 fn attach_paused_turn_watcher(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -420,10 +420,10 @@ fn attach_paused_turn_watcher_inner(
             if claim.replaced_existing() {
                 shared.record_tmux_watcher_reconnect(channel_id);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let suppress_spawn =
                 TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN.load(std::sync::atomic::Ordering::Relaxed);
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let suppress_spawn = false;
             if !suppress_spawn {
                 if tokio::runtime::Handle::try_current().is_ok() {

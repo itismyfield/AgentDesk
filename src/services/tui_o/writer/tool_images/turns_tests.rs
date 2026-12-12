@@ -113,6 +113,7 @@ fn owe(
 fn attempt(ledger: &mut LedgerState, key: &UnitKey, msg_id: Option<u64>) -> u64 {
     let serial = ledger.next_serial();
     let prepared = LedgerEntry::Prepared {
+        tool_card_members: Vec::new(),
         reply_to: None,
         serial,
         unit_key: key.clone(),
@@ -128,6 +129,7 @@ fn attempt(ledger: &mut LedgerState, key: &UnitKey, msg_id: Option<u64>) -> u64 
         Some(msg_id) => LedgerEntry::Posted {
             serial,
             msg_id,
+            tool_card_members: Vec::new(),
             confirmation: None,
         },
         None => LedgerEntry::Unresolved {

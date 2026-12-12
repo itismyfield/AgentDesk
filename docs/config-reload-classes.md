@@ -24,11 +24,6 @@ seconds with content comparison, independently of native filesystem notification
 | `decision_gate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
 | `decision_gate.features.api.enabled` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
 | `decision_gate.features.api.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
-| `decision_gate.features.host_assignment.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.host_assignment.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.routine_precheck.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.features.routine_precheck.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
-| `decision_gate.repositories.*.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
 | `server.port` | restart | `src/server/mod.rs` run (listener bind); also seeded as kv server_port by `src/services/settings/startup.rs` startup_reseed |
 | `server.host` | restart | `src/server/mod.rs` run (bind addr) |
 | `server.auth_token` | restart | `src/server/routes/auth.rs` auth_middleware (AppState.config Arc built in server::run) |
@@ -45,8 +40,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.dm_default_agent` | live | `src/services/discord/agentdesk_config.rs` resolve_dm_default_agent (validated snapshot per DM) |
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
 | `discord.owner_id` | restart | `src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
-| `discord.scheduled_message_required_mention_user_ids` | restart | `src/server/routes/scheduled_messages/discord_mentions.rs` required_from_state (AppState.config) |
-| `discord.secretary_channels` | live | `src/services/discord/outbound/notification_policy.rs` live_suppresses_push (live snapshot per post) |
+| `discord.secretary_channels` | live | `src/services/discord/settings/content.rs` render_secretary_delegation (live snapshot per prompt) |
 | `providers` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config (process-global map) |
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
@@ -78,7 +72,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.keywords` | live | `src/config/agent_memory.rs` AgentDef (still parsed; nothing reads it since voice aliases and meetings were removed) |
 | `agents.*.peer_keywords` | live | `src/services/discord/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt) |
 | `agents.*.peer_directory` | live | `src/services/discord/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt) |
-| `agents.*.department` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.department) |
+| `agents.*.department` | live | `src/config/agent_memory.rs` AgentDef (parsed for compatibility only) |
 | `agents.*.avatar_emoji` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji) |
 | `agents.*.preferred_intake_node_labels` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value) |
 | `github.repos` | seeded-at-boot | `src/services/settings/startup.rs` startup_reseed (register_repo INSERT ... ON CONFLICT DO NOTHING into github_repos) |
@@ -126,7 +120,7 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.semaphores.*.capacity` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `cluster.semaphores.*.scope` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
-| `kanban.manager_channel_id` | restart | `src/services/kanban_cards.rs` require_explicit_bearer_token, `src/server/routes/kanban.rs` log_kanban_identity_consumption, `src/services/auto_queue/order_routes.rs` submit_order_with_pg (live runtime_config()); `src/services/auto_queue/control_routes.rs` repair_phase_gates (boot AppState.config authorization) |
+| `kanban.manager_channel_id` | restart | `src/services/explicit_auth_route.rs` require_explicit_bearer_token, `src/server/routes/kanban.rs` log_kanban_identity_consumption, `src/services/auto_queue/order_routes.rs` submit_order_with_pg (live runtime_config()); `src/services/auto_queue/control_routes.rs` repair_phase_gates (boot AppState.config authorization) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
 | `review.enabled` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv review_enabled |
 | `review.max_rounds` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv max_review_rounds |

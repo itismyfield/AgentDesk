@@ -7,6 +7,8 @@ context must fail unless every shard job succeeds.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -16,8 +18,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
+
+from scripts.ci.script_check_registry import registry_text, runner_prelude
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -93,7 +98,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             return args[1:3] == ["-m", "unittest"] and any(mod == name or mod.endswith("." + name) for mod in modules)
 
         owner, calls = None, []
-        for line in SCRIPT.read_text(encoding="utf-8").splitlines():
+        for line in registry_text(REPO_ROOT).splitlines():
             owner = (m := re.match(r'\s*if run_check (\S+) "(.*)"; then', line)) and m.groups() or owner
             names = pattern.findall(re.sub(r"(^|\s)#.*", "", line))
             args, target = [], False
@@ -115,21 +120,29 @@ class ScriptCheckShardOwnership(unittest.TestCase):
     def test_every_check_is_owned_by_a_shard_that_a_main_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(MAIN_WORKFLOW)
 
-    def test_pr_script_checks_run_runner_hardening_once_in_guards(self) -> None:
-        invocation = re.compile(
-            r"^[ \t]*(?:bash[ \t]+)?(?:\./)?scripts/check-ci-runner-hardening\.sh(?=[ \t]|$)",
-            re.MULTILINE,
-        )
+    def test_pr_run_invokes_each_shared_gate_once(self) -> None:
         jobs = load_jobs()
-        explicit = sum(
-            len(invocation.findall(step.get("run", "")))
-            for job_id in SHARD_JOBS
-            for step in jobs[job_id]["steps"]
-        )
-        aggregate = len(invocation.findall(SCRIPT.read_text(encoding="utf-8")))
-        self.assertEqual(explicit + aggregate, 1, f"{explicit} explicit, {aggregate} in aggregate")
-        guards = check_block(SCRIPT, "guards", "CI runner hardening guard")
-        self.assertEqual(len(invocation.findall(guards)), 1)
+        aggregate = registry_text(REPO_ROOT)
+        owners = {
+            "scripts/check-ci-runner-hardening.sh": JUDGE_JOB,
+            "scripts/check_writer_gate_ci_wiring.py": JUDGE_JOB,
+            "scripts/check_contract_symbol_refs.py": "aggregate",
+            "policies/__tests__/timeouts.test.js": "lint",
+        }
+        for gate, owner in owners.items():
+            with self.subTest(gate=gate):
+                command = re.compile(
+                    rf'^[ \t]*(?:\./|bash[ \t]+|python3[ \t]+|"\$PYTHON"[ \t]+|node[ \t]+--test[ \t]+)?{re.escape(gate)}(?=[ \t]|$)',
+                    re.MULTILINE,
+                )
+                sites = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
+                         for _ in command.findall(str(step.get("run", "")))]
+                sites += ["aggregate"] * len(command.findall(aggregate))
+                if owner == "lint":
+                    self.assertEqual(sites, [])
+                    self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
+                else:
+                    self.assertEqual(sites, [owner])
 
     def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
         shards = workflow_shards(load_jobs(workflow))
@@ -221,13 +234,64 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                         self.assertIn("unassigned fixture", result.stderr)
                         self.assertNotIn("unassigned fixture", result.stdout.splitlines())
 
+    def test_executed_checks_each_report_one_timing_row(self) -> None:
+        prelude = runner_prelude(REPO_ROOT)
+        checks = "".join(
+            f'\nif run_check {shard} "{title}"; then\n{body}\nfi\n'
+            for shard, title, body in [("guards", "timing ok", "true"),
+                                       ("census", "timing other shard", "true"),
+                                       ("guards", "timing fail", "false")]
+        )
+        env = clean_env()
+        # The fixture fails on purpose; keep it out of the enclosing CI step summary.
+        env.pop("GITHUB_STEP_SUMMARY", None)
+        with tempfile.TemporaryDirectory(prefix="script-check-timing-") as tmp:
+            script = Path(tmp) / "ci-script-checks.sh"
+            script.write_text(prelude + checks, encoding="utf-8")
+            result = subprocess.run(
+                ["bash", str(script), "--shard", "guards"], cwd=REPO_ROOT, env=env,
+                capture_output=True, text=True, timeout=120,
+            )
+            # A passing-only runner in a root with every helper except timing.
+            (Path(tmp) / "scripts/ci").mkdir(parents=True)
+            inputs = "scripts/ci/script_check_inputs.py"
+            (Path(tmp) / inputs).write_bytes((REPO_ROOT / inputs).read_bytes())
+            script.write_text(prelude + checks.split("\nif run_check census")[0], encoding="utf-8")
+            missing = subprocess.run(
+                ["bash", str(script), "--shard", "guards"], cwd=tmp, env=env,
+                capture_output=True, text=True, timeout=120,
+            )
+        # Without the timing helper the runner must fail, never pass untimed.
+        self.assertNotEqual(missing.returncode, 0, missing.stdout)
+        self.assertIn("script_check_timing.sh", missing.stderr)
+        self.assertNotIn("=== timing ok ===", missing.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("::error title=timing fail::FAIL: timing fail", result.stdout)
+        rows = [line.split("\t") for line in result.stdout.splitlines()
+                if line.startswith("SCRIPT_CHECK_TIME\t")]
+        self.assertEqual([(r[1], r[2], r[4]) for r in rows],
+                         [("guards", "ok", "timing ok"), ("guards", "fail rc=1", "timing fail")])
+        for row in rows:
+            self.assertRegex(row[3], r"^\d+\.\d{3}$")
+
+    def test_timing_summary_reads_gh_run_log_prefixes(self) -> None:
+        log = ("Script checks runner (guards)\tRun checks\t2026-12-10T22:28:40Z "
+               "SCRIPT_CHECK_TIME\tguards\tok\t1.500\ta\n"
+               "SCRIPT_CHECK_TIME\tguards\tfail rc=1\t2.250\tb\n")
+        result = subprocess.run(
+            ["bash", "scripts/ci/script_check_timing.sh", "summarize"], cwd=REPO_ROOT,
+            input=log, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("shard\tguards\t3.750\t2 checks", result.stdout.splitlines())
+
 
 GIANT_DEADLINE_CHECK = "Giant deadline warning reporter contract"
 GIANT_DEADLINE_ACS = [f"c1_{number:02d}" for number in range(1, 14)]
 
 
-def check_block(script: Path, shard: str, title: str) -> str:
-    lines = script.read_text(encoding="utf-8").splitlines()
+def check_block(shard: str, title: str) -> str:
+    lines = registry_text(REPO_ROOT).splitlines()
     start = lines.index(f'if run_check {shard} "{title}"; then') + 1
     return "\n".join(lines[start:lines.index("fi", start)])
 
@@ -240,7 +304,7 @@ class GiantDeadlineReporterRegistration(unittest.TestCase):
 
     def test_registered_block_runs_every_acceptance_test_unskipped(self) -> None:
         done = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block(SCRIPT, "contracts", GIANT_DEADLINE_CHECK)],
+            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block("contracts", GIANT_DEADLINE_CHECK)],
             cwd=REPO_ROOT, env=clean_env(PYTHON=sys.executable), capture_output=True, text=True, timeout=300,
         )
         output = done.stdout + done.stderr
@@ -259,10 +323,10 @@ RETIRED_WATCHDOG_SUITE = "tests/test_deploy_retired_relay_watchdog_6597.sh"
 SHELL_SUITES_CHECK = "Shell test suites (tests/*.sh)"
 
 
-def contracts_blocks(script: Path) -> dict[str, str]:
+def contracts_blocks() -> dict[str, str]:
     """Every contracts-family block body, keyed by title; nested `fi` lines stay in the body."""
     blocks, title, body = {}, None, []
-    for line in script.read_text(encoding="utf-8").splitlines() + ["if run_check end"]:
+    for line in registry_text(REPO_ROOT).splitlines() + ["if run_check end"]:
         if line.startswith("if run_check "):
             if title is not None:
                 while body and body[-1].strip() in ("", "fi"):
@@ -280,7 +344,7 @@ class RetiredRelayWatchdogRunsOnce(unittest.TestCase):
     """#8464: the contracts shards must execute the retired watchdog suite exactly once."""
 
     def test_contracts_blocks_execute_retired_watchdog_suite_once(self) -> None:
-        blocks = contracts_blocks(SCRIPT)
+        blocks = contracts_blocks()
         chosen = [body for title, body in blocks.items()
                   if title == SHELL_SUITES_CHECK or RETIRED_WATCHDOG_SUITE in body]
         with tempfile.TemporaryDirectory() as tmp:
@@ -295,6 +359,49 @@ class RetiredRelayWatchdogRunsOnce(unittest.TestCase):
             runs = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
         self.assertEqual(runs.count(RETIRED_WATCHDOG_SUITE), 1, runs)
         self.assertIn(RETIRED_WATCHDOG_SUITE, blocks[SHELL_SUITES_CHECK].split("required_shell_suites=(", 1)[1].split(")", 1)[0])
+
+
+PORTABLE_PATH_CHECK = "Portable deployable path lint"
+LIVE_TREE_PROBE = """\
+import os, sys
+from pathlib import Path
+script, args = Path(sys.argv[0]), sys.argv[1:]
+if script.name == "check-portable-paths.py":
+    root = args[args.index("--root") + 1] if "--root" in args else "."
+    if Path(root).resolve() == Path(os.environ["LIVE_TREE_ROOT"]) and args in ([], ["--root", root]):
+        with open(os.environ["LIVE_TREE_LOG"], "a", encoding="utf-8") as log:
+            log.write("scan\\n")
+        if os.environ.get("LIVE_TREE_FAIL"):
+            print("injected-stdout")
+            print("injected-stderr", file=sys.stderr, flush=True)
+            sys.stdout.flush()
+            os._exit(1)
+"""
+
+
+class PortablePathLiveTreeScannedOnce(unittest.TestCase):
+    """#8895: the portable path block scans the live tree once and keeps CLI output on failure."""
+
+    def test_block_scans_live_tree_once_and_reports_cli_output_on_failure(self) -> None:
+        body = contracts_blocks()[PORTABLE_PATH_CHECK]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "sitecustomize.py").write_text(LIVE_TREE_PROBE, encoding="utf-8")
+            for fail in ("", "1"):
+                log = Path(tmp) / f"scans{fail}.log"
+                done = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", body],
+                    cwd=REPO_ROOT, capture_output=True, text=True, timeout=300,
+                    env=clean_env(PYTHON=sys.executable, PYTHONPATH=tmp, LIVE_TREE_ROOT=str(REPO_ROOT.resolve()),
+                                  LIVE_TREE_LOG=str(log), LIVE_TREE_FAIL=fail),
+                )
+                output = done.stdout + done.stderr
+                with self.subTest(fail=bool(fail)):
+                    self.assertEqual(done.returncode != 0, bool(fail), output[-4000:])
+                    self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["scan"], output[-4000:])
+                    if fail:
+                        self.assertIn("test_default_deployable_surfaces_have_no_specific_user_home_literals", output)
+                        self.assertIn("injected-stdout", output)
+                        self.assertIn("injected-stderr", output)
 
 
 class ScriptChecksJudgeAggregation(unittest.TestCase):
@@ -341,6 +448,84 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
                 with self.subTest(job=shard_job, result=outcome or "<empty>"):
                     results = {**baseline, shard_job: outcome}
                     self.assertEqual(self.run_judge(job, results), "failure")
+
+
+class CrossOsConsumerWalkOnce(unittest.TestCase):
+    TREE = {
+        "src/lib.rs": "pub mod services;\n#[cfg(unix)]\nmod unix_only;\npub mod util;\n",
+        "src/util.rs": "#[cfg(windows)]\npub fn shim() {}\n",
+        "src/unix_only.rs": "pub fn pty() {}\n",
+        "src/orphan.rs": "pub fn lost() {}\n",
+        "src/services/mod.rs": "pub mod discord;\n",
+        "src/services/discord/mod.rs": "pub mod relay;\npub mod plain;\n",
+        "src/services/discord/relay.rs": "pub fn go() { crate::unix_only::pty(); }\n",
+        "src/services/discord/plain.rs": "pub fn idle() {}\n",
+        "src/services/discord/stray.rs": "#[cfg(unix)]\npub fn stray() {}\n",
+    }
+
+    def cli(self, root: Path, output_format: str, scope: str) -> list[str]:
+        done = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts/cross_os_consumer_paths.py"), "--root", str(root),
+             "--format", output_format, "--scope", scope],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.split()
+
+    def test_combined_format_walks_module_tree_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cross-os-walk-") as tmp:
+            root = Path(tmp)
+            for rel, text in self.TREE.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+            relay = "src/services/discord"
+            expected = {
+                "src_paths": self.cli(root, "paths", "src"),
+                "relay_paths": self.cli(root, "paths", relay),
+                "relay_globs": self.cli(root, "globs", relay),
+                "src_unreachable": self.cli(root, "unreachable", "src"),
+            }
+            self.assertEqual(expected["src_paths"], ["src/lib.rs", "src/services/discord/relay.rs", "src/util.rs"])
+            self.assertEqual(expected["src_unreachable"], ["src/orphan.rs", "src/services/discord/stray.rs"])
+            sys.path.insert(0, str(REPO_ROOT / "scripts"))
+            try:
+                import cross_os_consumer_paths as walk
+            finally:
+                sys.path.pop(0)
+            out = io.StringIO()
+            argv = ["cross_os_consumer_paths.py", "--root", str(root), "--format", "combined", "--scope", relay]
+            with mock.patch.object(walk, "scan", wraps=walk.scan) as scan, \
+                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+                self.assertEqual(walk.main(), 0)
+        self.assertEqual(scan.call_count, 1)
+        self.assertEqual(json.loads(out.getvalue()), expected)
+
+
+class DirectDiscordReactionCandidates(unittest.TestCase):
+    def test_only_marker_files_are_stripped_and_split_calls_still_report(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import audit_maintainability.common as common
+        from audit_maintainability.checks import direct_discord_reactions as check
+
+        sender = "fn send() {\n    let _ = 1;\n    ch.add_reac/* split */tion(&http);\n}\n"
+        with tempfile.TemporaryDirectory(prefix="direct-reaction-") as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src/idle.rs").write_text("fn idle() {\n    // quiet\n}\n", encoding="utf-8")
+            (root / "src/sender.rs").write_text(sender, encoding="utf-8")
+            with mock.patch.object(common, "REPO_ROOT", root), \
+                    mock.patch.object(common, "SRC_ROOT", root / "src"), \
+                    mock.patch.object(check, "strip_rust_comments",
+                                      wraps=common.strip_rust_comments) as strip:
+                findings = list(check.CHECK.runner(set()))
+        stripped = common.strip_rust_comments(sender)
+        offset = stripped.index("add_reaction(")
+        key = common.stable_finding_key(
+            "direct_discord_reactions", "src/sender.rs",
+            check._snippet_context(stripped, offset, "add_reaction("))
+        self.assertEqual(strip.call_count, 1)
+        self.assertEqual([(f.file, f.line, f.extra["allowlist_key"]) for f in findings],
+                         [("src/sender.rs", 3, key)])
 
 
 if __name__ == "__main__":

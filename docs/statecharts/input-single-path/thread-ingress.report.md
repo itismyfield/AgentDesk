@@ -124,7 +124,7 @@ JAVA=/opt/homebrew/opt/openjdk/bin/java \
 python3 scripts/ci/statecharts_tlc.py --root <materialized-scratch> --jobs 3
 ```
 
-정본 `docs/statecharts/expected.tsv`는 변경하지 않았다. `.cfg.example`만 존재하므로 저장소 CI 자동 선택은 0일 수 있으며 **이를 PASS로 쓰지 않는다**. 이 레그는 명시 materialization된 36cfg 목록과 공식 harness actual 결과를 증거로 삼는다. 정식 cfg/expected 등록은 구현 조각에서 코디네이터 승인을 받아 진행한다.
+정본 `docs/statecharts/expected.tsv` (삭제됨)는 변경하지 않았다. `.cfg.example`만 존재하므로 저장소 CI 자동 선택은 0일 수 있으며 **이를 PASS로 쓰지 않는다**. 이 레그는 명시 materialization된 36cfg 목록과 공식 harness actual 결과를 증거로 삼는다. 정식 cfg/expected 등록은 구현 조각에서 코디네이터 승인을 받아 진행한다.
 
 ## 범위 밖과 한계
 

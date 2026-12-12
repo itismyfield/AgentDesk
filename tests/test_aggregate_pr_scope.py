@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts.ci import aggregate_pr_scope as scope
 
@@ -49,6 +50,20 @@ class ScopeAggregateTest(unittest.TestCase):
             code = scope.main([str(self.root), *args])
         return code, out.getvalue(), err.getvalue()
 
+    def test_overlapping_inputs_read_observation_once(self):
+        record = self.write("artifact")
+        with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            single_code, single_out, single_err = self.cli()
+            single_reads = read.call_count
+            read.reset_mock()
+            mixed_code, mixed_out, mixed_err = self.cli(str(record.parent), str(record))
+            mixed_reads = read.call_count
+
+        self.assertEqual(single_code, 0, single_err)
+        self.assertEqual(mixed_code, 0, mixed_err)
+        self.assertEqual(json.loads(mixed_out), json.loads(single_out))
+        self.assertEqual((single_reads, mixed_reads), (1, 1))
+
     def test_week_uses_exact_ids_and_accounts_for_censoring(self):
         failures = dict(full_failure_ids=[OTHER_BINARY], scope_miss_ids=[OTHER_BINARY])
         self.write("miss", **failures)
@@ -91,8 +106,8 @@ class ScopeAggregateTest(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("failure IDs do not match", err)
         path.unlink()
-        self.write("copy1")
-        self.write("copy2", scope_seconds=9)
-        code, out, err = self.cli()
+        first = self.write("copy1")
+        conflict = self.write("copy2", scope_seconds=9).rename(self.root / "conflict.json")
+        code, out, err = self.cli(str(first), str(conflict))
         self.assertEqual((code, out), (2, ""))
-        self.assertIn("conflicting observations", err)
+        self.assertEqual(err, f"ERROR {conflict}: conflicting observations for run/attempt (12, 1)\n")

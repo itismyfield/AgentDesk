@@ -256,6 +256,7 @@ class SweepReuse(Fixture):
             {"name": "Confirm reusable sweep publication", "conclusion": "success"},
         ]
         self.base_tree = self.BASE_TREE
+        self.changed = ""
 
     def prepare_sweep(self, workers=12):
         with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1", "GITHUB_RUN_ATTEMPT": "1",
@@ -277,12 +278,26 @@ class SweepReuse(Fixture):
                     zipfile.write(path, path.relative_to(self.dir))
         return data.getvalue()
 
-    def invoke(self, mode, *, bundle=None):
+    def census_zip(self, **changes):
+        docs = {kind: {"build_sha": SHA, "ci_run_id": "7", "ci_run_attempt": "1", "dependency_hash": "d" * 64,
+                       "census_hash": "e" * 64, "binary_sha256": "f" * 64, "kind": kind, **changes}
+                for kind in ("evidence", "identity")}
+        data = io.BytesIO()
+        with ZipFile(data, "w") as zipfile:
+            for kind, doc in docs.items():
+                zipfile.writestr(f"legacy_body_census-test-{kind}.json", json.dumps(doc))
+        return docs, data.getvalue()
+
+    def invoke(self, mode, *, bundle=None, census=None):
         self.output.write_text("")
         data = self.bundle() if bundle is None else bundle
         name = "nextest-reuse-" + self.TREE
         artifact = {"id": 8, "name": name, "expired": False, "workflow_run": {"id": 7},
                     "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+        census_name = "legacy-body-census-test-evidence-1"
+        census_artifacts = [] if census is None else [
+            {"id": 9, "name": census_name, "expired": False, "size_in_bytes": len(census),
+             "digest": "sha256:" + hashlib.sha256(census).hexdigest()}]
         doc = self.write("event.json", {"pull_request": self.pr, "before": self.NEW_BASE})
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
@@ -294,6 +309,7 @@ class SweepReuse(Fixture):
             f"git/commits/{self.HEAD}": {"tree": {"sha": self.HEAD_TREE}},
             f"compare/{self.BASE}...{self.HEAD}?per_page=1": {"merge_base_commit": {"sha": self.BASE}},
             f"commits/{self.LANDED}/pulls?per_page=100": [self.pr],
+            f"actions/runs/7/artifacts?name={census_name}": {"artifacts": census_artifacts},
         }
         local = {
             ("rev-list", "--parents", "-n1", "HEAD"): f"{SHA} {self.NEW_BASE} {self.HEAD}",
@@ -305,18 +321,20 @@ class SweepReuse(Fixture):
         }
 
         def git(*command):
-            return "" if command[0] == "diff" else local[command]
+            return self.changed if command[0] == "diff" else local[command]
 
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
-            return data if endpoint == "actions/artifacts/8/zip" else json.dumps(github[endpoint]).encode()
+            zips = {"actions/artifacts/8/zip": data, "actions/artifacts/9/zip": census}
+            return zips[endpoint] if endpoint in zips else json.dumps(github[endpoint]).encode()
 
         self.out = io.StringIO()
         with (mock.patch.object(self.sweep, "git", side_effect=git),
               mock.patch.object(self.sweep, "api_bytes", side_effect=github_bytes),
               mock.patch.dict(os.environ, GITHUB_REPOSITORY=self.REPO, GITHUB_EVENT_PATH=str(doc),
                               GITHUB_SHA=SHA if mode == "pr" else self.LANDED, GITHUB_OUTPUT=str(self.output),
-                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir)),
+                              GITHUB_STEP_SUMMARY=str(self.dir / "github-summary"), RUNNER_TEMP=str(self.dir),
+                              GITHUB_RUN_ID="99"),
               contextlib.redirect_stdout(self.out)):
             self.sweep.main(mode)
         return self.output.read_text()
@@ -351,7 +369,14 @@ class SweepReuse(Fixture):
 
     def test_main_publishes_landed_baseline_and_original_timings_for_every_worker(self):
         self.prepare_sweep()
-        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        read = ZipFile.read
+
+        def read_without_junit(bundle, name, *args):
+            self.assertFalse(str(name).endswith("junit.xml"), name)
+            return read(bundle, name, *args)
+
+        with mock.patch.object(ZipFile, "read", read_without_junit):
+            self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
         published = self.dir / "nextest-reused"
         plan = self.sweep.nextest.load_plan(published / "plan.json")
         self.assertEqual(plan["identity"]["sha"], self.LANDED)
@@ -361,6 +386,41 @@ class SweepReuse(Fixture):
             original = self.dir / f"nextest-results/worker-{worker}/junit.xml"
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
+
+
+    def test_main_rebinds_the_verified_runs_census_evidence_to_the_landed_commit(self):
+        self.prepare_sweep()
+        docs, census = self.census_zip()
+        self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
+        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+        self.assertEqual(self.invoke("census", census=census), "", self.out.getvalue())
+        for kind, original in docs.items():
+            carried = json.loads((self.dir / f"legacy-body-census-reused/legacy_body_census-test-{kind}.json").read_text())
+            self.assertEqual(carried, {**original, "build_sha": self.LANDED, "ci_run_id": "99",
+                                       "reused_from": {"run_id": 7, "sha": SHA, "tree": self.TREE}})
+
+    def test_main_carries_no_census_evidence_from_an_unverified_or_foreign_source(self):
+        self.prepare_sweep()
+        for label, census in (("missing", None), ("other run", self.census_zip(ci_run_id="8")[1]),
+                              ("other commit", self.census_zip(build_sha="0" * 40)[1]),
+                              ("unavailable", self.census_zip(build_sha=None)[1])):
+            with self.subTest(label=label):
+                shutil.rmtree(self.dir / "nextest-reused", ignore_errors=True)
+                self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
+                self.invoke("census", census=census)
+                self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+        shutil.rmtree(self.dir / "nextest-reused")
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("main", census=self.census_zip()[1]), "", self.out.getvalue())
+        self.invoke("census", census=self.census_zip()[1])
+        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
+
+    def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
+        self.prepare_sweep()
+        self.changed = ".github/workflows/ci-main.yml\nscripts/ci/reuse_pr_sweep.py"
+        self.assertEqual(self.invoke("main"), "matched=true\n", self.out.getvalue())
+        self.base_tree = "4" * 40
+        self.assertEqual(self.invoke("main"), "", self.out.getvalue())
 
 
 class Plan(Fixture):
@@ -519,6 +579,20 @@ class Plan(Fixture):
                                       "retries": 1, "flaky-result": "pass"}])
             self.assertEqual((ci["retries"], ci["test-threads"], ci["flaky-result"]), (0, 4, "fail"))
         self.assertEqual(plan["retry_mode"], "policy")
+
+    def test_plan_parses_the_base_config_once_for_every_worker(self):
+        import tomllib
+        for mode, retry in (("policy", (0, "fail", 1)), ("all-once", (1, "pass", 0))):
+            with self.subTest(mode), mock.patch.object(nci.tomllib, "loads", wraps=tomllib.loads) as loads:
+                plan = self.plan_ok(self.NAMES, workers=3, mode=mode, out=f"plan-{mode}")
+                self.assertEqual([c.args[0] for c in loads.call_args_list].count(BASE_CONFIG), 1)
+            self.assertEqual(len(plan["workers"]), 3)
+            for w in plan["workers"]:
+                ci = tomllib.loads((self.dir / f"plan-{mode}/worker-{w['index']}.toml").read_text())["profile"]["ci"]
+                self.assertEqual({s.split(")")[0] for s in ci["default-filter"].split("test(=")[1:]},
+                                 {t[1] for t in w["tests"]})
+                overrides = [o for o in ci["overrides"] if "retries" in o]
+                self.assertEqual((ci["retries"], ci["flaky-result"], len(overrides)), retry)
 
     def test_all_once_config_retries_every_test_once_and_passes_flaky(self):
         plan = self.plan_ok(self.NAMES, workers=2, mode="all-once")
@@ -708,6 +782,33 @@ class Audit(Fixture):
         self.assertEqual(row["total_attempt_seconds"] - row["seconds"], 120.0)
         timings, invalid = nci.load_timings([self.write("t.xml", junit(cases))])
         self.assertEqual((timings[(BIN, FLAKY)], invalid), (121.0, 0))
+
+    def test_audit_reads_each_retry_tag_once_per_testcase(self):
+        i = self.flaky_worker
+        body = '<flakyFailure time="2"/><rerunError time="3"/>'
+        self.worker_artifacts(self.p, overrides={i: self.cases_for(i, **{FLAKY: body})})
+        lookups, cases = [], nci._cases
+
+        class Counted:
+            def __init__(self, case):
+                self.case = case
+
+            def __getattr__(self, name):
+                return getattr(self.case, name)
+
+            def findall(self, tag):
+                if self.case.get("name") == FLAKY:
+                    lookups.append(tag)
+                return self.case.findall(tag)
+
+        counted = lambda root: ((b, Counted(c)) for b, c in cases(root))  # noqa: E731
+        with mock.patch.object(nci, "_cases", counted):
+            rc, verdict, _ = self.audit()
+        self.assertEqual((rc, self.kinds(verdict)), (1, {"retry-over-limit"}))
+        flaky = [p for p in verdict["problems"] if p["kind"] == "retry-over-limit"]
+        self.assertEqual(flaky[0]["detail"], "3 attempts; at most one retry is allowed")
+        self.assertEqual(verdict["workers"][i]["total_attempt_seconds"] - verdict["workers"][i]["seconds"], 5.0)
+        self.assertEqual(sorted(lookups), sorted(nci.RETRY_TAGS))
 
     def test_unreadable_retry_time_is_red(self):
         i = self.flaky_worker
@@ -1009,6 +1110,15 @@ class BaseDiff(Fixture):
         scoped = prefix.replace("module retired", "[platform=linux] module retired")
         self.assertEqual(len(nci.load_justifications(self.write("justify.txt", scoped + individual))), 2)
 
+    def test_disjoint_rows_enumerate_module_ancestors_once_per_row(self):
+        rows = {(f"{BIN} {name}", "removed", None): "r" for name in
+                [f"a{i}::t" for i in range(20)] + [f"p{i}::*" for i in range(20)] + [f"b{i}::t" for i in range(20)]}
+        removal = sys.modules["nextest_removal"]
+        with mock.patch.object(removal, "_module_targets", wraps=removal._module_targets) as ancestors:
+            parsed = nci.load_justifications(self.write("justify.txt", "".join(f"{t} | removed | r\n" for t, _, _ in rows)))
+        self.assertEqual(parsed, rows)
+        self.assertLessEqual(ancestors.call_count, 2 * len(rows))
+
     def test_stale_rows_warn_but_wrong_kind_leaves_the_loss_unjustified(self):
         self.plan_ok(["m::a", "m::b"], workers=1, out="base")
         self.plan_ok(["m::a"], workers=1)
@@ -1246,6 +1356,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
+                    "scripts/ci/pg_self_exec.py",
                     "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
@@ -2955,6 +3066,27 @@ mod tests {
         self.assertLessEqual({"t::tests::parent", "t::tests::cycle_a", "t::tests::cycle_b"}, set(out["pg"]))
         self.assertEqual(out["non_pg"], ["s::tests::child_pure", "t::tests::pure_parent", "t::tests::reruns_itself"])
 
+    def test_self_exec_propagation_visits_each_pg_id_and_reverse_edge_once(self):
+        runs = {"link_1": ["link_2"], "link_2": ["link_3"], "link_3": ["link_4"],
+                "ring_a": ["ring_b"], "ring_b": ["ring_a", "link_1"],
+                "loop_a": ["loop_b"], "loop_b": ["loop_a", "plain"]}
+        calls = {name: " ".join(f'run("w::tests::{child}");' for child in children) for name, children in runs.items()}
+        body = "".join(f"    #[test]\n    fn {name}() {{ {call} }}\n" for name, call in calls.items())
+        self.tree({"src/lib.rs": "mod db;\nmod support;\nmod w;\n",
+                   "src/w.rs": "#[cfg(test)]\nmod tests {\n    use std::process::Command;\n"
+                               "    fn run(test: &str) { Command::new(std::env::current_exe().unwrap())"
+                               ".args([\"--exact\", test]).output().unwrap(); }\n" + body
+                               + "    #[test]\n    fn link_4() { TestPostgresDb::new(); }\n"
+                               "    #[test]\n    fn plain() {}\n}\n"})
+        findings = []
+        pg = set(pgc.discover_pg_inventory(self.root, findings).tests)
+        expected = {f"w::tests::{name}" for name in ("link_1", "link_2", "link_3", "link_4", "ring_a", "ring_b")}
+        self.assertEqual({name for name in pg if name.startswith("w::")}, expected)
+        counter = next(f.detail for f in findings if f.kind == "operation-counter")
+        work = dict(re.findall(r"(self_exec_\w+)=(\d+)", counter))
+        self.assertLessEqual(int(work.get("self_exec_visits", 10**9)), len(expected))
+        self.assertLessEqual(int(work.get("self_exec_edges", 10**9)), sum(map(len, runs.values())))
+
     def test_a_self_exec_naming_no_resolvable_test_is_a_problem(self):
         text = ("#[cfg(test)]\nmod tests {\n    #[test]\n    fn opaque() {\n        let name = pick();\n"
                 "        std::process::Command::new(std::env::current_exe().unwrap()).args([\"--exact\", &name]).output().unwrap();\n"
@@ -3143,15 +3275,19 @@ class CensusEvidence(Fixture):
         head = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
         binary = self.dir / "test-binary"
         binary.write_bytes(b"actual fixture test binary")
+        runtime_binary = self.dir / "runtime-test-binary"
+        runtime_binary.write_bytes(b"actual fixture runtime test binary")
+        owners = {name: "adk-runtime" if name.startswith("services::tui_o::") else BIN for name in names}
         with contextlib.chdir(self.dir), mock.patch.dict(os.environ):
-            # This synthetic worker has its own plan, independent of the enclosing nextest test.
             for name in nci.FORBIDDEN_ENV:
                 os.environ.pop(name, None)
-            plan = self.plan_ok(sorted(names), sha=head, workers=1, mode="all-once")
-            doc = json.loads((self.dir / "list.json").read_text())
+            doc = nextest_list(sorted(n for n in names if owners[n] == BIN))
+            runtime = nextest_list(sorted(n for n in names if owners[n] != BIN))["rust-suites"][BIN]
+            doc["rust-suites"]["adk-runtime"] = {**runtime, "binary-id": "adk-runtime",
+                                                 "binary-path": str(runtime_binary)}
             doc["rust-suites"][BIN]["binary-path"] = str(binary)
+            doc["test-count"] = len(names)
             self.write("list.json", doc)
-            # Re-run the real planning entry with binary metadata present.
             args = ["plan", "--universe", self.dir / "list.json", "--archive", self.archive,
                     "--workers", 1, "--sha", head, "--scope", "linux-lib", "--run-id", "7",
                     "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
@@ -3170,9 +3306,15 @@ class CensusEvidence(Fixture):
                 cases[0] = (name, body, seconds)
                 if outcome == "missing":
                     cases.pop(0)
+            suites = "".join(
+                f'<testsuite name="{binary_id}">' + "".join(
+                    f'<testcase name="{n}" classname="{binary_id}" time="{t}">{b}</testcase>'
+                    for n, b, t in cases if owners[n] == binary_id) + "</testsuite>"
+                for binary_id in (BIN, "adk-runtime"))
             self.write("results/worker-0/exit-code", "0")
-            self.write("results/worker-0/junit.xml", junit(cases))
+            self.write("results/worker-0/junit.xml", f'<testsuites name="nextest-run">{suites}</testsuites>')
         self.head, self.names = head, names
+        self.binaries = {BIN: binary, "adk-runtime": runtime_binary}
         return plan
 
     def evidence_audit(self):
@@ -3203,12 +3345,14 @@ class CensusEvidence(Fixture):
                     self.assertEqual(rc, 0)
                     identity = json.loads((directory / "legacy_body_census-test-identity.json").read_text())
                     self.assertEqual(proof["build_sha"], case.head)
-                    self.assertEqual(proof["binary_sha256"], hashlib.sha256(b"actual fixture test binary").hexdigest())
                     self.assertEqual(set(proof["required_test_ids"]), case.names)
                     sys.path.insert(0, str(ROOT / "scripts"))
                     import check_tui_o_writer_census as census
                     result = census.body_probe_snapshot(case.dir, proof, identity)
                     self.assertEqual(result["coverage"], outcome == "pass")
+                    tested = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in case.binaries.items()}
+                    self.assertEqual(proof["binary_sha256"],
+                                     hashlib.sha256(json.dumps(tested, sort_keys=True).encode()).hexdigest())
                 finally:
                     case.doCleanups()
 
@@ -3290,6 +3434,32 @@ class CensusEvidence(Fixture):
         self.assertEqual(json.loads((Path(output) / "legacy_body_census-test-evidence.json").read_text())["available"], False)
         with contextlib.chdir(self.dir), mock.patch.object(nci.tempfile, "mkdtemp", side_effect=OSError("full")):
             self.assertEqual(self.audit()[0], 0)
+
+    def test_rebound_census_evidence_packages_for_the_same_tree_main_commit(self):
+        self.evidence_fixture()
+        directory = self.evidence_audit()[1]
+        subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=Evidence Test", "-c",
+                        "user.email=evidence@example.invalid", "commit", "-q", "--allow-empty", "-m", "landed"],
+                       check=True, capture_output=True)
+        landed = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import package_release as packaging
+        import reuse_pr_sweep as sweep
+        binary = self.write("release-binary", "binary")
+        environment = {"AGENTDESK_CENSUS_EVIDENCE_DIR": str(directory),
+                       "AGENTDESK_CENSUS_CI_RUN_ID": "99", "AGENTDESK_CENSUS_CI_RUN_ATTEMPT": "1"}
+        with mock.patch.dict(os.environ, environment):
+            original = packaging.census_bundle(self.dir, self.dir / "staging-original", landed, False, binary)
+        self.assertEqual(original["available"], False)
+        census = {kind: json.loads((directory / f"legacy_body_census-test-{kind}.json").read_text())
+                  for kind in ("evidence", "identity")}
+        rebound = self.dir / "rebound"
+        origin = {"run_id": 7, "sha": self.head, "tree": "1" * 40}
+        with mock.patch.dict(os.environ, GITHUB_RUN_ID="99"):
+            sweep.rebind_census(census, landed, origin, rebound)
+        with mock.patch.dict(os.environ, {**environment, "AGENTDESK_CENSUS_EVIDENCE_DIR": str(rebound)}):
+            bundle = packaging.census_bundle(self.dir, self.dir / "staging-rebound", landed, False, binary)
+        self.assertEqual((bundle["available"], bundle["ci_run_id"], bundle["ci_run_attempt"]), (True, "99", "1"))
 
     def test_stale_source_and_dependency_cannot_emit_positive_evidence(self):
         self.evidence_fixture()

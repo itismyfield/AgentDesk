@@ -1,3 +1,5 @@
+import contextlib
+import io
 from pathlib import Path
 import re
 import shutil
@@ -45,35 +47,6 @@ class BlankTestModulesTests(unittest.TestCase):
             self.assertEqual("AGENTDESK_GATED" in gen.blank_test_modules(source), kept, cfg)
 
 
-class DescriptionTests(unittest.TestCase):
-    def test_prefers_comment_that_names_the_variable(self) -> None:
-        lines = [
-            "/// Default ON; set `AGENTDESK_FLAG` to `0` to disable. Second sentence.",
-            "fn enabled() -> bool {",
-            "    // unrelated note",
-            '    std::env::var("AGENTDESK_FLAG").is_ok()',
-            "}",
-        ]
-        self.assertEqual(
-            gen.describe_site(lines, 4, "AGENTDESK_FLAG"),
-            "Default ON; set `AGENTDESK_FLAG` to `0` to disable.",
-        )
-
-    def test_falls_back_to_adjacent_then_enclosing_fn_doc(self) -> None:
-        adjacent = [
-            "/// Fn doc.",
-            "fn f() {",
-            "    // Adjacent note. More.",
-            '    std::env::var("AGENTDESK_X")',
-            "}",
-        ]
-        self.assertEqual(gen.describe_site(adjacent, 4, "AGENTDESK_X"), "Adjacent note.")
-        enclosing = ["/// Fn doc only.", "fn f() {", '    std::env::var("AGENTDESK_X")', "}"]
-        self.assertEqual(gen.describe_site(enclosing, 3, "AGENTDESK_X"), "Fn doc only.")
-        bare = ["fn f() {", '    std::env::var("AGENTDESK_X")', "}"]
-        self.assertEqual(gen.describe_site(bare, 2, "AGENTDESK_X"), "")
-
-
 class PatternTests(unittest.TestCase):
     def test_read_const_and_helper_patterns(self) -> None:
         source = textwrap.dedent(
@@ -114,6 +87,9 @@ class SourceTreeStabilityTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
+        self.enterContext(mock.patch.object(gen, "REPO_ROOT", self.root))
+        self.enterContext(mock.patch.object(gen, "SRC_ROOT", self.root / "src"))
+        self.enterContext(mock.patch.dict(gen.DESCRIPTIONS, {"AGENTDESK_ALPHA": "`AGENTDESK_ALPHA` picks the alpha mode."}))
         self.write("src/config/alpha.rs", self.DEFINING)
         self.write("src/reader.rs", self.READER)
 
@@ -123,10 +99,7 @@ class SourceTreeStabilityTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def render(self) -> str:
-        with mock.patch.object(gen, "REPO_ROOT", self.root), mock.patch.object(
-            gen, "SRC_ROOT", self.root / "src"
-        ):
-            return gen.render(gen.collect_variables(gen.production_rust_files()))
+        return gen.render(gen.collect_variables(gen.production_rust_files()))
 
     def row(self, rendered: str, name: str) -> str:
         return next(line for line in rendered.splitlines() if line.startswith(f"| `{name}` |"))
@@ -159,6 +132,27 @@ class SourceTreeStabilityTests(unittest.TestCase):
         self.write("src/lib.rs", '#[cfg(any(test, feature = "test-support"))]\nmod fixture;\n')
         self.write("src/fixture.rs", 'fn f() { let _ = std::env::var("ADK_TEST_CHILD"); }\n')
         self.assertNotIn("ADK_TEST_CHILD", self.render())
+
+    def test_stdout_reads_each_production_file_once(self) -> None:
+        self.write("src/lib.rs", '#[cfg(test)]\nmod fixture;\nmod reader;\nfn f() { let _ = std::env::var("AGENTDESK_LIB"); }\n')
+        self.write("src/fixture.rs", 'fn f() { let _ = std::env::var("ADK_TEST_CHILD"); }\n')
+        reads: list[Path] = []
+        real_read_text = Path.read_text
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            reads.append(path.resolve())
+            return real_read_text(path, *args, **kwargs)
+
+        stdout = io.StringIO()
+        with mock.patch.object(Path, "read_text", counting_read_text), contextlib.redirect_stdout(stdout):
+            self.assertEqual(gen.main(["--stdout"]), 0)
+        output = stdout.getvalue()
+        self.assertEqual(output, self.render())
+        for name in ("AGENTDESK_LIB", "AGENTDESK_ALPHA", "AGENTDESK_BETA"):
+            self.assertIn(name, output)
+        self.assertNotIn("ADK_TEST_CHILD", output)
+        for rel in ("src/lib.rs", "src/reader.rs", "src/config/alpha.rs"):
+            self.assertEqual(reads.count((self.root / rel).resolve()), 1, rel)
 
     def test_named_helper_argument_records_the_reader_file(self) -> None:
         self.write("src/names.rs", 'pub const FLAG_ENV: &str = "AGENTDESK_DYNAMIC";')
@@ -229,9 +223,7 @@ class SourceTreeStabilityTests(unittest.TestCase):
                 self.write('src/boundary.rs', 'fn f() { match k { #[cfg(test)] ' + gated + ' } }')
                 destination = self.root / 'env.md'
                 destination.write_text('previous reference')
-                with mock.patch.object(gen, 'REPO_ROOT', self.root), mock.patch.object(
-                    gen, 'SRC_ROOT', self.root / 'src'
-                ), self.assertRaisesRegex(gen.ParseError, message):
+                with self.assertRaisesRegex(gen.ParseError, message):
                     gen.main(['--output', str(destination)])
                 self.assertEqual(destination.read_text(), 'previous reference')
 
@@ -244,7 +236,7 @@ class SourceTreeStabilityTests(unittest.TestCase):
             self.assertIn(f"| `{name}` |", output)
             self.assertIn("`src/external.rs`", self.row(output, name))
 
-    def test_line_shift_in_source_files_leaves_output_unchanged(self) -> None:
+    def test_removing_source_comments_leaves_output_unchanged(self) -> None:
         before = self.render()
         self.assertEqual(
             self.row(before, "AGENTDESK_ALPHA"),
@@ -252,7 +244,7 @@ class SourceTreeStabilityTests(unittest.TestCase):
             "| `AGENTDESK_ALPHA` picks the alpha mode. |",
         )
         self.assertIsNone(re.search(r"\.rs:\d", before))
-        self.write("src/config/alpha.rs", "\n" + self.DEFINING)
+        self.write("src/config/alpha.rs", self.DEFINING.split("\n", 1)[1])
         self.write("src/reader.rs", "\n\n" + self.READER)
         self.assertEqual(self.render(), before)
 
@@ -284,11 +276,9 @@ class RepositoryTests(unittest.TestCase):
                    if line.startswith("| `AGENTDESK_CONFIG` |"))
         self.assertTrue(row.rsplit("|", 2)[1].strip(), row)
 
-    def test_generated_doc_is_deterministic_and_covers_known_variables(self) -> None:
+    def test_generated_doc_covers_known_variables(self) -> None:
         variables = gen.collect_variables(gen.production_rust_files())
         first = gen.render(variables)
-        second = gen.render(gen.collect_variables(gen.production_rust_files()))
-        self.assertEqual(first, second)
         project = [name for name in variables if name.startswith(gen.PROJECT_PREFIXES)]
         self.assertIsNone(re.search(r"\.rs:\d", first))
         self.assertGreaterEqual(len(project), 80)

@@ -36,6 +36,7 @@ mod mailbox_fixture;
 mod mailbox_observation;
 #[cfg(test)]
 mod mailbox_unreachable_tests;
+pub mod native_settlement;
 #[cfg(unix)]
 pub use http_terminate::{Expected, HttpTerminate, Released};
 pub use mailbox_observation::MailboxObservationFailure;
