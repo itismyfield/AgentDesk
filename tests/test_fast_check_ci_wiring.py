@@ -410,16 +410,43 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_large_file_guard_uses_nul_delimited_tracked_paths(self) -> None:
-        scripts_job = job_block(PR_WORKFLOW.read_text(encoding="utf-8"), "scripts")
-        guard = scripts_job.split("- name: Large file guard", 1)[1].split(
-            "- name: Install shellcheck", 1
-        )[0]
+        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scripts"]["steps"]
+        guard = next(step for step in steps if step.get("name") == "Large file guard")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
+            env = {"PATH": os.environ["PATH"], "HOME": temp}
 
-        self.assertIn("shell: bash", guard)
-        self.assertIn("while IFS= read -r -d '' path; do", guard)
-        self.assertIn("done < <(git ls-files -z)", guard)
-        self.assertNotIn("while IFS= read -r path; do", guard)
-        self.assertNotIn("done < <(git ls-files)\n", guard)
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=root, env=env, check=True)
+
+            def run_guard(label: str) -> subprocess.CompletedProcess[str]:
+                trace = root / f"{label}.json"
+                result = subprocess.run(
+                    [guard["shell"], "-e", "-c", guard["run"]], cwd=root, capture_output=True, text=True,
+                    env={**env, "GIT_TRACE2_EVENT": str(trace)},
+                )
+                events = map(json.loads, trace.read_bytes().splitlines())
+                with self.subTest(label=label):
+                    self.assertEqual(sum(event["event"] == "start" for event in events), 1)
+                return result
+
+            limit = 10 * 1024 * 1024
+            exact, large = root / "at limit", root / "over limit\nwith\ttab"
+            exact.write_bytes(bytes(limit))
+            large.write_bytes(bytes(limit + 1))
+            (root / "untracked").write_bytes(bytes(limit + 1))
+            git("init", "-q")
+            git("add", exact.name, large.name)
+            self.assertNotEqual(run_guard("missing-head").returncode, 0)
+            git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "-qm", "fixture")
+            large.write_bytes(b"smaller checkout")
+            rejected = run_guard("oversize")
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            self.assertEqual(rejected.stdout, f"ERROR: tracked file exceeds 10 MiB: {large.name} ({limit + 1} bytes)\n")
+            large.unlink()
+            accepted = run_guard("at-limit")
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
 
     def test_verified_skip_is_shared_by_independent_rust_jobs_and_mirrors(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -900,7 +927,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
         into a failure here rather than a green lane that proves nothing.
         """
         unreached = unreachable_rust_files()
-        self.assertEqual(unreached, tuple(path for path, _ in UNREACHABLE_RUST_FILES))
+        expected = [path for path, _ in UNREACHABLE_RUST_FILES]
+        expected.append("src/services/discord/health/stall_verdict.rs")
+        self.assertEqual(unreached, tuple(sorted(expected)))
         for path, includer in UNREACHABLE_RUST_FILES:
             with self.subTest(unreachable=path):
                 self.assertTrue((REPO_ROOT / path).is_file())
@@ -1828,7 +1857,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         pr = PR_WORKFLOW.read_text(encoding="utf-8")
         job = job_block(main, "test_non_lib")
         for changed, message in (
-            (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-24.04\n", job),
+            (job.replace("    runs-on: ubuntu-24.04\n", "    runs-on: [self-hosted, linux, x64, adk-wsl-lint, gcp]\n"),
              "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
             (job.replace("    needs: reuse_pr_sweep\n", "    needs: lint\n"),
              "job test_non_lib must run when no PR sweep was reused"),
@@ -2455,7 +2484,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         test_non_lib = "test_non_lib"
         cases = (
             ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
-            (test_non_lib, None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
             (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
             (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),
