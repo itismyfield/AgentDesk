@@ -1,11 +1,11 @@
 use std::ops::Range;
 
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::domain::message_split::split_with_source_ranges;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
-use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, TurnKey};
+pub(crate) use crate::services::tui_o::store::agy_delivery::Terminal;
+use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, Recorded, TurnKey};
 
 /// Terminal output after the spool reader verifies custody and the committed prefix.
 pub(crate) struct Seal {
@@ -13,9 +13,6 @@ pub(crate) struct Seal {
     pub last_seq: u64,
     pub terminal: Terminal,
 }
-
-use crate::services::tui_o::store::agy_delivery::Recorded;
-pub(crate) use crate::services::tui_o::store::agy_delivery::Terminal;
 
 pub struct Plan {
     recorded: Recorded,
