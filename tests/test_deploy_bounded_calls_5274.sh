@@ -16,14 +16,17 @@ SKIPPED_CASES=0
 ISSUE_CAPTURE_LIMIT=4096
 ISSUE_CAPTURE_READ_LIMIT=$((ISSUE_CAPTURE_LIMIT + 1))
 
-cleanup() {
+release_listeners() {
     local listener_pid ready_path
-    # Release listeners before reaping only the fixtures created by this test.
     for ready_path in "$TMP_ROOT"/*.port; do touch "${ready_path%.port}.release"; done
     for listener_pid in "${LISTENER_PIDS[@]-}"; do
         [ -n "$listener_pid" ] || continue
         wait "$listener_pid" 2>/dev/null || true
     done
+}
+
+cleanup() {
+    release_listeners
     rm -rf "$TMP_ROOT"
 }
 trap cleanup EXIT
@@ -503,6 +506,59 @@ run_issue_variant() {
     fi
 }
 
+run_notify_pair() {
+    run_notify_variant restored "$DEPLOY_SH" ok
+    run_notify_variant removed "$MUTATED_NOTIFY" failed
+}
+
+run_issue_pair() {
+    run_issue_variant restored_issue "$DEPLOY_SH" ok
+    run_issue_variant removed_issue "$MUTATED_ISSUE" failed
+}
+
+run_listener_pair() {
+    local group="$1"
+    local peer="$2"
+    local pair_fn="$3"
+    local pairs_root="$TMP_ROOT"
+    : > "$pairs_root/$group.started"
+    TMP_ROOT="$pairs_root/$group-pair"
+    mkdir -p "$TMP_ROOT"
+    LISTENER_PIDS=()
+    FAILURES=0
+    trap release_listeners EXIT
+    "$pair_fn"
+    [ ! -e "$pairs_root/$peer.started" ] || : > "$pairs_root/$group.overlapped"
+    exit "$FAILURES"
+}
+
+run_listener_pairs() {
+    local group pid rc
+    local -a pids=()
+    for group in notify issue; do
+        local peer=issue pair_fn=run_notify_pair
+        [ "$group" = notify ] || { peer=notify; pair_fn=run_issue_pair; }
+        run_listener_pair "$group" "$peer" "$pair_fn" \
+            > "$TMP_ROOT/$group.pair.out" 2> "$TMP_ROOT/$group.pair.err" &
+        pids+=("$!")
+    done
+    for group in notify issue; do
+        pid="${pids[0]}"
+        pids=("${pids[@]:1}")
+        rc=0
+        wait "$pid" || rc=$?
+        cat "$TMP_ROOT/$group.pair.out"
+        cat "$TMP_ROOT/$group.pair.err" >&2
+        FAILURES=$((FAILURES + rc))
+        if [ -e "$TMP_ROOT/$group.overlapped" ]; then
+            echo "$group listener pair overlapped its peer: rc=$rc"
+        else
+            echo "FAIL: $group listener pair did not overlap its peer (rc=$rc)" >&2
+            FAILURES=$((FAILURES + 1))
+        fi
+    done
+}
+
 run_issue_leader_exit_variant() {
     local label="$1"
     local source_path="$2"
@@ -721,10 +777,7 @@ fi
 if [ "$TCP_LISTENER_AVAILABLE" -eq 1 ]; then
     touch "${TCP_PROBE_READY%.port}.release"
     wait "${LISTENER_PIDS[${#LISTENER_PIDS[@]}-1]}" 2>/dev/null || true
-    run_notify_variant restored "$DEPLOY_SH" ok
-    run_notify_variant removed "$MUTATED_NOTIFY" failed
-    run_issue_variant restored_issue "$DEPLOY_SH" ok
-    run_issue_variant removed_issue "$MUTATED_ISSUE" failed
+    run_listener_pairs
 fi
 run_issue_leader_exit_variant restored_leader_exit "$DEPLOY_SH" ok
 run_issue_leader_exit_variant removed_leader_exit "$MUTATED_ISSUE_PIPE" failed
