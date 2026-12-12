@@ -12,7 +12,7 @@ file. `Description` comes from the variable-name table in
 
 Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this file drifts.
 
-- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 87
+- AgentDesk variables (`AGENTDESK_*`, `ADK_*`): 83
 - Platform and third-party variables: 33
 
 ## AgentDesk variables
@@ -69,10 +69,6 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_HOOK_RELAY_NON_WAIT_WORKER` | `src/services/claude_tui/hook_relay.rs` |  |
 | `AGENTDESK_IDENTITY` | `src/domain/session_identity/managed.rs` |  |
 | `AGENTDESK_INSTANCE_ID` | `src/services/cluster/node_registry.rs`, `src/services/platform/instance_identity.rs`, `src/services/tui_prompt_dedupe/binding_context.rs` | Resolve self `instance_id`, preferring the bootstrap cache, then `AGENTDESK_INSTANCE_ID`, then `{hostname}-{pid}`. |
-| `AGENTDESK_KAKAO_ACCOUNTS` | `src/services/kakao.rs` |  |
-| `AGENTDESK_KAKAO_DEFAULT_ACCOUNT` | `src/services/kakao.rs` |  |
-| `AGENTDESK_KAKAO_ENABLED` | `src/services/kakao.rs` |  |
-| `AGENTDESK_KAKAO_LANDING_URL` | `src/services/kakao.rs` |  |
 | `AGENTDESK_MALLOC_RELIEF` | `src/services/process_boot.rs` |  |
 | `AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR` | `src/services/routines/migrated.rs` |  |
 | `AGENTDESK_OBSIDIAN_AGENTS_SRC` | `src/services/operator_connectors.rs`, `src/services/routines/migrated.rs` |  |

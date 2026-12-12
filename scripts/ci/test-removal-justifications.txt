@@ -1927,10 +1927,22 @@ adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::kakao::tests::account_ids_map_to_stable_non_colliding_environment_prefixes | removed | #8710: Removed the unused Kakao credential environment prefix and kept account ID validation coverage in configured_accounts_are_bounded_and_deduplicated.
+adk-engine services::kakao::tests::configured_accounts_are_bounded_and_deduplicated | removed | #9145 기능 제거
+adk-engine services::kakao::tests::feature_is_disabled_by_default_and_parses_explicit_values | removed | #9145 기능 제거
+adk-engine services::kakao::tests::friend_response_must_partition_the_requested_recipients | removed | #9145 기능 제거
+adk-engine services::kakao::tests::recipients_require_one_to_five_unique_printable_ids | removed | #9145 기능 제거
 adk-engine services::kakao::transport_tests::ambiguous_create_is_not_repeated_and_response_size_is_bounded | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
+adk-engine services::kakao::transport_tests::ambiguous_send_is_not_repeated_and_response_size_is_bounded | removed | #9145 기능 제거
 adk-engine services::kakao::transport_tests::calendar_adoption_requires_owned_complete_matching_content | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 adk-engine services::kakao::transport_tests::calendar_uses_fixed_methods_query_form_and_independent_success_contracts | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
+adk-engine services::kakao::transport_tests::concurrent_old_generation_401_refreshes_once_and_retains_refresh_token | removed | #9145 기능 제거
+adk-engine services::kakao::transport_tests::refresh_transient_failure_does_not_erase_credentials | removed | #9145 기능 제거
+adk-engine services::kakao::transport_tests::rotated_tokens_survive_store_reopen | removed | #9145 기능 제거
 adk-engine services::kakao::transport_tests::schedule_validation_requires_loaded_credentials_without_network | removed | #8710: Removed the Kakao scheduled messaging configuration check.
+adk-engine services::kakao_message::tests::feed_template_uses_a_bounded_first_line_title | removed | #9145 기능 제거
+adk-engine services::kakao_message::tests::message_text_is_trimmed_for_validation_but_not_rewritten | removed | #9145 기능 제거
+adk-engine services::kakao_message::tests::text_template_contains_only_the_configured_public_link | removed | #9145 기능 제거
+adk-engine services::kakao_message::tests::validation_rejects_private_or_credentialed_urls | removed | #9145 기능 제거
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
 adk-engine services::operator_connectors::tests::connector_lookup_matches_capability_alias | removed | #8710: Removed the Kakao scheduled connector alias and retained coverage of connector lookup.
 adk-engine services::operator_connectors::tests::kakao_connector_is_disabled_by_default_without_exposing_secrets | removed | #8710: Removed the Kakao scheduled messaging configuration check.

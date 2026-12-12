@@ -166,8 +166,6 @@ pub mod services {
     pub mod health_diagnostics;
     pub mod imsg_reply;
     pub mod issue_announcements;
-    pub mod kakao;
-    pub mod kakao_message;
     pub mod kanban;
     pub mod kanban_cards;
     pub mod maintenance;
