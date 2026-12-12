@@ -343,6 +343,108 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blocked_decisions_preserve_routing_telemetry_fields() {
+        use super::super::intake_router_hook::TransientIntake;
+        use IntakeBlockedReason::*;
+
+        let cases = [
+            (
+                Transient(TransientIntake::GatewayLease),
+                ("routing_dependency_failed", "not_evaluated", None),
+            ),
+            (
+                OwnerLookupFailed {
+                    detail: "lookup".into(),
+                },
+                ("owner_lookup_failed", "failed", None),
+            ),
+            (
+                StaleSessionOwners {
+                    instance_ids: vec!["stale".into()],
+                },
+                ("stale_session_owners", "stale", None),
+            ),
+            (
+                ConflictingLiveSessionOwners {
+                    instance_ids: vec!["a".into(), "b".into()],
+                },
+                ("conflicting_live_session_owners", "conflicting", None),
+            ),
+            (
+                OwnerProtocolIncompatible {
+                    instance_id: "old".into(),
+                },
+                ("owner_protocol_incompatible", "incompatible", None),
+            ),
+            (
+                OverrideUnavailable {
+                    target_instance_id: "override".into(),
+                },
+                ("override_unavailable", "not_evaluated", Some("override")),
+            ),
+            (
+                NonPortableAttachmentForeignOwner {
+                    owner_instance_id: "owner".into(),
+                },
+                (
+                    "nonportable_attachment_foreign_owner",
+                    "live_foreign",
+                    Some("owner"),
+                ),
+            ),
+            (
+                NonPortableAttachmentRoutedTarget {
+                    target_instance_id: "target".into(),
+                },
+                (
+                    "nonportable_attachment_routed_target",
+                    "not_evaluated",
+                    Some("target"),
+                ),
+            ),
+            (
+                AttachmentUnavailable {
+                    detail: "missing".into(),
+                },
+                ("attachment_unavailable", "not_evaluated", None),
+            ),
+            (
+                RoutingDependencyFailed {
+                    detail: "dependency".into(),
+                },
+                ("routing_dependency_failed", "not_evaluated", None),
+            ),
+            (
+                RemoteOWriter {
+                    owner_instance_id: "writer".into(),
+                },
+                ("remote_o_writer", "live_foreign", Some("writer")),
+            ),
+        ];
+        for (reason, (code, owner, target)) in cases {
+            let check = |telemetry: IntakeRoutingTelemetry<'_>| {
+                assert_eq!(telemetry.reason_code.as_str(), code, "{reason:?}");
+                assert_eq!(telemetry.owner_resolution.as_str(), owner, "{reason:?}");
+                assert_eq!(telemetry.would_assign_target, target, "{reason:?}");
+                assert_eq!(
+                    telemetry.preferred_label_match.as_str(),
+                    "not_evaluated",
+                    "{reason:?}"
+                );
+            };
+            check(IntakeRoutingTelemetry::from(&reason));
+            check(telemetry_for_decision(&IntakeRouterDecision::Observed {
+                outcome: ObservedIntakeOutcome::WouldBlock {
+                    reason: reason.clone(),
+                },
+            }));
+            check(telemetry_for_decision(&IntakeRouterDecision::Blocked {
+                reason: reason.clone(),
+            }));
+        }
+    }
+
+    #[test]
     fn owner_failure_uses_stable_reason_and_resolution_codes() {
         let decision = IntakeRouterDecision::Observed {
             outcome: ObservedIntakeOutcome::WouldBlock {
