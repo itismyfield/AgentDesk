@@ -102,8 +102,24 @@ class SourceTreeFixture(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    @contextlib.contextmanager
+    def track_reads(self) -> Iterator[list[Path]]:
+        reads: list[Path] = []
+        real_read_text = Path.read_text
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            reads.append(path.resolve())
+            return real_read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counting_read_text):
+            yield reads
+
+    def collect_variables(self) -> dict[str, gen.Variable]:
+        sources: dict[Path, str] = {}
+        return gen.collect_variables(gen.production_rust_files(sources), sources)
+
     def render(self) -> str:
-        return gen.render(gen.collect_variables(gen.production_rust_files()))
+        return gen.render(self.collect_variables())
 
     def row(self, rendered: str, name: str) -> str:
         return next(line for line in rendered.splitlines() if line.startswith(f"| `{name}` |"))
@@ -145,15 +161,8 @@ class SourceTreeStabilityTests(SourceTreeFixture):
     def test_stdout_reads_each_production_file_once(self) -> None:
         self.write("src/lib.rs", '#[cfg(test)]\nmod fixture;\nmod reader;\nfn f() { let _ = std::env::var("AGENTDESK_LIB"); }\n')
         self.write("src/fixture.rs", 'fn f() { let _ = std::env::var("ADK_TEST_CHILD"); }\n')
-        reads: list[Path] = []
-        real_read_text = Path.read_text
-
-        def counting_read_text(path: Path, *args, **kwargs) -> str:
-            reads.append(path.resolve())
-            return real_read_text(path, *args, **kwargs)
-
         stdout = io.StringIO()
-        with mock.patch.object(Path, "read_text", counting_read_text), contextlib.redirect_stdout(stdout):
+        with self.track_reads() as reads, contextlib.redirect_stdout(stdout):
             self.assertEqual(gen.main(["--stdout"]), 0)
         output = stdout.getvalue()
         self.assertEqual(output, self.render())
@@ -291,13 +300,18 @@ class RepositoryTests(SourceTreeFixture):
             ("src/reader.rs", 'fn read() { std::env::var(crate::config::alpha::ALPHA_ENV); }\n'),
             ("src/beta.rs", 'fn beta() { std::env::var("AGENTDESK_BETA"); }\n'),
         ]
-        with self.source_tree(sources):
-            first = self.render()
-            self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
-        with self.source_tree(sources[::-1]):
-            self.assertEqual(first, self.render())
 
-        variables = gen.collect_variables(gen.production_rust_files())
+        def render_tree(entries: list[tuple[str, str]]) -> str:
+            with self.source_tree(entries), self.track_reads() as reads:
+                output = self.render()
+                self.assertEqual(reads.count((self.root / "src/reader.rs").resolve()), 1)
+                return output
+
+        first = render_tree(sources)
+        self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
+        self.assertEqual(first, render_tree(sources[::-1]))
+
+        variables = self.collect_variables()
         reference = gen.render(variables)
         project = [name for name in variables if name.startswith(gen.PROJECT_PREFIXES)]
         self.assertIsNone(re.search(r"\.rs:\d", reference))
