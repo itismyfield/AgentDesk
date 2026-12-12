@@ -5,6 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DEPLOY_SH="${AGENTDESK_TEST_DEPLOY_SH:-$REPO_ROOT/scripts/deploy-release.sh}"
+DEFAULTS_SH="$(dirname "$DEPLOY_SH")/_defaults.sh"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-keychain-test.XXXXXX")
 cleanup() {
     if [ "${AGENTDESK_TEST_KEEP_TMP:-0}" = 1 ]; then
@@ -98,6 +99,11 @@ chmod +x "$TMP_ROOT/stubs/"*
         [ -n "$body" ] || { printf 'FAIL: missing function %s\n' "$function_name" >&2; exit 1; }
         printf '%s\n' "$body"
     done
+    for function_name in _trim_whitespace _parse_launchd_env_line _apply_launchd_env_file_to_shell; do
+        body="$(DEPLOY_SH="$DEFAULTS_SH" extract_function "$function_name")"
+        [ -n "$body" ] || { printf 'FAIL: missing function %s\n' "$function_name" >&2; exit 1; }
+        printf '%s\n' "$body"
+    done
     cat <<'DRIVER'
 if [ "$CASE_ACTION" = detached ]; then
     ADK_REL="$CASE_ROOT/release"
@@ -116,6 +122,10 @@ if [ "$CASE_ACTION" = detached ]; then
     _spawn_detached_helper
 elif [ "$CASE_ACTION" = prelude ]; then
     _deploy_peer_env_prelude
+elif [ "$CASE_ACTION" = launchd_env ]; then
+    _apply_launchd_env_file_to_shell "$CASE_ROOT/launchd.env"
+    sign_binary_with_fallback "$CASE_ROOT/agentdesk"
+    printf 'SIGNING_MODE=%s\n' "$RESOLVED_RELEASE_SIGNING_MODE"
 else
     [ "$STUB_XTRACE" = 0 ] || set -x
     sign_binary_with_fallback "$CASE_ROOT/agentdesk"
@@ -300,6 +310,15 @@ export AGENTDESK_CODESIGN_KEYCHAIN_NAME="$CASE_ROOT/custom.keychain-db"
 run_case
 check 'override signing succeeds' test "$case_rc" = 0
 check 'keychain override honored' contains "security <unlock-keychain> <$CASE_ROOT/custom.keychain-db>" "$CASE_ROOT/argv"
+
+new_case launchd_env_only
+CASE_ACTION=launchd_env
+STUB_INFO_RC=0
+printf 'AGENTDESK_CODESIGN_IDENTITY="%s"\n' "$AGENTDESK_CODESIGN_IDENTITY" >"$CASE_ROOT/launchd.env"
+unset AGENTDESK_CODESIGN_IDENTITY
+run_case
+check 'identity from launchd.env alone signs' test "$case_rc" = 0
+assert_sign_attempt
 
 new_case peer_prelude
 CASE_ACTION=prelude
