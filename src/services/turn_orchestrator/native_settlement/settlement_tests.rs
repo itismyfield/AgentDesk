@@ -288,6 +288,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
         Budget {
             passive: 0,
             debt: 3,
+            ..Budget::default()
         },
     );
     for ordinal in 1..=3 {
@@ -334,6 +335,7 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
         Budget {
             passive: 1,
             debt: 4,
+            ..Budget::default()
         },
     );
     for input in 1..5 {
@@ -387,6 +389,7 @@ fn provider_error_only_turn_settles_and_frees_the_channel() {
         Budget {
             passive: 0,
             debt: 1,
+            ..Budget::default()
         },
     );
     plan(&mut settlement, "x", 1, 1).unwrap();
@@ -413,6 +416,7 @@ fn operator_release_without_a_live_turn_settles_only_its_attempt() {
         Budget {
             passive: 0,
             debt: 2,
+            ..Budget::default()
         },
     );
     for (key, ordinal) in [("x", 1), ("y", 2)] {
@@ -460,6 +464,7 @@ fn delivered_input_never_settles_twice_after_its_last_attempt_is_compressed() {
         Budget {
             passive: 0,
             debt: 4,
+            ..Budget::default()
         },
     );
     plan(&mut settlement, "a", 42, 1).unwrap();
@@ -493,6 +498,7 @@ fn a_closed_source_outside_the_prefix_refuses_late_binding() {
         Budget {
             passive: 0,
             debt: 8,
+            ..Budget::default()
         },
     );
     for ordinal in 1..=3 {
@@ -540,4 +546,293 @@ fn a_supersession_from_another_generation_is_refused() {
         ),
         Err(Refusal::UnprovenSupersession)
     );
+}
+
+#[cfg(unix)]
+mod store {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+        Gate, Plan, Step, Watch,
+    };
+    use crate::services::discord::runtime_store::rename_fault::Armed;
+    use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
+
+    fn owned_root() -> (tempfile::TempDir, OwnedRuntimeRoot, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("runtime")).unwrap();
+        let root =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path()).unwrap();
+        let file = (dir.path().canonicalize().unwrap())
+            .join(format!("runtime/native-settlement/codex/{CHANNEL}.json"));
+        (dir, root, file)
+    }
+
+    fn open(root: &OwnedRuntimeRoot, budget: Budget) -> Result<ChannelStore, StoreError> {
+        ChannelStore::open(root, "codex", CHANNEL, budget)
+    }
+
+    fn planned(key: &str, input: u64) -> SettlementEvent {
+        SettlementEvent::Plan {
+            attempt: id(key),
+            ticket: Ticket {
+                input,
+                generation: 1,
+            },
+            frame: Frame {
+                hash: input,
+                offset: 10,
+            },
+        }
+    }
+
+    fn on(key: &str, command: Command) -> SettlementEvent {
+        SettlementEvent::Attempt {
+            attempt: id(key),
+            command,
+        }
+    }
+
+    fn commit(store: &mut ChannelStore, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
+        store.apply(store.settlement().epoch(), event)?;
+        store.wait_commit()
+    }
+
+    fn phase(store: &ChannelStore, key: &str) -> Option<&'static str> {
+        (store.settlement().attempt(&id(key))).map(|attempt| attempt.phase.name())
+    }
+
+    #[test]
+    fn a_crash_before_rename_reopens_at_the_last_durable_revision() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let durable = commit(&mut store, on("a", Command::MarkKeyed)).unwrap();
+        let first = store.settlement().epoch();
+
+        let crash = Armed::new(&file);
+        assert!(matches!(
+            commit(&mut store, planned("b", 2)),
+            Err(StoreError::PublishFailed(_))
+        ));
+        assert_eq!(crash.evidence().0, 1);
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(Some(store.settlement().revision()), durable);
+        assert_eq!(phase(&store, "a"), Some("Keyed"));
+        assert_eq!(phase(&store, "b"), None);
+        assert!(store.settlement().epoch() > first);
+        assert_eq!(
+            store.apply(first, planned("c", 3)),
+            Err(StoreError::Refused(Refusal::StaleEpoch))
+        );
+    }
+
+    #[test]
+    fn a_corrupt_envelope_is_refused_and_left_in_place() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        drop(store);
+
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let tampered = raw.replacen("\"revision\":1", "\"revision\":9", 1);
+        assert_ne!(raw, tampered);
+        for bytes in [tampered.as_str(), "{"] {
+            std::fs::write(&file, bytes).unwrap();
+            assert!(matches!(
+                open(&root, Budget::default()),
+                Err(StoreError::Corrupt(_))
+            ));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_successor_opens_only_after_the_late_rename_of_its_predecessor_joined() {
+        let (dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let gate = Arc::new(Gate::default());
+        let watch = Watch::new(
+            &dir.path().canonicalize().unwrap(),
+            Plan {
+                block: Some(gate.clone()),
+                ..Plan::default()
+            },
+        );
+        let epoch = store.settlement().epoch();
+        let late = store.apply(epoch, on("a", Command::MarkKeyed)).unwrap();
+        assert!(gate.wait_entered(WAIT_CAP));
+
+        let closing = std::thread::spawn(move || drop(store));
+        assert!(matches!(
+            open(&root, Budget::default()),
+            Err(StoreError::PredecessorLive)
+        ));
+        gate.release();
+        join_within(closing, WAIT_CAP);
+        drop(watch);
+
+        let successor = open(&root, Budget::default()).unwrap();
+        assert_eq!(Some(successor.settlement().revision()), late);
+        assert_eq!(phase(&successor, "a"), Some("Keyed"));
+    }
+
+    #[test]
+    fn protected_records_over_the_cap_survive_reopen_and_hold_only_admission() {
+        let (_dir, root, _file) = owned_root();
+        let roomy = Budget {
+            debt: 300,
+            ..Budget::default()
+        };
+        let mut store = open(&root, roomy).unwrap();
+        for input in 0..257 {
+            commit(&mut store, planned(&format!("k{input}"), input + 1)).unwrap();
+        }
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert!((0..257).all(|input| phase(&store, &format!("k{input}")).is_some()));
+        assert_eq!(
+            commit(&mut store, planned("new", 1_000)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on("k0", Command::MarkNotSent)).unwrap();
+        drop(store);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "k0"), Some("NotSent"));
+        assert!((1..257).all(|input| phase(&store, &format!("k{input}")) == Some("Planned")));
+    }
+
+    #[test]
+    fn a_reopen_without_a_commit_never_reuses_the_previous_epoch() {
+        let (_dir, root, _file) = owned_root();
+        let first = open(&root, Budget::default()).unwrap();
+        let stale = first.settlement().epoch();
+        drop(first);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(
+            store.apply(stale, planned("a", 1)),
+            Err(StoreError::Refused(Refusal::StaleEpoch))
+        );
+    }
+
+    #[test]
+    fn the_store_keeps_the_singleton_root_until_its_worker_joined() {
+        let (dir, root, _file) = owned_root();
+        let store = open(&root, Budget::default()).unwrap();
+        drop(root);
+        let acquire = || adk_runtime::services::dcserver_singleton::acquire_for_tests(dir.path());
+        assert!(acquire().is_err());
+        drop(store);
+        assert!(acquire().is_ok());
+    }
+
+    #[test]
+    fn an_unconfirmed_rename_is_not_committed_by_a_reopen() {
+        let (dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let unsynced = Watch::new(
+            &dir.path().canonicalize().unwrap(),
+            Plan {
+                fail: vec![Step::ParentSync],
+                ..Plan::default()
+            },
+        );
+        assert!(matches!(
+            commit(&mut store, on("a", Command::MarkKeyed)),
+            Err(StoreError::Unconfirmed(_))
+        ));
+        drop(store);
+        assert!(matches!(
+            open(&root, Budget::default()),
+            Err(StoreError::Unconfirmed(_))
+        ));
+        drop(unsynced);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "a"), Some("Keyed"));
+    }
+
+    #[test]
+    fn an_admission_over_the_byte_budget_is_held_and_debt_still_settles() {
+        let (_dir, root, file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let huge = "k".repeat(9 << 20);
+        assert_eq!(
+            commit(&mut store, planned(&huge, 2)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on("a", Command::MarkNotSent)).unwrap();
+        drop(store);
+
+        let store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, "a"), Some("NotSent"));
+        assert_eq!(phase(&store, &huge), None);
+        assert!(std::fs::metadata(&file).unwrap().len() < 1 << 20);
+    }
+
+    #[test]
+    fn an_over_budget_snapshot_reopens_whole_and_its_passive_is_pruned_by_bytes() {
+        let (_dir, root, _file) = owned_root();
+        let roomy = Budget {
+            debt_bytes: 32 << 20,
+            ..Budget::default()
+        };
+        let mut store = open(&root, roomy).unwrap();
+        let big = "b".repeat(10 << 20);
+        commit(&mut store, planned(&big, 1)).unwrap();
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(phase(&store, &big), Some("Planned"));
+        assert_eq!(
+            commit(&mut store, planned("small", 2)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        commit(&mut store, on(&big, Command::MarkNotSent)).unwrap();
+        assert_eq!(phase(&store, &big), None);
+        commit(&mut store, planned("small", 2)).unwrap();
+    }
+
+    #[test]
+    fn passive_and_debt_within_their_own_budgets_still_admit() {
+        let (_dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        let passive = "p".repeat(3 << 20);
+        commit(&mut store, planned(&passive, 1)).unwrap();
+        commit(&mut store, on(&passive, Command::MarkNotSent)).unwrap();
+        commit(&mut store, planned(&"d".repeat(6 << 20), 2)).unwrap();
+
+        commit(&mut store, planned("small", 3)).unwrap();
+        assert_eq!(phase(&store, &passive), Some("NotSent"));
+    }
+
+    #[test]
+    fn a_growing_transition_over_the_candidate_cap_is_refused() {
+        let (_dir, root, _file) = owned_root();
+        let mut store = open(&root, Budget::default()).unwrap();
+        commit(&mut store, planned("a", 1)).unwrap();
+        let wide = SourceHandle {
+            source: SourceId {
+                path: "s".repeat(7 << 20),
+                ino: 1,
+            },
+            ..handle(1)
+        };
+
+        assert!(matches!(
+            commit(&mut store, on("a", Command::BindSource(wide))),
+            Err(StoreError::Refused(_))
+        ));
+        assert_eq!(phase(&store, "a"), Some("Planned"));
+    }
 }
