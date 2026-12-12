@@ -11,11 +11,11 @@ use crate::services::discord::inflight::{InflightTurnState, marker_witness, with
 use crate::services::platform::tmux::session_inventory::Inventory;
 use crate::services::provider::ProviderKind;
 use crate::services::provider_hosting::channel_effective_tui_request;
+use crate::services::session_host::HostKindMarker;
 use crate::services::session_host::{
     HostKind, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource, SessionTargetInput,
     TargetHost, resolve_session_target, session_record_witness,
 };
-use crate::services::tmux_common::host_marker::HostKindMarker;
 use crate::services::tui_o::{
     shadow::ShadowProvider,
     writer::binding::{BindingEvent, BindingEvents, BindingRecord},

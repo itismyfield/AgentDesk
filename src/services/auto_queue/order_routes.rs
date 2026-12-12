@@ -183,7 +183,10 @@ pub(super) async fn submit_order_with_pg<R>(
     pool: &sqlx::PgPool,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let caller_agent_id =
-        crate::services::kanban::resolve_requesting_agent_id_with_pg(pool, headers).await;
+        crate::services::agents::request_identity::resolve_requesting_agent_id_with_pg(
+            pool, headers,
+        )
+        .await;
     let config = crate::config::runtime_config();
     log_identity_consumption(
         "POST /api/queue/runs/{id}/order",

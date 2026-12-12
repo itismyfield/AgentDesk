@@ -50,7 +50,6 @@
 //!   commit never advances the durable offset (I2).
 //! - `clear_lease_at` (release) clears `delivery_lease` ONLY; `delivered_frontier`
 //!   survives (design §4.3).
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -808,7 +807,8 @@ mod tests {
     }
 
     fn set_phase_a_generation(tmux_session_name: &str, unix_secs: i64) -> i64 {
-        let path = crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+        let path =
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = Path::new(&path).parent() {
             fs::create_dir_all(parent).expect("create generation parent");
         }
@@ -857,7 +857,7 @@ mod tests {
     fn non_unix_generation_is_absent_so_durable_frontier_is_neither_written_nor_trusted() {
         let _root = IsolatedRoot::new();
         let (provider, channel, tmux) = (ProviderKind::Claude, 6_105_001, "AgentDesk-claude-6105");
-        let marker = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        let marker = crate::services::session_host::session_temp_path(tmux, "generation");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, b"1").unwrap();
         assert_eq!(current_generation_mtime_ns(tmux), 0);
@@ -944,7 +944,7 @@ mod tests {
             &wrong,
             historical.message_id
         ));
-        std::fs::remove_file(crate::services::tmux_common::session_temp_path(
+        std::fs::remove_file(crate::services::session_host::session_temp_path(
             tmux,
             "generation",
         ))
@@ -1559,7 +1559,7 @@ mod tests {
         let delivery = ChannelId::new(4_911_002);
         let message_id = 4_911_003;
         let tmux = "AgentDesk-claude-phase-a-flag-off";
-        let gen_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        let gen_path = crate::services::session_host::session_temp_path(tmux, "generation");
         if let Some(parent) = Path::new(&gen_path).parent() {
             fs::create_dir_all(parent).expect("create generation parent");
         }
@@ -2285,7 +2285,7 @@ mod tests {
         durable_end: u64,
     ) -> i64 {
         let gen_path =
-            crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = Path::new(&gen_path).parent() {
             fs::create_dir_all(parent).expect("create sessions dir");
         }

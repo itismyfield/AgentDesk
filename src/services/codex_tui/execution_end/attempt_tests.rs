@@ -1,14 +1,16 @@
 use super::attempt;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 
 const CHANNEL: u64 = 7_410;
 
 fn generation(pane: &str) -> u64 {
-    tc::with_tmux_source_authority(pane, |authority| attempt::generation(CHANNEL, authority))
+    session_host::with_tmux_source_authority(pane, |authority| {
+        attempt::generation(CHANNEL, authority)
+    })
 }
 
 fn install(pane: &str, epoch: u64, end_id: &str) -> bool {
-    tc::with_tmux_source_authority(pane, |authority| {
+    session_host::with_tmux_source_authority(pane, |authority| {
         attempt::install_ticket(CHANNEL, authority, epoch, end_id)
     })
 }

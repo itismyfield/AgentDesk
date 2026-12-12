@@ -233,7 +233,7 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
     def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
-        name = "docs/statecharts/expected.tsv"
+        name = "scripts/ci/test_wait_allowlist.txt"
         header, pattern = FORMATS[name]
         rows = {key: pattern.format(key=key, value="base") for key in "abcd"}
         self.write(name, header + rows["b"] + rows["c"])
@@ -479,6 +479,21 @@ p.write_text(json.dumps(data)+'\\n')
         self.git("commit", "-qm", "missing feature map")
         missing = self.run_regen(expected=1, check=True)
         self.assertEqual(missing["head_missing_outputs"], [name])
+
+    def test_pr_head_check_accepts_stale_generated_docs_but_fails_on_generator_error(self) -> None:
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS)
+        self.git("commit", "-qm", "current generated outputs")
+        self.write("docs/generated/route-inventory.md", "stale\n")
+        architecture = self.root / "ARCHITECTURE.md"
+        architecture.write_text(architecture.read_text().replace("canonical", "stale", 1))
+        self.git("commit", "-qam", "stale generated docs only")
+        self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
+        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+        self.write("scripts/generate_cli_reference.py", "raise SystemExit(9)\n")
+        report = self.run_regen(expected=2, check=True, pr_head=True)
+        self.assertEqual(report["status"], "CHECK_FAIL")
+        self.assertIn("exit status 9", report["error"])
 
     def test_landing_rejects_successful_writer_without_feature_map_output(self) -> None:
         self.run_regen()

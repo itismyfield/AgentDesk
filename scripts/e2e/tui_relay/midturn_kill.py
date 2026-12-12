@@ -238,7 +238,8 @@ def _mailbox_state(driver, args, channel_id: str, provider: str) -> tuple[int, l
              and driver._mailbox_channel_id(box) == str(channel_id) and driver._mailbox_provider(box) == provider]
     reasons = [reason for box in boxes for reason in driver._mailbox_busy_reasons(box)]
     reasons += driver._runtime_queue_violations(runtime_root=Path(args.queue_runtime_root), provider=provider,
-                                                channel_id=str(channel_id))
+                                                channel_id=str(channel_id), mailboxes=boxes,
+                                                persisted_queues=detail.get("persisted_queues"))
     return len(boxes), reasons
 
 

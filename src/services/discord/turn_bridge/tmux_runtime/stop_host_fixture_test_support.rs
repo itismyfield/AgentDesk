@@ -9,7 +9,7 @@ use super::super::process_table;
 use super::*;
 use crate::services::claude_tui::host_input::InputRefusal;
 use crate::services::session_host::{
-    HostCapabilities, HostError, HostLiveness, HostMutation, HostPresence, HostSessionRef,
+    self, HostCapabilities, HostError, HostLiveness, HostMutation, HostPresence, HostSessionRef,
     SessionTargetInput, TargetSource,
 };
 
@@ -56,7 +56,7 @@ pub fn preserve_stop_cases(server: Server) -> impl Iterator<Item = (Mark, bool)>
 }
 
 pub fn mark(name: &str, mark: Mark) {
-    let path = crate::services::tmux_common::session_temp_path(name, "host_kind");
+    let path = session_host::session_temp_path(name, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(&path);
@@ -362,7 +362,7 @@ pub fn unpinned_generating_turn(
     let assistant = serde_json::json!({"type": "assistant", "message": {"content": []}});
     std::fs::write(&transcript, format!("{user}\n{assistant}\n")).unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(session, "spawn_nonce"),
+        session_host::session_temp_path(session, "spawn_nonce"),
         format!("{session}-pane"),
     )
     .unwrap();

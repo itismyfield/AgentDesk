@@ -66,32 +66,6 @@ pub(crate) async fn rebind_restored_dispatch_if_missing(
     }
 }
 
-pub(crate) fn extract_result_error_text(value: &serde_json::Value) -> String {
-    let errors = value
-        .get("errors")
-        .and_then(|v| v.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::trim))
-                .filter(|item| !item.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
-
-    if !errors.trim().is_empty() {
-        errors
-    } else {
-        value
-            .get("result")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string()
-    }
-}
-
 /// Resolve a restored session's persisted cwd (worktree) from the `sessions`
 /// table, scoped to the unique Discord `channel_id`.
 ///
@@ -138,15 +112,6 @@ pub(crate) fn load_restored_session_cwd(
 
     let _ = (session_keys, channel_id);
     None
-}
-
-pub(crate) const REDACTED_THINKING_STATUS_LINE: &str = "💭 Thinking...";
-
-pub(crate) fn redacted_thinking_transcript_event() -> SessionTranscriptEvent {
-    SessionTranscriptEvent {
-        status: Some("info".to_string()),
-        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Thinking)
-    }
 }
 
 pub(crate) fn load_restored_provider_session_id(
