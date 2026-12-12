@@ -1,5 +1,5 @@
 """Conservative production coverage for ambiguous cfg ranges and missing module paths."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -130,13 +131,24 @@ path = "library.rs"
             shared_root: local_alias + "mod child {\n" + local_alias + "}\nmod sibling;\n",
             member_root: local_alias,
             "src/db/sibling.rs": local_alias,
+            "src/plain.rs": "pub fn plain() {}\n",
         }
-        with _FakeSrcTree(files):
+        read_text = Path.read_text
+        reads = Counter()
+
+        def counting_read_text(path, *args, **kwargs):
+            reads[path.as_posix()] += 1
+            return read_text(path, *args, **kwargs)
+
+        with _FakeSrcTree(files), mock.patch.object(Path, "read_text", counting_read_text):
             findings = list(CHECK.runner(set()))
 
         self.assertEqual(
             [(finding.rule, finding.file, finding.line) for finding in findings],
             [("service_server_backflow", root, 2) for root in (member_root, shared_root)],
+        )
+        self.assertEqual(
+            [count for path, count in reads.items() if path.endswith("/src/plain.rs")], [1]
         )
 
     def test_macro_expression_evidence_keeps_literals_operators_and_balanced_groups(self):
