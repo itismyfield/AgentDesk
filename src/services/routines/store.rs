@@ -32,8 +32,11 @@ pub use failure_escalation::incident_content;
 use observation_values::{
     bounded_observation_push, precomputed_observation_from_kv, truncate_chars,
 };
-pub use records::{RoutineMetrics, RoutineRecord, RoutineRunRecord, RoutineRunSearchRecord};
+pub use records::{
+    RoutineMetrics, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord,
+};
 pub use retirement::DeleteRoutineResult;
+pub use run_history::RUNS_STARTED_BETWEEN_SQL;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
