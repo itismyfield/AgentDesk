@@ -21,6 +21,8 @@ def counts(text):
     attributes, broken = rust_attributes(cleaned)
     total = inner = 0
     for attribute in attributes:
+        if "allow" not in attribute and "expect" not in attribute:
+            continue
         bodies, bad = suppression_bodies(attribute)
         broken |= bad
         n = sum(bool(TOKEN.search(body)) for body in bodies)

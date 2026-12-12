@@ -48,6 +48,14 @@ class DeadCodeRatchetTest(unittest.TestCase):
         for attribute in ("#[allow(dead_code)]", "#![allow(unused)]", "#[expect(warnings)]", "#[cfg_attr(test, allow(dead_code))]", "#[allow(dead_code, unused)]"):
             self.assertEqual(count(attribute + " fn f() {}"), 1)
 
+    def test_only_suppression_candidates_are_parsed(self):
+        source = "#[derive(Debug)]\n#[test]\n#![cfg_attr(test, expect(unused))]\n#[allow(dead_code)]"
+        with patch.object(ratchet, "suppression_bodies", wraps=ratchet.suppression_bodies) as parse:
+            self.assertEqual(ratchet.counts(source), (2, 1))
+            self.assertEqual(parse.call_count, 2)
+        with self.assertRaises(ValueError):
+            ratchet.counts("#[allow(]")
+
     def test_comments_and_strings_do_not_count(self):
         self.assertEqual(count('// #[allow(dead_code)]\nconst S: &str = "#[allow(unused)]";'), 0)
         self.assertEqual(count('#[allow(clippy::dead_code)] fn f() {}'), 0)
