@@ -155,10 +155,10 @@ def neutralize_source(text: str) -> tuple[str, bool]:
 
         # Line comment: // ... (until newline, newline left intact)
         if c == "/" and i + 1 < n and text[i + 1] == "/":
-            j = i + 2
-            while j < n and text[j] != "\n":
-                j += 1
-            blank(i, j)
+            j = text.find("\n", i + 2)
+            if j == -1:
+                j = n
+            out.append(" " * (j - i))
             i = j
             continue
 

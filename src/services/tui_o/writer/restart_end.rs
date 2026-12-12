@@ -10,7 +10,7 @@ use super::pieces::UnitDeriver;
 use super::rotation::Owe;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
 use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_identity, file_match};
-use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
+use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, SourceBinding, SourceId, UnitKey,
@@ -225,7 +225,7 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    fn take(&mut self, source: &SourceId, through: u64) -> Option<Ended> {
+    fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
         for end in &self.ends {
             if same_source(&end.source, source)
                 && through > end.cutoff
@@ -235,8 +235,7 @@ impl Projection {
                 rejected(end, "capture passed the unapplied cutoff");
             }
         }
-        let key = source_key(source);
-        let window = self.windows.get_mut(&key)?;
+        let window = self.windows.get_mut(key)?;
         let end = self.ends.iter().find(|end| {
             !self.applied.contains(&end.end_id)
                 && same_source(&end.source, source)
@@ -287,13 +286,15 @@ impl Projection {
 
     pub(super) fn before(
         &mut self,
-        binding: &SourceBinding,
+        (channel_id, provider): (u64, ShadowProvider),
+        (source, key): (&SourceId, &str),
         record: &CapturedRecord,
+        parsed: Option<&(serde_json::Value, Vec<RecordFact>)>,
     ) -> Option<Ended> {
-        let ended = self.take(&binding.source, record.start);
+        let ended = self.take(source, key, record.start);
         let window = self
             .windows
-            .entry(source_key(&binding.source))
+            .entry(key.to_owned())
             .or_insert_with(|| Window {
                 tracker: TurnTracker::starting_at(record.start),
                 idle: record.start == 0,
@@ -311,15 +312,15 @@ impl Projection {
             hash.update(b"\n");
         }
         window.through = record.end;
-        if let Ok(value) = serde_json::from_slice(&record.line) {
-            let row = row_key(&value);
-            for fact in classify(binding.provider, &value) {
-                if let RecordFact::Idle(Some(close)) = &fact
+        if let Some((value, facts)) = parsed {
+            let row = row_key(value);
+            for fact in facts {
+                if let RecordFact::Idle(Some(close)) = fact
                     && window.native_id.as_ref().is_some_and(|open| open != close)
                 {
                     continue;
                 }
-                match window.tracker.observe(&fact, row.as_ref()) {
+                match window.tracker.observe(fact, row.as_ref()) {
                     TurnEvent::Opened(id) => {
                         window.open_after = Some(record.end);
                         window.native_id = Some(id);
@@ -354,10 +355,10 @@ impl Projection {
                 | RecordFact::Announced(native_key, kind) = fact
                 {
                     window.keys.insert(UnitKey {
-                        channel_id: binding.channel_id,
-                        provider: binding.provider,
-                        native_key,
-                        kind,
+                        channel_id,
+                        provider,
+                        native_key: native_key.clone(),
+                        kind: *kind,
                     });
                 }
             }
@@ -367,7 +368,7 @@ impl Projection {
     }
 
     pub(super) fn through(&mut self, source: &SourceId, through: u64) -> Option<Ended> {
-        self.take(source, through)
+        self.take(source, &source_key(source), through)
     }
 }
 

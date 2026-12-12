@@ -168,6 +168,24 @@ pub struct IntakeRouterContext<'a> {
     pub attachment_refs: &'a [crate::services::cluster::attachment_transfer::uploads::BundleRef],
 }
 
+pub(super) fn open_route_decision(
+    route: (i64, String, String, IntakeOutboxStatus, Option<i64>),
+    user_msg_id: &str,
+    resolved_owner: ResolvedSessionOwner,
+) -> IntakeRouterDecision {
+    let (id, target_instance_id, message, status, age) = route;
+    if message == user_msg_id {
+        return IntakeRouterDecision::SkippedDuplicate { resolved_owner };
+    }
+    IntakeRouterDecision::DeferredOpenRoute {
+        target_instance_id,
+        open_route_id: Some(id),
+        open_route_status: Some(status),
+        open_route_age_secs: age.map(|age| age.max(0) as u64),
+        resolved_owner,
+    }
+}
+
 pub(super) fn build_payload_for_insert(
     ctx: &IntakeRouterContext<'_>,
     target: &str,

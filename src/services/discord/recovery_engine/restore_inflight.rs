@@ -278,11 +278,25 @@ pub async fn restore_inflight_states(
             recovery_reason,
         );
 
-        // No generation gate — adopt mode allows old-gen session recovery. If a
-        // restart report exists, check whether the agent already finished before
-        // skipping recovery: a completed result is delivered directly and clears
-        // both the inflight state and the restart report, so the flush loop won't
-        // overwrite the message with a generic follow-up.
+        let route = routing_orphan::RestoreRoute {
+            http,
+            shared,
+            settings: &settings_snapshot,
+            provider,
+            is_dm,
+        };
+        if state.agy_drain() {
+            use super::routing_orphan::Destination;
+            if matches!(
+                route.classify(&state, None).await,
+                Destination::Owned(_) | Destination::Orphan(_)
+            ) && restart_notice::settle_agy(http, shared, &state, channel_id, &recovery_turn_id)
+                .await
+            {
+                clear_loaded_restart_report(restart_report.as_ref());
+            }
+            continue;
+        }
         if restart_report_exists {
             let output_path_for_check = restart_report_output_path(provider, &state);
             let restart_tmux_name = recovery_tmux_session_name(provider, &state);
@@ -644,43 +658,13 @@ pub async fn restore_inflight_states(
             else {
                 continue;
             };
-            // Derive channel_name from tmux session name if not in inflight state.
-            // Validate before mutating restart-report state so other same-provider
-            // bots do not log/clear reports for channels they do not own.
-            let effective_channel_name = state.channel_name.clone().or_else(|| {
-                tmux_name.as_deref().and_then(|name| {
-                    crate::services::provider::parse_provider_and_channel_from_tmux_name(name)
-                        .map(|(_, ch)| ch)
-                })
-            });
-            let (allowlist_channel_id, provider_channel_name) =
-                if let Some((pid, pname)) = super::resolve_thread_parent(http, channel_id).await {
-                    (pid, pname.or(effective_channel_name.clone()))
-                } else {
-                    (channel_id, effective_channel_name.clone())
-                };
-            if let Err(reason) = validate_bot_channel_routing_with_provider_channel(
-                &settings_snapshot,
-                provider,
-                allowlist_channel_id,
-                effective_channel_name.as_deref(),
-                provider_channel_name.as_deref(),
-                is_dm,
-            ) {
-                // #3869: orphan→finalize, else preserve (`false` ⇒ suppress expected-skip logs).
-                routing_orphan::route_recovery_skip(
-                    http,
-                    shared,
-                    provider,
-                    &state,
-                    tmux_name.as_deref(),
-                    reason,
-                    false,
-                )
-                .await;
+            if route
+                .channel_name(&state, tmux_name.as_deref(), false)
+                .await
+                .is_err()
+            {
                 continue;
-            }
-
+            };
             if session_alive {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
@@ -688,44 +672,11 @@ pub async fn restore_inflight_states(
                     state.channel_id
                 );
                 clear_loaded_restart_report(restart_report.as_ref());
-                // Register session in-memory so handlers can find it.
-                // Derive channel_name from tmux session name if not in inflight state.
-                let effective_channel_name = state.channel_name.clone().or_else(|| {
-                    tmux_name.as_deref().and_then(|name| {
-                        crate::services::provider::parse_provider_and_channel_from_tmux_name(name)
-                            .map(|(_, ch)| ch)
-                    })
-                });
-                // Resolve thread parent so validation uses the same semantics
-                // as normal message routing (router.rs).
-                let (allowlist_channel_id, provider_channel_name) = if let Some((pid, pname)) =
-                    super::resolve_thread_parent(http, channel_id).await
-                {
-                    (pid, pname.or(effective_channel_name.clone()))
-                } else {
-                    (channel_id, effective_channel_name.clone())
-                };
-                if let Err(reason) = validate_bot_channel_routing_with_provider_channel(
-                    &settings_snapshot,
-                    provider,
-                    allowlist_channel_id,
-                    effective_channel_name.as_deref(),
-                    provider_channel_name.as_deref(),
-                    is_dm,
-                ) {
-                    // #3869: orphan→finalize, else preserve (`true` ⇒ log skips).
-                    routing_orphan::route_recovery_skip(
-                        http,
-                        shared,
-                        provider,
-                        &state,
-                        tmux_name.as_deref(),
-                        reason,
-                        true,
-                    )
-                    .await;
+                let Ok(effective_channel_name) =
+                    route.channel_name(&state, tmux_name.as_deref(), true).await
+                else {
                     continue;
-                }
+                };
                 {
                     let seed = crate::services::discord::scheduled_turn::channel_session_seed(
                         shared.pg_pool.as_ref(),
@@ -911,42 +862,13 @@ pub async fn restore_inflight_states(
         // placeholder/analytics step per use site, still recover the tmux session.
         let current_msg_id = optional_message_id(state.current_msg_id);
         let user_msg_id = optional_message_id(state.user_msg_id);
-        let channel_name = state.channel_name.clone();
         let tmux_session_name = restore_tmux_session_name(provider, &state);
-        let channel_name = channel_name.or_else(|| {
-            tmux_session_name.as_deref().and_then(|name| {
-                crate::services::provider::parse_provider_and_channel_from_tmux_name(name)
-                    .map(|(_, ch)| ch)
-            })
-        });
-        // Resolve thread parent so validation uses the same semantics
-        // as normal message routing (router.rs).
-        let (allowlist_channel_id, provider_channel_name) =
-            if let Some((pid, pname)) = super::resolve_thread_parent(http, channel_id).await {
-                (pid, pname.or(channel_name.clone()))
-            } else {
-                (channel_id, channel_name.clone())
-            };
-        if let Err(reason) = validate_bot_channel_routing_with_provider_channel(
-            &settings_snapshot,
-            provider,
-            allowlist_channel_id,
-            channel_name.as_deref(),
-            provider_channel_name.as_deref(),
-            is_dm,
-        ) {
-            routing_orphan::route_recovery_skip(
-                http,
-                shared,
-                provider,
-                &state,
-                tmux_session_name.as_deref(),
-                reason,
-                true,
-            )
-            .await;
+        let Ok(channel_name) = route
+            .channel_name(&state, tmux_session_name.as_deref(), true)
+            .await
+        else {
             continue;
-        }
+        };
         let (fallback_output, fallback_input) = tmux_session_name
             .as_deref()
             .map(tmux_runtime_paths)
