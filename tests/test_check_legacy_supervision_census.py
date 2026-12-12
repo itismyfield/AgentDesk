@@ -331,6 +331,30 @@ class DormantCensusTests(unittest.TestCase):
         self.assertEqual(len(errors), 2)
         self.assertTrue(all("src/consumer.rs:1:start:" in error for error in errors))
 
+    def test_external_findings_keep_source_order_with_one_function_scan(self):
+        source = (
+            "use crate::BootCohort;\n"
+            "fn start() { BootCohort::install_process(); }\n"
+            "fn unrelated() {}\n"
+            "fn boot_status() {\n"
+            "    legacy_retired();\n"
+            "    BootCohort::wait_released();\n"
+            "}\n"
+        )
+        with patch.object(guard, "FN", wraps=guard.FN) as functions:
+            errors = guard.audit({"src/quiet.rs": "fn quiet() {}", "src/consumer.rs": source},
+                                 entries={}, protected={})
+        self.assertEqual(errors, [
+            "src/consumer.rs:1:<item>: external BootCohort",
+            "src/consumer.rs:2:start: external BootCohort",
+            "src/consumer.rs:2:start: external install_process",
+            "src/consumer.rs:4:unrelated: external boot_status",
+            "src/consumer.rs:5:boot_status: external legacy_retired",
+            "src/consumer.rs:6:boot_status: external BootCohort",
+            "src/consumer.rs:6:boot_status: external wait_released",
+        ])
+        self.assertEqual(functions.findall.call_count + functions.finditer.call_count, 1)
+
     def test_comment_strings_and_raw_strings_are_not_callers(self):
         source = '\n'.join(['// BootCohort::install_process', '/* nested /* BootPublication */ */',
             'fn prose() { let text = "BootCohort::install_process";',

@@ -92,10 +92,24 @@ def audit(sources, entries=ENTRIES, protected=PROTECTED, skips=frozenset()):
         if "/legacy_supervision" in path:
             errors.append(f"{path}: deleted RETIRED owner restored")
         pattern = re.compile(SYMBOL.pattern + "|" + RETIRED_GATE.pattern)
-        for match in pattern.finditer(code):
-            owners = FN.findall(code[:match.start()])
-            line = code[:match.start()].count("\n") + 1
-            errors.append(f"{path}:{line}:{owners[-1] if owners else '<item>'}: external {match.group()}")
+        matches = pattern.finditer(code)
+        match = next(matches, None)
+        if match is None:
+            continue
+        functions = FN.finditer(code)
+        function = next(functions, None)
+        owner = "<item>"
+        line = 1
+        previous = 0
+        while match is not None:
+            offset = match.start()
+            while function is not None and function.end() <= offset:
+                owner = function.group(1)
+                function = next(functions, None)
+            line += code.count("\n", previous, offset)
+            previous = offset
+            errors.append(f"{path}:{line}:{owner}: external {match.group()}")
+            match = next(matches, None)
     return errors
 
 def check(root):
