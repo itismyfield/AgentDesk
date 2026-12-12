@@ -12,9 +12,9 @@ mod claude_meta;
 pub use claude_meta::native_notification_turn_open;
 pub(crate) use claude_meta::recent_background_activity;
 pub(crate) use claude_meta::{
-    CompactionStep, IdleCompaction, closed_compactions as claude_closed_compactions,
-    completed_reply as claude_completed_reply, idle_metadata as claude_idle_metadata,
-    measured_turn_duration as claude_measured_turn_duration,
+    CompactionStep, IdleCompaction, claude_idle_without_marker,
+    closed_compactions as claude_closed_compactions, completed_reply as claude_completed_reply,
+    confirmed_terminal as claude_confirmed_terminal, idle_metadata as claude_idle_metadata,
     quiet_stop_summary as claude_quiet_stop_summary,
 };
 #[path = "tui_turn_state/completion_scan.rs"]

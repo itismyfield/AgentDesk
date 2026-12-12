@@ -44,6 +44,66 @@ fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
 }
 
 #[test]
+fn a_resumed_herdr_turn_stays_idle_and_delivers_the_next_input_once_pg() {
+    use crate::services::tui_turn_state::{
+        TuiTurnState::Idle, observe_claude_jsonl_running_turn_state,
+        observe_claude_jsonl_turn_state,
+    };
+
+    let mut before_input = None;
+    front_delivers_once(|_, started| {
+        append_resumed_turn(
+            started,
+            json!({"subtype":"turn_duration","durationMs":9254}),
+        );
+        before_input = Some((
+            observe_claude_jsonl_turn_state(&started.path),
+            observe_claude_jsonl_running_turn_state(&started.path),
+        ));
+    });
+    assert_eq!(before_input, Some((Idle, Idle)));
+}
+
+#[test]
+fn a_resumed_quiet_stop_without_a_live_proof_delivers_once_after_restart_pg() {
+    front_delivers_once(|fx, started| {
+        append_resumed_turn(
+            started,
+            json!({"subtype":"stop_hook_summary","toolUseID":uuid(),
+            "preventedContinuation":false,"hookErrors":[],"hookAdditionalContext":[],"stopReason":""}),
+        );
+        forget_readiness(fx, true);
+        assert!(readiness::observe_restored(fx.logical(), Some(&started.path)).is_none());
+    });
+}
+
+fn append_resumed_turn(started: &Started, mut terminal: Value) {
+    let session = &started.session;
+    let now = chrono::Utc::now().to_rfc3339();
+    terminal["type"] = json!("system");
+    terminal["sessionId"] = json!(session);
+    terminal["uuid"] = json!(uuid());
+    terminal["timestamp"] = json!(now);
+    append(
+        &started.path,
+        &[
+            json!({"type":"user","uuid":uuid(),"sessionId":session,"timestamp":now,
+                "message":{"role":"user","content":"상태 확인"}}),
+            json!({"type":"assistant","uuid":uuid(),"sessionId":session,"timestamp":now,
+                "apiBlockIndex":0,"message":{"id":uuid(),"role":"assistant","stop_reason":null,
+                    "content":[{"type":"text","text":"확인했습니다."}]}}),
+            terminal,
+            json!({"type":"ai-title","aiTitle":"상태 확인","sessionId":session}),
+            json!({"type":"mode","mode":"normal","sessionId":session}),
+            json!({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":session}),
+            json!({"type":"session-owner","sessionId":session}),
+            json!({"type":"atis-latch","sessionId":session}),
+            json!({"type":"api-request-route","sessionId":session}),
+        ],
+    );
+}
+
+#[test]
 fn a_restored_photo_post_delivers_the_next_input_once_pg() {
     front_delivers_once(|fx, started| {
         photo_completion(started);
