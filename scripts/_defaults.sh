@@ -1909,6 +1909,17 @@ guard_no_foreign_active_turns_or_warn() {
   return 1
 }
 
+wait_for_desktop_handoffs_to_close() {
+  local port="$1" deadline=$((SECONDS + 600)) active
+  while :; do
+    active=$(curl -s --max-time 3 -H "Origin: http://127.0.0.1:${port}" "http://127.0.0.1:${port}/api/handoffs" \
+      | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["active"]))' 2>/dev/null) || return 0
+    { [ "$active" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ]; } || return 0
+    echo "▸ [gate] waiting for ${active} desktop handoff session(s) before restart"
+    sleep 10
+  done
+}
+
 # AGENTDESK_RESTART_REQUEST_NONCE, AGENTDESK_RESTART_DRAIN_PERSISTENCE_NOT_REQUIRED
 # and AGENTDESK_RESTART_DRAIN_VERDICT are out-parameters read by deploy-release.sh
 # (shellcheck cannot see that, hence SC2034). The operator input

@@ -342,6 +342,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "provider": "claude",
             "channel_id": "99",
             "agent_turn_status": "active",
+            "queue_holds_input": False,
             "relay_stall_state": "healthy",
             "relay_health": {"active_turn": "none"},
         }
@@ -385,6 +386,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "provider": "claude",
             "channel_id": "99",
             "agent_turn_status": "idle",
+            "queue_holds_input": False,
             "relay_stall_state": "healthy",
             "relay_health": {"active_turn": "none"},
         }

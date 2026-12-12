@@ -381,7 +381,8 @@ impl Snapshot {
         .await;
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
             && files.binding_only()
-            && local_registration(&config, channel.get(), registration, provider)
+            && registered_tui(&config, registration, provider)
+            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
         } else {
@@ -490,6 +491,7 @@ impl Snapshot {
             epoch,
             &names,
             before.ports.clone(),
+            channel.get(),
         )
         .await?;
         before.owners = first.effective_owners(channel.get());
@@ -501,9 +503,15 @@ impl Snapshot {
             before.db_digest = publication::query_unbound_db_digest(pool).await.ok();
         }
         let mut after = Self::collect(shared, provider, channel, ports).await?;
-        let next =
-            ownership::OwnerInputs::collect(shared, membership, epoch, &names, after.ports.clone())
-                .await?;
+        let next = ownership::OwnerInputs::collect(
+            shared,
+            membership,
+            epoch,
+            &names,
+            after.ports.clone(),
+            channel.get(),
+        )
+        .await?;
         after.owners = next.effective_owners(channel.get());
         after.ownership = Some(next);
         Ok((before, inventory, after))
@@ -626,10 +634,9 @@ impl Snapshot {
         if matches!(verdict, Verdict::Absent(_))
             && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
             && !self.ownership.as_ref().is_some_and(|owners| {
-                self.files
-                    .candidates
-                    .as_ref()
-                    .is_ok_and(|c| owners.nonces_valid(c.names.iter().map(|c| c.name.as_str())))
+                self.files.candidates.as_ref().is_ok_and(|c| {
+                    owners.recovery_reads_valid(c.names.iter().map(|c| c.name.as_str()))
+                })
             })
         {
             Verdict::Hold("probe_failed")

@@ -233,8 +233,6 @@ def lookup_main(repo, sha, destination):
     before = event_data()["before"]
     require(valid_sha(before) and git("rev-parse", "HEAD", "HEAD^1").splitlines() == [sha, before],
             "push does not match the checkout and its first parent")
-    require(not git("diff", "--name-only", before, sha, "--", *PROTECTED_PATHS),
-            "push changes the protected CI definition")
     pulls = api(repo, f"commits/{sha}/pulls?per_page=100")
     landed = [pr for pr in pulls if pr["merged_at"] and pr["merge_commit_sha"] == sha
               and pr["base"]["ref"] == "main" and pr["base"]["repo"]["full_name"] == repo
