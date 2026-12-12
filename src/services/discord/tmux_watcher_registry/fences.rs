@@ -5,7 +5,7 @@ use crate::config::ExecutionIdentityMode;
 /// The `.spawn_nonce` read model lives under `super::super::tmux`, which is
 /// `cfg(unix)`; this module is not.
 #[cfg(unix)]
-use super::super::tmux::execution_identity::{
+use super::super::execution_identity::{
     capture_spawn_nonce as capture_session_spawn_nonce, destruction_permitted_under_identity,
 };
 
@@ -72,8 +72,8 @@ pub fn set_execution_identity_mode_for_tests(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub use crate::services::engine_runtime::relay_state::registry::set_delivery_fence_permitted_hook_for_tests;
-pub use crate::services::engine_runtime::relay_state::registry::{
+pub use crate::services::discord::health::relay_state::registry::set_delivery_fence_permitted_hook_for_tests;
+pub use crate::services::discord::health::relay_state::registry::{
     TerminalDeliveryFence, WatcherIdentityFence,
 };
 

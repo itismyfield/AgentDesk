@@ -107,7 +107,6 @@ impl Owner {
             });
         }
         next.forget_told_refusals(now);
-        next.forget_unkeyed_attempts(now);
         next.prune_readiness_holds();
         super::migration::anchor_terminals(&mut next, now);
         super::source_admission::expire_binds(&mut next, now);
@@ -180,9 +179,8 @@ impl Owner {
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
-        now: u64,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, now, HeldWait::Ordinary)
+        self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
     }
 
     /// Ends the preparation clock while a verified running turn owns the execution.
@@ -190,9 +188,8 @@ impl Owner {
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
-        now: u64,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, now, HeldWait::ConfirmedTurn)
+        self.hold_not_sent_with_due(key, proof, 0, HeldWait::ConfirmedTurn)
     }
 
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
@@ -249,7 +246,7 @@ impl Owner {
             }
         }
         if pre_key_hold {
-            next.remember_unkeyed_attempt(key, now);
+            next.remember_unkeyed_attempt(key);
         }
         // A wait behind a person's screen or a live turn is not timed: the episode ends here.
         if wait == HeldWait::ConfirmedTurn || (pre_key_hold && wait == HeldWait::Ordinary) {

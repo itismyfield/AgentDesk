@@ -25,7 +25,6 @@ pub mod services {
                 request::body(&DecisionRequest {
                     scope: Scope {
                         feature: Feature::Api,
-                        repository: Some("ADK".into()),
                     },
                     template_version: "raw_contract_v1".into(),
                     input_text: "Synthetic contract capture. Host A is idle, Host B is full. No duplicate synthetic issue. Urgency medium.".into(),

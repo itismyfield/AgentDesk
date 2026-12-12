@@ -53,7 +53,7 @@ fn interrupt(store: &ConsentStore, local: &Local, boot: &BootState) -> Result<()
     if let Some(authority) = boot.try_claim() {
         // SAFETY: geteuid has no preconditions and cannot fail.
         let user = unsafe { libc::geteuid() };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if std::ptr::eq(boot, &BOOT) {
             super::STORE_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -157,7 +157,7 @@ pub(in crate::services::discord) async fn restore_only(
 #[path = "startup_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn store_reads_for_test() -> usize {
     super::STORE_READS.load(std::sync::atomic::Ordering::SeqCst)
 }

@@ -1,6 +1,7 @@
 //! A fast change on a local Claude TUI, applied by restarting it on its own session, through the
 //! turn-start consumer and the launch that follows.
 
+use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -76,7 +77,7 @@ struct Fixture {
     agent: Option<&'static str>,
     _hosting: HostingConfig,
     _account: (TestEnvVarGuard, tempfile::TempDir, PathBuf),
-    _db: crate::db::auto_queue::test_support::TestPostgresDb,
+    _db: crate::db::test_postgres_db::TestPostgresDb,
 }
 
 /// Claude channels on the hosted TUI driver for the fixture's life.
@@ -301,7 +302,8 @@ impl Fixture {
     }
 
     fn markers(&self) -> (Option<String>, Option<String>) {
-        let read = |ext| std::fs::read_to_string(tc::session_temp_path(&self.name, ext)).ok();
+        let read =
+            |ext| std::fs::read_to_string(session_host::session_temp_path(&self.name, ext)).ok();
         (read("auth_profile"), read("auth_session"))
     }
 

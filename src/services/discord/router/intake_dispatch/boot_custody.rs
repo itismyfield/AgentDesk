@@ -111,7 +111,7 @@ mod retry {
         .map_err(|error| error.to_string())?
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn abort_for_test(
         shared: &SharedData,
         channel: ChannelId,
@@ -781,5 +781,5 @@ async fn refuse(
     Err(detail.into())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use retry::abort_for_test as abort_transient_watch_for_test;

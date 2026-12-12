@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -32,9 +33,7 @@ class ScriptPythonPolicyTests(unittest.TestCase):
         return fake_python
 
     def test_ci_script_checks_declares_python_311_runtime(self) -> None:
-        script = (REPO_ROOT / "scripts" / "ci-script-checks.sh").read_text(
-            encoding="utf-8"
-        )
+        script = registry_text(REPO_ROOT)
 
         self.assertIn('PYTHON="${PYTHON:-python3}"', script)
         self.assertIn("AgentDesk script checks require Python 3.11+", script)

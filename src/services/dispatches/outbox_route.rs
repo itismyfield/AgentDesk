@@ -15,6 +15,7 @@
 use sqlx::PgPool;
 
 use crate::db::dispatches::outbox::CompletedDispatchInfo;
+use crate::services::discord::health::health_port::SlotRowGuard;
 use crate::services::dispatches::discord_delivery::{
     DispatchTransport, HttpDispatchTransport, discord_api_url,
     send_review_result_to_primary_with_transport,
@@ -24,7 +25,6 @@ use crate::services::dispatches::result_header::{
     build_review_decision_dispatch_header, build_work_completion_result_header,
     prepend_result_header, truncate_chars,
 };
-use crate::services::engine_runtime::health_port::SlotRowGuard;
 use crate::services::git::GitCommand;
 
 #[derive(Clone, Debug)]

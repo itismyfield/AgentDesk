@@ -1,6 +1,6 @@
 use super::stale_read_test_support::GUARD_READS;
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 

@@ -28,7 +28,7 @@ pub(in crate::services::discord) use entrypoints::*;
 
 /// Each start's resolved role, session key, tmux session, channel name, workspace, source and
 /// session.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) static STARTS_RESOLVED: std::sync::Mutex<Vec<(u64, String)>> =
     std::sync::Mutex::new(Vec::new());
 
@@ -979,6 +979,10 @@ async fn start_reserved_headless_turn_admitted(
             &provider,
             source,
             routine_metadata::routine_process_turn(metadata.as_ref()),
+        )
+        .show_final_only(
+            &provider,
+            routine_metadata::explicit_thread_process(metadata.as_ref()),
         );
     inflight_state
         .routine_presentation
@@ -1163,11 +1167,11 @@ async fn start_reserved_headless_turn_admitted(
         channel_name.clone(),
     );
     routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let seen = (&provider_execution_context, &current_path, source);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let seen = (channel_id.get(), format!("{seen:?} {session_id:?}"));
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     STARTS_RESOLVED.lock().unwrap().push(seen);
 
     let prompt_owned = prompt.to_string();

@@ -19,6 +19,8 @@ from pathlib import Path
 
 import yaml
 
+from scripts.ci.script_check_registry import registry_text, runner_prelude
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts/ci-script-checks.sh"
@@ -93,7 +95,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             return args[1:3] == ["-m", "unittest"] and any(mod == name or mod.endswith("." + name) for mod in modules)
 
         owner, calls = None, []
-        for line in SCRIPT.read_text(encoding="utf-8").splitlines():
+        for line in registry_text(REPO_ROOT).splitlines():
             owner = (m := re.match(r'\s*if run_check (\S+) "(.*)"; then', line)) and m.groups() or owner
             names = pattern.findall(re.sub(r"(^|\s)#.*", "", line))
             args, target = [], False
@@ -115,21 +117,29 @@ class ScriptCheckShardOwnership(unittest.TestCase):
     def test_every_check_is_owned_by_a_shard_that_a_main_job_runs(self) -> None:
         self.assert_shards_cover_every_check_once(MAIN_WORKFLOW)
 
-    def test_pr_script_checks_run_runner_hardening_once_in_guards(self) -> None:
-        invocation = re.compile(
-            r"^[ \t]*(?:bash[ \t]+)?(?:\./)?scripts/check-ci-runner-hardening\.sh(?=[ \t]|$)",
-            re.MULTILINE,
-        )
+    def test_pr_run_invokes_each_shared_gate_once(self) -> None:
         jobs = load_jobs()
-        explicit = sum(
-            len(invocation.findall(step.get("run", "")))
-            for job_id in SHARD_JOBS
-            for step in jobs[job_id]["steps"]
-        )
-        aggregate = len(invocation.findall(SCRIPT.read_text(encoding="utf-8")))
-        self.assertEqual(explicit + aggregate, 1, f"{explicit} explicit, {aggregate} in aggregate")
-        guards = check_block(SCRIPT, "guards", "CI runner hardening guard")
-        self.assertEqual(len(invocation.findall(guards)), 1)
+        aggregate = registry_text(REPO_ROOT)
+        owners = {
+            "scripts/check-ci-runner-hardening.sh": JUDGE_JOB,
+            "scripts/check_writer_gate_ci_wiring.py": JUDGE_JOB,
+            "scripts/check_contract_symbol_refs.py": "aggregate",
+            "policies/__tests__/timeouts.test.js": "lint",
+        }
+        for gate, owner in owners.items():
+            with self.subTest(gate=gate):
+                command = re.compile(
+                    rf'^[ \t]*(?:\./|bash[ \t]+|python3[ \t]+|"\$PYTHON"[ \t]+|node[ \t]+--test[ \t]+)?{re.escape(gate)}(?=[ \t]|$)',
+                    re.MULTILINE,
+                )
+                sites = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
+                         for _ in command.findall(str(step.get("run", "")))]
+                sites += ["aggregate"] * len(command.findall(aggregate))
+                if owner == "lint":
+                    self.assertEqual(sites, [])
+                    self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
+                else:
+                    self.assertEqual(sites, [owner])
 
     def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
         shards = workflow_shards(load_jobs(workflow))
@@ -222,8 +232,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                         self.assertNotIn("unassigned fixture", result.stdout.splitlines())
 
     def test_executed_checks_each_report_one_timing_row(self) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
-        prelude = source[:source.index("\nif run_check ")]
+        prelude = runner_prelude(REPO_ROOT)
         checks = "".join(
             f'\nif run_check {shard} "{title}"; then\n{body}\nfi\n'
             for shard, title, body in [("guards", "timing ok", "true"),
@@ -278,8 +287,8 @@ GIANT_DEADLINE_CHECK = "Giant deadline warning reporter contract"
 GIANT_DEADLINE_ACS = [f"c1_{number:02d}" for number in range(1, 14)]
 
 
-def check_block(script: Path, shard: str, title: str) -> str:
-    lines = script.read_text(encoding="utf-8").splitlines()
+def check_block(shard: str, title: str) -> str:
+    lines = registry_text(REPO_ROOT).splitlines()
     start = lines.index(f'if run_check {shard} "{title}"; then') + 1
     return "\n".join(lines[start:lines.index("fi", start)])
 
@@ -292,7 +301,7 @@ class GiantDeadlineReporterRegistration(unittest.TestCase):
 
     def test_registered_block_runs_every_acceptance_test_unskipped(self) -> None:
         done = subprocess.run(
-            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block(SCRIPT, "contracts", GIANT_DEADLINE_CHECK)],
+            ["bash", "--noprofile", "--norc", "-euo", "pipefail", "-c", check_block("contracts", GIANT_DEADLINE_CHECK)],
             cwd=REPO_ROOT, env=clean_env(PYTHON=sys.executable), capture_output=True, text=True, timeout=300,
         )
         output = done.stdout + done.stderr
@@ -311,10 +320,10 @@ RETIRED_WATCHDOG_SUITE = "tests/test_deploy_retired_relay_watchdog_6597.sh"
 SHELL_SUITES_CHECK = "Shell test suites (tests/*.sh)"
 
 
-def contracts_blocks(script: Path) -> dict[str, str]:
+def contracts_blocks() -> dict[str, str]:
     """Every contracts-family block body, keyed by title; nested `fi` lines stay in the body."""
     blocks, title, body = {}, None, []
-    for line in script.read_text(encoding="utf-8").splitlines() + ["if run_check end"]:
+    for line in registry_text(REPO_ROOT).splitlines() + ["if run_check end"]:
         if line.startswith("if run_check "):
             if title is not None:
                 while body and body[-1].strip() in ("", "fi"):
@@ -332,7 +341,7 @@ class RetiredRelayWatchdogRunsOnce(unittest.TestCase):
     """#8464: the contracts shards must execute the retired watchdog suite exactly once."""
 
     def test_contracts_blocks_execute_retired_watchdog_suite_once(self) -> None:
-        blocks = contracts_blocks(SCRIPT)
+        blocks = contracts_blocks()
         chosen = [body for title, body in blocks.items()
                   if title == SHELL_SUITES_CHECK or RETIRED_WATCHDOG_SUITE in body]
         with tempfile.TemporaryDirectory() as tmp:
@@ -371,7 +380,7 @@ class PortablePathLiveTreeScannedOnce(unittest.TestCase):
     """#8895: the portable path block scans the live tree once and keeps CLI output on failure."""
 
     def test_block_scans_live_tree_once_and_reports_cli_output_on_failure(self) -> None:
-        body = contracts_blocks(SCRIPT)[PORTABLE_PATH_CHECK]
+        body = contracts_blocks()[PORTABLE_PATH_CHECK]
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "sitecustomize.py").write_text(LIVE_TREE_PROBE, encoding="utf-8")
             for fail in ("", "1"):
@@ -436,6 +445,34 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
                 with self.subTest(job=shard_job, result=outcome or "<empty>"):
                     results = {**baseline, shard_job: outcome}
                     self.assertEqual(self.run_judge(job, results), "failure")
+
+
+class DirectDiscordReactionCandidates(unittest.TestCase):
+    def test_only_marker_files_are_stripped_and_split_calls_still_report(self) -> None:
+        from unittest import mock
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import audit_maintainability.common as common
+        from audit_maintainability.checks import direct_discord_reactions as check
+
+        sender = "fn send() {\n    let _ = 1;\n    ch.add_reac/* split */tion(&http);\n}\n"
+        with tempfile.TemporaryDirectory(prefix="direct-reaction-") as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src/idle.rs").write_text("fn idle() {\n    // quiet\n}\n", encoding="utf-8")
+            (root / "src/sender.rs").write_text(sender, encoding="utf-8")
+            with mock.patch.object(common, "REPO_ROOT", root), \
+                    mock.patch.object(common, "SRC_ROOT", root / "src"), \
+                    mock.patch.object(check, "strip_rust_comments",
+                                      wraps=common.strip_rust_comments) as strip:
+                findings = list(check.CHECK.runner(set()))
+        stripped = common.strip_rust_comments(sender)
+        offset = stripped.index("add_reaction(")
+        key = common.stable_finding_key(
+            "direct_discord_reactions", "src/sender.rs",
+            check._snippet_context(stripped, offset, "add_reaction("))
+        self.assertEqual(strip.call_count, 1)
+        self.assertEqual([(f.file, f.line, f.extra["allowlist_key"]) for f in findings],
+                         [("src/sender.rs", 3, key)])
 
 
 if __name__ == "__main__":

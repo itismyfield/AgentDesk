@@ -391,3 +391,33 @@ pub async fn insert_agent_channels_for_tests(
     .await
     .expect("seed agent channels"); // agentdesk-audit: allow-unwrap — #[cfg(test)] seed helper; a failed insert must abort the test
 }
+
+pub async fn resolve_agent_id_from_channel_id_with_pg(
+    pool: &PgPool,
+    channel_id: &str,
+) -> Option<String> {
+    sqlx::query(
+        "SELECT id FROM agents
+         WHERE discord_channel_id = $1
+            OR discord_channel_alt = $1
+            OR discord_channel_cc = $1
+            OR discord_channel_cdx = $1
+         LIMIT 1",
+    )
+    .bind(channel_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .and_then(|row| row.try_get::<String, _>("id").ok())
+}
+
+pub async fn resolve_existing_agent_id_with_pg(pool: &PgPool, agent_id: &str) -> Option<String> {
+    sqlx::query("SELECT id FROM agents WHERE id = $1 LIMIT 1")
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| row.try_get::<String, _>("id").ok())
+}
