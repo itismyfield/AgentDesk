@@ -1,150 +1,92 @@
-use rquickjs::convert::Coerced;
-use rquickjs::function::{Args, IntoArgs};
-use rquickjs::{Array, Ctx, Exception, FromJs, Function, Object, Result as JsResult, Value};
+use super::{RuntimeSupervisor, SupervisorSignal};
+use crate::pipeline::{self, TransitionType};
+use serde_json::{Value, json};
+use sqlx::PgPool;
 
-struct PolicyIo<'js> {
-    ctx: Ctx<'js>,
-}
-
-impl<'js> PolicyIo<'js> {
-    fn call<A: IntoArgs<'js>, R: FromJs<'js>>(
-        &self,
-        object: &str,
-        method: &str,
-        args: A,
-    ) -> JsResult<R> {
-        let ad: Object = self.ctx.globals().get("agentdesk")?;
-        let object: Object = ad.get(object)?;
-        let function: Function = object.get(method)?;
-        let mut call_args = Args::new(self.ctx.clone(), args.num_args());
-        call_args.this(object)?;
-        args.into_args(&mut call_args)?;
-        function.call_arg(call_args)
-    }
-
-    // Keep the existing synchronous DB compatibility adapter and JSON projection.
-    // This owner alone chooses SQL, thresholds and signal evidence.
-    fn query(&self, sql: &str, params: &str) -> JsResult<Array<'js>> {
-        let raw: String = self.call("db", "__query_raw", (sql, params))?;
-        let result: Value = self.ctx.json_parse(raw)?;
-        if let Some(object) = result.as_object()
-            && let Some(error) = object.get::<_, Option<String>>("error")?
-        {
-            return Err(Exception::throw_message(&self.ctx, &error));
-        }
-        Array::from_js(&self.ctx, result)
-    }
-
-    fn text(&self, value: Value<'js>) -> JsResult<String> {
-        self.ctx
-            .globals()
-            .get::<_, Function>("String")?
-            .call((value,))
+impl RuntimeSupervisor {
+    pub(crate) fn server_boot_at(&self) -> Result<Option<String>, String> {
+        self.kv_get("server_boot_at")
     }
 }
 
-pub(crate) fn maintain_policy(ctx: &Ctx<'_>) -> JsResult<()> {
-    let io = PolicyIo { ctx: ctx.clone() };
-    let boot_rows = io.query(
-        "SELECT value FROM kv_meta WHERE key = 'server_boot_at'",
-        "[]",
-    )?;
-    if !boot_rows.is_empty() {
-        let row: Object = boot_rows.get(0)?;
-        let value: Value = row.get("value")?;
-        // Preserve Date's original suffix/coercion/invalid-input behavior.
-        let parse: Function =
-            ctx.eval("(function(value) { return new Date(value + 'Z').getTime(); })")?;
-        let boot_at: f64 = parse.call((value,))?;
-        let date: Object = ctx.globals().get("Date")?;
-        let now: f64 = date.get::<_, Function>("now")?.call(())?;
-        if (now - boot_at) / 60_000.0 < 10.0 {
-            return Ok(());
-        }
-    }
+pub(crate) fn orphan_candidates_pg(
+    pool: &PgPool,
+    in_progress: Option<String>,
+) -> Result<Vec<Value>, String> {
+    crate::utils::async_bridge::block_on_pg_result(
+        pool,
+        move |pool| async move {
+            let rows = sqlx::query_as::<_, (String, String, String)>(
+                "SELECT td.id, td.kanban_card_id, td.dispatch_type
+             FROM task_dispatches td
+             JOIN kanban_cards kc ON kc.id = td.kanban_card_id
+             WHERE kc.status = $1
+             AND td.status = 'pending'
+             AND kc.latest_dispatch_id = td.id
+             AND td.dispatch_type IN ('implementation', 'rework')
+             AND td.created_at < datetime('now', '-5 minutes')
+             AND NOT EXISTS (
+               SELECT 1 FROM sessions s
+               WHERE s.active_dispatch_id = td.id AND s.status IN ('turn_active', 'working')
+             )",
+            )
+            .bind(in_progress)
+            .fetch_all(&pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            Ok(rows
+                .into_iter()
+                .map(|(dispatch_id, card_id, dispatch_type)| {
+                    json!({
+                        "dispatch_id": dispatch_id,
+                        "card_id": card_id,
+                        "dispatch_type": dispatch_type,
+                        "detected_from": "timeouts._section_K",
+                    })
+                })
+                .collect())
+        },
+        |error| error,
+    )
+}
 
-    let config: Value = io.call("pipeline", "getConfig", ())?;
-    let initial: Value = io.call("pipeline", "kickoffState", (config.clone(),))?;
-    let in_progress: Value = io.call(
-        "pipeline",
-        "nextGatedTarget",
-        (initial.clone(), config.clone()),
-    )?;
-    let _review: Value = io.call("pipeline", "nextGatedTarget", (in_progress.clone(), config))?;
-    let params = Array::new(ctx.clone())?;
-    params.set(0, in_progress)?;
-    let params = ctx
-        .json_stringify(params)?
-        .ok_or_else(|| {
-            Exception::throw_message(ctx, "orphan query parameters are not serializable")
-        })?
-        .to_string()?;
-    let candidates = io.query(
-        "SELECT td.id as dispatch_id, td.kanban_card_id, td.dispatch_type \
-         FROM task_dispatches td \
-         JOIN kanban_cards kc ON kc.id = td.kanban_card_id \
-         WHERE kc.status = ? \
-         AND td.status = 'pending' \
-         AND kc.latest_dispatch_id = td.id \
-         AND td.dispatch_type IN ('implementation', 'rework') \
-         AND td.created_at < datetime('now', '-5 minutes') \
-         AND NOT EXISTS (\
-           SELECT 1 FROM sessions s \
-           WHERE s.active_dispatch_id = td.id AND s.status IN ('turn_active', 'working')\
-         )",
-        &params,
-    )?;
-    for candidate in candidates.iter::<Object>() {
-        let candidate = candidate?;
-        let outcome =
-            (|| -> JsResult<()> {
-                let dispatch_id: Value = candidate.get("dispatch_id")?;
-                let card_id: Value = candidate.get("kanban_card_id")?;
-                let evidence = Object::new(ctx.clone())?;
-                evidence.set("dispatch_id", dispatch_id.clone())?;
-                evidence.set("card_id", card_id.clone())?;
-                evidence.set("dispatch_type", candidate.get::<_, Value>("dispatch_type")?)?;
-                evidence.set("detected_from", "timeouts._section_K")?;
-                // Actor-thread hooks must still defer through the existing intent bridge.
-                let decision: Object =
-                    io.call("runtime", "emitSignal", ("OrphanCandidate", evidence))?;
-                if decision.get::<_, Coerced<bool>>("executed")?.0 {
-                    io.call("log", "warn", (format!(
-                    "[orphan-recovery] Supervisor resumed orphaned dispatch {} → card {} → {}",
-                    io.text(dispatch_id)?,
-                    io.text(card_id)?,
-                    io.text(initial.clone())?
-                ),))
-                } else {
-                    let note: Option<String> = decision.get("note")?;
-                    let suffix = note
-                        .filter(|note| !note.is_empty())
-                        .map(|note| format!(" — {note}"))
-                        .unwrap_or_default();
-                    io.call(
-                        "log",
-                        "info",
-                        (format!(
-                            "[orphan-recovery] Supervisor skipped {}{suffix}",
-                            io.text(dispatch_id)?
-                        ),),
-                    )
-                }
-            })();
-        if let Err(error) = outcome {
-            let error = if matches!(error, rquickjs::Error::Exception) {
-                io.text(ctx.catch())?
-            } else {
-                error.to_string()
-            };
-            let dispatch_id = io.text(candidate.get("dispatch_id")?)?;
-            io.call::<_, ()>(
-                "log",
-                "error",
-                (format!(
-                    "[orphan-recovery] Supervisor emit failed for {dispatch_id}: {error}"
-                ),),
-            )?;
+pub fn maintain_orphan_dispatches_pg(pool: &PgPool) -> Result<(), String> {
+    let supervisor = RuntimeSupervisor::new(Some(pool.clone()));
+    if let Some(boot) = supervisor.server_boot_at()?
+        && let Ok(at) = chrono::DateTime::parse_from_rfc3339(&format!("{boot}Z"))
+        && chrono::Utc::now().timestamp_millis() - at.timestamp_millis() < 600_000
+    {
+        return Ok(());
+    }
+    pipeline::ensure_loaded();
+    let Some(config) = pipeline::try_get() else {
+        return Ok(());
+    };
+    let initial = config
+        .dispatchable_states()
+        .into_iter()
+        .find(|id| {
+            config
+                .transitions
+                .iter()
+                .all(|t| t.to != *id || t.transition_type == TransitionType::Free)
+        })
+        .unwrap_or("requested");
+    let in_progress = config
+        .transitions
+        .iter()
+        .find(|t| t.from == initial && t.transition_type == TransitionType::Gated)
+        .map(|t| t.to.clone());
+    for evidence in orphan_candidates_pg(pool, in_progress)? {
+        let dispatch = evidence["dispatch_id"].as_str().unwrap_or_default();
+        let card = evidence["card_id"].as_str().unwrap_or_default();
+        match supervisor.emit_signal(SupervisorSignal::OrphanCandidate, evidence.clone()) {
+            Ok(decision) if decision.executed => tracing::warn!(target: "policy",
+                "[orphan-recovery] Supervisor resumed orphaned dispatch {dispatch} → card {card} → {initial}"),
+            Ok(decision) => tracing::info!(target: "policy", note = ?decision.note,
+                "[orphan-recovery] Supervisor skipped {dispatch}"),
+            Err(error) => tracing::error!(target: "policy",
+                "[orphan-recovery] Supervisor emit failed for {dispatch}: {error}"),
         }
     }
     Ok(())

@@ -7,18 +7,8 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::AppState;
-use crate::error::{AppError, AppResult, ErrorCode};
-
-fn app_error(status: StatusCode, message: impl Into<String>) -> AppError {
-    let message = message.into();
-    match status {
-        StatusCode::NOT_FOUND => AppError::not_found(message),
-        StatusCode::INTERNAL_SERVER_ERROR => AppError::internal(message),
-        StatusCode::SERVICE_UNAVAILABLE => AppError::new(status, ErrorCode::Config, message),
-        _ => AppError::new(status, ErrorCode::Internal, message),
-    }
-}
+use super::{AppState, respond::pool_unavailable_error};
+use crate::error::{AppError, AppResult};
 
 // ── Body types ───────────────────────────────────────────────
 
@@ -36,18 +26,13 @@ pub struct SkillUsageBody {
 pub async fn reset_status(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     match reset_status_pg(pool).await {
         Ok(updated) => Ok((
             StatusCode::OK,
             Json(json!({"ok": true, "updated": updated})),
         )),
-        Err(error) => Err(app_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{error}"),
-        )),
+        Err(error) => Err(AppError::internal(error.to_string())),
     }
 }
 
@@ -56,15 +41,10 @@ pub async fn skill_usage(
     State(state): State<AppState>,
     Json(body): Json<SkillUsageBody>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     match skill_usage_pg(pool, &body).await {
         Ok(id) => Ok((StatusCode::OK, Json(json!({"ok": true, "id": id})))),
-        Err(error) => Err(app_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{error}"),
-        )),
+        Err(error) => Err(AppError::internal(error.to_string())),
     }
 }
 
@@ -73,24 +53,15 @@ pub async fn disconnect_session(
     State(state): State<AppState>,
     Path(session_key): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     match disconnect_session_pg(pool, &session_key).await {
-        Ok(false) => Err(app_error(StatusCode::NOT_FOUND, "session not found")),
+        Ok(false) => Err(AppError::not_found("session not found")),
         Ok(true) => Ok((
             StatusCode::OK,
             Json(json!({"ok": true, "session_key": session_key})),
         )),
-        Err(error) => Err(app_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{error}"),
-        )),
+        Err(error) => Err(AppError::internal(error.to_string())),
     }
-}
-
-fn pg_unavailable() -> AppError {
-    app_error(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable")
 }
 
 async fn reset_status_pg(pool: &PgPool) -> Result<u64, sqlx::Error> {
