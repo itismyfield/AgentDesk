@@ -374,7 +374,7 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
         &pool,
         "reopen",
         "active",
-        vec![node("a", "running", "review r2", Some(7))],
+        vec![blocked(node("a", "blocked", "review r2", Some(7)))],
     )
     .await;
     let github = ScriptedGitHub::new([closed(7, "COMPLETED", at(0), pr_closer(907), 0)]);
@@ -410,7 +410,12 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
     let restored = stored(&pool, "reopen", "a").await;
     assert_eq!(
         (restored.input.status, restored.input.stage.as_str()),
-        (NodeStatus::Running, "review r2")
+        (NodeStatus::Blocked, "review r2")
+    );
+    assert_eq!(
+        serde_json::to_value(&restored.input.wait).unwrap(),
+        json!({"kind": "human", "ref": "operator merges the window"}),
+        "the wait survives a save while the node was auto-closed"
     );
     assert!(restored.auto_closed_from.is_none());
     assert_eq!(last_evidence(&restored).result.as_deref(), Some("restored"));

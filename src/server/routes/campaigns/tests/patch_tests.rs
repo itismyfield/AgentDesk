@@ -497,6 +497,37 @@ async fn postgres_campaign_patch_refuses_blocked_without_wait_or_due_pg() {
         json!({"kind": "issue", "ref": "https://github.com/Owner/Repo/issues/7"})
     );
     assert_eq!(node["due_at"], due);
+    for body in [
+        json!({"expected_revision": 2, "wait": null}),
+        json!({"expected_revision": 2, "due_at": null}),
+    ] {
+        assert_eq!(
+            patch(&app, "first", body.clone()).await.0,
+            StatusCode::BAD_REQUEST,
+            "a blocked node keeps its wait and due_at: {body}"
+        );
+    }
+    let mut bad = document(false);
+    bad["id"] = json!("bad-due");
+    bad["nodes"][0]["due_at"] = json!("tomorrow");
+    assert_eq!(
+        request(&app, Method::POST, "/campaigns", Some(bad.clone()), true)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    bad["nodes"][0]["due_at"] = Value::Null;
+    bad["nodes"][0]["checks"] = json!([{"kind": "smoke", "cmd": "true", "due_h": 1}]);
+    let (_, read) = request(&app, Method::GET, "/campaigns/patch", None, true).await;
+    let mut put = read["campaign"].clone();
+    put["expected_revision"] = json!(2);
+    put["nodes"][1]["checks"] = bad["nodes"][0]["checks"].clone();
+    assert_eq!(
+        request(&app, Method::PUT, "/campaigns/patch", Some(put), true)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
     let (status, saved) = patch(
         &app,
         "first",
