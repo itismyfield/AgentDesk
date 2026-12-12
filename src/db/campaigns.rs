@@ -120,7 +120,7 @@ pub struct Node {
     pub updated_at: DateTime<Utc>,
     /// Repair legs started: each write that moves `phase` into `repair` adds one.
     #[serde(default)]
-    pub attempts: u32,
+    pub attempts: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_closed_from: Option<AutoClosedFrom>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -345,11 +345,12 @@ fn checkpoint(id: String, mut input: CampaignInput, previous: Option<&Campaign>)
                 let (auto_closed_from, issue_drift) =
                     old.map_or((None, None), |old| carry_server_fields(old, &input));
                 let old_phase = old.and_then(|old| old.input.phase);
-                let repair_started =
-                    input.phase == Some(NodePhase::Repair) && old_phase != Some(NodePhase::Repair);
+                let phase_entered = input.phase.filter(|phase| Some(*phase) != old_phase);
+                let repair_started = phase_entered == Some(NodePhase::Repair);
                 let attempts = old
-                    .map_or(0, |old| old.attempts)
-                    .saturating_add(u32::from(repair_started));
+                    .and_then(|old| old.attempts)
+                    .or(phase_entered.map(|_| 0))
+                    .map(|attempts| attempts.saturating_add(u32::from(repair_started)));
                 Node {
                     input,
                     updated_at,

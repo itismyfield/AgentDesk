@@ -43,6 +43,7 @@
 //! - E3: registry + watcher supervisor.
 //! - E4: relay refactor.
 
+use crate::services::session_host::session_temp_path;
 use std::collections::BTreeMap;
 
 use crate::domain::provider::naming::tmux_session_prefix;
@@ -444,7 +445,7 @@ pub fn expected_session_name_for(
 pub fn expected_rollout_path_for(session_name: &str) -> String {
     #[cfg(unix)]
     {
-        crate::services::tmux_common::session_temp_path(session_name, "jsonl")
+        session_temp_path(session_name, "jsonl")
     }
     #[cfg(not(unix))]
     {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_o::store::rotation::Boundary;
 use crate::services::tui_o::writer::binding::BindingLog;
 use crate::services::tui_o::writer::rotation::Sources;
@@ -39,7 +39,7 @@ fn context(pane: &ProducerPane, session: &str, mode: &str) -> BindingContext {
 fn publish(context: BindingContext) {
     let prepared = PreparedIncarnation::create(context).unwrap();
     std::fs::write(
-        tc::session_temp_path(&prepared.context.tmux_session, "spawn_nonce"),
+        session_host::session_temp_path(&prepared.context.tmux_session, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();
@@ -199,7 +199,11 @@ async fn unseen_resume_and_unproven_launches_keep_their_bodies_pending() {
         if scenario != "missing" {
             let nonce = ctx.execution_nonce.clone();
             publish(ctx);
-            std::fs::write(tc::session_temp_path(pane.tmux, "spawn_nonce"), nonce).unwrap();
+            std::fs::write(
+                session_host::session_temp_path(pane.tmux, "spawn_nonce"),
+                nonce,
+            )
+            .unwrap();
         }
         register(pane.tmux, CHANNEL, binding(&b_path, &b));
         let (pending, path) = if scenario == "same_nonce" {

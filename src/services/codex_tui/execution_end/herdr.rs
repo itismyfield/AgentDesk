@@ -7,15 +7,11 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedOwner, HostedRecord, HostedState,
 };
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::tmux_common::{
-    TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority,
-};
-use crate::services::tui_o::store::codex_end::{
-    self, Appended, CodexEnd, ContextSnapshot, EndBasis, SuccessorSeal,
-};
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext};
-use crate::services::tui_prompt_dedupe::binding_events::{
-    self, BindingCause, SourceId, codex::settled,
+use crate::services::{
+    session_host::{TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority},
+    tui_o::store::codex_end::{self, Appended, CodexEnd, ContextSnapshot, EndBasis, SuccessorSeal},
+    tui_prompt_dedupe::binding_events::{self, BindingCause, SourceId, codex::settled},
 };
 
 /// The pane's settled native source must belong to this execution, even during cursor drain.

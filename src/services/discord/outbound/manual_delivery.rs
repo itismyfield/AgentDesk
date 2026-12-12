@@ -112,6 +112,18 @@ pub(super) enum ManualDeliveryOutcome {
     Failed {
         detail: String,
     },
+    Refused {
+        detail: String,
+    },
+}
+
+impl ManualDeliveryOutcome {
+    pub(super) fn failure_status(&self) -> &'static str {
+        match self {
+            Self::Refused { .. } => "422 Unprocessable Entity",
+            _ => "500 Internal Server Error",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -584,10 +596,12 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
             message_id: String::new(),
             delivery: Some("skipped"),
         },
-        DeliveryResult::TransientFailure { reason }
-        | DeliveryResult::PermanentFailure { reason }
-        | DeliveryResult::ConfirmedMissing { reason } => {
+        DeliveryResult::TransientFailure { reason } => {
             ManualDeliveryOutcome::Failed { detail: reason }
+        }
+        DeliveryResult::PermanentFailure { reason }
+        | DeliveryResult::ConfirmedMissing { reason } => {
+            ManualDeliveryOutcome::Refused { detail: reason }
         }
     }
 }

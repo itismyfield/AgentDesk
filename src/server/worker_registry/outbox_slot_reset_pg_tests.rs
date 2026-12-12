@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use super::{SupervisedWorkerRegistry, WORKER_SPECS, WorkerHandle};
 use crate::config::session_hosts::{ForcedSessionHosts, force_for_test};
 use crate::config::{Config, TestEnvVarGuard, TestRuntimeRootGuard};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::engine::PolicyEngine;
 use crate::ke_assembly_test_host::slot_reset_host_pg_tests::host::{
     exec, slot, slot_map, thread_row, thread_rows,
@@ -22,7 +22,7 @@ use crate::services::cluster::node_registry::ClusterRuntime;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::slot_row_host_refusal;
 use crate::services::discord::host_teardown_gate::test_support::Stored;
-use crate::services::platform::tmux::SessionPresence;
+use crate::services::session_host::SessionPresence;
 use crate::services::session_host::host_decision::{
     force_presence_for_test, forced_probes, host_decision_for_rows,
 };

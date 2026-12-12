@@ -15,7 +15,7 @@ use crate::services::provider::cancel_token_claude_interrupt::{
     HERDR_SETTLEMENT_OVERRIDE, HerdrSubmission,
 };
 use crate::services::session_host::test_support::{InjectedLivenessGuard, InjectedPresenceGuard};
-use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
+use crate::services::session_host::{self, HostLiveness, HostPresence, HostSessionRef};
 use serenity::all::ChannelId;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -82,7 +82,7 @@ fn run_phase(filter: &str, phase: &str, marker: &str, env: &[(&str, &std::ffi::O
 async fn restart_run(filter: &str, reference: bool) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     db.connect_and_migrate().await.close().await;
     let mut env = vec![
         ("ADK_ACT7_ROOT", root.path().as_os_str()),
@@ -216,7 +216,7 @@ impl Phase {
             Some(test_support::wire(&record)),
         )
         .await;
-        let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
+        let marker = session_host::session_temp_path(name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "herdr").unwrap();
         let token = busy_turn(shared, channel, name).await;
@@ -473,7 +473,7 @@ async fn restart_cases(phase: &Phase) -> usize {
         );
     }
     if phase.name == "RESTORE" {
-        let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+        let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
         let _registry = rig.registry_on_this_thread();
         let discord = phase.restore().await;
         assert!(
@@ -558,7 +558,7 @@ async fn restart_cases(phase: &Phase) -> usize {
 async fn an_admitted_ack_outlives_a_stop_before_cleanup_pg() {
     if std::env::var("ADK_ACT7_PHASE").is_err() {
         let root = tempfile::tempdir().unwrap();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         pool.close().await;
         let env = [
@@ -702,7 +702,7 @@ async fn restart_preserves_execution_nonce_input_hold_pg() {
         let holds = serde_json::to_vec(&input_holds().unwrap()).unwrap();
         std::fs::write(&holds_before, holds).unwrap();
     } else {
-        let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+        let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
         let _registry = rig.registry_on_this_thread();
         let discord = phase.restore().await;
         assert!(rig.sends().is_empty(), "restart writes nothing to a pane");

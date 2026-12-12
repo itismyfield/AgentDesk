@@ -84,7 +84,7 @@ async fn i8372_process_restart_rechecks_thread_before_relay_pg() {
         const PARENT: u64 = 8_372_601;
         const CHILD: u64 = 8_372_602;
         const NONCE: &str = "routine-process-recovery";
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "i8372_restart",
             "routine process recovery delivery",
         )

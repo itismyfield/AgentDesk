@@ -226,6 +226,7 @@ async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     let posted = LedgerEntry::Posted {
         serial,
         msg_id: 901,
+        tool_card_members: Vec::new(),
         confirmation: None,
     };
     writer.settled("new-output", "new output", posted);

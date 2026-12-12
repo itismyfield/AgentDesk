@@ -7,6 +7,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::discord::queue_io::input_owner::effect::PreparedPayload;
 use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::herdr_admission::{Admission, force_for_test};
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, PendingQueueItem};
 use serde_json::{Value, json};
@@ -118,7 +119,7 @@ fn attempt_case(
     let execution = uuid::Uuid::new_v4().simple().to_string();
     rig.run_provider(&rig.context(&execution), false);
     let logical = format!("AgentDesk-claude-owner-{channel}");
-    let marker = crate::services::tmux_common::session_temp_path(&logical, "host_kind");
+    let marker = session_host::session_temp_path(&logical, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
     let target =
