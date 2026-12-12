@@ -278,6 +278,40 @@ class StatechartIndexReportTest(unittest.TestCase):
         self.assertEqual(str(error.exception), f"{head}: artifact bytes differ from generated output")
         self.assertFalse((output / "manifest.json").exists())
 
+    def test_publish_rejects_middle_byte_change_with_bounded_reads(self):
+        self.fragment("alpha", ROW.replace(b"None", b"x" * (128 * 1024)))
+        self.commit("large report")
+        output = self.root / "modified"
+        head = output / "head.md"
+        step = self.root / "step.md"
+        original_write = Path.write_bytes
+        original_open = Path.open
+
+        def write(path, data):
+            if path == head:
+                middle = len(data) // 2
+                data = data[:middle] + b"!" + data[middle + 1:]
+            return original_write(path, data)
+
+        def open_file(path, mode="r", *args, **kwargs):
+            stream = original_open(path, mode, *args, **kwargs)
+            if path == head and mode == "rb":
+                read = stream.read
+
+                def bounded_read(size=-1):
+                    self.assertTrue(0 < size < head.stat().st_size, f"whole report read: {size}")
+                    return read(size)
+
+                stream.read = bounded_read
+            return stream
+
+        with (mock.patch.object(Path, "write_bytes", write),
+              mock.patch.object(Path, "open", open_file),
+              self.assertRaisesRegex(ReportError, "head.md: artifact bytes differ from generated output")):
+            statechart_index_report.report(self.root, output, {"GITHUB_STEP_SUMMARY": str(step)})
+        self.assertFalse((output / "manifest.json").exists())
+        self.assertFalse(step.exists())
+
     def test_report_cli_rejects_missing_published_head(self):
         output = self.root / "missing"
         head = output / "head.md"
