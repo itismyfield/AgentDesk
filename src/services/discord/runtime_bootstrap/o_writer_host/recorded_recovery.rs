@@ -57,7 +57,7 @@ pub(in crate::services::discord::runtime_bootstrap) async fn refresh(shared: &Ar
         match result {
             Ok(()) => journal_completed(&journal),
             Err(error) => {
-                tracing::warn!(channel = journal.lease.key.destination.get(), turn = journal.lease.key.id.get(), %error, "agy recorded replay held")
+                tracing::warn!(channel_id = journal.lease.key.destination.get(), turn = journal.lease.key.id.get(), %error, "agy recorded replay held")
             }
         }
     }
