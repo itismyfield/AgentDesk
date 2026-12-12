@@ -273,7 +273,13 @@ def read_junit(raw, job, worker):
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
             identity = json.loads(bundle.read("worker.json"))
-            root = ET.fromstring(bundle.read("junit.xml"))
+            with bundle.open("junit.xml") as stream:
+                try:
+                    root = ET.parse(stream).getroot()
+                except (ET.ParseError, LookupError, ValueError):
+                    while stream.read(1 << 16):
+                        pass
+                    raise
         expected = (job["run_id"], job["attempt"], worker)
         actual = tuple(int(identity[k]) for k in ("run_id", "run_attempt", "worker"))
         sha = identity["sha"]
