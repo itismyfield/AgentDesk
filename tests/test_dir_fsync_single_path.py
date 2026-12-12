@@ -127,9 +127,14 @@ class DirFsyncSinglePathTests(unittest.TestCase):
             "    Ok(())\n"
             "}\n"
         )
-        findings = audit(tree({"src/server/drift.rs": text}))
+        with patch.object(guard, "binding_synced", wraps=guard.binding_synced) as synced:
+            findings = audit(tree({"src/server/drift.rs": text}))
         self.assertEqual(len(findings), 1)
         self.assertIn("src/server/drift.rs:2", findings[0])
+        synced.assert_called_once()
+        _, later = synced.call_args.args
+        self.assertIs(iter(later), later)
+        self.assertIn("Ok(())", next(later, ""))
 
     def test_raw_fsync_outside_the_reviewed_protocol_is_rejected(self):
         text = (

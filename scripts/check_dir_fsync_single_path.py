@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 OPEN = re.compile(r"(?:File::open|\.open)\(")
@@ -75,11 +76,9 @@ def functions(code: str) -> list[tuple[int, str, str]]:
     return [(start, name, code[start:end]) for (start, name), end in zip(starts, ends)]
 
 
-def binding_synced(name: str, later: list[str]) -> bool:
-    synced = re.compile(
-        rf"\b{name}\s*\.\s*sync_(?:all|data)\s*\(|\w*sync\w*\([^;]*?(?<![\w.]){name}\b"
-    )
-    return any(synced.search(statement) for statement in later)
+def binding_synced(name: str, later: Iterator[str]) -> bool:
+    pattern = rf"\b{name}\s*\.\s*sync_(?:all|data)\s*\(|\w*sync\w*\([^;]*?(?<![\w.]){name}\b"
+    return any(map(re.compile(pattern).search, later))
 
 
 def directory_syncs(text: str) -> list[int]:
@@ -92,13 +91,14 @@ def directory_syncs(text: str) -> list[int]:
             offset += len(statement) + 1
         write_builders: set[str] = set()
         for index, (start, statement) in enumerate(statements):
-            later = [following for _, following in statements[index + 1 :]]
             for opened in directory_opens(statement, write_builders):
-                bindings = [m for m in BINDING.finditer(statement) if m.end() <= opened]
-                if SYNC.search(statement[opened:]) or (
-                    bindings and binding_synced(bindings[-1].group(1), later)
-                ):
-                    lines.append(code.count("\n", 0, start + opened) + 1)
+                if not SYNC.search(statement[opened:]):
+                    names = [m.group(1) for m in BINDING.finditer(statement) if m.end() <= opened]
+                    if not names or not binding_synced(
+                        names[-1], (statements[i][1] for i in range(index + 1, len(statements)))
+                    ):
+                        continue
+                lines.append(code.count("\n", 0, start + opened) + 1)
             write_builders.update(match.group(1) for match in WRITE_BUILDER.finditer(statement))
     return lines
 
