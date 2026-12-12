@@ -1,3 +1,4 @@
+use crate::services::session_host::resolve_session_temp_path;
 use anyhow::{Result, anyhow};
 use sqlx::PgPool;
 
@@ -717,8 +718,7 @@ fn independent_tmux_liveness(session_key: &str, provider: &str) -> IndependentLi
 
     let runtime_kind =
         crate::services::tmux_common::resolve_tmux_runtime_kind_marker(&identity.tmux_name);
-    let output_path =
-        crate::services::tmux_common::resolve_session_temp_path(&identity.tmux_name, "jsonl");
+    let output_path = resolve_session_temp_path(&identity.tmux_name, "jsonl");
     match crate::services::tmux_turn_liveness::independent_tmux_readiness(
         &identity.tmux_name,
         &db_provider,

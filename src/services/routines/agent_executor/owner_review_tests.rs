@@ -25,7 +25,7 @@ async fn accepted_fixture() -> (
             agent_id: Some("primary".into()),
             fallback_agent_id: None,
             max_retries: Some(1),
-            script_ref: "review.js".into(),
+            script_ref: Some("review.js".into()),
             name: "review".into(),
             status: None,
             execution_strategy: "persistent".into(),
@@ -80,7 +80,7 @@ async fn owner_review_p2_bad_owner_does_not_block_a_legacy_completion_pg() {
             agent_id: Some("primary".into()),
             fallback_agent_id: None,
             max_retries: Some(0),
-            script_ref: "legacy.js".into(),
+            script_ref: Some("legacy.js".into()),
             name: "legacy review".into(),
             status: None,
             execution_strategy: "persistent".into(),
@@ -726,4 +726,89 @@ async fn e0_recovery_settles_all_owner_boundaries_pg() {
             ("interrupted".into(), true, false, 0),
         ]
     );
+}
+
+#[tokio::test]
+async fn i8216_final_only_no_reply_settles_without_a_visible_result_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (handle, _) = owner().await;
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents(id,name,provider,discord_channel_cc) VALUES('primary','Primary','claude','7272')")
+        .execute(&pool).await.unwrap();
+    let store =
+        RoutineStore::new_with_timezone_and_checkpoint_limit(Arc::new(pool.clone()), "UTC", 262144);
+    let routine = store
+        .attach_routine(NewRoutine {
+            agent_id: Some("primary".into()),
+            fallback_agent_id: None,
+            max_retries: Some(0),
+            script_ref: Some("final-only.js".into()),
+            name: "final only".into(),
+            status: None,
+            execution_strategy: "persistent".into(),
+            schedule: None,
+            next_due_at: Some(Utc::now() - Duration::minutes(1)),
+            checkpoint: None,
+            discord_thread_id: None,
+            timeout_secs: Some(60),
+        })
+        .await
+        .unwrap();
+    let run = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let turn = "final-only-turn";
+    let pending = json!({"pendingDelivery": {
+        "kind": "family-profile-probe", "targetKey": "yohoejang", "triggerDate": "2026-05-31"}});
+    let started =
+        json!({"status":"started","execution_mode":"process","turn_id":turn,"checkpoint":pending});
+    assert!(
+        store
+            .mark_agent_turn_started(&run.run_id, turn, Some(started), "primary", "primary")
+            .await
+            .unwrap()
+    );
+    let raw = "보고 메시지\n\nNO_REPLY 직전 보고";
+    let events = json!([
+        {"kind": "assistant", "content": "보고 메시지"},
+        {"kind": "result", "content": "NO_REPLY",
+         "status": crate::db::session_transcripts::NO_REPLY_RESULT_STATUS, "is_error": false},
+    ]);
+    sqlx::query(
+        "INSERT INTO session_transcripts(turn_id,assistant_message,events_json) VALUES($1,$2,$3)",
+    )
+    .bind(turn)
+    .bind(raw)
+    .bind(&events)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 60);
+    let outcomes = OWNER
+        .scope(handle, executor.poll_agent_runs(&store, 10, false))
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, "succeeded");
+    let result = outcomes[0].result_json.as_ref().unwrap();
+    assert_eq!(
+        result["completion_evidence"],
+        "session_transcripts_no_reply"
+    );
+    let (last_result, checkpoint): (Option<String>, Option<Value>) =
+        sqlx::query_as("SELECT last_result, checkpoint FROM routines WHERE id=$1")
+            .bind(&routine.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(last_result.as_deref(), Some("NO_REPLY"));
+    assert!(checkpoint.is_none_or(|checkpoint| checkpoint.get("lastTriggeredDate").is_none()));
+    let stored: String =
+        sqlx::query_scalar("SELECT assistant_message FROM session_transcripts WHERE turn_id=$1")
+            .bind(turn)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, raw);
+    pool.close().await;
+    db.drop().await;
 }

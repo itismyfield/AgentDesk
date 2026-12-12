@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::claude_tui::activity::{self as collector, Foreground};
+use crate::services::session_host;
 use axum::http::HeaderMap;
 
 impl Rig {
@@ -43,7 +44,7 @@ impl Rig {
         self.ctx.created_at = Utc::now();
         context::PreparedIncarnation::create(self.ctx.clone()).unwrap();
         fs::write(
-            crate::services::tmux_common::session_temp_path(&self.session, "spawn_nonce"),
+            session_host::session_temp_path(&self.session, "spawn_nonce"),
             &self.ctx.execution_nonce,
         )
         .unwrap();
@@ -170,7 +171,7 @@ async fn absent_unreadable_and_replaced_sources_fail_closed_then_read_again() {
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let r = Rig::new();
     r.hook("PreToolUse").await;
-    let marker = crate::services::tmux_common::session_temp_path(&r.session, "spawn_nonce");
+    let marker = session_host::session_temp_path(&r.session, "spawn_nonce");
     fs::remove_file(&marker).unwrap();
     assert_eq!(
         collector::observe(&r.session).foreground,

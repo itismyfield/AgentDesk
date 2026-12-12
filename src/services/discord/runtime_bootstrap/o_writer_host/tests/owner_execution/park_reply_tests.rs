@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_o::cutover::intake_route::for_claimed_input;
 use crate::services::tui_o::store::ledger::PieceOutcome;
 use crate::services::tui_o::store::rotation::Boundary;
@@ -119,7 +120,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
         execution_nonce: nonce.clone(),
         tmux_session: pane.clone(),
         channel_id: Some(channel),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: Some("mac-a".into()),
         expected_native_session_id: Some(resolution.session_id.clone()),
         launch_mode: "fresh".into(),
@@ -129,7 +130,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
         resume_start: None,
     })
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&pane, "spawn_nonce");
+    let marker = session_host::session_temp_path(&pane, "spawn_nonce");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &nonce).unwrap();
     let (prompt, receiver) = tokio::sync::oneshot::channel();
