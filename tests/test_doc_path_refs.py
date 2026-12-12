@@ -71,6 +71,19 @@ class PathExistenceTest(RepoCase):
         self.assertIn("directory missing", found[0])
 
     def test_partial_rust_path_matches_by_suffix(self) -> None:
+        files = [
+            "src/services/discord/turn_bridge/mod.rs",
+            "src/other_turn_bridge/mod.rs",
+            "crates/turn_bridge/mod.rs",
+        ]
+        index = CHECKER.RepoIndex(files, self.root)
+        self.assertEqual(sum(map(len, index.by_basename.values())), len(files))
+        self.assertEqual(index.resolve("docs/page.md", "turn_bridge/mod.rs"), [files[0], files[2]])
+        body = "<!-- doc-path-refs: removed `turn_bridge/mod.rs/` ./turn_bridge/mod.rs bridge/mod.rs -->"
+        self.assertEqual(
+            CHECKER.scan_doc("docs/page.md", body, index),
+            [CHECKER.Finding("docs/page.md", 1, "turn_bridge/mod.rs", "declared removed/proposed but exists")],
+        )
         self.assertEqual(self.findings("Edit `turn_bridge/mod.rs` only.\n"), [])
         found = self.findings("Edit `dod.rs` only.\n")
         self.assertIn("dod.rs -> no tracked .rs file ends with this", found[0])
