@@ -156,6 +156,16 @@ fn tail_source<L: Into<PaneLiveness>>(
     )
 }
 
+fn completed(
+    offset: u64,
+    state: &RolloutParseState,
+    source_start: u64,
+    path: &Path,
+) -> (ReadOutputResult, RolloutTailOutcome) {
+    let result = ReadOutputResult::Completed { offset };
+    (result, outcome(state, source_start, path))
+}
+
 fn tail_source_with_clock<L: Into<PaneLiveness>>(
     source: RolloutSource,
     (rollout_path, mut start_offset, mut initial_session_id): (&Path, u64, Option<String>),
@@ -382,14 +392,12 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                             offset,
                             terminal_range,
                         );
-                        return Ok((
-                            ReadOutputResult::Completed { offset },
-                            outcome(&state, seek_offset, &current_path),
-                        ));
+                        return Ok(completed(offset, &state, seek_offset, &current_path));
                     }
                     clock.sleep(Duration::from_millis(100));
                     continue;
                 }
+                let path = current_path.as_path();
                 let mut pane_is_alive =
                     || !death.observe(is_alive().into(), Some((&file, current_offset)));
                 let turn = (seek_offset, terminal_range.1);
@@ -430,12 +438,7 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                         current_offset,
                         terminal_range,
                     );
-                    return Ok((
-                        ReadOutputResult::Completed {
-                            offset: current_offset,
-                        },
-                        outcome(&state, seek_offset, &current_path),
-                    ));
+                    return Ok(completed(current_offset, &state, seek_offset, path));
                 }
                 if source_pin.is_some() {
                     clock.sleep(Duration::from_millis(100));
@@ -466,12 +469,7 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                                 current_offset,
                                 terminal_range,
                             );
-                            return Ok((
-                                ReadOutputResult::Completed {
-                                    offset: current_offset,
-                                },
-                                outcome(&state, seek_offset, &current_path),
-                            ));
+                            return Ok(completed(current_offset, &state, seek_offset, path));
                         }
                         last_output_at = Some(clock.now());
                     }
@@ -547,12 +545,7 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                         result: result_text,
                         session_id: state.session_id.clone(),
                     });
-                    return Ok((
-                        ReadOutputResult::Completed {
-                            offset: current_offset,
-                        },
-                        outcome(&state, seek_offset, &current_path),
-                    ));
+                    return Ok(completed(current_offset, &state, seek_offset, path));
                 }
                 if !pane_is_alive() {
                     let result = if state.saw_assistant_text {
@@ -600,12 +593,7 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
                         ),
                         session_id: state.session_id.clone(),
                     });
-                    return Ok((
-                        ReadOutputResult::Completed {
-                            offset: current_offset,
-                        },
-                        outcome(&state, seek_offset, &current_path),
-                    ));
+                    return Ok(completed(current_offset, &state, seek_offset, path));
                 }
                 clock.sleep(Duration::from_millis(100));
             }
