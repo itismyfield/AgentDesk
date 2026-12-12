@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 import hashlib
-import io
 import json
 import os
 import subprocess
@@ -18,9 +17,9 @@ EVALUATOR = "scripts/giant_file_progress.py"
 METADATA = "scripts/giant_file_issue_metadata.json"
 TRANSITION = "scripts/giant_file_closed_issue_transition_list.txt"
 LEDGER = frozenset({REGISTRY, METADATA, TRANSITION})
-def git(*args: str, binary: bool = False, repo_root: Path | None = None) -> str | bytes:
+def git(*args: str, repo_root: Path | None = None) -> str:
     result = subprocess.run(
-        ["git", *args], cwd=repo_root or ROOT, check=True, capture_output=True, text=not binary
+        ["git", *args], cwd=repo_root or ROOT, check=True, capture_output=True, text=True
     )
     return result.stdout
 def oid(ref: str, suffix: str = "commit") -> str:
@@ -31,14 +30,17 @@ def pr_comparison_base(candidate: str, event_base: str, head: str,
     return resolve_pr_base(candidate, event_base, head, parents, git)
 
 def archive(ref: str, destination: Path, *, repo_root: Path | None = None) -> None:
-    data = git("archive", "--format=tar", ref, binary=True, repo_root=repo_root)
-    with tarfile.open(fileobj=io.BytesIO(data)) as bundle:
-        members = bundle.getmembers()
-        unsafe = any(item.name.startswith("/") or ".." in Path(item.name).parts
-                     or not (item.isfile() or item.isdir()) for item in members)
-        if unsafe:
-            raise RuntimeError("snapshot contains a non-regular or unsafe path")
-        bundle.extractall(destination)
+    with tempfile.TemporaryFile(dir=destination.parent) as spool:
+        subprocess.run(["git", "archive", "--format=tar", ref], cwd=repo_root or ROOT,
+                       check=True, stdout=spool, stderr=subprocess.PIPE)
+        spool.seek(0)
+        with tarfile.open(fileobj=spool) as bundle:
+            members = bundle.getmembers()
+            unsafe = any(item.name.startswith("/") or ".." in Path(item.name).parts
+                         or not (item.isfile() or item.isdir()) for item in members)
+            if unsafe:
+                raise RuntimeError("snapshot contains a non-regular or unsafe path")
+            bundle.extractall(destination)
 def diff_facts(base: str, candidate: str) -> dict[str, object]:
     changed = set(str(git("diff", "--name-only", "-z", base, candidate)).split("\0")) - {""}
     additions = sum(int(row.split("\t", 1)[0]) for row in

@@ -29,7 +29,7 @@ pub(in crate::services::discord::router) use admission::turn_mode_uploads;
 pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
 mod boot_custody;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
 #[cfg(test)]
 mod initial_fresh_tests;
@@ -38,14 +38,16 @@ mod notice;
 mod policy_channel;
 mod queued;
 mod writer_hold;
-#[cfg(test)]
-pub(super) use queued::transition_busy_tests::after_upload_take;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) use upload_take::after_upload_take;
 pub(crate) mod replay_admission;
 #[cfg(test)]
 mod replay_admission_tests;
 mod skill;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, feature = "test-support"))]
+mod upload_take;
 
 pub(in crate::services::discord) use crate::services::discord::queue_io::input_owner::ingress::TRANSIENT_HELD;
 pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
@@ -161,7 +163,7 @@ pub(crate) enum IntakeAdmission {
     ),
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 impl IntakeAdmission {
     pub(in crate::services::discord) fn is_local_for_tests(&self) -> bool {
         matches!(self, Self::Local(_))
@@ -207,8 +209,8 @@ pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
 ) -> BoxedIntake<'a> {
     Box::pin(async move {
         let admission = admit_text_intake(deps, &submission).await;
-        #[cfg(all(test, unix))]
-        super::herdr_consent::admission::tests::after_preflight(&submission).await;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        super::herdr_consent::admission::hooks::after_preflight(&submission).await;
         let waits = admission_waits_for_custody(&admission);
         #[cfg(unix)]
         let waits =

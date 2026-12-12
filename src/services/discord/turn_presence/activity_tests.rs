@@ -12,6 +12,7 @@ use crate::services::discord::turn_presence::activity::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::writer::binding::{BindingRecord, BindingTarget, ChannelBindingLog};
@@ -53,24 +54,6 @@ fn compact_summary_idle_tail_preserves_closed_activity() {
         write(&path, &rows[1..3]);
         assert_eq!(probe.settle(), (Activity::Idle, "closed"));
     }
-}
-
-#[test]
-fn operator_release_retires_only_the_observed_open_transcript() {
-    use crate::services::discord::turn_presence::activity::operator_boundary;
-    let root = tempfile::tempdir().unwrap();
-    let (probe, path) = claude(root.path(), &[prompt("released")]);
-    assert_eq!(probe.settle(), (Activity::Busy, "open"));
-    let previous = lock(&WATCHES).insert(CHANNEL, probe.watch.clone());
-    let captured = operator_boundary::capture(ChannelId::new(CHANNEL), SESSION).unwrap();
-    captured.commit();
-    probe.fake.ready.store(true, Ordering::SeqCst);
-    assert_eq!(probe.ask(), (Activity::Idle, "operator_released"));
-    write(&path, &[end(), prompt("successor")]);
-    assert_eq!(probe.ask(), (Activity::Busy, "open"));
-    let mut watches = lock(&WATCHES);
-    watches.remove(&CHANNEL);
-    watches.extend(previous.map(|watch| (CHANNEL, watch)));
 }
 
 /// Each row of the judgment table, read the way an effect point asks once its worker finished.
@@ -861,7 +844,7 @@ async fn companion_next_incarnation_keeps_terminal_meaning(channel: u64, unfinis
     .unwrap();
     PreparedIncarnation::create(next.clone()).unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&next.tmux_session, "spawn_nonce"),
+        session_host::session_temp_path(&next.tmux_session, "spawn_nonce"),
         &next.execution_nonce,
     )
     .unwrap();

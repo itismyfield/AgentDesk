@@ -75,6 +75,46 @@ async fn manual_delivery_posts_preserve_discord_length_rejection() {
 }
 
 #[tokio::test]
+async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
+    let api = await_within(
+        MockDiscord::start_with(Arc::new(|_, _| {
+            Some((
+                403,
+                serde_json::json!({"code": 50001, "message": "Missing Access"}),
+            ))
+        })),
+        WAIT_CAP,
+    )
+    .await;
+    let client = production_manual_outbound_client(api.http.clone());
+    let channel = CHANNEL_ID.to_string();
+    let request = super::ResolvedManualMessage {
+        channel_id_raw: CHANNEL_ID,
+        target: &format!("channel:{CHANNEL_ID}"),
+        pg_pool: None,
+        record_transcript: false,
+        transcript_source_label: None,
+        notification: super::ManualNotification {
+            channel_id: &channel,
+            content: "routine attention",
+            source: "routine-runtime",
+            bot: "antigravity",
+            summary: None,
+            delivery_id: None,
+            headless_nonce_enabled: false,
+            attachment: None,
+        },
+    };
+    let (status, body) = await_within(
+        send_resolved_manual_message(&client, &OutboundDeduper::new(), request),
+        WAIT_CAP,
+    )
+    .await;
+    assert_eq!(status, "422 Unprocessable Entity", "{body}");
+    assert!(body.contains("Missing Access"), "{body}");
+}
+
+#[tokio::test]
 async fn production_serenity_inline_path_serializes_canonical_durable_row_nonces() {
     let state = WireState::default();
     let payloads = state.payloads.clone();

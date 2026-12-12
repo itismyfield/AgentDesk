@@ -1,6 +1,7 @@
 use super::super::{inflight, task_supervisor};
 use super::idle_transcript_scan::CodexTurnPrompt;
 use super::*;
+use crate::services::session_host::with_tmux_source_authority;
 #[cfg(unix)]
 fn advance_codex_tui_runtime_binding_and_marker_offset(
     tmux_session_name: &str,
@@ -18,13 +19,15 @@ fn advance_codex_tui_runtime_binding_and_marker_offset(
 
 /// Runs one discovery pass off the async runtime; a panicked or cancelled pass is only logged.
 #[cfg(unix)]
-pub(super) async fn codex_discovery_pass(pass: impl FnOnce() + Send + 'static) {
+pub(super) async fn codex_discovery_pass(pass: impl FnOnce() + Send + 'static) -> bool {
     if let Err(error) = tokio::task::spawn_blocking(pass).await {
         tracing::warn!(
             error = %error,
             "Codex TUI binding rehydrate task panicked or was cancelled"
         );
+        return false;
     }
+    true
 }
 
 /// The runtime the one Codex relay serves: the latest to start it, held weakly so a replaced
@@ -318,18 +321,15 @@ async fn replay_and_relay_codex_sources(
         }
         #[cfg(test)]
         note_poll(&tmux_session_name, PollNote::BodyScan);
-        let original_snapshot = crate::services::tmux_common::with_tmux_source_authority(
-            &tmux_session_name,
-            |authority| {
-                if !crate::services::tui_prompt_dedupe::codex_verified_requires_proof_under_source_authority(authority) {
+        let original_snapshot = with_tmux_source_authority(&tmux_session_name, |authority| {
+            if !crate::services::tui_prompt_dedupe::codex_verified_requires_proof_under_source_authority(authority) {
                     return Ok(None);
                 }
-                crate::services::tui_prompt_dedupe::codex_verified::VerifiedSourceSnapshot::capture(
-                    authority,
-                )
-                .map(Some)
-            },
-        );
+            crate::services::tui_prompt_dedupe::codex_verified::VerifiedSourceSnapshot::capture(
+                authority,
+            )
+            .map(Some)
+        });
         let scan = match super::idle_transcript_scan::scan_codex_records(
             match std::fs::File::open(&rollout_path) {
                 Ok(file) => file,
@@ -438,10 +438,9 @@ async fn replay_and_relay_codex_sources(
                 let pin = match original_snapshot.as_ref() {
                     Ok(Some(snapshot))
                         if snapshot.execution().source.path == rollout_path
-                            && crate::services::tmux_common::with_tmux_source_authority(
-                                &tmux_session_name,
-                                |authority| snapshot.recheck(authority),
-                            )
+                            && with_tmux_source_authority(&tmux_session_name, |authority| {
+                                snapshot.recheck(authority)
+                            })
                             .is_ok() =>
                     {
                         crate::services::tui_prompt_dedupe::hosted_source::capture_scanned(

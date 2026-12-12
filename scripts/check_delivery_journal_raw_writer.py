@@ -7,8 +7,8 @@ from collections import Counter
 from pathlib import Path
 CALL = re.compile(r"\bappend_delivery_journal_batch\s*\(")
 BASELINE = 1
-ALLOWLIST = Counter({"src/services/discord/session_relay_sink/journal.rs": 1})
-EXACT_METADATA_FACADES = {"src/services/discord/session_relay_sink/journal.rs": 1}
+ALLOWLIST = Counter({"src/services/discord/delivery_journal.rs": 1})
+EXACT_METADATA_FACADES = {"src/services/discord/delivery_journal.rs": 1}
 def facade_count(rel: str, text: str) -> int:
     if rel.endswith("journal/pg_store.rs"):
         text = text.split("#[cfg(test)]", 1)[0]
@@ -48,7 +48,7 @@ def check(root: Path) -> tuple[bool, str]:
     total = sum(found.values())
     if total > BASELINE:
         return False, f"raw writer call count {total} exceeds monotonic baseline {BASELINE}: {dict(found)} (scanned Rust files: {scanned_files})"
-    if EXACT_METADATA_FACADES != {"src/services/discord/session_relay_sink/journal.rs": 1}:
+    if EXACT_METADATA_FACADES != {"src/services/discord/delivery_journal.rs": 1}:
         return False, "strict metadata facade registry drift"
     if facades != EXACT_METADATA_FACADES:
         return False, f"strict metadata facade count drift: {facades}"

@@ -23,12 +23,12 @@ class RawWriterAllowlistTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-        write(root, "src/services/discord/session_relay_sink/journal/pg_store.rs", "fn append_delivery_journal_batch() {}\n")
-        write(root, "src/services/discord/session_relay_sink/journal.rs", "fn actor() { append_delivery_journal_batch(); }\n")
+        write(root, "src/services/discord/delivery_journal/pg_store.rs", "fn append_delivery_journal_batch() {}\n")
+        write(root, "src/services/discord/delivery_journal.rs", "fn actor() { append_delivery_journal_batch(); }\n")
         if extra:
             write(root, "src/services/discord/rogue.rs", extra)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-        write(root, "src/services/discord/session_relay_sink/journal.rs", "fn actor() { append_delivery_journal_batch(); }\nfn install() { discord::append_exact_metadata(); }\n")
+        write(root, "src/services/discord/delivery_journal.rs", "fn actor() { append_delivery_journal_batch(); }\nfn install() { discord::append_exact_metadata(); }\n")
         return root
 
     def test_exact_metadata_facade_registration_is_required(self):
@@ -51,7 +51,7 @@ class RawWriterAllowlistTests(unittest.TestCase):
         with mock.patch.object(Path, "read_text", counting_read):
             ok, message = guard.check(root)
         self.assertTrue(ok, message)
-        self.assertEqual(reads["src/services/discord/session_relay_sink/journal.rs"], 1)
+        self.assertEqual(reads["src/services/discord/delivery_journal.rs"], 1)
         write(root, "src/untracked_facade.rs", "fn rogue() { discord::append_exact_metadata(); }\n")
         ok, message = guard.check(root)
         self.assertFalse(ok)
@@ -60,7 +60,7 @@ class RawWriterAllowlistTests(unittest.TestCase):
 
     def test_exact_allowlist_passes(self):
         root = self.fixture()
-        write(root, "src/services/discord/session_relay_sink/journal.rs", "fn actor() { append_delivery_journal_batch(); }\nfn install() { discord::append_exact_metadata(); }\n")
+        write(root, "src/services/discord/delivery_journal.rs", "fn actor() { append_delivery_journal_batch(); }\nfn install() { discord::append_exact_metadata(); }\n")
         ok, message = guard.check(root)
         self.assertTrue(ok, message)
 

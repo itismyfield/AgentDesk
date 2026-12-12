@@ -329,10 +329,10 @@ pub async fn post_live<G: TurnGateway + ?Sized>(
             quota: snapshot.quota,
         },
     );
-    // The duration footer is turn progress, never the reply, so secretary channels post it silently.
-    let notice =
-        super::outbound::confirmation::send_terminal_notice(gateway, summary.key.channel_id, &text);
-    if let Err(error) = super::outbound::notification_policy::progress(notice).await {
+    if let Err(error) =
+        super::outbound::confirmation::send_terminal_notice(gateway, summary.key.channel_id, &text)
+            .await
+    {
         tracing::warn!(channel_id = summary.key.channel_id.get(), provider = provider.as_str(), %error,
             "Legacy terminal summary was not confirmed; it will not be replayed");
     }

@@ -133,7 +133,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;
-    pub(crate) use adk_runtime::services::session_identity_metadata;
     pub(crate) use adk_runtime::services::settings;
     pub(crate) use adk_runtime::services::stream_json_cli;
     pub(crate) use adk_runtime::services::task_completion_v1;
@@ -151,7 +150,6 @@ pub mod services {
     pub mod api_friction;
     pub mod auto_queue;
     pub mod automation_candidate_contract;
-    pub mod automation_candidate_materializer;
     pub mod campaign_execution;
     pub mod codex_tmux_wrapper;
     pub mod decision_gate;
@@ -161,7 +159,6 @@ pub mod services {
     pub mod dispatched_sessions;
     pub mod dispatches;
     pub mod dispatches_followup;
-    pub mod engine_runtime;
     pub mod escalation_cooldown;
     pub mod explicit_auth_route;
     pub mod github_issue_creation;
@@ -220,6 +217,11 @@ pub mod services {
 
         pub mod busy_followup_retry_store;
         pub mod inject_disposition;
+        pub mod health {
+            pub mod health_port;
+            pub mod relay_state;
+            pub mod state;
+        }
         pub mod internal_api;
         pub mod recovery_known_ids;
         pub mod synthetic_headless_message_id;
@@ -286,7 +288,7 @@ mod ke_engine_test_host {
     mod exec_allowlist_tests;
     /// A routine thread admitted only on its verified provider's mailbox.
     mod routine_provider_choice {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::routines::agent_executor::*;
         use crate::services::routines::provider_choice::ProviderChoice;
         use crate::services::routines::runtime::RoutineRunOutcome;
@@ -339,7 +341,7 @@ mod ke_engine_test_host {
                 agent_id: Some(agent.into()),
                 fallback_agent_id: None,
                 max_retries: Some(0),
-                script_ref: format!("{strategy}.js"),
+                script_ref: Some(format!("{strategy}.js")),
                 name: strategy.into(),
                 status: None,
                 execution_strategy: strategy.into(),
@@ -379,7 +381,7 @@ mod ke_engine_test_host {
             run.await.unwrap()
         }
 
-        use crate::services::engine_runtime::health_port::{
+        use crate::services::discord::health::health_port::{
             HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
         };
         use crate::services::provider::{CancelToken, ProviderKind};

@@ -187,9 +187,16 @@ def _module_count(source: Path, module: str) -> int:
     return count
 
 
-def _family_ids(values: set[str] | frozenset[str], family: str) -> set[str]:
-    prefix = family + "::"
-    return {value for value in values if value.startswith(prefix)}
+def _family_index(values, families) -> dict[str, set[str]]:
+    index: dict[str, set[str]] = {family: set() for family in families}
+    for value in values:
+        parts = value.split("::")
+        if "tests" in parts:
+            boundary = parts.index("tests") + 1
+            found = index.get("::".join(parts[:boundary]))
+            if found is not None and boundary < len(parts):
+                found.add(value)
+    return index
 
 
 def _validate_spec(plan: ProofPlan) -> None:
@@ -260,6 +267,9 @@ def seal(plan: ProofPlan) -> SealedProof:
     compiled_ids = platform_split(inventory, PLATFORMS[plan.platform], features)[0]
     gate_parent = _path(plan, plan.gate.parent_source, "gate parent")
     gate_child = _path(plan, plan.gate.child_source, "gate child")
+    families = [owner.owner_family for owner in plan.owners]
+    static_index = _family_index(inventory.tests, families)
+    compiled_index = _family_index(compiled_ids, families)
     gate_count = _module_count(gate_parent, plan.gate.module_ident)
     if gate_count not in (0, 1):
         _fail(f"gate {plan.gate.key} count={gate_count}, expected zero or one")
@@ -267,8 +277,7 @@ def seal(plan: ProofPlan) -> SealedProof:
         residue = gate_child.exists()
         for owner in plan.owners:
             residue |= _path(plan, owner.owner_source, f"owner {owner.key} source").exists()
-            residue |= bool(_family_ids(set(inventory.tests), owner.owner_family))
-            residue |= bool(_family_ids(compiled_ids, owner.owner_family))
+            residue |= bool(static_index[owner.owner_family] or compiled_index[owner.owner_family])
         if residue or plan.gate.policy == "required":
             _fail(f"gate {plan.gate.key} is absent but required or has residue")
         absent = tuple(AbsentCleanExpectation(owner.key) for owner in plan.owners if owner.policy == "optional")
@@ -281,8 +290,8 @@ def seal(plan: ProofPlan) -> SealedProof:
         parent = _path(plan, owner.parent_source, f"owner {owner.key} parent")
         source = _path(plan, owner.owner_source, f"owner {owner.key} source")
         count = _module_count(parent, owner.module_ident)
-        static_family = _family_ids(set(inventory.tests), owner.owner_family)
-        compiled_family = _family_ids(compiled_ids, owner.owner_family)
+        static_family = static_index[owner.owner_family]
+        compiled_family = compiled_index[owner.owner_family]
         expected = set(owner.ids)
         relevant_duplicates = {test_id for test_id in expected if len(inventory.tests.get(test_id, ())) > 1}
         if count == 0 and owner.policy == "optional":

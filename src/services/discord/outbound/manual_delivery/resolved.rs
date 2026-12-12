@@ -158,14 +158,15 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             }
             ("200 OK", response.to_string())
         }
-        ManualDeliveryOutcome::Failed { detail } => {
+        ManualDeliveryOutcome::Failed { ref detail }
+        | ManualDeliveryOutcome::Refused { ref detail } => {
             if let Some(intent) = announce_intent {
                 intent.discard().await;
             }
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
             (
-                "500 Internal Server Error",
+                send_result.failure_status(),
                 format!(
                     r#"{{"ok":false,"error":"Discord send failed: {}"}}"#,
                     detail
@@ -200,11 +201,6 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
             ));
     let request_source = request.notification.source;
     let send = send_resolved_with_origin(client, dedup, request, Some(options));
-    let send = super::super::notification_policy::source_scoped(
-        request_source,
-        options.notice_class,
-        send,
-    );
     if options.trusted_internal_outbox {
         let tag = crate::services::message_outbox::body_census::delivery_tag(
             request_source,

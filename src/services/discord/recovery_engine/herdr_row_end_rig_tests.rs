@@ -10,6 +10,7 @@ use crate::services::discord::recovery_engine::{
 };
 use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use std::sync::{Arc, atomic::Ordering};
 
@@ -26,7 +27,7 @@ use crate::services::discord::recovery_engine::herdr_row_end::row_end_hook_tests
 };
 use serde_json::{Value, json};
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::discord::recovery_engine::herdr_row_end::*;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::{self, DiscordMockState};
@@ -386,7 +387,7 @@ impl Run {
                     execution_nonce: herdr::EXECUTION.into(),
                     tmux_session: logical.clone(),
                     channel_id: Some(setup.channel),
-                    owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+                    owner_runtime_root: session_host::current_tmux_owner_marker(),
                     host: None,
                     expected_native_session_id: None,
                     launch_mode: "fresh".into(),
@@ -410,8 +411,7 @@ impl Run {
             }
             _ => {
                 let switches = rig.bind(&pool, &token, &key, bound).await;
-                let marker =
-                    crate::services::tmux_common::session_temp_path(&logical, "spawn_nonce");
+                let marker = session_host::session_temp_path(&logical, "spawn_nonce");
                 std::fs::write(marker, herdr::EXECUTION).unwrap();
                 switches
             }
@@ -777,7 +777,7 @@ async fn r1(rig: herdr::P11TerminationRig, phase: String) {
     .await;
     if phase == "before" {
         // A wrapper file the session name once had: the wrapper path would show it.
-        let stale = crate::services::tmux_common::session_temp_path(&run.logical, "jsonl");
+        let stale = session_host::session_temp_path(&run.logical, "jsonl");
         let line = json!({"type": "result", "subtype": "success", "result": STALE});
         std::fs::write(stale, format!("{line}\n")).unwrap();
         println!("ROW_END before: row saved and marked");

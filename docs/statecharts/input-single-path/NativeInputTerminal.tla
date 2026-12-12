@@ -8,9 +8,10 @@ StableDuringKeyBind == <<phase, role, pin, prepared, original, restored, admitte
 KeyBindRace == Scenario = "AnyKeyBindRace"
 Stored == Scenario \in {"StoredInterrupt", "StoredBarrierMismatch", "StoredStampRace", "StoredBarrierRace"}
 Interrupt == Scenario = "Interrupt" \/ Stored
+Classifier == Scenario \in {"Classifier", "ClassifierForeign", "ClassifierPartial", "ClassifierMention"}
 StampRaced == Scenario \in {"StampRace", "StoredStampRace"}
-Partial == Scenario = "Partial"
-Raw == ~Interrupt
+Partial == Scenario \in {"Partial", "ClassifierPartial"}
+Raw == ~Interrupt /\ ~Classifier
 ScopeOK == terminal.scope = "Exact"
 BeforeInterrupt == Mode \in {"BeforeInterrupt", "NoPrecedence"}
 BeforeRaw == Mode = "BeforeRaw"
@@ -23,16 +24,16 @@ OverridePermitted == Interrupt /\ terminal.proofReady /\ terminal.strict /\ Scop
 BoundaryPolicy == Scenario = "StoredBarrierMismatch"
                   \/ (Scenario = "StoredBarrierRace" /\ ~terminal.barrierRowMatches)
 EffectiveBarrier == terminal.barrier /\ ~OverridePermitted
-NativeMode == terminal.proofKind \in {"Interrupt", "Raw"}
+NativeMode == terminal.proofKind \in {"Interrupt", "Raw", "Classifier"}
 TerminalInit == /\ phase = "Unknown" /\ role = "Primary" /\ pin = "Primary"
                 /\ prepared = TRUE /\ anyKey = ~KeyBindRace /\ original = TRUE
                 /\ result = "None" /\ source = IF KeyBindRace THEN "PreSource" ELSE "Bound"
                 /\ restored = TRUE
                 /\ admitted = FALSE /\ review = [terminalRefinement |-> TRUE]
                 /\ terminal = [
-                     scope |-> IF Scenario \in {"ForeignNonce", "ForeignSource", "ForeignKey"} THEN Scenario ELSE "Exact",
-                     ended |-> Scenario # "Unconfirmed", whole |-> ~Partial,
-                     strict |-> Scenario # "Mention" /\ ~Partial,
+                     scope |-> IF Scenario \in {"ForeignNonce", "ForeignSource", "ForeignKey", "ClassifierForeign"} THEN Scenario ELSE "Exact",
+                     ended |-> ~Classifier /\ Scenario # "Unconfirmed", whole |-> ~Partial,
+                     strict |-> Scenario \notin {"Mention", "ClassifierMention"} /\ ~Partial,
                      classified |-> FALSE, probed |-> FALSE,
                      barrier |-> Stored,
                      barrierRowMatches |-> Scenario # "StoredBarrierMismatch",
@@ -42,6 +43,7 @@ TerminalInit == /\ phase = "Unknown" /\ role = "Primary" /\ pin = "Primary"
                      captureCursor |-> 1, terminalEnd |-> 2,
                      committedKind |-> "None", committedScope |-> "None",
                      committedAuthority |-> FALSE, durable |-> FALSE, commits |-> 0,
+                     classifierNotices |-> 0, classifierReplayed |-> FALSE, nextInputs |-> 0,
                      row |-> TRUE, deleted |-> FALSE, deleteAuthority |-> FALSE,
                      deleteDurable |-> FALSE, crashed |-> FALSE, booted |-> TRUE,
                      changed |-> FALSE,
@@ -76,6 +78,28 @@ InterruptTerminalRow == /\ Interrupt /\ terminal.booted /\ ~terminal.classified
                              !.proofBarrierMatch = terminal.barrierRowMatches,
                              !.proofVersion = terminal.version]
                         /\ UNCHANGED result
+
+ClassifierTerminalRow == /\ Classifier /\ terminal.booted /\ terminal.readable
+                         /\ ~terminal.classified /\ result = "None"
+                         /\ LET accepted == Mode # "BeforeClassifier" /\ ScopeOK
+                                             /\ terminal.whole /\ terminal.strict
+                            IN terminal' = [terminal EXCEPT !.classified = TRUE,
+                                 !.proofKind = IF accepted THEN "Classifier" ELSE "None",
+                                 !.proofReady = accepted, !.proofScope = terminal.scope,
+                                 !.proofVersion = terminal.version]
+                         /\ UNCHANGED result
+
+PublishClassifierNotice == /\ terminal.proofKind = "Classifier" /\ terminal.classifierNotices = 0
+                           /\ terminal' = [terminal EXCEPT !.classifierNotices = 1]
+                           /\ UNCHANGED result
+
+ReplayClassifier == /\ terminal.classifierNotices = 1 /\ ~terminal.classifierReplayed
+                    /\ terminal' = [terminal EXCEPT !.classifierReplayed = TRUE]
+                    /\ UNCHANGED result
+
+AdmitNextInput == /\ Classifier /\ terminal.durable /\ ~terminal.row /\ terminal.nextInputs = 0
+                  /\ terminal' = [terminal EXCEPT !.nextInputs = 1]
+                  /\ UNCHANGED result
 
 \* This is a terminal-only overlay; complete capture cursor 1 never becomes raw EOF 2.
 RawEOFCloser == /\ Raw /\ terminal.booted /\ terminal.readable /\ ~terminal.probed
@@ -113,12 +137,12 @@ NativeTerminalCommit == /\ terminal.booted /\ terminal.proofReady /\ ~EffectiveB
                         /\ ((~StampRaced /\ Scenario # "StoredBarrierRace") \/ terminal.changed)
                         /\ (Scenario # "BootBefore" \/ terminal.crashed)
                         /\ (terminal.proofVersion = terminal.version \/ Mode = "NoStampRecheck")
-                        /\ result' = IF terminal.proofKind = "Interrupt" THEN "Cancelled" ELSE "Executed"
+                        /\ result' = IF terminal.proofKind \in {"Interrupt", "Classifier"} THEN "Cancelled" ELSE "Executed"
                         /\ terminal' = [terminal EXCEPT !.commits = @ + 1,
                              !.committedKind = terminal.proofKind,
                              !.committedScope = terminal.proofScope,
                              !.committedAuthority = terminal.whole /\ terminal.strict /\ ScopeOK
-                                /\ (terminal.proofKind = "Interrupt" \/ terminal.ended)
+                                /\ (terminal.proofKind \in {"Interrupt", "Classifier"} \/ terminal.ended)
                                 /\ (~terminal.barrier \/ terminal.barrierRowMatches),
                              !.commitVersion = terminal.version]
 
@@ -167,6 +191,7 @@ RepairRead == /\ Scenario \in {"RetryIO", "SavedMissing"} /\ ~terminal.readable
 
 TerminalWork == /\ ~KeyBindRace
                 /\ (InterruptTerminalRow \/ RawEOFCloser \/ MetadataRace \/ BarrierRace \/ Reobserve
+                   \/ ClassifierTerminalRow \/ PublishClassifierNotice \/ ReplayClassifier \/ AdmitNextInput
                    \/ NativeTerminalCommit \/ ExistingControl \/ ExistingEndNotice
                    \/ FlushTerminalResult \/ CleanupTerminalRow \/ CrashAtBoundary \/ BootRetry \/ RepairRead)
                 /\ UNCHANGED StableBase
@@ -178,6 +203,10 @@ TerminalSpec == TerminalInit /\ [][TerminalNext]_TerminalVars
                            /\ WF_TerminalVars(RecordSentKey)
                       ELSE
                            /\ WF_TerminalVars(InterruptTerminalRow /\ UNCHANGED StableBase)
+                           /\ WF_TerminalVars(ClassifierTerminalRow /\ UNCHANGED StableBase)
+                           /\ WF_TerminalVars(PublishClassifierNotice /\ UNCHANGED StableBase)
+                           /\ WF_TerminalVars(ReplayClassifier /\ UNCHANGED StableBase)
+                           /\ WF_TerminalVars(AdmitNextInput /\ UNCHANGED StableBase)
                            /\ WF_TerminalVars(RawEOFCloser /\ UNCHANGED StableBase)
                            /\ WF_TerminalVars(MetadataRace /\ UNCHANGED StableBase)
                            /\ WF_TerminalVars(BarrierRace /\ UNCHANGED StableBase)
@@ -195,14 +224,19 @@ NoTerminalEvidenceFreeDelete == terminal.deleted => terminal.deleteAuthority
 NoPartialTerminalRead == (terminal.proofReady /\ NativeMode) => terminal.whole /\ terminal.strict
 NoForeignTerminalBarrier == ~(Interrupt /\ terminal.strict /\ terminal.classified
                               /\ terminal.barrierRowMatches /\ EffectiveBarrier)
-NoForeignBarrierBypass == terminal.committedKind \in {"Interrupt", "Raw"}
+NoForeignBarrierBypass == terminal.committedKind \in {"Interrupt", "Raw", "Classifier"}
                          => ~terminal.barrier \/ terminal.barrierRowMatches
 NoForeignTerminalProof == terminal.proofReady => terminal.proofScope = "Exact"
-NoStaleTerminalCommit == terminal.committedKind \in {"Interrupt", "Raw"}
+NoStaleTerminalCommit == terminal.committedKind \in {"Interrupt", "Raw", "Classifier"}
                         => terminal.commitVersion = terminal.proofVersion
 NoCaptureGuardWidening == terminal.captureCursor = 1
 NoCleanupBeforeDurable == terminal.deleted => terminal.deleteDurable
 AtMostOneTerminalResult == terminal.commits <= 1
+ClassifierIsolation == Classifier /\ (~ScopeOK \/ ~terminal.whole \/ ~terminal.strict)
+                       => result = "None" /\ terminal.classifierNotices = 0 /\ terminal.nextInputs = 0
+ClassifierNoticeOnce == terminal.classifierNotices <= 1 /\ terminal.nextInputs <= 1
+ClassifierProgress == Scenario = "Classifier" => <>(result = "Cancelled" /\ ~terminal.row
+                      /\ terminal.classifierNotices = 1 /\ terminal.classifierReplayed /\ terminal.nextInputs = 1)
 SentKeyEventuallyDurable == KeyBindRace => <>anyKey
 ClosedExecutionEventuallySettles == (terminal.ended /\ ScopeOK)
                                    ~> ~terminal.row
