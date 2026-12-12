@@ -183,7 +183,7 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
     for (index, (case, outcome, writes_transcript)) in [
         ("shared", Some("delivered"), true),
         ("scheduled-isolated", Some("delivered"), true),
-        ("clear-fence", Some("delivered"), false),
+        ("clear-fence", Some("delivered"), true),
         ("cancelled", None, false),
         ("replaced", None, false),
         ("cleared", None, false),
@@ -259,7 +259,7 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
                 "{case}: {body}"
             );
             assert!(!body.contains("earlier answer"), "{case}: {body}");
-            assert!(channel_context, "{case}");
+            assert_eq!(channel_context, case != "clear-fence", "{case}");
         } else {
             assert_eq!(transcript(pool, &turn_id).await, None, "{case}");
         }

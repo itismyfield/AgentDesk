@@ -183,6 +183,10 @@ async fn native_8148_dispatch_snapshot_failure_settles_policy_and_cleans_row_pg(
 
 #[tokio::test]
 async fn i8691_e50_t2_clear_during_peer_publish_records_the_executed_turn_once_pg() {
+    use crate::db::session_transcripts::{
+        RecentContextBoundary, RecentContextBoundaryKind, fetch_recent_channel_prompt_context,
+        record_recent_context_boundary,
+    };
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::{
         mailbox_clear_channel,
@@ -209,7 +213,14 @@ async fn i8691_e50_t2_clear_during_peer_publish_records_the_executed_turn_once_p
 
     let fixture = CompletionFixture::new().await;
     let f = fixture.input(1_430_000_000_000_086_915);
-    let shared = fixture.shared(1);
+    let completion_pool = crate::db::postgres::connect_test_pool_with_max_connections(
+        &fixture.db.database_url,
+        "E50 T2 completion",
+        1,
+    )
+    .await
+    .unwrap();
+    let shared = b2b_shared(Some(completion_pool.clone()));
     let (key, actor) = b2b_active(&f, &shared).await;
     let mut row = b2b_row(&f);
     row.runtime_kind = Some(ClaudeTui);
@@ -299,6 +310,7 @@ async fn i8691_e50_t2_clear_during_peer_publish_records_the_executed_turn_once_p
         )
         .await;
     assert_eq!(offered, Err("native control cache busy".into()));
+    let held = completion_pool.acquire().await.unwrap();
     let mut clear = Box::pin(mailbox_clear_channel(
         &shared,
         &ProviderKind::Claude,
@@ -323,6 +335,19 @@ async fn i8691_e50_t2_clear_during_peer_publish_records_the_executed_turn_once_p
     let cleared = await_within(clear, WAIT_CAP).await;
     assert!(cleared.removed_token.is_some());
     assert!(cleared.persistence.failed.is_empty());
+    let channel = row.channel_id.to_string();
+    record_recent_context_boundary(
+        Some(&fixture.pool),
+        &channel,
+        &RecentContextBoundary {
+            kind: RecentContextBoundaryKind::Cleared,
+            previous_session: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(transcript(&fixture.pool, &turn(&row)).await.is_none());
+    drop(held);
     poll_within(
         async || {
             let final_state = f.history.try_native_settlement(NS, &f.ticket)?;
@@ -349,12 +374,14 @@ async fn i8691_e50_t2_clear_during_peer_publish_records_the_executed_turn_once_p
         .map(|op| (op.emoji, op.add))
         .collect();
     assert_eq!(ops, [('⏳', true), ('⏳', false), ('✅', true)]);
-    assert!(
-        transcript(&fixture.pool, &turn(&row))
-            .await
-            .unwrap()
-            .0
-            .contains("E50 T2 answer")
-    );
+    let (body, channel_context) = transcript(&fixture.pool, &turn(&row)).await.unwrap();
+    assert!(body.contains("E50 T2 answer"));
+    assert!(!channel_context);
+    let (pairs, boundary) = fetch_recent_channel_prompt_context(&fixture.pool, &channel, 10)
+        .await
+        .unwrap();
+    assert!(pairs.is_empty());
+    assert_eq!(boundary.unwrap().kind, RecentContextBoundaryKind::Cleared);
+    completion_pool.close().await;
     fixture.close().await;
 }
