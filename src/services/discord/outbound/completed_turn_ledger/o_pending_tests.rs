@@ -744,44 +744,49 @@ async fn persisted_v8_pending_manifest_settles_after_v9_upgrade() {
     const THOUGHT: &str = "short thought";
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    let fixture = recorded_v8_thinking(854908, THOUGHT, true).await;
-    let channel = fixture.row.channel_id;
     let provider = ProviderKind::Claude;
-    let (_http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let _o = cutover::test_override::force_channels(&[(
-        channel,
-        crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-    )]);
-    bounded("capture pending manifest", capture(&provider, &fixture.row)).await;
-    let pending_path = path(&provider, channel).unwrap();
-    let mut stored: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
-    let manifest = &mut stored[0]["manifest"];
-    manifest.as_object_mut().unwrap().remove("single_layout");
-    assert!(
-        manifest["pieces"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("thinking_label")
-            .is_some()
-    );
-    std::fs::remove_file(&fixture.source.path).unwrap();
-    let receipt = fixture.port.messages.lock().unwrap()[0].clone();
-    assert_eq!(receipt.content, THOUGHT);
-    let posted_ms = u64::try_from(
-        serenity::MessageId::new(receipt.id)
-            .created_at()
-            .timestamp_millis(),
-    )
-    .unwrap();
-
-    for (version, payload, settles) in [
-        (7, THOUGHT, false),
-        (8, "other thought", false),
-        (8, THOUGHT, true),
+    for (channel, version, payload, single_layout, settles) in [
+        (854906, 7, THOUGHT, None, false),
+        (854907, 8, "other thought", None, false),
+        (854908, 8, THOUGHT, None, true),
+        (854923, 8, THOUGHT, Some(true), true),
+        (854924, 8, THOUGHT, Some(false), true),
     ] {
+        let fixture = recorded_v8_thinking(channel, THOUGHT, true).await;
+        let (_http, _guard) = bounded("pending manifest Discord fixture", fixture.http()).await;
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let _o = cutover::test_override::force_channels(&[(
+            channel,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        bounded("capture pending manifest", capture(&provider, &fixture.row)).await;
+        let pending_path = path(&provider, channel).unwrap();
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
         let manifest = &mut stored[0]["manifest"];
+        assert!(manifest.get("single_layout").is_none());
+        assert_eq!(manifest["version"], 8);
+        let receipt = fixture.port.messages.lock().unwrap()[0].clone();
+        assert_eq!(receipt.content, THOUGHT);
+        assert_eq!(manifest["pieces"][0]["payload"], receipt.content);
+        let posted_ms = u64::try_from(
+            serenity::MessageId::new(receipt.id)
+                .created_at()
+                .timestamp_millis(),
+        )
+        .unwrap();
+        std::fs::remove_file(&fixture.source.path).unwrap();
+
+        if let Some(layout) = single_layout {
+            manifest["single_layout"] = json!(layout);
+        }
+        assert!(
+            manifest["pieces"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("thinking_label")
+                .is_some()
+        );
         manifest["version"] = json!(version);
         manifest["body"] = json!(payload);
         manifest["pieces"][0]["payload"] = json!(payload);
@@ -824,7 +829,6 @@ async fn persist_boundary_manifest(fixture: &Fixture, version: u32) -> PathBuf {
     let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
     let old = &mut stored[0]["manifest"];
-    old.as_object_mut().unwrap().remove("single_layout");
     old["version"] = json!(version);
     let thought = boundary_thought();
     let (pieces, labelled) =
