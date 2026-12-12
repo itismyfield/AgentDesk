@@ -194,7 +194,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      # Build failure or a missing per-archive peak fails the measurement; the verdict rides in runner-memory.
       - name: Record cold build evidence
         if: always() && env.ADK_CI_COLD_BUILD == '1'
         timeout-minutes: 2
@@ -203,7 +202,6 @@ jobs:
           BASH_ENV: /dev/null
         run: >-
           python3 scripts/ci/nextest_ci.py cold-evidence --archives "$RUNNER_TEMP/nextest/archives.json"
-          --samples "$RUNNER_TEMP/runner-memory/samples.jsonl" --memory-phase "Archive, list and plan"
           --output "$RUNNER_TEMP/runner-memory/cold-build.json"
       - name: Upload nextest plan
         uses: actions/upload-artifact@v4
@@ -723,9 +721,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          # Main-push CI verifies current coverage drift, but relative anti-growth
-          # authority lives in the protected PR candidate's required context.
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: cargo
       - name: End runner memory step
         if: always()
@@ -798,7 +794,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
 
   scripts_census:
@@ -828,7 +824,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: census
 
   scripts_contracts:
@@ -860,7 +856,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
 
@@ -912,7 +908,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts2
 
   scripts_contracts3:
@@ -944,5 +940,5 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts3

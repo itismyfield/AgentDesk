@@ -167,7 +167,7 @@ fn campaign_checkpoint_keeps_auto_queue_when_a_writer_omits_it() {
 
 #[tokio::test]
 async fn postgres_campaign_concurrent_cas_and_reconnect_preserve_canonical_history_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let mut initial = input();
     initial.nodes[0].group = Some("  구현  ".into());
@@ -276,7 +276,7 @@ fn campaign_checkpoint_normalizes_optional_groups_without_inference() {
 
 #[tokio::test]
 async fn postgres_campaign_revision_history_stays_bounded_by_retention_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     create(&pool, "bounded".into(), input())
         .await
@@ -316,7 +316,7 @@ async fn postgres_campaign_revision_history_stays_bounded_by_retention_pg() {
 
 #[tokio::test]
 async fn postgres_campaign_revision_prune_keeps_newest_by_rank_across_gaps_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     create(&pool, "gapped".into(), input())
         .await
@@ -419,7 +419,7 @@ fn legacy_node_documents_load_without_glance_fields_and_keep_their_time() {
 
 #[tokio::test]
 async fn postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     for statement in [
         "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
@@ -501,7 +501,7 @@ async fn postgres_live_status_reads_the_issue_card_without_touching_the_ledger_p
 }
 
 async fn assert_live_status_keeps_older_worker(sidecar_status: &str, working_session_status: &str) {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     for statement in [
         "INSERT INTO kanban_cards (id, title, status, repo_id, github_issue_number)
@@ -618,4 +618,68 @@ async fn postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg(
 #[tokio::test]
 async fn postgres_live_status_keeps_older_worker_with_latest_completed_sidecar_pg() {
     assert_live_status_keeps_older_worker("completed", "awaiting_bg").await;
+}
+
+#[tokio::test]
+async fn postgres_issue_sync_rewrite_of_a_ledger_without_attempts_stores_no_null_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut legacy = input();
+    legacy.nodes[1].issue_url = Some("https://github.com/itismyfield/AgentDesk/issues/8249".into());
+    create(&pool, "legacy-sync".into(), legacy)
+        .await
+        .expect("create");
+    sqlx::query(
+        "UPDATE campaigns SET document = document #- '{nodes,0,attempts}' #- '{nodes,1,attempts}' \
+         WHERE id = 'legacy-sync'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let now = Utc::now();
+    let facts = [(
+        8249,
+        issue_sync::IssueFact {
+            open: false,
+            state_reason: Some("COMPLETED".into()),
+            closed_at: Some(now),
+            closing: Some(issue_sync::ClosingEvent {
+                at: now,
+                closer: issue_sync::Closer::Nobody {
+                    actor: Some("fixture".into()),
+                },
+            }),
+            fetched_at: Some(now),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let sync = issue_sync::apply_issue_facts(
+        &pool,
+        "itismyfield/AgentDesk",
+        &facts,
+        &["legacy-sync".into()],
+    )
+    .await;
+    assert_eq!((sync.errors, sync.changed_nodes), (0, 1));
+    let null_counts: Vec<i64> = sqlx::query_scalar(
+        "SELECT COUNT(*) FILTER (WHERE n->'attempts' = 'null'::jsonb) FROM ( \
+             SELECT document FROM campaigns WHERE id = 'legacy-sync' \
+             UNION ALL SELECT document FROM campaign_revisions \
+             WHERE campaign_id = 'legacy-sync' AND revision = 2) d, \
+         jsonb_array_elements(d.document->'nodes') n",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(null_counts, vec![0]);
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM campaign_revisions WHERE campaign_id = 'legacy-sync' AND revision = 2",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 1);
+    pool.close().await;
+    fixture.drop().await;
 }

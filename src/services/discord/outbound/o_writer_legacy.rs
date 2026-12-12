@@ -1,6 +1,7 @@
 //! Legacy's Claude relay state in this process as the O writer's adoption reads it: cursors, the
 //! delivered frontier and running response tails. Nothing here decides or writes.
 
+use crate::services::session_host::{TmuxSourceAuthority, try_with_tmux_source_authority};
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -22,7 +23,7 @@ impl LegacyRelay {
 }
 
 fn late_source_cursor(tmux: &str) -> Result<LegacyCursor, String> {
-    let read = |authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>| {
+    let read = |authority: &TmuxSourceAuthority<'_>| {
         let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority);
         match binding.filter(|binding| binding.runtime_kind == RuntimeHandoffKind::ClaudeTui) {
             Some(binding) => Ok(LegacyCursor::Bound {
@@ -40,7 +41,7 @@ fn late_source_cursor(tmux: &str) -> Result<LegacyCursor, String> {
             },
         }
     };
-    let observed = crate::services::tmux_common::try_with_tmux_source_authority(tmux, read);
+    let observed = try_with_tmux_source_authority(tmux, read);
     observed.unwrap_or_else(|| Err("source authority is busy".into()))
 }
 

@@ -1,7 +1,7 @@
 //! Moved from src/db/auto_queue/entries/dispatch_failure.rs: these cases drive the KE dispatch-failure writer.
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::auto_queue::*;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::auto_queue::transactions::record_entry_dispatch_failure_on_pg;
 use sqlx::PgPool;
 

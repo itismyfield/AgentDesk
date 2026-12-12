@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use crate::domain::outbound::{DeliveryResult, OutboundDelivery, OutboundIntent};
 
+pub mod raw_message;
+
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
 pub fn discord_api_base_url() -> String {

@@ -182,7 +182,7 @@ async fn foreign_o_input_waits_for_home() {
     };
 
     let mut f = Fixture::new().await;
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     f.shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

@@ -1,5 +1,5 @@
 //! Physical record boundaries are read checkpoints, never delivery receipts.
-use crate::services::cluster::stream_relay::SourceFileIdentity;
+use crate::services::{cluster::stream_relay::SourceFileIdentity, session_host};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -79,7 +79,7 @@ impl Source {
 }
 
 fn generation(tmux: &str) -> Option<(SourceFileIdentity, SystemTime)> {
-    let path = crate::services::tmux_common::resolve_session_temp_path(tmux, "generation")?;
+    let path = session_host::resolve_session_temp_path(tmux, "generation")?;
     let file = File::open(path).ok()?;
     Some((
         SourceFileIdentity::from_open_file(&file),
@@ -88,7 +88,7 @@ fn generation(tmux: &str) -> Option<(SourceFileIdentity, SystemTime)> {
 }
 
 fn nonce(tmux: &str) -> Option<String> {
-    let path = crate::services::tmux_common::resolve_session_temp_path(tmux, "spawn_nonce")?;
+    let path = session_host::resolve_session_temp_path(tmux, "spawn_nonce")?;
     std::fs::read_to_string(path)
         .ok()
         .map(|text| text.trim().to_string())

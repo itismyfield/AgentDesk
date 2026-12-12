@@ -10,6 +10,7 @@ use crate::services::codex::herdr_turn::{
 use crate::services::discord::queue_io::input_owner::cold::v2_cold_observed;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use serde_json::json;
@@ -65,7 +66,7 @@ fn run_case(case: Case) {
         .build()
         .unwrap();
     let _entered = rt.enter();
-    let db = rt.block_on(crate::db::auto_queue::test_support::TestPostgresDb::create());
+    let db = rt.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
     let pool = rt.block_on(db.connect_and_migrate());
     let _registry = rig.registry_on_this_thread();
     let nonce = "11223344556677889900aabbccddeeff";
@@ -137,12 +138,12 @@ fn run_case(case: Case) {
         bootstrap: false,
     };
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&turn.owner.logical_key, "host_kind"),
+        session_host::session_temp_path(&turn.owner.logical_key, "host_kind"),
         "herdr",
     )
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&turn.owner.logical_key, "spawn_nonce"),
+        session_host::session_temp_path(&turn.owner.logical_key, "spawn_nonce"),
         if case == Case::RestoreRefused {
             "ffeeddccbbaa00998877665544332211"
         } else {

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from scripts.check_test_env_lock_references import audit, canonical_owners, rust_text, use_paths
+from scripts.ci.script_check_registry import registry_text
 
 
 TEST_ENV_GATE = '#[cfg(any(test, feature = "test-support"))]'
@@ -277,7 +278,7 @@ class FileReferencePolicy(unittest.TestCase):
         self.assertIn("UNKNOWN canonical source", audit(self.root)[0][0])
 
     def test_ci_wiring_runs_checker(self):
-        source = (Path(__file__).resolve().parents[1] / 'scripts/ci-script-checks.sh').read_text()
+        source = registry_text()
         self.assertIn('"$PYTHON" scripts/check_test_env_lock_references.py\n', source)
 
 

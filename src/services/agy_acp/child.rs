@@ -2,7 +2,7 @@
 //! token, and a `child.json` record so a restarted AgentDesk can clear an orphan.
 
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -23,6 +23,7 @@ pub(super) const RECORD: &str = "child.json";
 
 pub(super) struct Owned {
     pub stdin: Option<ChildStdin>,
+    pub transcript_profile: Option<PathBuf>,
     kill: Arc<CancelToken>,
 }
 
@@ -66,8 +67,9 @@ pub(super) fn spawn(
     }
     command.envs(launch.env.iter().map(|(key, value)| (key, value)));
     crate::config::test_instance::environment::configure_child_command(&mut command)?;
+    command.args(&launch.args);
+    let transcript_profile = transcript_profile(&command);
     let mut child = command
-        .args(&launch.args)
         .current_dir(&launch.cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -101,7 +103,37 @@ pub(super) fn spawn(
         let _ = lifecycle.wait(&mut child);
         let _ = events.send(Event::Exited { incarnation });
     });
-    Ok(Owned { stdin, kill })
+    Ok(Owned {
+        stdin,
+        transcript_profile,
+        kill,
+    })
+}
+
+fn transcript_profile(command: &Command) -> Option<PathBuf> {
+    if !command.get_args().eq(super::ACP_ARGS) {
+        return None;
+    }
+    let child_env = |key: &str| match command.get_envs().find(|(name, _)| {
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case(key)
+        } else {
+            *name == key
+        }
+    }) {
+        Some((_, value)) => value.map(ToOwned::to_owned),
+        None if crate::config::test_instance::requested() => None,
+        None => std::env::var_os(key),
+    };
+    if ["GEMINI_HOME", "GEMINI_CLI_HOME"]
+        .into_iter()
+        .any(|key| child_env(key).is_some_and(|value| !value.is_empty()))
+    {
+        return None;
+    }
+    let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = PathBuf::from(child_env(home_key)?);
+    home.is_absolute().then(|| home.join(".gemini"))
 }
 
 fn write_record(path: &Path, pid: u32) -> Result<(), String> {
