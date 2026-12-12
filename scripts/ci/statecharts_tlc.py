@@ -10,6 +10,7 @@ set. Any TLC end that is not a named rule breaking or a clean finish fails.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -473,12 +474,60 @@ def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
     return sorted(selected)
 
 
+def _selection_git(*arguments: str, data: bytes | None = None) -> bytes:
+    result = subprocess.run(["git", "-C", str(REPO_ROOT), *arguments], input=data, capture_output=True, check=False)
+    if result.returncode:
+        raise CheckError(f"git selection failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout
+
+
+def _previous_expected(comparison_base: str, changed: set[str]) -> dict[str, str]:
+    tree = _selection_git("ls-tree", "-rz", comparison_base, "--", EXPECTED_REPO_PATH.as_posix()).decode("utf-8")
+    if tree and not tree.endswith("\0"):
+        raise CheckError(f"{comparison_base}: incomplete git ls-tree output")
+    blobs = {}
+    for record in tree.split("\0")[:-1]:
+        metadata, _, path = record.partition("\t")
+        if not path:
+            raise CheckError(f"{comparison_base}: invalid git ls-tree entry")
+        if path in changed:
+            blob = re.fullmatch(r"[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})", metadata)
+            if not blob:
+                raise CheckError(f"{comparison_base}:{path}: expected a git ls-tree blob")
+            blobs[path] = blob[1].encode("ascii")
+    if not blobs:
+        return {}
+
+    paths = sorted(blobs)
+    requests = b"".join(blobs[path] + b"\n" for path in paths)
+    batch = io.BytesIO(_selection_git("cat-file", "--batch", data=requests))
+    previous = {}
+    for path in paths:
+        source = f"{comparison_base}:{path}"
+        header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", batch.readline())
+        if not header or header[1] != blobs[path]:
+            raise CheckError(f"{source}: invalid git cat-file blob header")
+        try:
+            size = int(header[2])
+            body = batch.read(size)
+        except (ValueError, OverflowError) as error:
+            raise CheckError(f"{source}: invalid git cat-file size") from error
+        if len(body) != size or batch.read(1) != b"\n":
+            raise CheckError(f"{source}: incomplete git cat-file blob")
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise CheckError(f"{source}: {error}") from error
+        parse_expected(text, source)
+        previous.update(expected_rows(text))
+    if batch.read(1):
+        raise CheckError(f"{comparison_base}: unexpected trailing git cat-file output")
+    return previous
+
+
 def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str]]:
     def git(*arguments: str) -> str:
-        result = subprocess.run(["git", "-C", str(REPO_ROOT), *arguments], capture_output=True, check=False)
-        if result.returncode:
-            raise CheckError(f"git selection failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
-        return result.stdout.decode("utf-8")
+        return _selection_git(*arguments).decode("utf-8")
 
     try:
         comparison_base = git("merge-base", base, head).strip()
@@ -493,13 +542,7 @@ def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str
     if not CHECKER_PATHS.intersection(paths):
         changed = {path for path in paths if is_expected_file(path)}
         if changed:
-            tracked = git("ls-tree", "-rz", "--name-only", comparison_base, "--",
-                          EXPECTED_REPO_PATH.as_posix()).split("\0")
-            for path in sorted(changed.intersection(tracked)):
-                source = f"{comparison_base}:{path}"
-                text = git("show", source)
-                parse_expected(text, source)
-                previous.update(expected_rows(text))
+            previous = _previous_expected(comparison_base, changed)
     return [path for path in paths if path], previous
 
 

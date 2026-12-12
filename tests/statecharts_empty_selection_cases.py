@@ -161,3 +161,20 @@ def assert_partial_report(test, tlc, report, check) -> None:
             test.assertEqual(snapshot["problems"], ["M0001.cfg: New: newly broken (not in expectations)"])
             test.assertEqual(Counter(calls), {"M0001.cfg": 1, "M0002.cfg": 1})
             raise
+
+
+def run_expected_batch(test, tlc):
+    added = test.other_expected.with_name("Moved N.tsv")
+    test.other_expected.rename(added)
+    test.commit()
+    with mock.patch.object(tlc.subprocess, "run", wraps=tlc.subprocess.run) as run, \
+            mock.patch.object(tlc, "select_configs", wraps=tlc.select_configs) as select:
+        result = test.run_main()
+    select.assert_called_once()
+    paths, previous = select.call_args.args[2:]
+    changes = (test.expected, test.other_expected, added)
+    test.assertCountEqual(paths, [path.relative_to(test.repo).as_posix() for path in changes])
+    test.assertEqual(list(previous.items()), [("M.cfg", "M.cfg\tM\t-"), ("N.cfg", "N.cfg\tN\t-")])
+    reads = [call.args[0][3:] for call in run.call_args_list if call.args[0][3] in ("show", "cat-file")]
+    test.assertEqual(reads, [["cat-file", "--batch"]])
+    return result
