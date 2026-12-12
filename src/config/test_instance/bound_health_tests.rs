@@ -121,7 +121,7 @@ fn b2a_native_bound_health_child() {
     config.policies.hot_reload = false;
     std::fs::create_dir_all(&config.policies.dir).unwrap();
     for provider in config.providers.values_mut() {
-        provider.runtime = Some("pipe".into());
+        provider.runtime = None;
         provider.tui_hosting = Some(false);
     }
     crate::config::validate_config(&config).expect("isolated runner config");

@@ -661,6 +661,13 @@ mod tests {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let mut config = Config::default();
+        config.providers.insert(
+            "codex".to_string(),
+            ProviderConfig {
+                tui_hosting: Some(false),
+                ..Default::default()
+            },
+        );
         // Wipe the Claude default so we are not relying on the per-provider
         // default returning `true` for Claude.
         config.providers.insert(
@@ -689,6 +696,13 @@ mod tests {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let mut config = Config::default();
+        config.providers.insert(
+            "codex".to_string(),
+            ProviderConfig {
+                tui_hosting: Some(false),
+                ..Default::default()
+            },
+        );
         config.providers.insert(
             "claude".to_string(),
             ProviderConfig {
