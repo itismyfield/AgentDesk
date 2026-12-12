@@ -704,3 +704,103 @@ fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
     state.planned.push(template.registration.clone().unwrap());
     assert_indexed_is_linear(state, &probes);
 }
+
+#[derive(Debug, Default)]
+pub(in super::super) struct IndexWork {
+    pub(in super::super) writer: u64,
+    pub(in super::super) rebuilds: usize,
+    pub(in super::super) digest_inputs: usize,
+    visits: usize,
+    reencoded: usize,
+}
+
+impl IndexWork {
+    pub(in super::super) fn visit(&mut self, channel: u64, reencoded: bool) {
+        if channel != self.writer {
+            self.visits += 1;
+            self.reencoded += usize::from(reencoded);
+        }
+    }
+}
+
+fn thread_cpu() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: time is writable and valid for the duration of clock_gettime.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(rc, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+#[test]
+fn a_native_write_keeps_other_writers_history_indexed() {
+    let (_runtime, dir) = scratch();
+    let writer = 83850001;
+    let f = Fixture::at(dir.path().join("frames.json"), writer, false);
+    let history = &f.history;
+    history
+        .transaction(|state| {
+            for at in 1..7474 {
+                let mut bound = state.live[0].clone();
+                let r = &mut bound.registration;
+                bound.entry.id = format!("history-{at}");
+                r.key["attempt"]["nonce"] = json!(bound.entry.id);
+                let message = writer + 1 + at;
+                r.key["identity"]["primary"] = json!(message);
+                r.key["identity"]["sources"][0]["message_id"] = json!(message);
+                let s = r.native_settlement.as_mut().unwrap();
+                s.ticket.key = r.key.clone();
+                s.ticket.channel_id = writer + at % 44;
+                if at < 44 {
+                    state.live.push(bound);
+                } else {
+                    s.outcome = Some(Fixture::outcome(Disposition::Executed));
+                    s.cleanup_complete = true;
+                    let mut passive = Passive {
+                        registration: Some(bound.registration),
+                        entry: Some(bound.entry),
+                        state: "settled".into(),
+                        retired_at: None,
+                    };
+                    passive.compact();
+                    state.passive.push(passive.into());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let other = writer + 1;
+    let (before, own) = {
+        let mut cache = history.cached.lock().unwrap();
+        let before = cache.channel_revision(other).unwrap();
+        let own = cache.channel_revision(writer).unwrap();
+        cache.views.work = IndexWork {
+            writer,
+            ..Default::default()
+        };
+        (before, own)
+    };
+    history.try_native_not_sent(NS, &f.ticket).unwrap();
+    let mut cache = history.cached.lock().unwrap();
+    let start = thread_cpu();
+    let after = cache.channel_revision(other).unwrap();
+    let cpu = thread_cpu() - start;
+    let work = &cache.views.work;
+    eprintln!(
+        "history=7474 writers=44 index_cpu_ns={} {work:?}",
+        cpu.as_nanos()
+    );
+    assert_eq!(after, before);
+    assert_eq!(
+        (
+            work.rebuilds,
+            work.visits,
+            work.reencoded,
+            work.digest_inputs
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_ne!(cache.channel_revision(writer).unwrap(), own);
+}

@@ -52,6 +52,8 @@ struct Index {
 
 #[derive(Default)]
 pub(super) struct Views {
+    #[cfg(test)]
+    pub(super) work: super::read_stamp::tests::IndexWork,
     /// Rebuilt after the snapshot changed.
     index: Option<Index>,
     /// Per channel: the digest of its items and open barriers, and the revision it was given.
@@ -137,15 +139,26 @@ fn indexed(slot: Slot, settlement: &native::Settlement, abandoned: bool, digest:
 }
 
 /// The snapshot's settlement items, each with its encoding's digest.
-fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
+fn index(
+    state: &mut Snapshot,
+    #[cfg(test)] work: &mut super::read_stamp::tests::IndexWork,
+) -> Result<Vec<Indexed>, String> {
+    #[cfg(test)]
+    {
+        work.rebuilds += 1;
+    }
     let mut items = Vec::new();
     for (at, bound) in state.live.iter().enumerate() {
         if let Some(s) = &bound.registration.native_settlement {
+            #[cfg(test)]
+            work.visit(s.ticket.channel_id, true);
             items.push(indexed(Slot::Live(at), s, false, encoded_digest(bound)?));
         }
     }
     for (at, registration) in state.planned.iter().enumerate() {
         if let Some(s) = &registration.native_settlement {
+            #[cfg(test)]
+            work.visit(s.ticket.channel_id, true);
             items.push(indexed(
                 Slot::Planned(at),
                 s,
@@ -167,6 +180,8 @@ fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
         }) else {
             continue;
         };
+        #[cfg(test)]
+        work.visit(item.channel, passive.digest.is_none());
         let digest = state.passive.digest_at(at)?;
         items.push(Indexed { digest, ..item });
     }
@@ -207,7 +222,11 @@ impl Views {
         if self.index.is_some() {
             return Ok(());
         }
-        let items = index(state)?;
+        let items = index(
+            state,
+            #[cfg(test)]
+            &mut self.work,
+        )?;
         let present: HashSet<u64> = items.iter().map(|i| i.digest).collect();
         self.own.retain(|digest, _| present.contains(digest));
         self.other.retain(|digest, _| present.contains(digest));
@@ -250,6 +269,10 @@ impl Views {
         }
         let old = std::mem::take(&mut self.channels);
         for (&channel, members) in &index.channels {
+            #[cfg(test)]
+            if channel != self.work.writer {
+                self.work.digest_inputs += members.len();
+            }
             let digest = digest_of(
                 std::iter::once(barriers).chain(members.iter().map(|&at| index.items[at].digest)),
             );
