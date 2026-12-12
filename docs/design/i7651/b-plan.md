@@ -224,14 +224,14 @@ CI와 같은 tla2tools 1.7.4로 `I7651RestartD11Before`(고유 상태 272개, �
 
 ### D16 재시작 보고서와 배수가 끝난 결과
 
-`I7651Restart.tla:232–261`은 한 채널에서 보고서와 성공 결과가 남은 Claude·Codex TUI 턴 하나, 대기 원본 하나, 재부팅 최대 한 번을 다룬다. 이전 버전은 O가 인수한 경우 표식, 미인수인 경우 구 본문 전송에 성공한 실행을 모델링한다. 수정 후에는 같은 episode의 안내를 먼저 예약한다. 발송 결과는 성공, 응답 유실 후 도착, 응답 유실 후 미도착으로 나뉜다. 큐를 깨우는 조건에 안내 응답은 들어가지 않는다. 실행 증명과 소유권을 읽을 수 있고, 최종 정산과 행 제거가 성공하며, 활성화된 큐 처리 단계가 결국 실행된다고 가정한다.
+`I7651Restart.tla:232–274`은 한 채널에서 보고서와 성공 결과가 남은 Claude·Codex TUI 턴 하나, 대기 원본 하나, 재부팅 최대 한 번을 다룬다. 이전 버전은 O가 인수한 경우 표식, 미인수인 경우 구 본문 전송에 성공한 실행을 모델링한다. 수정 후에는 같은 episode의 안내를 먼저 예약한다. 발송 결과는 성공, 응답 유실 후 도착, 응답 유실 후 미도착으로 나뉜다. 큐를 깨우는 조건에 안내 응답은 들어가지 않는다. dispatch가 있으면 첫 정산이 실패할 수 있다. 이때 다음 부팅이 일어나고 재정산이 성공한다고 가정한다. 실행 증명과 소유권을 읽을 수 있고, 행 제거가 성공하며, 활성화된 큐 처리 단계가 결국 실행된다고 가정한다.
 
 | TLC 1.7.4 설정 | 생성 / 고유 | NoticeAtMostOnce | NoInputLoss | NextInputEventuallyProcessed | CBDeliverOnce | NoDowntimeBodyPost |
 |---|---:|---|---|---|---|---|
-| I7651RestartD16Before.cfg | 89 / 48 | 통과 | 통과 | 통과 | 통과 | 별도 검사에서 위반 |
-| I7651RestartD16After.cfg | 217 / 88 | 통과 | 통과 | 통과 | 통과 | 통과 |
+| I7651RestartD16Before.cfg | 121 / 64 | 통과 | 통과 | 통과 | 통과 | 별도 검사에서 위반 |
+| I7651RestartD16After.cfg | 305 / 120 | 통과 | 통과 | 통과 | 통과 | 통과 |
 
-이전 설정의 INVARIANTS에 `NoDowntimeBodyPost`를 추가하면 초기 상태 → `CBNativeEnds` → `DowntimeRestore`에서 미인수 본문의 `partialPosted`가 참이 된다. 수정 후에는 `ClosedNoticeWasDelivered`와 `NoticesEventuallySettled`도 통과한다.
+이전 설정의 INVARIANTS에 `NoDowntimeBodyPost`를 추가하면 초기 상태 → `CBNativeEnds` → `DowntimeRestore`에서 미인수 본문의 `partialPosted`가 참이 된다. 두 설정에서 `DispatchKeepsRecovery`가 통과했다. 정산 전에는 사서함 토큰, 행, 보고서가 남는다. 수정 후에는 `ClosedNoticeWasDelivered`와 `NoticesEventuallySettled`도 통과한다.
 
 #### 운영 진입점 전수
 
@@ -241,8 +241,8 @@ CI와 같은 tla2tools 1.7.4로 `I7651RestartD11Before`(고유 상태 272개, �
 |---|---|
 | Gateway 부팅 | `runtime_bootstrap/framework_setup.rs:107` → `runtime_bootstrap/recovery_flush.rs:45` → `runtime_bootstrap/queued_recovery.rs:32` |
 | REST worker 부팅 | `runtime_bootstrap.rs:360` → `runtime_bootstrap/queued_recovery.rs:17,25,32` |
-| 두 경로의 공통 호출 | `runtime_bootstrap/queued_recovery.rs:227` → `mod.rs:352` → `recovery_engine.rs:241` → `recovery_engine/restore_inflight.rs:89,106,111,241,280–290` |
-| 공통 호출에서 제외되는 경로 | Herdr 선행 정산은 `recovery_engine/restore_inflight.rs:134,200–217`에 남는다. 배수 전 watcher는 같은 파일 714행, 보고서 밖의 두 본문 경로는 968·1230행에 남는다. Process·headless·예약·agy·실행 미확정 행은 기존 분기를 유지한다. |
+| 두 경로의 공통 호출 | `runtime_bootstrap/queued_recovery.rs:227` → `mod.rs:352` → `recovery_engine.rs:241` → `recovery_engine/restore_inflight.rs:91,108,113,243,282–292` |
+| 공통 호출에서 제외되는 경로 | Herdr 선행 정산은 `recovery_engine/restore_inflight.rs:136,202–219`에 남는다. 배수 전 watcher는 같은 파일 436행, 보고서 밖의 두 본문 경로는 690·952행에 남는다. Process·headless·예약·agy·실행 미확정 행은 기존 분기를 유지한다. |
 
 #### 모델 전이와 코드
 
@@ -250,11 +250,13 @@ CI와 같은 tla2tools 1.7.4로 `I7651RestartD11Before`(고유 상태 272개, �
 |---|---|
 | RestartInit, Reboot | `runtime_bootstrap/queued_recovery.rs:87,172,227`, `../turn_orchestrator/queued_head/v2/actor.rs:72`에서 대기 원본을 복원한다. `../tui_o/store/restart_notice.rs:87–105`의 기존 예약은 새 전송을 허용하지 않는다. |
 | CBNativeEnds | `recovery_engine/jsonl_extract.rs:12`, `recovery_engine/terminal_watcher.rs:29,46`에서 마지막 오프셋 뒤 성공 결과와 배수를 확인한다. |
-| DowntimeRestore | 이전 `recovery_engine/restore_inflight.rs:317–372`, `recovery_engine/completion_delivery.rs:411–450`에서 본문 또는 표식을 전송했다. 현재 `inflight/host_locator.rs:205`, `recovery_engine/restart_notice.rs:26–49,71–85`, `recovery_engine/completion_delivery.rs:340`에서 채널 실행과 O 소유를 판독하고 인수 자료를 보존한 뒤 안내를 예약한다. |
-| DowntimeAttempt | `recovery_engine/restart_notice.rs:86–96`, `outbound/confirmation.rs:78`에서 본문 없는 안내를 한 번 시도한다. |
-| DowntimeClose · CBCloseToken | `recovery_engine/restart_notice.rs:51` → `recovery_engine/restore_inflight/kickoff_identity.rs:142` → `recovery_engine/idle_captured_response.rs:267`에서 finalizer로 사서함을 정산한다. |
-| DowntimeClose · CBCloseRow | `recovery_engine/restart_notice.rs:52–53`, `inflight/clear_store/reconcile_gate.rs:135,321`에서 세대와 턴을 대조하고 제거한다. `recovery_engine/restore_inflight.rs:107`, `receipt_settle.rs:399–416`에서 완료 근거 없이 제거된 실행의 원본 영수증을 처리한다. |
-| DowntimeClose · CBCloseBarrier | `recovery_engine/restart_notice.rs:55–56` → `restart_report.rs:281`, `queue_io/input_owner/closed.rs:42` → `queue_io/backstop.rs:812`에서 읽었던 보고서를 지우고 소유자를 깨운다. |
+| DowntimeRestore | 이전 `recovery_engine/restore_inflight.rs:317–372`, `recovery_engine/completion_delivery.rs:411–450`에서 본문 또는 표식을 전송했다. 현재 `inflight/host_locator.rs:205`, `recovery_engine/restore_inflight/downtime.rs:20–35`, `recovery_engine/restart_notice.rs:26–39,51–67`, `recovery_engine/completion_delivery.rs:340`에서 채널 실행과 O 소유를 판독하고 인수 자료를 보존한 뒤 안내를 예약한다. |
+| DowntimeAttempt | `recovery_engine/restart_notice.rs:68–78`, `outbound/confirmation.rs:78`에서 본문 없는 안내를 한 번 시도한다. |
+| DowntimeDispatch | `recovery_engine/restore_inflight/downtime.rs:82–125,149–211`에서 dispatch를 찾아 정산한다. 엔진이 완료하면 후속 작업을 넣고, API의 409 응답은 기존 결과를 유지한다. `recovery_engine/analytics_transcript.rs:105–156`에서 안내만 보낸 경우에는 dispatch 근거를 채널 문맥과 답변 완료 영수증에서 제외한다. |
+| DowntimeRetry | `recovery_engine/restore_inflight/downtime.rs:120–125`에서 정산 실패 시 복구 자료를 남긴다. 다음 부팅은 `recovery_engine/restore_inflight.rs:96,243,282–292`에서 같은 행과 보고서를 읽는다. `../tui_o/store/restart_notice.rs:87–115`에서 같은 안내의 재전송을 막는다. |
+| DowntimeClose · CBCloseToken | `recovery_engine/restore_inflight/downtime.rs:132` → `recovery_engine/restore_inflight/kickoff_identity.rs:142` → `recovery_engine/idle_captured_response.rs:267`에서 finalizer로 사서함을 정산한다. |
+| DowntimeClose · CBCloseRow | `recovery_engine/restore_inflight/downtime.rs:133–139`, `inflight/clear_store/reconcile_gate.rs:135,321`에서 세대와 턴을 대조하고 제거한다. `recovery_engine/restore_inflight.rs:109`, `receipt_settle.rs:399–416`에서 완료 근거 없이 제거된 실행의 원본 영수증을 처리한다. |
+| DowntimeClose · CBCloseBarrier | `recovery_engine/restore_inflight/downtime.rs:140–145` → `restart_report.rs:281`, `queue_io/input_owner/closed.rs:42` → `queue_io/backstop.rs:812`에서 읽었던 보고서를 지우고 소유자를 깨운다. |
 | CBLook, CBNothingLeft | `router/message_handler/provider_dispatch/owner_input.rs:722–732`, `queue_io/input_owner/drive.rs:145,443,575`에서 큐 선두를 확인하고 빈 큐는 종료한다. |
 | CBPaste | `queue_io/input_owner/drive.rs:41`, `queue_io/input_owner/pump.rs:43,64–65`, `queue_io/input_owner/effect.rs:101`에서 원본을 인계한다. |
 | CBSettle | `queue_io/input_owner/effect.rs:175–182`에서 제출된 원본을 정산한다. |

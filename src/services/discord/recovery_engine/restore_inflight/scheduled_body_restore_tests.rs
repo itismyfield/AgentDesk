@@ -247,7 +247,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
     use serde_json::json;
     use std::sync::Arc;
 
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -256,7 +256,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         (ProviderKind::Claude, ClaudeTui, "old wrapper answer"),
         (ProviderKind::Codex, CodexTui, ""),
     ] {
-        let shared = shared_on(&pool).await;
+        let mut shared = shared_on(&pool).await;
         shared.settings.write().await.provider = provider.clone();
         let id = 1_479_765_100_000_000_100 + u64::from(result.is_empty());
         let channel = ChannelId::new(id);
@@ -287,6 +287,25 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             None,
             0,
         );
+        if provider == ProviderKind::Claude {
+            let did = format!("work-{id}");
+            let mut config = crate::config::Config::default();
+            config.policies.dir = transcripts.path().to_owned();
+            config.policies.hot_reload = false;
+            Arc::get_mut(&mut shared).unwrap().policy.engine = Some(
+                crate::engine::PolicyEngine::new_with_pg(
+                    &config,
+                    Some(pool.clone()),
+                    crate::services::discord::health::slot_row_host_refusal,
+                )
+                .unwrap(),
+            );
+            sqlx::query("INSERT INTO task_dispatches (id, status, dispatch_type, thread_id) VALUES ($1, 'pending', 'implementation', $2)")
+                .bind(&did).bind(id.to_string()).execute(&pool).await.unwrap();
+            row.user_text = format!("DISPATCH:{did} - prompt");
+            row.thread_id = Some(id);
+            row.dispatch_id = Some(did);
+        }
         row.runtime_kind = Some(kind);
         row.born_generation = 41;
         row.full_response = "old captured answer".into();
@@ -359,7 +378,32 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         let previous =
             set_owner_wake_for_tests(channel, Some(Arc::new(move || drive::wake(wake.clone()))));
         let discord = o_cut_recorder::start(id).await;
+        let dispatch_state = async |did: &str| {
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT status, (SELECT count(*) FROM dispatch_outbox WHERE dispatch_id = $1 AND action = 'followup') FROM task_dispatches WHERE id = $1",
+            ).bind(did).fetch_one(&pool).await.unwrap()
+        };
+        if let Some(did) = row.dispatch_id.as_deref() {
+            sqlx::query("ALTER TABLE task_dispatches ADD CONSTRAINT reject_completion CHECK (status <> 'completed') NOT VALID")
+                .execute(&pool).await.unwrap();
+            restore_inflight_turns(&discord.http, &shared, &provider).await;
+            assert_eq!(dispatch_state(did).await, ("pending".into(), 0));
+            let evidence: (String, bool) = sqlx::query_as(
+                "SELECT assistant_message, channel_context FROM session_transcripts WHERE dispatch_id = $1",
+            ).bind(did).fetch_one(&pool).await.unwrap();
+            assert_eq!(evidence, (result.to_owned(), false));
+            assert!(inflight::load_inflight_state_read_only(&provider, id).is_some());
+            assert!(restart_report::load_restart_report(&provider, id).is_some());
+            assert!(submissions.is_empty());
+            sqlx::query("ALTER TABLE task_dispatches DROP CONSTRAINT reject_completion")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
         restore_inflight_turns(&discord.http, &shared, &provider).await;
+        if let Some(did) = row.dispatch_id.as_deref() {
+            assert_eq!(dispatch_state(did).await, ("completed".into(), 1));
+        }
         let marker = interrupted_recovery_message_for_test(&row, "");
         let observed = poll_within(
             async || {

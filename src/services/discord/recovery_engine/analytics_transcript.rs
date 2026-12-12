@@ -91,12 +91,33 @@ pub(super) async fn persist_recovered_transcript(
     dispatch_id: Option<&str>,
     assistant_message: &str,
 ) -> bool {
+    persist_transcript_evidence(
+        pg_pool,
+        provider,
+        state,
+        dispatch_id,
+        assistant_message,
+        RecoveryRelayOutcome::Delivered,
+    )
+    .await
+}
+
+pub(super) async fn persist_transcript_evidence(
+    pg_pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+    dispatch_id: Option<&str>,
+    assistant_message: &str,
+    delivery: RecoveryRelayOutcome,
+) -> bool {
     let assistant_message = assistant_message.trim();
     if assistant_message.is_empty() {
         return false;
     }
     // Idempotent re-settle; an isolated turn's answer never becomes channel transcript context.
-    let settled = if crate::services::discord::scheduled_turn::fallback_settle_enabled() {
+    let settled = if delivery.delivered()
+        && crate::services::discord::scheduled_turn::fallback_settle_enabled()
+    {
         settle_recovered_answer(pg_pool, state, assistant_message).await
     } else {
         None
@@ -116,7 +137,7 @@ pub(super) async fn persist_recovered_transcript(
         &state.started_at,
     );
     let channel_id_text = state.channel_id.to_string();
-    match crate::db::session_transcripts::persist_turn_db(
+    match crate::db::session_transcripts::persist_turn_db_in_context(
         pg_pool,
         crate::db::session_transcripts::PersistSessionTranscript {
             turn_id: &turn_id,
@@ -131,6 +152,8 @@ pub(super) async fn persist_recovered_transcript(
             duration_ms: None,
             turn_started_at_millis: None,
         },
+        None,
+        delivery.delivered(),
     )
     .await
     {

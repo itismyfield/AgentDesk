@@ -23,39 +23,20 @@ fn shadow_for(provider: &ProviderKind, kind: Option<RuntimeHandoffKind>) -> Opti
     }
 }
 
-pub(super) async fn settle_downtime(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
+pub(super) fn downtime_provider(
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
     report: &RestartCompletionReport,
-) -> bool {
+) -> Option<ShadowProvider> {
     if row.silent_turn
         || row.headless_process_start
         || super::super::is_synthetic_headless_message_id_raw(row.user_msg_id)
         || matches!(row.scheduled, ScheduledTurnMark::Scheduled { .. })
         || row.provider_kind().as_ref() != Some(provider)
     {
-        return false;
+        return None;
     }
-    let Some(shadow) = shadow_for(provider, row.own_channel_kind(report.channel_id)) else {
-        return false;
-    };
-    let channel = ChannelId::new(row.channel_id);
-    let Ok(owned) = completion_delivery::o_owns_recovery_body(row, row.channel_id) else {
-        return true;
-    };
-    let owner = owned.then_some(provider);
-    schedule(http, shared, row, channel, shadow, "", owner).await;
-    let reason = "recovery_interrupted_during_downtime";
-    finish_recovered_turn_mailbox(shared, provider, channel, reason).await;
-    if let inflight::ReconcileClearOutcome::Delegated(inflight::GuardedClearOutcome::Cleared) =
-        inflight::clear_inflight_state_for_reconcile(provider, row)
-    {
-        (shared.runtime_ports.clear_loaded_restart_report)(Some(report));
-        super::super::queue_io::input_owner::closed::closed(shared, provider, channel, reason);
-    }
-    true
+    shadow_for(provider, row.own_channel_kind(report.channel_id))
 }
 
 pub(super) async fn schedule(
