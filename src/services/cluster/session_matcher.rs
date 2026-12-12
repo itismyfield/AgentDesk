@@ -44,7 +44,7 @@ use std::collections::BTreeMap;
 
 use crate::domain::provider::naming::tmux_session_prefix;
 use crate::services::provider::{
-    ProviderKind, parse_provider_and_channel_from_tmux_name, provider_registry, tmux_env_suffix,
+    ProviderKind, parse_provider_and_channel_from_tmux_name, provider_registry,
 };
 
 /// A single channel → (agent_id, provider) binding entry. The matcher only
@@ -513,22 +513,6 @@ pub fn is_agentdesk_managed_wrapper_command(pane_cmd: &str) -> bool {
     let lower = cmd.to_ascii_lowercase();
     let leaf = lower.rsplit('/').next().unwrap_or(lower.as_str());
     leaf == "agentdesk" || leaf.starts_with("agentdesk-") || leaf.starts_with("agentdesk.")
-}
-
-/// Sanity-check helper exposed for the upcoming session discovery loop (E2):
-/// returns `true` when `session_name` looks plausibly like an AgentDesk session
-/// regardless of whether the directory has a binding for it.
-#[allow(dead_code)] // future discovery-loop hook; exercised only by #[cfg(test)] tests
-pub fn looks_like_agentdesk_session(session_name: &str) -> bool {
-    let prefix = format!("{}-", tmux_session_prefix());
-    let suffix = tmux_env_suffix();
-    if !session_name.starts_with(&prefix) {
-        return false;
-    }
-    if !suffix.is_empty() && !session_name.ends_with(suffix) {
-        return false;
-    }
-    true
 }
 
 #[cfg(test)]
