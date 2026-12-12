@@ -25,7 +25,6 @@ pub(in crate::server) async fn run_slo_api_friction_aggregation_tick(
         );
     }
 
-    // Turn-lifecycle SLO aggregation: compute, persist, and alert on threshold breach.
     let now_ms = chrono::Utc::now().timestamp_millis();
     let aggregates = crate::services::slo::run_aggregation_tick(pool, now_ms).await;
     tracing::debug!(target: LOG_TARGET,

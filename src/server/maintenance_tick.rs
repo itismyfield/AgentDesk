@@ -12,7 +12,6 @@ use crate::services::{
 };
 use slo::{run_leader_epoch_slo_api_friction_kickstart, should_run_slo_api_friction_aggregation};
 
-// Keep policy tick events on the server log target.
 pub(super) const LOG_TARGET: &str = "agentdesk::server";
 const MEMORY_HEALTH_FIVE_MIN_REASON: &str = "OnTick5min";
 const FIVE_MIN_POLICY_TICK_INTERVAL: u64 = 10;
