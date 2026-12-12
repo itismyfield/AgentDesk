@@ -825,13 +825,11 @@ fn clock() -> String {
 }
 
 fn unknown_notice(reason: &str) -> String {
-    crate::services::discord::session_notice::subtext(
-        "⚠️",
-        &format!(
-            "{} 터미널 턴 상태를 확인하지 못해 진행 표시를 멈췄습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다.",
-            clock()
-        ),
-    )
+    let text = match reason {
+        "open_without_progress" => "답변이 끝났는지 확인하지 못해 진행 표시를 멈췄어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요.".to_owned(),
+        _ => format!("터미널 턴 상태를 확인하지 못해 진행 표시를 멈췄습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다."),
+    };
+    crate::services::discord::session_notice::subtext("⚠️", &format!("{} {text}", clock()))
 }
 
 fn held_notice(reason: &str) -> String {

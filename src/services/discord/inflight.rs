@@ -189,8 +189,7 @@ pub(in crate::services::discord) use self::ownership_ops::{
 mod orphan_relay_reclaim;
 pub use self::orphan_relay_reclaim::{
     OrphanRelayReclaimOutcome, downgrade_orphaned_session_bound_relay_owner_locked,
-    mark_session_bound_relay_delivered_locked, reclaim_watcherless_session_bound_relay_owner,
-    session_bound_relay_external_input_orphan_shape,
+    mark_session_bound_relay_delivered_locked, session_bound_relay_external_input_orphan_shape,
 };
 
 // #3835: the store-side CAS "save" and "clear" clusters moved into two capped
@@ -3348,7 +3347,7 @@ mod rebind_origin_reap_tests {
             .as_deref()
             .expect("watcher-owned test row has a tmux session");
         let generation_path =
-            crate::services::tmux_common::session_temp_path(session, "generation");
+            crate::services::session_host::session_temp_path(session, "generation");
         if let Some(parent) = std::path::Path::new(&generation_path).parent() {
             std::fs::create_dir_all(parent).expect("create runtime sessions dir");
         }

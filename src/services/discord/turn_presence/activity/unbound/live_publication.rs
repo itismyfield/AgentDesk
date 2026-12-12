@@ -47,9 +47,11 @@ pub(super) async fn query_unbound_db_digest(
            ), '')) FROM session_key_aliases), \
            (SELECT md5(COALESCE(string_agg( \
                jsonb_build_array( \
-                   id, owned_tmux_session, turn_id, result_json ->> 'channel_id' \
+                   id, owned_tmux_session, turn_id, result_json ->> 'channel_id', status, \
+                   result_json ->> 'discord_thread_id', run_spec ->> 'discord_thread_id' \
                )::text, E'\\n' ORDER BY owned_tmux_session, id \
-           ), '')) FROM routine_runs WHERE owned_tmux_session IS NOT NULL)",
+           ), '')) FROM routine_runs \
+             WHERE owned_tmux_session IS NOT NULL OR status = 'running')",
     )
     .fetch_one(pool)
     .await?;

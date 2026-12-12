@@ -1543,7 +1543,7 @@ pub async fn pm_decision(
 // `require_explicit_bearer_token` / `resolve_requesting_agent_id_with_pg` were
 // relocated to `crate::services::kanban` (#3037 service→server backflow). Routes
 // below call them through the services facade.
-use crate::services::kanban::resolve_requesting_agent_id_with_pg;
+use crate::services::agents::request_identity::resolve_requesting_agent_id_with_pg;
 
 fn request_principal_ref(
     principal: &Option<Extension<RequestPrincipal>>,

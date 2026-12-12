@@ -359,7 +359,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
 
     async fn post_message_with_reference(
@@ -399,7 +399,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
 
     async fn post_message_with_nonce(
@@ -420,7 +420,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
             enforce_nonce,
         )
         .await
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
 
     async fn post_message_with_reference_and_nonce(
@@ -447,7 +447,7 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
             enforce_nonce,
         )
         .await
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
 
     async fn edit_message(
@@ -476,32 +476,8 @@ impl DiscordOutboundClient for SerenityTurnOutboundClient {
         )
         .await
         .map(|message| message.id.get().to_string())
-        .map_err(dispatch_post_error)
+        .map_err(super::http::classify_discord_post_error)
     }
-}
-
-fn dispatch_post_error(error: serenity::Error) -> DispatchMessagePostError {
-    let detail = crate::utils::redact::redact_known_secrets(&error.to_string());
-    let lowered = detail.to_ascii_lowercase();
-    let kind = if detail.contains("BASE_TYPE_MAX_LENGTH")
-        || lowered.contains("2000 or fewer in length")
-        || lowered.contains("length")
-    {
-        DispatchMessagePostErrorKind::MessageTooLong
-    } else {
-        DispatchMessagePostErrorKind::Other
-    };
-    if let serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) = &error
-        && let Ok(status) = reqwest::StatusCode::from_u16(response.status_code.as_u16())
-    {
-        return DispatchMessagePostError::http(
-            kind,
-            status,
-            i64::try_from(response.error.code).ok(),
-            detail,
-        );
-    }
-    DispatchMessagePostError::new(kind, detail)
 }
 
 /// Drain non-head merged-source mappings, preserving the head and cards with surviving owners.

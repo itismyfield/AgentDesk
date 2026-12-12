@@ -9,6 +9,7 @@ use crate::config::test_instance::{
 use crate::services::claude::herdr_turn::{
     prepare_herdr_for_login_test, with_input_admission_for_test,
 };
+use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -954,10 +955,23 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         let root = &instance.root;
         let home = root.ancestors().nth(4).unwrap();
         let slot = home.join(".adk/dev/claude-login/slot-2");
+        let data = root.join("home/.adk/profiles/claude/test-claude");
+        let overlay = environment::resolve_profile("claude", Some("test-claude"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(overlay.home, Some(data.clone()));
+        assert_eq!(
+            overlay.env["CLAUDE_SECURESTORAGE_CONFIG_DIR"],
+            slot.to_string_lossy()
+        );
         let session_id = "00000000-0000-4000-8000-000000000001";
-        let transcript = claude_transcript_path(root, session_id, Some(&slot))
+        assert_eq!(
+            claude_transcript_path(root, session_id, Some(&slot)).unwrap_err(),
+            REJECTED
+        );
+        let transcript = claude_transcript_path(root, session_id, Some(&data))
             .expect("declared Linux slot must admit Claude TUI transcripts");
-        assert!(transcript.starts_with(slot.join("projects")));
+        assert!(transcript.starts_with(data.join("projects")));
         assert_eq!(
             claude_transcript_path(
                 root,
@@ -971,7 +985,7 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         symlink(&cli, &transcript).unwrap();
         assert_eq!(
-            claude_transcript_path(root, session_id, Some(&slot)).unwrap_err(),
+            claude_transcript_path(root, session_id, Some(&data)).unwrap_err(),
             REJECTED
         );
 
@@ -1015,14 +1029,10 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         let mut value = read_json(&path).unwrap();
         value["claude_login"] = serde_json::json!({
             "mode": "test_slot", "account_slot": 2, "login_home": home,
-            "config_dir": slot, "cli": version,
+            "config_dir": root.join("home/.adk/profiles/claude/test-claude"), "cli": version,
         });
         std::fs::write(path, value.to_string()).unwrap();
     }
-    let path = root.join("config/org.yaml");
-    let mut org = read_json(&path).unwrap();
-    org["provider_auth_profiles"]["test-claude"]["home"] = serde_json::json!(slot);
-    std::fs::write(path, org.to_string()).unwrap();
     let output = tests::command(&root)
         .args(["--exact", SELECTOR, "--nocapture"])
         .env(CHILD, "1")
@@ -1494,13 +1504,13 @@ fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() 
         );
         let program = root.join("fixture-worktree/target/debug/tmux");
         let nonce = "00112233445566778899aabbccddee31";
-        let runtime = crate::services::tmux_common::current_tmux_owner_marker();
+        let runtime = session_host::current_tmux_owner_marker();
         let context = serde_json::json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":nonce,"tmux_session":name,"channel_id":727432,"owner_runtime_root":runtime,"host":"fixture","expected_native_session_id":null,"launch_mode":"fresh","provider_root":null});
         crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
             serde_json::from_value(context).unwrap(),
         )
         .unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&name, "spawn_nonce");
+        let marker = session_host::session_temp_path(&name, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, nonce).unwrap();
         let pin = PaneIdentity::observe_for_test(&name).unwrap();

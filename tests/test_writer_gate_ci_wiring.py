@@ -8,6 +8,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +31,7 @@ EXPECTED_COMMANDS = (
     '"$PYTHON" -m unittest tests.test_destructive_call_site_ratchet',
     '"$PYTHON" scripts/check_config_snapshot_readers.py',
     '"$PYTHON" -m unittest tests.test_config_snapshot_readers',
-    "./scripts/check-ci-runner-hardening.sh",
+    '"$PYTHON" -m unittest tests.test_writer_gate_ci_wiring',
     '"$PYTHON" -m unittest tests.test_fast_check_ci_wiring',
 )
 
@@ -39,12 +42,6 @@ EXPECTED_HARDENING_SNIPPETS = (
   expected = JSON.generate(canonical_yaml(expected_script_check_execution))
   found = JSON.generate(canonical_yaml(script_check_execution))
   warn "#{path}: Script checks aggregate effective execution changed; expected #{expected}; found #{found}"
-  exit 1
-end''',
-    '''unless execution_contract(writer_wiring_execution, expected_writer_wiring_execution)
-  expected = JSON.generate(canonical_yaml(expected_writer_wiring_execution))
-  found = JSON.generate(canonical_yaml(writer_wiring_execution))
-  warn "#{path}: writer gate aggregate wiring effective execution changed; expected #{expected}; found #{found}"
   exit 1
 end''',
 )
@@ -122,7 +119,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 self.assertIn("found 0", result.stderr)
 
     def test_process_rejects_destructive_ratchet_block_deletion(self) -> None:
-        text = (REPO_ROOT / guard.CI_SCRIPT).read_text(encoding="utf-8")
+        text = registry_text(REPO_ROOT)
         header = 'if run_check census "Destructive call-site per-file ratchet (#5071 T3-A4)"; then\n'
         before, separator, after = text.partition(header)
         self.assertTrue(separator)
@@ -201,7 +198,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
         passing = self.run_process(self.fixture_text())
         self.assertEqual(passing.returncode, 0, passing.stderr)
         self.assertIn(
-            "12 exact aggregate invocations and 2 effective-execution assertions protected",
+            "12 exact aggregate invocations and 1 effective-execution assertions protected",
             passing.stdout,
         )
 
@@ -210,7 +207,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
         self.assertNotEqual(failing.returncode, 0)
         self.assertIn("found 0", failing.stderr)
 
-    def module_wiring_errors(self, extra_ci_text: str) -> list[str]:
+    def module_wiring_errors(self, extra_ci_text: str, *extra_modules: str) -> list[str]:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "scripts").mkdir()
@@ -218,10 +215,11 @@ class WriterGateCiWiringTests(unittest.TestCase):
             (root / "scripts/ci-script-checks.sh").write_text(
                 self.fixture_text() + extra_ci_text, encoding="utf-8"
             )
-            (root / "tests/test_fixture_wiring.py").write_text(
-                "import unittest\n\n\nclass Fixture(unittest.TestCase):\n    pass\n",
-                encoding="utf-8",
-            )
+            for module in ("test_fixture_wiring", *extra_modules):
+                (root / "tests" / f"{module}.py").write_text(
+                    "import unittest\n\n\nclass Fixture(unittest.TestCase):\n    pass\n",
+                    encoding="utf-8",
+                )
             return guard.check_test_module_wiring(root)
 
     def test_unwired_test_module_fails(self) -> None:
@@ -237,6 +235,18 @@ class WriterGateCiWiringTests(unittest.TestCase):
         ):
             with self.subTest(extra=extra):
                 self.assertEqual(self.module_wiring_errors(extra), [])
+
+    def test_wired_test_module_is_skipped_without_reading(self) -> None:
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            errors = self.module_wiring_errors(
+                '"$PYTHON" -m unittest tests.test_fixture_wiring # tests/test_unwired_fixture.py\n',
+                "test_unwired_fixture",
+            )
+        self.assertEqual(errors, ["test module tests.test_unwired_fixture is not run by any CI entry point"])
+        self.assertEqual(
+            [call.args[0].name for call in read.call_args_list if call.args[0].suffix == ".py"],
+            ["test_unwired_fixture.py"],
+        )
 
 
 if __name__ == "__main__":

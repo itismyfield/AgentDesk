@@ -112,3 +112,61 @@ fn legacy_probe_keeps_two_seconds_for_each_command() {
         PaneLiveness::ProbeError
     );
 }
+
+#[test]
+fn empty_server_no_current_target_reads_dead_or_absent() {
+    let empty = probe(
+        "AdkTest-x",
+        Duration::from_secs(1),
+        vec![output(1, "", "no current target\n")],
+    );
+    assert_eq!(empty, PaneLiveness::DeadOrAbsent);
+    let denied = probe(
+        "AdkTest-x",
+        Duration::from_secs(1),
+        vec![output(1, "", "permission denied\n")],
+    );
+    assert_eq!(denied, PaneLiveness::ProbeError);
+}
+
+#[cfg(unix)]
+#[test]
+fn real_empty_tmux_server_has_session_reads_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("socket");
+    let tmux = |args: &[&str]| {
+        Command::new("tmux")
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .arg("-S")
+            .arg(&socket)
+            .args(args)
+            .output()
+    };
+    match tmux(&[
+        "-f",
+        "/dev/null",
+        "start-server",
+        ";",
+        "set",
+        "-g",
+        "exit-empty",
+        "off",
+    ]) {
+        Ok(started) if started.status.success() => {}
+        other => {
+            eprintln!("skipping real empty tmux server test: tmux unavailable: {other:?}");
+            return;
+        }
+    }
+    let probed = tmux(&["-u", "has-session", "-t", "=AdkTest-x:"]).unwrap();
+    let _ = tmux(&["kill-server"]);
+    assert_eq!(
+        String::from_utf8_lossy(&probed.stderr).trim(),
+        "no current target"
+    );
+    assert_eq!(
+        classify_has_session_output(&probed),
+        SessionPresence::Missing
+    );
+}

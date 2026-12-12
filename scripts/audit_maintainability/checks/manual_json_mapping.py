@@ -29,7 +29,10 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         rel = rel_posix(path)
         if rel in allowlist:
             continue
-        text = strip_rust_comments(read_text(path))
+        raw = read_text(path)
+        if "row.try_get" not in raw and "/*" not in raw:
+            continue
+        text = strip_rust_comments(raw)
         for match in PATTERN.finditer(text):
             findings.append(
                 Finding(

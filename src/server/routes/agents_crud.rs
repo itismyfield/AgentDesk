@@ -1138,7 +1138,7 @@ mod restart_gate_tests {
             .unwrap();
             if let Some(marker) = marker {
                 std::fs::write(
-                    crate::services::tmux_common::session_temp_path(&name, "host_kind"),
+                    crate::services::session_host::session_temp_path(&name, "host_kind"),
                     marker,
                 )
                 .unwrap();

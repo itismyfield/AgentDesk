@@ -120,6 +120,98 @@ pub(super) fn guarded_runtime_atomic_stamp(
     outcome
 }
 
+pub(super) struct RuntimeLocator {
+    pub(super) kind: crate::services::agent_protocol::RuntimeHandoffKind,
+    pub(super) output_path: String,
+    pub(super) session_name: String,
+    pub(super) session_id: Option<String>,
+    pub(super) last_offset: u64,
+    pub(super) caller: &'static str,
+}
+
+impl RuntimeLocator {
+    pub(super) fn from_handoff(
+        handoff: crate::services::agent_protocol::RuntimeHandoff,
+    ) -> Option<Self> {
+        use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind};
+        let (kind, output_path, session_name, session_id, last_offset, caller) = match handoff {
+            RuntimeHandoff::LegacyTmuxWrapper { .. } => return None,
+            RuntimeHandoff::ClaudeTui {
+                transcript_path,
+                tmux_session_name,
+                last_offset,
+                ..
+            } => (
+                RuntimeHandoffKind::ClaudeTui,
+                transcript_path,
+                tmux_session_name,
+                None,
+                last_offset,
+                "turn_bridge::runtime_handoff_loop::runtime_ready_claude_tui",
+            ),
+            RuntimeHandoff::CodexTui {
+                rollout_path,
+                thread_id,
+                tmux_session_name,
+                last_offset,
+            } => (
+                RuntimeHandoffKind::CodexTui,
+                rollout_path,
+                tmux_session_name,
+                thread_id,
+                last_offset,
+                "turn_bridge::runtime_handoff_loop::runtime_ready_codex_tui",
+            ),
+            RuntimeHandoff::ProcessBackend {
+                output_path,
+                session_name,
+                last_offset,
+            } => (
+                RuntimeHandoffKind::ProcessBackend,
+                output_path,
+                session_name,
+                None,
+                last_offset,
+                "turn_bridge::runtime_handoff_loop::runtime_ready_process_backend",
+            ),
+        };
+        Some(Self {
+            kind,
+            output_path,
+            session_name,
+            session_id,
+            last_offset,
+            caller,
+        })
+    }
+
+    pub(super) fn stamp(
+        self,
+        inflight_state: &mut InflightTurnState,
+        channel_id: ChannelId,
+    ) -> crate::services::discord::inflight::GuardedSaveOutcome {
+        let persisted_baseline = inflight_state.clone();
+        let expected = crate::services::discord::inflight::InflightTurnIdentity::from_state(
+            &persisted_baseline,
+        );
+        inflight_state.runtime_kind = Some(self.kind);
+        inflight_state.tmux_session_name = Some(self.session_name);
+        inflight_state.output_path = Some(self.output_path);
+        if self.session_id.is_some() {
+            inflight_state.session_id = self.session_id;
+        }
+        inflight_state.input_fifo_path = None;
+        inflight_state.last_offset = self.last_offset;
+        guarded_runtime_atomic_stamp(
+            &persisted_baseline,
+            inflight_state,
+            &expected,
+            channel_id,
+            self.caller,
+        )
+    }
+}
+
 /// #4259 PR-2a (codex r1): the `TmuxReady` arm's dirty marking, made
 /// conditional on the guarded-save outcome. The arm used to end with an
 /// unconditional `state_dirty = true`, which re-queued the arm's mutations for

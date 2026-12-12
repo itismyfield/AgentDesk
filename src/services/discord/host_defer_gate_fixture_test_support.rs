@@ -1,5 +1,6 @@
 //! Stored-row cases and a scripted tmux the router, idle and resume host-check tests share.
 
+use crate::services::session_host;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -55,8 +56,8 @@ impl Case {
     }
 }
 
-pub async fn postgres() -> (crate::db::auto_queue::test_support::TestPostgresDb, PgPool) {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+pub async fn postgres() -> (crate::db::test_postgres_db::TestPostgresDb, PgPool) {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     (db, pool)
 }
@@ -214,7 +215,7 @@ impl Nameless {
             seed_row(pool, "claude", Some(other), &key(other), channel, None).await;
         }
         if self == Self::LegacyHerdrMarker {
-            let marker = crate::services::tmux_common::session_temp_path(tmux_name, "host_kind");
+            let marker = session_host::session_temp_path(tmux_name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, "herdr").unwrap();
         }
