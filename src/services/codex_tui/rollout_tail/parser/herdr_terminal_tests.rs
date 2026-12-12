@@ -220,3 +220,51 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
     assert!(matches!(result, ReadOutputResult::Completed { .. }));
     assert_eq!(terminal_frames(&frames), ["native:Completed:own partial"]);
 }
+
+#[test]
+fn own_task_complete_error_is_delivered_once_before_native_done() {
+    use crate::services::agent_recovery::detector::has_account_quota_marker;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quota.jsonl");
+    let token = herdr_token(false);
+    let quota = "You’ve hit your usage limit. Try again at Dec 13th, 2026 10:29 AM.";
+    let failed = |turn: &str, message: &str, code: &str| {
+        record(json!({"type": "event_msg", "payload": {
+            "type": "task_complete", "turn_id": turn, "last_agent_message": null,
+            "error": {"message": message, "codex_error_info": code, "account_id": "private"}
+        }}))
+    };
+    let rollout = event("task_started", Some("t1"))
+        + &failed("t0", "foreign error", "other")
+        + &failed("t1", quota, "usage_limit_exceeded");
+    let offset = rollout.len() as u64;
+    std::fs::write(&path, rollout).unwrap();
+    let (result, frames) = read_rollout(&path, &token, true, |_, _| true);
+    let errors: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            StreamMessage::Error {
+                message,
+                stdout,
+                stderr,
+                exit_code,
+            } => Some((message, stdout, stderr, exit_code)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors.len(), 1, "{frames:?}");
+    let (message, stdout, stderr, exit_code) = errors[0];
+    assert_eq!(message, quota);
+    assert_eq!(stderr, "usage_limit_exceeded");
+    assert!(stdout.is_empty() && exit_code.is_none());
+    assert!(has_account_quota_marker(
+        &format!("{message} {stderr}").to_lowercase()
+    ));
+    assert_eq!(result, ReadOutputResult::Completed { offset });
+    assert_eq!(terminal_frames(&frames), ["native:Completed:"]);
+    assert!(matches!(
+        frames.last(),
+        Some(StreamMessage::CodexTuiTerminalDone { .. })
+    ));
+}
