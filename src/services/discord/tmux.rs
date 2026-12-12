@@ -1430,7 +1430,7 @@ async fn reconcile_orphan_suppressed_placeholder_for_restored_watcher(
         reattach_offset_match: false,
     };
     let decision = decide_placeholder_suppression(&ctx);
-    let is_edit = matches!(decision, PlaceholderSuppressDecision::Edit(_));
+    let is_edit = matches!(decision, PlaceholderSuppressDecision::Edit(..));
     let msg_id = placeholder_msg_id;
     apply_placeholder_suppression(
         http,

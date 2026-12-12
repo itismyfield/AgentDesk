@@ -56,7 +56,19 @@ pub(super) fn watcher_should_render_status_only_placeholder(
 enum SuppressedPlaceholderAction {
     None,
     Delete,
-    Edit(String),
+    Edit(String, bool),
+}
+fn terminal_suppressed_edit(
+    text: &str,
+    label: &str,
+    provider: &ProviderKind,
+) -> SuppressedPlaceholderAction {
+    let cleaned = discord::single_message_panel::strip_placeholder_terminal_status(text, provider);
+    let carries_body = !cleaned.trim().trim_end_matches(label).trim().is_empty();
+    SuppressedPlaceholderAction::Edit(
+        rewrite_placeholder_as_terminal_suppressed(text, label, provider),
+        carries_body,
+    )
 }
 pub(super) fn rewrite_placeholder_as_terminal_suppressed(
     text: &str,
@@ -145,11 +157,7 @@ fn orphan_suppressed_placeholder_action(
     if !placeholder_was_exposed {
         return SuppressedPlaceholderAction::Delete;
     }
-    SuppressedPlaceholderAction::Edit(rewrite_placeholder_as_terminal_suppressed(
-        &body,
-        SUPPRESSED_RESTART_LABEL,
-        provider,
-    ))
+    terminal_suppressed_edit(&body, SUPPRESSED_RESTART_LABEL, provider)
 }
 /// Unified entry point for every placeholder-suppression decision.
 ///
@@ -199,7 +207,7 @@ pub(super) enum PlaceholderSuppressDecision {
         reason: &'static str,
         cleaned_body: String,
     },
-    Edit(String),
+    Edit(String, bool),
     Delete,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,8 +232,8 @@ pub(super) fn decide_placeholder_suppression(
             ) {
                 SuppressedPlaceholderAction::None => PlaceholderSuppressDecision::None,
                 SuppressedPlaceholderAction::Delete => PlaceholderSuppressDecision::Delete,
-                SuppressedPlaceholderAction::Edit(content) => {
-                    PlaceholderSuppressDecision::Edit(content)
+                SuppressedPlaceholderAction::Edit(content, carries_body) => {
+                    PlaceholderSuppressDecision::Edit(content, carries_body)
                 }
             }
         }
@@ -252,7 +260,7 @@ pub(super) fn decide_placeholder_suppression(
             ) {
                 SuppressedPlaceholderAction::None => PlaceholderSuppressDecision::None,
                 SuppressedPlaceholderAction::Delete => PlaceholderSuppressDecision::Delete,
-                SuppressedPlaceholderAction::Edit(_) if footer_only_was_exposed => {
+                SuppressedPlaceholderAction::Edit(..) if footer_only_was_exposed => {
                     // The active bridge route may still edit `inflight.current_msg_id`,
                     // and the restored watcher seed can point at that same id. Leave
                     // footer-only chrome untouched for the bridge overwrite.
@@ -262,7 +270,7 @@ pub(super) fn decide_placeholder_suppression(
                 // already owns delivery, so an exposed body was/will be delivered by
                 // it — preserve it (strip the live spinner) instead of stamping
                 // SUPPRESSED_INTERNAL_LABEL (wrong on the restart-straddling turn).
-                SuppressedPlaceholderAction::Edit(_) => PlaceholderSuppressDecision::Preserve {
+                SuppressedPlaceholderAction::Edit(..) => PlaceholderSuppressDecision::Preserve {
                     reason: "active-bridge-duplicate-delivered",
                     cleaned_body: strip_placeholder_indicators_for_preserve(
                         ctx.last_edit_text,
@@ -292,7 +300,7 @@ pub(super) fn decide_placeholder_suppression(
             ) {
                 SuppressedPlaceholderAction::None => PlaceholderSuppressDecision::None,
                 SuppressedPlaceholderAction::Delete => PlaceholderSuppressDecision::Delete,
-                SuppressedPlaceholderAction::Edit(_) if preserves_body => {
+                SuppressedPlaceholderAction::Edit(..) if preserves_body => {
                     PlaceholderSuppressDecision::Preserve {
                         reason: preserve_reason,
                         cleaned_body: strip_placeholder_indicators_for_preserve(
@@ -301,11 +309,11 @@ pub(super) fn decide_placeholder_suppression(
                         ),
                     }
                 }
-                SuppressedPlaceholderAction::Edit(content) => {
+                SuppressedPlaceholderAction::Edit(content, carries_body) => {
                     // Defensive only: every current task-notification kind plus
                     // unclassified None preserves exposed bodies. Reaching this
                     // requires a future kind to explicitly opt out above.
-                    PlaceholderSuppressDecision::Edit(content)
+                    PlaceholderSuppressDecision::Edit(content, carries_body)
                 }
             }
         }
@@ -348,11 +356,7 @@ fn suppressed_placeholder_action(
             provider,
         );
     if placeholder_was_exposed {
-        SuppressedPlaceholderAction::Edit(rewrite_placeholder_as_terminal_suppressed(
-            last_edit_text,
-            SUPPRESSED_INTERNAL_LABEL,
-            provider,
-        ))
+        terminal_suppressed_edit(last_edit_text, SUPPRESSED_INTERNAL_LABEL, provider)
     } else {
         SuppressedPlaceholderAction::Delete
     }
@@ -477,7 +481,7 @@ mod placeholder_suppression_tests {
         let placeholder = footer_only_placeholder();
 
         let action = suppressed_placeholder_action(true, &ProviderKind::Claude, 0, &placeholder);
-        let SuppressedPlaceholderAction::Edit(content) = action else {
+        let SuppressedPlaceholderAction::Edit(content, false) = action else {
             panic!("footer-only placeholder should edit instead of deleting its message target");
         };
         assert_eq!(content, SUPPRESSED_INTERNAL_LABEL);
@@ -488,7 +492,7 @@ mod placeholder_suppression_tests {
         let placeholder = completion_footer_only_placeholder();
 
         let action = suppressed_placeholder_action(true, &ProviderKind::Claude, 0, &placeholder);
-        let SuppressedPlaceholderAction::Edit(content) = action else {
+        let SuppressedPlaceholderAction::Edit(content, false) = action else {
             panic!("completion-footer-only placeholder should edit instead of deleting");
         };
         assert_eq!(content, SUPPRESSED_INTERNAL_LABEL);
@@ -499,7 +503,7 @@ mod placeholder_suppression_tests {
         let placeholder = body_with_footer("visible assistant body");
         let action = suppressed_placeholder_action(true, &ProviderKind::Claude, 0, &placeholder);
 
-        let SuppressedPlaceholderAction::Edit(content) = action else {
+        let SuppressedPlaceholderAction::Edit(content, true) = action else {
             panic!("real body plus footer should edit the terminal label");
         };
         assert_eq!(
@@ -516,7 +520,7 @@ mod placeholder_suppression_tests {
         let placeholder = body_with_completion_footer("visible assistant body");
         let action = suppressed_placeholder_action(true, &ProviderKind::Claude, 0, &placeholder);
 
-        let SuppressedPlaceholderAction::Edit(content) = action else {
+        let SuppressedPlaceholderAction::Edit(content, true) = action else {
             panic!("real body plus completion footer should edit the terminal label");
         };
         assert_eq!(
@@ -1046,7 +1050,7 @@ mod placeholder_suppression_tests {
             TEST_SESSION,
         );
 
-        let SuppressedPlaceholderAction::Edit(content) = action else {
+        let SuppressedPlaceholderAction::Edit(content, true) = action else {
             panic!("orphan restart body should edit the restart label");
         };
         assert_eq!(
@@ -1070,7 +1074,7 @@ No response requested.\n\
         let action =
             orphan_suppressed_placeholder_action(&state, &ProviderKind::Codex, false, TEST_SESSION);
 
-        let SuppressedPlaceholderAction::Edit(content) = action else {
+        let SuppressedPlaceholderAction::Edit(content, true) = action else {
             panic!("orphan restart subagent body should edit the restart label");
         };
         assert!(content.contains("Subagent completed"));
@@ -1095,7 +1099,7 @@ No response requested.\n\
                 false,
                 TEST_SESSION
             ),
-            SuppressedPlaceholderAction::Edit(SUPPRESSED_RESTART_LABEL.to_string())
+            SuppressedPlaceholderAction::Edit(SUPPRESSED_RESTART_LABEL.to_string(), false)
         );
     }
 

@@ -528,17 +528,24 @@ async fn placeholder_suppression_body_edits_record_the_w05_census_site() {
     ));
     let (http, server) = recording_http(app).await;
     let shared = crate::services::discord::make_shared_data_for_tests();
-    for (id, decision) in [
+    for (id, decision, class) in [
         (
             6_737_180,
             PlaceholderSuppressDecision::Preserve {
                 reason: "census",
                 cleaned_body: "partial answer".to_owned(),
             },
+            "LegacyBody",
         ),
         (
             6_737_181,
-            PlaceholderSuppressDecision::Edit("partial answer\n\nsuppressed".to_owned()),
+            PlaceholderSuppressDecision::Edit("partial answer\n\nsuppressed".to_owned(), true),
+            "LegacyBody",
+        ),
+        (
+            6_737_182,
+            PlaceholderSuppressDecision::Edit("suppressed".to_owned(), false),
+            "NonBody",
         ),
     ] {
         apply_placeholder_suppression(
@@ -560,11 +567,11 @@ async fn placeholder_suppression_body_edits_record_the_w05_census_site() {
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
             .filter(|row| row["kind"] == "target" && row["channel"] == id)
             .collect();
-        assert!(!rows.is_empty(), "{id}: the body edit is journalled");
+        assert!(!rows.is_empty(), "{id}: the edit is journalled");
         assert!(
             rows.iter().all(|row| row["op"] == "EDIT"
                 && row["census"]["site"] == "W05"
-                && row["census"]["output_class"] == "LegacyBody"),
+                && row["census"]["output_class"] == class),
             "{id}: {rows:?}"
         );
     }

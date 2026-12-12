@@ -108,7 +108,7 @@ pub(crate) async fn apply_placeholder_suppression(
                 );
             }
         }
-        PlaceholderSuppressDecision::Edit(content) => {
+        PlaceholderSuppressDecision::Edit(content, carries_body) => {
             if let Some(msg_id) = placeholder_msg_id {
                 let outcome = edit_terminal_placeholder(
                     http,
@@ -118,6 +118,7 @@ pub(crate) async fn apply_placeholder_suppression(
                     tmux_session_name,
                     msg_id,
                     &content,
+                    carries_body,
                     origin.log_scope(),
                 )
                 .await;
@@ -503,6 +504,7 @@ async fn edit_terminal_placeholder(
     tmux_session_name: &str,
     message_id: MessageId,
     content: &str,
+    carries_body: bool,
     source: &'static str,
 ) -> PlaceholderCleanupOutcome {
     edit_placeholder_with_operation(
@@ -513,6 +515,7 @@ async fn edit_terminal_placeholder(
         tmux_session_name,
         message_id,
         content,
+        carries_body,
         PlaceholderCleanupOperation::EditTerminal,
         source,
     )
@@ -538,6 +541,7 @@ async fn edit_preserve_placeholder(
         tmux_session_name,
         message_id,
         content,
+        true,
         PlaceholderCleanupOperation::EditPreserve,
         source,
     )
@@ -553,6 +557,7 @@ async fn edit_placeholder_with_operation(
     tmux_session_name: &str,
     message_id: MessageId,
     content: &str,
+    carries_body: bool,
     operation: PlaceholderCleanupOperation,
     source: &'static str,
 ) -> PlaceholderCleanupOutcome {
@@ -560,7 +565,7 @@ async fn edit_placeholder_with_operation(
     let outcome = match BodySource::inherited()
         .observe(
             BodySite::PlaceholderSuppression,
-            BodyOffer::body(!content.trim().is_empty()),
+            BodyOffer::body(carries_body),
             discord::http::edit_channel_message(http, channel_id, message_id, content),
         )
         .await
