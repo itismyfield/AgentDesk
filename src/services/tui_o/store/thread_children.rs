@@ -35,7 +35,7 @@ impl OStore {
                     "child output requires verified surface and complete activation",
                 ));
             }
-            durable::ensure_schema_one_floor(&self.root.join(FLOOR), "child floor")?;
+            durable::ensure_schema_one_floor(&self.root, FLOOR, "child floor")?;
         } else if init.policy_parent.is_some() {
             return Err(reject(
                 "policy_parent requires an unconfigured verified child",

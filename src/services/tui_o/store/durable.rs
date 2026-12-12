@@ -74,8 +74,9 @@ pub(super) fn create_once(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::remove_file(&tmp)
 }
 
-pub(super) fn ensure_schema_one_floor(path: &Path, label: &str) -> io::Result<()> {
+pub(super) fn ensure_schema_one_floor(root: &Path, name: &str, label: &str) -> io::Result<()> {
     const CONTENT: &[u8] = b"1\n";
+    let path = &root.join(name);
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if let Err(error) = create_once(path, CONTENT)
@@ -93,7 +94,7 @@ pub(super) fn ensure_schema_one_floor(path: &Path, label: &str) -> io::Result<()
             format!("{label} is not a regular schema-1 marker"),
         ));
     }
-    File::open(path)?.sync_all()?;
+    File::open(root.join(name))?.sync_all()?;
     fsync_parent_dir(path)
 }
 

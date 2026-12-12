@@ -25,7 +25,7 @@ pub(super) fn before_scheduled_append(store_root: &Path) -> io::Result<()> {
 
 fn raise(store_root: &Path, file_name: &str) -> io::Result<()> {
     durable::ensure_dir(store_root)?;
-    durable::ensure_schema_one_floor(&store_root.join(file_name), file_name)
+    durable::ensure_schema_one_floor(store_root, file_name, file_name)
 }
 
 #[cfg(test)]
