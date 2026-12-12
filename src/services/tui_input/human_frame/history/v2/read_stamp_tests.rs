@@ -752,18 +752,28 @@ fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
 
 #[derive(Debug, Default)]
 pub(in super::super) struct IndexWork {
-    pub(in super::super) writer: u64,
-    pub(in super::super) rebuilds: usize,
-    pub(in super::super) digest_inputs: usize,
+    writer: u64,
+    rebuilds: usize,
+    digest_inputs: usize,
     visits: usize,
     reencoded: usize,
 }
 
 impl IndexWork {
-    pub(in super::super) fn visit(&mut self, channel: u64, reencoded: bool) {
+    pub(in super::super) fn visit(&mut self, channel: u64, reencoded: impl FnOnce() -> bool) {
         if channel != self.writer {
             self.visits += 1;
-            self.reencoded += usize::from(reencoded);
+            self.reencoded += usize::from(reencoded());
+        }
+    }
+
+    pub(in super::super) fn rebuild(&mut self) {
+        self.rebuilds += 1;
+    }
+
+    pub(in super::super) fn channel_digest(&mut self, channel: u64, count: usize) {
+        if channel != self.writer {
+            self.digest_inputs += count;
         }
     }
 }

@@ -36,13 +36,27 @@ fn digest(bytes: &[u8]) -> u64 {
 
 #[cfg(all(test, unix))]
 mod digest_observation {
-    pub(super) use super::read_stamp::tests::record_digest;
+    pub(super) use super::read_stamp::tests::{IndexWork, record_digest};
 }
 
 #[cfg(not(all(test, unix)))]
 mod digest_observation {
     #[inline(always)]
     pub(super) fn record_digest(_: &blake3::Hasher) {}
+
+    #[cfg(unix)]
+    #[derive(Default)]
+    pub(super) struct IndexWork;
+
+    #[cfg(unix)]
+    impl IndexWork {
+        #[inline(always)]
+        pub(super) fn visit(&mut self, _: u64, _: impl FnOnce() -> bool) {}
+        #[inline(always)]
+        pub(super) fn rebuild(&mut self) {}
+        #[inline(always)]
+        pub(super) fn channel_digest(&mut self, _: u64, _: usize) {}
+    }
 }
 
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
