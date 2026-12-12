@@ -296,7 +296,7 @@ async fn settle_row(
     }
     diagnostics::phase(provider, channel.get(), "clear");
     let (snapshot, owner) = (row.clone(), provider.clone());
-    let clear = move || snapshot.clear_restarted_herdr_row(&owner, current, silent);
+    let clear = move || snapshot.clear_restarted_pathless_row(&owner, current, silent);
     let cleared = tokio::task::spawn_blocking(clear).await;
     if !matches!(cleared, Ok(inflight::GuardedClearOutcome::Cleared)) {
         kept(&row, "the fresh row is not this turn");
@@ -372,9 +372,12 @@ pub(super) async fn relay_neutral_notice(
             Err(_) => return failed().await,
         }
     }
-    let intent = row
+    let Some(intent) = row
         .provider_kind()
-        .and_then(|provider| outcome::restart_intent(&provider, row));
+        .and_then(|provider| outcome::restart_intent(&provider, row))
+    else {
+        return RecoveryRelayOutcome::NoticeOnly;
+    };
     match restart_notice::reserve(intent).await {
         Ok(true) => {}
         Ok(false) => return RecoveryRelayOutcome::NoticeOnly,

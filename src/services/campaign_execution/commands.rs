@@ -16,6 +16,13 @@ use super::control;
 
 pub(crate) type RenderReceipt = fn(&CommandOutcome) -> StoreResult<ReceiptResponse>;
 
+pub(super) fn render_internal_receipt(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
+    Ok(ReceiptResponse {
+        status: 200,
+        body: serde_json::to_value(outcome)?,
+    })
+}
+
 /// The caller supplies a stable ID and pure response renderer; replay uses the saved response.
 pub async fn create(
     pool: &PgPool,

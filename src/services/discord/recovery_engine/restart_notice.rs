@@ -24,15 +24,19 @@ pub(super) async fn schedule(
     channel: ChannelId,
     provider: ShadowProvider,
     text: &str,
-) {
-    let intent = Intent::exact(
+) -> bool {
+    let Some(intent) = Intent::exact(
         channel.get(),
         provider,
         row.turn_nonce.as_deref(),
         row.born_generation,
-    );
-    if !matches!(reserve(intent).await, Ok(true)) {
-        return;
+    ) else {
+        return false;
+    };
+    match reserve(intent).await {
+        Ok(true) => {}
+        Ok(false) => return true,
+        Err(()) => return false,
     }
     let marker = if text == completion_delivery::RECOVERY_NEUTRAL_NOTICE {
         text.to_owned()
@@ -45,12 +49,63 @@ pub(super) async fn schedule(
             tracing::warn!(%channel, %error, "restart notice delivery unconfirmed");
         }
     });
+    true
 }
 
-pub(super) async fn reserve(intent: Option<Intent>) -> Result<bool, ()> {
-    let Some(intent) = intent else {
-        return Ok(false);
-    };
+pub(super) async fn settle_agy(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &inflight::InflightTurnState,
+    channel: ChannelId,
+    turn: &str,
+) -> bool {
+    use crate::db::turns::TerminalOutcome;
+    let current = shared.restart.current_generation;
+    if !row.restart_generation.is_some_and(|g| g > 0 && g < current)
+        || row.born_generation >= current
+    {
+        return false;
+    }
+    let provider = &ProviderKind::Antigravity;
+    let interrupted = !row.terminal_delivery_completed();
+    let failed = TerminalOutcome::Failed;
+    if interrupted {
+        let recorded =
+            super::receipt_settle::record(shared.pg_pool.as_ref(), row, failed, chrono::Utc::now())
+                .await;
+        if !recorded || !schedule(http, shared, row, channel, ShadowProvider::Antigravity, "").await
+        {
+            return false;
+        }
+    }
+    if row.clear_restarted_pathless_row(provider, current, false)
+        != inflight::GuardedClearOutcome::Cleared
+    {
+        return false;
+    }
+    if interrupted {
+        crate::services::observability::emit_turn_finished_with_dispatch_kind(
+            provider.as_str(),
+            row.channel_id,
+            row.dispatch_id.as_deref(),
+            row.session_key.as_deref(),
+            Some(turn),
+            failed.as_str(),
+            recovered_turn_duration_ms(Some(&row.started_at)).unwrap_or_default(),
+            false,
+            None,
+        );
+    }
+    super::super::queue_io::input_owner::closed::closed(
+        shared,
+        provider,
+        channel,
+        "agy_drain_restart",
+    );
+    true
+}
+
+pub(super) async fn reserve(intent: Intent) -> Result<bool, ()> {
     let root = crate::config::runtime_root().ok_or(())?;
     let channel = intent.channel;
     match tokio::task::spawn_blocking(move || reserve_direct(&root, &intent)).await {

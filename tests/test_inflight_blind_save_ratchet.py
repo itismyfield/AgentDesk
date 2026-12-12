@@ -162,6 +162,30 @@ class CountingTests(unittest.TestCase):
             paths = [call.args[0] for call in read.call_args_list]
             self.assertEqual(paths.count(root / production), 1)
 
+    def test_only_files_with_save_literal_are_lexed_from_first_line(self):
+        candidate = "src/services/discord/save.rs"
+        body = (
+            "/*\n"
+            "save_inflight_state(&comment);\n"
+            "*/\n"
+            "fn run() {\n"
+            '    let text = r#"\n'
+            "save_inflight_state(&string);\n"
+            '    "#;\n'
+            "    save_inflight_state /* gap */ (&state);\n"
+            "}\n"
+        )
+
+        def build(root: Path) -> None:
+            _write(root, "src/services/discord/other.rs", "fn unrelated() {}\n")
+            _write(root, candidate, body)
+
+        with mock.patch.object(ratchet, "strip_line", wraps=ratchet.strip_line) as strip:
+            result = self._count(build)
+
+        self.assertEqual([call.args[0] for call in strip.call_args_list], body.splitlines())
+        self.assertEqual(result, (1, [f"{candidate}:8"]))
+
     def test_ungated_test_support_file_still_counted(self):
         # (b3) the support name alone is not enough: an ungated mount stays production.
         call = "fn t() { let _ = save_inflight_state(&x); }\n"

@@ -131,9 +131,9 @@
 | `GET` | `/api/help` | `docs::api_help` | `src/server/routes/docs.rs:42` | `src/server/routes/domains/ops.rs:243` |
 | `POST` | `/api/herdr/terminate` | `super::super::herdr_terminate::terminate` | `src/server/routes/herdr_terminate.rs:39` | `src/server/routes/domains/runtime.rs:194` |
 | `GET` | `/api/home/kpi-trends` | `home_metrics::home_kpi_trends` | `src/server/routes/home_metrics.rs:30` | `src/server/routes/domains/admin.rs:127` |
-| `POST` | `/api/hook/reset-status` | `hooks::reset_status` | `src/server/routes/hooks.rs:36` | `src/server/routes/domains/runtime.rs:177` |
-| `DELETE` | `/api/hook/session/{sessionKey}` | `hooks::disconnect_session` | `src/server/routes/hooks.rs:72` | `src/server/routes/domains/runtime.rs:179` |
-| `POST` | `/api/hook/skill-usage` | `hooks::skill_usage` | `src/server/routes/hooks.rs:55` | `src/server/routes/domains/runtime.rs:178` |
+| `POST` | `/api/hook/reset-status` | `hooks::reset_status` | `src/server/routes/hooks.rs:26` | `src/server/routes/domains/runtime.rs:177` |
+| `DELETE` | `/api/hook/session/{sessionKey}` | `hooks::disconnect_session` | `src/server/routes/hooks.rs:52` | `src/server/routes/domains/runtime.rs:179` |
+| `POST` | `/api/hook/skill-usage` | `hooks::skill_usage` | `src/server/routes/hooks.rs:40` | `src/server/routes/domains/runtime.rs:178` |
 | `GET` | `/api/human-waits` | `human_waits::list_human_waits` | `src/server/routes/domains/admin/human_waits.rs:38` | `src/server/routes/domains/admin.rs:38` |
 | `POST` | `/api/inflight/rebind` | `health_api::rebind_inflight_handler` | `src/server/routes/health_api.rs:1008` | `src/server/routes/domains/runtime.rs:31` |
 | `GET` | `/api/internal/card-thread` | `dispatches::get_card_thread` | `src/server/routes/dispatches/thread_reuse.rs:59` | `src/server/routes/domains/runtime.rs:54` |
@@ -162,9 +162,9 @@
 | `GET` | `/api/kanban-cards/{id}/reviews` | `kanban::list_card_reviews` | `src/server/routes/kanban.rs:940` | `src/server/routes/domains/kanban.rs:40` |
 | `POST` | `/api/kanban-cards/{id}/transition` | `kanban::force_transition` | `src/server/routes/kanban.rs:2108` | `src/server/routes/domains/kanban.rs:29` |
 | `GET` | `/api/kanban-repos` | `kanban_repos::list_repos` | `src/server/routes/kanban_repos.rs:30` | `src/server/routes/domains/kanban.rs:50` |
-| `POST` | `/api/kanban-repos` | `kanban_repos::create_repo` | `src/server/routes/kanban_repos.rs:76` | `src/server/routes/domains/kanban.rs:50` |
-| `DELETE` | `/api/kanban-repos/{owner}/{repo}` | `kanban_repos::delete_repo` | `src/server/routes/kanban_repos.rs:207` | `src/server/routes/domains/kanban.rs:54` |
-| `PATCH` | `/api/kanban-repos/{owner}/{repo}` | `kanban_repos::update_repo` | `src/server/routes/kanban_repos.rs:139` | `src/server/routes/domains/kanban.rs:54` |
+| `POST` | `/api/kanban-repos` | `kanban_repos::create_repo` | `src/server/routes/kanban_repos.rs:74` | `src/server/routes/domains/kanban.rs:50` |
+| `DELETE` | `/api/kanban-repos/{owner}/{repo}` | `kanban_repos::delete_repo` | `src/server/routes/kanban_repos.rs:201` | `src/server/routes/domains/kanban.rs:54` |
+| `PATCH` | `/api/kanban-repos/{owner}/{repo}` | `kanban_repos::update_repo` | `src/server/routes/kanban_repos.rs:135` | `src/server/routes/domains/kanban.rs:54` |
 | `PATCH` | `/api/kanban-reviews/{id}/decisions` | `reviews::update_decisions` | `src/server/routes/reviews.rs:585` | `src/server/routes/domains/reviews.rs:13` |
 | `POST` | `/api/kanban-reviews/{id}/trigger-rework` | `reviews::trigger_rework` | `src/server/routes/reviews.rs:628` | `src/server/routes/domains/reviews.rs:17` |
 | `GET` | `/api/maintenance/jobs` | `maintenance::list_jobs` | `src/server/routes/maintenance.rs:8` | `src/server/routes/domains/ops.rs:158` |

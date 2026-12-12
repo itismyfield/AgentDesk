@@ -79,7 +79,7 @@ fn compact_title(title: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| truncate_chars(trimmed, TARGET_TITLE_LIMIT))
 }
 
-fn json_string_field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
+pub(super) fn json_string_field<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
     value
         .and_then(|value| value.get(key))
         .and_then(|value| value.as_str())
@@ -101,7 +101,7 @@ fn normalized_result_code(value: &str) -> String {
         .replace(' ', "-")
 }
 
-fn metadata_target(
+pub(super) fn metadata_target(
     issue_number: Option<i64>,
     context_json: Option<&Value>,
     title: Option<&str>,

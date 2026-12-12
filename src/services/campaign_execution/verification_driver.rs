@@ -6,14 +6,13 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::server_campaigns::{
-    self as store, CommandOutcome, ReceiptResponse, StoreError, StoreResult,
-    command_transaction::StoreRequest,
+    self as store, CommandOutcome, StoreError, command_transaction::StoreRequest,
 };
 use crate::domain::campaign::execution_pin::{ExecutionPin, PinError, RequirementsSnapshot};
 use crate::domain::campaign::model::*;
 
 use super::adk_adapter::{AdapterError, AdkAdapter};
-use super::commands;
+use super::commands::{self, render_internal_receipt as render};
 use super::host_worker::{HostWorker, WorkerError, WorkerTurn};
 use super::runtime_profile::{RuntimeError, RuntimeProfile};
 use super::stage_fsm::validate_verification_start;
@@ -365,13 +364,6 @@ async fn send(
         CommandOutcome::Decided(Err(rejection)) => Err(DriverError::Rejected(rejection)),
         CommandOutcome::NotFound => Err(DriverError::Binding),
     }
-}
-
-fn render(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
-    Ok(ReceiptResponse {
-        status: 200,
-        body: serde_json::to_value(outcome)?,
-    })
 }
 
 #[cfg(all(test, target_os = "linux"))]

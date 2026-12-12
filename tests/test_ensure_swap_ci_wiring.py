@@ -14,7 +14,9 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from functools import cache
 from pathlib import Path
+from unittest import mock
 
 import yaml
 from scripts.ci.script_check_registry import CHECKS_DIR, RUNNER, check_files, registry_text
@@ -119,10 +121,33 @@ def write_tool(directory: Path, name: str, body: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
+@cache
+def workflow_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+@cache
+def workflow_document(path: Path) -> dict:
+    return yaml.safe_load(workflow_text(path))
+
+
+def ubuntu_build_jobs(path: Path) -> set[str]:
+    return {
+        job_id for job_id, job in workflow_document(path)["jobs"].items()
+        if runs_on_ubuntu(job)
+        and any(needs_swap(step, job) for step in job.get("steps", []))
+    }
+
+
 class SwapStepWiring(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.addClassCleanup(workflow_text.cache_clear)
+        cls.addClassCleanup(workflow_document.cache_clear)
+
     def test_ci_main_ignores_runtime_guide_only_pushes(self) -> None:
         path = REPO_ROOT / ".github/workflows/ci-main.yml"
-        workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        workflow = yaml.load(workflow_text(path), Loader=yaml.BaseLoader)
         ignored_paths = workflow["on"]["push"].get("paths-ignore", [])
         self.assertEqual(["prompts/agentdesk-runtime-guide.md"], ignored_paths)
 
@@ -145,7 +170,7 @@ class SwapStepWiring(unittest.TestCase):
             ("workflow_run", "refs/heads/main", repo, hosted),
         )
         for workflow in DUAL_RUNNER_WORKFLOWS:
-            document = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))
+            document = workflow_document(REPO_ROOT / workflow)
             jobs = document["jobs"]
             is_main = workflow.endswith("ci-main.yml")
             expected_events = (
@@ -195,7 +220,7 @@ class SwapStepWiring(unittest.TestCase):
     def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
         actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION}
         for workflow in DUAL_RUNNER_WORKFLOWS:
-            job = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))["jobs"]["rust_build"]
+            job = workflow_document(REPO_ROOT / workflow)["jobs"]["rust_build"]
             hosted_steps = [step for step in job["steps"] if step.get("uses") in actions | {MOZILLA_SCCACHE_ACTION}]
             self.assertEqual({step["uses"] for step in hosted_steps}, actions)
             self.assertEqual(len(hosted_steps), len(actions))
@@ -215,7 +240,7 @@ class SwapStepWiring(unittest.TestCase):
     def test_lint_always_uses_the_hosted_runner_setup(self):
         for workflow in DUAL_RUNNER_WORKFLOWS:
             with self.subTest(workflow=workflow):
-                job = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))["jobs"]["lint"]
+                job = workflow_document(REPO_ROOT / workflow)["jobs"]["lint"]
                 self.assertEqual(job["runs-on"], "ubuntu-24.04")
                 actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION, "taiki-e/install-action@v2"}
                 known_actions = actions | {MOZILLA_SCCACHE_ACTION}
@@ -242,7 +267,7 @@ class SwapStepWiring(unittest.TestCase):
         )
         for workflow in DUAL_RUNNER_WORKFLOWS:
             with self.subTest(workflow=workflow):
-                document = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))
+                document = workflow_document(REPO_ROOT / workflow)
                 job = document["jobs"]["rust_build"]
                 steps = job["steps"]
                 for scope in (document, job, *steps):
@@ -262,13 +287,8 @@ class SwapStepWiring(unittest.TestCase):
 
     def test_every_ubuntu_lib_build_job_adds_swap_before_its_first_cargo_step(self) -> None:
         for relative, expected in EXPECTED_SWAP_JOBS.items():
-            jobs = yaml.safe_load((REPO_ROOT / relative).read_text("utf-8"))["jobs"]
-            discovered = {
-                job_id for job_id, job in jobs.items()
-                if runs_on_ubuntu(job)
-                and any(needs_swap(step, job) for step in job.get("steps", []))
-            }
-            self.assertEqual(discovered, expected, relative)
+            self.assertEqual(ubuntu_build_jobs(REPO_ROOT / relative), expected, relative)
+            jobs = workflow_document(REPO_ROOT / relative)["jobs"]
             for job_id in sorted(expected):
                 with self.subTest(workflow=relative, job=job_id):
                     steps = jobs[job_id]["steps"]
@@ -294,11 +314,29 @@ class SwapStepWiring(unittest.TestCase):
                     )
                     self.assertIn(steps[swap].get("if"), expected_gate)
 
-    def observer_inputs(self) -> tuple[dict, str]:
-        jobs = yaml.safe_load(
-            (REPO_ROOT / ".github/workflows/ci-pr.yml").read_text("utf-8")
-        )["jobs"]
-        return jobs, registry_text(REPO_ROOT)
+    def observer_inputs(self, path: Path = REPO_ROOT / ".github/workflows/ci-pr.yml") -> tuple[dict, str]:
+        return workflow_document(path)["jobs"], registry_text(REPO_ROOT)
+
+    def test_shared_pr_workflow_detects_a_restored_observer_in_a_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ci-pr.yml"
+            path.write_text(
+                "jobs:\n  rust_build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: cargo test --lib\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read,
+                mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse,
+            ):
+                self.assertEqual(ubuntu_build_jobs(path), {"rust_build"})
+                jobs, script = self.observer_inputs(path)
+            changed = copy.deepcopy(jobs)
+            changed["rust_build"]["steps"].append({"name": REMOVED_OBSERVER_STEPS[0]})
+            self.assertEqual(memory_observer_problems(changed, script),
+                             [f"rust_build still runs {REMOVED_OBSERVER_STEPS[0]!r}"])
+            self.assertEqual(memory_observer_problems(jobs, script), [])
+            self.assertEqual(sum(call.args[0] == path for call in read.call_args_list), 1)
+            parse.assert_called_once()
 
     def test_observe_steps_report_memory_without_changing_their_pipeline(self) -> None:
         jobs, script = self.observer_inputs()
