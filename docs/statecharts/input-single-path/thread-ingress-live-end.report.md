@@ -1,5 +1,29 @@
 # Current-process Herdr execution-gone — T1 P2-1
 
+## #9123 공급자 종료 후 O 전달
+
+`ThreadIngressLiveEndResidualBefore.cfg`는 `3483ee68b2`의 공지 경로를, `ThreadIngressLiveEndResidualAfter.cfg`는 O 전달을 확인하는 설계를 검사한다. 두 설정은 같은 10개 입력에서 시작한다. `Prior`는 이미 게시한 본문 수다. `prefix`는 A 게시 뒤 B가 남은 턴이고 `posted`는 A만 있는 턴이다. `notices`는 본문과 별도로 센다.
+
+| 종료 시 관찰 | 수정 전 | 수정 후 | 확인할 경계 |
+|---|---|---|---|
+| terminal | Reader | Reader | 기존 native admission이 정산 |
+| unknown, replaced | held | held | 파일 식별 또는 읽기 실패 시 같은 턴 보존 |
+| mixed | Notice → Settle | held | 다른 턴의 출력을 게시하거나 정산하지 않음 |
+| prefix, unsealed, delayed | Notice → Settle | Witness → Writer → Confirm → Settle | 물리적 종료를 적용한 O가 B만 게시하고 Posted 증명 확인까지 입력 대기 |
+| absent, posted | Notice → Settle | Notice → Settle | 본문 수 유지, 공급자 종료 공지 한 번 |
+| restart | 중단 공지 인계 | 중단 공지 인계 | dcserver 재시작은 기존 중단 공지 의무를 보존 |
+
+`Witness`와 `Confirm`은 기존 종료 기록과 게시 증명을 읽는 지점이다. 모델은 게시 지연을 pending에서 머무는 단계로 나타낸다. 정산 뒤 Wake가 다음 입력을 깨운다. 재시작의 Notice는 기존 공지 의무 인계까지를 뜻한다. 수신자와 전송이 결국 진행한다는 약한 공정성 아래 종료를 검사한다. 파일 파싱, 실제 게시 조각의 키와 본문 일치, 영구 전송 실패는 이 모델의 증명 범위 밖이다.
+
+| TLC 1.7.4 설정 | 안전성 위반 | 진행성 위반 |
+|---|---|---|
+| ResidualBefore | ResidualPosted, UnknownHeld | EligibleEnds, NextCanProgress |
+| ResidualAfter | 없음 | 없음 |
+
+`scripts/ci/statecharts_tlc.py`로 위 두 설정과 해당 모델의 기대값만 선택해 검사했다. 수정 전 Mixed가 held에 이르지 못해 진행성 조건 두 개가 함께 깨진다.
+
+## 기존 T1 P2-1 검증 기록
+
 기준 main `d40c06eb47`, 설계 base `ca904f560d`. 기존 생산 코드를 바꾸지 않고 [설계 §2 N15/M07 및 §4·§5](../../api-thread-ingress.design.md)에 빠졌던 소비자를 추가했다. `row_end_pass:120-136`은 prior-process pathless row만이 아니라 current-process live row도 선택한다.
 
 `herdr_row_end_live.rs:10-25,30-88,100-147`의 실제 전수 조건은 다음과 같다. current-generation, terminal kind/stop receipt 없음, 동일 nonce actor를 선택한다. transition을 잡고 fresh row/save generation, captured actor, pinned execution nonce를 다시 확인한다. execution E 확인 **뒤** 자기 source를 다시 읽는다. 자기 terminal이 있으면 reader의 typed admission에 양보하며, unread/unknown 또는 다른 actor/execution이면 hold한다. terminal 없이 E가 확정되면 기존 retire→body-free notice Delivered→captured settlement→completion cleanup/reader wake 순서로 끝낸다. notice가 거절되면 row/token을 보존한다. 이 경로는 이미 main에 있으므로 새 kill·clear·settlement 권한을 추가하지 않는다.
