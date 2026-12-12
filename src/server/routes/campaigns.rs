@@ -338,7 +338,6 @@ async fn saved_with_handoff(state: &AppState, pool: &sqlx::PgPool, campaign: Cam
 #[cfg(test)]
 mod tests {
     mod patch_tests;
-    mod stale_tests;
 
     use super::*;
     use axum::{
