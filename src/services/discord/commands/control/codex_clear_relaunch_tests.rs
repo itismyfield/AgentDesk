@@ -624,58 +624,101 @@ pub(super) fn isolated_case<T: Copy>(test: &str, cases: &[(&str, T)]) -> Option<
 
 #[tokio::test(flavor = "current_thread")]
 async fn canary_clear_reopens_launch_without_releasing_old_source_pg() {
-    let test = concat!(
-        module_path!(),
-        "::canary_clear_reopens_launch_without_releasing_old_source_pg"
-    );
-    let cases = [
-        (
-            "canary_clear_reopens_launch_without_releasing_old_source_pg",
-            (false, false, CodexSourceMode::Verified),
+    clear_and_first_input(
+        concat!(
+            module_path!(),
+            "::canary_clear_reopens_launch_without_releasing_old_source_pg"
         ),
-        (
-            "canary_clear_with_unwatched_external_tmux_launches_first_input_pg",
-            (true, false, CodexSourceMode::Verified),
-        ),
-        (
-            "clear_without_core_session_still_retires_dead_canary_pg",
-            (true, true, CodexSourceMode::Verified),
-        ),
-        (
-            "shadow_canary_clear_launches_the_first_input_pg",
-            (false, false, CodexSourceMode::Shadow),
-        ),
-        (
-            "shadow_canary_clear_without_core_session_launches_the_first_input_pg",
-            (true, true, CodexSourceMode::Shadow),
-        ),
-        (
-            "legacy_canary_clear_launches_the_first_input_pg",
-            (false, false, CodexSourceMode::Legacy),
-        ),
-        (
-            "legacy_canary_clear_without_core_session_launches_the_first_input_pg",
-            (true, true, CodexSourceMode::Legacy),
-        ),
-    ];
-    let Some(case) = absent_launch_tests::isolated_canary_case(test, &cases) else {
-        return;
-    };
-    let (external_inventory, without_core, mode) = case;
-    clear_and_first_input(test, (external_inventory, without_core), mode).await;
+        (false, false),
+        CodexSourceMode::Verified,
+    )
+    .await;
 }
 
-/// Clears the pinned canary, sends the first input through intake and clears the relaunch again.
+#[tokio::test(flavor = "current_thread")]
+async fn canary_clear_with_unwatched_external_tmux_launches_first_input_pg() {
+    clear_and_first_input(
+        concat!(
+            module_path!(),
+            "::canary_clear_with_unwatched_external_tmux_launches_first_input_pg"
+        ),
+        (true, false),
+        CodexSourceMode::Verified,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn canary_clear_without_core_session_still_retires_dead_canary_pg() {
+    clear_and_first_input(
+        concat!(
+            module_path!(),
+            "::canary_clear_without_core_session_still_retires_dead_canary_pg"
+        ),
+        (true, true),
+        CodexSourceMode::Verified,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn canary_clear_shadow_launches_the_first_input_pg() {
+    clear_and_first_input(
+        concat!(
+            module_path!(),
+            "::canary_clear_shadow_launches_the_first_input_pg"
+        ),
+        (false, false),
+        CodexSourceMode::Shadow,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn canary_clear_shadow_without_core_session_launches_the_first_input_pg() {
+    clear_and_first_input(
+        concat!(
+            module_path!(),
+            "::canary_clear_shadow_without_core_session_launches_the_first_input_pg"
+        ),
+        (true, true),
+        CodexSourceMode::Shadow,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn canary_clear_legacy_launches_the_first_input_pg() {
+    clear_and_first_input(
+        concat!(
+            module_path!(),
+            "::canary_clear_legacy_launches_the_first_input_pg"
+        ),
+        (false, false),
+        CodexSourceMode::Legacy,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn canary_clear_legacy_without_core_session_launches_the_first_input_pg() {
+    clear_and_first_input(
+        concat!(
+            module_path!(),
+            "::canary_clear_legacy_without_core_session_launches_the_first_input_pg"
+        ),
+        (true, true),
+        CodexSourceMode::Legacy,
+    )
+    .await;
+}
+
 async fn clear_and_first_input(
     test: &str,
     (external_inventory, without_core): (bool, bool),
     process_mode: CodexSourceMode,
 ) {
-    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(test) {
-        return;
-    }
-    let qualified = test.split_once("::").unwrap().1;
-    if !crate::services::discord::admin_host_guard::tests::api_child(qualified) {
+    if !absent_launch_tests::isolated_canary(test) {
         return;
     }
     for split_tick in [true, false] {
