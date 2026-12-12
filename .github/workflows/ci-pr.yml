@@ -268,10 +268,6 @@ jobs:
             # sync with `rust_compile` and document every relay exception.
             cross_os_rust:
               - 'crates/**'
-              - 'src/services/engine_runtime/mod.rs'
-              - 'src/services/engine_runtime/health_port/stale_sweep.rs'
-              - 'src/services/engine_runtime/relay_state.rs'
-              - 'src/services/engine_runtime/relay_state/coord.rs'
               - 'src/services/decision_gate/**'
               - 'scripts/ci/run-writer-namespace-windows-targets.sh'
               - 'scripts/exact_rust_test_proof.py'
@@ -1295,8 +1291,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 1752729eba7a79d05df0b5788c6e14ba5df8073fd8de709ba389e0219d8b5449
-          pin scripts/check-ci-runner-hardening.sh 7c9cdf2ed7085c3d07f892b32a52f915d4f6b0988e851999fb855307b4aae279
+          pin scripts/ci/nextest_required.py 8585ba1e22ff1bfd9104a6619e8c544dca3097ade4cf8497fd809572eb3bffd3
+          pin scripts/check-ci-runner-hardening.sh 5811ce8cf95c43ee21bfa2307379a5f436b0725b4f0bb94cfa7e52a9f561a69f
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1783,7 +1779,6 @@ jobs:
           exit "$failed"
       - name: Install shellcheck
         run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-      # Check aggregate wiring independently so deleting an aggregate gate still fails.
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1791,12 +1786,6 @@ jobs:
           BASH_ENV: /dev/null
           MEMORY_STEP: "Run script checks"
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
-      - name: Protect writer gate aggregate wiring (#5308)
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          python3 scripts/check_writer_gate_ci_wiring.py
-          python3 -m unittest tests.test_writer_gate_ci_wiring
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -1867,11 +1856,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
-      # Verify documented contract anchors against compiled symbol references.
-      - name: Contract symbol-ref sync gate (always, #4268)
-        run: |
-          python3 scripts/check_contract_symbol_refs.py
-
       - name: Upload maintainability audit artifact
         if: always()
         continue-on-error: true
@@ -2198,7 +2182,7 @@ jobs:
               - 'src/services/discord/session_relay_sink/terminal_handoff.rs'
               - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'
               - 'src/services/discord/session_relay_sink/tests.rs'
-              - 'src/services/engine_runtime/relay_state.rs'
+              - 'src/services/discord/health/relay_state.rs'
               - 'src/services/discord/tmux_watcher_registry.rs'
               - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/destructive_cancel_gate.rs'

@@ -28,7 +28,6 @@ pub use adk_engine::services::dispatch_watchdog;
 pub use adk_engine::services::dispatched_sessions;
 pub use adk_engine::services::dispatches;
 pub use adk_engine::services::dispatches_followup;
-pub(crate) use adk_engine::services::engine_runtime;
 pub use adk_engine::services::explicit_auth_route;
 pub use adk_engine::services::github_issue_creation;
 pub(crate) use adk_engine::services::hang_forensics;
@@ -51,10 +50,6 @@ pub use adk_runtime::services::memory;
 pub use adk_runtime::services::message_outbox;
 pub use adk_runtime::services::monitoring_store;
 pub(crate) use adk_runtime::services::tui_input;
-
-// Flat path of `dispatches::discord_delivery`, kept for existing import sites.
-#[allow(unused_imports)]
-pub(crate) use dispatches::discord_delivery;
 
 pub mod observability {
     // Named instead of a glob so the layer audit can follow each path to its owner.

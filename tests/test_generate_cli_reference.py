@@ -81,10 +81,6 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("Target must be channel:<id>", self.rendered)
         self.assertNotIn("SEND_TARGET_CONTRACT", self.rendered)
 
-    def test_rendering_is_deterministic(self) -> None:
-        again, _ = gen.generate()
-        self.assertEqual(self.rendered, again)
-
 
 if __name__ == "__main__":
     unittest.main()

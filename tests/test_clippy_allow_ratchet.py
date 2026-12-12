@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
@@ -213,6 +214,17 @@ class ClippyAllowRatchetTest(unittest.TestCase):
         )
         self.assertFalse(ambiguous)
         self.assertEqual(cleaned, "let c = 1; let cr = 2; let sync = 3; let incr = c + cr;\n")
+
+    def test_raw_string_probe_runs_only_at_raw_prefix_starts(self) -> None:
+        text = 'let x = (r"(", br#"]"#, cr"[");\nlet y = r#"open\n'
+        starts = [text.index(s) for s in ('r"(', 'br#', 'cr"', 'r#"o')]
+        with mock.patch.object(
+            RATCHET, "_raw_string_end", wraps=RATCHET._raw_string_end
+        ) as probe:
+            cleaned, ambiguous = RATCHET.neutralize_source(text)
+        self.assertEqual([call.args[1] for call in probe.call_args_list], starts)
+        self.assertTrue(ambiguous)
+        self.assertEqual(cleaned, "let x = (    ,        ,      );\nlet y =        \n")
 
     # ------------------------------------------------------------------
     # Lexical pre-pass: char / byte-char literals and the lifetime split

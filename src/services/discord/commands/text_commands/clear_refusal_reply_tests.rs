@@ -30,7 +30,7 @@ struct Rig {
     data: Data,
     shared: Arc<SharedData>,
     pool: sqlx::PgPool,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     tmux: ScriptedTmux,
     gateway: tokio::task::JoinHandle<()>,
     _root: crate::config::TestRuntimeRootGuard,

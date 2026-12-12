@@ -37,7 +37,7 @@ async fn patch(app: &Router, node: &str, body: Value) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn postgres_campaign_node_patch_preserves_full_document_and_history_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let app = app(pool.clone());
     let (status, created) = request(
@@ -112,7 +112,7 @@ async fn postgres_campaign_node_patch_preserves_full_document_and_history_pg() {
 
 #[tokio::test]
 async fn postgres_campaign_node_patch_rejects_conflicts_missing_nodes_and_invalid_dags_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let app = app(pool.clone());
     let (_, created) = request(
@@ -213,7 +213,7 @@ async fn postgres_campaign_node_patch_rejects_conflicts_missing_nodes_and_invali
 
 #[tokio::test]
 async fn postgres_campaign_node_patch_hands_off_active_auto_queue_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let app = app(pool.clone());
     assert_eq!(
@@ -246,7 +246,7 @@ async fn postgres_campaign_node_patch_rejects_future_revision_before_competing_p
         time::{Duration, timeout},
     };
 
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let regular_app = app(pool.clone());
     let mut body = document(false);
@@ -374,7 +374,7 @@ async fn campaign_node_patch_is_advertised_by_api_docs() {
 
 #[tokio::test]
 async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_pg() {
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let app = app(pool.clone());
     let (_, created) = request(
@@ -432,6 +432,60 @@ async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_
         (&node["phase"], &node["attempts"]),
         (&json!("landing_prep"), &json!(2))
     );
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_campaign_ledger_reads_rows_mixing_null_and_counted_attempts_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        "/campaigns",
+        Some(document(false)),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    sqlx::query(
+        "UPDATE campaigns SET document = jsonb_set(jsonb_set(document, '{nodes,0,attempts}', \
+         'null'), '{nodes,1}', document->'nodes'->1 || '{\"phase\":\"repair\",\"attempts\":1}') \
+         WHERE id = 'patch'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, list) = request(&app, Method::GET, "/campaigns", None, true).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let (status, read) = request(&app, Method::GET, "/campaigns/patch", None, true).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    let nodes = &read["campaign"]["nodes"];
+    assert_eq!(
+        (nodes[0].get("attempts"), &nodes[1]["attempts"]),
+        (None, &json!(1))
+    );
+    let mut revision = 1;
+    for (node, phase, index, attempts) in [
+        ("first", "repair", 0, 1),
+        ("second", "review", 1, 1),
+        ("second", "repair", 1, 2),
+    ] {
+        let (status, saved) = patch(
+            &app,
+            node,
+            json!({"expected_revision": revision, "phase": phase}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{node} {phase}: {saved}");
+        revision += 1;
+        assert_eq!(
+            saved["campaign"]["nodes"][index]["attempts"],
+            json!(attempts)
+        );
+    }
     pool.close().await;
     fixture.drop().await;
 }

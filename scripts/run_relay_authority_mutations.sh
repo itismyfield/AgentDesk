@@ -65,7 +65,7 @@ readonly CRATE_NAME
 readonly TERMINAL_HANDOFF="src/services/discord/session_relay_sink/terminal_handoff.rs"
 readonly SESSION_RELAY_SINK="src/services/discord/session_relay_sink.rs"
 # Both S4 fence mutations target the engine-owned lease critical section.
-readonly WATCHER_FENCES="src/services/engine_runtime/relay_state.rs"
+readonly WATCHER_FENCES="src/services/discord/health/relay_state.rs"
 readonly DESTRUCTIVE_CANCEL_GATE="src/services/discord/destructive_cancel_gate.rs"
 # The path filter selects these sources plus their judges and fixture owners. Other authority paths, e.g. rowless soft-terminal
 # delivery (its mutants die per PR in named target t5-c1), are listed with guard and reason in authority_surface of the targets json.

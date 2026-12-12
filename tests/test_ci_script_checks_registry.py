@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.ci.script_check_registry import CHECKS_DIR, RUNNER, check_files
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SHARED_SOURCES = (Path("scripts/ci/script_check_timing.sh"), Path("scripts/ci/script_check_inputs.py"))
+REGISTRATION = re.compile(r'if run_check ([a-z][a-z0-9]*) "([^"$`\\]*)"; then')
+SPLIT_INVENTORY = (
+    ('guards', 'shellcheck scripts'),
+    ('guards', 'User feature map static check'),
+    ('guards', 'Rust dependency advisories'),
+    ('guards', 'Isolated instance declaration tests'),
+    ('guards', 'Claude login binding tests'),
+    ('guards', 'MCP credential watch scope'),
+    ('cargo', 'Isolated instance credential binary tests'),
+    ('guards', 'PG audit guard'),
+    ('guards', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
+    ('guards', 'Test wait cap source check'),
+    ('guards', 'CI setup-node reads .nvmrc'),
+    ('guards', 'Postgres migration checksum guard'),
+    ('guards', 'message_outbox validated-insert guard (#4424)'),
+    ('guards', 'Directory fsync single-path guard'),
+    ('guards', 'TUI output shadow write-zero census'),
+    ('guards', 'hrot transition sender surface'),
+    ('guards', 'Alert dedupe/authority/routing wiring contract (#4448/#4449)'),
+    ('guards', 'State/lint hardening guard'),
+    ('guards', 'Policy DB capability manifest guard (#3734)'),
+    ('census', 'Destructive call-site per-file ratchet (#5071 T3-A4)'),
+    ('guards', 'Reachability row-independence + change-surface gate (#5071 T4-B1)'),
+    ('guards', 'Reachability judgment-authority source lint'),
+    ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
+    ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
+    ('guards', 'Crate split equivalence check tests'),
+    ('guards', 'await_holding_lock ratchet guard'),
+    ('guards', 'DeliveryJournal raw-writer allowlist'),
+    ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
+    ('guards', 'Input thread mapping census'),
+    ('census', 'Dependency crate test-only cfg ratchet'),
+    ('census', 'TUI O writer census: Legacy send sites and cutover gates'),
+    ('guards', 'Config snapshot disk-reader zero guard'),
+    ('census', 'Dormant boot retirement census'),
+    ('guards', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
+    ('guards', 'Run-owner raw owner-write allowlist'),
+    ('guards', 'Comment-only change checker self-tests'),
+    ('guards', 'Hotfile LOC ratchet guard (#3565)'),
+    ('guards', 'Dead-code suppression ratchet'),
+    ('guards', 'Const bool switch ratchet'),
+    ('guards', 'Environment bool single parser'),
+    ('guards', 'Discord log field-key drift guard (#4218)'),
+    ('guards', 'Inflight blind-save ratchet guard (#4259)'),
+    ('guards', 'CI runner hardening guard'),
+    ('guards', 'PR infrastructure failure rerun classifier (#4392/#5207)'),
+    ('guards', 'Lib test build and clippy swap + memory probe contract'),
+    ('guards', 'CI timeout wrapper tests (#4413)'),
+    ('guards', 'Relay-authority fixed mutation gate (#5071)'),
+    ('guards', 'Relay-authority mutation wiring digest (#5997)'),
+    ('guards', 'Relay recovery targeted-lane wiring contract (#4423)'),
+    ('e2e', 'TUI relay e2e harness unit tests (#5065/#5997)'),
+    ('guards', 'Relay-authority named-target floor contract (#5071)'),
+    ('contracts', 'User feature map source contract'),
+    ('contracts', 'User feature map generation contract'),
+    ('contracts2', 'Fast compile check PR/main/nightly split contract (#4747)'),
+    ('contracts', 'Script checks shard ownership + result mirror contract'),
+    ('contracts', 'Union list merge guard and required CI contract'),
+    ('contracts', 'Script checks input selection contract'),
+    ('contracts', 'Statechart index source contract'),
+    ('contracts', 'Statechart index generator tests'),
+    ('contracts', 'Giant deadline warning reporter contract'),
+    ('contracts', 'Nested libtest declarations'),
+    ('contracts', 'Unfiltered cargo test in main, nightly and Windows warm'),
+    ('cargo', 'Shared lib test artifact and PG15 lane gate'),
+    ('contracts', 'Rust test source wiring and PG classification'),
+    ('contracts', 'D4-B acceptance manifest (#5340)'),
+    ('contracts', 'New production file comment-ratio gate'),
+    ('contracts', 'Process-global Mutex<()> poison-recovery gate (#5185)'),
+    ('contracts', 'Test ROOT file-reference policy'),
+    ('contracts', 'Scheduled-message PG path-filter wiring contract'),
+    ('contracts', 'High-risk recovery path-filter selection contract (#5232)'),
+    ('contracts', 'Scratch file guard'),
+    ('contracts', 'Path integrity check'),
+    ('contracts', 'Portable deployable path lint'),
+    ('contracts', 'Legacy restart replay activation validator (#5925)'),
+    ('contracts', 'PG tunnel supervisor tests'),
+    ('contracts', 'Session anchor CLI tests'),
+    ('contracts2', 'Build token serialization tests (#5663)'),
+    ('contracts', 'Build token fairness tests (#5968)'),
+    ('cargo', 'vistool end-to-end on a cargo fixture'),
+    ('cargo', 'Release Cargo witness cache parity'),
+    ('cargo', 'Generate inventory docs (refresh workspace; gate source-of-truth invariants, #3036)'),
+    ('cargo', 'Generate env + CLI reference docs (README source-of-truth tables)'),
+    ('cargo', 'Inventory prod/test split regression tests (#4394)'),
+    ('contracts', 'Structural Clippy allow occurrence ratchet (#4519)'),
+    ('contracts', 'API docs coverage gate (#3719)'),
+    ('cargo', 'Contract symbol-ref doc<->code sync gate (#4268)'),
+    ('cargo', 'Agent maintenance freshness gate (warn, #1432; targeted hard gates)'),
+    ('contracts', 'Repository source shell contracts'),
+    ('contracts3', 'Shell test suites (tests/*.sh)'),
+    ('cargo', 'Agent maintenance freshness tests'),
+    ('cargo', 'Maintainability audit tests'),
+    ('guards', 'Low-level accessor ratchet tests'),
+    ('guards', 'Repeated condition advisory tests'),
+    ('cargo', 'Maintainability audit'),
+    ('contracts', 'Landing regeneration contracts'),
+)
+
+
+def clean_env() -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("SCRIPT_CHECK_")}
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    return env
+
+
+def run_runner(root: Path, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(root / RUNNER), *args], cwd=root, env={**clean_env(), **extra},
+                          capture_output=True, text=True, timeout=120)
+
+
+def listed(root: Path) -> list[tuple[str, str]]:
+    done = run_runner(root, SCRIPT_CHECK_LIST="1")
+    if done.returncode:
+        raise AssertionError(done.stdout + done.stderr)
+    return [tuple(line.split("\t", 1)) for line in done.stdout.splitlines()]
+
+
+def registration(path: Path) -> tuple[str, str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    opened = [match.groups() for line in lines if (match := REGISTRATION.fullmatch(line))]
+    if len(opened) != 1 or not REGISTRATION.fullmatch(lines[0]) or lines[-1] != "fi":
+        raise AssertionError(f"{path.name} must hold exactly one run_check block")
+    return opened[0]
+
+
+def runner_root(root: Path) -> Path:
+    for relative in (RUNNER, *SHARED_SOURCES):
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, root / relative)
+    (root / CHECKS_DIR).mkdir()
+    return root / CHECKS_DIR
+
+
+def ran(done: subprocess.CompletedProcess[str]) -> list[str]:
+    if done.returncode:
+        raise AssertionError(done.stdout + done.stderr)
+    return [line for line in done.stdout.splitlines() if line.startswith("ran ")]
+
+
+class ScriptCheckRegistry(unittest.TestCase):
+    def test_split_inventory_keeps_every_check_in_shard_order(self) -> None:
+        current = iter(listed(ROOT))
+        missing = [row for row in SPLIT_INVENTORY if row not in current]
+        self.assertEqual(missing, [])
+
+    def test_each_file_registers_one_unique_check_in_file_name_order(self) -> None:
+        rows = [registration(path) for path in check_files(ROOT)]
+        titles = [title for _, title in rows]
+        self.assertEqual(sorted(title for title in set(titles) if titles.count(title) > 1), [])
+        self.assertEqual(listed(ROOT), rows)
+
+    def test_adding_a_check_is_one_new_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-registry-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            self.assertNotEqual(run_runner(root, SCRIPT_CHECK_LIST="1").returncode, 0)
+            for name, shard, title in (("0010-first.sh", "guards", "fixture first"),
+                                       ("0030-other.sh", "census", "fixture other"),
+                                       ("0020-added.sh", "guards", "fixture added")):
+                (checks / name).write_text(f'if run_check {shard} "{title}"; then\necho "ran {title}"\nfi\n')
+            self.assertEqual((root / RUNNER).read_bytes(), (ROOT / RUNNER).read_bytes())
+            self.assertEqual(listed(root), [("guards", "fixture first"), ("guards", "fixture added"),
+                                            ("census", "fixture other")])
+            done = run_runner(root, "--shard", "guards")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual([line for line in done.stdout.splitlines() if line.startswith("ran ")],
+                             ["ran fixture first", "ran fixture added"])
+            timed = [line.split("\t")[4] for line in done.stdout.splitlines()
+                     if line.startswith("SCRIPT_CHECK_TIME\t")]
+            self.assertEqual(timed, ["fixture first", "fixture added"])
+            (checks / "0040-fail.sh").write_text('if run_check guards "fixture fail"; then\n( exit 3 )\nfi\n')
+            failed = run_runner(root, "--shard", "guards")
+            self.assertEqual(failed.returncode, 3, failed.stderr)
+            self.assertIn("::error title=fixture fail::FAIL: fixture fail", failed.stdout.splitlines())
+            self.assertIn("SCRIPT_CHECK_TIME\tguards\tfail rc=3\t", failed.stdout)
+            (checks / "0040-fail.sh").unlink()
+            (checks / "0005-stray.sh").write_text('echo "stray fixture"\n')
+            for shard in ("guards", "census"):
+                with self.subTest(shard=shard):
+                    stray = run_runner(root, "--shard", shard)
+                    self.assertNotEqual(stray.returncode, 0)
+                    self.assertIn("runs outside a run_check block", stray.stderr)
+                    self.assertNotIn("stray fixture", stray.stdout)
+
+    def test_adding_a_self_test_is_one_new_file(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-self-test-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            (checks / "0010-source.sh").write_text('if run_check guards "fixture source"; then\necho "ran source"\nfi\n')
+            (checks / "0020-self.sh").write_text('if run_check guards "fixture self-test"; then\n'
+                                                 '# self-test-inputs: fixture/inputs/** @script-tests\n'
+                                                 'echo "ran self-test"\nfi\n')
+            for relative in (RUNNER, *SHARED_SOURCES):
+                self.assertEqual((root / relative).read_bytes(), (ROOT / relative).read_bytes())
+
+            def pull_request(*paths: str) -> dict[str, str]:
+                return {"GITHUB_EVENT_NAME": "pull_request", "SCRIPT_CHECK_CHANGES_RESULT": "success",
+                        "SCRIPT_CHECK_CHANGED_FILES": json.dumps(list(paths))}
+
+            unrelated = run_runner(root, "--shard", "guards", **pull_request("src/unrelated.rs"))
+            self.assertEqual(ran(unrelated), ["ran source"])
+            self.assertIn("skipped: 입력 변경 없음 (", unrelated.stdout)
+            for changed in ("fixture/inputs/nested/a.py", "scripts/helper.py"):
+                with self.subTest(changed=changed):
+                    selected = run_runner(root, "--shard", "guards", **pull_request(changed))
+                    self.assertEqual(ran(selected), ["ran source", "ran self-test"])
+            nightly = run_runner(root, "--shard", "guards", GITHUB_EVENT_NAME="schedule",
+                                 SCRIPT_CHECK_SELF_TESTS_ONLY="1")
+            self.assertEqual(ran(nightly), ["ran self-test"])
+
+
+if __name__ == "__main__":
+    unittest.main()

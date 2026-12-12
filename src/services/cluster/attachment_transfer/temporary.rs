@@ -14,7 +14,7 @@ pub(super) struct Directory {
     directory: tempfile::TempDir,
 }
 
-fn root() -> std::io::Result<PathBuf> {
+pub(super) fn root() -> std::io::Result<PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
     {
         static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
