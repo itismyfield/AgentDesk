@@ -97,7 +97,7 @@ pub(in crate::services::discord::router::message_handler) fn run_persistent_thre
             let prompt = format!("{INPUT}: persistent run {n}");
             let routine = store.attach_routine(NewRoutine {
                 name: format!("Nightly thread report {n}"),
-                script_ref: "settlement.js".into(),
+                script_ref: Some("settlement.js".into()),
                 agent_id: Some("busy-entry".into()),
                 fallback_agent_id: None,
                 max_retries: Some(0),

@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use std::{future::Future, io::Write, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 use axum::{
@@ -7,7 +8,7 @@ use axum::{
 };
 
 use super::{AppState, reconcile_stale_turn};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::discord::host_teardown_fixture_test_host as host_runtime;
 use crate::services::discord::host_teardown_gate::test_support as host;
@@ -61,15 +62,58 @@ fn install_tmux_probe(body: &str) -> (tempfile::TempDir, crate::config::TestEnvV
 
 #[test]
 fn session_output_reads_bound_herdr_execution_pg() {
+    check_bound_herdr_output(OutputOwnerCase::Assigned);
+}
+
+#[test]
+fn session_output_reads_bound_herdr_execution_with_cluster_disabled_pg() {
+    const CHILD: &str = "ADK_TEST_STANDALONE_HERDR_OUTPUT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        check_bound_herdr_output(OutputOwnerCase::Standalone);
+        return;
+    }
+    let test_thread = std::thread::current();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            test_thread.name().unwrap(),
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn session_output_reads_bound_herdr_execution_with_null_instance_id_pg() {
+    check_bound_herdr_output(OutputOwnerCase::UnassignedRow);
+}
+
+enum OutputOwnerCase {
+    Assigned,
+    Standalone,
+    UnassignedRow,
+}
+
+fn check_bound_herdr_output(owner_case: OutputOwnerCase) {
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, header};
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
+    use crate::config::session_hosts::{self, EndpointConfig, EndpointMode};
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::db::dispatched_sessions::hosted_execution::test_support::{
         TOKEN, location, owner, record, wire,
     };
+    use crate::services::cluster::node_registry;
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, KEY, NODE, PANE, SESSION,
     };
@@ -94,8 +138,41 @@ fn session_output_reads_bound_herdr_execution_pg() {
     runtime.block_on(async {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate_with_max_connections(4).await;
+        let mut state = pg_route_state(pool.clone(), Some("output-fixture-token"));
+        let config = Arc::make_mut(&mut state.config);
+        config.cluster.enabled = !matches!(owner_case, OutputOwnerCase::Standalone);
+        config.cluster.instance_id = Some(NODE.into());
+        config.session_hosts.herdr.endpoints.insert(
+            KEY.into(),
+            EndpointConfig {
+                mode: EndpointMode::LegacyDedicated,
+                execution_node: NODE.into(),
+                socket_path: rig.socket().to_owned(),
+                herdr_home: rig.socket().parent().unwrap().to_owned(),
+                herdr_session: SESSION.into(),
+            },
+        );
+        let _boot_hosts = session_hosts::force_config_for_test(config);
+        let instance_id = if config.cluster.enabled {
+            node_registry::resolve_instance_id(&config.cluster)
+        } else {
+            let cluster = node_registry::bootstrap(
+                config,
+                Some(pool.clone()),
+                crate::services::dispatches::cluster_hooks::HOOKS,
+            )
+            .await;
+            assert_eq!(cluster.instance_id(), "single-node");
+            cluster.instance_id().to_owned()
+        };
+        state.cluster_instance_id = Some(instance_id);
+        let row_instance_id = match owner_case {
+            OutputOwnerCase::UnassignedRow => None,
+            _ => state.cluster_instance_id.as_deref(),
+        };
+
         let mut owner = owner("88401234");
-        owner.owner_node = NODE.into();
+        owner.owner_node = session_hosts::local_node().unwrap();
         owner.runtime_root = runtime_root.path().display().to_string();
         let mut execution = record(&owner, NONCE, HostedState::Bound);
         let mut pane = location(PANE);
@@ -114,14 +191,12 @@ fn session_output_reads_bound_herdr_execution_pg() {
         .bind(key)
         .bind(TOKEN)
         .bind(&owner.channel_id)
-        .bind(NODE)
+        .bind(row_instance_id)
         .bind(wire(&execution))
         .fetch_one(&pool)
         .await
         .unwrap();
 
-        let mut state = pg_route_state(pool.clone(), Some("output-fixture-token"));
-        state.cluster_instance_id = Some(NODE.into());
         let app = axum::Router::new().nest(
             "/api",
             crate::server::routes::compose_api_router(state.clone()).with_state(state),
@@ -157,6 +232,18 @@ fn session_output_reads_bound_herdr_execution_pg() {
         };
         rig.show_panes(&[PANE, "w1-2"]);
         rig.run_provider(&rig.context(NONCE), false);
+        if !matches!(owner_case, OutputOwnerCase::Assigned) {
+            rig.answer("pane.read", reply(PANE, MARKER));
+            let (status, body) = request("output", Some(AUTH), None).await;
+            drop(app);
+            pool.close().await;
+            db.drop().await;
+            assert_eq!(status, StatusCode::OK, "protected hosted output: {body}");
+            assert_eq!(body["backend"], "herdr");
+            assert_eq!(body["recent_output"], MARKER);
+            return;
+        }
+
         rig.answer(
             "pane.read",
             reply(PANE, &format!("{}{MARKER}", "한".repeat(90_000))),
@@ -426,7 +513,7 @@ async fn idle_kill_route_case(
         .await
         .unwrap();
         for n in 1..=65 {
-            let marker = crate::services::tmux_common::session_temp_path(
+            let marker = session_host::session_temp_path(
                 &format!("AgentDesk-codex-marker-{n}"),
                 "host_kind",
             );
@@ -717,7 +804,7 @@ async fn kill_tmux_route_checks_the_host_before_any_probe_or_write_pg() {
         .await
         .unwrap();
     }
-    let marker = crate::services::tmux_common::session_temp_path(&tmux("traced"), "host_kind");
+    let marker = session_host::session_temp_path(&tmux("traced"), "host_kind");
     std::fs::write(marker, "herdr").unwrap();
     sqlx::query(
         "INSERT INTO session_key_aliases (session_key, session_id)
@@ -728,7 +815,7 @@ async fn kill_tmux_route_checks_the_host_before_any_probe_or_write_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let marker = |n| crate::services::tmux_common::session_temp_path(&tmux(n), "host_kind");
+    let marker = |n| session_host::session_temp_path(&tmux(n), "host_kind");
     std::fs::write(marker("old-locator"), "herdr").unwrap();
     std::fs::write(marker("process"), "process").unwrap();
     std::fs::create_dir(marker("unreadable-marker")).unwrap();
@@ -1069,7 +1156,7 @@ async fn seed_host_row(
         "json-null" => Some(serde_json::Value::Null),
         _ => None,
     };
-    let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
+    let marker = session_host::session_temp_path(name, "host_kind");
     match host {
         "herdr" | "zellij" => std::fs::write(marker, host).unwrap(),
         "marker-dir" => std::fs::create_dir_all(marker).unwrap(),
@@ -1260,7 +1347,7 @@ async fn assert_row_keyed_force_kill_order(pool: &sqlx::PgPool) {
     let inflight = host::inflight_needing_backfill(channel);
     let other_inflight = host::inflight_needing_backfill(other);
 
-    let marker = crate::services::tmux_common::session_temp_path(name, "generation");
+    let marker = session_host::session_temp_path(name, "generation");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "wrapper generation").unwrap();
     let generation =
@@ -1765,7 +1852,7 @@ async fn routine_teardown_kept_by_the_host_guard_disconnects_nothing_pg() {
                     agent_id: Some("r-agent".to_string()),
                     fallback_agent_id: None,
                     max_retries: 0,
-                    script_ref: "script".to_string(),
+                    script_ref: Some("script".to_string()),
                     name: "Routine".to_string(),
                     status: "enabled".to_string(),
                     execution_strategy: strategy.to_string(),
@@ -2099,7 +2186,7 @@ async fn routine_teardown_of_a_thread_running_another_session_disconnects_nothin
                     agent_id: Some("r-agent".to_string()),
                     fallback_agent_id: None,
                     max_retries: 0,
-                    script_ref: "script".to_string(),
+                    script_ref: Some("script".to_string()),
                     name: "Routine".to_string(),
                     status: "enabled".to_string(),
                     execution_strategy: strategy.to_string(),

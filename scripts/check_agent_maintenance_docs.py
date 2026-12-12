@@ -162,40 +162,29 @@ def rel_posix(path: Path, repo_root: Path) -> str:
         return path.as_posix()
 
 
-def parse_last_refreshed(text: str) -> LastRefreshed | None:
+def _scan_last_refreshed(text: str) -> tuple[LastRefreshed | None, list[int]]:
+    skipped_lines: list[int] = []
     lines = text.splitlines()[:HEADER_SCAN_LINE_LIMIT]
     for line_no, line in enumerate(lines, start=1):
-        match = LAST_REFRESHED_RE.match(line.strip())
+        stripped = line.strip()
+        match = LAST_REFRESHED_RE.match(stripped)
         if match is None:
+            if LAST_REFRESHED_PREFIX_RE.match(stripped) is not None:
+                skipped_lines.append(line_no)
             continue
         try:
             refreshed_on = dt.date.fromisoformat(match.group("date"))
         except ValueError:
-            return None
+            break
         commit = match.group("commit")
         anchor = commit or match.group("manual_anchor") or match.group("issue_anchor") or ""
-        return LastRefreshed(refreshed_on, commit, anchor.strip(), line_no)
-    return None
+        return LastRefreshed(refreshed_on, commit, anchor.strip(), line_no), skipped_lines
+    return None, []
 
 
-def find_skipped_last_refreshed_lines(
-    text: str, authoritative_line: int
-) -> list[int]:
-    """Return malformed header candidates skipped before the first valid header.
-
-    This deliberately shares the parser's bounded top-matter window and only
-    diagnoses blockquote lines that start with ``Last refreshed:``. Candidates
-    after the authoritative match remain historical prose, and a document with
-    no valid match is handled by the existing missing-header finding.
-    """
-
-    lines = text.splitlines()[:HEADER_SCAN_LINE_LIMIT]
-    return [
-        line_no
-        for line_no, line in enumerate(lines[: authoritative_line - 1], start=1)
-        if LAST_REFRESHED_PREFIX_RE.match(line.strip()) is not None
-        and LAST_REFRESHED_RE.match(line.strip()) is None
-    ]
+def parse_last_refreshed(text: str) -> LastRefreshed | None:
+    parsed, _ = _scan_last_refreshed(text)
+    return parsed
 
 
 def check_doc_headers(
@@ -210,8 +199,7 @@ def check_doc_headers(
             )
             continue
 
-        text = path.read_text(encoding="utf-8")
-        parsed = parse_last_refreshed(text)
+        parsed, skipped_lines = _scan_last_refreshed(path.read_text(encoding="utf-8"))
         if parsed is None:
             findings.append(
                 Finding(
@@ -226,7 +214,7 @@ def check_doc_headers(
             )
             continue
 
-        for line_no in find_skipped_last_refreshed_lines(text, parsed.line):
+        for line_no in skipped_lines:
             findings.append(
                 Finding(
                     "error",

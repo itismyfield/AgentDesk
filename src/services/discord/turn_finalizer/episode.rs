@@ -936,6 +936,7 @@ mod host_terminated_tests {
         let snapshot = super::super::cleanup::SyntheticClaimSnapshot {
             recovery_actor: None,
             user_msg_id: 42,
+            completed_input_generation: None,
             turn_nonce: None,
             turn_source_external: false,
             relay_owner_watcher: false,

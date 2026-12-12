@@ -50,6 +50,13 @@ impl AgyAcpConfig {
 /// Set once per boot: a config reload never moves running sessions between paths.
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
 
+const ACP_ARGS: [&str; 4] = [
+    "acp",
+    "--dangerously-skip-permissions",
+    "--app-data-dir",
+    "antigravity-acp",
+];
+
 pub fn install(config: &crate::config::Config) {
     ENABLED.store(config.agy_acp.enabled, Ordering::Relaxed);
 }
@@ -124,7 +131,7 @@ fn actor_for(destination: u64) -> actor::Handle {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .entry(destination)
-        .or_insert_with(|| actor::spawn(state_dir(destination), actor::DEADLINES))
+        .or_insert_with(|| actor::spawn(state_dir(destination), actor::CANCEL_GRACE))
         .clone()
 }
 
@@ -153,16 +160,10 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
         std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;
         env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
     }
-    let args = [
-        "acp",
-        "--dangerously-skip-permissions",
-        "--app-data-dir",
-        "antigravity-acp",
-    ];
     Ok(Launch {
         program: program.into(),
         resolution: Some(resolution),
-        args: args.map(str::to_owned).to_vec(),
+        args: ACP_ARGS.map(str::to_owned).to_vec(),
         cwd: request.working_directory.clone(),
         env,
         unset_env: crate::services::provider_auth_profile::overlay_unset_keys(
@@ -220,6 +221,7 @@ while IFS= read -r line; do
     ) & ;;
   *'"method":"session/prompt"'*) case "$mode" in
     eof) exit 0 ;;
+    delayed) sleep 3; chunk hello; stop "$id" end_turn ;;
     hang|cancel) held=$id ;;
     deaf) exec sleep 1000 ;;
     group|gcancel) sleep 1000 & echo $! > "$log.grandchild"; held=$id ;;

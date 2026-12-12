@@ -9,8 +9,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hos
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::{SharedData, inflight, org_schema, runtime_store};
 use crate::services::platform::tmux::session_inventory::{Observation, observe_inventory};
-use crate::services::tmux_common;
-use crate::services::tui_o::writer::binding::ChannelBindingLog;
+use crate::services::{session_host, tmux_common, tui_o::writer::binding::ChannelBindingLog};
 use poise::serenity_prelude::ChannelId;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -21,8 +20,8 @@ pub struct LocalTrace {
     pub process: Option<u32>,
 }
 pub fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
-    let legacy = std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, extension));
-    match (tmux_common::persistent_sessions_dir(), legacy.file_name()) {
+    let legacy = std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
+    match (session_host::persistent_sessions_dir(), legacy.file_name()) {
         (Some(dir), Some(filename)) => dir.join(filename),
         _ => legacy,
     }
@@ -32,7 +31,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
         let extension = tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT;
         let canonical = marker_path(name, extension);
         let legacy =
-            std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, extension));
+            std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
         let read = std::fs::read_to_string(&canonical).or_else(|error| {
             if error.kind() == std::io::ErrorKind::NotFound && canonical != legacy {
                 std::fs::read_to_string(&legacy)
@@ -120,7 +119,7 @@ pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
     if let Some(config) = config {
         for agent in &config.agents {
             for (key, channel) in agent.channels.iter() {
-                if crate::services::provider::intern_provider_id(key).is_none() {
+                if !crate::config::retired_providers::binding_runs(key, channel) {
                     continue;
                 }
                 let Some(id) = channel.channel_id().and_then(|id| id.parse::<u64>().ok()) else {
@@ -382,7 +381,8 @@ impl Snapshot {
         .await;
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
             && files.binding_only()
-            && local_registration(&config, channel.get(), registration, provider)
+            && registered_tui(&config, registration, provider)
+            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
         } else {
@@ -491,6 +491,7 @@ impl Snapshot {
             epoch,
             &names,
             before.ports.clone(),
+            channel.get(),
         )
         .await?;
         before.owners = first.effective_owners(channel.get());
@@ -502,9 +503,15 @@ impl Snapshot {
             before.db_digest = publication::query_unbound_db_digest(pool).await.ok();
         }
         let mut after = Self::collect(shared, provider, channel, ports).await?;
-        let next =
-            ownership::OwnerInputs::collect(shared, membership, epoch, &names, after.ports.clone())
-                .await?;
+        let next = ownership::OwnerInputs::collect(
+            shared,
+            membership,
+            epoch,
+            &names,
+            after.ports.clone(),
+            channel.get(),
+        )
+        .await?;
         after.owners = next.effective_owners(channel.get());
         after.ownership = Some(next);
         Ok((before, inventory, after))
@@ -627,10 +634,9 @@ impl Snapshot {
         if matches!(verdict, Verdict::Absent(_))
             && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
             && !self.ownership.as_ref().is_some_and(|owners| {
-                self.files
-                    .candidates
-                    .as_ref()
-                    .is_ok_and(|c| owners.nonces_valid(c.names.iter().map(|c| c.name.as_str())))
+                self.files.candidates.as_ref().is_ok_and(|c| {
+                    owners.recovery_reads_valid(c.names.iter().map(|c| c.name.as_str()))
+                })
             })
         {
             Verdict::Hold("probe_failed")

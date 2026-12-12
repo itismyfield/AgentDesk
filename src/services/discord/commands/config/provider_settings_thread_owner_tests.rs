@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support::record};
-use crate::services::platform::tmux::SessionPresence;
+use crate::services::session_host::SessionPresence;
 use crate::services::session_host::host_decision::force_presence_for_test;
 use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
@@ -13,7 +13,7 @@ const TMUX: &str = "AgentDesk-claude-s1b-owner";
 #[tokio::test(flavor = "current_thread")]
 async fn a_threads_settings_owner_follows_its_own_execution_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

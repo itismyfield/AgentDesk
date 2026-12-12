@@ -480,7 +480,7 @@ mod tests {
                 launch_herdr_session, launch_herdr_session_as,
             };
             let _root = crate::config::TestRuntimeRootGuard::new();
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,

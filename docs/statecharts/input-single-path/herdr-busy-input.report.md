@@ -96,7 +96,7 @@ export JAVA=/opt/homebrew/opt/openjdk/bin/java
 
 Raw wrapper/TLC logs: `/Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-out-checked/<suffix>/` (`tlc.out`, rule-specific output, generated `report.md`). `run-results.json` records every cfg exit. Preliminary directories `sc-out`/`sc-out-final` are superseded by `sc-out-checked`; an early interrupted exploratory runner was stopped and left no process.
 
-`docs/statecharts/expected.tsv` receives exactly 22 new rows for this model; no existing row/rule/threshold changes. New rows were generated from the cfg filename list and observed invariant/property violations, then checked with `scripts/ci/statecharts_tlc.py` using an isolated root containing byte-identical copies of these 22 configs and model. The isolated root keeps this design-only check from running the whole repository model suite. Checker: exit 0, 22/22 cfg matched, 86 actual TLC runs plus 22 applied-fairness prechecks, 161.1 seconds. Result is recorded in the lane's `logs/tlc-ci-check.log`. Wrapper raw TLC output has 32 `.out` files across 22 cfg directories. Model/config/view/jar SHA256 values and selected environment are in `logs/state-model-sha256.json` (Java Homebrew OpenJDK 27.0.1.0.3; PG/cargo not run).
+`docs/statecharts/expected.tsv` (removed) receives exactly 22 new rows for this model; no existing row/rule/threshold changes. New rows were generated from the cfg filename list and observed invariant/property violations, then checked with `scripts/ci/statecharts_tlc.py` using an isolated root containing byte-identical copies of these 22 configs and model. The isolated root keeps this design-only check from running the whole repository model suite. Checker: exit 0, 22/22 cfg matched, 86 actual TLC runs plus 22 applied-fairness prechecks, 161.1 seconds. Result is recorded in the lane's `logs/tlc-ci-check.log`. Wrapper raw TLC output has 32 `.out` files across 22 cfg directories. Model/config/view/jar SHA256 values and selected environment are in `logs/state-model-sha256.json` (Java Homebrew OpenJDK 27.0.1.0.3; PG/cargo not run).
 
 
 Plain checker command (the isolated root contains the exact new manifest rows and byte-identical model/config copies):
@@ -163,3 +163,29 @@ python3 /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8114/logs/sc-impl
 | `HerdrBusyInput.tla` + 30 cfg (31파일) | `ce57f3325b0df4863152203b9ea028d8f2131cc4`의 바이트 및 `logs/sc-impl1/final-hashes-and-counts.json`의 SHA256와 31/31 일치 | TLA/cfg 변경 0, TLC 재실행 0. 이전 30cfg·119 TLC/fairness30 증거를 그대로 보존 |
 
 Slice1은 기존 owner Busy route/IO를 같은 operation으로 옮기는 동작 보존 조각이며 source/identity/reobserve·early/late 신규 승인은 Slice2다. 새 상태·전이를 도입하지 않았으므로 모델의 최초 code baseline `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`와 P2 입력 baseline `6e9bf145ce5f649bda77a9ffd6c071d54cc9b254` 표시는 바꾸지 않는다. 현재 구현 head의 Rust 검증을 수행했다는 뜻이 아니며, 재사용 범위는 바이트가 같은 TLA/cfg 증거뿐이다. 해시 원문은 `logs/model-impl2-hashes.json`, 담당 결과와 읽은 공식 검증 명령은 `logs/model-impl2.md`에 있다.
+
+## #8081 — wrapped busy chrome no longer gates the HTTP/queued-head Herdr effect
+
+`Mutant = "WrappedChromeGate"` is the pre-fix judge: after the entry point resolved a busy transcript turn and the Bound Herdr pane, `inject/herdr.rs::judge` also required the screen's busy chrome. A narrow pane wraps the spinner/interrupt chrome so that check fails and every retry is held.
+
+| Transition | Code (`file:line`) | Before (`WrappedChromeGate`) | After (`None`) |
+|---|---|---|---|
+| HTTP entry `Drive` | `health/turn_deliver.rs:510` → `turn_deliver/inject.rs:408` (transcript busy), `:425` (Bound pane) | held | `may` |
+| Queued-head entry `Drive` | `queue_io/queued_head_inject.rs:82` → `inject/queued_provider.rs:51,71` → `inject.rs:841` | held | `may` |
+| Current execution (`target = generation`) | `inject/queued_support.rs:61` | unchanged | unchanged |
+| Modal / draft (`blocked`) | `inject/herdr.rs:160,163-166` | unchanged | unchanged |
+| Live turn under the composer lock | `inject/herdr.rs:171` (transcript only) | screen and transcript | transcript |
+| `Effect` / `NativeProof` / unknown result | `inject/herdr.rs:98,118,138` | unchanged | unchanged |
+
+TLC 1.7.4, model before → after this change:
+
+| cfg | before | after |
+|---|---|---|
+| `HerdrBusyInputWrappedChromeBefore` | no error, 5 states (mutant not modeled) | `HealthyBusyEventuallyInjected` violated, 3 states (expected) |
+| `HerdrBusyInputWrappedChromeFixed` | no error, 5 states | no error, 5 states |
+| `HerdrBusyInputBlocked` / `BlockedBefore` | no error, 3 / 3 states | no error, 3 / 3 states |
+| `HerdrBusyInputRebindTarget` | `NoForeignTarget` violated (expected) | `NoForeignTarget` violated (expected) |
+| `HerdrBusyInputReplayUnknown` | `InputAtMostOnce` violated (expected) | `InputAtMostOnce` violated (expected) |
+| `HerdrBusyInputFixed` / `Cleared` / `RestartMay` / `RestartSent` / `Replace` | no error | no error |
+
+Rust proof: `herdr_busy_input_reaches_a_narrow_pane_whose_busy_chrome_wrapped_pg` (`inject/herdr_tests.rs`).
