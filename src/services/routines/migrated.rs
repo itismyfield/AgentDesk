@@ -728,6 +728,7 @@ mod tests {
         migrated_launchd_required_connector_validation_blocks_missing_connector,
         migrated_launchd_required_connector_validation_accepts_ready_connector,
         migrated_launchd_required_connector_validation_uses_zprofile_skill_root,
+        migrated_launchd_required_paths_honor_workspace_root,
     ];
 
     fn check_teardown(index: usize, present: bool) {
@@ -820,6 +821,40 @@ mod tests {
     #[test]
     fn zprofile_connector_restores_env_after_panic_absent() {
         check_panic(3, false);
+    }
+
+    #[test]
+    fn workspace_root_restores_env_after_panic_present() {
+        check_panic(4, true);
+    }
+
+    #[test]
+    fn workspace_root_restores_env_after_panic_absent() {
+        check_panic(4, false);
+    }
+
+    #[test]
+    fn migrated_launchd_required_paths_honor_workspace_root() {
+        let _lock = env_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("project");
+        unsafe { std::env::set_var("AGENTDESK_WORKSPACE_ROOT", temp.path()) };
+        crate::config::test_env::panic_probe::checkpoint_changes(&[(
+            "AGENTDESK_WORKSPACE_ROOT",
+            Some(temp.path().as_os_str()),
+        )]);
+        let metadata = json!({
+            "migrated_launchd": {
+                "required_paths": [{"path": "$AGENTDESK_WORKSPACE_ROOT/project", "kind": "dir"}]
+            }
+        });
+        let script = "migrated-launchd/operator-task.js";
+        let error = validate_migrated_launchd_required_paths(script, Some(&metadata), None)
+            .expect_err("missing declared workspace directory must block validation");
+        assert_eq!(error.status(), StatusCode::CONFLICT);
+        std::fs::create_dir(&dir).unwrap();
+        validate_migrated_launchd_required_paths(script, Some(&metadata), None)
+            .expect("declared directory under the workspace root should pass");
     }
 
     fn enter_repo_root() {

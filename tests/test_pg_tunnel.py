@@ -8,6 +8,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -499,10 +500,26 @@ class DeploymentWiringTests(unittest.TestCase):
         )
 
     def test_wrapper_is_registered_for_portable_path_lint(self):
-        checker = (REPO_ROOT / "scripts/check-portable-paths.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn('"scripts/pg_tunnel.sh"', checker)
+        checker = REPO_ROOT / "scripts/check-portable-paths.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrapper_rel = WRAPPER.relative_to(REPO_ROOT)
+            wrapper = root / wrapper_rel
+            wrapper.parent.mkdir()
+            (root / "skills").mkdir()
+            (root / "skills/SKILL.md").write_text("Portable fixture\n", encoding="utf-8")
+            source = WRAPPER.read_text(encoding="utf-8")
+            wrapper.write_text(source, encoding="utf-8")
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            subprocess.run(["git", "-C", tmp, "add", "--", str(wrapper_rel)], check=True)
+            command = [sys.executable, str(checker), "--root", tmp]
+            clean = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+
+            wrapper.write_text(source + "\nprintf '%s\\n' /Users/fixtureowner/.adk\n", encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(f"{wrapper_rel.as_posix()}:", result.stderr)
 
     def test_plist_publish_is_atomic_mv(self):
         block = self._pg_block()
