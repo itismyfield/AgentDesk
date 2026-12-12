@@ -32,6 +32,27 @@ fn status_panel_disabled_codex_formatter_keeps_legacy_tool_markers() {
 }
 
 #[test]
+fn codex_tool_logs_share_fence_boundaries_8705() {
+    let fenced = "  ```text\n[Bash] ls\n\n[Agent] plan\n  ```";
+    let unclosed = "  ```\n[Bash] pwd\n[Agent] review";
+    let input =
+        format!("  [Bash] ls\n[Unknown] keep\n\n{fenced}\n[Agent] plan\n[LSP]\n{unclosed}\n");
+
+    for (actual, expected) in [
+        (
+            super::filter_codex_tool_logs(&input),
+            format!("⚙️ Bash\n[Unknown] keep\n\n{fenced}\n⚙️ Agent\n⚙️ LSP\n{unclosed}"),
+        ),
+        (
+            super::strip_codex_tool_log_lines(&input),
+            format!("[Unknown] keep\n\n{fenced}\n{unclosed}"),
+        ),
+    ] {
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn format_for_discord_does_not_insert_blank_line_before_header() {
     let input = "previous line\n## Heading\nfollowing line";
     let output = format_for_discord(input);
