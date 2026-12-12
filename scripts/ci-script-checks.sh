@@ -828,8 +828,7 @@ if run_check contracts "Portable deployable path lint"; then
   tests.test_script_python_policy \
   tests.test_analyze_prs \
   tests.test_portable_docs_examples \
-  tests.test_operator_init_portable \
-  tests.test_portable_operator_migration
+  tests.test_operator_init_portable
 fi
 
 if run_check contracts "Legacy restart replay activation validator (#5925)"; then
@@ -842,7 +841,6 @@ fi
 
 if run_check contracts "Session anchor CLI tests"; then
 "$PYTHON" -m unittest scripts.__tests__.test_session_anchor
-"$PYTHON" -m unittest scripts.__tests__.test_token_daily_report
 "$PYTHON" -m unittest scripts.__tests__.test_tool_card_latency
 fi
 

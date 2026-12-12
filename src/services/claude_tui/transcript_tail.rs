@@ -508,13 +508,10 @@ mod tests {
     #[test]
     fn encode_project_path_matches_claude_project_directory_shape() {
         let encoded = encode_project_path(Path::new(
-            "/Users/itismyfield/.adk/release/workspaces/agentdesk",
+            "/Users/example/.adk/release/workspaces/agentdesk",
         ));
 
-        assert_eq!(
-            encoded,
-            "-Users-itismyfield--adk-release-workspaces-agentdesk"
-        );
+        assert_eq!(encoded, "-Users-example--adk-release-workspaces-agentdesk");
     }
 
     #[test]

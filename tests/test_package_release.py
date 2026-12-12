@@ -44,7 +44,7 @@ class ReleasePackagingTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
         for relative in runtime_assets.runtime_assets(ROOT):
             path = self.root / relative
-            if relative in {"policies", "routines", "skills", "scripts/launchd-migrated"} or (ROOT / relative).is_dir():
+            if relative in {"policies", "routines", "skills"} or (ROOT / relative).is_dir():
                 path = path / "contract-fixture.dat"
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():

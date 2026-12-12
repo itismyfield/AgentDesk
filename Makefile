@@ -1,4 +1,4 @@
-IDENTITY := Developer ID Application: Wonchang Oh (A7LJY7HNGA)
+IDENTITY ?= $(or $(AGENTDESK_CODESIGN_IDENTITY),-)
 BUNDLE_ID := com.itismyfield.agentdesk
 TARGET := target/release/agentdesk
 

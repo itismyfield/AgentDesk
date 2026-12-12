@@ -417,7 +417,7 @@ fn migration_remote_user_default_logical_socket_matches_bound_remote_row() {
     let HostedRecord::Known(mut bound) = located(HostedState::Bound) else {
         unreachable!();
     };
-    bound.location.as_mut().unwrap().socket_addr = "/Users/remote/herdr.sock".into();
+    bound.location.as_mut().unwrap().socket_addr = "/Users/user/herdr.sock".into();
     for (node, socket, mode, blocked) in [
         ("mirror-node", "", User, false),
         ("test-node", "", User, true),

@@ -408,7 +408,7 @@ mod tests {
     #[test]
     fn absolute_path_prompts_are_never_taken_as_codex_commands() {
         for prompt in [
-            "/Users/itismyfield/x.rs 읽어줘",
+            "/Users/example/x.rs 읽어줘",
             "/tmp/a.log 봐줘",
             "/etc/hosts.bak 을 비교해줘",
             "/tmp 용량을 설명해줘",

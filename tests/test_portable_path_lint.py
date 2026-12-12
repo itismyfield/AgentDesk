@@ -111,6 +111,37 @@ class PortablePathLintTests(unittest.TestCase):
         self.assertIn("scripts/queue-stability-batch.sh", result.stderr)
         self.assertIn("policies/lib/portable.js", result.stderr)
 
+    def test_default_scan_rejects_private_values_in_src_and_dashboard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "skills" / "demo").mkdir(parents=True)
+            (root / "skills" / "demo" / "SKILL.md").write_text("portable\n", encoding="utf-8")
+            (root / "src" / "services").mkdir(parents=True)
+            (root / "src" / "services" / "home.rs").write_text(
+                'fn home() -> &str { "/Users/operatorname/.adk" }\n', encoding="utf-8"
+            )
+            (root / "dashboard" / "src").mkdir(parents=True)
+            (root / "dashboard" / "src" / "sign.ts").write_text(
+                'const id = "Developer ID Application: Jane Doe (ABCDE12345)";\n', encoding="utf-8"
+            )
+            (root / "dashboard" / "src" / "clean.ts").write_text(
+                'const home = "/Users/example user/file.rs";\n', encoding="utf-8"
+            )
+
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--root", tmp],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("src/services/home.rs:1", result.stderr)
+        self.assertIn("dashboard/src/sign.ts:1: signing-identity", result.stderr)
+        self.assertNotIn("Jane Doe", result.stderr)
+        self.assertNotIn("clean.ts", result.stderr)
+
     def test_placeholder_home_literals_are_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "example.md"

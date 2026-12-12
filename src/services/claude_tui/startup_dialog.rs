@@ -319,7 +319,7 @@ mod tests {
             .expect("resume dialog must be detected");
         assert_eq!(dialog, ClaudeStartupDialog::ResumeFromSummary);
         assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
+            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/example"))),
             StartupDialogPlan::DismissWithEnter
         );
     }
@@ -330,7 +330,7 @@ mod tests {
             .expect("rate-limit fallback dialog must be detected");
         assert_eq!(dialog, ClaudeStartupDialog::RateLimitFallback);
         assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
+            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/example"))),
             StartupDialogPlan::DismissWithEnter
         );
 
@@ -362,7 +362,7 @@ mod tests {
             }
         );
         assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
+            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/example"))),
             StartupDialogPlan::FailUntrustedWorkspace {
                 workspace: "/".to_string()
             }

@@ -748,7 +748,7 @@ def pane(pane_id, cwd, agent="claude"):
 class HerdrLocalKeys(unittest.TestCase):
     """Scenario keys typed into a Herdr-hosted cell reach exactly one agent pane, or none at all."""
 
-    WORKSPACE = "/Users/u/.adk/release/workspaces/adk-claude-tui-2-e2e"
+    WORKSPACE = "/Users/user/.adk/release/workspaces/adk-claude-tui-2-e2e"
 
     def send(self, panes, keys):
         calls = []

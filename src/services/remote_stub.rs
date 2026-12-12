@@ -61,7 +61,7 @@ mod tests {
                 "user": "operator",
                 "auth": {
                     "key_file": {
-                        "path": "/Users/operator/.ssh/id_ed25519",
+                        "path": "/Users/user/.ssh/id_ed25519",
                         "passphrase": "secret"
                     }
                 }

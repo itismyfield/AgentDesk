@@ -20,7 +20,7 @@ import run_tui_relay as driver  # noqa: E402
 from tui_relay import assertions, midturn_kill  # noqa: E402
 
 CHANNEL = "41"
-CLAUDE_ARGS = "/Users/u/.local/bin/claude --dangerously-skip-permissions --session-id s1"
+CLAUDE_ARGS = "/Users/user/.local/bin/claude --dangerously-skip-permissions --session-id s1"
 CODEX_WRAPPER = "node /opt/homebrew/bin/codex --dangerously-bypass-hook-trust"
 CODEX_NATIVE = "/opt/homebrew/lib/node_modules/@openai/codex/vendor/aarch64-apple-darwin/bin/codex --dangerously-bypass-hook-trust"
 STARTED = "Tue Oct 27 15:09:20 2026"

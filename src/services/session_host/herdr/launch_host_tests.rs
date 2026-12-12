@@ -510,7 +510,7 @@ fn socket_launch_types_nothing_into_a_replaced_server_and_keeps_the_pane() {
         assert_eq!(server.request("pane.send_input"), None, "{why}");
     }
 
-    let server = serve(created("/Users/elsewhere".into()));
+    let server = serve(created("/Users/example/elsewhere".into()));
     let host = launch_host(&server);
     let outcome = host.create(&verified_request(&server, &host, &cwd));
     assert_eq!(unconfirmed_pane(&outcome), Some("w1:p1"), "{outcome:?}");

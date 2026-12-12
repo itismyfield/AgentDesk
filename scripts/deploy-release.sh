@@ -191,7 +191,7 @@ DEPLOY_HEALTH_DELAY_SECS="${AGENTDESK_DEPLOY_HEALTH_DELAY_SECS:-2}"
 DEPLOY_LOCK_FILE="${AGENTDESK_DEPLOY_LOCK_FILE:-$ADK_REL/runtime/deploy-release.lock}"
 DEPLOY_LOCK_TIMEOUT_SECS="$(python3 "$SCRIPT_DIR/build_token.py" --validate-deploy-lock-timeout "${AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS:-1800}")"
 DEPLOY_MKDIR_LOCK_DIR=""
-CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-Developer ID Application: Wonchang Oh (A7LJY7HNGA)}"
+CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
 ALLOW_ADHOC_RELEASE_SIGN="${AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN:-0}"
 CODESIGN_KEYCHAIN_OP_REF="${AGENTDESK_CODESIGN_KEYCHAIN_OP_REF:-}"
 CODESIGN_KEYCHAIN_NAME="${AGENTDESK_CODESIGN_KEYCHAIN_NAME:-$HOME/Library/Keychains/login.keychain-db}"
@@ -201,7 +201,6 @@ STAGED_BINARY=""
 SOURCE_RECORD=""
 CENSUS_DOWNLOAD_DIR=""
 POLICIES_STAGED=""
-LAUNCHD_MIGRATED_STAGED=""
 RELEASE_ROOT_SCRIPTS_STAGED=""
 PG_TUNNEL_PREFLIGHT_PID=""
 PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
@@ -1674,9 +1673,6 @@ _cleanup_on_exit() {
     if [ -n "${POLICIES_STAGED:-}" ] && [ -d "$POLICIES_STAGED" ]; then
         rm -rf "$POLICIES_STAGED" 2>/dev/null || true
     fi
-    if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
-        rm -rf "$LAUNCHD_MIGRATED_STAGED" 2>/dev/null || true
-    fi
     if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
         rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED" 2>/dev/null || true
     fi
@@ -2720,19 +2716,6 @@ rsync -a --delete "$REPO/policies/" "$POLICIES_STAGED/"
 . "$SCRIPT_DIR/lib/deploy_routines.sh"
 ROUTINES_STAGED="$(_stage_release_routines "$REPO" "$ADK_REL")"
 
-# Stage launchd-migrated shell entrypoints before stopping release so routines
-# can invoke the same release-owned path on whichever node holds leadership.
-if [ -d "$REPO/scripts/launchd-migrated" ]; then
-    echo "▸ Staging launchd-migrated entrypoints..."
-    LAUNCHD_MIGRATED_STAGED="$ADK_REL/scripts/launchd-migrated.new"
-    rm -rf "$LAUNCHD_MIGRATED_STAGED"
-    mkdir -p "$LAUNCHD_MIGRATED_STAGED"
-    rsync -a --delete "$REPO/scripts/launchd-migrated/" "$LAUNCHD_MIGRATED_STAGED/"
-else
-    echo "⚠ Launchd-migrated entrypoint source missing: $REPO/scripts/launchd-migrated"
-    echo "  Skipping launchd-migrated entrypoint staging — existing $ADK_REL/scripts/launchd-migrated/ will be retained."
-fi
-
 # Stage release-owned root shell entrypoints referenced by bundled migrated
 # routines. queue-stability-batch.sh sources _defaults.sh from the same
 # directory, so deploy both files together.
@@ -3704,15 +3687,6 @@ if [ -n "${ROUTINES_STAGED:-}" ] && [ -d "$ROUTINES_STAGED" ]; then
     mv "$ROUTINES_STAGED" "$ADK_REL/routines"
     ROUTINES_STAGED=""
     rm -rf "$ADK_REL/routines.old"
-fi
-
-if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
-    mkdir -p "$ADK_REL/scripts"
-    rm -rf "$ADK_REL/scripts/launchd-migrated.old"
-    [ -d "$ADK_REL/scripts/launchd-migrated" ] && mv "$ADK_REL/scripts/launchd-migrated" "$ADK_REL/scripts/launchd-migrated.old"
-    mv "$LAUNCHD_MIGRATED_STAGED" "$ADK_REL/scripts/launchd-migrated"
-    LAUNCHD_MIGRATED_STAGED=""
-    rm -rf "$ADK_REL/scripts/launchd-migrated.old"
 fi
 
 if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then

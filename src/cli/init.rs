@@ -1339,7 +1339,7 @@ mod launchd_plist_tests {
         assert!(plist.contains(&format!("<string>{}</string>", agentdesk_bin.display())));
         assert!(plist.contains("<key>AGENTDESK_ROOT_DIR</key>"));
         assert!(plist.contains("<key>ProcessType</key><string>Interactive</string>"));
-        assert!(!plist.contains("/Users/itismyfield") && !plist.contains("/Users/kunkun"));
+        assert!(!plist.contains("/Users/"));
         assert_launchd_program_arguments(&plist, &agentdesk_bin);
         assert_plist_xml_valid(&plist);
     }

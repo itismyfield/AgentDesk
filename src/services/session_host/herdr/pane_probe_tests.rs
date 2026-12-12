@@ -192,7 +192,7 @@ fn probe_waits_out_a_startup_pipeline_within_its_window() {
 fn probe_reads_past_shell_startup_children_to_the_provider() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let environ = env_naming(&context(NONCE));
-    let pane_env = vec!["HOME=/Users/x".into(), "HERDR_PANE_ID=w1:p1".into()];
+    let pane_env = vec!["HOME=/Users/user".into(), "HERDR_PANE_ID=w1:p1".into()];
     let gone_early = STARTUP + 1;
     let cases = [
         ("hidden environment", Vec::new(), listed(&[STARTUP])),
@@ -226,7 +226,7 @@ fn probe_reads_past_shell_startup_children_to_the_provider() {
 fn probe_takes_the_provider_its_launch_command_execs_into() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let environ = env_naming(&context(NONCE));
-    let shell_env = vec!["HOME=/Users/x".into(), "HERDR_PANE_ID=w1:p1".into()];
+    let shell_env = vec!["HOME=/Users/user".into(), "HERDR_PANE_ID=w1:p1".into()];
     for before in [Vec::new(), shell_env] {
         let os = FakeOs::launched(Vec::new()).reading(PROVIDER, &[before, environ.clone()]);
         let pane = Pane::new(vec![listed(&[PROVIDER])]);

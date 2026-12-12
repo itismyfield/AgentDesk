@@ -183,7 +183,7 @@ mod tests {
             "no rollout found for conversation id 42"
         ));
         assert!(contains_stale_resume_error_text(
-            "Timeout waiting for Codex resumed rollout transcript under /Users/kunkun/.codex/sessions"
+            "Timeout waiting for Codex resumed rollout transcript under /Users/example/.codex/sessions"
         ));
     }
 

@@ -2,7 +2,6 @@ policies
 routines
 skills
 prompts/agentdesk-runtime-guide.md
-scripts/launchd-migrated
 scripts/_defaults.sh
 scripts/queue-stability-batch.sh
 scripts/install-windows-runtime-task.ps1

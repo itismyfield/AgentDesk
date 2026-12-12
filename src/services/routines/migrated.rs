@@ -29,7 +29,9 @@ fn validate_migrated_launchd_entrypoint(
     metadata: Option<&Value>,
     routine_dirs: &[std::path::PathBuf],
 ) -> AppResult<()> {
-    let relative = migrated_launchd_entrypoint_relative_path(script_ref, metadata)?;
+    let Some(relative) = migrated_launchd_entrypoint_relative_path(metadata)? else {
+        return Ok(());
+    };
     let mut candidates = Vec::new();
     if let Some(root) = crate::config::runtime_root() {
         push_entrypoint_candidate(&mut candidates, root.join(&relative));
@@ -66,9 +68,8 @@ fn push_entrypoint_candidate(
 }
 
 fn migrated_launchd_entrypoint_relative_path(
-    script_ref: &str,
     metadata: Option<&Value>,
-) -> AppResult<std::path::PathBuf> {
+) -> AppResult<Option<std::path::PathBuf>> {
     for pointer in ["/migrated_launchd/entrypoint", "/portable/entrypoint"] {
         let Some(value) = metadata.and_then(|metadata| metadata.pointer(pointer)) else {
             continue;
@@ -82,21 +83,9 @@ fn migrated_launchd_entrypoint_relative_path(
                     "migrated routine metadata field {pointer} must be a non-empty string"
                 ))
             })?;
-        return validate_relative_entrypoint_path(raw);
+        return validate_relative_entrypoint_path(raw).map(Some);
     }
-
-    let stem = std::path::Path::new(script_ref)
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| {
-            AppError::conflict(format!(
-                "migrated routine {script_ref} is invalid: script_ref has no file stem"
-            ))
-        })?;
-    Ok(std::path::PathBuf::from("scripts")
-        .join("launchd-migrated")
-        .join(format!("{stem}.sh")))
+    Ok(None)
 }
 
 fn validate_relative_entrypoint_path(raw_path: &str) -> AppResult<std::path::PathBuf> {
@@ -179,8 +168,7 @@ fn validate_migrated_launchd_required_paths(
     metadata: Option<&Value>,
     checkpoint: Option<&Value>,
 ) -> AppResult<()> {
-    let mut required_paths = migrated_launchd_builtin_required_paths(script_ref)?;
-    required_paths.extend(migrated_required_paths_from_metadata(metadata)?);
+    let mut required_paths = migrated_required_paths_from_metadata(metadata)?;
     required_paths.extend(migrated_required_paths_from_checkpoint(checkpoint)?);
     for required in required_paths {
         if required.kind.exists(&required.path) {
@@ -194,102 +182,6 @@ fn validate_migrated_launchd_required_paths(
         )));
     }
     Ok(())
-}
-
-fn migrated_launchd_builtin_required_paths(script_ref: &str) -> AppResult<Vec<RequiredPath>> {
-    let mut paths = Vec::new();
-    if matches!(
-        script_ref,
-        "migrated-launchd/memento-daily-report.js" | "migrated-launchd/memento-hygiene.js"
-    ) {
-        let workdir = migrated_env_path("AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR")
-            .or_else(|| migrated_workspace_path("agentfactory"))
-            .ok_or_else(|| {
-                AppError::conflict(format!(
-                    "migrated routine {script_ref} is invalid: AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR is unavailable"
-                ))
-            })?;
-        paths.push(RequiredPath {
-            label: "AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR".to_string(),
-            path: workdir,
-            kind: RequiredPathKind::Dir,
-        });
-    }
-    match script_ref {
-        "migrated-launchd/ai-integrated-briefing.js" => {
-            push_migrated_skill_required_path(
-                script_ref,
-                &mut paths,
-                "ai-integrated-briefing/SKILL.md",
-                "ai-integrated-briefing skill",
-                RequiredPathKind::File,
-            )?;
-        }
-        "migrated-launchd/banchan-day-reminder-cook.js"
-        | "migrated-launchd/banchan-day-reminder-prep.js" => {
-            push_migrated_skill_required_path(
-                script_ref,
-                &mut paths,
-                "banchan-day-reminder/SKILL.md",
-                "banchan-day-reminder skill",
-                RequiredPathKind::File,
-            )?;
-            push_migrated_skill_required_path(
-                script_ref,
-                &mut paths,
-                "banchan-day-reminder/references/messages.md",
-                "banchan-day-reminder messages",
-                RequiredPathKind::File,
-            )?;
-        }
-        "migrated-launchd/cookingheart-daily-briefing.js" => {
-            push_migrated_skill_required_path(
-                script_ref,
-                &mut paths,
-                "cookingheart-daily-briefing/SKILL.md",
-                "cookingheart-daily-briefing skill",
-                RequiredPathKind::File,
-            )?;
-        }
-        "migrated-launchd/family-morning-briefing-obujang.js"
-        | "migrated-launchd/family-morning-briefing-yohoejang.js" => {
-            push_migrated_skill_required_path(
-                script_ref,
-                &mut paths,
-                "family-morning-briefing/scripts",
-                "family-morning-briefing scripts",
-                RequiredPathKind::Dir,
-            )?;
-        }
-        _ => {}
-    }
-    Ok(paths)
-}
-
-fn push_migrated_skill_required_path(
-    script_ref: &str,
-    paths: &mut Vec<RequiredPath>,
-    relative_path: &str,
-    label: &str,
-    kind: RequiredPathKind,
-) -> AppResult<()> {
-    let skill_root = migrated_env_path("AGENTDESK_OBSIDIAN_SKILL_ROOT").ok_or_else(|| {
-        AppError::conflict(format!(
-            "migrated routine {script_ref} is invalid: AGENTDESK_OBSIDIAN_SKILL_ROOT is unavailable"
-        ))
-    })?;
-    paths.push(RequiredPath {
-        label: label.to_string(),
-        path: skill_root.join(relative_path),
-        kind,
-    });
-    Ok(())
-}
-
-fn migrated_workspace_path(name: &str) -> Option<std::path::PathBuf> {
-    migrated_env_path("AGENTDESK_WORKSPACE_ROOT")
-        .map(|root| root.join(name))
-        .or_else(|| crate::config::runtime_root().map(|root| root.join("workspaces").join(name)))
 }
 
 fn migrated_required_paths_from_checkpoint(
@@ -575,14 +467,10 @@ const MIGRATED_RESOLVER_ENV_KEYS: &[&str] = &[
     "USERPROFILE",
     "AGENTDESK_ROOT_DIR",
     "AGENTDESK_WORKSPACE_ROOT",
-    "AGENTDESK_MIGRATED_ENTRYPOINT_DIR",
-    "AGENTDESK_OPERATOR_WORKDIR",
-    "AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR",
     "OBSIDIAN_VAULT_ROOT",
     "OBSIDIAN_REMOTE_VAULT_ROOT",
     "AGENTDESK_OBSIDIAN_AGENTS_SRC",
     "AGENTDESK_OBSIDIAN_SKILL_ROOT",
-    "AGENTDESK_AGENT_FEEDBACK_INBOX",
 ];
 
 fn migrated_zprofile_env() -> HashMap<String, String> {
@@ -659,20 +547,6 @@ fn migrated_env_default_value(
             migrated_env_path_string("AGENTDESK_ROOT_DIR", profile_env, depth)
                 .map(|root| path_to_string(std::path::PathBuf::from(root).join("workspaces")))
         }
-        "AGENTDESK_MIGRATED_ENTRYPOINT_DIR" => {
-            migrated_env_path_string("AGENTDESK_ROOT_DIR", profile_env, depth).map(|root| {
-                path_to_string(
-                    std::path::PathBuf::from(root)
-                        .join("scripts")
-                        .join("launchd-migrated"),
-                )
-            })
-        }
-        "AGENTDESK_OPERATOR_WORKDIR" => migrated_env_path_string("HOME", profile_env, depth),
-        "AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR" => {
-            migrated_env_path_string("AGENTDESK_WORKSPACE_ROOT", profile_env, depth)
-                .map(|root| path_to_string(std::path::PathBuf::from(root).join("agentfactory")))
-        }
         "OBSIDIAN_VAULT_ROOT" => {
             let root = migrated_env_path_string("AGENTDESK_ROOT_DIR", profile_env, depth)
                 .map(std::path::PathBuf::from);
@@ -700,16 +574,6 @@ fn migrated_env_default_value(
         "AGENTDESK_OBSIDIAN_SKILL_ROOT" => {
             migrated_env_path_string("OBSIDIAN_REMOTE_VAULT_ROOT", profile_env, depth)
                 .map(|root| path_to_string(std::path::PathBuf::from(root).join("99_Skills")))
-        }
-        "AGENTDESK_AGENT_FEEDBACK_INBOX" => {
-            migrated_env_path_string("OBSIDIAN_REMOTE_VAULT_ROOT", profile_env, depth).map(|root| {
-                path_to_string(
-                    std::path::PathBuf::from(root)
-                        .join("agents")
-                        .join("ch-pmd")
-                        .join("inbox"),
-                )
-            })
         }
         _ => None,
     }
@@ -833,7 +697,7 @@ mod tests {
     };
 
     struct MigratedEnvGuard {
-        _env: [crate::config::TestEnvVarGuard; 11],
+        _env: [crate::config::TestEnvVarGuard; 9],
         _lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
     }
 
@@ -847,25 +711,20 @@ mod tests {
         }
     }
 
-    const MIGRATED_ENV_TEST_VARS: [&str; 11] = [
+    const MIGRATED_ENV_TEST_VARS: [&str; 9] = [
         "HOME",
         "USERPROFILE",
         "AGENTDESK_SOURCE_ZPROFILE",
         "AGENTDESK_ROOT_DIR",
         "AGENTDESK_WORKSPACE_ROOT",
-        "AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR",
         "OBSIDIAN_VAULT_ROOT",
         "OBSIDIAN_REMOTE_VAULT_ROOT",
         "AGENTDESK_OBSIDIAN_AGENTS_SRC",
         "AGENTDESK_OBSIDIAN_SKILL_ROOT",
-        "AGENTDESK_AGENT_FEEDBACK_INBOX",
     ];
 
     const ENV_FIXTURES: &[fn()] = &[
         migrated_launchd_required_path_validation_uses_zprofile_env,
-        migrated_launchd_builtin_paths_require_job_specific_skill_files,
-        migrated_launchd_builtin_paths_require_banchan_messages,
-        migrated_launchd_builtin_workdir_honors_workspace_root,
         migrated_launchd_required_connector_validation_blocks_missing_connector,
         migrated_launchd_required_connector_validation_accepts_ready_connector,
         migrated_launchd_required_connector_validation_uses_zprofile_skill_root,
@@ -896,12 +755,11 @@ mod tests {
         ]);
     }
 
-    fn observe_skill(root: &std::path::Path, disable_profile: bool) {
-        let mut changes = vec![("AGENTDESK_OBSIDIAN_SKILL_ROOT", Some(root.as_os_str()))];
-        if disable_profile {
-            changes.push(("AGENTDESK_SOURCE_ZPROFILE", Some(std::ffi::OsStr::new("0"))));
-        }
-        crate::config::test_env::panic_probe::checkpoint_changes(&changes);
+    fn observe_skill(root: &std::path::Path) {
+        crate::config::test_env::panic_probe::checkpoint_changes(&[(
+            "AGENTDESK_OBSIDIAN_SKILL_ROOT",
+            Some(root.as_os_str()),
+        )]);
     }
 
     #[test]
@@ -925,105 +783,53 @@ mod tests {
     }
 
     #[test]
-    fn job_skills_teardown_present() {
-        check_teardown(1, true);
-    }
-
-    #[test]
-    fn job_skills_teardown_absent() {
-        check_teardown(1, false);
-    }
-
-    #[test]
-    fn job_skills_restores_env_after_panic_present() {
+    fn missing_connector_restores_env_after_panic_present() {
         check_panic(1, true);
     }
 
     #[test]
-    fn job_skills_restores_env_after_panic_absent() {
+    fn missing_connector_restores_env_after_panic_absent() {
         check_panic(1, false);
     }
 
     #[test]
-    fn banchan_teardown_present() {
-        check_teardown(2, true);
-    }
-
-    #[test]
-    fn banchan_teardown_absent() {
-        check_teardown(2, false);
-    }
-
-    #[test]
-    fn banchan_restores_env_after_panic_present() {
+    fn ready_connector_restores_env_after_panic_present() {
         check_panic(2, true);
     }
 
     #[test]
-    fn banchan_restores_env_after_panic_absent() {
+    fn ready_connector_restores_env_after_panic_absent() {
         check_panic(2, false);
     }
 
     #[test]
-    fn workspace_root_restores_env_after_panic_present() {
-        check_panic(3, true);
-    }
-
-    #[test]
-    fn workspace_root_restores_env_after_panic_absent() {
-        check_panic(3, false);
-    }
-
-    #[test]
-    fn missing_connector_restores_env_after_panic_present() {
-        check_panic(4, true);
-    }
-
-    #[test]
-    fn missing_connector_restores_env_after_panic_absent() {
-        check_panic(4, false);
-    }
-
-    #[test]
-    fn ready_connector_restores_env_after_panic_present() {
-        check_panic(5, true);
-    }
-
-    #[test]
-    fn ready_connector_restores_env_after_panic_absent() {
-        check_panic(5, false);
-    }
-
-    #[test]
     fn zprofile_connector_teardown_present() {
-        check_teardown(6, true);
+        check_teardown(3, true);
     }
 
     #[test]
     fn zprofile_connector_teardown_absent() {
-        check_teardown(6, false);
+        check_teardown(3, false);
     }
 
     #[test]
     fn zprofile_connector_restores_env_after_panic_present() {
-        check_panic(6, true);
+        check_panic(3, true);
     }
 
     #[test]
     fn zprofile_connector_restores_env_after_panic_absent() {
-        check_panic(6, false);
+        check_panic(3, false);
     }
 
-    // The fallback reads the working directory, which nextest sets to this crate's directory.
     fn enter_repo_root() {
         std::env::set_current_dir(crate::runtime_layout::REPO_ROOT).unwrap();
     }
 
     #[test]
-    fn migrated_launchd_entrypoint_validation_uses_repo_relative_fallback() {
-        enter_repo_root();
-        validate_migrated_launchd_entrypoint("migrated-launchd/memento-hygiene.js", None, &[])
-            .expect("repo checkout includes migrated shell entrypoint");
+    fn migrated_launchd_entrypoint_validation_skips_undeclared_entrypoint() {
+        validate_migrated_launchd_entrypoint("migrated-launchd/operator-briefing.js", None, &[])
+            .expect("routines without a declared entrypoint need no product-shipped script");
     }
 
     #[test]
@@ -1165,108 +971,12 @@ mod tests {
     }
 
     #[test]
-    fn migrated_launchd_builtin_paths_require_job_specific_skill_files() {
-        let _lock = env_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let unrelated = temp.path().join("other-skill");
-        std::fs::create_dir_all(&unrelated).unwrap();
-        std::fs::write(unrelated.join("SKILL.md"), "# Other\n").unwrap();
-        unsafe {
-            std::env::set_var("AGENTDESK_OBSIDIAN_SKILL_ROOT", temp.path());
-            std::env::set_var("AGENTDESK_SOURCE_ZPROFILE", "0");
-        }
-        observe_skill(temp.path(), true);
-
-        let err = validate_migrated_launchd_required_paths(
-            "migrated-launchd/ai-integrated-briefing.js",
-            None,
-            None,
-        )
-        .expect_err("coarse skill root readiness must not satisfy job-specific skill");
-        assert!(
-            err.message().contains("ai-integrated-briefing skill"),
-            "{}",
-            err.message()
-        );
-
-        let skill = temp.path().join("ai-integrated-briefing");
-        std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(skill.join("SKILL.md"), "# AI\n").unwrap();
-        validate_migrated_launchd_required_paths(
-            "migrated-launchd/ai-integrated-briefing.js",
-            None,
-            None,
-        )
-        .expect("job-specific skill should satisfy builtin validation");
-    }
-
-    #[test]
-    fn migrated_launchd_builtin_paths_require_banchan_messages() {
-        let _lock = env_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let banchan = temp.path().join("banchan-day-reminder");
-        std::fs::create_dir_all(&banchan).unwrap();
-        std::fs::write(banchan.join("SKILL.md"), "# Banchan\n").unwrap();
-        unsafe {
-            std::env::set_var("AGENTDESK_OBSIDIAN_SKILL_ROOT", temp.path());
-            std::env::set_var("AGENTDESK_SOURCE_ZPROFILE", "0");
-        }
-        observe_skill(temp.path(), true);
-
-        let err = validate_migrated_launchd_required_paths(
-            "migrated-launchd/banchan-day-reminder-prep.js",
-            None,
-            None,
-        )
-        .expect_err("banchan migrated jobs need the messages reference");
-        assert!(
-            err.message().contains("banchan-day-reminder messages"),
-            "{}",
-            err.message()
-        );
-
-        let references = banchan.join("references");
-        std::fs::create_dir_all(&references).unwrap();
-        std::fs::write(references.join("messages.md"), "# Messages\n").unwrap();
-        validate_migrated_launchd_required_paths(
-            "migrated-launchd/banchan-day-reminder-prep.js",
-            None,
-            None,
-        )
-        .expect("banchan skill and messages should satisfy builtin validation");
-    }
-
-    #[test]
-    fn migrated_launchd_builtin_workdir_honors_workspace_root() {
-        let _lock = env_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let workspace_root = temp.path().join("workspaces-custom");
-        let agentfactory = workspace_root.join("agentfactory");
-        std::fs::create_dir_all(&agentfactory).unwrap();
-        unsafe {
-            std::env::set_var("AGENTDESK_WORKSPACE_ROOT", &workspace_root);
-            std::env::remove_var("AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR");
-        }
-        crate::config::test_env::panic_probe::checkpoint_changes(&[
-            ("AGENTDESK_WORKSPACE_ROOT", Some(workspace_root.as_os_str())),
-            ("AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR", None),
-        ]);
-
-        validate_migrated_launchd_required_paths(
-            "migrated-launchd/memento-daily-report.js",
-            None,
-            None,
-        )
-        .expect("AGENTDESK_WORKSPACE_ROOT/agentfactory should satisfy builtin validation");
-    }
-
-    #[test]
     fn migrated_launchd_required_connector_validation_blocks_missing_connector() {
         let _lock = env_lock();
         let temp = tempfile::tempdir().unwrap();
         let missing = temp.path().join("missing-skills");
         unsafe { std::env::set_var("AGENTDESK_OBSIDIAN_SKILL_ROOT", &missing) };
-        observe_skill(&missing, false);
+        observe_skill(&missing);
         let metadata = json!({
             "migrated_launchd": {
                 "required_connectors": ["obsidian_skill_root"]
@@ -1274,7 +984,7 @@ mod tests {
         });
 
         let err = validate_migrated_launchd_required_connectors(
-            "migrated-launchd/ai-integrated-briefing.js",
+            "migrated-launchd/operator-briefing.js",
             Some(&metadata),
             None,
         )
@@ -1291,11 +1001,11 @@ mod tests {
     fn migrated_launchd_required_connector_validation_accepts_ready_connector() {
         let _lock = env_lock();
         let temp = tempfile::tempdir().unwrap();
-        let skill = temp.path().join("ai-integrated-briefing");
+        let skill = temp.path().join("operator-briefing");
         std::fs::create_dir_all(&skill).unwrap();
-        std::fs::write(skill.join("SKILL.md"), "# AI integrated briefing\n").unwrap();
+        std::fs::write(skill.join("SKILL.md"), "# Operator briefing\n").unwrap();
         unsafe { std::env::set_var("AGENTDESK_OBSIDIAN_SKILL_ROOT", temp.path()) };
-        observe_skill(temp.path(), false);
+        observe_skill(temp.path());
         let metadata = json!({
             "migrated_launchd": {
                 "required_connectors": [
@@ -1305,7 +1015,7 @@ mod tests {
         });
 
         validate_migrated_launchd_required_connectors(
-            "migrated-launchd/ai-integrated-briefing.js",
+            "migrated-launchd/operator-briefing.js",
             Some(&metadata),
             None,
         )
@@ -1317,7 +1027,7 @@ mod tests {
         let _lock = env_lock();
         let temp = tempfile::tempdir().unwrap();
         let skill_root = temp.path().join("profile-skills");
-        let skill = skill_root.join("ai-integrated-briefing");
+        let skill = skill_root.join("operator-briefing");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "# AI\n").unwrap();
         std::fs::write(
@@ -1342,7 +1052,7 @@ mod tests {
         });
 
         validate_migrated_launchd_required_connectors(
-            "migrated-launchd/ai-integrated-briefing.js",
+            "migrated-launchd/operator-briefing.js",
             Some(&metadata),
             None,
         )

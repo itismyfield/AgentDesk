@@ -5,11 +5,15 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 
-SPECIFIC_USER_HOME = re.compile(r"/Users/(?!(?:REPLACE_ME|user|me|example)(?:/|$))[A-Za-z0-9._-]+")
+SPECIFIC_USER_HOME = re.compile(r"/Users/(?!(?:user|me|example)(?![A-Za-z0-9._-]))[a-z0-9][A-Za-z0-9._-]*")
+SIGNING_IDENTITY = re.compile(r"Developer ID Application:\s*[A-Za-z]")
+SCANNED_TREES = ("src", "scripts", "dashboard")
+SKIPPED_PARTS = {"node_modules", "dist", "target"}
 
 # Report the rule, never the matched value. Operator-specific literals belong in a local list.
 SKILL_RULES = (
@@ -34,41 +38,29 @@ SKILL_RULES = (
 SKILL_PATTERNS = tuple((label, re.compile(pattern, re.IGNORECASE)) for label, pattern in SKILL_RULES)
 
 DEFAULT_PATTERNS = (
-    "scripts/_defaults.sh",
-    "scripts/_deploy_policy_generation.sh",
-    "scripts/auto-queue-monitor.sh",
-    "scripts/auto_queue_monitor_state.py",
-    "scripts/build-release.sh",
-    "scripts/deploy.sh",
-    "scripts/deploy-dashboard.sh",
-    "scripts/deploy-release.sh",
-    "scripts/ensure-agentdesk-cli.sh",
-    "scripts/install.sh",
-    "scripts/queue-stability-batch.sh",
-    "scripts/setup-hooks.sh",
-    "scripts/resolve-python-runner.sh",
-    "scripts/pg_tunnel.sh",
-    "scripts/launchd-migrated/*.sh",
-    "scripts/launchd-migrated/*.py",
-    "scripts/check-portable-paths.py",
-    "scripts/operator-init-portable.py",
-    "scripts/portable-operator-migration-dry-run.py",
     "policies/**/*",
     "routines/**/*.js",
     "agentdesk.example.yaml",
+    "Makefile",
 )
 
 
+def iter_tree_paths(root: Path) -> list[Path]:
+    if (root / ".git").exists():
+        listed = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z", "--", *SCANNED_TREES])
+        return [root / name for name in listed.decode("utf-8").split("\0") if name]
+    return [path for tree in SCANNED_TREES for path in (root / tree).rglob("*")]
+
+
 def iter_default_paths(root: Path) -> list[Path]:
-    paths: list[Path] = []
+    paths: list[Path] = list(iter_tree_paths(root))
     for pattern in DEFAULT_PATTERNS:
-        paths.extend(
-            path
-            for path in root.glob(pattern)
-            if path.is_file()
-            and not any(part.startswith(".") for part in path.relative_to(root).parts)
-        )
-    return sorted(set(paths))
+        paths.extend(root.glob(pattern))
+    return sorted({
+        path for path in paths
+        if path.is_file() and not path.is_symlink()
+        and not any(part.startswith(".") or part in SKIPPED_PARTS for part in path.relative_to(root).parts)
+    })
 
 
 def rel_display(path: Path, root: Path) -> str:
@@ -80,10 +72,15 @@ def rel_display(path: Path, root: Path) -> str:
 
 def scan_file(path: Path) -> list[tuple[int, str]]:
     hits: list[tuple[int, str]] = []
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return hits
     for line_no, line in enumerate(text.splitlines(), start=1):
         if SPECIFIC_USER_HOME.search(line):
             hits.append((line_no, line.strip()))
+        if SIGNING_IDENTITY.search(line):
+            hits.append((line_no, "signing-identity"))
     return hits
 
 
@@ -154,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
             failures.append(f"{rel_display(path, root)}:{line_no}: {line}")
 
     if failures:
-        print("ERROR: operator-specific /Users/<name> paths found in portable deployable surfaces:", file=sys.stderr)
+        print("ERROR: operator-specific values found in portable deployable surfaces:", file=sys.stderr)
         for failure in failures:
             print(f"  {failure}", file=sys.stderr)
         return 1

@@ -207,7 +207,10 @@ fn e7_reads_off_only_from_a_bootstrapped_server_and_names_every_refusal() {
         ),
         (
             good(),
-            env("HERDR_CONFIG_PATH", &["/Users/u/.config/herdr/config.toml"]),
+            env(
+                "HERDR_CONFIG_PATH",
+                &["/Users/user/.config/herdr/config.toml"],
+            ),
             Some(HOME),
             Why::NotBootstrapped,
         ),

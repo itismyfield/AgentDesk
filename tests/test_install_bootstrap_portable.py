@@ -388,7 +388,7 @@ INSTALL_COMMITTED=1
             if not relative or relative.startswith("#"):
                 continue
             path = fixture / relative
-            if relative in ("policies", "routines", "skills", "scripts/launchd-migrated"):
+            if relative in ("policies", "routines", "skills"):
                 path = path / "fixture.txt"
             path.parent.mkdir(parents=True, exist_ok=True)
             original = ROOT / relative

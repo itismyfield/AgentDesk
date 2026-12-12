@@ -762,7 +762,7 @@ mod routine_config_unit_tests {
     fn routine_script_dirs_preserve_default_then_operator_order() {
         let config = RoutinesConfig {
             additional_dirs: vec![
-                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Users/example/routines"),
                 PathBuf::from("./routines"),
                 PathBuf::from("/Volumes/ops/agentdesk-routines"),
             ],
@@ -773,7 +773,7 @@ mod routine_config_unit_tests {
             config.script_dirs(),
             vec![
                 PathBuf::from("./routines"),
-                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Users/example/routines"),
                 PathBuf::from("/Volumes/ops/agentdesk-routines")
             ]
         );

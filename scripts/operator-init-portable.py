@@ -124,11 +124,6 @@ def launchd_env_example(root: Path) -> str:
         [
             "# Copy this file to launchd.env, then edit operator-local paths as needed.",
             shell_export("AGENTDESK_ROOT_DIR", root),
-            shell_export("AGENTDESK_OPERATOR_WORKDIR", root / "workspaces" / "ch-td"),
-            shell_export(
-                "AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR",
-                root / "workspaces" / "agentfactory",
-            ),
             "",
             "# Optional Obsidian connector paths. Leave commented when not installed.",
             commented_shell_export("OBSIDIAN_VAULT_ROOT", obsidian_vault),
@@ -187,7 +182,6 @@ def build_dirs(root: Path, with_obsidian_stubs: bool) -> list[DirSpec]:
         DirSpec(root / "logs", "launchd log directory"),
         DirSpec(root / "runtime", "runtime directory"),
         DirSpec(root / "workspaces" / "ch-td", "starter workspace"),
-        DirSpec(root / "workspaces" / "agentfactory", "migrated launchd workspace"),
     ]
     if with_obsidian_stubs:
         obsidian_vault = root / "ObsidianVault"

@@ -48,7 +48,6 @@ class OperatorInitPortableTests(unittest.TestCase):
                 root / "logs",
                 root / "runtime",
                 root / "workspaces" / "ch-td",
-                root / "workspaces" / "agentfactory",
                 root / "ObsidianVault",
                 root / "ObsidianVault" / "RemoteVault" / "adk-config" / "agents",
                 root / "ObsidianVault" / "RemoteVault" / "99_Skills",
@@ -58,7 +57,6 @@ class OperatorInitPortableTests(unittest.TestCase):
             rendered = "\n".join(path.read_text(encoding="utf-8") for path in (config, launchd_env))
             self.assertIn("routines:\n  enabled: false", rendered)
             self.assertIn("host: \"127.0.0.1\"", rendered)
-            self.assertIn("AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR", rendered)
             self.assertIn(
                 "# export OBSIDIAN_REMOTE_VAULT_ROOT="
                 f"{shlex.quote(str(resolved_root / 'ObsidianVault' / 'RemoteVault'))}",

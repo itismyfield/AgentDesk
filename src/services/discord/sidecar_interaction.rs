@@ -64,7 +64,9 @@ pub(in crate::services::discord) fn remember_sidecar_pending(
 }
 
 fn home_dir() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/Users/itismyfield".to_string())
+    dirs::home_dir()
+        .map(|home| home.display().to_string())
+        .unwrap_or_default()
 }
 
 /// Picker entry for the host named `hostname`: case and punctuation are

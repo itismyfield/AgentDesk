@@ -118,7 +118,9 @@ impl Server {
             .unwrap_or_else(|e| panic!("{args:?}: {e}, stdout={:?}", out.stdout))
     }
     async fn start() -> Self {
-        let root = Path::new("/Users/itismyfield/.adk/lane-runs/i8148/e2e-b2b")
+        let root = dirs::home_dir()
+            .unwrap()
+            .join(".adk/lane-runs/i8148/e2e-b2b")
             .join(uuid::Uuid::new_v4().to_string());
         for dir in ["home", "config", "state", "data", "cache", "runtime"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
