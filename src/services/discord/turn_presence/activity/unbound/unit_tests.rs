@@ -73,6 +73,7 @@ fn scope(
     let _hosts = crate::config::session_hosts::force_config_for_test(config);
     host_scope(HostReads {
         channel: owner.channel_id.parse().unwrap(),
+        registration: owner.channel_id.parse().unwrap(),
         provider: &ProviderKind::Claude,
         token_hash: TOKEN,
         name: &owner.logical_key,

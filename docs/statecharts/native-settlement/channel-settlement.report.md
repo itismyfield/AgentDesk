@@ -1,11 +1,12 @@
-# Native settlement: Before model (native-redesign P1)
+# Native settlement: Before and After models (native-redesign P1, P2)
 
-Code SHA: `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`.
+Code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
 
-This is the Before half of `ChannelSettlement.tla`, the central model of the native settlement
-redesign (`design-native-redesign` §2.7). It shows the current structure. P2 adds the After
-configs (one owner per channel, I/O outside the state lock, no native work in the shared
-finalizer).
+`ChannelSettlement.tla` is the central model of the native settlement redesign
+(`design-native-redesign` §2.7). The constant `After` picks the structure. `After = FALSE`
+is the current code. `After = TRUE` is the redesign: each channel's `ChannelSettlement` owns
+its commit and its effect work, keeps one uncommitted candidate per channel, and leaves
+NotSent and Abandoned siblings out of the receipt rival set.
 
 The existing native control model leaves out the mutex and the flock
 (`native-attribution-control.report.md`), so its GREEN result cannot show anything about
@@ -33,12 +34,19 @@ independent of `c1` and also runs `/clear`.
 
 ## Results (TLC 1.7.4, `scripts/ci/statecharts_tlc.py`)
 
-| cfg | Expected | Result |
+| Rule | `ChannelSettlementBefore` | `ChannelSettlementAfter` |
 |---|---|---|
-| `ChannelSettlementBefore` | `NoCrossChannelIoWait`, `NoCrossChannelDbWait`, `ClearCountKnown`, `NoNotSentRival`, `NoFalseInputNotSent`; liveness `IndependentChannelEventuallySettles` | RED as expected, 9.2 s (7 TLC runs) |
+| `NoCrossChannelIoWait` | RED | GREEN |
+| `NoCrossChannelDbWait` | RED | GREEN |
+| `ClearCountKnown` | RED | GREEN |
+| `NoNotSentRival` | RED | GREEN |
+| `NoFalseInputNotSent` | RED | GREEN |
+| `NoOvertakeUncommitted` | GREEN | GREEN |
+| `IndependentChannelEventuallySettles` | RED | GREEN |
 
-`NoOvertakeUncommitted` holds today: the same channel's next event waits behind the shared lock,
-too. The After configs must keep it while the cross-channel rules hold.
+`NoOvertakeUncommitted` holds in both: Before, the same channel's next event waits behind the
+shared lock; After, it waits behind its own channel's single uncommitted candidate.
+After: 14,151 states, 3,720 distinct.
 
 ## Counterexamples
 
@@ -52,7 +60,16 @@ too. The After configs must keep it while the cross-channel rules hold.
 
 ## Code mapping
 
-| Model | Code (at the SHA above) |
+After: `src/services/turn_orchestrator/native_settlement.rs` is not wired into the runtime yet (P6).
+
+| Model (After) | Code |
+|---|---|
+| per-channel `writing`, one candidate | `ChannelSettlement::apply` refuses `CommitPending` until `commit_ack`/`commit_failed` |
+| `Rivals` without NotSent/Abandoned | `rival` keeps only `AttemptPhase::unresolved` siblings |
+| `Receipt` accepted | test `not_sent_sibling_never_contests_the_absorbed_attempts_receipt` |
+| one fixed result | tests `control_and_result_race_fixes_one_outcome`, `duplicate_receipt_has_one_owner_and_commits_once` |
+
+| Model (Before) | Code (at the Before SHA) |
 |---|---|
 | `Lock` / `Publish` | `Registry::locked` (`history/v2.rs:347–421`): cache Mutex, flock, pending, `refresh`, apply, `prune_due`, `publish` |
 | `StallIo` | the publication's parent-directory fsync (`durable_publish::flush_dir`); harness latch `flush_probe::Plan::block` |
@@ -65,7 +82,8 @@ too. The After configs must keep it while the cross-channel rules hold.
 ## Code RED harness
 
 `mod native_redesign_red` in `src/services/discord/turn_finalizer/native_input_tests.rs` replays each trace through
-the real paths; every test is `#[ignore = "native-redesign RED — GREEN at P6"]`:
+the real paths; every test is `#[ignore = "native-redesign RED — GREEN at P6"]`. P2 adds no
+production caller, so they stay ignored until the cutover:
 
 | Trace | Test |
 |---|---|

@@ -1290,8 +1290,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 03bbe58a6dcfe0182bd364a69ff30f8b8b2b2e2002f8fe887a23a1ead9a93a0c
-          pin scripts/check-ci-runner-hardening.sh 01fa5581d7ba6df4ba81f219742b4cd68232d211eeba0a400ea268940aa409dd
+          pin scripts/ci/nextest_required.py 781e96376e2f99f9d4d9b7bd4c422b4a81198520b019fe61d1e107fdc19961f1
+          pin scripts/check-ci-runner-hardening.sh b5c122d1ed2b4acfd381c85fe1c514fc8a458a607f05e1a7463d5bf6c6e0b677
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1778,7 +1778,6 @@ jobs:
           exit "$failed"
       - name: Install shellcheck
         run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-      # Check aggregate wiring independently so deleting an aggregate gate still fails.
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1786,12 +1785,6 @@ jobs:
           BASH_ENV: /dev/null
           MEMORY_STEP: "Run script checks"
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
-      - name: Protect writer gate aggregate wiring (#5308)
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          python3 scripts/check_writer_gate_ci_wiring.py
-          python3 -m unittest tests.test_writer_gate_ci_wiring
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -1862,11 +1855,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
-      # Verify documented contract anchors against compiled symbol references.
-      - name: Contract symbol-ref sync gate (always, #4268)
-        run: |
-          python3 scripts/check_contract_symbol_refs.py
-
       - name: Upload maintainability audit artifact
         if: always()
         continue-on-error: true

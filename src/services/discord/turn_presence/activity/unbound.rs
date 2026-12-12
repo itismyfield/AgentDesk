@@ -172,6 +172,7 @@ pub struct HostScope {
 }
 struct HostReads<'a> {
     channel: u64,
+    registration: u64,
     provider: &'a ProviderKind,
     token_hash: &'a str,
     name: &'a str,
@@ -268,26 +269,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     {
         return hold("witness_unrecognized");
     }
-    let bindings: Vec<_> = reads
-        .config
-        .agents
-        .iter()
-        .flat_map(|a| a.channels.iter())
-        .filter(|(_, b)| {
-            b.channel_id().and_then(|id| id.parse::<u64>().ok()) == Some(reads.channel)
-        })
-        .collect();
-    if bindings.is_empty()
-        || bindings.iter().any(|(provider, binding)| {
-            let provider = binding
-                .provider()
-                .unwrap_or_else(|| (*provider).into())
-                .trim()
-                .to_ascii_lowercase();
-            provider != reads.provider.as_str()
-                || !channel_effective_tui_request(reads.config, binding, &provider)
-        })
-    {
+    if !registered_tui(reads.config, reads.registration, reads.provider) {
         return hold("host_unsupported");
     }
     let quiet = row.is_none()

@@ -22,6 +22,21 @@ from scripts.ci import script_check_inputs as selector
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/ci/script_check_inputs.py"
 TIMING = "scripts/ci/script_check_timing.sh"
+SRC_SCAN_CHECKS = {
+    "hrot transition sender surface",
+    "Destructive call-site per-file ratchet (#5071 T3-A4)",
+    "Durable frontier writer per-file call-site allowlist (#5071)",
+    "Input thread mapping census",
+    "Dependency crate test-only cfg ratchet",
+    "TUI O writer census: Legacy send sites and cutover gates",
+    "Config snapshot disk-reader zero guard",
+    "Dormant boot retirement census",
+    "Intake-outbox done writer per-file call-site allowlist (#5071 T2)",
+    "Run-owner raw owner-write allowlist",
+    "Rust test source wiring and PG classification",
+    "Process-global Mutex<()> poison-recovery gate (#5185)",
+}
+MUTEX_TITLE = "Process-global Mutex<()> poison-recovery gate (#5185)"
 
 
 class ScriptCheckInputSelection(unittest.TestCase):
@@ -43,10 +58,11 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 for title, inputs in (line.split("\t", 1) for line in done.stdout.splitlines())}
 
     def test_unrelated_pr_reports_every_self_test_with_its_inputs(self) -> None:
-        skipped = self.cli()
+        skipped = self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps(["docs/unrelated.md"]))
         self.assertTrue(skipped)
-        self.assertEqual(set(skipped), set(selector.SELF_TEST_INPUTS))
-        for title, inputs in selector.SELF_TEST_INPUTS.items():
+        registered = selector.SELF_TEST_INPUTS | selector.SOURCE_SCAN_INPUTS
+        self.assertEqual(set(skipped), set(registered))
+        for title, inputs in registered.items():
             self.assertEqual(skipped[title], selector.COMMON_INPUTS + inputs)
 
     def test_self_test_inventory_is_nonempty_and_independent_of_pr_selection(self) -> None:
@@ -58,7 +74,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(done.stdout.splitlines(), list(selector.SELF_TEST_INPUTS))
 
     def test_every_bundles_own_input_change_selects_it(self) -> None:
-        for title, inputs in selector.SELF_TEST_INPUTS.items():
+        for title, inputs in (selector.SELF_TEST_INPUTS | selector.SOURCE_SCAN_INPUTS).items():
             with self.subTest(title=title):
                 changed = inputs[0].replace("**", "nested/changed.py")
                 self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([changed])))
@@ -136,7 +152,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
 
     def test_added_deleted_and_renamed_paths_need_no_file_to_exist(self) -> None:
         fixture = {"alpha": ("tools/alpha/**",), "beta": ("tools/beta/**",)}
-        with patch.object(selector, "SELF_TEST_INPUTS", fixture):
+        with patch.object(selector, "SELF_TEST_INPUTS", fixture), patch.object(selector, "SOURCE_SCAN_INPUTS", {}):
             for paths in (["tools/alpha/new/deep.sh"], ["tools/alpha/deleted.sh"],
                           ["tools/alpha/old.sh", "renamed/new.sh"]):
                 with self.subTest(paths=paths):
@@ -173,6 +189,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         titles = [line.split("\t", 1)[1] for line in done.stdout.splitlines()]
         self.assertEqual(set(selector.SELF_TEST_INPUTS) - set(titles), set())
+        self.assertEqual(set(selector.SOURCE_SCAN_INPUTS) - set(titles), set())
         self.assertTrue(set(titles) - set(selector.SELF_TEST_INPUTS))
 
     def test_pr_workflow_passes_all_changed_paths_and_the_changes_outcome(self) -> None:
@@ -408,6 +425,67 @@ class ScriptCheckInputSelection(unittest.TestCase):
             "User feature map static check", "User feature map generation contract",
         })
         self.assertEqual(done.stdout.count("skipped: 입력 변경 없음 ("), len(selector.SELF_TEST_INPUTS) - 3)
+
+    def test_src_scan_checks_skip_without_rust_and_run_on_rust_script_baseline_or_lexer(self) -> None:
+        self.assertEqual(SRC_SCAN_CHECKS, set(selector.SOURCE_SCAN_INPUTS))
+        self.assertTrue(SRC_SCAN_CHECKS.isdisjoint(selector.SELF_TEST_INPUTS))
+        skipped = self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps(["docs/notes.md", "scripts/other.sh"]))
+        self.assertLessEqual(SRC_SCAN_CHECKS, skipped.keys())
+        for path in ("src/lib.rs", "src/services/new/violation.rs", "src/services/tui_input/ledger/notes.md"):
+            with self.subTest(path=path):
+                self.assertTrue(SRC_SCAN_CHECKS.isdisjoint(
+                    self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
+        lexer_users = SRC_SCAN_CHECKS - {MUTEX_TITLE}
+        for path in ("scripts/rust_lex.py", "scripts/rust_cfg.py", "scripts/rust_production.py",
+                     "scripts/test_only_module_skip_pin.d/new.txt"):
+            with self.subTest(path=path):
+                self.assertTrue(lexer_users.isdisjoint(
+                    self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
+        owned = {
+            "scripts/destructive_call_site_baseline.json": "Destructive call-site per-file ratchet (#5071 T3-A4)",
+            "scripts/crate_cfg_test_baseline.txt": "Dependency crate test-only cfg ratchet",
+            "crates/adk-base/Cargo.toml": "Dependency crate test-only cfg ratchet",
+            "scripts/config_snapshot_reader_exceptions.json": "Config snapshot disk-reader zero guard",
+            "scripts/tui_o_body_probes.json": "TUI O writer census: Legacy send sites and cutover gates",
+            "policies/lib/auto-queue-log.js": "Run-owner raw owner-write allowlist",
+            "scripts/ci/test_wait_allowlist.txt": "Rust test source wiring and PG classification",
+            "tests/runtime_root.rs": "Rust test source wiring and PG classification",
+            "scripts/check_test_mutex_poison_recovery.py": MUTEX_TITLE,
+            "Cargo.toml": "Durable frontier writer per-file call-site allowlist (#5071)",
+            "tests/new_proof.rs": "Config snapshot disk-reader zero guard",
+        }
+        for path, title in owned.items():
+            with self.subTest(path=path):
+                self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path])))
+
+    def test_src_scan_violation_fails_the_real_block_unless_rust_is_unchanged(self) -> None:
+        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
+        block, = [section for section in sections[1:] if f'"{MUTEX_TITLE}"' in section.splitlines()[0]]
+        with tempfile.TemporaryDirectory(prefix="src-scan-violation-") as directory:
+            root = Path(directory)
+            for rel in ("scripts/ci/script_check_inputs.py", TIMING,
+                        "scripts/check_test_mutex_poison_recovery.py"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes((ROOT / rel).read_bytes())
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text(
+                "static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());\n"
+                "fn hold() { let _guard = GATE.lock().unwrap(); }\n")
+            runner = root / "checks.sh"
+            runner.write_text(sections[0] + block)
+            for changed, failed in ((["src/lib.rs"], True), (["docs/notes.md"], False)):
+                with self.subTest(changed=changed):
+                    done = subprocess.run(
+                        ["/bin/bash", str(runner)], cwd=root,
+                        env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="contracts",
+                                     BASH_ENV="/dev/null", GITHUB_STEP_SUMMARY="",
+                                     SCRIPT_CHECK_CHANGED_FILES=json.dumps(changed)),
+                        capture_output=True, text=True, timeout=60)
+                    output = done.stdout + done.stderr
+                    self.assertEqual(done.returncode != 0, failed, output)
+                    self.assertEqual(f"FAIL: {MUTEX_TITLE}" in output, failed, output)
+                    self.assertEqual(f"skipped: 입력 변경 없음" in done.stdout, not failed, output)
 
     def test_runner_continuous_manifest_input_executes_tui_relay_harness(self) -> None:
         path = "docs/e2e-continuous/bundles.schema1.json"

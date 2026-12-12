@@ -5,7 +5,7 @@ use super::{
     pending_dispatch_marker_channel_id, pending_queue_items_to_interventions, pending_queue_root,
 };
 use crate::logging::observation::{Change, Observations, log_observation};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::LazyLock;
 
@@ -175,6 +175,24 @@ pub fn queue_holds_source(
         }),
         SnapshotRead::ReadOnlyV2(v2) => v2.holds_source(message.get()),
     })
+}
+
+pub fn persisted_holds_input(
+    provider: &ProviderKind,
+    token_hash: &str,
+) -> Option<BTreeMap<u64, Option<bool>>> {
+    pending_queue_root()?;
+    let catalog = read_catalog(provider, token_hash);
+    if !catalog.scan_errors.is_empty() {
+        return None;
+    }
+    let held =
+        (catalog.snapshots.iter()).map(|(channel, read)| (channel.get(), Some(read.holds_input())));
+    let unreadable = catalog
+        .quarantined
+        .iter()
+        .map(|(channel, _)| (channel.get(), None));
+    Some(held.chain(unreadable).collect())
 }
 
 pub fn read_catalog(provider: &ProviderKind, token_hash: &str) -> SnapshotCatalog {
