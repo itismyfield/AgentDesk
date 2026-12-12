@@ -10,6 +10,38 @@ pub(super) struct RecoveryKickoffIdentity {
     pub(super) user_message_id: Option<MessageId>,
 }
 
+pub(super) async fn reader_kickoff(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+    session: &str,
+    output_path: &str,
+) -> Option<RecoveryKickoffIdentity> {
+    let Some(identity) = recovery_kickoff_identity(state) else {
+        dispose_ownerless_row(http, shared, provider, state, session, output_path).await;
+        return None;
+    };
+    if restart_notice::confirmed_provider(provider, state).is_none() {
+        return Some(identity);
+    }
+    let marker = interrupted_recovery_message(state, "");
+    let outcome = relay_recovery_body_notice(http, shared, provider, state, &marker).await;
+    dispose_recovery_relay_outcome(
+        shared,
+        provider,
+        state,
+        outcome,
+        false,
+        "recovery_interrupted_tui",
+        "interrupted_tui",
+        &state.full_response,
+        false,
+    )
+    .await;
+    None
+}
+
 /// `None` when the row has no Discord request owner (watcher-reacquired rows).
 /// Binds the finalizer key so a row without a Discord message id is still released.
 pub(super) fn recovery_kickoff_identity(
