@@ -158,67 +158,6 @@ fn git_commit_exists(dir: &str, commit_sha: &str) -> bool {
         .is_ok()
 }
 
-/// #682: Exact-HEAD check — returns true only when the worktree's current
-/// HEAD resolves to `commit_sha`. Git's object store is shared across
-/// worktrees of the same repo, so `git cat-file -e` (git_commit_exists)
-/// is satisfied by any commit anywhere in the repo; `merge-base --is-ancestor`
-/// additionally accepts any descendant HEAD, which means a path that was
-/// recycled for follow-up work still passes — but the filesystem state the
-/// reviewer sees is the descendant, not the reviewed commit. Exact HEAD
-/// match is the only way to guarantee the on-disk state matches the
-/// reviewed commit.
-// reason: worktree HEAD validation helper for the review-target resolver cluster;
-// callers are cfg/test-gated in the default lib build. See #3034.
-#[allow(dead_code)]
-fn worktree_head_matches_commit(dir: &str, commit_sha: &str) -> bool {
-    let Ok(output) = GitCommand::new()
-        .repo(dir)
-        .args(["rev-parse", "HEAD"])
-        .run_output()
-    else {
-        return false;
-    };
-    let head = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    head == commit_sha
-}
-
-/// #2237 item 3: `git_tracked_change_paths*` shells out to `git status` and
-/// can block for a meaningful amount of time on a large monorepo worktree.
-/// Every async review-target resolver path that calls it must move the
-/// invocation onto a blocking thread so the tokio worker that drives every
-/// other dispatch task is not stalled.
-///
-/// Returns an empty `Vec` both when the worktree is genuinely clean and
-/// when the underlying git invocation or the join handle fails. The
-/// failure case is logged at warn level for observability so it does not
-/// silently look like "clean worktree" without any trace.
-// reason: async clean-worktree probe for the review-target resolver paths;
-// invoked from cfg/test-gated resolver flows in the default lib build. See #3034.
-#[allow(dead_code)]
-async fn dirty_tracked_change_paths_async(path: &str) -> Vec<String> {
-    let path_owned = path.to_string();
-    let join_result = tokio::task::spawn_blocking(move || {
-        crate::services::platform::shell::git_tracked_change_paths(&path_owned)
-    })
-    .await;
-    match join_result {
-        // `git_tracked_change_paths` returns `Some(empty)` for a clean
-        // worktree and `None` when the git invocation itself fails — both
-        // are mapped to "no dirty paths visible" here, matching the
-        // pre-change `.unwrap_or_default()` semantics.
-        Ok(maybe_paths) => maybe_paths.unwrap_or_default(),
-        Err(join_err) => {
-            tracing::warn!(
-                "[dispatch] spawn_blocking join failed for git_tracked_change_paths '{}': {}. \
-                 Treating as clean; runtime may be shutting down.",
-                path,
-                join_err
-            );
-            Vec::new()
-        }
-    }
-}
-
 /// Outcome of a single clean-worktree probe. Lets callers (e.g. the
 /// pr_tracking resolver) distinguish a transient dirty state — worth a short
 /// retry per #2254 item 4 — from a genuinely contaminated or git-broken
@@ -2415,7 +2354,7 @@ mod git_failure_failclosed_tests {
         .await;
         assert!(
             result.is_none(),
-            "non-repo path must be rejected even when worktree_head_matches_commit short-circuits — got {result:?}"
+            "probe_clean_exact_review_worktree_blocking must reject a non-repo path — got {result:?}"
         );
     }
 
