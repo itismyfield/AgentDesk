@@ -53,7 +53,10 @@ class LowLevelAccessorsTest(unittest.TestCase):
 
     def test_audit_runner_returns_error_finding_for_new_site(self):
         generator = importlib.import_module("audit_maintainability.checks.low_level_accessor_baseline")
-        accepted = self.scan("fn original() { herdr_endpoint(channel); }")
+        with mock.patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+            accepted = self.scan("fn original() { herdr_endpoint(channel); }")
+        consumer = self.repo.resolve() / "src/consumer.rs"
+        self.assertEqual(sum(call.args[0] == consumer for call in read.call_args_list), 1)
         generator.write_baselines(self.repo, accepted)
         with mock.patch.object(self.check.common, "REPO_ROOT", self.repo):
             initial = list(self.check._run(set()))
