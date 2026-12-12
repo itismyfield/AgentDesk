@@ -7,11 +7,12 @@ use std::sync::{LazyLock, Mutex};
 #[path = "tests/unread_tail_seed.rs"]
 pub(crate) mod unread_tail_seed;
 
-#[cfg(test)]
-pub(super) use super::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input_with_pane_probe;
 pub(in crate::services::discord) use super::destructive_cancel_gate::idle_tmux_readiness::{
-    idle_tmux_repair_pane_ready_for_input, idle_tmux_repair_ready_for_input,
-    idle_tmux_repair_snapshot_ready_for_input, idle_tmux_repair_state_ready_for_input,
+    idle_tmux_repair_pane_ready_for_input, idle_tmux_repair_snapshot_ready_for_input,
+};
+#[cfg(test)]
+pub(super) use super::destructive_cancel_gate::idle_tmux_readiness::{
+    idle_tmux_repair_ready_for_input, idle_tmux_repair_ready_for_input_with_pane_probe,
 };
 
 #[derive(Clone, Debug)]

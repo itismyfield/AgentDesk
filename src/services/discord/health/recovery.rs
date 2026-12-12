@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude as serenity;
-use serenity::{ChannelId, MessageId};
+use serenity::ChannelId;
+#[cfg(test)]
+use serenity::MessageId;
 
 use crate::services::discord::admin_host_guard::ManagedReset;
 use crate::services::discord::inflight::opt_message_id;
@@ -88,7 +90,6 @@ pub use runtime_lookup::{
 pub use runtime_stop::force_kill_provider_channel_runtime;
 use runtime_stop::stop_judged_channel_runtime;
 pub(crate) use watchdog_pass::run_stall_watchdog_pass;
-use watchdog_pass::stop_hard_stop_cleanup_watcher_if_current;
 
 #[derive(Clone, Debug, Default)]
 pub struct PendingQueueSnapshot {
@@ -175,45 +176,6 @@ async fn apply_runtime_hard_stop_cleanup(
     }
 
     runtime_session_cleared
-}
-
-async fn apply_runtime_hard_stop_finalizer_cleanup_pre_release(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    has_pending: bool,
-    owned_role_override: Option<ChannelId>,
-    pinned_tmux_session_name: Option<&str>,
-    stop_watcher: bool,
-) -> bool {
-    discord::turn_finalizer::cleanup::kick_thread_parents_after_turn_release(
-        shared, provider, channel_id,
-    )
-    .await;
-    shared.restart.recovering_channels.remove(&channel_id);
-    shared.turn_start_times.remove(&channel_id);
-
-    if !has_pending {
-        discord::turn_finalizer::cleanup::remove_owned_role_override(
-            shared,
-            channel_id,
-            owned_role_override,
-        );
-    }
-
-    if stop_watcher {
-        stop_hard_stop_cleanup_watcher_if_current(shared, channel_id, pinned_tmux_session_name);
-    }
-
-    {
-        let mut data = shared.core.lock().await;
-        if let Some(session) = data.sessions.get_mut(&channel_id) {
-            session.clear_provider_session();
-            true
-        } else {
-            false
-        }
-    }
 }
 
 /// Best-effort runtime-side equivalent of `/clear` for an existing Discord channel session.

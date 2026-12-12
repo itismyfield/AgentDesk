@@ -5,11 +5,11 @@ use poise::serenity_prelude::ChannelId;
 
 use super::snapshot::WatcherStateSnapshot;
 use super::{HealthRegistry, stall_liveness};
+use crate::services::discord::relay_health::DurableFrontierObservation;
 use crate::services::discord::relay_health::redrive::{RedriveAttemptDecision, RedriveObservation};
 use crate::services::discord::relay_health::retry_delay::{
     REDRIVE_CAPPED_REARM_SECS, REDRIVE_MAX_NO_PROGRESS_ATTEMPTS,
 };
-use crate::services::discord::relay_health::{DurableFrontierObservation, RelayStallState};
 use crate::services::discord::{RelayFrontierToken, SharedData};
 use crate::services::provider::ProviderKind;
 
@@ -376,7 +376,9 @@ mod tests {
     use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
     use crate::services::discord::relay_health::redrive::test_support::{self, RedriveEpisode};
     use crate::services::discord::relay_health::retry_delay::REDRIVE_BACKOFF_SECS;
-    use crate::services::discord::relay_health::{RelayActiveTurn, RelayHealthSnapshot};
+    use crate::services::discord::relay_health::{
+        RelayActiveTurn, RelayHealthSnapshot, RelayStallState,
+    };
 
     use super::*;
 

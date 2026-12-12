@@ -40,8 +40,8 @@ use super::relay_health::DurableFrontierObservation;
 use super::relay_health::{RelayActiveTurn, RelayHealthSnapshot, RelayStallState};
 use super::{
     SharedData, destructive_cancel_gate, health, inflight, mailbox_clear_recovery_marker,
-    mailbox_finish_turn, mailbox_snapshot, recovery, saturating_decrement_global_active,
-    stall_recovery, turn_finalizer,
+    mailbox_finish_turn, mailbox_snapshot, saturating_decrement_global_active, stall_recovery,
+    turn_finalizer,
 };
 use crate::services::engine_runtime::health_port::AxisBSite;
 use crate::services::provider::ProviderKind;

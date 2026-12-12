@@ -5,42 +5,6 @@ use super::super::tick_mailboxes::{TickMailboxes, WatcherRead};
 #[cfg(unix)]
 mod completed_idle;
 
-pub(super) fn stop_hard_stop_cleanup_watcher_if_current(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    pinned_tmux_session_name: Option<&str>,
-) -> bool {
-    let Some(pinned_tmux_session_name) = pinned_tmux_session_name else {
-        tracing::info!(
-            target: "agentdesk::services::discord::health::recovery",
-            channel_id = channel_id.get(),
-            "STALL-WATCHDOG: skipped hard-stop watcher cleanup because pinned tmux session is missing"
-        );
-        return false;
-    };
-
-    let guard = discord::lock_tmux_watcher_registry();
-    let current_tmux_session_name = shared
-        .tmux_watchers
-        .channel_binding(&channel_id)
-        .map(|binding| binding.tmux_session_name);
-    if current_tmux_session_name.as_deref() != Some(pinned_tmux_session_name) {
-        tracing::info!(
-            target: "agentdesk::services::discord::health::recovery",
-            channel_id = channel_id.get(),
-            pinned_tmux_session = pinned_tmux_session_name,
-            current_tmux_session = current_tmux_session_name.as_deref(),
-            "STALL-WATCHDOG: skipped hard-stop watcher cleanup because channel watcher identity changed"
-        );
-        return false;
-    }
-    let Some((_, watcher)) = shared.tmux_watchers.remove_locked(&guard, &channel_id) else {
-        return false;
-    };
-    watcher.cancel.store(true, Ordering::Relaxed);
-    true
-}
-
 use super::super::transcript_binding_stall::{self as binding_stall, TranscriptBindingStall};
 
 /// The liveness deferral last logged per channel; a continuing deferral logs once.
