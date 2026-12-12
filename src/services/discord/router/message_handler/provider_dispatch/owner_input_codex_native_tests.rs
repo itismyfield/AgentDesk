@@ -363,7 +363,7 @@ fn a_landing_wait_keeps_the_grace_of_a_turn_end_seen_just_before_its_limit() {
     let ended = turn_event("task_complete", "native-turn", Some("old"));
     fs::write(&rollout, &started).unwrap();
     let next = (started.len() + ended.len()) as u64;
-    let wait = crate::services::codex_tui::busy_inject::await_landing_within;
+    use crate::services::codex_tui::busy_inject::await_landing_within as wait;
     let limits = (Duration::from_millis(1500), Duration::from_millis(400));
     let (sent, landed) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
