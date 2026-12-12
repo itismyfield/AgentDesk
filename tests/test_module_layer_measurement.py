@@ -193,6 +193,36 @@ path = "library.rs"
                 source.write_text(after)
                 self.assertNotEqual(list(_call_expressions(source).values()), expected)
 
+    def test_shared_macro_source_is_read_and_analyzed_once_for_both_modules(self):
+        from audit_maintainability import rust_accessor_scan
+        from audit_maintainability.checks import module_layers
+
+        with TemporaryDirectory() as temporary:
+            repo = Path(temporary).resolve()
+            (repo / "src").mkdir()
+            (repo / "src/lib.rs").write_text(
+                '#[path="shared.rs"] mod a;\n#[path="shared.rs"] mod b;\n', encoding="utf-8")
+            shared = repo / "src/shared.rs"
+            raw = 'fn run() { external::call!(r#value, "text"); }\n'
+            shared.write_text(raw, encoding="utf-8")
+            reads = Counter()
+            original = Path.read_text
+
+            def counted(path, *args, **kwargs):
+                reads[path.resolve()] += 1
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", counted), mock.patch.object(
+                    rust_accessor_scan, "tokens", wraps=rust_accessor_scan.tokens) as tokenize:
+                graph = module_layers.analyze(repo, reference_expressions=True)
+
+            evidence = graph["coverage"]["unresolved_references"]
+            self.assertCountEqual([row["source"] for row in evidence],
+                                  ["src/lib.rs::crate::a", "src/lib.rs::crate::b"])
+            self.assertTrue(evidence[0]["expression"])
+            self.assertEqual(evidence[0]["expression"], evidence[1]["expression"])
+            self.assertEqual((reads[shared], tokenize.call_args_list.count(mock.call(raw))), (1, 1))
+
     def test_closure_test_parameter_keeps_production_body_and_reports_uncertainty(self):
         bodies = (
             "let closure = |#[cfg(test)] arg: crate::hidden::Hide| {\ncrate::prod::keep();\n};",

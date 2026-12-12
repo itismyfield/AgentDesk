@@ -62,10 +62,10 @@ def _sccs(nodes, edges):
     return sorted(groups, key=lambda group: (-len(group), group))
 
 
-def _call_expressions(source):
+def _call_expressions(source, *, raw=None):
     from ..rust_accessor_scan import pairs, tokens
     try:
-        raw = source.read_text("utf-8")
+        raw = source.read_text("utf-8") if raw is None else raw
         ts = tokens(raw)
         matched = pairs(ts)
     except (OSError, UnicodeError, ValueError):
@@ -111,8 +111,8 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
         values = [t.value for t in tokens]
         offsets = [t.start for t in tokens]
         rel = source.relative_to(repo).as_posix()
-        if reference_expressions:
-            expressions.update({(rel, offset): value for offset, value in _call_expressions(source).items()})
+        if reference_expressions and rel not in expressions:
+            expressions[rel] = _call_expressions(source, raw=inv.source_texts[source])
         scopes, owners, metadata, openings = [], [outer], [], {}
         # Scope identities include the source file because literal includes can share a module.
         for i, token in enumerate(tokens):
@@ -330,7 +330,7 @@ def _crate(root, repo, coverage, external, local_crates, occurrences=None, refer
             uncertainty = {"source": node(owner), "site": site, "path": "::".join(path),
                            "reason": reason if result is None else "macro expansion not evaluated"}
             if reference_expressions and kind == "macro":
-                uncertainty["expression"] = expressions.get((file, _offset))
+                uncertainty["expression"] = expressions[file].get(_offset)
             coverage["unresolved_references"].append(uncertainty)
         if result is not None and result[0] is not None:
             target, canonical = result
