@@ -12,9 +12,10 @@ false-pass has a dedicated reproduction.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import re
-import subprocess
 import sys
 import tempfile
 import textwrap
@@ -728,7 +729,14 @@ class ForwardPromiseTests(unittest.TestCase):
     def test_repo_contract_has_no_forward_update_promise(self) -> None:
         self.assertEqual(CHECKER.check_forward_promises(), [])
 
-    def test_checker_cli_fails_on_forward_promise_mutation(self) -> None:
+    def test_checker_cli_reads_doc_once_and_fails_on_forward_promise(self) -> None:
+        real_read = Path.read_text
+        doc_reads: list[Path] = []
+
+        def counting_read(path: Path, *args, **kwargs) -> str:
+            doc_reads.extend([path] if path == doc else [])
+            return real_read(path, *args, **kwargs)
+
         with tempfile.TemporaryDirectory() as tmp:
             doc = Path(tmp, "relay-state-contract.md")
             doc.write_text(
@@ -736,14 +744,12 @@ class ForwardPromiseTests(unittest.TestCase):
                 + "\n\n#6012 updates this bullet in the same PR.\n",
                 encoding="utf-8",
             )
-            proc = subprocess.run(
-                [sys.executable, str(SCRIPT_PATH), "--doc", str(doc)],
-                capture_output=True,
-                text=True,
-            )
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("forward-promise check:", proc.stdout)
-
+            out = io.StringIO()
+            with patch.object(Path, "read_text", counting_read), contextlib.redirect_stdout(out):
+                rc = CHECKER.main(["--doc", str(doc)])
+        self.assertEqual((rc, len(doc_reads)), (1, 1), out.getvalue())
+        self.assertIn("contract symbol-ref check passed", out.getvalue())
+        self.assertIn("forward-promise check: contract paragraph", out.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

@@ -758,11 +758,12 @@ def forward_promise_errors(markdown: str) -> list[str]:
     return errors
 
 
-def check_forward_promises(doc: Path = DEFAULT_DOC) -> list[str]:
-    try:
-        text = doc.read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
-        return [f"contract forward-promise source unavailable: {exc}"]
+def check_forward_promises(doc: Path = DEFAULT_DOC, text: str | None = None) -> list[str]:
+    if text is None:
+        try:
+            text = doc.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            return [f"contract forward-promise source unavailable: {exc}"]
     return forward_promise_errors(text)
 
 
@@ -774,9 +775,14 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    report = build_report(doc=args.doc)
+    try:
+        text = args.doc.read_text(encoding="utf-8") if args.doc.is_file() else None
+    except (OSError, UnicodeError):
+        text = None
+    doc_anchors = None if text is None else extract_doc_anchors(text)
+    report = build_report(doc=args.doc, doc_anchors=doc_anchors)
     print(format_report(report))
-    promise_errors = check_forward_promises(args.doc)
+    promise_errors = check_forward_promises(args.doc, text)
     print(
         "forward-promise check: " + "\n".join(promise_errors)
         if promise_errors
