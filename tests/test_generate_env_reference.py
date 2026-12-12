@@ -69,24 +69,24 @@ class PatternTests(unittest.TestCase):
         self.assertNotIn("AGENTDESK_NOT_A_READ", helpers)
 
 
-class SourceTreeStabilityTests(unittest.TestCase):
+class SourceTreeFixture(unittest.TestCase):
     """Render a scratch ``src/`` tree through the real file walk and renderer."""
 
     DEFINING = textwrap.dedent(
         """\
         /// `AGENTDESK_ALPHA` picks the alpha mode.
-        const ALPHA_ENV: &str = "AGENTDESK_ALPHA";
+        pub const ALPHA_ENV: &str = "AGENTDESK_ALPHA";
         fn alpha() { let _ = std::env::var(ALPHA_ENV); }
         fn alpha_again() { let _ = std::env::var(ALPHA_ENV); }
         """
     )
     READER = 'fn beta() { let _ = std::env::var("AGENTDESK_BETA"); let _ = std::env::var("AGENTDESK_ALPHA"); }\n'
 
-    def setUp(self) -> None:
+    def create_tree(self, sources: list[tuple[str, str]]) -> None:
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
-        self.write("src/config/alpha.rs", self.DEFINING)
-        self.write("src/reader.rs", self.READER)
+        for path, source in sources:
+            self.write(path, source)
 
     def write(self, rel: str, text: str) -> None:
         path = self.root / rel
@@ -103,6 +103,11 @@ class SourceTreeStabilityTests(unittest.TestCase):
 
     def row(self, rendered: str, name: str) -> str:
         return next(line for line in rendered.splitlines() if line.startswith(f"| `{name}` |"))
+
+
+class SourceTreeStabilityTests(SourceTreeFixture):
+    def setUp(self) -> None:
+        self.create_tree([("src/config/alpha.rs", self.DEFINING), ("src/reader.rs", self.READER)])
 
     def test_cfg_test_item_does_not_enter_production_reference(self) -> None:
         self.write("src/items.rs", '''
@@ -250,7 +255,7 @@ class SourceTreeStabilityTests(unittest.TestCase):
         self.assertNotIn("src/config/alpha.rs", moved)
 
 
-class RepositoryTests(unittest.TestCase):
+class RepositoryTests(SourceTreeFixture):
     def test_explicit_config_override_has_a_reference_description(self) -> None:
         variables = gen.collect_variables([REPO_ROOT / "src/config/config_path/selection.rs"])
         row = next(line for line in gen.render(variables).splitlines()
@@ -258,10 +263,21 @@ class RepositoryTests(unittest.TestCase):
         self.assertTrue(row.rsplit("|", 2)[1].strip(), row)
 
     def test_generated_doc_covers_known_variables(self) -> None:
+        sources = [
+            ("src/config/alpha.rs", self.DEFINING),
+            ("src/reader.rs", 'fn read() { std::env::var(crate::config::alpha::ALPHA_ENV); }\n'),
+            ("src/beta.rs", 'fn beta() { std::env::var("AGENTDESK_BETA"); }\n'),
+        ]
+        self.create_tree(sources)
+        first = self.render()
+        self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
+        self.create_tree(sources[::-1])
+        self.assertEqual(first, self.render())
+
         variables = gen.collect_variables(gen.production_rust_files())
-        first = gen.render(variables)
+        reference = gen.render(variables)
         project = [name for name in variables if name.startswith(gen.PROJECT_PREFIXES)]
-        self.assertIsNone(re.search(r"\.rs:\d", first))
+        self.assertIsNone(re.search(r"\.rs:\d", reference))
         self.assertGreaterEqual(len(project), 80)
         for expected in (
             "AGENTDESK_ROOT_DIR",
