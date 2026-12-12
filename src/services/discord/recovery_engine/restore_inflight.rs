@@ -2047,16 +2047,16 @@ pub async fn restore_inflight_states(
             continue;
         }
 
-        let Some(kickoff_identity) = kickoff_identity::recovery_kickoff_identity(&state) else {
-            kickoff_identity::dispose_ownerless_row(
-                http,
-                shared,
-                provider,
-                &state,
-                &tmux_session_name,
-                &output_path,
-            )
-            .await;
+        let Some(kickoff_identity) = kickoff_identity::reader_kickoff(
+            http,
+            shared,
+            provider,
+            &state,
+            &tmux_session_name,
+            &output_path,
+        )
+        .await
+        else {
             continue;
         };
 
