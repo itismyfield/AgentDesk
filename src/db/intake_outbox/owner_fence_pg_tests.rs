@@ -107,6 +107,58 @@ async fn write(pool: &PgPool, id: i64, action: usize) -> Result<bool, sqlx::Erro
 }
 
 #[tokio::test]
+async fn pending_insert_metadata_and_operator_retry_preserve_payload_pg() {
+    use crate::db::intake_outbox_force_fail::force_fail_and_retry_as_new;
+    use sqlx::{Column, Executor, SqlSafeStr, Statement};
+
+    let pg = TestPostgresDb::create().await;
+    let pool = pg.connect_and_migrate().await;
+    let statement = pool
+        .prepare(pending::INSERT_SQL.into_sql_str())
+        .await
+        .unwrap();
+    assert!(matches!(statement.parameters(), Some(sqlx::Either::Left(types)) if types.len() == 25));
+    assert_eq!(statement.columns().len(), 1);
+    assert_eq!(statement.columns()[0].name(), "id");
+
+    let id = seed(&pool, "pending-retry", "accepted", false).await;
+    sqlx::query(
+        r#"UPDATE intake_outbox
+           SET request_owner_name='Tester', reply_context='previous reply', dm_hint=true,
+               execution_requirements='{"version":1}', attachment_refs='[{"bundle_id":"upload"}]',
+               replay_source_message_ids=ARRAY[user_msg_id, 'earlier']
+           WHERE id=$1"#,
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let source = snapshot(&pool, id).await;
+    let retry = force_fail_and_retry_as_new(&pool, id, "operator retry")
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&pool, id).await["status"], "failed_post_accept");
+    let child = snapshot(&pool, retry).await;
+    assert_eq!(child["status"], "pending");
+    assert_eq!(child["parent_outbox_id"], id);
+    assert_eq!(child["attempt_no"], 2);
+    for field in [
+        "provider",
+        "request_owner_name",
+        "reply_context",
+        "dm_hint",
+        "preserve_on_cancel",
+        "execution_requirements",
+        "attachment_refs",
+        "replay_source_message_ids",
+    ] {
+        assert_eq!(child[field], source[field], "{field}");
+    }
+    pool.close().await;
+    pg.drop().await;
+}
+
+#[tokio::test]
 async fn owner_fence_all_writers_reject_transferred_and_same_instance_generation_pg() {
     let pg = TestPostgresDb::create().await;
     let pool = pg.connect_and_migrate().await;
