@@ -44,12 +44,8 @@ impl Cache {
         self.kept.as_ref().map(|kept| &kept.state)
     }
 
-    /// A mutation invalidates derived views. The kept digest names the file until publication.
     pub(super) fn state_mut(&mut self) -> Option<&mut Snapshot> {
-        let kept = self.kept.as_mut()?;
-        #[cfg(unix)]
-        self.views.invalidate();
-        Some(&mut kept.state)
+        self.kept.as_mut().map(|kept| &mut kept.state)
     }
 
     fn replace(&mut self, digest: blake3::Hash, decoded: migration::Decoded) {
