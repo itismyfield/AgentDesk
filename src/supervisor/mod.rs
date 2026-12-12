@@ -90,7 +90,7 @@ impl BridgeHandle {
 
     fn runtime_supervisor(&self) -> Result<RuntimeSupervisor, String> {
         let engine = self.upgrade_engine()?;
-        Ok(RuntimeSupervisor::new(engine.pg_pool().cloned(), engine))
+        Ok(RuntimeSupervisor::new(engine.pg_pool().cloned()))
     }
 }
 
@@ -100,7 +100,7 @@ pub struct RuntimeSupervisor {
 }
 
 impl RuntimeSupervisor {
-    pub fn new(pg_pool: Option<PgPool>, _engine: PolicyEngine) -> Self {
+    pub fn new(pg_pool: Option<PgPool>) -> Self {
         Self { pg_pool }
     }
 
