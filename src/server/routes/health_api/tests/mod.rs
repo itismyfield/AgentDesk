@@ -1408,6 +1408,15 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
             let timestamp = chrono::DateTime::from_timestamp_millis(started + 1)
                 .unwrap()
                 .to_rfc3339();
+            if (case == "doctor_locked" && i == 1) || (case == "current_doctor_locked" && i == last)
+            {
+                std::fs::write(
+                    doctor.join(format!("{doc}.lock")),
+                    format!("started_at={timestamp}\n"),
+                )
+                .unwrap();
+                continue;
+            }
             std::fs::write(doctor.join(format!("{doc}.json")),json!({"schema_version":1,"run_context":"startup_once","boot_id":doc,"started_at":timestamp}).to_string()).unwrap();
         }
         if case == "middle_boot_missing" {
@@ -1419,7 +1428,7 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
         if case == "read_error" {
             std::fs::remove_file(directory.join("writer.lock")).unwrap();
         }
-        if case == "doctor_locked" {
+        if case == "unmatched_doctor_lock" {
             std::fs::File::create(doctor.join("999-90.lock")).unwrap();
         }
         ids[last].clone()
@@ -1455,6 +1464,8 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
         ("duplicate_host", "INCONCLUSIVE"),
         ("middle_boot_missing", "INCONCLUSIVE"),
         ("doctor_locked", "INCONCLUSIVE"),
+        ("current_doctor_locked", "INCONCLUSIVE"),
+        ("unmatched_doctor_lock", "INCONCLUSIVE"),
         ("large_history", "FAIL"),
         ("read_error", "INCONCLUSIVE"),
         ("truncated", "INCONCLUSIVE"),
@@ -1542,34 +1553,46 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
                 assert_eq!(detail["legacy_body_census"]["read_error"], false);
             }
             let census = &detail["legacy_body_census"];
-            if active == "doctor_locked" {
+            let local = &census["local_evaluation"];
+            let reasons = local["reasons"].as_array().unwrap();
+            if active == "current_doctor_locked" {
                 assert_eq!(census["inventory_source"]["available"], false);
                 assert_eq!(census["errors"], json!(["START_INVENTORY_UNAVAILABLE"]));
                 assert_eq!(census["read_error"], true);
                 assert_eq!(census["probe_coverage"], true);
                 assert_eq!(census["boot_files"].as_array().unwrap().len(), 3);
             }
-            if matches!(active, "large_history" | "middle_boot_missing") {
-                let local = &census["local_evaluation"];
+            if matches!(active, "doctor_locked" | "unmatched_doctor_lock")
+                && (census["inventory_source"]["available"] != true
+                    || census["read_error"] != false
+                    || census["doctor_starts"].as_array().unwrap().len()
+                        != if active == "doctor_locked" { 2 } else { 3 }
+                    || !reasons.contains(&json!("START_INVENTORY_GAP"))
+                    || local["status"] != "INCONCLUSIVE")
+            {
+                contract_failures.push(format!(
+                    "{active}: expected available inventory with gap, got {reasons:?}"
+                ));
+            }
+            if active == "middle_boot_missing" {
+                assert!(reasons.contains(&json!("MISSING_BOOT")));
+            }
+            if active == "large_history" {
                 assert_eq!(census["inventory_source"]["available"], true);
                 assert_eq!(census["read_error"], false);
-                if active == "large_history" {
-                    assert_eq!(census["probe_coverage"], false);
-                    assert_eq!(local["status"], "FAIL");
-                    assert_eq!(local["violations"], json!(["LEGACY_TUI_BODY"]));
-                    assert_eq!(local["sites"]["W11"]["status"], "DELETE_NOT_READY");
+                assert_eq!(census["probe_coverage"], false);
+                assert_eq!(census["evidence_truncated"], true);
+                assert_eq!(census["boot_files"], json!([]));
+                assert_eq!(local["status"], "FAIL");
+                assert_eq!(local["violations"], json!(["LEGACY_TUI_BODY"]));
+                assert_eq!(local["sites"]["W11"]["status"], "DELETE_NOT_READY");
+                if reasons.contains(&json!("MISSING_BOOT")) || local["restarts"] != 1 {
+                    contract_failures.push(format!(
+                        "{active}: lost matched boot before evaluation, got {reasons:?}"
+                    ));
                 }
-                assert_eq!(
-                    local["reasons"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!("MISSING_BOOT")),
-                    active == "middle_boot_missing",
-                    "{active}"
-                );
             }
             if active == "stale" {
-                let local = &detail["legacy_body_census"]["local_evaluation"];
                 assert_eq!(local["status"], "INCONCLUSIVE");
                 assert_eq!(local["sites"]["W11"]["status"], "DELETE_NOT_READY");
             }
@@ -1593,6 +1616,16 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
             _ => {}
         }
         let report = evaluate(["mini", "book"], &observations, CUT, BUILD, CENSUS);
+        if case == "large_history"
+            && report["hosts"]["mini"]["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("MISSING_BOOT"))
+        {
+            contract_failures.push(
+                "large_history: paired evaluation inferred missing boot from omitted files".into(),
+            );
+        }
         if report["stage1"] != expected {
             contract_failures.push(format!("{case}: expected {expected}: {report}"));
         }
