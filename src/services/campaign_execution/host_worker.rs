@@ -6,13 +6,12 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::db::server_campaigns::{
-    self as store, CommandOutcome, ReceiptResponse, StoreError, StoreResult,
-    command_transaction::StoreRequest,
+    self as store, CommandOutcome, StoreError, command_transaction::StoreRequest,
 };
 use crate::domain::campaign::{definition::valid_id, lifecycle::NextAction, model::*};
 
 use super::adk_resources::{AdkResources, ResourceObservation};
-use super::commands;
+use super::commands::{self, render_internal_receipt as render_receipt};
 use super::effect_envelope::{action_envelope, execution_nonce, host_fences, phase_launch};
 use super::host_gate::{
     self, Admitted, EffectGate, FenceReport, GateError, Initiated, JournalEntry, JournalState,
@@ -589,13 +588,6 @@ impl HostWorker {
             refusal => Err(WorkerError::Resource(refusal)),
         }
     }
-}
-
-fn render_receipt(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
-    Ok(ReceiptResponse {
-        status: 200,
-        body: serde_json::to_value(outcome)?,
-    })
 }
 
 fn finished_action(recovered: &Recovered, id: &str) -> bool {
