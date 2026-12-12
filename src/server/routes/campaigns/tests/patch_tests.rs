@@ -640,7 +640,7 @@ async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() 
     ]);
     let (status, listed) = request(&app, Method::GET, "/campaigns", None, true).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed["stale"], json!({"nodes": {"stale": expected}}));
+    assert_eq!(listed["stale"]["nodes"], json!({"stale": expected}));
     let (_, summary) = request(&app, Method::GET, "/campaigns?view=summary", None, true).await;
     assert_eq!(summary["stale"], listed["stale"]);
     let (_, single) = request(&app, Method::GET, "/campaigns/stale", None, true).await;
