@@ -21,8 +21,7 @@ import uuid
 
 from .discord_http import USER_AGENT
 
-from .files import (ADMISSION_NAME_SETS, AGY_CREDENTIAL_NAMES, AGY_PROVIDER_CREDENTIAL_NAMES, InstanceError,
-                    _open_parent, _token_bytes)
+from .files import ADMISSION_NAME_SETS, InstanceError, _open_parent, _token_bytes, check_profile_credential_names
 from .profile import spec_for_bots
 
 RUN_ENV = 'AGENTDESK_TEST_RUN'
@@ -208,9 +207,7 @@ def recheck_credentials(root, observed, names=None):
     names = set(names) if names is not None else {item['name'] for item in observed}
     parent, _ = _open_parent(root, 'credential/entry', private=True)
     try:
-        optional = AGY_PROVIDER_CREDENTIAL_NAMES if names == AGY_CREDENTIAL_NAMES else frozenset()
-        if names not in ADMISSION_NAME_SETS or set(os.listdir(parent)) - optional != names:
-            raise InstanceError('explicit live mode requires exactly the profile credentials')
+        check_profile_credential_names(os.listdir(parent), names)
     finally:
         os.close(parent)
     for item in observed:

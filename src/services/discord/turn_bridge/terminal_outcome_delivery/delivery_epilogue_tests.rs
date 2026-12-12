@@ -3,6 +3,7 @@
 use super::delivery_epilogue::*;
 use super::delivery_epilogue_test_support::*;
 use super::*;
+use crate::services::session_host;
 
 use std::{
     future::Future,
@@ -262,7 +263,7 @@ async fn a_stopped_turn_on_another_host_keeps_its_inflight_row() {
         let (mut ctx, state) = driver.parts();
         ctx.cancelled = true;
         let name = format!("p6asb-epilogue-{host}");
-        let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let marker = session_host::session_temp_path(&name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(&marker);
         if host == "herdr" {

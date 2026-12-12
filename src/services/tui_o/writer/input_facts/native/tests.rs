@@ -195,3 +195,26 @@ impl Fixture {
 }
 
 pub(crate) mod terminal_tests;
+
+#[test]
+fn native_8487_an_enqueue_without_content_keeps_its_fifo_slot_for_a_later_absorption() {
+    let f = Fixture::new();
+    let ticket = f.register("absorbed", "busy paste");
+    f.append(&[
+        queue("enqueue", "earlier"),
+        queue("dequeue", ""),
+        json!({"type":"queue-operation","operation":"enqueue","sessionId":"parent"}),
+        user("u1", "earlier"),
+        close(),
+        queue("dequeue", ""),
+        user("u2", "slot turn"),
+        queue("enqueue", "busy paste"),
+        absorbed("busy paste"),
+        command("c1", "busy paste"),
+        close(),
+    ]);
+    let proof = f.read();
+    let found = proof.iter().find(|p| p.ticket == ticket).unwrap();
+    assert_eq!(found.disposition, Disposition::Executed);
+    assert_eq!(found.run.as_ref().unwrap().native_id.as_deref(), Some("u2"));
+}

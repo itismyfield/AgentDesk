@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check selected docs/statecharts TLA+ configs with plain TLC against expected.tsv.
+"""Check selected docs/statecharts TLA+ configs with plain TLC against per-model expectations.
 
 Each config is run until no rule breaks: a broken rule is recorded, dropped from
 the config and the model is run again. TLC stops at the first violation and
@@ -22,6 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -30,7 +31,8 @@ DEFAULT_ROOT = REPO_ROOT / "docs/statecharts"
 FAIRNESS_HELPER = Path(__file__).with_name("StatechartFairness.java")
 DEADLOCK = "NoDeadlock"
 STATECHARTS_PATH = Path("docs/statecharts")
-EXPECTED_REPO_PATH = (STATECHARTS_PATH / "expected.tsv").as_posix()
+EXPECTED_DIR = Path("expected")
+EXPECTED_REPO_PATH = STATECHARTS_PATH / EXPECTED_DIR
 CHECKER_PATHS = {
     "scripts/ci/statecharts_tlc.py", "scripts/ci/StatechartFairness.java",
     ".github/workflows/statecharts-tlc.yml",
@@ -232,9 +234,9 @@ class Result:
             return [f"{self.cfg}: {self.error}"]
         unknown = self.expected - set(self.rules)
         if unknown:
-            return [f"{self.cfg}: expected.tsv names rules the config does not check: {', '.join(sorted(unknown))}"]
-        out = [f"{self.cfg}: {rule}: newly broken (not in expected.tsv)" for rule in sorted(self.broken - self.expected)]
-        out += [f"{self.cfg}: {rule}: now holds but expected.tsv still lists it (remove it)"
+            return [f"{self.cfg}: expectations name rules the config does not check: {', '.join(sorted(unknown))}"]
+        out = [f"{self.cfg}: {rule}: newly broken (not in expectations)" for rule in sorted(self.broken - self.expected)]
+        out += [f"{self.cfg}: {rule}: now holds but expectations still list it (remove it)"
                 for rule in sorted(self.expected - self.broken)]
         return out
 
@@ -332,7 +334,7 @@ def check_cfg(root: Path, cfg: str, module: str, expected: set[str], java: str, 
     return result
 
 
-def parse_expected(text: str, source: str = "expected.tsv") -> dict[str, tuple[str, set[str]]]:
+def parse_expected(text: str, source: str) -> dict[str, tuple[str, set[str]]]:
     rows: dict[str, tuple[str, set[str]]] = {}
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip() or line.startswith("#"):
@@ -352,13 +354,30 @@ def parse_expected(text: str, source: str = "expected.tsv") -> dict[str, tuple[s
     return rows
 
 
-def read_expected(path: Path) -> dict[str, tuple[str, set[str]]]:
-    return parse_expected(path.read_text(encoding="utf-8"), path.name)
+def read_expected(directory: Path) -> dict[str, tuple[str, set[str]]]:
+    if not directory.is_dir():
+        raise CheckError(f"{directory}: expected a directory")
+    return parse_expected_files((path.relative_to(directory).as_posix(), path.read_text(encoding="utf-8"))
+                                for path in sorted(directory.rglob("*.tsv")))
+
+
+def parse_expected_files(files: Iterable[tuple[str, str]]) -> dict[str, tuple[str, set[str]]]:
+    rows = {}
+    for source, text in files:
+        entries = parse_expected(text, source)
+        if duplicates := rows.keys() & entries.keys():
+            raise CheckError(f"{source}: {', '.join(sorted(duplicates))} listed twice")
+        rows.update(entries)
+    return rows
 
 
 def expected_rows(text: str) -> dict[str, str]:
     return {line.split("\t", 1)[0]: line for line in text.splitlines()
             if line.strip() and not line.startswith("#")}
+
+
+def is_expected_file(path: str) -> bool:
+    return path.endswith(".tsv") and Path(path).is_relative_to(EXPECTED_REPO_PATH)
 
 
 def module_dependencies(text: str) -> set[str]:
@@ -411,42 +430,39 @@ def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
         except ValueError:
             continue
     selected = {cfg for cfg in configs if Path(cfg) in changed}
-    if Path("expected.tsv") in changed:
+    expectation_changes = [path for path in changed_paths if is_expected_file(path)]
+    if expectation_changes:
         if previous_expected is None:
             return sorted(configs)
-        current_rows = expected_rows((root / "expected.tsv").read_text(encoding="utf-8"))
-        selected.update(cfg for cfg in configs if current_rows.get(cfg) != previous_expected.get(cfg))
+        for change in expectation_changes:
+            path = root / Path(change).relative_to(STATECHARTS_PATH)
+            if path.is_file():
+                rows = expected_rows(path.read_text(encoding="utf-8"))
+                selected.update(cfg for cfg in configs & rows.keys() if rows[cfg] != previous_expected.get(cfg))
     changed_modules = {p for p in changed if p.suffix == ".tla"}
     if not changed_modules:
         return sorted(selected)
     sources = {p.relative_to(root) for p in root.rglob("*.tla")}
+    known = sources | changed_modules
     by_name: dict[str, set[Path]] = {}
-    # Deleted modules remain dependency candidates so their consumers cannot be skipped.
-    for path in sources | changed_modules:
+    for path in known:
         by_name.setdefault(path.stem, set()).add(path)
-    graph = {}
+    consumers: dict[Path, set[Path]] = {}
     for path in sources:
-        dependencies = set()
         try:
             names = module_dependencies((root / path).read_text(encoding="utf-8"))
         except CheckError as error:
             raise CheckError(f"{path}: {error}") from error
         for name in names:
             local = path.with_name(f"{name}.tla")
-            dependencies.update({local} if local in sources | changed_modules else by_name.get(name, set()))
-        graph[path] = dependencies
-    for cfg in configs:
-        pending = [Path(cfg).parent / f"{expected[cfg][0]}.tla"]
-        visited = set()
-        while pending:
-            path = pending.pop()
-            if path in visited:
-                continue
-            if path in changed_modules:
-                selected.add(cfg)
-                break
-            visited.add(path)
-            pending.extend(graph.get(path, set()) - visited)
+            for dependency in {local} if local in known else by_name.get(name, set()):
+                consumers.setdefault(dependency, set()).add(path)
+    affected, pending = set(changed_modules), list(changed_modules)
+    while pending:
+        for consumer in consumers.get(pending.pop(), set()) - affected:
+            affected.add(consumer)
+            pending.append(consumer)
+    selected.update(cfg for cfg in configs if Path(cfg).parent / f"{expected[cfg][0]}.tla" in affected)
     return sorted(selected)
 
 
@@ -467,10 +483,16 @@ def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str
     # Disable rename detection to retain both the old and new dependency paths.
     paths = git("diff", "--name-only", "--no-renames", "-z", f"{comparison_base}..{head}", "--").split("\0")
     previous = {}
-    if EXPECTED_REPO_PATH in paths and git("ls-tree", "--name-only", comparison_base, "--", EXPECTED_REPO_PATH).strip():
-        text = git("show", f"{comparison_base}:{EXPECTED_REPO_PATH}")
-        parse_expected(text, f"{comparison_base}:expected.tsv")
-        previous = expected_rows(text)
+    if not CHECKER_PATHS.intersection(paths):
+        changed = {path for path in paths if is_expected_file(path)}
+        if changed:
+            tracked = git("ls-tree", "-rz", "--name-only", comparison_base, "--",
+                          EXPECTED_REPO_PATH.as_posix()).split("\0")
+            for path in sorted(changed.intersection(tracked)):
+                source = f"{comparison_base}:{path}"
+                text = git("show", source)
+                parse_expected(text, source)
+                previous.update(expected_rows(text))
     return [path for path in paths if path], previous
 
 
@@ -582,17 +604,17 @@ def main(argv: list[str] | None = None) -> int:
     wall_started = time.time()
     started = time.monotonic()
     try:
-        expected = read_expected(root / "expected.tsv")
+        expected = read_expected(root / EXPECTED_DIR)
         paths, previous = git_selection(args.base, args.head) if args.base else (None, None)
         selected = select_configs(root, expected, paths, previous)
     except (CheckError, OSError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
     on_disk = {p.relative_to(root).as_posix() for p in root.rglob("*.cfg")}
-    problems = [f"{cfg}: config not listed in expected.tsv" for cfg in sorted(on_disk - set(expected))]
-    problems += [f"{cfg}: listed in expected.tsv but the file is gone" for cfg in sorted(set(expected) - on_disk)]
+    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - set(expected))]
+    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(set(expected) - on_disk)]
     if not selected and (paths is None or any(
-        path == EXPECTED_REPO_PATH or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH))
+        is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH))
         for path in paths
     )):
         problems.append("NO_TARGETS: no configs selected; TLC was not run.")

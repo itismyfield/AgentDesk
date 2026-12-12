@@ -23,7 +23,7 @@ async fn deferred_process_run_keeps_mode_after_executor_config_changes_pg() {
             agent_id: Some("process-agent".into()),
             fallback_agent_id: None,
             max_retries: Some(0),
-            script_ref: "process-test.js".into(),
+            script_ref: Some("process-test.js".into()),
             name: "process test".into(),
             status: None,
             execution_strategy: "fresh".into(),

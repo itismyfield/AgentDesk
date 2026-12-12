@@ -154,7 +154,8 @@ fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
             ));
         }
     }
-    for (at, passive) in state.passive.iter_mut().enumerate() {
+    for at in 0..state.passive.len() {
+        let passive = &state.passive[at];
         let settlement = (passive.registration.as_ref()).and_then(|r| r.native_settlement.as_ref());
         let Some(item) = settlement.map(|s| {
             indexed(
@@ -166,7 +167,7 @@ fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
         }) else {
             continue;
         };
-        let digest = passive.digest()?;
+        let digest = state.passive.digest_at(at)?;
         items.push(Indexed { digest, ..item });
     }
     Ok(items)

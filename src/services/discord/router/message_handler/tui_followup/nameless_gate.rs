@@ -68,7 +68,7 @@ pub(in crate::services::discord) async fn hosted_tui_promote_readiness_blocked(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(busy) = *HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS
         .lock()
         .expect("hosted tui promote busy hook lock")
@@ -109,7 +109,7 @@ pub(in crate::services::discord) async fn hosted_tui_promote_readiness_blocked(
         return true;
     }
     // ADK_TEST_CODEX_PROMOTE_READY isolates source permission from host readiness in tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if std::env::var_os("ADK_TEST_CODEX_PROMOTE_READY").is_some() {
         return false;
     }

@@ -3,6 +3,7 @@ use super::common::{
 };
 use super::*;
 use crate::config::ToolActivityDisplay::Class;
+use crate::services::session_host;
 use serde_json::json;
 
 fn sanitize_for_code_fence(raw: &str) -> String {
@@ -956,11 +957,8 @@ fn status_panel_resets_across_two_tui_direct_spawns_via_stamped_nonce() {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    if let Some(parent) = std::path::Path::new(&crate::services::tmux_common::session_temp_path(
-        &tmux_name,
-        "spawn_nonce",
-    ))
-    .parent()
+    if let Some(parent) =
+        std::path::Path::new(&session_host::session_temp_path(&tmux_name, "spawn_nonce")).parent()
     {
         std::fs::create_dir_all(parent).expect("runtime dir");
     }

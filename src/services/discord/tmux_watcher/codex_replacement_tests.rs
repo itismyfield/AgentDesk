@@ -14,7 +14,7 @@ use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::health::{self, HealthRegistry};
 use crate::services::discord::inflight::{self, InflightTurnIdentity, InflightTurnState};
 use crate::services::discord::shared_state::test_rest;
-use crate::services::discord::task_supervisor::{watcher_completion, watcher_spawn_observation};
+use crate::services::discord::task_supervisor::watcher_spawn_observation;
 use crate::services::discord::tmux::tmux_watcher::tmux_output_watcher_with_restore;
 use crate::services::discord::tmux::{HostSnapshot, WatchHost};
 use crate::services::discord::turn_bridge::{
@@ -504,13 +504,11 @@ async fn run_replacement_case(case: ReplacementCase, name: &str) {
         }
         eprintln!("REPLACEMENT_OWNER restored={restored} had_handle={had_handle}");
     }
-    // Observe the actual RuntimeReady dispatch's successor submission, not an inferred slot.
     let submitted = watcher_spawn_observation::Scope::new(&shared);
-    let mut adopted_successor = None;
     if case == ReplacementCase::Success && gap_row.is_some() {
         let mut row = inflight::load_inflight_state(&ProviderKind::Codex, CHANNEL)
             .expect("replacement row survives until actual RuntimeReady");
-        let pin = crate::services::discord::turn_bridge::adopt_codex_replacement_for_test(
+        crate::services::discord::turn_bridge::stamp_codex_replacement_for_test(
             &shared,
             &mut row,
             ready_handoff
@@ -522,35 +520,10 @@ async fn run_replacement_case(case: ReplacementCase, name: &str) {
         .await;
         assert_eq!(
             submitted.submissions(),
-            1,
-            "actual RuntimeReady submits one successor watcher"
+            0,
+            "RuntimeReady starts no successor watcher"
         );
-        let completion = watcher_completion::observe(&pin.cancel)
-            .expect("the actual successor spawn registered completion");
-        tokio::time::timeout(Duration::from_secs(10), &mut watcher)
-            .await
-            .expect("actual old watcher did not exit after the claim")
-            .unwrap();
-        watcher_joined = true;
-        assert_eq!(observation.snapshot().event_count("post_stream_exit"), 1);
         assert_same_managed_episode(&row, &token);
-        assert!(
-            pin.adopt_if_current(&shared.tmux_watchers, |_| ())
-                .is_some()
-        );
-        let registered = shared
-            .tmux_watchers
-            .get(&channel)
-            .expect("old exit kept actual successor");
-        assert!(Arc::ptr_eq(&registered.cancel, &pin.cancel));
-        assert!(!registered.cancel.load(Ordering::Acquire));
-        drop(registered);
-        until(
-            || observation.snapshot().event_count("watcher_initialized") == 2,
-            "the actual successor did not enter its watcher loop",
-        )
-        .await;
-        adopted_successor = Some((pin, completion));
     }
     let after_activity = activity::tests::companion_settled_activity(&shared, CHANNEL).await;
     let conflict = crate::server::routes::codex_replacement_start_conflict_for_test(
@@ -587,29 +560,6 @@ async fn run_replacement_case(case: ReplacementCase, name: &str) {
             .await
             .expect("watcher did not stop")
             .unwrap();
-    }
-    if let Some((pin, completion)) = adopted_successor {
-        assert!(
-            pin.adopt_if_current(&shared.tmux_watchers, |_| ())
-                .is_some(),
-            "actual successor must still own its live claim before fixture cleanup"
-        );
-        assert_same_managed_episode(&current, &token);
-        let finished = submitted.cancel_and_join_all().await;
-        assert_eq!(finished.len(), 1);
-        assert!(
-            finished
-                .iter()
-                .all(|(_, outcome)| *outcome == watcher_completion::Outcome::Returned),
-            "{finished:?}"
-        );
-        assert_eq!(
-            completion.wait().await,
-            watcher_completion::Outcome::Returned
-        );
-        assert_eq!(observation.snapshot().event_count("post_stream_exit"), 2);
-        assert!(!shared.tmux_watchers.contains_key(&channel));
-        assert_same_managed_episode(&current, &token);
     }
     let calls = fake.take_calls();
     eprintln!(

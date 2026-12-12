@@ -58,7 +58,12 @@ impl RoutineDiscordLogger {
             Err(error) => return RoutineDiscordLogStatus::failed(error),
         };
         // The census verdict goes to the routine's thread, which a headless run does not have.
-        if !headless && super::super::legacy_body_census::applies(&routine.script_ref) {
+        if !headless
+            && routine
+                .script_ref
+                .as_deref()
+                .is_some_and(super::super::legacy_body_census::applies)
+        {
             return self.log_census_outcome(store, routine, outcome).await;
         }
         // Headless failures are reported at close; a headless pause goes to the primary channel.
@@ -79,8 +84,8 @@ impl RoutineDiscordLogger {
         let target = match self
             .resolve_routine_log_target(
                 thread.0,
-                Some(&routine.id),
-                Some(&routine.name),
+                &routine.id,
+                &routine.name,
                 routine.agent_id.as_deref(),
                 thread.1,
             )

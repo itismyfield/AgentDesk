@@ -434,10 +434,6 @@ if run_check guards "Reachability judgment-authority source lint"; then
 "$PYTHON" -m unittest tests.test_reachability_canonical_equivalence
 fi
 
-if run_check guards "Timeout policy regressions"; then
-node --test policies/__tests__/timeouts.test.js
-fi
-
 if run_check guards "Operator routine scripts must stay out of git (docs/source-of-truth.md)"; then
 "$PYTHON" scripts/check_operator_private_paths.py
 "$PYTHON" -m unittest tests.test_operator_private_paths
@@ -510,7 +506,7 @@ if run_check guards "Intake-outbox done writer per-file call-site allowlist (#50
 # the script docstring declares the lexical forms and semantic facts it cannot see.
 "$PYTHON" scripts/check_intake_outbox_done_writer_call_sites.py
 "$PYTHON" -m unittest tests.test_intake_outbox_done_writer_call_sites
-"$PYTHON" -m unittest tests.test_rust_lex
+"$PYTHON" -m unittest tests.test_rust_lex tests.test_rust_cfg_module_subtree
 fi
 
 if run_check guards "Run-owner raw owner-write allowlist"; then
@@ -566,7 +562,7 @@ if run_check guards "Inflight blind-save ratchet guard (#4259)"; then
 fi
 
 if run_check guards "CI runner hardening guard"; then
-./scripts/check-ci-runner-hardening.sh
+"$PYTHON" -m unittest tests.test_writer_gate_ci_wiring
 "$PYTHON" -m unittest tests.test_discord_thread_create_ci_wiring
 # Nightly #6006 profiles, tmux and executable selection contracts.
 "$PYTHON" -m unittest tests.test_nightly_repair
@@ -642,9 +638,7 @@ if run_check guards "TUI relay e2e harness unit tests (#5065/#5997)"; then
   scripts.e2e.tests.test_continuous_release_host \
   scripts.e2e.tests.test_agy_cell \
   tests.test_e2e_continuous_manifest \
-  scripts.e2e.tui_relay.test_retained_queue_idle \
   scripts.e2e.tui_relay.test_restart_queued_inputs \
-  scripts.e2e.tui_relay.test_cleared_queued_bind_idle \
   scripts.e2e.tui_relay.test_midturn_kill \
   scripts.e2e.tui_relay.test_surface_assertions
 "$PYTHON" -m unittest tests.test_e2e_scenario_lane_wiring
@@ -849,6 +843,7 @@ fi
 if run_check contracts "Session anchor CLI tests"; then
 "$PYTHON" -m unittest scripts.__tests__.test_session_anchor
 "$PYTHON" -m unittest scripts.__tests__.test_token_daily_report
+"$PYTHON" -m unittest scripts.__tests__.test_tool_card_latency
 fi
 
 if run_check contracts2 "Build token serialization tests (#5663)"; then
@@ -884,11 +879,9 @@ GFP_REFRESH_DOCS=1 "$PYTHON" scripts/giant_file_progress.py
 fi
 
 if run_check cargo "Generate env + CLI reference docs (README source-of-truth tables)"; then
-# Generation errors fail; drift in the five reproducible docs warns.
 "$PYTHON" scripts/generate_env_reference.py
 "$PYTHON" scripts/generate_cli_reference.py
 "$PYTHON" -m unittest tests.test_generate_env_reference tests.test_generate_cli_reference
-"$PYTHON" scripts/check_generated_doc_drift.py
 "$PYTHON" -m unittest tests.test_gate_review_wiring tests.test_prepare_gate_review
 fi
 

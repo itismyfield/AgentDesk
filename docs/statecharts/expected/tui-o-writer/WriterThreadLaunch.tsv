@@ -1,0 +1,4 @@
+tui-o-writer/WriterThreadLaunchAfter.cfg	WriterThreadLaunch	-	-
+tui-o-writer/WriterThreadLaunchBefore.cfg	WriterThreadLaunch	NoIdleRow	BodyPosted,NextTurnStarts
+tui-o-writer/WriterThreadLaunchMutKeepRow.cfg	WriterThreadLaunch	NoIdleRow	NextTurnStarts
+tui-o-writer/WriterThreadLaunchMutNoEarly.cfg	WriterThreadLaunch	-	BodyPosted
