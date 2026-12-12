@@ -199,6 +199,44 @@ async fn quiet_claude_presence_clears_boot_hold_after_same_source_herdr_reconnec
     assert!(!health_held(id));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn quiet_herdr_hold_skips_recollection_for_an_admitted_name_on_another_node_pg() {
+    use crate::services::discord::turn_presence::activity::lock;
+    use crate::services::discord::turn_presence::activity::unbound::live::live_snapshot_hook_test_support::{
+        PAUSES, Pause, PauseGuard,
+    };
+
+    let id = 71_340_206;
+    let rig = hosted_channel(id).await;
+    let name = rig.name();
+    seed_row(&rig, &name, Case::OtherExecutionNode).await;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    let reads = Arc::new(Pause {
+        at: usize::MAX,
+        count: AtomicUsize::new(0),
+        entered: Default::default(),
+        resume: Default::default(),
+    });
+    lock(&PAUSES).insert(id, reads.clone());
+    let _guard = PauseGuard(id);
+    let initial = tokio::time::Instant::now();
+    supervisor.tick_at(initial).await;
+    let collected = reads.count.load(Ordering::SeqCst);
+    assert!(collected > 0);
+    assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+    admit_herdr_execution(&name, "restarted");
+    for elapsed in [
+        LiveSupervisor::SUPERVISOR_TICK,
+        LiveSupervisor::SUPERVISOR_TICK * 2,
+        LiveSupervisor::UNBOUND_REFRESH,
+    ] {
+        supervisor.tick_at(initial + elapsed).await;
+        assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+        assert_eq!(reads.count.load(Ordering::SeqCst), collected, "{elapsed:?}");
+    }
+}
+
 async fn restart_with_shell_foreground(id: u64, provider_alive: bool) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
