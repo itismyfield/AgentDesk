@@ -53,6 +53,19 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         self.assertTrue(any('raw-config-yaml' in error for error in errors), errors)
         self.assertTrue(any('config_path_in' in error for error in errors), errors)
 
+    def test_direct_reader_scans_paths_once_without_skipping_yaml(self):
+        code = 'fn x(){ crate::config::load(); }'
+        with patch.object(guard, 'PATH', wraps=guard.PATH) as paths:
+            refs, errors, items = guard.scan_text('src/reader.rs', code)
+        self.assertEqual(refs, [(code.index('crate::'), 'crate::config::load')])
+        self.assertEqual(errors, [])
+        self.assertEqual(items, [('x', 0, len(code), 'fnx()')])
+        paths.finditer.assert_called_once_with(code)
+        yaml = 'fn x() { let _: Config = serde_yaml::from_str(text); }'
+        refs, errors, _ = guard.scan_text('src/reader.rs', yaml)
+        self.assertEqual(refs, [(yaml.index('serde_yaml::'), 'raw-config-yaml')])
+        self.assertEqual(errors, [])
+
     def test_absolute_path_raw_yaml_and_config_type_alias_are_red(self):
         for declaration, typename in (('', 'crate::config::Config'),
                                       ('use crate::config::Config as Candidate;', 'Candidate'),
