@@ -7,6 +7,33 @@ use crate::services::turn_orchestrator::{
     },
 };
 
+pub(super) fn registration(namespace: &str, key: &AttemptRef) -> (AttemptId, Ticket) {
+    let id = AttemptId {
+        namespace: namespace.into(),
+        key: key.attempt.nonce.clone(),
+    };
+    let ticket = Ticket {
+        input: key.identity.primary,
+        generation: key.identity.queued_generation,
+    };
+    (id, ticket)
+}
+
+impl Frame {
+    pub fn from_prepared(key: &AttemptRef, text: &str) -> Self {
+        let offset = match &key.attempt.source {
+            AttemptSource::Existing { offset, .. } => *offset,
+            AttemptSource::PreSource { .. } => 0,
+        };
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&blake3::hash(text.as_bytes()).as_bytes()[..8]);
+        Self {
+            hash: u64::from_le_bytes(bytes),
+            offset,
+        }
+    }
+}
+
 impl ChannelStore {
     pub async fn with_first_key<R>(
         &mut self,
@@ -24,7 +51,6 @@ impl ChannelStore {
             return Err(StoreError::Refused(Refusal::ForeignSource));
         }
         let input = original.message_id;
-        let generation = original.queued_generation;
         let held = state.committed.inputs.get(&input);
         if held.is_some_and(|record| record.may_have_sent) {
             return Err(StoreError::Refused(Refusal::KeyAlreadyIssued));
@@ -32,23 +58,11 @@ impl ChannelStore {
         let namespace = self.namespace.clone();
         let inspect = || mailbox.v2_native_reservation(key, original, &namespace);
         let expected = inspect().await.map_err(StoreError::Reservation)?;
-        let offset = match &key.attempt.source {
-            AttemptSource::Existing { offset, .. } => *offset,
-            AttemptSource::PreSource { .. } => 0,
-        };
-        let mut bytes = [0; 8];
-        bytes.copy_from_slice(&blake3::hash(expected.1.as_bytes()).as_bytes()[..8]);
-        let attempt = AttemptId {
-            namespace: namespace.clone(),
-            key: key.attempt.nonce.clone(),
-        };
+        let (attempt, ticket) = registration(&namespace, key);
         let plan = SettlementEvent::Plan {
             attempt: attempt.clone(),
-            ticket: Ticket { input, generation },
-            frame: Frame {
-                hash: u64::from_le_bytes(bytes),
-                offset,
-            },
+            ticket,
+            frame: Frame::from_prepared(key, &expected.1),
         };
         self.commit_new(epoch, plan).await?;
         let valid = inspect().await.is_ok_and(|current| current == expected);

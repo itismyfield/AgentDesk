@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "migration_evidence_tests.rs"]
+mod migration;
+
 const CHANNEL: u64 = 7;
 const EPOCH: u64 = 1;
 
@@ -923,25 +926,29 @@ mod store {
         assert_eq!(head.phase, HeadPhase::Unknown);
         assert_eq!(head.identity, fresh.identity);
         let mut store = native(&root, channel);
-        let digest = blake3::hash(head.payload.unwrap().frame.as_bytes());
-        let event = SettlementEvent::Plan {
-            attempt: AttemptId {
-                namespace: NS.into(),
-                key: head.attempt.unwrap().nonce,
-            },
-            ticket: Ticket {
-                input: head.identity.primary,
-                generation: head.identity.queued_generation,
-            },
-            frame: Frame {
-                hash: u64::from_le_bytes(digest.as_bytes()[..8].try_into().unwrap()),
-                offset: 0,
-            },
-        };
-        commit(&mut store, event).unwrap();
+        let frame = Frame::from_prepared(&old, &head.payload.unwrap().frame);
+        let mut evidence = migration::legacy(NS, channel, old.clone(), frame);
+        evidence.queue = Some((old.clone(), head.phase));
+        commit(&mut store, SettlementEvent::ImportEvidence(vec![evidence])).unwrap();
         drop(store);
 
         let mut reopened = native(&root, channel);
+        let prior = AttemptId {
+            namespace: NS.into(),
+            key: old.attempt.nonce,
+        };
+        let attempt = reopened.settlement().attempt(&prior).unwrap();
+        assert_eq!(
+            attempt.phase,
+            AttemptPhase::Keyed {
+                source: None,
+                frame
+            }
+        );
+        assert_eq!(
+            attempt.attribution.as_ref().unwrap().identity,
+            fresh.identity
+        );
         let epoch = reopened.settlement().epoch();
         let keys = AtomicUsize::new(0);
         let result = reopened

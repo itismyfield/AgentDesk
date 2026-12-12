@@ -1,4 +1,5 @@
 mod evidence;
+mod migration_evidence;
 mod phase;
 mod retention;
 #[cfg(test)]
@@ -9,6 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use migration_evidence::{Attribution, LegacyEvidence};
 pub use phase::{
     AttemptPhase, Barrier, Command, Control, Disposition, Frame, Outcome, Receipt, ReceiptKind,
     Receipts, Refusal, SourceHandle, SourceId, Supersession,
@@ -33,10 +35,13 @@ pub struct Ticket {
 pub struct Attempt {
     pub ticket: Ticket,
     pub phase: AttemptPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<Box<Attribution>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettlementEvent {
+    ImportEvidence(Vec<LegacyEvidence>),
     Plan {
         attempt: AttemptId,
         ticket: Ticket,
@@ -49,6 +54,11 @@ pub enum SettlementEvent {
     CloseSource {
         ordinal: u64,
     },
+}
+
+enum ReceiptOrigin {
+    Claim,
+    VerifiedHistory,
 }
 
 type RowKey = (SourceId, ReceiptKind, u64);
@@ -120,19 +130,29 @@ impl ChannelSettlement {
             return Err(Refusal::StaleEpoch);
         }
         let mut next = self.committed.clone();
+        let admitting = matches!(
+            &event,
+            SettlementEvent::Plan { .. } | SettlementEvent::ImportEvidence(_)
+        );
         let changed = match event {
+            SettlementEvent::ImportEvidence(records) => self
+                .import_evidence(&mut next, records)
+                .map_err(|_| Refusal::ImportBlocked)?,
             SettlementEvent::Plan {
                 attempt,
                 ticket,
                 frame,
-            } => self.plan(&mut next, attempt, ticket, frame)?,
+            } => Self::plan(&mut next, attempt, ticket, frame, None)?,
             SettlementEvent::Attempt { attempt, command } => {
-                self.transition(&mut next, attempt, &command)?
+                self.transition(&mut next, attempt, &command, ReceiptOrigin::Claim)?
             }
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
         };
         if !changed {
             return Ok(None);
+        }
+        if admitting && !self.budget.admits(&next) {
+            return Err(Refusal::AdmissionHeld);
         }
         self.issued += 1;
         next.revision = self.issued;
@@ -187,15 +207,16 @@ impl ChannelSettlement {
     }
 
     fn plan(
-        &self,
         next: &mut State,
         attempt: AttemptId,
         ticket: Ticket,
         frame: Frame,
+        attribution: Option<Box<Attribution>>,
     ) -> Result<bool, Refusal> {
         let planned = Attempt {
             ticket,
             phase: AttemptPhase::Planned { frame },
+            attribution,
         };
         if let Some(existing) = next.attempts.get(&attempt) {
             return if *existing == planned {
@@ -209,9 +230,6 @@ impl ChannelSettlement {
         }
         next.attempts.insert(attempt, planned);
         next.inputs.entry(ticket.input).or_default().planned += 1;
-        if !self.budget.admits(next) {
-            return Err(Refusal::AdmissionHeld);
-        }
         Ok(true)
     }
 
@@ -220,6 +238,7 @@ impl ChannelSettlement {
         next: &mut State,
         id: AttemptId,
         command: &Command,
+        origin: ReceiptOrigin,
     ) -> Result<bool, Refusal> {
         let attempt = next.attempts.get(&id).ok_or(Refusal::UnknownAttempt)?;
         let (input, current) = (attempt.ticket.input, attempt.phase.clone());
@@ -251,7 +270,9 @@ impl ChannelSettlement {
                         return Err(Refusal::ForeignSource);
                     }
                 }
-                if let Some(rival) = rival(next, &id, &current, receipt) {
+                if matches!(origin, ReceiptOrigin::Claim)
+                    && let Some(rival) = rival(next, &id, &current, receipt)
+                {
                     return Err(Refusal::Contested(rival.key.clone()));
                 }
             }
