@@ -347,6 +347,7 @@ def repair_for(
 
 def check_migrations(
     root: Path,
+    migrations: dict[str, Migration],
     manifest_path: Path,
     allowlist_path: Path,
     base_ref: str,
@@ -357,8 +358,6 @@ def check_migrations(
     warnings: list[str] = []
     allowed: list[str] = []
     used_repairs: set[tuple[str, str, str]] = set()
-
-    migrations = find_migrations(root)
     manifest, manifest_errors = load_manifest(manifest_path, str(manifest_path))
     repairs, repair_errors = load_allowlist(allowlist_path, str(allowlist_path))
     errors.extend(manifest_errors)
@@ -533,6 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         errors, warnings, allowed = check_migrations(
             root=root,
+            migrations=migrations,
             manifest_path=manifest_path,
             allowlist_path=allowlist_path,
             base_ref=base_ref,
