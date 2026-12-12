@@ -1170,14 +1170,22 @@ async fn k2_get(app: &Router, path: &str) -> Value {
 }
 
 #[cfg(unix)]
-async fn k2_fire(app: &Router, path: &str, pool: &sqlx::PgPool) {
+async fn k2_start(
+    app: &Router,
+    path: &str,
+    pool: &sqlx::PgPool,
+    interrupt: bool,
+) -> (
+    crate::services::turn_orchestrator::ChannelMailboxHandle,
+    crate::services::routines::store::RunningAgentRoutineRun,
+) {
     use crate::services::discord::{health, runtime_store};
     use crate::services::routines::agent_executor::owner_hook_tests::{
         OWNER, ReservedStart, STARTS,
     };
-    use crate::services::routines::store::NextDueAtUpdate;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use poise::serenity_prelude::ChannelId;
+    use runtime_store::durable_probe::{Plan, Step, Watch};
     use std::cell::RefCell;
 
     let generation = runtime_store::generation_path().unwrap();
@@ -1186,21 +1194,28 @@ async fn k2_fire(app: &Router, path: &str, pool: &sqlx::PgPool) {
     health::runtime_registry::install_owner_actor();
     let channel = ChannelId::new(78595003);
     let owner = ChannelMailboxRegistry::default().handle(channel);
+    let queue = runtime_store::discord_pending_queue_root()
+        .unwrap()
+        .join("k2-owner.json");
     owner
-        .v2_adopt(
-            runtime_store::discord_pending_queue_root()
-                .unwrap()
-                .join("k2-owner.json"),
-            "conditional-k2".into(),
-        )
+        .v2_adopt(queue.clone(), "conditional-k2".into())
         .await
         .unwrap();
+    let _fault = interrupt.then(|| {
+        Watch::new(
+            &queue,
+            Plan {
+                fail: vec![Step::Write],
+                ..Default::default()
+            },
+        )
+    });
     let turn_id = health::reserve_headless_agent_turn(channel)
         .turn_id()
         .to_string();
     let (status, body) = OWNER
         .scope(
-            owner,
+            owner.clone(),
             STARTS.scope(
                 RefCell::new(
                     [Some(ReservedStart {
@@ -1219,19 +1234,27 @@ async fn k2_fire(app: &Router, path: &str, pool: &sqlx::PgPool) {
     let runs = store.list_running_agent_runs(10).await.unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].turn_id.as_deref(), Some(turn_id.as_str()));
-    let checkpoint = runs[0].result_json.as_ref().unwrap()["checkpoint"].clone();
-    assert!(
-        store
-            .complete_agent_run(
-                &runs[0].run_id,
-                None,
-                Some(checkpoint),
-                None,
-                NextDueAtUpdate::Preserve,
-            )
-            .await
-            .unwrap()
-    );
+    (owner, runs.into_iter().next().unwrap())
+}
+
+#[cfg(unix)]
+async fn k2_fire(app: &Router, path: &str, pool: &sqlx::PgPool) {
+    use crate::services::routines::agent_executor::owner_hook_tests::OWNER;
+    let (owner, run) = k2_start(app, path, pool, false).await;
+    let state = pg_route_state(pool.clone(), None);
+    let store = super::helpers::routine_store(&state).unwrap();
+    let executor = super::helpers::routine_agent_executor(&state).unwrap();
+    owner.v2_arm_head_for_tests("k2-attempt").await.unwrap();
+    sqlx::query("INSERT INTO session_transcripts(turn_id,assistant_message) VALUES($1,'done')")
+        .bind(run.turn_id.as_deref().unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    let poll = || OWNER.scope(owner.clone(), executor.poll_agent_runs(&store, 10, false));
+    assert!(poll().await.unwrap().is_empty());
+    let outcomes = poll().await.unwrap();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, "succeeded");
 }
 
 #[cfg(unix)]
@@ -1383,10 +1406,52 @@ async fn conditional_routine_k2_once_ends_after_first_turn_pg() {
         &pool,
     )
     .await;
+    use crate::services::routines::agent_executor::owner_hook_tests::OWNER;
+    let (owner, rejected) = k2_start(&app, &path, &pool, false).await;
+    let result = rejected.result_json.unwrap();
+    assert_eq!(result["status"], "accepted");
+    let claim = owner
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("owner")?;
+            let front = owner.front().ok_or("front")?;
+            owner.grant_front(&front)?;
+            owner
+                .claim_turn(front.1.message_id, &front)
+                .ok_or("claim")?;
+            Ok((front, owner.claim_number()))
+        })
+        .await
+        .unwrap();
+    owner
+        .reject_queued_routine(
+            claim,
+            result["owner_input"]["context"].clone(),
+            "start_rejected: endpoint not local".into(),
+        )
+        .await
+        .unwrap();
+    let state = pg_route_state(pool.clone(), None);
+    let store = super::helpers::routine_store(&state).unwrap();
+    let executor = super::helpers::routine_agent_executor(&state).unwrap();
+    OWNER
+        .scope(owner, executor.poll_agent_runs(&store, 10, false))
+        .await
+        .unwrap();
+    assert!(store.list_running_agent_runs(1).await.unwrap().is_empty());
+    let first = k2_get(&app, &path).await;
+    assert_eq!(first["routine"]["status"], "enabled");
+    assert!(first["routine"]["checkpoint"]["$adk"]["detection_hashes"].is_null());
     k2_fire(&app, &path, &pool).await;
     let definition = k2_get(&app, &path).await;
     assert_eq!(definition["routine"]["status"], "paused");
     assert_eq!(definition["routine"]["pause_reason"], "once_completed");
+    assert_eq!(
+        definition["routine"]["checkpoint"]["$adk"]["detection_hashes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     std::fs::write(root.path().join("detection-k2"), "event B").unwrap();
     assert_eq!(k2_run(&app, &path).await.0, StatusCode::CONFLICT);
     assert_eq!(
@@ -1394,7 +1459,7 @@ async fn conditional_routine_k2_once_ends_after_first_turn_pg() {
             .unwrap()
             .lines()
             .count(),
-        1
+        2
     );
     pool.close().await;
     db.drop().await;
@@ -1426,6 +1491,51 @@ async fn conditional_routine_k2_expires_at_boundary_without_opening_turn_pg() {
     assert!(!root.path().join("calls-k2").exists());
     let history = k2_get(&app, &format!("{path}/runs")).await;
     assert!(history["runs"][0]["turn_id"].is_null());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn conditional_routine_k2_expired_intent_cannot_be_readmitted_pg() {
+    use crate::services::routines::{CHECK_NOW, agent_executor::owner_hook_tests::OWNER};
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let expires = chrono::Utc::now() + chrono::Duration::seconds(30);
+    let (app, path) = conditional_k2_fixture(
+        root.path(),
+        json!({
+            "check":{"entrypoint":"check-k2.sh"}, "expiresAt":expires, "once":true
+        }),
+        &pool,
+    )
+    .await;
+    let (owner, pending) = k2_start(&app, &path, &pool, true).await;
+    let intent = pending.result_json.unwrap();
+    assert_eq!(intent["status"], "input_pending");
+    let message = intent["owner_input"]["original"]["message_id"]
+        .as_u64()
+        .unwrap();
+    assert!(!owner.v2_holds_source(message).await.unwrap());
+    let state = pg_route_state(pool.clone(), None);
+    let store = super::helpers::routine_store(&state).unwrap();
+    let executor = super::helpers::routine_agent_executor(&state).unwrap();
+    let closed = CHECK_NOW
+        .scope(
+            expires,
+            OWNER.scope(owner.clone(), executor.poll_agent_runs(&store, 10, false)),
+        )
+        .await
+        .unwrap();
+    assert!(!owner.v2_holds_source(message).await.unwrap());
+    assert_eq!(closed.len(), 1);
+    assert_eq!(
+        closed[0].result_json.as_ref().unwrap()["status"],
+        "channel_input_unavailable"
+    );
+    assert!(store.list_running_agent_runs(1).await.unwrap().is_empty());
+    assert_eq!(k2_get(&app, &path).await["routine"]["status"], "enabled");
     pool.close().await;
     db.drop().await;
 }
