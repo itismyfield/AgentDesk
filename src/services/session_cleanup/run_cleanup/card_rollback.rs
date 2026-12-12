@@ -203,7 +203,8 @@ pub(crate) async fn update_status(
     .bind(card_id)
     .execute(&mut **tx)
     .await
-    .map_err(|error| format!("update status for {card_id}: {error}"))
+    .map_err(|error| format!("update status for {card_id}: {error}"))?;
+    Ok(())
 }
 
 pub(crate) async fn set_latest_dispatch_id(
@@ -220,7 +221,8 @@ pub(crate) async fn set_latest_dispatch_id(
     .bind(card_id)
     .execute(&mut **tx)
     .await
-    .map_err(|error| format!("set latest_dispatch_id for {card_id}: {error}"))
+    .map_err(|error| format!("set latest_dispatch_id for {card_id}: {error}"))?;
+    Ok(())
 }
 
 pub(crate) async fn set_review_status(
@@ -237,5 +239,6 @@ pub(crate) async fn set_review_status(
     .bind(card_id)
     .execute(&mut **tx)
     .await
-    .map_err(|error| format!("set review_status for {card_id}: {error}"))
+    .map_err(|error| format!("set review_status for {card_id}: {error}"))?;
+    Ok(())
 }
