@@ -120,6 +120,46 @@ fn child() {}
         self.save()
         self.assertTrue(any("do not match inherited test call owners" in error for error in N.check(self.root)))
 
+    def test_inherited_calls_scan_parent_sites_once_per_library(self):
+        source = self.root / "src/lib.rs"
+        source.write_text(source.read_text().replace("fn child() {}", '''fn child() {}
+#[test]
+#[cfg(windows)]
+fn second() {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "tests::child"])
+        .status().unwrap();
+}
+#[test]
+fn other() {}'''))
+        child = self.table["children"][0]
+        child["calls"].append({"source": "src/lib.rs", "function": "second",
+                               **N.source_calls(self.root)[("src/lib.rs", "second")]})
+        child["parents"].append("tests::second")
+        self.save()
+        scans = 0
+        platform_split = N.sources.platform_split
+
+        class CountedTests(dict):
+            def items(self):
+                nonlocal scans
+                scans += 1
+                return super().items()
+
+        def split(inventory, *args):
+            result = platform_split(inventory, *args)
+            inventory.tests = CountedTests(inventory.tests)
+            return result
+
+        with mock.patch.object(N.sources, "platform_split", split):
+            self.assertEqual(N.check(self.root), [])
+            self.assertEqual(scans, 1)
+            child["parents"][1] = "tests::other"
+            self.save()
+            self.assertEqual(N.check(self.root), [
+                "declared parents do not match inherited test call owners: tests::child"])
+            self.assertEqual(scans, 2)
+
     def test_child_identity_is_bound_to_its_own_source_and_spawn_selector(self):
         (self.root / "src/other.rs").write_text('#[test] #[ignore] fn child() {}\n')
         self.table["children"][0]["source"] = "src/other.rs"
