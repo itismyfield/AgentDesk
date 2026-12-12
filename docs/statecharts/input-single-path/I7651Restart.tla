@@ -9,13 +9,16 @@ restartState == <<boots, bodyProbe, committedAnchor, idlePartial>>
 restartVars == <<vars, restartNotices, restartState>>
 Episodes == 1..2
 WatcherProviders == {"claude", "codex", "agy"}
-NoticeSources == IF Mut \in {"none", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
+NoticeSources == {"boot"} \cup (IF Mut \in {"none", "beforeD21"} THEN WatcherProviders ELSE {})
+                          \cup (IF Mut = "none" THEN {"neutral"} ELSE {})
 W35 == Mut \in {"w35Before", "w35After"}
 
 CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
 CBSweepClear == CBCloseRow \/ CBLifecycleClears
 CBSweepRecover == IF Mut = "cbNoSweep" THEN FALSE ELSE CBSweepClear \/ CBCloseBarrier
-SweepReady == committedAnchor \in {"outside", "mailboxDone"}
+SweepReady == /\ committedAnchor \in {"outside", "mailboxDone"}
+              /\ \A e \in Episodes : restartNotices[e].source = "neutral" =>
+                     restartNotices[e].phase \in {"closed", "unknown"}
 CBSweepNext == CBLook \/ CBNativeEnds \/ CBPaste \/ CBSettle \/ CBNothingLeft
         \/ (SweepReady /\ CBSweepRecover)
 
@@ -30,6 +33,7 @@ RestartInit == /\ CBSweepInit /\ boots = 0
 
 RecoverNotice(e) ==
     /\ restartNotices[e].phase = "unseen"
+    /\ restartNotices[e].source # "neutral"
     /\ LET notice == restartNotices[e]
        IN IF notice.interrupted /\ notice.source \in WatcherProviders
           THEN \E result \in {"acked", "unknownLanded", "unknownMissed"} :
@@ -41,6 +45,28 @@ RecoverNotice(e) ==
           ELSE restartNotices' = [restartNotices EXCEPT ![e].phase =
               IF notice.interrupted /\ Mut # "noNotice" THEN "owed" ELSE "closed"]
     /\ UNCHANGED <<vars, restartState>>
+
+NeutralBegin(e) ==
+    /\ restartNotices[e].source = "neutral" /\ restartNotices[e].phase = "unseen"
+    /\ \E card \in BOOLEAN :
+         restartNotices' = [restartNotices EXCEPT ![e].phase =
+             IF ~restartNotices[e].interrupted THEN "closed" ELSE IF card THEN "edit" ELSE "noCard"]
+    /\ UNCHANGED <<vars, restartState>>
+
+NeutralResult(e, results) ==
+    /\ \E result \in results :
+         restartNotices' = [restartNotices EXCEPT
+             ![e].phase = CASE result = "gone" -> "noCard"
+                            [] result = "acked" -> "closed"
+                            [] OTHER -> "unknown",
+             ![e].copies = @ + (IF result \in {"acked", "unknownLanded"} THEN 1 ELSE 0)]
+    /\ UNCHANGED <<vars, restartState>>
+
+NeutralEdit(e) == /\ restartNotices[e].phase = "edit"
+                  /\ NeutralResult(e, {"acked", "gone", "unknownLanded", "unknownMissed"})
+NeutralPost(e) == /\ restartNotices[e].phase = "noCard"
+                  /\ NeutralResult(e, {"acked", "unknownLanded", "unknownMissed"})
+NeutralNotice(e) == NeutralBegin(e) \/ NeutralEdit(e) \/ NeutralPost(e)
 
 Prepare(e) ==
     /\ restartNotices[e].phase = "owed"
@@ -140,7 +166,7 @@ RestartNext(allowReattach) == Queue \/ Reboot \/ DropInput
         \/ DecideCommittedAnchor \/ FinishCommittedMailbox
         \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
         \/ \E e \in Episodes : RecoverNotice(e) \/ Prepare(e) \/ Create(e) \/ MissBeforeCreate(e) \/ Resolve(e)
-            \/ GiveUp(e)
+            \/ GiveUp(e) \/ NeutralNotice(e)
 RestartFairness ==
     /\ WF_restartVars(CBLook /\ UNCHANGED <<restartNotices, restartState>>)
     /\ WF_restartVars(CBNativeEnds /\ UNCHANGED <<restartNotices, restartState>>)
@@ -151,6 +177,7 @@ RestartFairness ==
     /\ WF_restartVars(DecideCommittedAnchor)
     /\ WF_restartVars(FinishCommittedMailbox)
     /\ \A e \in Episodes : WF_restartVars(RecoverNotice(e))
+                          /\ WF_restartVars(NeutralNotice(e))
                           /\ WF_restartVars(Prepare(e))
                           /\ WF_restartVars(Create(e))
                           /\ WF_restartVars(Resolve(e) \/ GiveUp(e))

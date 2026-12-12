@@ -184,3 +184,31 @@ stateDiagram-v2
 ### W35 확정 완료 행
 
 `I7651RestartW35Before`와 `I7651RestartW35After`는 재부팅 뒤 같은 채널의 사라진 TUI 앵커를 각각 재게시하거나 건너뛴 뒤 mailbox를 완료한다. 두 설정 모두 TLC에서 깊이 24, 고유 상태 6,300개를 탐색했고 `NoInputLoss`와 `NextInputEventuallyProcessed`를 통과했다. 수정 후 설정은 `NoCommittedAnchorRepost`도 통과했다. 수정 전 설정에 같은 불변식을 적용하면 재부팅 후 `DecideCommittedAnchor`가 `reposted`를 선택하는 세 번째 상태에서 위반한다.
+
+### D19 W32 중립 안내 호출 절단
+
+아래 Rust 경로는 `src/services/discord/` 기준이다. 두 호출은 모두 `completion_delivery.rs:19`의 고정 문구만 넘긴다.
+
+| 중립 안내 진입점 | 선택 조건과 합류 위치 |
+|---|---|
+| `Settle::Neutral` | `recovery_engine/herdr_row_end/outcome.rs:68,84`에서 실행은 끝났거나 입력 가능하지만 해당 요청의 결과가 불명인 경우 선택한다. `recovery_engine/herdr_row_end.rs:343,346`에서 전송한다. 같은 문구를 쓰는 `Settle::Notice`는 기존 W30 경로에 남는다. |
+| `UnadoptedAnswer::NeutralNotice` | `recovery_engine/completion_delivery.rs:157,181,208`과 `recovery_engine/herdr_admitted_restart.rs:140`에서 선택한 모드가 `recovery_engine/unadopted_answer.rs:27–46`에 도달한다. 고정된 복구 원본이 없는 Claude·Codex TUI 답변은 Unix에서 37행의 전송을 거치고 `body_withheld`를 유지한다. |
+
+| `I7651Restart.tla` 전이 | 코드와 결과 |
+|---|---|
+| `NeutralBegin` | `recovery_engine/herdr_row_end.rs:357,366–368`에서 채널과 카드를 확인한다. 카드가 있으면 footer 재편집을 억제하고 전송 간격을 지킨다. 카드가 없으면 `noCard`로 간다. |
+| `NeutralEdit` → `closed` | `recovery_engine/herdr_row_end.rs:369–370`, `http.rs:327`에서 기존 카드 PATCH가 성공하면 그 카드에 안내 한 건이 남는다. |
+| `NeutralEdit` → `noCard` | `recovery_engine/herdr_row_end.rs:371`, `http.rs:25`에서 404와 Discord 코드 10008을 함께 확인한다. |
+| `NeutralPost` | `recovery_engine/herdr_row_end.rs:375–377`, `outbound/confirmation.rs:78–101`에서 카드가 없을 때만 한 번 게시한다. 성공하면 `closed`, 미확정이면 `unknown`이다. |
+| `NeutralResult` → `unknown` | `recovery_engine/herdr_row_end.rs:360–365,372,377`에서 채널을 조회한다. `recovery_paths/restart.rs:38`, `recovery_paths/shared.rs:117`의 채널 소실 판정을 따른다. 편집이 반영됐어도 응답이 불명확하면 이번 시도에서 POST가 없다. |
+| `Queue` | `recovery_engine/herdr_row_end.rs:284–289`에서 미확정 행을 보존한다. 정산 시 299–309행에서 행을 지운 뒤 `queue_io/input_owner/closed.rs:42`를 호출한다. 대기 입력 처리는 `queue_io/input_owner/drive.rs:443`에서 진행한다. |
+
+`I7651RestartAfter.cfg`에서 TLC가 깊이 26, 고유 상태 107,580개를 탐색했다. `NoticeAtMostOnce`, `NoInputLoss`, `NextInputEventuallyProcessed`를 통과했다. 불명 응답은 실제 반영 0건과 1건을 모두 탐색한다. 모델은 안내 시도 종료와 행 완료를 구분한다. 다음 입력의 진행은 이후 공용 회수와 큐 실행이 공정하게 진행된다는 조건에 달려 있다. 미확정 POST 이후 여러 부팅에 걸친 영속 중복 방지는 이 호출 절단의 검증 범위 밖이다.
+
+| 남은 W32 호출 | 실제 위치와 census |
+|---|---|
+| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:299,442,551`과 `recovery_paths/restart.rs:604`가 공용 본문 함수에 진입한다. 551행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs:1847,2120` 두 곳이다. |
+| 기존 카드 교체 | `recovery_engine/completion_delivery.rs:636` → `recovery_engine/terminal_text_idempotency.rs:548,564`. `replace_long_message*` 2곳은 교체 한 번과 결과 변환 한 번이다. |
+| 카드 없는 본문 송신 | `recovery_engine/completion_delivery.rs:660` → `recovery_engine/terminal_text_idempotency.rs:613,647`. 복구 문맥 유무에 따른 `send_long_message*` 2곳이다. |
+
+`scripts/check_tui_o_writer_census.py:199,319`의 `KEEP_NONBODY`는 단일 편집과 단발 게시 각 1곳이다. 202행과 322행의 `COV:W32` 및 `scripts/tui_o_body_probes.json:18–21`의 본문 관측 대상 4곳은 유지한다. 크레이트 소속과 모듈 목록에는 변경이 없다.

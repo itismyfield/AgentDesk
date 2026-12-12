@@ -196,7 +196,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "queue_io/turn_admission.rs": {"send_channel_message*": 1},
     "recovery_engine/completion_delivery.rs": {"relay_recovered_body_to_placeholder": 3},
     "recovery_engine/herdr_before_start_restart.rs": {"replace_message_with_outcome": 1},
-    "recovery_engine/herdr_row_end.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
+    "recovery_engine/herdr_row_end.rs": {"edit_channel_message*": 1, "send_terminal_notice_http_once": 1},
     "recovery_engine/restart_notice.rs": {"send_terminal_notice_http_once": 1},
     "recovery_engine/restore_inflight.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
     "recovery_engine/terminal_text_idempotency.rs": {"replace_long_message*": 2, "send_long_message*": 2},
