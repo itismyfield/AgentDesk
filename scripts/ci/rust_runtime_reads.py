@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from rust_include_reads import CODE, LITERAL, Site, decode, git_bytes, group_end, pieces, read_blobs, tokens, tree_sites
 
+BLOB_BATCH_SIZE = 256
 READ_NAMES = frozenset({
     "read", "read_to_string", "read_to_end", "read_dir", "open", "exists", "try_exists",
     "is_file", "is_dir", "metadata", "symlink_metadata", "canonicalize", "copy", "File",
@@ -208,15 +209,18 @@ def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[st
         present = git_bytes(root, "ls-tree", "-z", "--name-only", rev, "--", *pinned)
         paths.update(item.decode() for item in present.split(b"\0") if item)
     blockers = []
-    for path, text in read_blobs(root, rev, sorted(paths)).items():
-        candidates = changed
-        if pin := PARSE_ONLY_READERS.get(path):
-            scoped = {name for name in changed if name.startswith(pin.directory + "/")}
-            if scoped:
-                if hashlib.sha256(text.encode()).hexdigest() != pin.sha256:
-                    blockers.append(f"{path}:{pin.read_line} parse-only reader source pin mismatch")
-                    continue
-                candidates = changed - {name for name in scoped
-                                        if not name.endswith(".yaml") or name in yaml_inplace}
-        blockers.extend(scan(path, text, candidates, path_changes & candidates))
+    ordered = sorted(paths)
+    for start in range(0, len(ordered), BLOB_BATCH_SIZE):
+        batch = ordered[start:start + BLOB_BATCH_SIZE]
+        for path, text in read_blobs(root, rev, batch).items():
+            candidates = changed
+            if pin := PARSE_ONLY_READERS.get(path):
+                scoped = {name for name in changed if name.startswith(pin.directory + "/")}
+                if scoped:
+                    if hashlib.sha256(text.encode()).hexdigest() != pin.sha256:
+                        blockers.append(f"{path}:{pin.read_line} parse-only reader source pin mismatch")
+                        continue
+                    candidates = changed - {name for name in scoped
+                                            if not name.endswith(".yaml") or name in yaml_inplace}
+            blockers.extend(scan(path, text, candidates, path_changes & candidates))
     return blockers
