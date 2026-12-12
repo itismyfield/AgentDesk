@@ -371,31 +371,17 @@ def collect_launderers(
     if files is None:
         files = tree_files(repo_root)
     tree_rels = {relative_to(repo_root, path) for path in files}
-    candidates = [
-        path
+    candidates: dict[Path, str | None] = {
+        path: None
         for path in sorted(src_root.rglob("*.rs"))
         if path.is_file() and relative_to(repo_root, path) not in tree_rels
-    ]
+    }
 
-    raw_cache: dict[Path, str] = {}
-    prefilter_cache: dict[Path, bool] = {}
     leaf_cache: dict[Path, list[tuple[tuple[str, ...], str | None, int]]] = {}
     violations: list[Violation] = []
 
-    def raw_of(path: Path) -> str:
-        if path not in raw_cache:
-            raw_cache[path] = path.read_text(encoding="utf-8", errors="replace")
-        return raw_cache[path]
-
-    def may_reexport(path: Path) -> bool:
-        if path not in prefilter_cache:
-            prefilter_cache[path] = REEXPORT_PREFILTER.search(raw_of(path)) is not None
-        return prefilter_cache[path]
-
-    def leaves_of(path: Path) -> list[tuple[tuple[str, ...], str | None, int]]:
-        if path in leaf_cache:
-            return leaf_cache[path]
-        cleaned, ambiguous = neutralize_source(raw_of(path))
+    def parse_leaves(path: Path, raw: str) -> list[tuple[tuple[str, ...], str | None, int]]:
+        cleaned, ambiguous = neutralize_source(raw)
         if ambiguous:
             violations.append(
                 Violation(
@@ -406,42 +392,52 @@ def collect_launderers(
                     "re-exports cannot be read; failing closed",
                 )
             )
-            leaf_cache[path] = []
             return []
-        # A re-export may be laid over a name the same file bound privately, so
-        # each leaf's head is rewritten through this file's own bindings before
-        # the closure matches segments against it.
         bindings = file_local_bindings(cleaned)
         found: list[tuple[tuple[str, ...], str | None, int]] = []
         for item in REEXPORT_ITEM.finditer(cleaned):
             line = line_of(cleaned, item.start())
             for full, name in expand_use_tree(item.group(1)):
                 found.append((resolve_file_local(full, bindings), name, line))
-        leaf_cache[path] = found
         return found
+
+    def matches_frontier(path: Path) -> bool:
+        raw = candidates[path]
+        first_read = raw is None
+        if raw is None:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+            candidates[path] = raw
+        elif path in leaf_cache:
+            if any(not frontier.isdisjoint(full) for full, _, _ in leaf_cache[path]):
+                return True
+            if all(next_frontier.isdisjoint(full) for full, _, _ in leaf_cache[path]):
+                return False
+        if not any(word in raw for word in frontier):
+            if first_read and ("pub" not in raw or "use" not in raw):
+                del candidates[path]
+            return False
+        if path not in leaf_cache:
+            if not REEXPORT_PREFILTER.search(raw):
+                del candidates[path]
+                return False
+            leaf_cache[path] = parse_leaves(path, raw)
+        return True
 
     tainted = {INFLIGHT_MODULE}
     frontier = set(tainted)
     laundered: dict[str, Launder] = {}
     while frontier:
-        # Neutralizing is the expensive step, so only files whose RAW text
-        # already contains a tainted word can contribute. Neutralizing only
-        # ever blanks text, so this prefilter is a superset — never a miss.
-        round_files = [
-            path
-            for path in candidates
-            if any(word in raw_of(path) for word in frontier)
-            and may_reexport(path)
-        ]
-        frontier = set()
-        for path in round_files:
+        next_frontier: set[str] = set()
+        for path in list(candidates):
+            if not matches_frontier(path):
+                continue
             rel = relative_to(repo_root, path)
-            for full, name, line in leaves_of(path):
+            pending = False
+            for full, name, line in leaf_cache[path]:
                 if not tainted.intersection(full):
+                    pending = True
                     continue
                 if name is None:
-                    # A `*` re-export publishes an unenumerable set; the module
-                    # that holds it becomes the forbidden segment instead.
                     name = module_name_of(rel)
                     if not name:
                         continue
@@ -452,7 +448,11 @@ def collect_launderers(
                     continue
                 laundered[name] = Launder(name, f"{rel}:{line}", glob)
                 tainted.add(name)
-                frontier.add(name)
+                next_frontier.add(name)
+            if not pending:
+                del candidates[path]
+                del leaf_cache[path]
+        frontier = next_frontier
 
     return [laundered[name] for name in sorted(laundered)], violations
 
