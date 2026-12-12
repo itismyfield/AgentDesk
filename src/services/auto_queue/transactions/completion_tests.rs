@@ -4,6 +4,7 @@
 use super::{finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg};
 use crate::db::auto_queue::{ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, RunCompletionOutcome};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::auto_queue::transactions::phase_gates::CompletionEffect;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -375,4 +376,19 @@ async fn racing_completion_callers_and_a_restart_queue_one_notice_pg() {
     assert_eq!(notices(&restarted).await.len(), 1);
     restarted.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn nonfinal_gate_keeps_replay_pg() -> anyhow::Result<()> {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::raw_sql(r#"INSERT INTO task_dispatches (id,status,dispatch_type,context) VALUES ('d','completed','phase-gate','{"phase_gate":{"run_id":"r","batch_phase":0,"next_phase":1}}');
+            INSERT INTO kv_meta (key,value) VALUES ('reconcile_dispatch:d','d')"#).execute(&pool).await?;
+    for _ in 0..2 {
+        let effect = crate::services::auto_queue::transactions::phase_gates::consume_native_dispatch_completion_pg(&pool, "d").await?;
+        assert_eq!(effect, CompletionEffect::CompatibilityPending);
+    }
+    pool.close().await;
+    db.drop().await;
+    Ok(())
 }
