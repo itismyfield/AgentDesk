@@ -44,6 +44,43 @@ fn a_restored_reply_with_no_active_turn_delivers_the_original_once_pg() {
 }
 
 #[test]
+fn a_resumed_herdr_turn_stays_idle_and_delivers_the_next_input_once_pg() {
+    use crate::services::tui_turn_state::{
+        TuiTurnState::Idle, observe_claude_jsonl_running_turn_state,
+        observe_claude_jsonl_turn_state,
+    };
+
+    let mut before_input = None;
+    front_delivers_once(|_, started| {
+        let session = &started.session;
+        let now = chrono::Utc::now().to_rfc3339();
+        append(
+            &started.path,
+            &[
+                json!({"type":"user","uuid":uuid(),"sessionId":session,"timestamp":now,
+                    "message":{"role":"user","content":"상태 확인"}}),
+                json!({"type":"assistant","uuid":uuid(),"sessionId":session,"timestamp":now,
+                    "apiBlockIndex":0,"message":{"id":uuid(),"role":"assistant","stop_reason":null,
+                        "content":[{"type":"text","text":"확인했습니다."}]}}),
+                json!({"type":"system","subtype":"turn_duration","durationMs":9254,
+                    "uuid":uuid(),"sessionId":session,"timestamp":now}),
+                json!({"type":"ai-title","aiTitle":"상태 확인","sessionId":session}),
+                json!({"type":"mode","mode":"normal","sessionId":session}),
+                json!({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":session}),
+                json!({"type":"session-owner","sessionId":session}),
+                json!({"type":"atis-latch","sessionId":session}),
+                json!({"type":"api-request-route","sessionId":session}),
+            ],
+        );
+        before_input = Some((
+            observe_claude_jsonl_turn_state(&started.path),
+            observe_claude_jsonl_running_turn_state(&started.path),
+        ));
+    });
+    assert_eq!(before_input, Some((Idle, Idle)));
+}
+
+#[test]
 fn a_restored_photo_post_delivers_the_next_input_once_pg() {
     front_delivers_once(|fx, started| {
         photo_completion(started);
