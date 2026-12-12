@@ -283,7 +283,7 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     if let Some(features) = outbox.as_object_mut() {
         features.insert("image_consumer_v1".to_string(), Value::Bool(true));
     }
-    let [group, flag] = crate::services::pipeline_routes::STAGE_LOCK_CAPABILITY;
+    let [group, flag] = STAGE_LOCK_CAPABILITY;
     let pipeline = capabilities
         .entry(group.to_string())
         .or_insert_with(|| json!({}));
@@ -295,6 +295,8 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     }
     Value::Object(capabilities)
 }
+
+pub(crate) const STAGE_LOCK_CAPABILITY: [&str; 2] = ["pipeline", "stage_lock_v1"];
 
 pub fn node_supports_intake_provider(node: &Value, provider: &str) -> bool {
     node_intake_worker(node, provider).is_some()
@@ -388,9 +390,7 @@ pub async fn refresh_worker_node_runtime_capabilities(
     // together until its replacement captures it in the registration upsert.
     sqlx::query(
         "UPDATE worker_nodes
-            SET capabilities = ($2::jsonb - 'heartbeat_streak_since')
-                || jsonb_strip_nulls(jsonb_build_object('heartbeat_streak_since',
-                    worker_nodes.capabilities->'heartbeat_streak_since'))
+            SET capabilities = $2::jsonb
                 || CASE WHEN worker_nodes.capabilities ? 'running_build'
                     THEN jsonb_build_object('running_build', worker_nodes.capabilities->'running_build')
                     ELSE '{}'::jsonb END

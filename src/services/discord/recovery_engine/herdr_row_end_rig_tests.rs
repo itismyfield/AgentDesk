@@ -10,6 +10,7 @@ use crate::services::discord::recovery_engine::{
 };
 use crate::services::discord::{SharedData, inflight};
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use std::sync::{Arc, atomic::Ordering};
 
@@ -26,7 +27,7 @@ use crate::services::discord::recovery_engine::herdr_row_end::row_end_hook_tests
 };
 use serde_json::{Value, json};
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
 use crate::services::discord::recovery_engine::herdr_row_end::*;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::{self, DiscordMockState};
@@ -386,7 +387,7 @@ impl Run {
                     execution_nonce: herdr::EXECUTION.into(),
                     tmux_session: logical.clone(),
                     channel_id: Some(setup.channel),
-                    owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+                    owner_runtime_root: session_host::current_tmux_owner_marker(),
                     host: None,
                     expected_native_session_id: None,
                     launch_mode: "fresh".into(),
@@ -410,8 +411,7 @@ impl Run {
             }
             _ => {
                 let switches = rig.bind(&pool, &token, &key, bound).await;
-                let marker =
-                    crate::services::tmux_common::session_temp_path(&logical, "spawn_nonce");
+                let marker = session_host::session_temp_path(&logical, "spawn_nonce");
                 std::fs::write(marker, herdr::EXECUTION).unwrap();
                 switches
             }
@@ -578,7 +578,7 @@ impl Run {
     }
 
     fn interrupted(&self) -> String {
-        interrupted_recovery_message(&self.row, &self.row.full_response)
+        interrupted_recovery_message(&self.row, "")
     }
 
     /// The next input waiting in the queue, and each time the idle kickoff takes it with whether
@@ -662,13 +662,25 @@ impl Run {
 async fn assert_ended(run: &Run, text: &str, taken: &Mutex<Vec<bool>>) {
     let delivered = wait(Duration::from_secs(30), || run.durable().is_none()).await;
     assert!(delivered, "the row ends: {:?}", run.texts());
-    let texts = run.texts();
+    let shown = wait(Duration::from_secs(10), || {
+        run.mock.delivered_texts().iter().any(|t| t.contains(text))
+    })
+    .await;
+    let texts = run.mock.delivered_texts();
+    assert!(shown, "the notice arrives: {texts:?}");
     assert_eq!(
         texts.iter().filter(|t| t.contains(text)).count(),
         1,
         "one notice of {text:?}: {texts:?}"
     );
+    let texts = run.texts();
     assert!(!texts.iter().any(|t| t.contains(STALE)), "{texts:?}");
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains(ANSWER) || t.contains(PARTIAL)),
+        "{texts:?}"
+    );
     assert!(!herdr::held(), "the execution's input hold is released");
     let once = wait(Duration::from_secs(20), || {
         !taken.lock().unwrap().is_empty()
@@ -765,7 +777,7 @@ async fn r1(rig: herdr::P11TerminationRig, phase: String) {
     .await;
     if phase == "before" {
         // A wrapper file the session name once had: the wrapper path would show it.
-        let stale = crate::services::tmux_common::session_temp_path(&run.logical, "jsonl");
+        let stale = session_host::session_temp_path(&run.logical, "jsonl");
         let line = json!({"type": "result", "subtype": "success", "result": STALE});
         std::fs::write(stale, format!("{line}\n")).unwrap();
         println!("ROW_END before: row saved and marked");
@@ -779,10 +791,7 @@ async fn r1(rig: herdr::P11TerminationRig, phase: String) {
     let (taken, _reset) = run.sentinel().await;
     let started = Instant::now();
     run.boot().await;
-    let body = "Reading the files.\n\nThe restarted turn's own answer.";
-    assert_ended(&run, body, &taken).await;
-    let shown: usize = run.texts().iter().map(|t| t.matches(PARTIAL).count()).sum();
-    assert_eq!(shown, 1, "the saved partial once: {:?}", run.texts());
+    assert_ended(&run, &run.interrupted(), &taken).await;
     assert_eq!(
         run.hosted().await,
         Some((herdr::HostedState::Bound, herdr::EXECUTION.to_string())),
@@ -903,7 +912,7 @@ fn r3_a_turn_busy_at_boot_ends_on_a_later_pass_pg() {
             assert_kept(&run, &run.row, "busy").await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));
-            assert_ended(&run, ANSWER, &taken).await;
+            assert_ended(&run, &run.interrupted(), &taken).await;
             run.close().await;
         },
     );
@@ -949,7 +958,7 @@ fn r4_an_ended_execution_retires_and_ends_its_row_pg() {
 const R5: u64 = 1_479_671_399_000_115;
 
 /// A Herdr restart left another shell alone in the pane and both recorded processes are gone: E
-/// retires the execution, then the source read after the end shows the turn's own answer once.
+/// retires the execution and ends the old row with one interruption notice.
 #[test]
 fn restarted_root_replaced_e_retires_pg() {
     let path = concat!(module_path!(), "::restarted_root_replaced_e_retires_pg");
@@ -974,14 +983,7 @@ fn restarted_root_replaced_e_retires_pg() {
             run.relay.set(|pane| pane.screen = Some(READY.into()));
             let (taken, _reset) = run.sentinel().await;
             run.boot().await;
-            assert_ended(&run, ANSWER, &taken).await;
-            let texts = run.texts();
-            let shown: usize = texts.iter().map(|t| t.matches(ANSWER).count()).sum();
-            assert_eq!(shown, 1, "the answer once: {texts:?}");
-            assert!(
-                !texts.iter().any(|t| t.contains(&run.interrupted())),
-                "{texts:?}"
-            );
+            assert_ended(&run, &run.interrupted(), &taken).await;
             let retired = (herdr::HostedState::Retired, herdr::EXECUTION.to_string());
             assert_eq!(run.hosted().await, Some(retired));
             run.close().await;

@@ -130,6 +130,15 @@ pub fn truncate_str(s: &str, max_len: usize) -> String {
     }
 }
 
+pub fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let char_count = value.chars().count();
+    if char_count <= max_chars {
+        return value.to_string();
+    }
+    let keep = max_chars.saturating_sub(3);
+    format!("{}...", value.chars().take(keep).collect::<String>())
+}
+
 /// Normalize consecutive empty lines to maximum of one
 pub fn normalize_empty_lines(s: &str) -> String {
     let mut result = String::with_capacity(s.len());

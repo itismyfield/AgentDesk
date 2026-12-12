@@ -9,13 +9,11 @@ from nextest_removal import parse_justifications
 from rust_test_relocations import RELOCATIONS, parse_relocations
 from rust_test_sources import WAIT_ALLOWLIST, parse_wait_allowlist
 from source_guard_rows import parse_source_guard_rows
-from statecharts_tlc import CheckError, EXPECTED_REPO_PATH, expected_rows, parse_expected
 
 
-EXPECTED = EXPECTED_REPO_PATH
 REASONS = "scripts/ci/test-removal-justifications.txt"
 SOURCE_GUARDS = "scripts/ci/source_text_guard_allowlist.txt"
-LISTS = (EXPECTED, REASONS, SOURCE_GUARDS, RELOCATIONS, WAIT_ALLOWLIST)
+LISTS = (REASONS, SOURCE_GUARDS, RELOCATIONS, WAIT_ALLOWLIST)
 
 
 class GuardError(ValueError):
@@ -28,9 +26,6 @@ def data_lines(text: str) -> list[str]:
 
 def parse(path: str, text: str, source: str) -> dict:
     try:
-        if path == EXPECTED:
-            parse_expected(text, source)
-            return expected_rows(text)
         if path == REASONS:
             return dict(zip(parse_justifications(text, source), data_lines(text), strict=True))
         if path == RELOCATIONS:
@@ -46,7 +41,7 @@ def parse(path: str, text: str, source: str) -> dict:
         if findings:
             raise ValueError("\n".join(findings))
         return rows
-    except (CheckError, ValueError) as error:
+    except ValueError as error:
         raise GuardError(f"{source}: {error}") from error
 
 

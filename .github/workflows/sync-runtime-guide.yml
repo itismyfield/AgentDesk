@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   classify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       guide_only: ${{ steps.paths.outputs.guide_only }}
     steps:
@@ -34,7 +34,7 @@ jobs:
   sync_runtime_guide:
     needs: classify
     if: needs.classify.outputs.guide_only == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     concurrency:
       group: release-runtime-guide
       cancel-in-progress: false

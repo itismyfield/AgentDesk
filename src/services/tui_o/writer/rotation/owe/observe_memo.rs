@@ -79,11 +79,11 @@ impl Seed {
 
     /// The stamp of `registrations`, computed once per registry generation of a channel's
     /// devices; a snapshot without revisions has no generation and is stamped every time.
-    pub(super) fn stamp(
+    pub(super) fn stamp<'a>(
         &self,
         used: Use,
         (revisions, channel, devices): (&[u64], u64, &[u64]),
-        registrations: &[Registration],
+        registrations: impl FnOnce() -> &'a [Registration],
     ) -> Result<Stamp, String> {
         let generation = (!revisions.is_empty()).then(|| Generation {
             revisions: revisions.to_vec(),
@@ -98,6 +98,7 @@ impl Seed {
         {
             return Ok(stamp.clone());
         }
+        let registrations = registrations();
         let stamp = Stamp {
             spelled: (used == Use::Observed)
                 .then(|| spelled(registrations).map(Arc::from))
@@ -113,15 +114,16 @@ impl Seed {
     /// The closed analysis and receipt candidates, reduced once per input: they are a function
     /// of the prefix, every registration field in order (`spelled`, from [`Self::stamp`]) and the
     /// whole raw witness.
-    pub(super) fn analyzed(
+    pub(super) fn analyzed<'a>(
         &self,
-        registrations: &[Registration],
+        registrations: impl FnOnce() -> &'a [Registration],
         spelled: Option<Arc<[u8]>>,
         raw: Option<&RawWitness>,
     ) -> Analyzed {
         let projection = self.projection()?;
         let reduce = || -> Analyzed {
-            let analysis = projection.analyze_closed(registrations, raw)?;
+            let registrations = registrations();
+            let analysis = projection.analyze_for_settlement(registrations, raw)?;
             let receipts = projection.receipts(registrations);
             Ok((analysis.evidence, analysis.barriers, receipts))
         };
@@ -160,7 +162,7 @@ fn spelled(registrations: &[Registration]) -> Option<Vec<u8>> {
     let fields: Vec<_> = registrations
         .iter()
         .map(|registration| {
-            let Registration {
+            let super::super::super::input_facts::native::EvidenceRegistration {
                 namespace,
                 ticket,
                 frame_hash,
@@ -170,7 +172,7 @@ fn spelled(registrations: &[Registration]) -> Option<Vec<u8>> {
                 candidate,
                 not_sent,
                 barrier,
-            } = registration;
+            } = &**registration;
             (
                 namespace,
                 ticket,

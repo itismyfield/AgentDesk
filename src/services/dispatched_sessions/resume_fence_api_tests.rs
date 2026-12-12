@@ -1,6 +1,6 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::provider_resume_fence as fence;
+use crate::db::test_postgres_db::TestPostgresDb;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -59,15 +59,7 @@ async fn selector_get_hides_fenced_ids_and_returns_the_new_id_after_release_pg()
         .await
         .unwrap()
         .unwrap();
-    sqlx::query(
-        "UPDATE sessions SET claude_session_id=$2, raw_provider_session_id=$2 WHERE session_key=$1",
-    )
-    .bind(key)
-    .bind(&new)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert!(fence::release_pg(&pool, &captured).await.unwrap());
+    assert!(fence::release_pg(&pool, &captured, &new).await.unwrap());
     let (_, Json(visible)) = get_claude_session_id(State(state.clone()), params())
         .await
         .unwrap();

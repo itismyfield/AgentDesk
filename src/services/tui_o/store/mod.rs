@@ -542,6 +542,18 @@ impl ChannelStore {
         self.ledger_revision
     }
 
+    /// The runtime root of `<root>/o_store/<channel>`, beside which End records live.
+    fn runtime_root(&self) -> Result<&Path, String> {
+        (self.dir.parent())
+            .filter(|parent| {
+                parent
+                    .file_name()
+                    .is_some_and(|name| name == STORE_DIR_NAME)
+            })
+            .and_then(Path::parent)
+            .ok_or_else(|| "the store has no runtime root".into())
+    }
+
     #[cfg(not(unix))]
     pub(crate) fn codex_end_path(&self) -> Option<PathBuf> {
         None
@@ -681,6 +693,7 @@ mod tests {
     fn prepared(serial: u64, anchor_id: u64) -> LedgerEntry {
         let (unit_key, payload) = (unit(&format!("m{serial}")), format!("piece {serial}"));
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             local_retry: None,
@@ -907,6 +920,7 @@ mod tests {
             .append_ledger(LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 300,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             })
             .unwrap();

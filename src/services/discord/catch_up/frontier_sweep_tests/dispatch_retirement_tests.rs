@@ -15,7 +15,7 @@ async fn shared_delivery_receipts_preserve_catch_up_frontiers_pg() {
 
 async fn check_shared_delivery_frontier(phase2: bool) {
     let mut fx = Fixture::new().await;
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "catch_up_shared_delivery",
         "cross-node catch-up delivery",
     )
@@ -116,7 +116,7 @@ async fn check_shared_delivery_frontier(phase2: bool) {
 #[tokio::test(flavor = "current_thread")]
 async fn phase2_pg_retries_preserve_retirement_and_recover_both_unread_pages_pg() {
     let mut fx = Fixture::new().await;
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "catch_up_phase2_retirement",
         "Phase 2 retry across shared receipt outages",
     )
@@ -193,7 +193,7 @@ async fn set_receipt_scan_pool(fx: &mut Fixture, pool: &sqlx::PgPool) {
 #[tokio::test(flavor = "current_thread")]
 async fn phase2_receipt_retry_keeps_phase1_retirement_and_discard_pg() {
     let mut fx = Fixture::new().await;
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "catch_up_phase2_consumed_retry",
         "receipt outages around a successful Phase 1 retry",
     )
@@ -270,7 +270,7 @@ async fn phase1_receipt_retry_respects_concurrent_discard_pg() {
     use tokio::sync::Notify;
 
     let mut fx = Fixture::new().await;
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "catch_up_phase1_clear",
         "clear during Phase 1 receipt lookup",
     )
@@ -346,7 +346,7 @@ async fn quiet_sweep_retries_shared_o_delivery_for_the_whole_episode_pg() {
     use crate::services::tui_o::cutover::test_override::force_channels;
 
     let mut fx = Fixture::new().await;
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "catch_up_quiet_o_delivery",
         "quiet O shared delivery retry",
     )
@@ -454,7 +454,7 @@ async fn i7441a2_failed_dispatch_is_retired_without_settlement_pg() {
     let case = "provider_error_or_empty";
     let mut fx = Fixture::new().await;
     let db =
-        crate::dispatch::test_support::DispatchPostgresTestDb::create("dispatch_retirement", case)
+        crate::db::dispatch_test_db::DispatchPostgresTestDb::create("dispatch_retirement", case)
             .await;
     let pool = db.connect_and_migrate().await;
     fx.shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));

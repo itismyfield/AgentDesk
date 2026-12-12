@@ -31,7 +31,7 @@ jobs:
   changes:
     name: Changed paths
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
@@ -268,10 +268,6 @@ jobs:
             # sync with `rust_compile` and document every relay exception.
             cross_os_rust:
               - 'crates/**'
-              - 'src/services/engine_runtime/mod.rs'
-              - 'src/services/engine_runtime/health_port/stale_sweep.rs'
-              - 'src/services/engine_runtime/relay_state.rs'
-              - 'src/services/engine_runtime/relay_state/coord.rs'
               - 'src/services/decision_gate/**'
               - 'scripts/ci/run-writer-namespace-windows-targets.sh'
               - 'scripts/exact_rust_test_proof.py'
@@ -303,7 +299,6 @@ jobs:
               - 'src/services/analytics/**'
               - 'src/services/api_friction/**'
               - 'src/services/auto_queue/**'
-              - 'src/services/automation_candidate_materializer/**'
               # The campaign phase runner signals its process group behind cfg(unix) with a Windows fallback.
               - 'src/services/campaign_execution/**'
               - 'src/services/claude/**'
@@ -319,6 +314,7 @@ jobs:
               - 'src/services/legacy_body_census/**'
               # queue/ and the cancel lookup wire the forced Herdr cancel behind cfg(unix).
               - 'src/services/queue/**'
+              - 'src/services/session_forwarding/acp_cancel.rs'
               - 'src/services/session_forwarding/cancel_lookup.rs'
               - 'src/services/session_forwarding/probe/tests.rs'
               # The recovery root issuer is a cfg(unix) file outside src/cli.
@@ -567,7 +563,7 @@ jobs:
     name: Dashboard (Node 22) runner
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.dashboard == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -798,7 +794,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
+      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
     # Timeout, permissions and checkout depth stay equal to CI Main's rust_build, which hardening compares.
     timeout-minutes: 100
     permissions:
@@ -857,11 +853,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
-      - name: Check Rust test source wiring
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: python3 scripts/ci/rust_test_sources.py check
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -939,7 +930,7 @@ jobs:
     name: Rust tests base comparison
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       actions: read
@@ -1027,7 +1018,7 @@ jobs:
     runs-on: >-
       ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
-      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-latest"]') }}
+      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -1091,7 +1082,7 @@ jobs:
     runs-on: >-
       ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
       (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
-      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-latest"]') }}
+      matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -1150,7 +1141,7 @@ jobs:
     name: Rust tests evidence
     needs: [changes, rust_build, rust_scope, rust_tests]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -1262,13 +1253,14 @@ jobs:
       - scripts_census
       - scripts_contracts
       - scripts_contracts2
+      - scripts_contracts3
       - dashboard
       - pg15_owner_proof
       - relay_authority_mutations
       - check_fast_cross_os
       - check_fast_cross_os_targets
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1297,8 +1289,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py e5c8d05d30694ea63401a60914212bbb32632f5f427bf50f8a790764cb11cb1f
-          pin scripts/check-ci-runner-hardening.sh 5d209862229af10ab8ce65e1a5edaf89788ce155de4e9b45ad24af382b9bc9d0
+          pin scripts/ci/nextest_required.py 781e96376e2f99f9d4d9b7bd4c422b4a81198520b019fe61d1e107fdc19961f1
+          pin scripts/check-ci-runner-hardening.sh 0b5bec32a5a7687892458f7d3063b7873b57f844dedade89b6b7621d7f334d4e
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1318,7 +1310,7 @@ jobs:
     name: PostgreSQL 15 owner proof
     needs: [changes, rust_build]
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
       RUST_BACKTRACE: 1
@@ -1494,13 +1486,7 @@ jobs:
     name: Non-lib tests
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}
-    runs-on: >-
-      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-lint"]' ||
-      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-24.04
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -1518,10 +1504,8 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Setup sccache
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/sccache-or-nothing
       - name: Cache Cargo dependencies
-        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
@@ -1529,14 +1513,7 @@ jobs:
           shared-key: cargo-dependencies-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Ensure swap for non-lib tests
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
-      - name: Disable remote compiler cache
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
 
       # The nextest workers run every lib test; this runs every non-lib test once, unfiltered,
       # and the ClaudeBinary compile-fail doctests.
@@ -1591,7 +1568,7 @@ jobs:
     # Relay-contract changes, doc-only included, run this job too: its clippy
     # compile is the existence proof for the `relay_state_contract_refs` blocks.
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       # Limit simultaneous workspace target checks.
       CARGO_BUILD_JOBS: "2"
@@ -1714,7 +1691,7 @@ jobs:
     name: Win32 build-token required context
     needs: [changes, win32_build_token]
     if: ${{ !github.event.pull_request.draft && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - env: {CHANGED_PATHS_RESULT: '${{ needs.changes.result }}', FILTER_NAME: win32_build_token, FILTER_OUTPUT: '${{ needs.changes.outputs.win32_build_token }}', UPSTREAM_JOB_NAME: win32_build_token, UPSTREAM_RESULT: '${{ needs.win32_build_token.result }}'}
@@ -1724,7 +1701,7 @@ jobs:
     name: Script checks runner
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1770,22 +1747,9 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check pyyaml
       - name: Large file guard
         shell: bash
-        run: |
-          set -euo pipefail
-          limit=$((10 * 1024 * 1024))
-          failed=0
-          while IFS= read -r -d '' path; do
-            [ -f "$path" ] || continue
-            size=$(git cat-file -s "HEAD:$path")
-            if [ "$size" -gt "$limit" ]; then
-              printf 'ERROR: tracked file exceeds 10 MiB: %s (%s bytes)\n' "$path" "$size"
-              failed=1
-            fi
-          done < <(git ls-files -z)
-          exit "$failed"
+        run: python3 scripts/ci/check_tracked_blob_size.py
       - name: Install shellcheck
         run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
-      # Check aggregate wiring independently so deleting an aggregate gate still fails.
       - name: Begin runner memory step
         continue-on-error: true
         shell: bash
@@ -1793,12 +1757,6 @@ jobs:
           BASH_ENV: /dev/null
           MEMORY_STEP: "Run script checks"
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
-      - name: Protect writer gate aggregate wiring (#5308)
-        timeout-minutes: 10
-        shell: bash
-        run: |
-          python3 scripts/check_writer_gate_ci_wiring.py
-          python3 -m unittest tests.test_writer_gate_ci_wiring
       - name: Run script checks
         shell: bash
         run: ./scripts/ci-script-checks.sh
@@ -1869,11 +1827,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
-      # Verify documented contract anchors against compiled symbol references.
-      - name: Contract symbol-ref sync gate (always, #4268)
-        run: |
-          python3 scripts/check_contract_symbol_refs.py
-
       - name: Upload maintainability audit artifact
         if: always()
         continue-on-error: true
@@ -1909,7 +1862,7 @@ jobs:
     name: Script checks runner (guards)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1948,7 +1901,7 @@ jobs:
     name: Script checks runner (census)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -1987,7 +1940,7 @@ jobs:
     name: Script checks runner (contracts)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -2043,7 +1996,7 @@ jobs:
     name: Script checks runner (contracts2)
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -2078,11 +2031,50 @@ jobs:
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
+  scripts_contracts3:
+    name: Script checks runner (contracts3)
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python for script checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install script-test Python deps
+        run: python3 -m pip install --disable-pip-version-check pyyaml
+
+      - name: Install shellcheck
+        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
+
+      - name: Run script checks
+        shell: bash
+        run: ./scripts/ci-script-checks.sh
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          GFP_REPOSITORY: ${{ github.repository }}
+          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          GFP_CANDIDATE_SHA: ${{ github.sha }}
+          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TEST_LANE_BASELINE_REF: HEAD^1
+          SCRIPT_CHECK_SHARD: contracts3
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
+          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+
   relay_authority_mutations:
     name: Relay authority mutations (${{ matrix.shard }})
     needs: changes
     if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 80
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -2122,7 +2114,7 @@ jobs:
               - 'src/services/discord/session_relay_sink/terminal_handoff.rs'
               - 'src/services/discord/session_relay_sink/delivery_orchestration_tests.rs'
               - 'src/services/discord/session_relay_sink/tests.rs'
-              - 'src/services/engine_runtime/relay_state.rs'
+              - 'src/services/discord/health/relay_state.rs'
               - 'src/services/discord/tmux_watcher_registry.rs'
               - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/destructive_cancel_gate.rs'

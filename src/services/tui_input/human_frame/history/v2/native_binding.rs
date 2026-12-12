@@ -3,6 +3,7 @@ use super::native::Ticket;
 use super::*;
 
 impl Registry {
+    #[track_caller]
     pub fn bind_native_source(
         &self,
         namespace: &str,
@@ -10,6 +11,7 @@ impl Registry {
         source: &Source,
     ) -> Result<(), String> {
         self.try_control_transaction_checked(
+            ticket,
             |state| {
                 let (registered, _) = state
                     .locate(namespace, &ticket.key)
@@ -46,11 +48,7 @@ impl Registry {
                 if !attach {
                     return Ok(());
                 }
-                if let Some(at) = state
-                    .planned
-                    .iter()
-                    .position(|r| r.namespace == namespace && r.key == ticket.key)
-                {
+                if let Some(at) = state.planned.find(namespace, &ticket.key) {
                     let mut registration = state.planned.remove(at);
                     registration.source = Some(source.clone());
                     registration
@@ -64,15 +62,10 @@ impl Registry {
                         registration,
                     });
                 } else {
-                    let passive = state
-                        .passive
-                        .iter_mut()
-                        .find(|p| {
-                            p.registration
-                                .as_ref()
-                                .is_some_and(|r| r.namespace == namespace && r.key == ticket.key)
-                        })
+                    let at = (state.passive.find(namespace, &ticket.key))
                         .ok_or("source registration disappeared")?;
+                    let mut slot = state.passive.item_mut(at);
+                    let passive: &mut Passive = &mut slot;
                     let registration = passive
                         .registration
                         .as_mut()
@@ -85,7 +78,6 @@ impl Registry {
                         .ticket
                         .source = Some(source.clone());
                     passive.entry = Some(registration.frame.bind(&ticket.key, source));
-                    passive.encoded = None;
                 }
                 Ok(())
             },

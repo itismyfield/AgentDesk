@@ -1085,6 +1085,21 @@
       "path": "migrations/postgres/0225_core_status_checks_validate.sql",
       "sha256": "9077773f28c0972bd81bc9e8927c99b6b953ab3d33db1afb1cd28a3441c9e791",
       "version": 225
+    },
+    {
+      "path": "migrations/postgres/0226_drop_kakao_calendar_tables.sql",
+      "sha256": "a37ceeb6ad43e878f278d18ec4de7416171a25d06ee8dc5f71183d6a5baa575f",
+      "version": 226
+    },
+    {
+      "path": "migrations/postgres/0227_routine_command_runner.sql",
+      "sha256": "2d7d671e3ca2a06d6a37f4297070b406858a66da466056f2bb72b315d13e619b",
+      "version": 227
+    },
+    {
+      "path": "migrations/postgres/0228_routine_command_runner_runnable.sql",
+      "sha256": "1fee32f071a237817512d2563e81f2311877464e73631fa0f8d25f0c3350e37a",
+      "version": 228
     }
   ],
   "version": 1

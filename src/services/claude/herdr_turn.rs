@@ -212,6 +212,10 @@ pub trait HerdrTurnPorts {
     fn hold_notice(&self) -> Option<Arc<HoldNotice>> {
         None
     }
+    fn provider_exited(&self, record: &HostedExecution) -> bool {
+        gate(record)
+            .is_ok_and(|target| target.provider_absent() == Ok(true) && !target.execution_alive())
+    }
 }
 
 /// Enqueues the notice of hold `(execution nonce, hold id)`; a repeat returns the same row.
@@ -685,8 +689,12 @@ fn session_started(
     hooks: &mut broadcast::Receiver<HookEvent>,
     (session_id, nonce, resume): (&str, &str, bool),
     cancel: Option<&CancelToken>,
+    exited: &mut dyn FnMut() -> bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + SESSION_START_WAIT;
+    let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
+        nonce: nonce.to_owned(),
+    };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let missing = || format!("herdr turn: no SessionStart of {session_id}");
@@ -694,9 +702,6 @@ fn session_started(
             return Err(missing());
         }
         if left.is_zero() {
-            let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
-                nonce: nonce.to_owned(),
-            };
             return Err(cause.refusal(&missing()));
         }
         let poll = left.min(Duration::from_millis(200));
@@ -710,6 +715,11 @@ fn session_started(
                 return Ok(());
             }
             Ok(Err(RecvError::Closed)) => return Err("herdr turn: hook events closed".into()),
+            _ if exited() => {
+                let detail =
+                    format!("herdr turn: provider exited before SessionStart of {session_id}");
+                return Err(cause.refusal(&detail));
+            }
             _ => {}
         }
     }
@@ -854,7 +864,14 @@ impl HerdrTurnLines {
     }
 
     pub(crate) fn process(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
-        if is_turn_prompt(line) {
+        let json = serde_json::from_str::<serde_json::Value>(line).ok();
+        if json
+            .as_ref()
+            .is_some_and(crate::services::tui_turn_state::claude_sidechain_record)
+        {
+            return false;
+        }
+        if json.as_ref().is_some_and(is_root_prompt) {
             if self.prompt_seen {
                 self.mixed |= self.terminal().is_none();
             } else {
@@ -864,7 +881,7 @@ impl HerdrTurnLines {
                 self.stream.final_result = None;
             }
         } else if !self.prompt_seen {
-            self.mixed |= is_turn_output(line);
+            self.mixed |= json.as_ref().is_some_and(is_root_output);
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
     }
@@ -905,23 +922,28 @@ pub fn herdr_terminal_frame(
 
 /// An assistant or result record: a turn's own output, never metadata.
 fn is_turn_output(line: &str) -> bool {
-    let json = serde_json::from_str::<serde_json::Value>(line).ok();
-    let kind = json.as_ref().and_then(|json| json.get("type")?.as_str());
-    matches!(kind, Some("assistant" | "result"))
+    serde_json::from_str(line).is_ok_and(|json| is_root_output(&json))
+}
+
+fn is_root_output(json: &serde_json::Value) -> bool {
+    !crate::services::tui_turn_state::claude_sidechain_record(json)
+        && matches!(json["type"].as_str(), Some("assistant" | "result"))
 }
 
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
 fn is_turn_prompt(line: &str) -> bool {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(line) else {
-        return false;
-    };
-    if json.get("type").and_then(|kind| kind.as_str()) != Some("user")
+    serde_json::from_str(line).is_ok_and(|json| is_root_prompt(&json))
+}
+
+fn is_root_prompt(json: &serde_json::Value) -> bool {
+    if crate::services::tui_turn_state::claude_sidechain_record(json)
+        || json.get("type").and_then(|kind| kind.as_str()) != Some("user")
         || json.get("isMeta").and_then(|meta| meta.as_bool()) == Some(true)
-        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(&json)
+        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(json)
         || crate::services::tui_turn_state::envelope_is_turn_end_terminator(
             &ProviderKind::Claude,
-            &json,
+            json,
         )
     {
         return false;
@@ -970,6 +992,7 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     own_bound
 }
 
+mod dead_resume;
 mod live_reader;
 mod never_attached;
 mod pending;

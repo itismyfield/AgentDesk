@@ -319,7 +319,6 @@ fn stringified_number<T: ToString>(value: Option<T>) -> Option<String> {
 
 fn yaml_section_value(config: &crate::config::Config, key: &str) -> Option<String> {
     match key {
-        "deadlock_manager_channel_id" => config.kanban.deadlock_manager_channel_id.clone(),
         "agent_quality_monitoring_channel_id" => None,
         "kanban_relay_alert_threshold" => stringified_number(config.kanban.relay_alert_threshold),
         "review_enabled" => stringified_bool(config.review.enabled),

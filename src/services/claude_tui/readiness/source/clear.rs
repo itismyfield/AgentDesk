@@ -1,7 +1,7 @@
 //! Durable Pending certificates restore readiness without replacing runtime bindings.
 use super::super::{changed, ledger};
 use super::{Source, binding_context, nonce};
-use crate::services::tmux_common::{self, TmuxSourceAuthority};
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events};
 use binding_context::BindingContext;
 use binding_events::{BindingEvent, BindingTarget};
@@ -20,7 +20,7 @@ struct Certified {
     consumed: bool,
 }
 fn location(session: &str) -> PathBuf {
-    tmux_common::session_temp_path(session, "claude_clear_ready").into()
+    session_host::session_temp_path(session, "claude_clear_ready").into()
 }
 fn load(session: &str) -> Option<Certified> {
     let file = std::fs::File::open(location(session)).ok()?;
@@ -146,7 +146,7 @@ pub(crate) fn note(
     if at < *super::super::STARTED {
         return;
     }
-    tmux_common::with_tmux_source_authority(&ctx.tmux_session, |_| {
+    session_host::with_tmux_source_authority(&ctx.tmux_session, |_| {
         let Some(event) = pending(ctx, native, path) else {
             return;
         };
@@ -296,7 +296,7 @@ pub(in crate::services::claude_tui::readiness) fn claim(
     source: &Source,
     expected: &super::super::clear::Evidence,
 ) -> bool {
-    tmux_common::with_tmux_source_authority(&source.session, |authority| {
+    session_host::with_tmux_source_authority(&source.session, |authority| {
         if super::super::clear::evidence_under(source, authority).as_ref() != Some(expected) {
             return false;
         }
@@ -315,7 +315,7 @@ pub(in crate::services::claude_tui::readiness) fn release(
     source: &Source,
     expected: &super::super::clear::Evidence,
 ) {
-    tmux_common::with_tmux_source_authority(&source.session, |authority| {
+    session_host::with_tmux_source_authority(&source.session, |authority| {
         let Some((mut proof, current)) = verified_under(authority) else {
             return;
         };
@@ -336,7 +336,7 @@ pub(in crate::services::claude_tui::readiness) fn release(
 
 /// Adoption publishes only local pre-source evidence; the runtime binding and cursors stay old.
 pub fn adopt(session: &str, epoch: &str, path: &Path) -> bool {
-    tmux_common::with_tmux_source_authority(session, |authority| {
+    session_host::with_tmux_source_authority(session, |authority| {
         if resolved(authority, epoch, path) {
             return true;
         }

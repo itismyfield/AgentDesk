@@ -1,6 +1,7 @@
 //! Fresh read of a confirmed turn-mode channel's own transcript: idle, busy or unknown.
 //! Effect points only poll within a chunk budget; binding folds and prefix hashes run on a worker.
 
+use crate::services::session_host::with_tmux_source_authority;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -176,6 +177,9 @@ pub struct Stamp {
     closed: Result<ClosedBoundary, NoBoundary>,
 }
 
+#[cfg(unix)]
+use unbound::exact_bound::LocalCodexSource;
+
 mod closed_boundary;
 pub use closed_boundary::{ClosedBoundary, NoBoundary};
 
@@ -189,6 +193,8 @@ pub struct Reading {
     pub unbound: Option<unbound::live::Stamp>,
     #[cfg(unix)]
     pub admission: Option<unbound::live::inflight_bound::Admission>,
+    #[cfg(unix)]
+    local_codex: Option<LocalCodexSource>,
 }
 
 impl Reading {
@@ -215,6 +221,8 @@ impl Reading {
             unbound: None,
             #[cfg(unix)]
             admission: None,
+            #[cfg(unix)]
+            local_codex: None,
         }
     }
 
@@ -257,6 +265,14 @@ impl Reading {
         } else {
             None
         };
+        #[cfg(unix)]
+        if self
+            .local_codex
+            .as_ref()
+            .is_some_and(|source| !source.current())
+        {
+            return None;
+        }
         let (Some(stamp), Some(watch)) = (&self.stamp, &self.watch) else {
             return Some(publish());
         };
@@ -400,7 +416,7 @@ pub(super) fn with_busy_source(
         ProviderKind::Codex => ShadowProvider::Codex,
         _ => return None,
     };
-    crate::services::tmux_common::with_tmux_source_authority(tmux, |authority| {
+    with_tmux_source_authority(tmux, |authority| {
         let current = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
         if (
             current.runtime_kind,
@@ -516,6 +532,14 @@ async fn read_now(
         bound => bound,
     };
     #[cfg(unix)]
+    let local_codex = if bound.is_none() && *provider == ProviderKind::Codex {
+        LocalCodexSource::admitted(shared, channel).await
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let bound = bound.or_else(|| local_codex.as_ref().map(|source| source.session.clone()));
+    #[cfg(unix)]
     if bound.is_some() {
         unbound::hold_leaf::rearm(channel.get());
     }
@@ -534,6 +558,7 @@ async fn read_now(
                     watch: Some(watch),
                     unbound: Some(stamp),
                     admission: None,
+                    local_codex: None,
                 };
             }
             #[cfg(not(unix))]
@@ -559,6 +584,8 @@ async fn read_now(
         root: crate::services::tui_prompt_dedupe::binding_events::test_root(),
     });
     let held = watch.clone();
+    #[cfg(unix)]
+    let host_checked = host_checked || local_codex.is_some();
     let judged = tokio::task::spawn_blocking(move || {
         #[cfg(all(unix, any(test, feature = "test-support")))]
         crate::services::tui_o::shadow::capture::io_trace::take();
@@ -575,10 +602,26 @@ async fn read_now(
         );
         answer
     });
-    match judged.await {
+    let judged = judged.await;
+    #[cfg(unix)]
+    if let (Some(source), Ok((answer, stamp))) = (&local_codex, &judged) {
+        if answer.activity != Activity::Unknown
+            && !source.matches_read(stamp.as_ref().and_then(|stamp| stamp.source.as_deref()))
+        {
+            return Reading::bound(
+                observed(Activity::Unknown, "source_changed"),
+                None,
+                None,
+                None,
+            );
+        }
+    }
+    match judged {
         Ok((observed, stamp)) => Reading {
             #[cfg(unix)]
             admission,
+            #[cfg(unix)]
+            local_codex,
             ..Reading::bound(observed, stamp, Some(watch), Some(&label))
         },
         Err(_) => unstamped(observed(Activity::Unknown, "probe_failed")),
@@ -1087,7 +1130,7 @@ impl Ports for LivePorts {
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     fn session_present(&self, session: &str) -> bool {
-        use crate::services::platform::tmux::{SessionPresence, session_presence};
+        use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
         session_presence(session) != SessionPresence::Missing
     }
 

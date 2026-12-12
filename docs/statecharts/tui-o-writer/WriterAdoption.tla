@@ -135,7 +135,7 @@ ReEval == /\ Booted /\ turn = "held" /\ Answer # "held" /\ Judge("held")
 \* Restart recovery of a held row, once per boot (completion_delivery.rs:117-151), and W33
 \* (health/recovery.rs:460): Legacy never re-sends a typed TUI row (#7651 D20).
 Counts == Fix = "main" \/ Mut = "countWaiting"
-RecoveryBody ==
+WatchdogRecovery ==
     /\ Booted /\ turn = "held" /\ restarts >= 1 /\ ~recovered /\ recovered' = TRUE
     /\ IF Answer = "owned"
        THEN /\ Judge("held") /\ UNCHANGED attempts
@@ -149,6 +149,62 @@ RecoveryBody ==
     /\ Fixed
     /\ UNCHANGED <<store, oStart, otherCustody, op, dispatchSettled, restarts, rejected,
                     commitWithOther, hturn, hp>>
+
+W30 == Fix \in {"w30Before", "w30After"}
+W30Init ==
+    /\ QuietLate
+    /\ sel \in {"default", "defaultOff", "lateOff"} /\ site = "home" /\ root = TRUE
+    /\ exec \in {"ack", "unknown"} /\ bound = "withOutput"
+    /\ adopt = CASE sel = "default" -> "Committed"
+                  [] sel = "lateOff" -> "Pending" [] OTHER -> "None"
+    /\ store = IF adopt = "Committed" THEN "init" ELSE "none"
+    /\ oStart = IF adopt = "Committed" THEN "F" ELSE "none"
+    /\ turn = "held" /\ waitMark = TRUE /\ otherCustody \in BOOLEAN
+    /\ lp = 0 /\ op = 0 /\ rowCleared = FALSE /\ dispatchSettled = FALSE
+    /\ attempts = 0 /\ restarts = 1 /\ recovered = FALSE /\ rejected = FALSE
+    /\ commitWithOther = FALSE
+    /\ hturn = "none" /\ hp = 0
+    /\ agy = "unreserved"
+
+\* A verified end reaches W30. Before the cut, transport success settles the row and can
+\* publish a Legacy body. Afterward, the verified end admits clear and the marker has its own slot.
+W30Recovery ==
+    /\ ~recovered
+    /\ IF Fix = "w30Before"
+       THEN /\ exec = "ack"
+            /\ lp' = IF adopt = "Committed" THEN 0 ELSE 1
+            /\ rowCleared' = TRUE /\ recovered' = TRUE
+       ELSE /\ UNCHANGED <<lp, rowCleared>> /\ recovered' = TRUE
+    /\ IF agy = "unreserved" /\ (Fix = "w30After" \/ adopt = "Committed")
+       THEN /\ agy' = "reserved" /\ attempts' = attempts + 1
+       ELSE UNCHANGED <<agy, attempts>>
+    /\ Fixed
+    /\ UNCHANGED <<store, adopt, oStart, turn, waitMark, otherCustody, op, dispatchSettled,
+                    restarts, rejected, commitWithOther, hturn, hp>>
+
+RecoveryBody == IF W30 THEN W30Recovery ELSE WatchdogRecovery
+
+W30Clear ==
+    /\ Fix = "w30After" /\ recovered /\ ~rowCleared /\ rowCleared' = TRUE
+    /\ Fixed
+    /\ UNCHANGED <<store, adopt, oStart, turn, waitMark, otherCustody, lp, op, dispatchSettled,
+                    attempts, restarts, recovered, rejected, commitWithOther, hturn, hp, agy>>
+
+\* A durable reservation survives another trigger or boot, even if the transport ACK is lost.
+W30Notice == /\ agy = "reserved" /\ agy' \in {"shown", "unknown"}
+             /\ UNCHANGED vars
+W30Reboot == /\ restarts = 1 /\ restarts' = 2
+             /\ recovered' = (rowCleared /\ recovered)
+             /\ Fixed
+             /\ UNCHANGED <<store, adopt, oStart, turn, waitMark, otherCustody, lp, op,
+                             rowCleared, dispatchSettled, attempts, rejected,
+                             commitWithOther, hturn, hp, agy>>
+W30NextInput == /\ rowCleared /\ ~otherCustody /\ ~dispatchSettled
+                /\ dispatchSettled' = TRUE
+                /\ Fixed
+                /\ UNCHANGED <<store, adopt, oStart, turn, waitMark, otherCustody, lp, op,
+                                rowCleared, attempts, restarts, recovered, rejected,
+                                commitWithOther, hturn, hp, agy>>
 
 \* The watcher's dispatch finalizer (tmux_watcher.rs:2351-2392); stage 1 waits for evidence.
 WatcherDispatch ==
@@ -241,6 +297,17 @@ Spec == Init /\ [][Next]_<<vars, agy>>
         /\ WF_vars(FreshAdopt) /\ WF_vars(WarmAdoptF) /\ WF_vars(OPost)
         /\ WF_vars(OtherTurnEnds) /\ WF_vars(HeadlessTerminal)
 
+W30Next ==
+    /\ (RecoveryBody \/ W30Clear \/ W30Notice \/ W30Reboot \/ W30NextInput
+        \/ ((OPost \/ OtherTurnEnds \/ Rest) /\ UNCHANGED agy))
+    /\ UNCHANGED lateVars
+W30Spec == W30Init /\ [][W30Next]_<<vars, agy, lateVars>>
+           /\ WF_recovered(RecoveryBody) /\ WF_rowCleared(W30Clear)
+           /\ WF_dispatchSettled(W30NextInput)
+           /\ WF_op(OPost) /\ WF_otherCustody(OtherTurnEnds)
+W30NoticeAtMostOnce == attempts <= 1
+W30NextInputRuns == <>dispatchSettled
+
 FooterTuiBody == agy.binding = "tui" /\ agy.provider \in {"claude", "codex"} /\ agy.body
 
 NoLegacyBodyOnTui ==
@@ -248,7 +315,7 @@ NoLegacyBodyOnTui ==
     /\ (Fix \in {"footerBefore", "footerAfter"} => (FooterTuiBody => agy.patch = "none"))
 AnswerAtMostOnce == op + lp <= 1
 UnadoptedNotOwned == store = "none" => Answer # "owned"
-RowClearedHasEvidence == rowCleared => Evidence
+RowClearedHasEvidence == rowCleared => Evidence \/ (Fix = "w30After" /\ recovered)
 NoEarlyDispatch == dispatchSettled => Evidence
 HeldBodyNotSkipped == (turn = "held" /\ adopt = "Committed") => oStart = "F"
 OtherCustodyBlocks == ~commitWithOther
@@ -305,6 +372,22 @@ HeldTurnAnswered == [](turn = "held" /\ Adoptable => <>(op = 1 \/ rejected))
 AdoptionSettles == [](adopt = "Deferred" /\ Adoptable /\ turn # "none"
                       => <>(adopt = "Committed" \/ rejected))
 RowEventuallySettled == [](op = 1 => <>rowCleared)
+
+\* W01g projection. The confirmed TUI runtime is fixed; the fresh writer can still
+\* be waiting at the Legacy frontier. W01g before the cut can release it and post.
+\* After the cut the watcher can only promote a card or observe an existing send.
+\* The other terminal observer can still expose held custody to the writer.
+W01gInit == Init /\ Adoptable /\ root /\ exec = "none"
+                 /\ store = "none" /\ bound = "fresh" /\ ~otherCustody
+W01gPost == /\ Fix = "main" /\ Answer = "legacy" /\ TerminalBody
+W01gHold == /\ Answer = "held" /\ TerminalBody
+W01gObserve == /\ op = 1 /\ Answer = "owned" /\ TerminalBody
+W01gNext == /\ (Input \/ W01gPost \/ W01gHold \/ W01gObserve \/ FreshAdopt \/ OPost \/ ReEval
+                \/ WatcherDispatch \/ HeadlessInput \/ HeadlessTerminal)
+            /\ UNCHANGED <<lateVars, agy>>
+W01gSpec == W01gInit /\ [][W01gNext]_<<vars, lateVars, agy>>
+             /\ WF_vars(W01gHold) /\ WF_vars(FreshAdopt) /\ WF_vars(OPost)
+             /\ WF_vars(W01gObserve) /\ WF_vars(ReEval) /\ WF_vars(HeadlessTerminal)
 
 \* D04: the long, full-body watcher fallback after a missing sink acknowledgement.
 \* The old controller and direct sends have the same delivery effect here.
@@ -530,12 +613,14 @@ LateClaudeEligibleCommits ==
 \* Antigravity has a durable logical owner before a one-shot child can run.
 \* One unit has one or three ordered pieces; counts stand for remote effects,
 \* not POST attempts. Store/authority interruptions preserve durable debt.
-AgyPagedHistory == Fix = "history"
-AgyPages == IF Fix = "short" \/ AgyPagedHistory THEN 1 ELSE 3
+AgyPagedHistory == Fix \in {"history", "historyLong"}
+AgyPages == IF Fix \in {"short", "history"} THEN 1 ELSE IF Fix = "historyLong" THEN 2 ELSE 3
+AgyCasePiece == AgyPages - 1
 AgyTurnLimit == IF Fix = "two" THEN 2 ELSE 1
 AgyZero == [i \in 1..AgyPages |-> 0]
-AgyConfirmationStart == [batch |-> 0, matches |-> 0, verdict |-> "pending"]
-AgyHistoryCases == {"early", "late", "missing", "duplicate", "failed"}
+AgyConfirmationStart == [batch |-> 0, matches |-> 0, verdict |-> "pending", lower |-> "unset"]
+AgyHistoryCases == {"early", "late", "sameMs", "missing", "duplicate", "failed"}
+AgyReceiptCases == {"early", "late", "sameMs"}
 AgyNoPostOwner == [i \in 1..AgyPages |-> "none"]
 AgyHttpOn == Fix = "httpOn"
 AgyHttpFixture == Fix \in {"httpOn", "httpOff"}
@@ -554,7 +639,8 @@ AgyTurn(id, phase) ==
      applied |-> 0, releases |-> 0, claims |-> 0, kicked |-> FALSE, receiptRejected |-> FALSE,
      authority |-> TRUE, dbOwner |-> "original", interrupted |-> FALSE, reconcile |-> FALSE,
      history |-> [source |-> "legacy", floor |-> "unset", bot |-> 0,
-                  verdict |-> "unread", posts |-> 0, postsAtRestore |-> 0],
+                  verdict |-> "unread", posts |-> 0, postsAtRestore |-> 0, receipt |-> "none",
+                  uniques |-> 0],
      confirmation |-> AgyConfirmationStart, historyCase |-> "late",
      rejected |-> FALSE, retried |-> FALSE,
      legacy |-> 0, alarm |-> FALSE, stale |-> FALSE,
@@ -701,21 +787,30 @@ AgySearching == AgyPagedHistory /\ AgyPostedPiece /\ agy.reconcile
                 /\ agy.confirmation.verdict = "pending"
 \* Two steps abstract the pages examined by a single confirmation call.
 \* The second step reaches the saved lower bound or observes a read failure.
+AgyPieceCase == IF agy.offset = AgyCasePiece THEN agy.historyCase ELSE "late"
+AgyLower ==
+    IF agy.offset = 0
+    THEN IF Mut = "strictFloor" THEN "afterFloor" ELSE "floorMillisecond"
+    ELSE IF Mut = "strictReceipt" THEN "afterReceipt" ELSE "receiptMillisecond"
 AgyHistoryPage ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ AgySearching /\ agy.confirmation.batch = 0
     /\ agy' = [agy EXCEPT !.confirmation.batch = 1,
-                           !.confirmation.matches = IF agy.historyCase \in {"early", "duplicate", "failed"}
+                           !.confirmation.lower = AgyLower,
+                           !.confirmation.matches = IF AgyPieceCase \in {"early", "duplicate", "failed"}
                                                      THEN 1 ELSE 0]
 AgyHistoryBoundary ==
     /\ UNCHANGED <<vars, lateVars>>
-    /\ AgySearching /\ agy.confirmation.batch = 1 /\ agy.historyCase # "failed"
-    /\ LET matches == agy.confirmation.matches + IF agy.historyCase \in {"late", "duplicate"} THEN 1 ELSE 0
+    /\ AgySearching /\ agy.confirmation.batch = 1 /\ AgyPieceCase # "failed"
+    /\ LET sameMs == AgyPieceCase = "sameMs" /\
+                     agy.confirmation.lower \in {"floorMillisecond", "receiptMillisecond"}
+           matches == agy.confirmation.matches +
+                      IF AgyPieceCase \in {"late", "duplicate"} \/ sameMs THEN 1 ELSE 0
        IN agy' = [agy EXCEPT !.confirmation.batch = 2, !.confirmation.matches = matches,
                               !.confirmation.verdict = IF matches = 1 THEN "unique" ELSE "held"]
 AgyHistoryReadFailed ==
     /\ UNCHANGED <<vars, lateVars>>
-    /\ AgySearching /\ agy.confirmation.batch = 1 /\ agy.historyCase = "failed"
+    /\ AgySearching /\ agy.confirmation.batch = 1 /\ AgyPieceCase = "failed"
     /\ agy' = [agy EXCEPT !.confirmation.verdict = "held"]
 AgySavedHistory == agy.history.floor \in {"latest", "empty"} /\ agy.history.bot = 1
 AgyCanReceipt ==
@@ -728,7 +823,11 @@ AgyReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ AgyCanReceipt
     /\ agy' = [agy EXCEPT !.prepared = FALSE, !.reconcile = FALSE, !.offset = @ + 1,
-                           !.frontier = IF agy.offset < @ THEN @ ELSE agy.offset + 1]
+                           !.frontier = IF agy.offset < @ THEN @ ELSE agy.offset + 1,
+                           !.confirmation = IF AgyPagedHistory THEN AgyConfirmationStart ELSE @,
+                           !.history.uniques = IF agy.confirmation.verdict = "unique" THEN @ + 1 ELSE @,
+                           !.history.receipt = IF AgyPagedHistory /\ agy.offset = AgyCasePiece
+                                               THEN agy.historyCase ELSE @]
 AgyRejectReceipt ==
     /\ UNCHANGED <<vars, lateVars>>
     /\ AgyCanReceipt /\ ~agy.receiptRejected
@@ -861,11 +960,12 @@ AgyNoDuplicate ==
                 /\ \A i \in 1..AgyPages : agy.remote[i] <= 1
 AgyHistoryReceiptIsUnique ==
     /\ agy.confirmation.verdict = "unique" => agy.confirmation.batch = 2 /\ agy.confirmation.matches = 1
-    /\ agy.offset > 0 => agy.confirmation.verdict = "unique"
-    /\ (agy.historyCase \notin {"early", "late"}) => agy.offset = 0
+    /\ agy.history.uniques = agy.offset
+    /\ (agy.historyCase \notin AgyReceiptCases) => agy.offset <= AgyCasePiece
+    /\ agy.history.receipt \in AgyReceiptCases \cup {"none"}
 AgyHistoryAdvances ==
     \A i \in 0..(AgyPages - 1) :
-        (agy.remote[i + 1] = 1 /\ agy.offset = i /\ agy.historyCase \in {"early", "late"})
+        (agy.remote[i + 1] = 1 /\ agy.offset = i /\ agy.historyCase \in AgyReceiptCases)
         ~> (agy.offset > i)
 PostRequiresOwner ==
     \A i \in 1..AgyPages : agy.remote[i] > 0 => agy.postedBy[i] = "original"
@@ -1032,6 +1132,25 @@ SwitchPreserve ==
 SwitchStoresPreservedAndBootCompletes ==
     /\ [][SwitchPreserve]_agy
     /\ (agy.boot = "starting") ~> (agy.boot = "running")
+
+\* D02: an ordinary Codex idle scan and the O writer read the same source independently.
+\* turn = 0 before observation, 1 after the first prompt, 2 after the follow-up prompt.
+D02Init == LegacyIdle /\ QuietLate /\ agy = 0
+D02Observe == /\ turn = 0 /\ turn' = 1 /\ UNCHANGED <<lp, op>>
+D02LegacyBody == /\ Fix = "d02Before" /\ turn >= 1 /\ lp = 0
+                 /\ lp' = 1 /\ UNCHANGED <<turn, op>>
+D02OPost == /\ turn >= 1 /\ op = 0 /\ op' = 1 /\ UNCHANGED <<turn, lp>>
+D02Followup == /\ turn = 1 /\ turn' = 2 /\ UNCHANGED <<lp, op>>
+D02Next ==
+    /\ (D02Observe \/ D02LegacyBody \/ D02OPost \/ D02Followup)
+    /\ UNCHANGED <<sel, site, root, exec, bound, store, adopt, oStart, waitMark,
+                   otherCustody, rowCleared, dispatchSettled, attempts, restarts,
+                   recovered, rejected, commitWithOther, hturn, hp, lateVars, agy>>
+D02Spec == D02Init /\ [][D02Next]_<<vars, lateVars, agy>>
+           /\ WF_<<turn, lp, op>>(D02Observe) /\ WF_<<turn, lp, op>>(D02OPost)
+           /\ WF_<<turn, lp, op>>(D02Followup)
+D02OBodyOnce == [](op <= 1) /\ [](turn >= 1 => <>(op = 1))
+D02FollowupProgress == <>(turn = 2)
 
 \* W04 plans an edit against the registered target, including when a successor replaces it.
 FooterInit ==
@@ -1303,7 +1422,7 @@ D08FreshAdopt == turn = "none" /\ FreshAdopt
 
 D08TerminalLong(retired) ==
     /\ Booted /\ turn = "running"
-    /\ (Answer = "owned" \/ ~retired)
+    /\ (Answer = "owned" \/ ~retired \/ Mut = "uncaptured")
     /\ IF Answer = "owned"
        THEN /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
             /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
@@ -1314,8 +1433,24 @@ D08TerminalLong(retired) ==
     /\ UNCHANGED <<store, oStart, otherCustody, op, attempts, restarts, recovered,
                     rejected, commitWithOther, hturn, hp>>
 
+\* The idle relay recovers the retained row with one receipt (idle_captured_response.rs:40).
+D08RetainedRecovery ==
+    /\ Booted /\ turn = "running" /\ Answer # "owned" /\ attempts = 0 /\ Mut # "uncaptured"
+    /\ attempts' = 1 /\ turn' = "done" /\ rowCleared' = TRUE
+    /\ waitMark' = FALSE /\ dispatchSettled' = TRUE
+    /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, lp, op, restarts, recovered,
+                    rejected, commitWithOther, hturn, hp>>
+
+\* An idle channel whose settled range Legacy covers is adopted at EOF (adoption.rs:525, child_run.rs:197).
+D08LateAdopt ==
+    /\ Booted /\ turn = "done" /\ rowCleared /\ adopt = "Deferred" /\ bound = "fresh"
+    /\ ~Blocked /\ Commit("EOF")
+
 D08LongNext(retired) ==
-    /\ (Input \/ D08TerminalLong(retired) \/ WatcherDispatch
+    /\ (Input \/ D08TerminalLong(retired) \/ (retired /\ (D08RetainedRecovery \/ D08LateAdopt))
+        \/ WatcherDispatch
         \/ D08FreshAdopt \/ EofHandoff \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
         \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
     /\ UNCHANGED <<lateVars, agy>>
@@ -1328,12 +1463,118 @@ D08LongFair(retired) ==
 D08LongBeforeSpec == D08CohortInit /\ [][D08LongBeforeNext]_<<vars, lateVars, agy>>
                      /\ D08LongFair(FALSE)
 D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>>
-                    /\ D08LongFair(TRUE)
+                    /\ D08LongFair(TRUE) /\ WF_vars(D08RetainedRecovery) /\ WF_vars(D08LateAdopt)
 
 D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
 D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
 D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
+D08SettledHasReceipt == (rowCleared \/ dispatchSettled) => (Evidence \/ attempts = 1)
 D08OwnedTurnSettles ==
     (turn = "running" /\ Answer = "owned") ~>
         (turn = "done" /\ rowCleared /\ ~waitMark /\ dispatchSettled)
+
+\* After the card is confirmed, NotDelivered preserves the response at the sink's frontier.
+\* waitMark records the negative acknowledgement. attempts counts W01g watcher posts.
+W21Pending ==
+    /\ turn = "running" /\ Answer # "owned" /\ ~waitMark /\ waitMark' = TRUE
+    /\ Fixed
+    /\ UNCHANGED <<store, adopt, oStart, turn, otherCustody, lp, op, rowCleared,
+                    dispatchSettled, attempts, restarts, recovered, rejected, commitWithOther, hturn, hp>>
+
+\* W01g can send the outstanding response while Legacy retains custody.
+\* This projection assumes the watcher runs and its transport is available.
+W21WatcherResponse ==
+    /\ turn = "running" /\ waitMark /\ Answer = "legacy"
+    /\ attempts' = 1 /\ turn' = "done" /\ rowCleared' = TRUE
+    /\ dispatchSettled' = TRUE /\ waitMark' = FALSE
+    /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, lp, op, restarts, recovered,
+                    rejected, commitWithOther, hturn, hp>>
+
+W21AfterNext ==
+    /\ (Input \/ D08TerminalLong(TRUE) \/ W21Pending \/ W21WatcherResponse
+        \/ D08FreshAdopt \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
+        \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
+    /\ UNCHANGED <<lateVars, agy>>
+W21BeforeSpec == D08LongBeforeSpec
+W21AfterSpec == D08CohortInit /\ [][W21AfterNext]_<<vars, lateVars, agy>>
+    /\ D08LongFair(TRUE) /\ WF_vars(W21Pending) /\ WF_vars(W21WatcherResponse)
+
+W21AnswerAtMostOnce == lp + op + attempts <= 1
+W21SettlementHasEvidence == (rowCleared \/ dispatchSettled) => (Duty \/ op = 1 \/ attempts = 1)
+W21PendingRetainsResponse == waitMark => (~rowCleared /\ ~dispatchSettled /\ lp = 0)
+W21DeferredResponseSettles ==
+    (adopt = "Deferred" /\ turn = "running") ~> (adopt = "Committed" \/ attempts = 1)
+W21TaskAnswered == (turn = "running") ~> (op = 1 \/ attempts = 1)
+W21OwnedTaskAnswered == (turn = "running" /\ Answer = "owned") ~> (op = 1)
+
+LateFrontierInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E frontier \in {0, 2} :
+        agy = [adoption |-> "Deferred", frontier |-> frontier, eof |-> 2,
+               next |-> 0, legacyPosts |-> {0}, oPosts |-> {}]
+
+LateFrontierAdopt ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.adoption = "Deferred"
+    /\ (agy.frontier = agy.eof \/ Fix = "lateFrontierCleared")
+    /\ agy' = [agy EXCEPT !.adoption = "Committed", !.next = agy.eof]
+
+LateFrontierOPost ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.adoption = "Committed" /\ agy.next <= agy.eof
+    /\ agy' = [agy EXCEPT !.oPosts = @ \cup {agy.next}, !.next = @ + 1]
+
+LateFrontierNext == LateFrontierAdopt \/ LateFrontierOPost \/ UNCHANGED <<vars, lateVars, agy>>
+LateFrontierSpec == LateFrontierInit /\ [][LateFrontierNext]_<<vars, lateVars, agy>>
+    /\ WF_agy(LateFrontierAdopt)
+
+LateFrontierNoRepost == agy.legacyPosts \cap agy.oPosts = {}
+LateFrontierAdopts == (agy.adoption = "Deferred") ~> (agy.adoption = "Committed")
+
+ChildDeliveryInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E actual \in {"saved", "current"} :
+        agy = [state |-> "Halted", saved |-> "saved", actual |-> actual,
+               savedExists |-> (actual = "saved"), verified |-> "none",
+               fenceReady |-> FALSE, adopted |-> "none", posted |-> "none"]
+
+ChildDeliveryVerify ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.verified = "none"
+    /\ agy' = [agy EXCEPT !.verified = agy.actual]
+
+ChildDeliveryFenceReady ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ ~agy.fenceReady
+    /\ agy' = [agy EXCEPT !.fenceReady = TRUE]
+
+ChildDeliveryRelease ==
+    LET source == IF Fix = "observedChildSource" THEN agy.verified ELSE agy.saved IN
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.state = "Halted" /\ agy.fenceReady
+    /\ source # "none" /\ source = agy.verified
+    /\ (source # agy.saved \/ agy.savedExists)
+    /\ agy' = [agy EXCEPT !.state = "Owned", !.adopted = source]
+
+ChildDeliveryPost ==
+    /\ UNCHANGED <<vars, lateVars>>
+    /\ agy.state = "Owned" /\ agy.posted = "none"
+    /\ agy' = [agy EXCEPT !.posted = agy.adopted]
+
+ChildDeliveryNext ==
+    ChildDeliveryVerify \/ ChildDeliveryFenceReady \/ ChildDeliveryRelease \/ ChildDeliveryPost
+    \/ UNCHANGED <<vars, lateVars, agy>>
+
+ChildDeliverySpec == ChildDeliveryInit /\ [][ChildDeliveryNext]_<<vars, lateVars, agy>>
+    /\ WF_agy(ChildDeliveryVerify) /\ WF_agy(ChildDeliveryFenceReady)
+    /\ WF_agy(ChildDeliveryRelease) /\ WF_agy(ChildDeliveryPost)
+
+ChildDeliveryVerifiedSource ==
+    /\ (agy.state = "Owned" => agy.fenceReady /\ agy.adopted = agy.verified)
+    /\ (agy.posted # "none" => agy.posted = agy.actual)
+
+ChildDeliveryHeldEventuallyReleased == (agy.state = "Halted") ~> (agy.state = "Owned")
+ChildDeliveryEventuallyAnswered == <>(agy.posted = agy.actual)
 ====

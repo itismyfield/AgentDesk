@@ -328,28 +328,6 @@ pub async fn claim_pending_redeliveries(
         .collect())
 }
 
-/// Settle a claimed row into its next `redelivery_state`. Guarded on the claim,
-/// so a repeated settle writes nothing and returns 0. `redelivered_at` is stamped
-/// only when the row leaves the sweep; a row back in `pending` was not redelivered.
-pub(crate) async fn settle_redelivery(
-    pool: &PgPool,
-    id: i64,
-    state: &str,
-) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query(
-        "UPDATE relay_dead_letter
-            SET redelivery_state = $2,
-                redelivered_at = CASE WHEN $2 = $3 THEN NULL ELSE NOW() END
-          WHERE id = $1 AND redelivery_state = 'claimed'",
-    )
-    .bind(id)
-    .bind(state)
-    .bind(REDELIVERY_PENDING)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected())
-}
-
 #[cfg(test)]
 mod migration_tests;
 
@@ -357,6 +335,24 @@ mod migration_tests;
 mod tests {
     use super::*;
     use sqlx::Row;
+
+    /// Settle a claimed row into its next `redelivery_state`. Guarded on the claim,
+    /// so a repeated settle writes nothing and returns 0. `redelivered_at` is stamped
+    /// only when the row leaves the sweep; a row back in `pending` was not redelivered.
+    async fn settle_redelivery(pool: &PgPool, id: i64, state: &str) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            "UPDATE relay_dead_letter
+            SET redelivery_state = $2,
+                redelivered_at = CASE WHEN $2 = $3 THEN NULL ELSE NOW() END
+          WHERE id = $1 AND redelivery_state = 'claimed'",
+        )
+        .bind(id)
+        .bind(state)
+        .bind(REDELIVERY_PENDING)
+        .execute(pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
 
     fn terminal_row(content: &str) -> RelayDeadLetterRecord {
         RelayDeadLetterRecord {

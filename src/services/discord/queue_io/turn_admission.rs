@@ -133,7 +133,6 @@ async fn mailbox_try_start_turn_ordered(
             return TryStartTurnResult::default();
         }
     };
-    let mailbox = shared.mailbox(channel_id);
     let persistence = queue_persistence_context(shared, &shared.provider, channel_id);
     let turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
     let logged = match &claim {
@@ -141,38 +140,43 @@ async fn mailbox_try_start_turn_ordered(
         AdmissionClaim::Adopt(kind, episode) => format!("Adopt({kind:?}, {episode:?})"),
         AdmissionClaim::Owner(_) => "Owner".to_string(),
     };
-    let result = match claim {
-        AdmissionClaim::Owner(front) => {
-            let claimant = (cancel_token, request_owner);
-            mailbox
-                .try_start_owner_front(claimant, front, persistence)
-                .await
-        }
-        AdmissionClaim::Kinded(turn_kind, admission_order) => {
-            mailbox
-                .try_start_turn_kinded_with_persistence(
-                    cancel_token,
-                    request_owner,
-                    user_message_id,
-                    turn_kind,
-                    admission_order,
-                    persistence,
-                )
-                .await
-        }
-        AdmissionClaim::Adopt(kind, ref episode_nonce) => {
-            mailbox
-                .try_start_turn_adopting(
-                    cancel_token,
-                    request_owner,
-                    user_message_id,
-                    kind,
-                    episode_nonce.clone(),
-                    persistence,
-                )
-                .await
-        }
-    };
+    let result = shared
+        .mailboxes
+        .with_current_mailbox(channel_id, |mailbox| async move {
+            match claim {
+                AdmissionClaim::Owner(front) => {
+                    let claimant = (cancel_token, request_owner);
+                    mailbox
+                        .try_start_owner_front(claimant, front, persistence)
+                        .await
+                }
+                AdmissionClaim::Kinded(turn_kind, admission_order) => {
+                    mailbox
+                        .try_start_turn_kinded_with_persistence(
+                            cancel_token,
+                            request_owner,
+                            user_message_id,
+                            turn_kind,
+                            admission_order,
+                            persistence,
+                        )
+                        .await
+                }
+                AdmissionClaim::Adopt(kind, episode_nonce) => {
+                    mailbox
+                        .try_start_turn_adopting(
+                            cancel_token,
+                            request_owner,
+                            user_message_id,
+                            kind,
+                            episode_nonce,
+                            persistence,
+                        )
+                        .await
+                }
+            }
+        })
+        .await;
     if result.started
         && let Err(error) = crate::services::discord::inject_disposition::dispatched::record(
             &shared.provider,
@@ -231,15 +235,13 @@ pub async fn mailbox_recovery_kickoff(
     else {
         return RecoveryKickoffResult::Unavailable;
     };
-    // #3297 r3 — tombstone refusal ⇒ retry on a fresh registered actor.
     let result = shared
         .mailboxes
-        .recovery_kickoff_with_closed_retry(
-            channel_id,
-            cancel_token,
-            request_owner,
-            user_message_id,
-        )
+        .with_current_mailbox(channel_id, |mailbox| async move {
+            mailbox
+                .recovery_kickoff(cancel_token, request_owner, user_message_id)
+                .await
+        })
         .await;
     if result.activated_turn() {
         increment_global_active(shared, "recovery_kickoff");
@@ -303,16 +305,14 @@ pub async fn mailbox_enqueue_observed_intervention(
     {
         return outcome;
     }
-    // Tombstone refusal ⇒ retry on a fresh registered actor
-    // instead of orphaning the queue on a purged one.
+    let persistence = queue_persistence_context(shared, provider, channel_id);
     let result = shared
         .mailboxes
-        .enqueue_with_closed_retry(
-            channel_id,
-            intervention,
-            queue_persistence_context(shared, provider, channel_id),
-            observed,
-        )
+        .with_current_mailbox(channel_id, |mailbox| async move {
+            mailbox
+                .enqueue_observed(intervention, persistence, observed)
+                .await
+        })
         .await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if let Some(error) = result.persistence_error.as_ref() {

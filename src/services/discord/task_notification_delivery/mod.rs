@@ -12,6 +12,7 @@ mod inline_delivery;
 mod response_chunks;
 mod retired_metadata;
 mod store;
+pub(in crate::services::discord) use store::settle_existing_task_response_delivery;
 mod terminal_identity;
 // Background-child completions from transcript task notifications, re-imported by `tui_prompt_relay`.
 #[cfg(unix)]
@@ -27,7 +28,7 @@ pub mod inline_contract_test_support {
     use sqlx::Row;
 
     use super::*;
-    use crate::dispatch::test_support::DispatchPostgresTestDb;
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 
     pub const CHANNEL: u64 = 72_280_100;
 

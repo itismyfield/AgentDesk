@@ -31,7 +31,7 @@ jobs:
   reuse_pr_sweep:
     name: Find a full PR sweep for the main tree
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     continue-on-error: true
     permissions:
@@ -75,6 +75,25 @@ jobs:
           path: ${{ runner.temp }}/nextest-reused
           if-no-files-found: error
           retention-days: 14
+      - name: Rebind census evidence to the landed commit
+        id: census
+        if: steps.publish.outcome == 'success' && steps.publish.outputs.artifact-id != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          BASH_ENV: /dev/null
+          GH_TOKEN: ${{ github.token }}
+        run: timeout 45s python3 scripts/ci/reuse_pr_sweep.py census
+      - name: Publish reused census evidence
+        if: steps.census.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-body-census-test-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/legacy-body-census-reused
+          if-no-files-found: warn
+          retention-days: 7
 
   # The full nextest sweep also supplies timing data to CI PR.
   rust_build:
@@ -87,7 +106,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' ||
-      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
+      '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
     timeout-minutes: 100
     permissions:
       actions: read
@@ -194,7 +213,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      # Build failure or a missing per-archive peak fails the measurement; the verdict rides in runner-memory.
       - name: Record cold build evidence
         if: always() && env.ADK_CI_COLD_BUILD == '1'
         timeout-minutes: 2
@@ -203,7 +221,6 @@ jobs:
           BASH_ENV: /dev/null
         run: >-
           python3 scripts/ci/nextest_ci.py cold-evidence --archives "$RUNNER_TEMP/nextest/archives.json"
-          --samples "$RUNNER_TEMP/runner-memory/samples.jsonl" --memory-phase "Archive, list and plan"
           --output "$RUNNER_TEMP/runner-memory/cold-build.json"
       - name: Upload nextest plan
         uses: actions/upload-artifact@v4
@@ -245,7 +262,7 @@ jobs:
     name: Rust tests (worker ${{ matrix.worker }})
     needs: rust_build
     if: ${{ !cancelled() && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -366,7 +383,7 @@ jobs:
     name: Rust tests evidence
     needs: [rust_build, rust_tests]
     if: ${{ !cancelled() && needs.rust_build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -440,7 +457,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main lint and non-lib tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -563,13 +580,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main non-lib tests
-    runs-on: >-
-      ${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
-      (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-lint"]' ||
-      '["self-hosted","linux","x64","adk-wsl-lint","gcp"]') || '["ubuntu-latest"]') }}
+    runs-on: ubuntu-24.04
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
@@ -587,10 +598,8 @@ jobs:
         with:
           toolchain: "1.94.1"
       - name: Setup sccache
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/sccache-or-nothing
       - name: Cache Cargo dependencies
-        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2
         with:
           cache-targets: false
@@ -598,14 +607,7 @@ jobs:
           shared-key: cargo-dependencies-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Ensure swap for non-lib tests
-        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/ensure-swap
-      - name: Disable remote compiler cache
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"
 
       # The nextest workers run every lib test; this runs every non-lib test once, unfiltered,
       # and the ClaudeBinary compile-fail doctests.
@@ -662,7 +664,7 @@ jobs:
     # Each job runs one ci-script-checks.sh shard, as in ci-pr.yml; only this
     # cargo shard provisions Rust and uploads the shard's evidence artifacts.
     name: Main script checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -723,9 +725,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          # Main-push CI verifies current coverage drift, but relative anti-growth
-          # authority lives in the protected PR candidate's required context.
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: cargo
       - name: End runner memory step
         if: always()
@@ -773,7 +773,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (guards)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -798,14 +798,14 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
 
   scripts_census:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (census)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -828,14 +828,14 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: census
 
   scripts_contracts:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -860,7 +860,7 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts
           GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts
 
@@ -887,7 +887,7 @@ jobs:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
     name: Main script checks (contracts2)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -912,5 +912,37 @@ jobs:
           GFP_REF_PROTECTED: ${{ github.ref_protected }}
           GFP_REPOSITORY: ${{ github.repository }}
           GFP_CANDIDATE_SHA: ${{ github.sha }}
-          TEST_LANE_BASELINE_REF: HEAD
+          TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts2
+
+  scripts_contracts3:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    name: Main script checks (contracts3)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python for script checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install script-test Python deps
+        run: python3 -m pip install --disable-pip-version-check pyyaml
+
+      - name: Install shellcheck
+        run: sudo apt-get install -y shellcheck zsh
+
+      - name: Run script checks
+        run: ./scripts/ci-script-checks.sh
+        env:
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          GFP_REF: ${{ github.ref }}
+          GFP_REF_PROTECTED: ${{ github.ref_protected }}
+          GFP_REPOSITORY: ${{ github.repository }}
+          GFP_CANDIDATE_SHA: ${{ github.sha }}
+          TEST_LANE_BASELINE_REF: HEAD^1
+          SCRIPT_CHECK_SHARD: contracts3

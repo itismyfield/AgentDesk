@@ -187,6 +187,14 @@ pub(super) fn routine_process_turn(metadata: Option<&serde_json::Value>) -> bool
             == Some("process")
 }
 
+pub(super) fn explicit_thread_process(metadata: Option<&serde_json::Value>) -> bool {
+    routine_process_turn(metadata)
+        && valid_routine_metadata(metadata)
+            .and_then(|value| value.get("routine_run_mode"))
+            .and_then(serde_json::Value::as_str)
+            == Some("thread")
+}
+
 pub(super) fn routine_tmux_session_name(
     provider: &ProviderKind,
     metadata: Option<&serde_json::Value>,

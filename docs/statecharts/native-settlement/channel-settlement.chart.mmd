@@ -1,0 +1,75 @@
+---
+title: "Native settlement: Before (one history lock, one finalizer actor) and After (one owner per channel)"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks NoCrossChannelIoWait (R1 shared history lock)
+    lg1: Breaks NoCrossChannelDbWait (R2 finalizer awaits one DB write)
+    lg2: Breaks ClearCountKnown (/clear busy under another channel's publish)
+    lg3: Breaks NoNotSentRival / NoFalseInputNotSent (R3 NotSent sibling as rival)
+    lg4: Breaks IndependentChannelEventuallySettles (c1 stuck forever)
+  }
+  class lg0 breaks
+  class lg1 breaks
+  class lg2 breaks
+  class lg3 breaks
+  class lg4 breaks
+  state "History commit (per channel)" as hist {
+    h0: Idle
+    h1: Want (needs the shared lock)
+    h2: Writing (holds cache Mutex + flock, scans and publishes the whole file)
+    h3: Stalled in publish/fsync
+    h4: Durable
+    [*] --> h0
+    h0 --> h1: Arrive
+    h1 --> h2: Lock (only while no channel holds it)
+    h2 --> h3: StallIo (c1)
+    h2 --> h4: Publish releases the lock
+    h1 --> h1: another channel is Stalled holding the lock
+  }
+  state "Finalizer actor (all channels)" as fin {
+    f0: Idle
+    f1: Queued in the one mailbox
+    f2: DbWait (actor awaits the terminal receipt write)
+    f3: Stalled in the DB write
+    f4: Done
+    [*] --> f0
+    f0 --> f1: Submit after the durable commit
+    f1 --> f2: Take (only while the actor is free)
+    f2 --> f3: StallDb (c1)
+    f2 --> f4: DbDone frees the actor
+    f1 --> f1: the actor is Stalled on another channel
+  }
+  state "/clear" as clr {
+    c0: Try custody admission
+    c1: Done, count known
+    c2: Done, count_unknown
+    [*] --> c0
+    c0 --> c1: ClearAdmit (lock free or own)
+    c0 --> c2: ClearBusy (another channel holds the lock)
+  }
+  state "Shared original" as orig {
+    o0: A NotSent (NoKey), B writer-confirmed
+    o1: B receipt Refused (rival)
+    o2: InputNotSent notice raised
+    [*] --> o0
+    o0 --> o1: Receipt
+    o1 --> o2: Notice
+  }
+  state "After: ChannelSettlement per channel" as after {
+    a0: Want
+    a1: Writing (own channel only, one uncommitted candidate)
+    a2: Durable
+    a3: Effect (own channel DB write)
+    [*] --> a0
+    a0 --> a1: Lock (only this channel's candidate blocks)
+    a1 --> a2: CommitAck
+    a2 --> a3: Take (no shared actor)
+    note right of a1: NotSent and Abandoned siblings are not rivals
+  }
+  class h3 breaks
+  class f3 breaks
+  class c2 breaks
+  class o1 breaks
+  class o2 breaks
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834

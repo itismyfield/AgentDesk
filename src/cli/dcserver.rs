@@ -1,3 +1,4 @@
+use crate::services::session_host::ensure_sessions_dir_on_startup;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -503,95 +504,16 @@ pub fn kill_existing_dcserver_processes() {
     }
 }
 
-#[allow(dead_code)]
-pub fn parse_restart_dcserver_report_context(
-    args: &[String],
-    start_index: usize,
-) -> Result<Option<services::discord::restart_report::RestartReportContext>, String> {
-    use services::discord::restart_report::{
-        RestartReportContext, restart_report_context_from_env,
-    };
-    use services::provider::ProviderKind;
-
-    let mut report_channel_id: Option<u64> = None;
-    let mut report_provider: Option<String> = None;
-    let mut report_message_id: Option<u64> = None;
-    let mut i = start_index;
-
-    while i < args.len() {
-        match args[i].as_str() {
-            "--report-channel-id" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "--report-channel-id requires a numeric ID".to_string())?;
-                report_channel_id = Some(
-                    raw.parse::<u64>()
-                        .map_err(|_| format!("invalid value for --report-channel-id: {raw}"))?,
-                );
-                i += 2;
-            }
-            "--report-provider" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "--report-provider requires one of: claude, codex".to_string())?
-                    .clone();
-                report_provider = Some(raw);
-                i += 2;
-            }
-            "--report-message-id" => {
-                let raw = args
-                    .get(i + 1)
-                    .ok_or_else(|| "--report-message-id requires a numeric ID".to_string())?;
-                report_message_id = Some(
-                    raw.parse::<u64>()
-                        .map_err(|_| format!("invalid value for --report-message-id: {raw}"))?,
-                );
-                i += 2;
-            }
-            other => {
-                return Err(format!("unknown option for --restart-dcserver: {other}"));
-            }
-        }
-    }
-
-    match (report_provider, report_channel_id, report_message_id) {
-        (None, None, None) => Ok(restart_report_context_from_env()),
-        (None, None, Some(_)) => Err(
-            "--report-message-id requires --report-channel-id and --report-provider".to_string(),
-        ),
-        (Some(_), None, _) => Err("--report-provider requires --report-channel-id".to_string()),
-        (None, Some(_), _) => Err("--report-channel-id requires --report-provider".to_string()),
-        (Some(provider_raw), Some(channel_id), current_msg_id) => {
-            let provider = ProviderKind::from_str(&provider_raw).ok_or_else(|| {
-                format!(
-                    "invalid value for --report-provider: {} (expected claude or codex)",
-                    provider_raw
-                )
-            })?;
-            Ok(Some(RestartReportContext {
-                provider,
-                channel_id,
-                current_msg_id,
-                channel_name: None,
-            }))
-        }
-    }
-}
 #[cfg(test)]
 #[rustfmt::skip]
 pub(crate) fn run_quick_restart_with_production_effects_for_test(root: &Path, version: &str, attempt: &str, after_marker_acquired: impl FnOnce(&str)) -> super::dcserver_restart_wait::QuickRestartOutcome {
-    super::dcserver_restart_wait::run_quick_restart_with_production_effects(Some(root), version, attempt, |marker| after_marker_acquired(marker.nonce()))
+    super::dcserver_restart_wait::run_quick_restart_with_production_effects(Some(root), version, attempt, None, |marker| after_marker_acquired(marker.nonce()))
 }
 pub fn handle_restart_dcserver(
     report_context_override: Option<services::discord::restart_report::RestartReportContext>,
 ) -> Result<(), String> {
-    use super::dcserver_restart_wait::WaitTermination;
     use services::discord::load_discord_bot_launch_configs;
-    use services::discord::restart_report::{
-        RestartAttempt, RestartFailure, RestartReportState, clear_restart_handoff,
-        prepare_restart_handoff, restart_claim_for_context, restart_report_context_from_env,
-        settle_restart_handoff,
-    };
+    use services::discord::restart_report::{RestartAttempt, restart_report_context_from_env};
     const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
     config::test_instance::environment::refuse_service_management()?;
@@ -641,65 +563,18 @@ pub fn handle_restart_dcserver(
         .as_deref()
         .and_then(read_release_link_target);
 
-    let report_claim = report_context.as_ref().and_then(restart_claim_for_context);
+    let attempt = RestartAttempt::new();
     let runtime_root = crate::config::runtime_root();
-    let (quick_attempt, outcome) = match (report_context.as_ref(), runtime_root.as_deref()) {
-        (Some(context), Some(root)) => {
-            let attempt =
-                prepare_restart_handoff(context, report_claim.as_ref()).map_err(|error| {
-                    format!("failed to prepare restart follow-up report: {error:?}")
-                })?;
-            let outcome = super::dcserver_restart_wait::run_quick_restart_with_production_effects(
-                Some(root),
-                VERSION,
-                attempt.as_str(),
-                |_| {},
-            );
-            (attempt, outcome)
-        }
-        _ => {
-            let attempt = RestartAttempt::new();
-            let outcome = super::dcserver_restart_wait::run_quick_restart_with_production_effects(
-                runtime_root.as_deref(),
-                VERSION,
-                attempt.as_str(),
-                |_| {},
-            );
-            (attempt, outcome)
-        }
-    };
-    match outcome {
-        super::dcserver_restart_wait::QuickRestartOutcome::Handled(termination) => {
-            if let Some(context) = report_context.as_ref() {
-                match termination {
-                    WaitTermination::Persisted => {
-                        if let Err(error) = settle_restart_handoff(
-                            context,
-                            &quick_attempt,
-                            RestartReportState::Succeeded,
-                        ) {
-                            eprintln!("⚠ failed to settle restart follow-up report: {error}");
-                        }
-                    }
-                    WaitTermination::Cancelled => {
-                        if let Err(error) = settle_restart_handoff(
-                            context,
-                            &quick_attempt,
-                            RestartReportState::Failed(RestartFailure::Cancelled),
-                        ) {
-                            eprintln!("⚠ failed to settle restart follow-up report: {error}");
-                        }
-                    }
-                    WaitTermination::ProcessGoneWithoutProof
-                    | WaitTermination::TimeoutWithoutProof => {}
-                    WaitTermination::AlreadyOwned | WaitTermination::CreateFailed => {
-                        clear_restart_handoff(context, &quick_attempt);
-                    }
-                }
-            }
-            return termination.into_result();
-        }
-        super::dcserver_restart_wait::QuickRestartOutcome::NoRuntimeRoot => {}
+    if let super::dcserver_restart_wait::QuickRestartOutcome::Handled(termination) =
+        super::dcserver_restart_wait::run_quick_restart_with_production_effects(
+            runtime_root.as_deref(),
+            VERSION,
+            attempt.as_str(),
+            report_context.as_ref(),
+            |_| {},
+        )
+    {
+        return termination.into_result();
     }
 
     // The supervisor fallback is reachable only when there is no runtime root;
@@ -942,7 +817,7 @@ pub fn handle_dcserver(token: Option<String>) {
     // Ensure the persistent session temp-file directory exists so wrappers
     // spawned after this point write into the canonical location rather
     // than falling back into /tmp. See issue #892.
-    if let Err(e) = crate::services::tmux_common::ensure_sessions_dir_on_startup() {
+    if let Err(e) = ensure_sessions_dir_on_startup() {
         eprintln!("  ⚠ Failed to prepare sessions dir: {e}");
     }
 

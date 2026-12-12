@@ -2873,156 +2873,6 @@
   },
   {
     "category": "kanban",
-    "curl_example": "curl -X POST http://localhost:8787/api/automation-candidates -H 'Content-Type: application/json' -d '{\"title\":\"Reduce repeated routing failures\",\"dedupe_key\":\"api-friction:routing\",\"program\":{\"repo_dir\":\"/Users/kunkun/kunkunGames/agentdesk\",\"allowed_write_paths\":[\"src/services/discord\"],\"metric_name\":\"routing_failure_rate\",\"metric_target\":0,\"metric_direction\":\"lower_is_better\"}}'",
-    "description": "Create or upsert an automation candidate card. Cards enter the iteration loop when pipeline_stage_id='automation-candidate' and metadata.program contains repo_dir, allowed_write_paths, metric_name, and metric_target. pipeline_stage_id alone is the discriminator — no extra boolean flags required.",
-    "error_example": {
-      "request": {
-        "body": {
-          "program": {
-            "allowed_write_paths": [
-              "../src"
-            ]
-          },
-          "title": "x"
-        }
-      },
-      "response": {
-        "code": "MISSING_PROGRAM_CONTRACT",
-        "error": "program.repo_dir is required"
-      },
-      "scenario": "error",
-      "status": 400
-    },
-    "example": {
-      "request": {
-        "body": {
-          "dedupe_key": "api-friction:discord-routing-timeout",
-          "program": {
-            "allowed_write_paths": [
-              "src/services/discord",
-              "src/server/routes/discord.rs"
-            ],
-            "final_gate": "manual_review",
-            "iteration_budget": 3,
-            "metric_direction": "lower_is_better",
-            "metric_name": "routing_failure_rate",
-            "metric_target": 0.0,
-            "repo_dir": "/Users/kunkun/kunkunGames/agentdesk"
-          },
-          "source": "routine_recommender",
-          "start_ready": false,
-          "title": "Reduce repeated Discord routing failures"
-        }
-      },
-      "response": {
-        "card_id": "uuid-card-1",
-        "created": true,
-        "discriminator": {
-          "pipeline_stage_id": "automation-candidate",
-          "required_program_fields": [
-            "repo_dir",
-            "allowed_write_paths",
-            "metric_name",
-            "metric_target"
-          ]
-        },
-        "pipeline_stage_id": "automation-candidate",
-        "status": "backlog"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "assigned_agent_id": {
-        "description": "Agent that should run the loop",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "dedupe_key": {
-        "description": "Stable candidate identity for idempotent upsert",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "program.allowed_write_paths": {
-        "description": "Non-empty clean relative path allowlist",
-        "location": "body",
-        "required": true,
-        "type": "array<string>"
-      },
-      "program.final_gate": {
-        "default": "manual_review",
-        "description": "manual_review or auto_apply_after_green",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "program.iteration_budget": {
-        "default": 3,
-        "description": "Maximum iteration count, clamped to 1..10",
-        "location": "body",
-        "required": false,
-        "type": "integer"
-      },
-      "program.metric_direction": {
-        "default": "lower_is_better",
-        "description": "lower_is_better or higher_is_better",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "program.metric_name": {
-        "description": "Metric name measured by the iteration",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "program.metric_target": {
-        "description": "Target metric value",
-        "location": "body",
-        "required": true,
-        "type": "number"
-      },
-      "program.repo_dir": {
-        "description": "Absolute repository path used to create isolated worktrees",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "repo_id": {
-        "description": "Repository id or full name",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "source": {
-        "default": "user",
-        "description": "Origin such as user, routine_recommender, memento_digest, or api_friction",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "start_ready": {
-        "default": false,
-        "description": "When true, mark the candidate ready for the automation candidate executor immediately",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
-      },
-      "title": {
-        "description": "Candidate card title",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/automation-candidates",
-    "subcategory": "automation-candidates"
-  },
-  {
-    "category": "kanban",
     "description": "List stalled cards",
     "method": "GET",
     "path": "/api/kanban-cards/stalled"
@@ -3999,268 +3849,6 @@
       }
     },
     "path": "/api/kanban-cards/{id}/comments"
-  },
-  {
-    "category": "kanban",
-    "curl_example": "curl -X POST http://localhost:8787/api/automation-candidates/card-1/prepare-worktree -H 'Content-Type: application/json' -d '{\"iteration\":1}'",
-    "description": "Prepare or reuse an isolated git worktree for one automation-candidate iteration.",
-    "error_example": {
-      "request": {
-        "body": {
-          "iteration": 2
-        },
-        "path": {
-          "card_id": "card-1"
-        }
-      },
-      "response": {
-        "code": "INACTIVE_AUTOMATION_CANDIDATE",
-        "error": "automation candidate is not executable in status 'review'",
-        "status": "review"
-      },
-      "scenario": "error",
-      "status": 409
-    },
-    "example": {
-      "request": {
-        "body": {
-          "iteration": 1
-        },
-        "path": {
-          "card_id": "card-1"
-        }
-      },
-      "response": {
-        "branch": "automation/card-1/iter-1",
-        "commit": "abc123",
-        "created": true,
-        "path": "/tmp/agentdesk-worktrees/card-1-1"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "card_id": {
-        "description": "Automation candidate card ID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "iteration": {
-        "description": "Iteration number, starting at 1",
-        "location": "body",
-        "required": true,
-        "type": "integer"
-      }
-    },
-    "path": "/api/automation-candidates/{card_id}/prepare-worktree",
-    "subcategory": "automation-candidates"
-  },
-  {
-    "category": "kanban",
-    "curl_example": "curl -X POST http://localhost:8787/api/automation-candidates/card-1/iteration-result -H 'Content-Type: application/json' -d '{\"iteration\":1,\"branch\":\"automation/card-1/iter-1\",\"metric_before\":0.4,\"metric_after\":0.2,\"status\":\"keep\",\"allowed_write_paths_used\":[\"src/services/discord/router.rs\"]}'",
-    "description": "Submit one iteration result. Rust computes keep/discard deterministically from the card program contract.",
-    "error_example": {
-      "request": {
-        "body": {
-          "allowed_write_paths_used": [
-            "src/services/discord/router.rs"
-          ],
-          "branch": "automation/card-1/iter-2",
-          "iteration": 2
-        },
-        "path": {
-          "card_id": "card-1"
-        }
-      },
-      "response": {
-        "code": "INACTIVE_AUTOMATION_CANDIDATE",
-        "error": "automation candidate is not executable in status 'review'",
-        "status": "review"
-      },
-      "scenario": "error",
-      "status": 409
-    },
-    "example": {
-      "request": {
-        "body": {
-          "allowed_write_paths_used": [
-            "src/services/discord/router.rs"
-          ],
-          "branch": "automation/card-1/iter-1",
-          "iteration": 1,
-          "metric_after": 0.2,
-          "metric_before": 0.4,
-          "status": "keep"
-        },
-        "path": {
-          "card_id": "card-1"
-        }
-      },
-      "response": {
-        "action": "keep_continue",
-        "child_card_id": null,
-        "verdict": "keep"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "allowed_write_paths_used": {
-        "description": "Non-empty changed-path report; all paths must be within program.allowed_write_paths",
-        "location": "body",
-        "required": true,
-        "type": "array<string>"
-      },
-      "branch": {
-        "description": "Automation branch name",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "card_id": {
-        "description": "Automation candidate card ID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "iteration": {
-        "description": "Iteration number",
-        "location": "body",
-        "required": true,
-        "type": "integer"
-      },
-      "metric_after": {
-        "description": "Metric value after changes",
-        "location": "body",
-        "required": false,
-        "type": "number"
-      },
-      "metric_before": {
-        "description": "Metric value before changes",
-        "location": "body",
-        "required": false,
-        "type": "number"
-      }
-    },
-    "path": "/api/automation-candidates/{card_id}/iteration-result",
-    "subcategory": "automation-candidates"
-  },
-  {
-    "category": "kanban",
-    "curl_example": "curl http://localhost:8787/api/automation-candidates/card-1/iterations",
-    "description": "List all iteration records for a card in chronological order.",
-    "example": {
-      "request": {},
-      "response": {
-        "iterations": [
-          {
-            "branch": "automation/card-1/iter-1",
-            "description": "Reduced routing failure rate",
-            "iteration": 1,
-            "metric_after": 0.2,
-            "metric_before": 0.4,
-            "status": "keep"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "card_id": {
-        "description": "Automation candidate card ID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/automation-candidates/{card_id}/iterations",
-    "subcategory": "automation-candidates"
-  },
-  {
-    "category": "kanban",
-    "curl_example": "curl http://localhost:8787/api/automation-candidates/card-1/automation-inventory",
-    "description": "Return per-card iteration history wrapped with card_id, in the shape consumed by ctx.automationInventory[cardId] in the automation executor routine.",
-    "example": {
-      "request": {},
-      "response": {
-        "card_id": "card-1",
-        "iterations": [
-          {
-            "branch": "automation/card-1/iter-1",
-            "description": "Reduced routing failure rate",
-            "iteration": 1,
-            "metric_after": 0.2,
-            "metric_before": 0.4,
-            "status": "keep"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "card_id": {
-        "description": "Automation candidate card ID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/automation-candidates/{card_id}/automation-inventory",
-    "subcategory": "automation-candidates"
-  },
-  {
-    "category": "kanban",
-    "curl_example": "curl -X POST http://localhost:8787/api/automation-candidates/card-1/approve",
-    "description": "Approve the final candidate. The side-effect simulator may downgrade auto_apply_after_green to manual_review.",
-    "error_example": {
-      "request": {
-        "path": {
-          "card_id": "ghost"
-        }
-      },
-      "response": {
-        "error": "automation candidate card not found"
-      },
-      "scenario": "error",
-      "status": 404
-    },
-    "example": {
-      "request": {
-        "path": {
-          "card_id": "card-1"
-        }
-      },
-      "response": {
-        "card_id": "card-1",
-        "effective_final_gate": "manual_review",
-        "final_gate": "auto_apply_after_green",
-        "next_action": "await_manual_merge",
-        "side_effect_simulation": {
-          "safe_for_auto_apply": false
-        },
-        "status": "approved"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "card_id": {
-        "description": "Automation candidate card ID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/automation-candidates/{card_id}/approve",
-    "subcategory": "automation-candidates"
   },
   {
     "category": "kanban",
@@ -5284,7 +4872,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8787/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
-    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies for auto-queue via the rendered `## 의존성` section and kanban metadata. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Before creation, the latest 254 open issues may be checked for duplicate scope using title and background only. HTTP 409 duplicate_candidate creates no issue, kanban card, or announcement; inspect candidate and retry with allow_duplicate=true when needed. Off or NoAnswer continues creation with a safe duplicate_check reason; it does not establish that the issue is new. Validation errors return HTTP 422.",
+    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies for auto-queue via the rendered `## 의존성` section and kanban metadata. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Validation errors return HTTP 422.",
     "dry_run_example": {
       "request": {
         "agent_id": "project-agentdesk",
@@ -5313,19 +4901,13 @@
           3718
         ],
         "capabilities": {
-          "allow_duplicate": true,
           "auto_dispatch": false,
           "block_on": true,
-          "duplicate_candidate_status": 409,
           "unsupported_features": [
             "auto_dispatch"
           ]
         },
         "dry_run": true,
-        "duplicate_check": {
-          "outcome": "not_run",
-          "reason": "dry_run"
-        },
         "issue": {
           "number": null,
           "repo": "itismyfield/AgentDesk",
@@ -5341,33 +4923,6 @@
       },
       "scenario": "dry_run",
       "status": 200
-    },
-    "error_example": {
-      "request": {
-        "background": "Messages arrive out of order",
-        "content": [
-          "preserve order"
-        ],
-        "dod": [
-          "messages stay ordered"
-        ],
-        "repo": "ADK",
-        "title": "Fix relay ordering"
-      },
-      "response": {
-        "candidate": {
-          "number": 819,
-          "probability": 0.8,
-          "title": "Preserve relay order"
-        },
-        "code": "duplicate_candidate",
-        "created": false,
-        "retry": {
-          "allow_duplicate": true
-        }
-      },
-      "scenario": "error",
-      "status": 409
     },
     "example": {
       "request": {
@@ -5388,10 +4943,6 @@
         "applied_labels": [
           "agent:adk-backend"
         ],
-        "duplicate_check": {
-          "outcome": "clear",
-          "reason": "no_open_issues"
-        },
         "issue": {
           "number": 819,
           "repo": "itismyfield/AgentDesk",
@@ -5410,13 +4961,6 @@
         "location": "body",
         "required": false,
         "type": "string"
-      },
-      "allow_duplicate": {
-        "default": false,
-        "description": "Skip duplicate candidate lookup and decision after normal input validation; use after inspecting HTTP 409 duplicate_candidate",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
       },
       "background": {
         "description": "Required `## 배경` body text",
@@ -8802,6 +8346,55 @@
     "path": "/api/channels/{id}/queued-inputs/cancel"
   },
   {
+    "category": "queue",
+    "description": "Clear (reset) a channel's AI session the way the `!clear` text command and `/clear` do, through the same function: discards waiting inputs, stops a running turn, forgets the provider session so the next turn starts a new one, records the reset audit (command `POST /api/channels/{id}/clear`, with the request reason), and posts the same cleared notice in the channel. Like `!clear`, a running turn is stopped and cleared rather than refused; `cleared` is true (HTTP 200) only when every cleanup step was confirmed, the same judgement that marks the reset audit `cleared`; otherwise `cleared` is false (HTTP 500) and `reason` carries the notice's warning line, for example a provider session selector that could not be forgotten. `refused` is true (HTTP 409) only when the clear itself failed, with the failure in `reason`. `turn_stopped` is true when a running turn was stopped by this clear (false on an idle channel), and `discarded_count` is the number of waiting messages it discarded (null when the mailbox could not say). An explicit `provider` picks the runtime; without it the channel's configured provider binding does.",
+    "example": {
+      "request": {
+        "body": {
+          "reason": "stuck session after adoption"
+        },
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "cleared": true,
+        "discarded_count": 0,
+        "notice": "세션을 초기화했어요.\n대기 메시지 0건을 비웠어요.",
+        "notice_message_id": "1311000000000000003",
+        "provider": "claude",
+        "reason": null,
+        "refused": false,
+        "turn_stopped": false
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Discord channel ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Provider runtime to clear; takes precedence over the channel's provider binding, which is used when this is omitted",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Why the session is reset; stored in the reset audit record",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/clear"
+  },
+  {
     "category": "ops",
     "description": "Read-only snapshot of the tmux-watcher lifecycle state for a channel. Core fields (#964): provider, attached, tmux_session, last_relay_offset, inflight_state_present, last_relay_ts_ms, last_capture_offset, unread_bytes, desynced (orphan/cross-owner/stale capture divergence, 30s threshold), reconnect_count, has_pending_queue. unread_bytes is nullable and null means UNMEASURED, never 0: the tail could not be counted against the row's relay frontier (no row output_path, a failed stat on it, or a row/watcher tmux mismatch), so folding null to 0 reads an unknown tail as a drained one. #1133 enriched diagnostics (omitted when source is absent): inflight_started_at, inflight_updated_at, inflight_user_msg_id, inflight_current_msg_id, watcher_owner_channel_id, tmux_session_alive (PID check via `tmux has-session`), mailbox_active_user_msg_id. #4408 phase-2 (I1, omitted when unknown): bound_output_path and bound_session_id expose the transcript path / provider session the relay tail is actually bound to (inflight `output_path`/`session_id` first, else the in-memory tmux runtime binding's relay path), so an out-of-band watchdog can compare the server's asserted selector against its own growth-aware transcript pick. Returns 404 when no watcher / inflight / mailbox engagement exists for the channel.",
     "example": {
@@ -10722,327 +10315,6 @@
     "subcategory": "claude-accounts"
   },
   {
-    "category": "dispatches",
-    "description": "List scheduled-message reservations with status/kind/agent/channel filters and cursor pagination.",
-    "example": {
-      "request": {
-        "query": {
-          "status": "scheduled"
-        }
-      },
-      "response": {
-        "nextCursor": "2026-07-08T01:00:00+00:00",
-        "scheduledMessages": [
-          {
-            "content": "standup agenda",
-            "deliveryKind": "push",
-            "id": "smsg_1",
-            "scheduledAt": "2026-07-09T09:00:00+00:00",
-            "status": "scheduled",
-            "targetChannelId": "123"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "agentId": {
-        "description": "Filter by delivering agent",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "before": {
-        "description": "Cursor: createdAt returned by a prior page",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "deliveryKind": {
-        "description": "Filter by push or agent",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "dueAfter": {
-        "description": "RFC3339 lower bound on scheduledAt",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "dueBefore": {
-        "description": "RFC3339 upper bound on scheduledAt",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "limit": {
-        "description": "Page size (default 50, max 200)",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      },
-      "status": {
-        "description": "Filter by scheduled, firing, sent, failed, canceled, or expired",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "targetChannelId": {
-        "description": "Filter by target Discord channel id",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Create a scheduled reservation delivered by Discord, Kakao friends/My Chatroom, or a delivering agent.",
-    "example": {
-      "request": {
-        "body": {
-          "content": "standup agenda",
-          "providerTargets": {
-            "kakao": {
-              "accountId": "default",
-              "confirmed": true,
-              "friendUuids": [
-                "kakao-friend-uuid"
-              ],
-              "sendToSelf": true
-            }
-          },
-          "scheduledAt": "2026-07-09T09:00:00+09:00",
-          "targetChannelId": "123"
-        }
-      },
-      "response": {
-        "scheduledMessage": {
-          "deliveryKind": "push",
-          "id": "smsg_1",
-          "providerTargets": {
-            "kakao": {
-              "accountId": "default",
-              "contentMode": "text",
-              "enabled": true,
-              "friendCount": 1,
-              "sendToSelf": true
-            }
-          },
-          "scheduledAt": "2026-07-09T00:00:00+00:00",
-          "status": "scheduled",
-          "targetChannelId": "123"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "agentId": {
-        "description": "Delivering agent id (required for agent kind)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "agentInstruction": {
-        "description": "Extra instruction injected into the agent turn",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "bot": {
-        "description": "Delivery bot (default notify; announce intentionally wakes a receiving agent)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "content": {
-        "description": "Message body to deliver",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "dedupeKey": {
-        "description": "Idempotency key; unique among live reservations",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "deliveryKind": {
-        "description": "push (default) or agent",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "expiresAt": {
-        "description": "RFC3339 end of a recurring reservation",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "imageAttachment": {
-        "description": "Discord push image: filename, contentType, dataBase64; max 8 MiB decoded, matching PNG/JPEG/GIF/WebP; excludes providerTargets; 12 MiB request limit",
-        "location": "body",
-        "required": false,
-        "type": "object"
-      },
-      "onAgentFailure": {
-        "description": "fail (default) or push_raw to demote to a direct push",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "providerTargets": {
-        "description": "Confirmed Kakao target: accountId, up to five friendUuids, sendToSelf, and optional public HTTPS imageUrl",
-        "location": "body",
-        "required": false,
-        "type": "object"
-      },
-      "schedule": {
-        "description": "Recurrence: '@every <duration>' or 5-field cron (routine grammar)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "scheduledAt": {
-        "description": "RFC3339 fire time; past values require a schedule and are advanced to the next occurrence",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "targetChannelId": {
-        "description": "Discord channel id; push requires this or providerTargets",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "timezone": {
-        "description": "Cron timezone (default Asia/Seoul)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "title": {
-        "description": "Display title",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Fetch one reservation with five recent deliveries; image attachments contain metadata only.",
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Edit a scheduled reservation; omit imageAttachment to preserve it, null to clear, or supply a replacement object. Invalid images return 400.",
-    "method": "PATCH",
-    "params": {
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "imageAttachment": {
-        "description": "Replacement filename/contentType/dataBase64 object, or null to clear",
-        "location": "body",
-        "required": false,
-        "type": "object"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Cancel a scheduled or firing reservation; in-flight deliveries already handed to the outbox cannot be recalled.",
-    "method": "DELETE",
-    "params": {
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Fire a scheduled reservation immediately in a one-off slot; a recurring reservation keeps its original scheduledAt.",
-    "example": {
-      "request": {},
-      "response": {
-        "delivery": {
-          "id": "smdel_1",
-          "status": "running"
-        }
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}/trigger-now",
-    "subcategory": "messages"
-  },
-  {
-    "category": "dispatches",
-    "description": "Fire history enriched with Discord outbox state and count-only external delivery results.",
-    "method": "GET",
-    "params": {
-      "before": {
-        "description": "Cursor: createdAt returned by a prior page",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "id": {
-        "description": "Scheduled message id",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "limit": {
-        "description": "Page size (default 20, max 100)",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      }
-    },
-    "path": "/api/scheduled-messages/{id}/deliveries",
-    "subcategory": "messages"
-  },
-  {
     "category": "ops",
     "description": "Operator one-shot handback on the node serving the Discord gateway: it releases the provider's lease and self-fences when the preferred node is waiting, even while handbacks are suppressed. Breaker state is unchanged; 409 when this node is not a non-preferred holder or the preferred node is not waiting; 500 when it self-fenced but the advisory unlock reported an error.",
     "error_example": {
@@ -11410,7 +10682,7 @@
   {
     "category": "queue",
     "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns\"",
-    "description": "List durable campaign DAG checkpoints from canonical PostgreSQL, newest updated first. `live` maps campaign id -> node id -> what the kanban card behind the node's GitHub issue_url is doing now (card_id, card_status, newest dispatch_type/dispatch_status, session_status/session_seen_at of the session holding that dispatch, running, newest auto-queue queue_status); `running` is true only while that session is mid-turn with a fresh heartbeat. It is read per request and never stored in the ledger. `issue_drift` maps campaign id -> completed nodes whose linked issue github-sync saw open (reason open_issue or changed_after_auto_close); it is reported, never acted on. Answers carry a strong `ETag` and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body.",
+    "description": "List durable campaign DAG checkpoints from canonical PostgreSQL, newest updated first. Ledger nodes use the nullable `phase` and `attempts` contract described by GET /api/campaigns/{id}. `live` maps campaign id -> node id -> what the kanban card behind the node's GitHub issue_url is doing now (card_id, card_status, newest dispatch_type/dispatch_status, session_status/session_seen_at of the session holding that dispatch, running, newest auto-queue queue_status); `running` is true only while that session is mid-turn with a fresh heartbeat. It is read per request and never stored in the ledger. `issue_drift` maps campaign id -> completed nodes whose linked issue github-sync saw open (reason open_issue or changed_after_auto_close); it is reported, never acted on. Answers carry a strong `ETag` and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body.",
     "example": {
       "request": {},
       "response": {
@@ -11545,7 +10817,7 @@
   {
     "category": "queue",
     "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns/release-a\"",
-    "description": "Read the canonical checkpoint before resuming after clear, compaction, quota interruption, or provider/session replacement. Recorded running state is not proof of a live process; check `live` (node id -> card, dispatch, session and queue status of the node's issue card), where `running` means a session is mid-turn on it now. `issue_drift` lists completed nodes whose linked issue is open. The response carries a strong `ETag` (hash of the whole body, so live/issue_drift changes count) and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body.",
+    "description": "Read the canonical checkpoint before resuming after clear, compaction, quota interruption, or provider/session replacement. Each node has nullable `phase` and `attempts`. `phase` is null when no structured phase is recorded. `attempts` is null when no repair count is recorded, 0 when counting has started and no repair legs have been counted, and increments on each entry into `repair`. Recorded running state is not proof of a live process; check `live` (node id -> card, dispatch, session and queue status of the node's issue card), where `running` means a session is mid-turn on it now. `issue_drift` lists completed nodes whose linked issue is open. The response carries a strong `ETag` (hash of the whole body, so live/issue_drift changes count) and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body.",
     "example": {
       "request": {
         "path": {
@@ -12398,250 +11670,6 @@
     "path": "/api/decisions/{id}"
   },
   {
-    "category": "integrations",
-    "description": "List explicitly allowed calendar accounts and last check time; configured is not verified consent. Operator Bearer token required.",
-    "method": "GET",
-    "path": "/api/kakao/calendar/accounts",
-    "subcategory": "kakao-calendar"
-  },
-  {
-    "category": "integrations",
-    "description": "Verify token identity and talk_calendar consent; changed or duplicate identity is rejected.",
-    "method": "POST",
-    "params": {
-      "accountId": {
-        "description": "Configured account alias, not a friend UUID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/kakao/calendar/accounts/{accountId}/check",
-    "subcategory": "kakao-calendar"
-  },
-  {
-    "category": "integrations",
-    "description": "Durably accept one managed event for each consenting account. 202 means accepted, not remotely applied. Preserve the same Idempotency-Key through retries and agent fallback; use a new key only for a new user action.",
-    "example": {
-      "request": {
-        "accountIds": [
-          "default",
-          "friend"
-        ],
-        "time": {
-          "endAt": "2026-09-30T11:00:00+09:00",
-          "startAt": "2026-09-30T10:00:00+09:00",
-          "timeZone": "Asia/Seoul"
-        },
-        "title": "meeting"
-      },
-      "response": {
-        "eventId": "internal-uuid",
-        "revision": 1,
-        "status": "accepted"
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "Idempotency-Key": {
-        "description": "Stable originating user-action key, 1 to 128 printable ASCII characters",
-        "location": "header",
-        "required": true,
-        "type": "string"
-      },
-      "accountIds": {
-        "description": "One to sixteen distinct allowed aliases from the same Kakao app",
-        "location": "body",
-        "required": true,
-        "type": "array"
-      },
-      "description": {
-        "description": "At most 5000 characters",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "location": {
-        "description": "name, at most 100 characters",
-        "location": "body",
-        "required": false,
-        "type": "object"
-      },
-      "reminders": {
-        "description": "One or two supported minute offsets; empty does not disable reminders",
-        "location": "body",
-        "required": false,
-        "type": "array"
-      },
-      "time": {
-        "description": "startAt/endAt RFC3339 with matching IANA timeZone; timed nonrecurring events only",
-        "location": "body",
-        "required": true,
-        "type": "object"
-      },
-      "title": {
-        "description": "1 to 50 characters",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/kakao/calendar/events",
-    "subcategory": "kakao-calendar"
-  },
-  {
-    "category": "integrations",
-    "description": "List AgentDesk-managed events only; account allowlist and operator authentication apply to every read.",
-    "method": "GET",
-    "params": {
-      "before": {
-        "description": "Opaque UUID nextCursor from previous page",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "limit": {
-        "description": "1 to 100; default 25",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      }
-    },
-    "path": "/api/kakao/calendar/events",
-    "subcategory": "kakao-calendar"
-  },
-  {
-    "category": "integrations",
-    "description": "Read managed intent and per-account applied revisions/status; success requires all targets, unknown requires reconciliation.",
-    "method": "GET",
-    "params": {
-      "eventId": {
-        "description": "Internal managed-event UUID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/kakao/calendar/events/{eventId}",
-    "subcategory": "kakao-calendar"
-  },
-  {
-    "category": "integrations",
-    "description": "Accept a conditional update. Omitted fields are kept; description null clears. Preserve action key when retrying; replay precedes revision check.",
-    "method": "PATCH",
-    "params": {
-      "Idempotency-Key": {
-        "description": "New stable key for this update action",
-        "location": "header",
-        "required": true,
-        "type": "string"
-      },
-      "eventId": {
-        "description": "Internal UUID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "expectedRevision": {
-        "description": "Last observed revision",
-        "location": "body",
-        "required": true,
-        "type": "integer"
-      }
-    },
-    "path": "/api/kakao/calendar/events/{eventId}",
-    "subcategory": "kakao-calendar"
-  },
-  {
-    "category": "integrations",
-    "description": "Record a durable deletion intent. JSON body requires expectedRevision; completion is per target. Completed deletion scrubs calendar content while retaining dedupe evidence.",
-    "method": "DELETE",
-    "params": {
-      "Idempotency-Key": {
-        "description": "New stable key for this delete action",
-        "location": "header",
-        "required": true,
-        "type": "string"
-      },
-      "eventId": {
-        "description": "Internal UUID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "expectedRevision": {
-        "description": "Last observed revision",
-        "location": "body",
-        "required": true,
-        "type": "integer"
-      }
-    },
-    "path": "/api/kakao/calendar/events/{eventId}",
-    "subcategory": "kakao-calendar"
-  },
-  {
-    "category": "integrations",
-    "description": "Read up to 200 latest redacted operations, dispatch stages and recovery notes.",
-    "method": "GET",
-    "params": {
-      "eventId": {
-        "description": "Internal UUID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/kakao/calendar/events/{eventId}/operations",
-    "subcategory": "kakao-calendar"
-  },
-  {
-    "category": "integrations",
-    "description": "Operator-only audited recovery. Never retry unknown creates automatically. Stop/restart the previous credential owner before resolving ambiguity; consult docs/integrations/kakao-calendar.md.",
-    "method": "POST",
-    "params": {
-      "credentialOwnerRestarted": {
-        "description": "Operator attestation that old execution has stopped",
-        "location": "body",
-        "required": true,
-        "type": "boolean"
-      },
-      "eventId": {
-        "description": "Internal UUID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "note": {
-        "description": "Non-secret audit evidence, 10 to 1000 bytes",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "operationId": {
-        "description": "Operation UUID",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "remoteEventId": {
-        "description": "Only for verified adoption; forbidden in ordinary CRUD",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "resolution": {
-        "description": "retry, adopt or confirm_not_applied",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/kakao/calendar/events/{eventId}/operations/{operationId}/recover",
-    "subcategory": "kakao-calendar"
-  },
-  {
     "category": "agents",
     "description": "Observe the stored session identity in one SELECT snapshot; no cleanup, tmux probe or event. Missing raw provider identity is null; ambiguous bindings return 409.",
     "example": {
@@ -13020,7 +12048,7 @@
   },
   {
     "category": "queue",
-    "description": "Read {campaign:{definition,view}} from one stored state. Definition has repository/title/goal/profile_version/nodes and optional pipeline and workflow_options, without an input/hashes wrapper. View supplies identity/revision/control/events/as_of. Each nodes[].runtime adds nullable pending_gate {gate,binding} (binding is null until opened), wait_started_at (latest matching opening event through last_event_sequence), evidence_url and reminder_interval_seconds (currently null), and human_status (decision_required, awaiting_approval, awaiting_deploy, awaiting_start). Invalid ID is 400; missing campaign is 404.",
+    "description": "Read {campaign:{definition,view}} from one stored state. Definition has repository/title/goal/profile_version/nodes and optional pipeline and workflow_options, without an input/hashes wrapper. View supplies identity/revision/control/events/as_of. Each nodes[].runtime adds nullable pending_gate {gate,binding} (binding is null until opened), wait_started_at (latest matching opening event through last_event_sequence, or null), evidence_url and reminder_interval_seconds (currently null), and nullable human_status (decision_required, awaiting_approval, awaiting_deploy, awaiting_start). Invalid ID is 400; missing campaign is 404.",
     "example": {
       "request": {},
       "response": {

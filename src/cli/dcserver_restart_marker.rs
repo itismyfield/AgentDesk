@@ -1,3 +1,4 @@
+use crate::services::discord::restart_report::RestartReportContext;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -66,19 +67,13 @@ impl QuickRestartMarker {
     }
 }
 
-pub(crate) fn create_quick_restart_marker(
-    runtime_root: &Path,
-    version: &str,
-) -> Result<QuickRestartMarker, RestartMarkerCreateError> {
-    create_quick_restart_marker_for_attempt(runtime_root, version, uuid::Uuid::new_v4().to_string())
-}
-
 pub(crate) fn create_quick_restart_marker_for_attempt(
     runtime_root: &Path,
     version: &str,
     nonce: String,
+    report: Option<&RestartReportContext>,
 ) -> Result<QuickRestartMarker, RestartMarkerCreateError> {
-    create_quick_restart_marker_inner(runtime_root, version, nonce, |file, body| {
+    create_quick_restart_marker_inner(runtime_root, version, nonce, report, |file, body| {
         file.write_all(body.as_bytes())?;
         file.flush()
     })
@@ -88,15 +83,30 @@ fn create_quick_restart_marker_inner(
     runtime_root: &Path,
     version: &str,
     nonce: String,
+    report: Option<&RestartReportContext>,
     write_staging: impl FnOnce(&mut fs::File, &str) -> io::Result<()>,
 ) -> Result<QuickRestartMarker, RestartMarkerCreateError> {
     let path = runtime_root.join("restart_pending");
     let staging_path =
         runtime_root.join(format!(".restart_pending.publish.{}", uuid::Uuid::new_v4()));
-    let body = format!(
+    let mut body = format!(
         "nonce={nonce}\nsource={QUICK_RESTART_SOURCE}\nscope={QUICK_RESTART_SCOPE}\nversion={version}\nrequested_at={}\n",
         chrono::Utc::now().to_rfc3339()
     );
+
+    if let Some(context) = report {
+        use std::fmt::Write as _;
+        let generation = crate::services::discord::runtime_store::process_generation();
+        let turn = crate::services::discord::restart_report::requesting_turn_nonce(context);
+        let _ = write!(
+            body,
+            "report_provider={}\nreport_channel={}\nreport_generation={generation}\nreport_message={}\nreport_turn={}\n",
+            context.provider.as_str(),
+            context.channel_id,
+            context.current_msg_id.unwrap_or_default(),
+            turn.as_deref().unwrap_or_default(),
+        );
+    }
 
     let mut staging = OpenOptions::new()
         .write(true)
@@ -151,7 +161,13 @@ mod tests {
     #[test]
     fn quick_restart_marker_contains_nonce_and_shell_protocol_fields() {
         let root = tempfile::tempdir().unwrap();
-        let marker = create_quick_restart_marker(root.path(), "1.2.3").unwrap();
+        let marker = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "1.2.3",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        )
+        .unwrap();
         let content = fs::read_to_string(marker.path()).unwrap();
 
         let nonce = marker_field(&content, "nonce").expect("nonce line");
@@ -171,7 +187,12 @@ mod tests {
         let existing = "nonce=owner-nonce\nsource=deploy-release\nscope=release\n";
         fs::write(&path, existing).unwrap();
 
-        let result = create_quick_restart_marker(root.path(), "9.9.9");
+        let result = create_quick_restart_marker_for_attempt(
+            root.path(),
+            "9.9.9",
+            uuid::Uuid::new_v4().to_string(),
+            None,
+        );
 
         assert!(matches!(
             result,
@@ -195,6 +216,7 @@ mod tests {
             root.path(),
             "9.9.9",
             uuid::Uuid::new_v4().to_string(),
+            None,
             |file, body| {
                 file.write_all(&body.as_bytes()[..body.len() / 2])?;
                 Err(io::Error::other("injected staging write failure"))
@@ -223,6 +245,7 @@ mod tests {
             root.path(),
             "9.9.9",
             uuid::Uuid::new_v4().to_string(),
+            None,
             |file, body| {
                 file.write_all(body.as_bytes())?;
                 file.flush()

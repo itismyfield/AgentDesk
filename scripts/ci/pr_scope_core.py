@@ -116,26 +116,36 @@ def _load_core(repo):
         raise CoreScopeError(f"cannot read {source}: {exc}") from exc
 
 
-def _match(ids, exact, filters):
-    names = {name for _, name in ids}
-    missing = sorted(exact - names)
+_OWNER_BINARIES = ("agentdesk", "adk-discord", "adk-engine", "adk-runtime")
+
+
+def _index(universe):
+    by_name, owned = {}, {}
+    for test_id in universe:
+        binary, name = test_id
+        by_name[name] = by_name.get(name, ()) + (test_id,)
+        if binary in _OWNER_BINARIES or binary.startswith("adk-upper-"):
+            owned[name] = owned.get(name, ()) + (test_id,)
+    return by_name, owned
+
+
+def _match(by_name, exact, filters):
+    missing = sorted(exact.difference(by_name))
     selected = set(exact)
     for needle, floor in filters:
-        matches = {name for name in names if needle in name}
+        matches = {name for name in by_name if needle in name}
         if len(matches) < floor:
             missing.append(f"{needle} ({len(matches)}/{floor})")
         selected.update(matches)
-    return {test_id for test_id in ids if test_id[1] in selected}, missing
+    return {test_id for name in selected for test_id in by_name.get(name, ())}, missing
 
 
 def select_core_ids(repo: Path, universe: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """Keep all matches as binary-qualified IDs. A missing contract cannot pass."""
     targeted, owner_contracts = _load_core(repo)
-    selected, missing = _match(universe, *targeted)
-    # Owner proofs and census evidence are defined against the root, Discord, engine, runtime and upper test binaries.
-    owner_ids = {test_id for test_id in universe
-                 if test_id[0] in ("agentdesk", "adk-discord", "adk-engine", "adk-runtime") or test_id[0].startswith("adk-upper-")}
-    owners, owner_missing = _match(owner_ids, *owner_contracts)
+    by_name, owned = _index(universe)
+    selected, missing = _match(by_name, *targeted)
+    owners, owner_missing = _match(owned, *owner_contracts)
     missing.extend(owner_missing)
     if missing:
         raise MissingCoreTests("required core tests missing: " + ", ".join(missing))

@@ -12,6 +12,7 @@ failures keep the full run. Included Rust comments retain the library sweep.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -230,7 +231,8 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
         from rust_include_reads import tree_sites
 
         changed = {path for _status, old_path, new_path in entries for path in (old_path, new_path)}
-        sites = tree_sites(str(REPO_ROOT), base) | tree_sites(str(REPO_ROOT), head)
+        sites_of = functools.cache(lambda rev: tree_sites(str(REPO_ROOT), rev))
+        sites = sites_of(base) | sites_of(head)
         readers = include_readers(changed, sites)
         notes = [*readers, f"scanned {len(sites)} include calls in the base and head trees"]
     except Exception as error:  # a scan that cannot finish falls back to the full run
@@ -249,8 +251,9 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
         yaml_inplace = {new for status, old, new in entries if status == "M" and old == new and new.endswith((".yaml", ".yml"))}
         path_changes = {path for status, old, new in entries if status in {"A", "D", "R", "C"}
                         for path in (old, new) if path in data_paths}
-        runtime = sorted({reason for rev in {base, merge_base, head}
-                          for reason in runtime_readers(str(REPO_ROOT), rev, data_paths, yaml_inplace, path_changes)})
+        runtime = sorted({reason for rev in ({base, merge_base, head} if data_paths else set())
+                          for reason in runtime_readers(str(REPO_ROOT), rev, data_paths, yaml_inplace, path_changes,
+                                                        sites_of(rev))})
         if runtime:
             return False, runtime, judge_log, False, notes, False
     except Exception as error:

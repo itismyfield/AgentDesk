@@ -28,9 +28,7 @@ use self::status::{
     LeaderOnlyWorkerEpoch, record_worker_local_terminal_signal, wait_until_leader_or_shutdown,
     wait_until_shutdown,
 };
-pub(crate) use self::status::{
-    leader_only_worker_status_json, rate_limit_sync_active, wait_for_leader_workers,
-};
+pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_active};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BootStepId {
@@ -69,8 +67,6 @@ enum ServerWorkerId {
     MaintenanceScheduler,
     MessageOutbox,
     DelegationResultCards,
-    ScheduledMessages,
-    KakaoCalendar,
     DispatchOutbox,
     DmReplyRetry,
     WsBatchFlusher,
@@ -197,7 +193,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -287,36 +283,6 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 15] = [
         execution_scope: WorkerExecutionScope::LeaderOnly,
         health_owner: "message_outbox rows keyed delegation-result:<origin> and tracing logs",
         notes: "Runs at once on startup and then every 5 seconds; reads committed turn receipts only",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::ScheduledMessages,
-        name: "scheduled_message_loop",
-        kind: WorkerKind::TokioTask,
-        target: "services::scheduled_messages::scheduled_message_loop",
-        responsibility: "Fire due scheduled-message reservations: hand push fires to message_outbox and drive agent fires through headless turns",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 45,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "scheduled_messages/scheduled_message_deliveries row state and tracing logs",
-        notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff; lease-based delivery claims keep firing at-most-once per slot",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::KakaoCalendar,
-        name: "kakao_calendar_loop",
-        kind: WorkerKind::TokioTask,
-        target: "services::calendar_sync::calendar_loop",
-        responsibility: "Apply managed calendar intent to independently consenting Kakao accounts",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 46,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "kakao_calendar_operations status, revision and redacted error codes",
-        notes: "Opt-in single-node credential owner; interrupted dispatch requires reconciliation",
     },
     WorkerSpec {
         id: ServerWorkerId::DispatchOutbox,

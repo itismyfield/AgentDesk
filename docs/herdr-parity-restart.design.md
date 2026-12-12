@@ -98,7 +98,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | 명시 resume rebind | `src/services/session_resume.rs:404` | herdr 설정이면 transcript 복사·binding·teardown 전에 HostUnsupported. restart 준비의 검증 포트와 구별 |
 | stale/relay 복구 | `src/services/discord/router/intake_gate/stale_turn.rs:191`, `src/services/discord/relay_recovery/apply.rs:100` | turn release 거절 시 token/state 보존. 새 incarnation 때문에 old token을 무조건 삭제하지 않음 |
 | watcher·idle·inflight 복구 | `src/services/discord/tmux_watcher/host_gate.rs:153`, `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/inflight/host_recovery_guard.rs:103` | herdr 설정 채널의 이름 기반 teardown/clear 건너뜀. restart activation으로 이 보호를 약화하지 않음 |
-| CLI·provider cleanup·활성 판정 | `src/cli/utils.rs:176`, `src/services/provider_cli/session_guard.rs:199`, `src/services/provider/cancel_token_cleanup/executor.rs:162`, `src/services/session_activity.rs:49` | marker가 다른 host면 이름 기반 kill/probe를 거절/건너뜀. old nonce settlement와 별도 보호 |
+| CLI·provider cleanup·활성 판정 | `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전), `src/services/provider_cli/session_guard.rs:199`, `src/services/provider/cancel_token_cleanup/executor.rs:162`, `src/services/session_activity.rs:49` | marker가 다른 host면 이름 기반 kill/probe를 거절/건너뜀. old nonce settlement와 별도 보호 |
 | TUI passthrough | `src/services/discord/commands/tui_passthrough.rs:176` | channel guard로 tmux passthrough 거절. `/model`·`/compact` 후속과 guard를 공유하므로 전역 우회 금지 |
 | I/O 관측의 대기 한계 | `src/services/session_host/herdr/transport.rs:30`, `:84`, `:159`, `src/services/claude/herdr_turn.rs:63`, `src/services/codex/herdr_turn.rs:56` | 기존 socket read/write timeout·read deadline, Claude SessionStart/Codex composer/source wait를 재사용. DB·알림/작업 scheduler의 진행은 별도 liveness 전제 |
 
@@ -560,7 +560,7 @@ r1 보고서는 [`session-lifecycle/herdr-restart.report.md`](statecharts/sessio
 - dispatch 실행 중 재시작, clear 우선(직렬·overtake·launch 중·임의 시점), seed 없는 재시작, 전송 중 단위, seed 제출의 세 단계와 각 사이의 crash, 롤백, 시작 row 여섯 가지를 포함한다.
 - 모델은 새 코드가 아닌 설계 포트를 검사한다. seed의 headless 진입, provider별 I/O, 실제 부팅 복원, tmux의 dispatch 기준선은 5절의 시험으로 증명해야 한다.
 
-`docs/statecharts/expected.tsv`에 r1 23행과 r3 63행을 등록했다(행 추가는 코디네이터 사전 허용). r1 23행은 A 레인도 같은 내용을 추가하므로
+`docs/statecharts/expected.tsv` (삭제됨)에 r1 23행과 r3 63행을 등록했다(행 추가는 코디네이터 사전 허용). r1 23행은 A 레인도 같은 내용을 추가하므로
 병합 때 같은 자리에서 겹친다. A 쪽 행을 남기고 `HerdrRestartOwner` 63행을 그 뒤에 두면 된다.
 
 ## 7. A 조각의 재개 경계 계약

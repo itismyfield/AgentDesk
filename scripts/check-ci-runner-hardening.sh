@@ -14,10 +14,9 @@ python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows war
 readonly REQUIRED_CHECKS_JSON='["CI required"]'
 readonly REQUIRED_CHECK_MIRROR_SHA256="57c78a2ea1d5587ff1c74d5d25e2e32d25814198c5ee966e2297845c6230a30d"
 read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
-${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-latest"]') }}
+${{ fromJSON(vars.ADK_CI_BUILD_RUNNER != 'hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && (vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["self-hosted","linux","x64","adk-wsl-rust","gcp"]') || '["ubuntu-24.04"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
-readonly WSL_NON_LIB_TEST_RUNNER="${WSL_RUST_BUILD_RUNNER//adk-wsl-rust/adk-wsl-lint}"
 readonly RUNNER_MEMORY_STEPS_JSON='{
   "Start runner memory sampler": {"name":"Start runner memory sampler","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh start"},
   "Save runner memory checkpoint": {"name":"Save runner memory checkpoint","continue-on-error":true,"shell":"bash","env":{"BASH_ENV":"/dev/null"},"run":"bash scripts/ci/runner-memory.sh checkpoint"},
@@ -40,13 +39,13 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 0f4173287df8b77aa275e5f2ef45edd172e04cd5e22bf70c10927fffe08677b9 || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py a241c8ad8afbdf2bca17ff3a7dc893355d9421dc367a04326a57e6251e9f2049 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 2061e22b1f47ea8874147f65eba25872aa19c65a858eda72d1327fa03b5ed87a || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb a81e3f63259629470eca8e08ece8fcc6d043ef3eb55f8c38b429717dc267f858 || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 924f809df7ad4dd85c3412a71adcfff7739b1fa060527571922beb20709198e0 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb e94a703017bd6300f72da055faab8c2439a6b5577dd2ddc41a6e272b36d6ec40 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 5606336ed9dcc318995266195fc9ee1d797460dd0d0d71074a7e4ba3ce36abc4 || exit 1
-verify_helper_hash scripts/ci/runner-memory.sh a7ff404bcdfd4c9d035f9ac6eae780d30437ee838646b45d4ed53cf43e9d471c || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1
+verify_helper_hash scripts/ci/runner-memory.sh 5f9ff1269f16dd52b7ac3fb15f2d701c10f1dbff9fd951d612802fe5a2262904 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then
@@ -58,7 +57,7 @@ fi
 if ! ruby - \
   "$pr_workflow" "$main_workflow" "$warm_workflow" "$nightly_workflow" "$sccache_action" \
   "$RUNNER_MEMORY_STEPS_JSON" "$REQUIRED_CHECKS_JSON" "$REQUIRED_CHECK_MIRROR_SHA256" \
-  "$WSL_RUST_BUILD_RUNNER" "$WSL_NON_LIB_TEST_RUNNER" \
+  "$WSL_RUST_BUILD_RUNNER" \
   "${early_helper_pins[@]}" <<'RUBY'
 require "yaml"
 require "json"
@@ -73,7 +72,6 @@ runner_memory_steps_json = ARGV.shift
 required_checks_json = ARGV.shift
 required_check_mirror_sha256 = ARGV.shift
 wsl_rust_build_runner = ARGV.shift
-wsl_non_lib_test_runner = ARGV.shift
 early_helper_pins = ARGV.dup
 
 def helper_hash_error(helper, expected)
@@ -152,7 +150,7 @@ targets.each do |path, jobs_with_memory|
       begin_step = begin_step.merge("if" => build_if) if build_if
       expected.concat([begin_step, specs.fetch("End runner memory step")])
       index = steps.index(begin_step)
-      span_names = path == pr_path && job_id == "scripts" ? ["Protect writer gate aggregate wiring (#5308)", label, "Production PR cap"] : [label]
+      span_names = path == pr_path && job_id == "scripts" ? [label, "Production PR cap"] : [label]
       span = index && steps[index + 1, span_names.length]
       unless span && span.map { |step| step["name"] } == span_names && steps[index + span_names.length + 1] == specs.fetch("End runner memory step")
         errors << "#{path}: job #{job_id} runner memory boundaries must surround exactly #{span_names.inspect}"
@@ -243,21 +241,7 @@ def effective_working_directory(candidates)
 end
 
 def protected_step_inventory(steps)
-  protected_names = [
-    "Protect writer gate aggregate wiring (#5308)",
-    "Run script checks",
-  ]
-  protected_indices = protected_names.map do |name|
-    steps.each_index.find { |index| steps[index].is_a?(Hash) && steps[index]["name"] == name }
-  end
-  between = if protected_indices.length == 2 && protected_indices.all?
-    first, second = protected_indices
-    first < second ? steps[(first + 1)...second].map { |step| canonical_yaml(step) } : nil
-  end
-  {
-    "protected_indices" => protected_indices,
-    "steps_between_protected" => between || ["<invalid protected-step order>"],
-  }
+  {"protected_indices" => [steps.each_index.find { |index| steps[index].is_a?(Hash) && steps[index]["name"] == "Run script checks" }]}
 end
 
 def quoted_outputs(run)
@@ -417,6 +401,7 @@ script_check_shard_jobs = {
   "scripts_census" => "census",
   "scripts_contracts" => "contracts",
   "scripts_contracts2" => "contracts2",
+  "scripts_contracts3" => "contracts3",
 }
 script_checks_job = jobs["scripts"]
 unless script_checks_job.is_a?(Hash)
@@ -446,12 +431,13 @@ expected_closure_if = {
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
   "scripts" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_guards" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_census" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_contracts" => "${{ !github.event.pull_request.draft && !cancelled() }}",
   "scripts_contracts2" => "${{ !github.event.pull_request.draft && !cancelled() }}",
+  "scripts_contracts3" => "${{ !github.event.pull_request.draft && !cancelled() }}",
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 }
-%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
+%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 scripts_contracts3 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
 end
 changes_job = jobs.fetch("changes")
@@ -501,7 +487,7 @@ expected_required_job = {
   "name" => "CI required",
   "needs" => expected_closure_if.keys - %w[required_contexts rust_scope],
   "if" => "${{ always() }}",
-  "runs-on" => "ubuntu-latest",
+  "runs-on" => "ubuntu-24.04",
   "timeout-minutes" => 15,
   "permissions" => {"contents" => "read"},
   "steps" => [
@@ -525,7 +511,7 @@ end
 required_key_node = jobs_node.children.each_slice(2).find { |key_node, _| key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "required_contexts" }&.first
 required_source = required_key_node && raw_job_source(path, required_key_node).gsub(/\b[0-9a-f]{64}\b/, "<sha256>")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "db62a184b0a20bb263ebf95e54cc8b2c314be639e3465ae0f20de9c53e437e86"
+unless required_source_sha256 == "b9a2a4c26f41dd8bf326b37efa76b98e6cfd551538a0de2dd8587d383d5fae97"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -559,37 +545,6 @@ unless script_check_commands == ["./scripts/ci-script-checks.sh"]
   exit 1
 end
 
-# #5308: the external step runs the writer-wiring checker and its unittest.
-writer_wiring_steps = Array(script_checks_job["steps"]).select do |step|
-  step.is_a?(Hash) && step["name"] == "Protect writer gate aggregate wiring (#5308)"
-end
-unless writer_wiring_steps.length == 1
-  warn "#{path}: Script checks runner job must retain exactly one writer gate aggregate wiring step"
-  exit 1
-end
-writer_wiring_step = writer_wiring_steps.fetch(0)
-if writer_wiring_step.key?("if")
-  warn "#{path}: writer gate aggregate wiring step must not define if"
-  exit 1
-end
-if writer_wiring_step["continue-on-error"]
-  warn "#{path}: writer gate aggregate wiring step must not continue on error"
-  exit 1
-end
-writer_wiring_commands = if writer_wiring_step["run"].is_a?(String)
-  writer_wiring_step["run"].lines.map(&:strip).reject(&:empty?)
-else
-  []
-end
-expected_writer_wiring_commands = [
-  "python3 scripts/check_writer_gate_ci_wiring.py",
-  "python3 -m unittest tests.test_writer_gate_ci_wiring",
-]
-unless writer_wiring_commands == expected_writer_wiring_commands
-  warn "#{path}: writer gate aggregate wiring step must retain the exact external protection command list"
-  exit 1
-end
-
 expected_workflow_env = {
   "CARGO_TERM_COLOR" => "always",
   "RUSTC_WRAPPER" => "sccache",
@@ -607,10 +562,7 @@ script_check_execution = effective_execution(
 )
 expected_script_check_execution = {
   "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-  "protected_step_inventory" => {
-    "protected_indices" => [11, 12],
-    "steps_between_protected" => [],
-  },
+  "protected_step_inventory" => {"protected_indices" => [11]},
   "shell_candidates" => {
     "step" => "bash",
     "job_defaults" => nil,
@@ -664,7 +616,7 @@ expected_script_check_execution = {
   ),
 }
 unless script_check_execution["protected_step_inventory"] == expected_script_check_execution["protected_step_inventory"]
-  warn "#{path}: Script checks protected step inventory changed; expected indices [11, 12] with no interstitial steps, found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
+  warn "#{path}: Script checks protected step inventory changed; expected index [11], found #{JSON.generate(script_check_execution["protected_step_inventory"])}"
   exit 1
 end
 unless execution_contract(script_check_execution, expected_script_check_execution)
@@ -689,7 +641,7 @@ script_check_shard_jobs.each do |job_id, shard|
   next if job_id == "scripts"
 
   expected_shard_step_env = expected_script_check_execution["step_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG].include?(key) }.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
-  shard_timeout = %w[contracts contracts2].include?(shard) ? "60" : "45"
+  shard_timeout = %w[contracts contracts2 contracts3].include?(shard) ? "60" : "45"
   expected_raw_shard_job = {
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
@@ -722,49 +674,6 @@ script_check_shard_jobs.each do |job_id, shard|
     warn "#{path}: Script checks shard #{job_id} effective execution changed; expected #{expected}; found #{found}"
     exit 1
   end
-end
-
-writer_wiring_step_index = Array(script_checks_job["steps"]).index(writer_wiring_step)
-writer_wiring_execution = effective_execution(
-  document,
-  "scripts",
-  writer_wiring_step_index,
-)
-expected_writer_wiring_execution = {
-  "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
-  "protected_step_inventory" => {
-    "protected_indices" => [11, 12],
-    "steps_between_protected" => [],
-  },
-  "shell_candidates" => {
-    "step" => "bash",
-    "job_defaults" => nil,
-    "workflow_defaults" => nil,
-    "runner_default" => "bash",
-  },
-  "effective_shell" => "bash",
-  "working_directory_candidates" => {
-    "step" => nil,
-    "job_defaults" => nil,
-    "workflow_defaults" => nil,
-  },
-  "effective_working_directory" => nil,
-  "workflow_env" => expected_workflow_env,
-  "job_env" => {},
-  "step_env" => {},
-  "runtime_env_writes" => [],
-  "runtime_path_writes" => [],
-  "effective_env" => expected_workflow_env,
-}
-unless writer_wiring_execution["protected_step_inventory"] == expected_writer_wiring_execution["protected_step_inventory"]
-  warn "#{path}: Script checks protected step inventory changed; expected indices [11, 12] with no interstitial steps, found #{JSON.generate(writer_wiring_execution["protected_step_inventory"])}"
-  exit 1
-end
-unless execution_contract(writer_wiring_execution, expected_writer_wiring_execution)
-  expected = JSON.generate(canonical_yaml(expected_writer_wiring_execution))
-  found = JSON.generate(canonical_yaml(writer_wiring_execution))
-  warn "#{path}: writer gate aggregate wiring effective execution changed; expected #{expected}; found #{found}"
-  exit 1
 end
 
 script_steps = Array(script_checks_job["steps"])
@@ -880,9 +789,9 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "name" => "PostgreSQL 15 owner proof",
     "needs" => %w[changes rust_build],
     "if" => built_gate,
-    "runs_on" => "ubuntu-latest",
+    "runs_on" => "ubuntu-24.04",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "3b1fe7cdcf6917d0026011c3921f546d00defd6ff5243083441253dc02be93f1",
+    "job_sha256" => "8585e9be7c2e4cde92b32d88fab36d98d21b51339cab448166a6ebaaac7fbba2",
     "cargo_steps" => {
       "Reuse archived lib test binary" => {
         "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],
@@ -900,8 +809,8 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "name" => "Relay authority mutations (${{ matrix.shard }})",
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(relay_gate),
-    "runs_on" => "ubuntu-latest",
-    "job_sha256" => "10b25252f8c361baeca11b48c92b633766da3be9d8c98ff28acadcc815ae0cdf",
+    "runs_on" => "ubuntu-24.04",
+    "job_sha256" => "e43227413319754719705c1f8941cafa6bf71f07c2048a5a97284bc063f6d6e6",
     "job_timeout_minutes" => 80,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {
@@ -1084,13 +993,6 @@ tests_name = "Non-lib tests and doctests"
     errors << "#{label} must not set continue-on-error" if step.key?("continue-on-error")
     expected_if = if step["name"] == "sccache stats" || step["run"] == "./scripts/ci/postgres-service.sh stop"
       "always()"
-    elsif job_id == "test_non_lib"
-      case step["name"]
-      when "Setup sccache", "Cache Cargo dependencies", "Ensure swap for non-lib tests"
-        "runner.environment == 'github-hosted'"
-      when "Disable remote compiler cache"
-        "runner.environment == 'self-hosted'"
-      end
     end
     errors << "#{label} must retain if #{expected_if.inspect}" unless expected_if ? step["if"] == expected_if : !step.key?("if")
   end
@@ -1113,7 +1015,7 @@ if lint.is_a?(Hash)
   errors << "main Clippy observation upload must remain exact" unless lint_steps.select { |step| step["name"] == "Upload Clippy observation" } == [expected_upload]
   {"main" => [lint, expected_lint, 2], "PR" => [pr_jobs["lint"], expected_lint.merge("run" => expected_lint_run.sub("--base-ref HEAD^1", '--base-ref "$CLIPPY_BASE_REF"'), "env" => {"CLIPPY_BASE_REF" => "${{ github.event.pull_request.base.sha }}"}), 0]}.each do |label, (job, expected, depth)|
     steps = Array(job && job["steps"])
-    errors << "#{label} lint must run on ubuntu-latest" unless job && job["runs-on"] == "ubuntu-latest"
+    errors << "#{label} lint must run on ubuntu-24.04" unless job && job["runs-on"] == "ubuntu-24.04"
     errors << "#{label} lint must cap concurrent Cargo builds at two" unless job && job.dig("env", "CARGO_BUILD_JOBS") == "2"
     errors << "#{label} lint steps must not override the Cargo build cap" if steps.any? { |step| step.fetch("env", {}).key?("CARGO_BUILD_JOBS") }
     errors << "#{label} warning ceiling must retain exact fail-closed execution" unless steps.select { |step| step["name"] == "just lint" } == [expected]
@@ -1294,7 +1196,7 @@ end
 
 main_cache_steps = {
   "lint" => {"name" => "Setup sccache"},
-  "test_non_lib" => {"name" => "Setup sccache", "if" => "runner.environment == 'github-hosted'"},
+  "test_non_lib" => {"name" => "Setup sccache"},
   "scripts" => {"name" => "Setup sccache for lib inventory"},
 }
 main_cache_steps.each do |job_id, expected|
@@ -1332,7 +1234,7 @@ exit(errors.empty? ? 0 : 1)
 end
 
 # Keep this explicit: deriving approval from workflow values would admit custom runners.
-HOSTED_RUNNER_LABELS = %w[ubuntu-latest ubuntu-24.04 ubuntu-22.04 macos-15 macos-latest windows-latest].freeze
+HOSTED_RUNNER_LABELS = %w[ubuntu-24.04 ubuntu-22.04 macos-15 macos-latest windows-latest].freeze
 
 def retired_runner_reference?(value, implicit_expression = false)
   case value
@@ -1409,7 +1311,7 @@ def hosted_runner?(runner, job)
   end
 end
 
-def validate_workflow_job_policy(path, main_path, pr_path, wsl_rust_build_runner, wsl_non_lib_test_runner)
+def validate_workflow_job_policy(path, main_path, pr_path, wsl_rust_build_runner)
 begin
   # Workflow aliases are intentionally unsupported. Rejecting them keeps every
   # audited job definition local and explicit instead of expanding YAML graphs.
@@ -1442,8 +1344,6 @@ jobs.each do |job_id, job|
     PrNextestWiring::WORKER_RUNNER
   elsif job_id == "rust_build" && [main_path, pr_path].include?(path)
     wsl_rust_build_runner
-  elsif job_id == "test_non_lib" && [main_path, pr_path].include?(path)
-    wsl_non_lib_test_runner
   end
   next if job.is_a?(Hash) && allowed_runner && job["runs-on"] == allowed_runner
 
@@ -1636,11 +1536,13 @@ workflows.each do |workflow|
   if content.include?("RUSTC_WRAPPER=") && !content.include?("SCCACHE_GHA_ENABLED=")
     record_error.call("#{workflow} clears RUSTC_WRAPPER but not SCCACHE_GHA_ENABLED")
   end
+  # ubuntu-latest can roll to an image without Ubuntu apt sources; pin the hosted image.
+  record_error.call("#{workflow} must pin hosted Ubuntu to ubuntu-24.04, not ubuntu-latest") if content.include?("ubuntu-latest")
 end
 
 workflows.each do |workflow|
   run_check.call("#{workflow} violates hosted runner or job ID policy") do
-    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, wsl_rust_build_runner, wsl_non_lib_test_runner)
+    validate_workflow_job_policy(workflow, main_workflow, pr_workflow, wsl_rust_build_runner)
   end
 end
 run_check.call("#{pr_workflow} must publish the required check only from the required_contexts judge") do

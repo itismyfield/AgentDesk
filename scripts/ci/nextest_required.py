@@ -25,7 +25,8 @@ RUST_PHASES = ((RUST_BUILD_JOBS, ("rust_build",)), (RUST_TEST_JOBS, ("rust_tests
 # A gate is the changes outputs that make a job expected to run; "!x" reads x == "false", () always runs.
 CONTEXTS = {
     "Lint": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
-    "Script checks": (*RUST_PHASES, (("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2"), ())),
+    "Script checks": (*RUST_PHASES, (("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
+                                      "scripts_contracts2", "scripts_contracts3"), ())),
     "Fast check (ubuntu-latest)": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
     "High-risk recovery": ((RUST_BUILD_JOBS, ("rust_build", "high_risk_recovery")),
                            (RUST_TEST_JOBS, ("rust_tests", "high_risk_recovery"))),
@@ -153,12 +154,12 @@ def comparison_base(repo, head, pr_head, base_ref):
     pr_sha = _git(repo, "rev-parse", "--verify", f"{pr_head}^{{commit}}")
     if not head_sha or not pr_sha:
         raise ValueError(f"cannot resolve {head!r} or PR head {pr_head!r}")
-    parents = (_git(repo, "rev-list", "--parents", "-n", "1", head_sha) or "").split()[1:]
     if head_sha == pr_sha:
         base = _git(repo, "merge-base", base_ref, head_sha)
         if not base:
             raise ValueError(f"no merge-base between {base_ref} and {head_sha}")
         return "head", base
+    parents = (_git(repo, "rev-list", "--parents", "-n", "1", head_sha) or "").split()[1:]
     if len(parents) == 2 and parents[1] == pr_sha:
         return "merge", parents[0]
     raise ValueError(f"{head_sha} is neither the PR head {pr_sha} nor a merge of it")
@@ -208,14 +209,21 @@ def classify_worker(ci, plan, artifacts, worker, attempt, infra_evidence=False):
         root = ci._junit_root(wdir / "junit.xml")
     except ci.PlanError as exc:
         return "unknown", str(exc)
-    failed = [case.get("name") for _, case in ci._cases(root) if ci.classify(case)[0] == "failed"]
-    if failed:
-        return "test", f"{len(failed)} test(s) failed, e.g. {failed[0]}"
+    has_cases = False
+    failure_count, first_failed_name = 0, None
+    for _, case in ci._cases(root):
+        has_cases = True
+        if ci.classify(case)[0] == "failed":
+            if failure_count == 0:
+                first_failed_name = case.get("name")
+            failure_count += 1
+    if failure_count:
+        return "test", f"{failure_count} test(s) failed, e.g. {first_failed_name}"
     try:
         code = int((wdir / "exit-code").read_text().strip())
     except (OSError, ValueError):
         return "unknown", "JUnit is clean but the exit code is unreadable"
-    if code != 0 or not list(ci._cases(root)):
+    if code != 0 or not has_cases:
         return "unknown", f"nextest exited {code} with a clean JUnit"
     return "pass", "exit 0 and every testcase passed"
 
@@ -270,9 +278,10 @@ def load_selectors(path):
 def cmd_selector_audit(ci, args):
     plan = ci.load_plan(args.plan)
     names = [name for w in plan["workers"] for _, name in w["tests"]]
+    exact = set(names)
     rows = load_selectors(args.selectors)
     missing = [(section, sel) for section, sel in rows
-               if not any(name == sel[1:] if sel.startswith("=") else sel in name for name in names)]
+               if not (sel[1:] in exact if sel.startswith("=") else any(sel in name for name in names))]
     for section, sel in missing:
         print(f"::error::targeted selector {sel!r} ({section}) matches no planned test")
     print(f"{len(rows) - len(missing)}/{len(rows)} targeted selectors match planned tests")
