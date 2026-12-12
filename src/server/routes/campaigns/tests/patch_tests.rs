@@ -2,7 +2,7 @@ use super::*;
 use crate::github::sync::{GhIssue, sync_github_issues_for_repo_pg_with_adapter};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use tokio::sync::Notify;
 
 fn document(auto_queue: bool) -> Value {
     json!({"id": "patch", "title": "Patch", "description": "Keep context", "status": "active",
@@ -245,10 +245,7 @@ async fn postgres_campaign_node_patch_hands_off_active_auto_queue_pg() {
 #[tokio::test]
 async fn postgres_campaign_node_patch_rejects_future_revision_before_competing_put_pg() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use tokio::{
-        sync::Notify,
-        time::{Duration, timeout},
-    };
+    use tokio::time::{Duration, timeout};
 
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
@@ -847,7 +844,10 @@ fn issue_url(repo: &str, number: i64) -> String {
 }
 
 #[derive(Default)]
-struct OpenIssueList(Mutex<Vec<i64>>);
+struct OpenIssueList {
+    numbers: std::sync::Mutex<Vec<i64>>,
+    gate: Option<(Notify, Notify)>,
+}
 
 impl crate::github::GitHubAdapter for OpenIssueList {
     fn is_available(&self) -> bool {
@@ -864,7 +864,7 @@ impl crate::github::GitHubAdapter for OpenIssueList {
         _timeout: std::time::Duration,
         _timeout_context: String,
     ) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>> {
-        let numbers = self.0.lock().unwrap().clone();
+        let numbers = self.numbers.lock().unwrap().clone();
         Box::pin(async move {
             let open_list = args.windows(2).any(|w| w[0] == "--state" && w[1] == "open");
             let repo = args
@@ -874,6 +874,10 @@ impl crate::github::GitHubAdapter for OpenIssueList {
             let (true, Some(repo)) = (open_list, repo) else {
                 return Err(format!("unscripted gh call: {args:?}"));
             };
+            if let Some((started, release)) = &self.gate {
+                started.notify_one();
+                release.notified().await;
+            }
             let listed: Vec<Value> = numbers
                 .iter()
                 .map(|&n| json!({"number": n, "title": format!("issue {n}"), "url": issue_url(&repo, n)}))
@@ -897,7 +901,7 @@ async fn sync_cycle(pool: &sqlx::PgPool, repo: &str, github: &OpenIssueList, ope
             closed_by_pull_requests_references: Vec::new(),
         })
         .collect();
-    *github.0.lock().unwrap() = open;
+    *github.numbers.lock().unwrap() = open;
     sync_github_issues_for_repo_pg_with_adapter(pool, repo, &listed, github)
         .await
         .expect("github sync");
@@ -979,11 +983,89 @@ async fn postgres_campaign_stale_lists_open_issues_without_open_node_pg() {
     );
     assert!(listed["stale"]["open_issues_refreshed_at"][REPO].is_string());
 
+    let slow = OpenIssueList {
+        gate: Some((Notify::new(), Notify::new())),
+        ..Default::default()
+    };
+    let (started, release) = slow.gate.as_ref().unwrap();
+    let (_, newer) = tokio::join!(sync_cycle(&pool, REPO, &slow, vec![1, 100]), async {
+        started.notified().await;
+        sync_cycle(&pool, REPO, &github, vec![1, 4]).await;
+        let (_, newer) = request(&app, Method::GET, "/campaigns", None, true).await;
+        release.notify_one();
+        newer
+    });
+    let (_, after) = request(&app, Method::GET, "/campaigns", None, true).await;
+    let snapshot = &after["stale"]["open_issues_without_node"];
+    assert_eq!(snapshot, &newer["stale"]["open_issues_without_node"]);
+    assert_eq!(snapshot.as_array().unwrap().len(), 1);
+    assert_eq!(snapshot[0]["number"], 4);
+    let refreshed = &after["stale"]["open_issues_refreshed_at"][REPO];
+    assert_eq!(refreshed, &newer["stale"]["open_issues_refreshed_at"][REPO]);
+    assert_eq!(refreshed, &snapshot[0]["observed_at"]);
+
     sync_cycle(&pool, REPO, &github, vec![1]).await;
     let (_, listed) = request(&app, Method::GET, "/campaigns", None, true).await;
     assert_eq!(listed["stale"]["open_issues_without_node"], json!([]));
     let (_, single) = request(&app, Method::GET, "/campaigns/open-issues", None, true).await;
     assert_eq!(single["stale"], json!([]));
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_campaign_auto_close_preserves_node_wait_until_reopen_pg() {
+    use crate::db::campaigns::issue_sync::{Closer, ClosingEvent, IssueFact, apply_issue_facts};
+
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let mut waiting = blocked("a", "node", "b");
+    waiting["issue_url"] = json!(issue_url(REPO, 7));
+    create(&app, "patch", vec![waiting, node("b", "running")]).await;
+    let observe = async |open: bool| {
+        let now = chrono::Utc::now();
+        let fact = IssueFact {
+            open,
+            state_reason: None,
+            closed_at: (!open).then_some(now),
+            closing: (!open).then_some(ClosingEvent {
+                at: now,
+                closer: Closer::Nobody { actor: None },
+            }),
+            fetched_at: Some(now),
+        };
+        let report = apply_issue_facts(&pool, REPO, &[(7, fact)].into(), &["patch".into()]).await;
+        assert_eq!(report.changed_nodes, 1);
+    };
+    observe(false).await;
+    let delete_target = async || {
+        let (_, read) = request(&app, Method::GET, "/campaigns/patch", None, true).await;
+        let mut put = read["campaign"].clone();
+        assert_eq!(put["nodes"][0]["status"], "completed");
+        put["expected_revision"] = put["revision"].clone();
+        put["nodes"].as_array_mut().unwrap().pop();
+        put
+    };
+    let put = delete_target().await;
+    let (status, reply) = request(&app, Method::PUT, "/campaigns/patch", Some(put), true).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    observe(true).await;
+    let (status, saved) = patch(
+        &app,
+        "b",
+        json!({"expected_revision": 3, "title": "Updated"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let restored = &saved["campaign"]["nodes"][0];
+    assert_eq!(restored["status"], "blocked");
+    assert_eq!(restored["wait"], json!({"kind": "node", "ref": "b"}));
+    observe(false).await;
+    let mut put = delete_target().await;
+    put["nodes"][0]["status"] = json!("running");
+    let (status, reply) = request(&app, Method::PUT, "/campaigns/patch", Some(put), true).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
     pool.close().await;
     fixture.drop().await;
 }
