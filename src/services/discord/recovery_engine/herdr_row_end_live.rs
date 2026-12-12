@@ -1,12 +1,13 @@
-//! A live Herdr turn whose execution ended under it: its own source is read after the end, then
-//! one body-free notice settles the captured turn and wakes its reader. Every unclear read keeps it.
-
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_retired_pg;
+use crate::services::claude::herdr_turn::EndedTurn;
 use crate::services::discord::herdr_terminate::{TerminationResult, capture_turn, settle_captured};
 use crate::services::provider::CancelToken;
-use crate::services::provider::cancel_token_claude_interrupt::{HerdrInterruptState, herdr_turn};
+use crate::services::provider::cancel_token_claude_interrupt::{
+    HerdrInterruptState, HerdrTurnStart, herdr_turn,
+};
 use crate::services::provider::herdr_before_start::HerdrInputState;
+use crate::services::tui_o::shadow::capture::Fingerprint;
 
 /// This process's one Herdr state for the row's own turn, while no terminal kind or receipt owns it.
 pub(super) fn live_target(
@@ -69,14 +70,26 @@ pub(super) async fn end_live(
     #[cfg(any(test, feature = "test-support"))]
     super::row_end_hook_tests::hook("live_after_end").await;
     let (kind, held, actor) = (provider.clone(), state.clone(), turn.token.clone());
-    let read = tokio::task::spawn_blocking(move || read_ended(&kind, &held, &actor));
-    let read = read.await.ok().flatten();
-    match read {
-        Some(false) => {}
-        // Its own terminal is the reader's to admit: the native settlement owns the turn.
-        Some(true) => return None,
-        None => return source_unread(&state, &turn.token),
-    }
+    let owned = o_owns_output(&row)? && row.restart_mode.is_none();
+    let pinned = nonce.clone();
+    let read = tokio::task::spawn_blocking(move || {
+        let start = held.turn_start.get()?;
+        if start.execution_nonce != pinned {
+            return None;
+        }
+        let (end, stamp) = read_ended(&kind, start, &actor)?;
+        Some(match end {
+            EndedTurn::Terminal | EndedTurn::Mixed => None,
+            EndedTurn::NoTerminal if owned && stamp.len > start.offset => {
+                exit_notice(&kind, channel.get(), &held.owner.logical_key, start, &stamp)
+            }
+            EndedTurn::NoTerminal => Some(true),
+        })
+    });
+    let Some(notice) = read.await.ok().flatten() else {
+        return source_unread(&state, &turn.token);
+    };
+    let notice = notice?;
     if fresh_end {
         let retired = retire_confirmed(pool, &observation, &record).await;
         retired
@@ -95,7 +108,7 @@ pub(super) async fn end_live(
     };
     // The channel transition serializes delivery and recording across live ticks.
     let noticed = notices().contains(&notice_key);
-    if !noticed {
+    if notice && !noticed {
         // This marker owns no response anchor or delivery frontier.
         let placeholder = inflight::opt_message_id(row.current_msg_id);
         let outcome = relay_recovery_body_to_placeholder(
@@ -174,12 +187,11 @@ async fn execution_gone(
 /// source is unknown, unreadable, another file, or cut below the input.
 fn read_ended(
     provider: &ProviderKind,
-    state: &HerdrInterruptState,
+    start: &HerdrTurnStart,
     actor: &Arc<CancelToken>,
-) -> Option<bool> {
-    use crate::services::claude::herdr_turn::{EndedTurn, ended_turn};
+) -> Option<(EndedTurn, Fingerprint)> {
+    use crate::services::claude::herdr_turn::ended_turn;
     use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder as Codex;
-    let start = state.turn_start.get()?;
     let mut file = std::fs::File::open(&start.source).ok()?;
     let meta = file.metadata().ok()?;
     if start.file != Some((meta.dev(), meta.ino())) || meta.len() < start.offset {
@@ -189,7 +201,52 @@ fn read_ended(
         ProviderKind::Claude => ended_turn(&mut file, start.submitted_at?, meta.len()).ok(),
         _ => Codex::replay_ended_herdr_turn(&mut file, start.offset, meta.len(), actor),
     };
-    Some(read? == EndedTurn::Terminal)
+    Some((read?, Fingerprint::of(&meta).ok()?))
+}
+
+fn exit_notice(
+    provider: &ProviderKind,
+    channel: u64,
+    logical: &str,
+    start: &HerdrTurnStart,
+    stamp: &Fingerprint,
+) -> Option<bool> {
+    use super::super::{o_delivery_progress::physical_delivery, witness};
+    use crate::services::discord::inflight::removal::custody_notice::output_replay::Verdict;
+    use crate::services::tui_o::store::restart_end;
+    let root = crate::config::runtime_root()?;
+    let bound = witness::bound(provider, channel, logical).ok()??;
+    if bound.execution_nonce != start.execution_nonce {
+        return None;
+    }
+    let id = format!("exit-{}-{}", start.execution_nonce, start.offset);
+    let (end, bytes) = witness::prepare(bound, id).ok()??;
+    let source = &end.source;
+    if source.path != start.source
+        || (source.dev, source.ino) != start.file?
+        || end.open_after <= start.offset
+        || bytes.len() as u64 != stamp.len
+    {
+        return None;
+    }
+    let status = physical_delivery(&root, &end, &bytes, start.offset)?;
+    let previous = restart_end::read_durable(&root, channel)
+        .ok()?
+        .into_iter()
+        .find(|saved| saved.end_id == end.end_id);
+    if &Fingerprint::path(source).ok()? != stamp
+        || previous.as_ref().is_some_and(|saved| saved != &end)
+    {
+        return None;
+    }
+    match status {
+        Verdict::Posted => Some(previous.is_none()),
+        Verdict::Pending if previous.is_none() => {
+            restart_end::append(&root, &end).ok()?;
+            None
+        }
+        _ => None,
+    }
 }
 
 /// The first unread source after E is logged; a Codex one never published names that.

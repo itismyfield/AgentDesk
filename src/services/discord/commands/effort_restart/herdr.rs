@@ -200,7 +200,7 @@ async fn restart(
         ready: false,
         cut: Some(Cut {
             tmux: logical,
-            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
+            bind_nonce: bound.ok().flatten().map(|bound| bound.execution_nonce),
             herdr: Some(target.record.execution_nonce.clone()),
         }),
     };

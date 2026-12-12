@@ -1,6 +1,8 @@
 //! Read the TUI O delivery ledger for the transcript slice custody retained at boot.
 
 use super::{Notice, ProviderKind, Value};
+#[cfg(unix)]
+use crate::services::tui_o::shadow::UnitKey;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -87,7 +89,7 @@ impl Slice {
 }
 
 #[derive(PartialEq, Eq)]
-pub(super) enum Verdict {
+pub(in crate::services::discord) enum Verdict {
     Pending,
     Posted,
     Unsettled,
@@ -163,7 +165,7 @@ fn recently_preserved(notice: &Notice) -> bool {
 #[cfg(unix)]
 fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     use crate::services::discord::outbound::o_delivery_manifest::{self, Query};
-    use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
+    use crate::services::tui_o::store::delivery_evidence;
     use tokio::time::Instant;
 
     let (channel, path, file) = (slice.channel, slice.path.as_path(), slice.file);
@@ -215,42 +217,55 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     let Some(plan) = o_delivery_manifest::build_replay(query, cursor, version, deadline) else {
         return pending;
     };
-    let requested: Vec<_> = plan
+    let pieces = plan
         .pieces
         .iter()
-        .map(|p| (p.key.clone(), p.index))
+        .map(|p| (&p.key, p.index, p.payload.as_str(), p.thinking_label));
+    match proof(root, channel, pieces, deadline) {
+        Some(Verdict::Posted) if captured_through >= plan.range.1 => Verdict::Posted,
+        Some(Verdict::Unsettled) => Verdict::Unsettled,
+        _ => pending,
+    }
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) fn proof<'a>(
+    root: &std::path::Path,
+    channel: u64,
+    pieces: impl Iterator<Item = (&'a UnitKey, u32, &'a str, bool)> + Clone,
+    deadline: tokio::time::Instant,
+) -> Option<Verdict> {
+    use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
+    let requested: Vec<_> = pieces
+        .clone()
+        .map(|(key, index, ..)| (key.clone(), index))
         .collect();
-    let Some(ledger) = delivery_evidence::local(root, channel, &requested, deadline) else {
-        return pending;
-    };
+    let ledger = delivery_evidence::local(root, channel, &requested, deadline)?;
 
     let mut remaining = false;
-    for piece in &plan.pieces {
-        match ledger
-            .latest_piece(&piece.key, piece.index)
-            .map(|(_, record)| record)
-        {
+    for (key, index, payload, thinking_label) in pieces {
+        match ledger.latest_piece(key, index).map(|(_, record)| record) {
             Some(record)
                 if matches!(record.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
-                    && (record.payload == piece.payload
-                        || (piece.thinking_label
-                            && piece.payload.strip_prefix(
+                    && (record.payload == payload
+                        || (thinking_label
+                            && payload.strip_prefix(
                                 crate::services::tui_o::shadow::identity::THINKING_LABEL,
                             ) == Some(record.payload.as_str()))) => {}
             Some(record)
                 if matches!(record.outcome, Some(PieceOutcome::Rejected(_)))
                     && record.local_retry.is_none() =>
             {
-                return Verdict::Unsettled;
+                return Some(Verdict::Unsettled);
             }
             _ => remaining = true,
         }
     }
-    if !remaining && captured_through >= plan.range.1 {
-        Verdict::Posted
+    Some(if remaining {
+        Verdict::Pending
     } else {
-        pending
-    }
+        Verdict::Posted
+    })
 }
 
 #[cfg(unix)]

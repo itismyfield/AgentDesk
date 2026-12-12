@@ -1,11 +1,10 @@
 //! Physical ends are scoped to the old binding and applied between captured records.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Read;
 
 use sha2::{Digest, Sha256};
 
-use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
+use super::binding::{BindingEvent, BindingEvents};
 use super::deliver::ChannelWriter;
 use super::pieces::UnitDeriver;
 use super::rotation::Owe;
@@ -26,14 +25,6 @@ pub(crate) fn same_source(left: &SourceId, right: &SourceId) -> bool {
 }
 
 fn scope_matches(end: &RestartEnd, event: &BindingEvent, binding: &SourceBinding) -> bool {
-    let source = match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some(source),
-        _ => None,
-    };
     end.channel == binding.channel_id
         && end.provider == binding.provider
         && same_source(&end.source, &binding.source)
@@ -42,13 +33,15 @@ fn scope_matches(end: &RestartEnd, event: &BindingEvent, binding: &SourceBinding
         && event.seq == end.binding_seq
         && event.tmux_session == end.tmux_session
         && event.execution_nonce == end.execution_nonce
-        && source == Some(&end.source)
+        && super::rotation::bound_source(event) == Some(&end.source)
 }
+
+type Snapshot = (Fingerprint, Vec<u8>);
 
 #[derive(Clone, Debug)]
 pub struct VerifiedEnd {
     end: RestartEnd,
-    snapshot: Option<Fingerprint>,
+    snapshot: Option<Snapshot>,
     captured: bool,
 }
 
@@ -67,29 +60,33 @@ impl VerifiedEnd {
     }
 
     pub(crate) fn native_snapshot(&self) -> Option<&Fingerprint> {
-        self.snapshot.as_ref()
+        self.snapshot.as_ref().map(|(stamp, _)| stamp)
+    }
+
+    fn tail(&self) -> &[u8] {
+        self.snapshot.as_ref().map_or(&[], |(_, raw)| raw)
+    }
+
+    pub(crate) fn boundary(&self) -> u64 {
+        self.cutoff - self.tail().len() as u64
     }
 
     pub(crate) fn native_current(&self, source: &SourceId) -> bool {
-        self.snapshot
-            .as_ref()
+        self.native_snapshot()
             .is_some_and(|snapshot| Fingerprint::path(source).as_ref().ok() == Some(snapshot))
     }
 
     pub(crate) fn accepts_prefix(&self, prefix: Option<&Sha256>, source: &SourceId) -> bool {
         match prefix {
-            Some(hash) => hex::encode(hash.clone().finalize()) == self.prefix_hash,
-            None => {
-                self.captured
-                    || self.snapshot.as_ref().is_some_and(|snapshot| {
-                        Fingerprint::path(source).as_ref().ok() == Some(snapshot)
-                    })
+            Some(hash) => {
+                hex::encode(hash.clone().chain_update(self.tail()).finalize()) == self.prefix_hash
             }
+            None => self.captured || self.native_current(source),
         }
     }
 }
 
-fn prefix_matches(end: &RestartEnd) -> Result<Option<Fingerprint>, String> {
+fn prefix_matches(end: &RestartEnd) -> Result<Option<Snapshot>, String> {
     for _ in 0..2 {
         let file = match std::fs::File::open(&end.source.path) {
             Ok(file) => file,
@@ -103,9 +100,7 @@ fn prefix_matches(end: &RestartEnd) -> Result<Option<Fingerprint>, String> {
             return Ok(None);
         }
         let snapshot = Fingerprint::of(&before).map_err(|error| error.to_string())?;
-        let mut hash = Sha256::new();
-        let read = std::io::copy(&mut file.take(end.cutoff), &mut hash)
-            .map_err(|error| error.to_string())?;
+        let (hash, tail) = restart_end::prefix(&file, end.cutoff)?;
         #[cfg(test)]
         AFTER_HASH.with_borrow_mut(|hook| {
             if let Some(hook) = hook.take() {
@@ -120,14 +115,14 @@ fn prefix_matches(end: &RestartEnd) -> Result<Option<Fingerprint>, String> {
         {
             return Err("restart prefix changed while being verified".into());
         }
-        if read != end.cutoff || hex::encode(hash.finalize()) != end.prefix_hash {
+        if hash != end.prefix_hash {
             return Ok(None);
         }
         // A growth observation needs a fresh read before it can replace the verified snapshot.
         if after.len != snapshot.len {
             continue;
         }
-        return Ok(Some(after));
+        return Ok(Some((after, tail)));
     }
     Err("restart prefix changed while being verified".into())
 }
@@ -136,7 +131,7 @@ fn rejected(end: &RestartEnd, reason: impl std::fmt::Display) {
     tracing::warn!(end_id = %end.end_id, reason = %reason, "restart end not applied");
 }
 
-fn checked_snapshot(end: &RestartEnd) -> Option<Fingerprint> {
+fn checked_snapshot(end: &RestartEnd) -> Option<Snapshot> {
     for _ in 0..2 {
         match prefix_matches(end) {
             Ok(snapshot) => {
@@ -217,6 +212,7 @@ pub(super) struct Ended {
     pub source: SourceId,
     pub record: CapturedRecord,
     pub release: BTreeSet<UnitKey>,
+    pub tail: Option<CapturedRecord>,
 }
 
 #[derive(Default)]
@@ -244,18 +240,30 @@ impl Projection {
         let end = self.ends.iter().find(|end| {
             !self.applied.contains(&end.end_id)
                 && same_source(&end.source, source)
-                && end.cutoff == through
+                && end.boundary() == through
                 && end.accepts_prefix(window.prefix.as_ref(), source)
                 && window
                     .last
                     .as_ref()
-                    .is_some_and(|record| record.end == end.cutoff)
+                    .is_some_and(|record| record.end == through)
                 && window.open_after == Some(end.open_after)
                 && window.native_id == end.native_turn_id
         })?;
         let record = window.last.clone()?;
         self.applied.insert(end.end_id.clone());
-        let keys = std::mem::take(&mut window.keys);
+        let mut keys = std::mem::take(&mut window.keys);
+        if let Ok(value) = serde_json::from_slice(end.tail()) {
+            for fact in classify(end.provider, &value) {
+                if let RecordFact::Announced(native_key, kind) = fact {
+                    keys.insert(UnitKey {
+                        channel_id: end.channel,
+                        provider: end.provider,
+                        native_key,
+                        kind,
+                    });
+                }
+            }
+        }
         window.tracker = TurnTracker::starting_at(0);
         window.open_after = None;
         window.native_id = None;
@@ -269,6 +277,11 @@ impl Projection {
             source: source.clone(),
             record,
             release,
+            tail: (!end.tail().is_empty()).then(|| CapturedRecord {
+                start: through,
+                end: end.cutoff,
+                line: end.tail().to_vec(),
+            }),
         })
     }
 

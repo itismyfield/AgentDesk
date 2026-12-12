@@ -1,7 +1,7 @@
 //! Seal and turn bookkeeping: a unit seals once and stays immutable, and Idle observations
 //! close the open native turn of one source.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use super::identity::RecordFact;
 use super::unit_plan::UnitPlan;
@@ -20,7 +20,7 @@ pub enum SealOutcome {
 #[derive(Debug, Default)]
 pub struct SealRegistry {
     sealed: HashMap<UnitKey, UnitPlan>,
-    announced: BTreeSet<UnitKey>,
+    announced: BTreeMap<UnitKey, Option<String>>,
 }
 
 impl SealRegistry {
@@ -38,9 +38,9 @@ impl SealRegistry {
         })
     }
 
-    pub fn announce(&mut self, key: UnitKey) {
+    pub fn announce(&mut self, key: UnitKey, body: Option<String>) {
         if !self.sealed.contains_key(&key) {
-            self.announced.insert(key);
+            self.announced.insert(key, body);
         }
     }
 
@@ -61,16 +61,16 @@ impl SealRegistry {
     }
 
     pub fn knows(&self, key: &UnitKey) -> bool {
-        self.sealed.contains_key(key) || self.announced.contains(key)
+        self.sealed.contains_key(key) || self.announced.contains_key(key)
     }
 
     /// Announced units whose sealing record has not been captured yet.
     pub fn unsealed(&self) -> Vec<UnitKey> {
-        self.announced.iter().cloned().collect()
+        self.announced.keys().cloned().collect()
     }
 
-    pub(crate) fn end_announced(&mut self, keys: &BTreeSet<UnitKey>) {
-        self.announced.retain(|key| !keys.contains(key));
+    pub(crate) fn end_announced(&mut self, key: &UnitKey) -> Option<String> {
+        self.announced.remove(key).flatten()
     }
 }
 

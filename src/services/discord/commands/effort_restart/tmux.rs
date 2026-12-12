@@ -205,7 +205,7 @@ fn prepared(
     (operation, native_session, episode): (&str, &str, &str),
 ) -> Request {
     let bound = witness::bound(provider, channel.get(), tmux);
-    let bind_nonce = bound.ok().flatten().map(|bound| bound.nonce().to_string());
+    let bind_nonce = bound.ok().flatten().map(|bound| bound.execution_nonce);
     Request {
         operation: operation.into(),
         native_session: native_session.into(),

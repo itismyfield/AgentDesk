@@ -70,3 +70,63 @@ fn same_source(left: &Path, right: &Path) -> bool {
             (Ok(left), Ok(right)) if left == right
         )
 }
+
+#[cfg(unix)]
+pub(super) fn physical_delivery(
+    root: &Path,
+    end: &crate::services::tui_o::store::restart_end::RestartEnd,
+    bytes: &[u8],
+    mut offset: u64,
+) -> Option<crate::services::discord::inflight::removal::custody_notice::output_replay::Verdict> {
+    use super::super::inflight::removal::custody_notice::output_replay::{Verdict, proof};
+    use crate::services::tui_o::shadow::{CapturedRecord, IDENTITY_VERSION, UnitKind};
+    use crate::services::tui_o::store::delivery_evidence::source_for_turn;
+    use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
+    use crate::services::tui_o::writer::reply_anchor::ReplyRef;
+    use sha2::{Digest, Sha256};
+    let (channel, source) = (end.channel, &end.source);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+    let (cursor, version) = source_for_turn(
+        root,
+        channel,
+        &source.path,
+        (source.dev, source.ino),
+        (offset, end.cutoff),
+        Some(IDENTITY_VERSION),
+        deadline,
+    )?;
+    let captured = bytes.get(..cursor.captured_through as usize)?;
+    if cursor.retired || hex::encode(Sha256::digest(captured)) != cursor.prefix_hash {
+        return None;
+    }
+    let mut deriver = UnitDeriver::new(channel, end.provider);
+    let mut work = Vec::new();
+    let turn = bytes.get(offset as usize..end.cutoff as usize)?;
+    for line in turn.split_inclusive(|b| *b == b'\n') {
+        let start = offset;
+        offset += line.len() as u64;
+        let record = CapturedRecord {
+            start,
+            end: offset,
+            line: line.strip_suffix(b"\n").unwrap_or(line).to_vec(),
+        };
+        work.extend(deriver.derive_with_version(&record, version));
+    }
+    work.extend(deriver.finish_unsealed());
+    if work.iter().any(|w| matches!(w, Derived::Blocked { .. })) {
+        return None;
+    }
+    let pieces = work.iter().filter_map(|w| match w {
+        Derived::Piece(p) if p.unit_key.kind == UnitKind::Body => Some((
+            &p.unit_key,
+            p.index,
+            p.payload.as_str(),
+            matches!(p.reply, Some(ReplyRef::Thinking(_, true))),
+        )),
+        _ => None,
+    });
+    if pieces.clone().next().is_none() {
+        return Some(Verdict::Posted);
+    }
+    proof(root, channel, pieces, deadline)
+}

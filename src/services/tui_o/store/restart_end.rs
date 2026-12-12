@@ -194,30 +194,51 @@ pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<RestartEnd>, String
     Ok(witnesses)
 }
 
+pub(crate) fn prefix(file: &fs::File, cutoff: u64) -> Result<(String, Vec<u8>), String> {
+    use std::io::{BufRead, BufReader};
+    let mut reader = BufReader::new(file.take(cutoff));
+    let mut hash = Sha256::new();
+    let mut line = Vec::new();
+    while reader
+        .read_until(b'\n', &mut line)
+        .map_err(|e| e.to_string())?
+        != 0
+    {
+        hash.update(&line);
+        if !line.ends_with(b"\n") {
+            serde_json::from_slice::<serde_json::Value>(&line).map_err(|e| e.to_string())?;
+            break;
+        }
+        line.clear();
+    }
+    if reader.get_ref().limit() != 0 {
+        return Err("short restart prefix".into());
+    }
+    line.shrink_to_fit();
+    Ok((hex::encode(hash.finalize()), line))
+}
+
 fn verify_source_eof(witness: &RestartEnd) -> Result<(), String> {
     use crate::services::tui_o::shadow::capture::Fingerprint;
-    use std::io::{Seek, SeekFrom};
-
     let mut file = fs::File::open(&witness.source.path).map_err(|error| error.to_string())?;
     let before = Fingerprint::of(&file.metadata().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
-    if (before.dev, before.ino) != (witness.source.dev, witness.source.ino)
-        || before.len != witness.cutoff
-    {
-        return Err("restart end source or EOF differs".into());
-    }
-    let mut hash = Sha256::new();
-    io::copy(&mut (&mut file).take(witness.cutoff), &mut hash)
-        .map_err(|error| error.to_string())?;
-    file.seek(SeekFrom::Start(witness.cutoff - 1))
-        .map_err(|error| error.to_string())?;
-    let mut last = [0];
-    file.read_exact(&mut last)
-        .map_err(|error| error.to_string())?;
+    let (hash, raw) = prefix(&file, witness.cutoff)?;
+    let mut extra = Vec::new();
+    let limit = crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES as u64;
+    (&mut file)
+        .take(limit + 1)
+        .read_to_end(&mut extra)
+        .map_err(|e| e.to_string())?;
     let after = Fingerprint::of(&file.metadata().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
-    if last != [b'\n']
-        || hex::encode(hash.finalize()) != witness.prefix_hash
+    if (before.dev, before.ino) != (witness.source.dev, witness.source.ino)
+        || extra.len() as u64 > limit
+        || hash != witness.prefix_hash
+        || (!extra.is_empty()
+            && (!raw.is_empty()
+                || extra.contains(&b'\n')
+                || serde_json::from_slice::<serde_json::Value>(&extra).is_ok()))
         || before != after
         || Fingerprint::path(&witness.source).map_err(|(_, error)| error)? != before
     {

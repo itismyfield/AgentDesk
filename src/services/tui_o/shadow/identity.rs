@@ -331,10 +331,11 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
     })
 }
 
-fn codex_text(item: &Value) -> Option<String> {
+pub(crate) fn codex_text(item: &Value) -> Option<String> {
     let parts = item.get("content")?.as_array()?;
     let texts = parts.iter().map(|part| match str_at(part, "type") {
         Some("output_text" | "input_text" | "text") => str_at(part, "text"),
+        Some("Text") if item["type"] == "AgentMessage" => str_at(part, "text"),
         _ => None,
     });
     texts

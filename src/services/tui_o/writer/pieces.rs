@@ -249,12 +249,17 @@ impl UnitDeriver {
             self.user_uploads = UserUploads::default();
         }
         self.classifier_prompts.remove(&Some(ended.source.clone()));
-        self.seals.end_announced(&ended.release);
-        let mut out = self
-            .cards
-            .as_mut()
-            .map(|cards| cards.end_keys(&ended.release))
-            .unwrap_or_default();
+        let mut out = ended
+            .tail
+            .as_ref()
+            .map_or_else(Vec::new, |tail| self.derive(tail));
+        out.extend(self.finish_announced(ended.release.iter().cloned()));
+        out.extend(
+            self.cards
+                .as_mut()
+                .map(|cards| cards.end_keys(&ended.release))
+                .unwrap_or_default(),
+        );
         if let Some(summary) = &mut self.summary {
             summary.physical_end(&ended.source.path);
         }
@@ -266,6 +271,27 @@ impl UnitDeriver {
             }
         }
         out
+    }
+
+    fn finish_announced(&mut self, keys: impl Iterator<Item = UnitKey>) -> Vec<Derived> {
+        let mut out = Vec::new();
+        for key in keys {
+            if let Some(body) = self.seals.end_announced(&key) {
+                out.extend(self.unit(
+                    key,
+                    UnitContent::Payload(body),
+                    None,
+                    None,
+                    crate::services::tui_o::shadow::IDENTITY_VERSION,
+                    None,
+                ));
+            }
+        }
+        out
+    }
+
+    pub fn finish_unsealed(&mut self) -> Vec<Derived> {
+        self.finish_announced(self.seals.unsealed().into_iter())
     }
 
     /// Units in record order; a repeated key with the same plan (a fork copy) yields nothing.
@@ -371,12 +397,18 @@ impl UnitDeriver {
                         continue;
                     }
                     let (channel_id, provider) = (self.channel, self.provider);
-                    self.seals.announce(UnitKey {
-                        channel_id,
-                        provider,
-                        native_key,
-                        kind,
-                    });
+                    let item = &value["payload"]["item"];
+                    let body = crate::services::tui_o::shadow::identity::codex_text(item)
+                        .or_else(|| item["text"].as_str().map(str::to_owned));
+                    self.seals.announce(
+                        UnitKey {
+                            channel_id,
+                            provider,
+                            native_key,
+                            kind,
+                        },
+                        body,
+                    );
                 }
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)

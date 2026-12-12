@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 mod delivery;
 mod input_evidence;
-mod output_replay;
+pub(in crate::services::discord) mod output_replay;
 pub mod retention;
 pub use delivery::fence_custody_notice;
 

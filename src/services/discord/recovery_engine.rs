@@ -134,6 +134,8 @@ pub mod o_delivery_progress;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/turn_mode_restart_tests.rs"]
 mod turn_mode_restart_tests;
+#[cfg(unix)]
+pub mod witness;
 // Unix only, like the `execution_identity` comparison it calls.
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_attach.rs"]

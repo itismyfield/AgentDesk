@@ -331,7 +331,7 @@ impl InputFacts {
                 end.channel == self.binding.channel_id
                     && end.provider == self.binding.provider
                     && end.source == self.binding.source
-                    && end.cutoff == boundary
+                    && end.boundary() == boundary
                     && Some(end.open_after) == self.open_after
                     && end.open_after <= end.cutoff
                     && end.native_turn_id.as_ref() == native_turn_id
