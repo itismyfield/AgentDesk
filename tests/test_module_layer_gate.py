@@ -52,7 +52,9 @@ class Repo:
 
     def git(self, *args):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_"))}
-        result = subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, env=env)
+        result = subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, env=env)
         if result.returncode:
             raise AssertionError(result.stderr)
         return result.stdout.strip()
@@ -80,14 +82,10 @@ class GateFixture(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         repo = Repo(Path(temporary.name))
         repo.git("init", "-q", "-b", "work")
-        repo.git("config", "user.name", "Fixture")
-        repo.git("config", "user.email", "fixture@example.invalid")
-        repo.git("config", "commit.gpgsign", "false")
         repo.put("Cargo.toml", '[package]\nname="fixture"\nversion="0.1.0"\nedition="2024"\n')
         repo.put("src/lib.rs", source(lower_body, extra))
         repo.put("scripts/audit_maintainability/layers.toml", layers)
-        repo.commit("main")
-        repo.main()
+        repo.main(repo.commit("main"))
         return repo
 
     def run_gate(self, repo, env=None):
@@ -112,7 +110,12 @@ class GateFixture(unittest.TestCase):
 
 class IncreaseAndDecrease(GateFixture):
     def test_new_reverse_debt_blocks(self):
-        repo = self.repo()
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            repo = self.repo()
+        commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
+        self.assertLessEqual(len(commands), 5)
+        self.assertFalse(any("config" in command for command in commands))
+        self.assertEqual(repo.git("rev-parse", "origin/main"), repo.git("rev-parse", "HEAD"))
         repo.put("src/lib.rs", source("crate::upper::hit(); crate::spare::hit();"))
         repo.commit("candidate")
         result = self.run_gate(repo)
