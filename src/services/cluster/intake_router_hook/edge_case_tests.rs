@@ -8,6 +8,72 @@ use crate::services::cluster::execution_requirements::tests::ready_node;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[test]
+fn open_route_precheck_preserves_the_fence_in_enforce_and_observe() {
+    use IntakeRoutingMode::{Enforce, Observe};
+    use ResolvedSessionOwner::{LiveForeign, LiveLocal, NoOwner};
+
+    for (mode, resolved_owner, age) in [
+        (Enforce, LiveLocal, Some(17_u32)),
+        (Enforce, NoOwner, None),
+        (Observe, LiveForeign, Some(17)),
+        (Observe, NoOwner, None),
+    ] {
+        let row = |message: &str| {
+            Ok(Some((
+                41,
+                "worker".to_owned(),
+                message.to_owned(),
+                IntakeOutboxStatus::Claimed,
+                age.map(i64::from),
+            )))
+        };
+        let reason = IntakeBlockedReason::RoutingDependencyFailed {
+            detail: format!("open route lookup: {}", sqlx::Error::RowNotFound),
+        };
+        for (lookup, enforced, observed) in [
+            (
+                row("current"),
+                Some(IntakeRouterDecision::SkippedDuplicate { resolved_owner }),
+                Some(ObservedIntakeOutcome::WouldSkipDuplicate { resolved_owner }),
+            ),
+            (
+                row("earlier"),
+                Some(IntakeRouterDecision::DeferredOpenRoute {
+                    target_instance_id: "worker".to_owned(),
+                    open_route_id: Some(41),
+                    open_route_status: Some(IntakeOutboxStatus::Claimed),
+                    open_route_age_secs: age.map(u64::from),
+                    resolved_owner,
+                }),
+                Some(ObservedIntakeOutcome::WouldDeferOpenRoute {
+                    target_instance_id: "worker".to_owned(),
+                    resolved_owner,
+                }),
+            ),
+            (Ok(None), None, None),
+            (
+                Err(sqlx::Error::RowNotFound),
+                Some(IntakeRouterDecision::Blocked {
+                    reason: reason.clone(),
+                }),
+                Some(ObservedIntakeOutcome::WouldBlock { reason }),
+            ),
+        ] {
+            let expected = if mode == Observe {
+                observed.map(|outcome| IntakeRouterDecision::Observed { outcome })
+            } else {
+                enforced
+            };
+            assert_eq!(
+                model::open_route_precheck(lookup, "current", resolved_owner, mode),
+                expected,
+                "{mode:?}"
+            );
+        }
+    }
+}
+
 fn capabilities(id: &str, os: &str) -> Value {
     let mut caps = ready_node(id, os)["capabilities"].clone();
     caps["execution_capacity"] = json!({"version":1,"slots":1});

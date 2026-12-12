@@ -206,3 +206,30 @@ pub(super) fn build_payload_for_insert(
         agent_id: agent_id.to_string(),
     }
 }
+
+type OpenRouteLookupRow = (i64, String, String, IntakeOutboxStatus, Option<i64>);
+
+pub(super) fn open_route_precheck(
+    lookup: Result<Option<OpenRouteLookupRow>, sqlx::Error>,
+    user_msg_id: &str,
+    resolved_owner: ResolvedSessionOwner,
+    mode: IntakeRoutingMode,
+) -> Option<IntakeRouterDecision> {
+    let decision = match lookup {
+        Ok(None) => return None,
+        Ok(Some((_, _, existing, _, _))) if existing == user_msg_id => {
+            IntakeRouterDecision::SkippedDuplicate { resolved_owner }
+        }
+        Ok(Some((id, target_instance_id, _, status, age))) => {
+            IntakeRouterDecision::DeferredOpenRoute {
+                target_instance_id,
+                open_route_id: Some(id),
+                open_route_status: Some(status),
+                open_route_age_secs: age.map(|secs| secs as u64),
+                resolved_owner,
+            }
+        }
+        Err(error) => super::required_block(format!("open route lookup: {error}")),
+    };
+    Some(super::apply_observe_mode(mode, decision))
+}

@@ -47,7 +47,7 @@ pub use super::intake_routing_config::{
 
 mod model;
 mod placement;
-use model::build_payload_for_insert;
+use model::{build_payload_for_insert, open_route_precheck};
 pub use model::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis,
     ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner, TransientIntake,
@@ -271,42 +271,9 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
             unreachable!("owner fail-safe outcomes return before the open-route fence")
         }
     };
-    match existing_open_route(pool, ctx.channel_id).await {
-        Ok(Some((_, _, existing_user_msg_id, _, _))) if existing_user_msg_id == ctx.user_msg_id => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::SkippedDuplicate { resolved_owner },
-            );
-        }
-        Ok(Some((
-            open_route_id,
-            target_instance_id,
-            _,
-            open_route_status,
-            open_route_age_secs,
-        ))) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::DeferredOpenRoute {
-                    target_instance_id,
-                    open_route_id: Some(open_route_id),
-                    open_route_status: Some(open_route_status),
-                    open_route_age_secs: open_route_age_secs.map(|age| age as u64),
-                    resolved_owner,
-                },
-            );
-        }
-        Ok(None) => {}
-        Err(error) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::Blocked {
-                    reason: IntakeBlockedReason::RoutingDependencyFailed {
-                        detail: format!("open route lookup: {error}"),
-                    },
-                },
-            );
-        }
+    let route = existing_open_route(pool, ctx.channel_id).await;
+    if let Some(decision) = open_route_precheck(route, ctx.user_msg_id, resolved_owner, ctx.mode) {
+        return decision;
     }
 
     match owner {
@@ -580,36 +547,9 @@ async fn route_to_instance(
         | ObserveTargetKind::AgentDefault
         | ObserveTargetKind::PreferredLabels => ResolvedSessionOwner::NoOwner,
     };
-    match existing_open_route(pool, ctx.channel_id).await {
-        Ok(Some((_, _, existing_user_msg_id, _, _))) if existing_user_msg_id == ctx.user_msg_id => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::SkippedDuplicate { resolved_owner },
-            );
-        }
-        Ok(Some((open_route_id, existing_target, _, open_route_status, open_route_age_secs))) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::DeferredOpenRoute {
-                    target_instance_id: existing_target,
-                    open_route_id: Some(open_route_id),
-                    open_route_status: Some(open_route_status),
-                    open_route_age_secs: open_route_age_secs.map(|age| age as u64),
-                    resolved_owner,
-                },
-            );
-        }
-        Ok(None) => {}
-        Err(error) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::Blocked {
-                    reason: IntakeBlockedReason::RoutingDependencyFailed {
-                        detail: format!("open route lookup: {error}"),
-                    },
-                },
-            );
-        }
+    let route = existing_open_route(pool, ctx.channel_id).await;
+    if let Some(decision) = open_route_precheck(route, ctx.user_msg_id, resolved_owner, ctx.mode) {
+        return decision;
     }
 
     // Recheck immediately before creating work, including explicit overrides
