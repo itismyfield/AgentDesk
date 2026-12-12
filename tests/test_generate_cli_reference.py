@@ -1,7 +1,9 @@
+from collections import Counter
 from pathlib import Path
 import re
 import sys
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -40,7 +42,16 @@ class AttributeParsingTests(unittest.TestCase):
 class RepositoryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.rendered, cls.commands = gen.generate()
+        cls.reads: Counter[Path] = Counter()
+        read_text = Path.read_text
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            if sys._getframe(1).f_globals.get("__name__") == gen.__name__:
+                cls.reads[path] += 1
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counting_read_text):
+            cls.rendered, cls.commands = gen.generate()
         cls.flat = gen.flatten(cls.commands)
 
     def test_top_level_commands_match_clap_snapshot_test(self) -> None:
@@ -80,6 +91,7 @@ class RepositoryTests(unittest.TestCase):
         # `help = crate::...::SEND_TARGET_CONTRACT` resolves to the const text.
         self.assertIn("Target must be channel:<id>", self.rendered)
         self.assertNotIn("SEND_TARGET_CONTRACT", self.rendered)
+        self.assertEqual(self.reads[REPO_ROOT / "src" / "cli" / "args" / "command_args.rs"], 1)
 
 
 if __name__ == "__main__":

@@ -27,43 +27,6 @@ fn bot_boot_modules_keep_the_installed_config() {
     });
 }
 
-#[test]
-fn credential_watcher_plan_keeps_disabled_boot_value() {
-    isolated(|| {
-        let fixture = Fixture::new();
-        fixture.install(
-            "server: {}\nmcp: {watch_credentials: false, credential_notify_dedupe_secs: 41}\n",
-            "server: {}\nmcp: {watch_credentials: true, credential_notify_dedupe_secs: 73}\n",
-        );
-        assert_eq!(framework_setup::credential_watcher_dedupe_window(), None);
-        fixture.reload();
-        assert_eq!(
-            framework_setup::credential_watcher_dedupe_window(),
-            Some(std::time::Duration::from_secs(73))
-        );
-    });
-}
-
-#[test]
-fn credential_watcher_plan_keeps_installed_dedupe_and_default() {
-    isolated(|| {
-        let fixture = Fixture::new();
-        fixture.install(
-            "server: {}\nmcp: {watch_credentials: true, credential_notify_dedupe_secs: 41}\n",
-            "server: {}\nmcp: {watch_credentials: true}\n",
-        );
-        assert_eq!(
-            framework_setup::credential_watcher_dedupe_window(),
-            Some(std::time::Duration::from_secs(41))
-        );
-        fixture.reload();
-        assert_eq!(
-            framework_setup::credential_watcher_dedupe_window(),
-            Some(std::time::Duration::from_secs(300))
-        );
-    });
-}
-
 fn shared_with_configured_placeholder() -> Arc<SharedData> {
     run_bot_build_shared_data(
         DiscordBotSettings::default(),

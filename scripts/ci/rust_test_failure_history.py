@@ -68,7 +68,8 @@ class GitHub:
         key = hashlib.sha256(f"{url}\n{snapshot}".encode()).hexdigest()
         path = self.cache / f"{key}.gz"
         try:
-            contents = gzip.decompress(path.read_bytes())
+            with gzip.open(path, "rb") as compressed:
+                contents = compressed.read()
         except (FileNotFoundError, EOFError, OSError):
             pass
         else:

@@ -122,6 +122,29 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(message, result.stdout + result.stderr)
 
+    def test_non_pr_ci_reads_each_input_once_and_checks_worktree(self):
+        repo = self.repo
+        directory = RELOCATIONS.removesuffix(".txt")
+        record = f"{directory}/{hashlib.sha256(b'crate old::test').hexdigest()}.txt"
+        repo.write(record, "crate src/old.rs old::test crate src/new.rs new::test\n")
+        head = repo.commit("add relocation")
+        trace = repo.root / ".git" / "trace.jsonl"
+        env = {**os.environ, "GFP_EVENT_NAME": "push"}
+        command = [sys.executable, str(GUARD), "--ci", "--repo", str(repo.root)]
+        result = subprocess.run(command, env={**env, "GIT_TRACE2_EVENT": str(trace)},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [event["argv"] for event in map(json.loads, trace.read_text().splitlines())
+                 if event["event"] == "start"]
+        self.assertCountEqual([args[-1] for args in calls if "show" in args],
+                              [f"{head}:{path}" for path in (*FILES, record)])
+        self.assertEqual([args[-3] for args in calls if "ls-tree" in args and args[-1] == f"{directory}/"], [head])
+
+        repo.write(REASONS, SEED[REASONS].replace("agentdesk a::test | removed | original\n", ""))
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"FAIL {REASONS}: missing keys", result.stderr)
+
     def test_delete_modify_resurrection(self):
         self.repo.merge(fixture_state("ours"), fixture_state("theirs"))
         self.assertEqual(self.repo.merged.returncode, 0)
@@ -140,6 +163,30 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertEqual(self.repo.merged.returncode, 0)
         (self.repo.root / path).unlink()
         self.assert_rejected("missing keys")
+
+    def test_expectations_batch_per_ref_preserves_merge_and_missing_rows(self):
+        repo = self.repo
+        directory = "docs/statecharts/expected"
+        repo.write(f"{directory}/A.tsv", "# 설명\r\nA.cfg\tA\t-\r\n")
+        repo.write(f"{directory}/nested/B.tsv", "B.cfg\tB\t-")
+        repo.base = repo.commit("two expectation files")
+        path = f"{directory}/D.tsv"
+        repo.merge({f"{directory}/C.tsv": "C.cfg\tC\t-\n"}, {path: "D.cfg\tD\t-\nE.cfg\tE\t-\n"})
+        self.assertEqual(repo.merged.returncode, 0, repo.merged.stderr)
+
+        trace = repo.root / ".git" / "trace.jsonl"
+        with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+            result = repo.guard("--result", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        repo.write(path, "E.cfg\tE\t-\n")
+        missing = repo.guard()
+        self.assertEqual(missing.returncode, 1, missing.stderr)
+        self.assertIn(f"{directory}: missing keys=['D.cfg']", missing.stderr)
+
+        calls = [event["argv"] for event in map(json.loads, trace.read_text().splitlines())
+                 if event["event"] == "start"]
+        self.assertEqual([args[-1] for args in calls if "show" in args and f":{directory}/" in args[-1]], [])
+        self.assertEqual(sum("cat-file" in args and "--batch" in args for args in calls), 4)
 
     def test_duplicate_wait_allowlist_row(self):
         wait = "scripts/ci/test_wait_allowlist.txt"

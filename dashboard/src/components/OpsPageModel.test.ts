@@ -46,11 +46,15 @@ describe("public-only health", () => {
       {
         status: "degraded",
         watcher_count: 2,
-        providers: [
-          { name: "claude", connected: false, active_turns: 0 },
-          { name: "codex", connected: false, active_turns: 0 },
-          { name: "gemini", connected: false, active_turns: 0 },
-        ],
+        providers: ["claude", "codex", "gemini"].map((name) => ({
+          name,
+          connected: false,
+          active_turns: 0,
+          queue_depth: 0,
+          sessions: 0,
+          restart_pending: false,
+          last_turn_at: null,
+        })),
       },
       true,
     );
