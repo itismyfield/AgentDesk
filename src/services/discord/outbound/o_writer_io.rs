@@ -55,21 +55,6 @@ impl GatewayPort {
         }
     }
 
-    fn prepare_post_origin(
-        &self,
-        channel: u64,
-        content: String,
-        origin: Option<
-            crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
-        >,
-    ) -> impl Future<
-        Output = Result<impl Future<Output = PostOutcome> + Send + 'static + use<>, String>,
-    > + Send
-    + 'static {
-        let request = self.post(channel, content.clone());
-        owner_guarded(self.owner.clone(), channel, content, origin, request)
-    }
-
     pub fn with_owner_scope(
         mut self,
         scope: crate::services::cluster::intake_router_hook::owner_record::output::Scope,
@@ -279,7 +264,14 @@ impl DiscordPort for GatewayPort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
-        dispatch_guarded(self.prepare_post_origin(channel, content, origin))
+        let request = self.post(channel, content.clone());
+        dispatch_guarded(owner_guarded(
+            self.owner.clone(),
+            channel,
+            content,
+            origin,
+            request,
+        ))
     }
 
     fn post_origin_reply(

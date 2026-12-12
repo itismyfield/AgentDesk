@@ -56,9 +56,15 @@ impl Transport for GatewayPort {
             reply_to: None,
             ..self.clone()
         };
-        let post = port
-            .prepare_post_origin(channel, piece.payload.clone(), piece.output_origin.clone())
-            .await?;
+        let payload = piece.payload.clone();
+        let post = super::owner_guarded(
+            self.owner.clone(),
+            channel,
+            piece.payload.clone(),
+            piece.output_origin.clone(),
+            async move { super::DiscordPort::post(&port, channel, payload).await },
+        )
+        .await?;
         Ok(async move {
             match post.await {
                 PostOutcome::Created(message) => {
