@@ -334,15 +334,20 @@ async fn returned_connection_disposition_pg() {
     db.drop().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn migrate_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+async fn lock_migrations_table(db: &TestPostgresDb) -> PgConnection {
     let mut holder = PgConnection::connect(&db.database_url).await.unwrap();
     sqlx::raw_sql("BEGIN; LOCK TABLE _sqlx_migrations IN ACCESS EXCLUSIVE MODE")
         .execute(&mut holder)
         .await
         .unwrap();
+    holder
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migrate_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let holder = lock_migrations_table(&db).await;
     let error = crate::test_support::wait::await_within(
         migrate(&pool),
         crate::test_support::wait::WAIT_CAP,
@@ -359,6 +364,22 @@ async fn migrate_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
         lock_timeout, "0",
         "migration session settings leaked into the pool"
     );
+    holder.close().await.unwrap();
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn migration_status_fails_with_lock_timeout_behind_exclusive_table_lock_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let holder = lock_migrations_table(&db).await;
+    let error =
+        crate::test_support::wait::await_within(migration_status(&pool), Duration::from_secs(15))
+            .await
+            .expect_err("migration status must give up behind a held table lock");
+    assert!(error.starts_with("query _sqlx_migrations: "), "{error}");
+    assert!(error.contains("lock timeout"), "{error}");
     holder.close().await.unwrap();
     pool.close().await;
     db.drop().await;
