@@ -396,6 +396,32 @@ pub async fn stage_held(
     Ok(outcome)
 }
 
+async fn activate_held_row(
+    tx: &mut Transaction<'_, Postgres>,
+    outbox_id: i64,
+    coordinate: &CircuitCoordinate,
+) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query(
+        "UPDATE message_outbox SET status='pending' WHERE id=$1 AND status='held'
+           AND circuit_provider=$2 AND circuit_channel_id=$3 AND circuit_episode_key=$4
+           AND circuit_baseline_relay_offset=$5 AND circuit_open_generation=$6
+           AND circuit_authority_epoch=$7 AND circuit_owner_instance_id=$8
+           AND circuit_owner_generation=$9",
+    )
+    .bind(outbox_id)
+    .bind(&coordinate.provider)
+    .bind(&coordinate.channel_id)
+    .bind(&coordinate.episode_key)
+    .bind(coordinate.baseline_relay_offset)
+    .bind(coordinate.open_generation)
+    .bind(coordinate.authority_epoch)
+    .bind(&coordinate.owner_instance_id)
+    .bind(coordinate.owner_generation)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected())
+}
+
 #[allow(dead_code)]
 pub async fn activate_fenced(
     pool: &PgPool,
@@ -412,25 +438,7 @@ pub async fn activate_fenced(
         tx.rollback().await?;
         return Ok(CircuitActivation::Stale);
     }
-    let changed = sqlx::query(
-        "UPDATE message_outbox SET status='pending' WHERE id=$1 AND status='held'
-           AND circuit_provider=$2 AND circuit_channel_id=$3 AND circuit_episode_key=$4
-           AND circuit_baseline_relay_offset=$5 AND circuit_open_generation=$6
-           AND circuit_authority_epoch=$7 AND circuit_owner_instance_id=$8
-           AND circuit_owner_generation=$9",
-    )
-    .bind(outbox_id)
-    .bind(&coordinate.provider)
-    .bind(&coordinate.channel_id)
-    .bind(&coordinate.episode_key)
-    .bind(coordinate.baseline_relay_offset)
-    .bind(coordinate.open_generation)
-    .bind(coordinate.authority_epoch)
-    .bind(&coordinate.owner_instance_id)
-    .bind(coordinate.owner_generation)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    let changed = activate_held_row(&mut tx, outbox_id, coordinate).await?;
     if changed == 1 {
         tx.commit().await?;
         return Ok(CircuitActivation::Activated);
@@ -529,25 +537,7 @@ pub async fn activate_fenced_by_id(
         tx.rollback().await?;
         return Ok(ResumeActivation::Superseded);
     }
-    let changed = sqlx::query(
-        "UPDATE message_outbox SET status='pending' WHERE id=$1 AND status='held'
-           AND circuit_provider=$2 AND circuit_channel_id=$3 AND circuit_episode_key=$4
-           AND circuit_baseline_relay_offset=$5 AND circuit_open_generation=$6
-           AND circuit_authority_epoch=$7 AND circuit_owner_instance_id=$8
-           AND circuit_owner_generation=$9",
-    )
-    .bind(outbox_id)
-    .bind(&coordinate.provider)
-    .bind(&coordinate.channel_id)
-    .bind(&coordinate.episode_key)
-    .bind(coordinate.baseline_relay_offset)
-    .bind(coordinate.open_generation)
-    .bind(coordinate.authority_epoch)
-    .bind(&coordinate.owner_instance_id)
-    .bind(coordinate.owner_generation)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    let changed = activate_held_row(&mut tx, outbox_id, &coordinate).await?;
     if changed == 1 {
         tx.commit().await?;
         return Ok(ResumeActivation::Activated);
