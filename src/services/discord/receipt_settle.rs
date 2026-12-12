@@ -386,7 +386,7 @@ pub async fn settle_boot(
         if native_held(shared, &state).await {
             continue;
         }
-        if state.user_msg_id != 0 {
+        if state.user_msg_id != 0 && !state.agy_drain() {
             watched.push(state.clone());
         }
         kept.push(state);

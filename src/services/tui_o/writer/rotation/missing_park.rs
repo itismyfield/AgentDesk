@@ -8,7 +8,7 @@ impl<B: BindingEvents> Sources<B> {
         store: &mut ChannelStore,
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
-        cursor: &Cursor,
+        source: (&SourceId, &str),
         replay: &mut ResumeReplay,
         bindings: Option<&[BindingEvent]>,
     ) -> Result<bool, WriterAlarm> {
@@ -16,14 +16,14 @@ impl<B: BindingEvents> Sources<B> {
         let records = &mut replay.records;
         replay.costs.spool_calls += 1;
         add_elapsed(&mut replay.costs.spool, || {
-            store.for_each_frame(&cursor.source, |frame, identity_version| {
+            store.for_each_frame(source.0, |frame, identity_version| {
                 if let SpoolFrame::Record(record) = frame {
                     *records += 1;
                     captured_any = true;
                     self.owe_with_binding_log(
                         deriver,
                         owed,
-                        &cursor.source,
+                        source,
                         &record,
                         (identity_version, bindings),
                     );
