@@ -16,6 +16,7 @@ PG 25432–25447이며 loopback만 사용한다. prepare/validate 시 점유를 
 예약하지 않으므로 launcher가 bind 직전 다시 확인해야 한다. PG data/socket/DB/role은
 인스턴스별 선언이며 `up --resources`의 keeper가 cluster 생성·전용 권한을 확인한다.
 상속 `DATABASE_URL`·`PG*`는 빈 값이어도 거부한다.
+prepare는 worktree의 `policies/default-pipeline.yaml`을 root `policies/`에 복사하고, 파일이 없으면 실패한다.
 
 프로필은 JSON이며 아래 예시의 다섯 ID를 준비된 **시험 앱/채널 ID**로 바꾼다.
 운영 env 파일을 읽거나 복사하지 않는다. 아래 ID는 합성 예시이며 Discord identity
@@ -75,10 +76,10 @@ scripts/dev-instance.sh credential --instance <uuid> --name claude_bot_token < /
 scripts/dev-instance.sh validate --instance <uuid> --require-credentials
 ```
 
-허용 파일명은 `claude_bot_token`, `codex_bot_token`, `driver_bot_token`,
+허용 파일명은 `claude_bot_token`, `codex_bot_token`,
 `announce_bot_token`, `notify_bot_token`이다. live admission과 `validate --require-credentials`는
 claude·codex·announce·notify 네 credential(agy 프로필은 antigravity·announce·notify 세 개)을
-서로 다른 값으로 요구한다. driver_bot_token은 이 집합에 들지 않는다.
+서로 다른 값으로 요구한다.
 PATH 첫 디렉터리의 레인 바이너리 `agentdesk dev-instance credential-write`가 stdin을
 받아 기존 Rust `write_secret_file`의 공유 정책·저장 코어로 쓴다. 디렉터리0700/
 파일0600·fsync 및 fresh leaf를 적용하며 Python 직접 쓰기 fallback은 없다.
