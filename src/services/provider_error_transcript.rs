@@ -143,7 +143,40 @@ fn has_provider_error_marker_at_start(lower: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_strong_provider_error_transcript;
+    use super::{RATE_LIMIT_MARKERS, is_strong_provider_error_transcript};
+
+    #[test]
+    fn shared_rate_limit_marker_contract() {
+        assert_eq!(
+            RATE_LIMIT_MARKERS,
+            &[
+                "apierror",
+                "ai_apicallerror",
+                "too many requests",
+                "rate limit",
+                "rate-limit",
+                "status code (429)",
+                "status code: 429",
+                "http 429",
+                "statuscode: 429",
+            ]
+        );
+
+        let discord_block =
+            |marker: &str| format!("Provider error\n||```text\nDetails: {marker}\n```||");
+        for marker in RATE_LIMIT_MARKERS {
+            let block = discord_block(marker);
+            let line = format!("Error: {marker}: failed");
+            let joined = format!("Error: {marker}x");
+            assert!(is_strong_provider_error_transcript(&block), "{block}");
+            assert!(is_strong_provider_error_transcript(&line), "{line}");
+            assert!(!is_strong_provider_error_transcript(&joined), "{joined}");
+        }
+
+        let agy = "AGY returned an empty response";
+        assert!(is_strong_provider_error_transcript(&format!("Error: {agy}")));
+        assert!(!is_strong_provider_error_transcript(&discord_block(agy)));
+    }
 
     #[test]
     fn recognizes_narrow_provider_error_envelopes() {
