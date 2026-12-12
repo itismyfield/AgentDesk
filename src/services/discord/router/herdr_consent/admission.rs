@@ -557,6 +557,10 @@ impl std::fmt::Display for QueuedHold {
 }
 impl std::error::Error for QueuedHold {}
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "admission_hooks.rs"]
+pub(in crate::services::discord::router) mod hooks;
+
 #[cfg(test)]
 #[path = "admission_tests.rs"]
 pub(in crate::services::discord::router) mod tests;

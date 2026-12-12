@@ -57,6 +57,7 @@ impl OwnerEvidence {
         watchers: WatcherEvidence,
         pool: &sqlx::PgPool,
         entries: &[(String, Arc<SharedData>)],
+        thread: u64,
     ) -> Result<Self, String> {
         if watchers.registered.len() != entries.len() {
             return Err("runtime ownership membership changed".into());
@@ -76,7 +77,9 @@ impl OwnerEvidence {
             .collect();
         let names: Vec<_> = watchers.local.keys().cloned().collect();
         let routines = match runtimes {
-            Ok(runtimes) => routine_owner::routine_turn_evidence(pool, &runtimes, &names).await,
+            Ok(runtimes) => {
+                routine_owner::routine_turn_evidence(pool, &runtimes, &names, thread).await
+            }
             Err(error) => Err(error),
         };
         Ok(Self { watchers, routines })

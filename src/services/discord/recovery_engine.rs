@@ -134,7 +134,7 @@ pub mod o_delivery_progress;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/turn_mode_restart_tests.rs"]
 mod turn_mode_restart_tests;
-// Unix only, like the `tmux::execution_identity` comparison it calls.
+// Unix only, like the `execution_identity` comparison it calls.
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_attach.rs"]
 pub mod herdr_attach;
@@ -329,8 +329,7 @@ impl RecoveryPhase {
 }
 
 use crate::services::discord::host_liveness;
-use crate::services::provider::session_probe::SessionLiveness;
-use crate::services::session_host::HostPresence;
+use crate::services::{provider::session_probe::SessionLiveness, session_host::HostPresence};
 
 /// Restart decisions with side effects use the shared execution guard. An unclear
 /// observation on a host-aware turn leaves its row and restart report in place.

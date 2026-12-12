@@ -10,7 +10,6 @@ migrations/postgres/** text eol=lf
 
 # Register the three-way list merge driver with scripts/setup-merge-drivers.sh.
 # Landing regeneration can resolve these lists in unregistered clones.
-docs/statecharts/expected.tsv merge=agentdesk-list
 scripts/ci/test-removal-justifications.txt merge=agentdesk-list
 scripts/ci/source_text_guard_allowlist.txt merge=agentdesk-list
 scripts/ci/rust_test_relocations.txt merge=agentdesk-list

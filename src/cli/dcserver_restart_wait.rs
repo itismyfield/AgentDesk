@@ -1,3 +1,4 @@
+use crate::services::discord::restart_report::RestartReportContext;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -207,6 +208,7 @@ fn run_quick_restart(
     root: Option<&Path>,
     version: &str,
     attempt: &str,
+    report: Option<&RestartReportContext>,
     effects: &impl QuickRestartEffects,
     after_marker_acquired: impl FnOnce(&QuickRestartMarker),
 ) -> QuickRestartRun {
@@ -214,22 +216,23 @@ fn run_quick_restart(
         return QuickRestartRun::NoRuntimeRoot;
     };
 
-    let marker = match create_quick_restart_marker_for_attempt(root, version, attempt.to_string()) {
-        Ok(marker) => marker,
-        Err(RestartMarkerCreateError::AlreadyOwned(owner)) => {
-            effects.stderr(format!(
-                "   ⚠ restart already owned ({owner}); preserving the existing restart"
-            ));
-            return QuickRestartRun::Handled(WaitTermination::AlreadyOwned);
-        }
-        Err(error) => {
-            effects.stderr(format!(
-                "   ⚠ Failed to write restart marker {}: {error}",
-                root.join("restart_pending").display()
-            ));
-            return QuickRestartRun::Handled(WaitTermination::CreateFailed);
-        }
-    };
+    let marker =
+        match create_quick_restart_marker_for_attempt(root, version, attempt.to_string(), report) {
+            Ok(marker) => marker,
+            Err(RestartMarkerCreateError::AlreadyOwned(owner)) => {
+                effects.stderr(format!(
+                    "   ⚠ restart already owned ({owner}); preserving the existing restart"
+                ));
+                return QuickRestartRun::Handled(WaitTermination::AlreadyOwned);
+            }
+            Err(error) => {
+                effects.stderr(format!(
+                    "   ⚠ Failed to write restart marker {}: {error}",
+                    root.join("restart_pending").display()
+                ));
+                return QuickRestartRun::Handled(WaitTermination::CreateFailed);
+            }
+        };
 
     after_marker_acquired(&marker);
     QuickRestartRun::Handled(wait_for_created_marker(root, &marker, effects))
@@ -239,10 +242,19 @@ pub(super) fn run_quick_restart_with_production_effects(
     root: Option<&Path>,
     version: &str,
     attempt: &str,
+    report: Option<&RestartReportContext>,
     after_marker_acquired: impl FnOnce(&QuickRestartMarker),
 ) -> QuickRestartOutcome {
     let effects = ProductionEffects::new();
-    run_quick_restart(root, version, attempt, &effects, after_marker_acquired).outcome()
+    run_quick_restart(
+        root,
+        version,
+        attempt,
+        report,
+        &effects,
+        after_marker_acquired,
+    )
+    .outcome()
 }
 
 #[cfg(test)]
@@ -349,7 +361,7 @@ mod tests {
     #[test]
     fn s5b_no_runtime_root_uses_standard_fallback_without_direct_kill() {
         let recorder = Recorder::default();
-        let result = run_quick_restart(None, "test", "attempt", &recorder, |_| {});
+        let result = run_quick_restart(None, "test", "attempt", None, &recorder, |_| {});
         assert_eq!(result, QuickRestartRun::NoRuntimeRoot);
         assert_eq!(result.outcome(), QuickRestartOutcome::NoRuntimeRoot);
         assert!(recorder.stdout.borrow().is_empty());
@@ -363,9 +375,14 @@ mod tests {
         fs::write(root.path().join("restart_pending"), existing).unwrap();
         let recorder = Recorder::default();
         let callback_called = Cell::new(false);
-        let result = run_quick_restart(Some(root.path()), "test", "attempt", &recorder, |_| {
-            callback_called.set(true)
-        });
+        let result = run_quick_restart(
+            Some(root.path()),
+            "test",
+            "attempt",
+            None,
+            &recorder,
+            |_| callback_called.set(true),
+        );
         assert_eq!(
             result,
             QuickRestartRun::Handled(WaitTermination::AlreadyOwned)
@@ -388,10 +405,14 @@ mod tests {
         let root_file = tempfile::NamedTempFile::new().unwrap();
         let recorder = Recorder::default();
         let callback_called = Cell::new(false);
-        let result =
-            run_quick_restart(Some(root_file.path()), "test", "attempt", &recorder, |_| {
-                callback_called.set(true)
-            });
+        let result = run_quick_restart(
+            Some(root_file.path()),
+            "test",
+            "attempt",
+            None,
+            &recorder,
+            |_| callback_called.set(true),
+        );
         assert_eq!(
             result,
             QuickRestartRun::Handled(WaitTermination::CreateFailed)
@@ -407,6 +428,7 @@ mod tests {
             root.path(),
             "test",
             uuid::Uuid::new_v4().to_string(),
+            None,
         )
         .unwrap();
         write_terminal(root.path(), "restart_persisted", marker.nonce());
@@ -430,6 +452,7 @@ mod tests {
             root.path(),
             "test",
             uuid::Uuid::new_v4().to_string(),
+            None,
         )
         .unwrap();
         fs::remove_file(marker.path()).unwrap();
@@ -447,6 +470,7 @@ mod tests {
             root.path(),
             "test",
             uuid::Uuid::new_v4().to_string(),
+            None,
         )
         .unwrap();
         write_terminal(root.path(), "restart_cancelled", marker.nonce());
@@ -470,6 +494,7 @@ mod tests {
             root.path(),
             "test",
             uuid::Uuid::new_v4().to_string(),
+            None,
         )
         .unwrap();
         fs::remove_file(marker.path()).unwrap();
@@ -500,6 +525,7 @@ mod tests {
             root.path(),
             "test",
             uuid::Uuid::new_v4().to_string(),
+            None,
         )
         .unwrap();
         let recorder = Recorder::default();
@@ -517,6 +543,7 @@ mod tests {
             root.path(),
             "test",
             uuid::Uuid::new_v4().to_string(),
+            None,
         )
         .unwrap();
         let recorder = Recorder::default();
@@ -547,6 +574,7 @@ mod tests {
             root.path(),
             "test",
             uuid::Uuid::new_v4().to_string(),
+            None,
         )
         .unwrap();
         let before = fs::read(marker.path()).unwrap();
@@ -564,6 +592,7 @@ mod tests {
             root.path(),
             "test",
             uuid::Uuid::new_v4().to_string(),
+            None,
         )
         .unwrap();
         fs::write(

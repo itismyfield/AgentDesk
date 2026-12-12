@@ -1,7 +1,7 @@
 use super::boot_reaper::{BootReapOnce, reap_inflight_rows_at_boot_with_guard};
 use super::nondestructive_loader_tests::{CLAUDE, Env, STALE, row};
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Front};
 use crate::services::provider::CancelToken;
 use crate::services::tui_input::human_frame::history::v2::{

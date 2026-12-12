@@ -7,10 +7,12 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
+mod nightly_replay;
 mod storage_jobs;
 
 use super::worker_registry::WorkerExecutionScope;
 
+use self::nightly_replay::TuiONightlyReplayJob;
 use self::storage_jobs::{
     FrameEvidencePruneJob, MemoryMementoConsolidationJob, StorageDbRetentionJob,
     StorageHangDumpCleanupJob, StorageTargetSweepJob, StorageTmpPipelineSweepJob,
@@ -120,6 +122,7 @@ impl MaintenanceJobRegistry {
             Arc::new(MemoryMementoConsolidationJob),
             Arc::new(DiscordAuditRecoveryJob),
             Arc::new(FrameEvidencePruneJob),
+            Arc::new(TuiONightlyReplayJob::configured()),
         ])
     }
 
@@ -796,6 +799,63 @@ mod registry_membership_tests {
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+    #[tokio::test]
+    async fn tui_o_nightly_replay_logs_daily_summary_and_blocked_line() {
+        let registry = MaintenanceJobRegistry::static_registry();
+        let (_, registered) = registry
+            .jobs_in(WorkerLocal)
+            .find(|(_, job)| job.name() == "tui_o_nightly_replay")
+            .unwrap();
+        assert_eq!(registered.schedule().every, DAY);
+
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("workspace");
+        let subagents = project.join("session/subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let assistant = concat!(
+            r#"{"type":"assistant","uuid":"row","apiBlockIndex":0,"message":{"id":"msg","content":[{"type":"text","text":"fixture"}]}}"#,
+            "\n"
+        );
+        std::fs::write(project.join("healthy.jsonl"), assistant).unwrap();
+        let blocked = subagents.join("blocked.jsonl");
+        std::fs::write(&blocked, format!("{assistant}{{broken\n")).unwrap();
+
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(Mutex::new(log.reopen().unwrap()))
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let job = TuiONightlyReplayJob {
+            projects_root: Some(root.path().to_path_buf()),
+        };
+        let pool = PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
+        run_job_once(pool, Arc::new(job), "replay", Arc::<MemoryStore>::default()).await;
+        drop(guard);
+
+        let log = std::fs::read_to_string(log.path()).unwrap();
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("tui_o nightly replay"))
+            .collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(
+            lines[0].contains("INFO")
+                && lines[0].ends_with("tui_o nightly replay transcripts=2 blocked=1 halted=0"),
+            "{log}"
+        );
+        assert!(
+            lines[1].contains("WARN")
+                && lines[1].ends_with(&format!(
+                    "tui_o nightly replay blocked path={blocked:?} line=2"
+                )),
+            "{log}"
+        );
+    }
+
     struct ProbeJob(WorkerExecutionScope, AtomicUsize);
 
     impl MaintenanceJob for ProbeJob {
@@ -905,6 +965,7 @@ mod registry_membership_tests {
                 "storage.hang_dump_cleanup",
                 "discord.audit_recovery",
                 "storage.frame_evidence_prune",
+                "tui_o_nightly_replay",
             ]
         );
     }

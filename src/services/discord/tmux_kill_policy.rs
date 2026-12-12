@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host::resolve_session_temp_path;
 
 const RECENT_TURN_STOP_CAPACITY: usize = 128;
 const RECENT_TURN_STOP_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
@@ -199,7 +200,7 @@ fn stop_output_offset_for_tombstone(
 fn generation_unavailable_reason(tmux_session_name: &str) -> &'static str {
     // `resolve_session_temp_path` only yields a path that EXISTS (canonical or
     // legacy `/tmp` location), so `None` is proof the marker is absent.
-    match crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "generation") {
+    match resolve_session_temp_path(tmux_session_name, "generation") {
         // The marker is written once per spawn; a session that never had one is
         // a runtime shape, not a fault.
         None => "marker_absent",
@@ -556,6 +557,7 @@ fn recent_turn_stop_matches_watcher_range(
 #[cfg(test)]
 mod recent_turn_stop_range_tests {
     use super::*;
+    use crate::services::session_host::session_temp_path;
 
     fn recent_stop(
         channel_id: ChannelId,
@@ -610,8 +612,7 @@ mod recent_turn_stop_range_tests {
         let tmux_session_name = "AgentDesk-claude-5176-no-generation";
         // A live transcript, but NO `.generation` marker: the production shape
         // that produced the "range suppression will fail closed" WARN.
-        let output_path =
-            crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+        let output_path = session_temp_path(tmux_session_name, "jsonl");
         std::fs::write(&output_path, vec![b'x'; 512]).expect("transcript");
         assert!(tmux_generation_mtime_for_stop(Some(tmux_session_name)).is_none());
         assert_eq!(
@@ -679,8 +680,7 @@ mod recent_turn_stop_range_tests {
 
         let channel_id = ChannelId::new(4105);
         let tmux_session_name = "AgentDesk-claude-adk";
-        let generation_path =
-            crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+        let generation_path = session_temp_path(tmux_session_name, "generation");
         std::fs::write(&generation_path, "1").expect("generation marker");
         let stop_generation_mtime_ns = read_generation_file_mtime_ns(tmux_session_name);
         assert!(stop_generation_mtime_ns > 0);
