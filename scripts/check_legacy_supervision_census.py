@@ -11,9 +11,11 @@ from pathlib import Path
 try:
     from scripts import check_durable_frontier_writer_call_sites as classifier
     from scripts import skip_pin_registry as registry
+    from scripts.rust_lex import RustSource
 except ModuleNotFoundError:
     import check_durable_frontier_writer_call_sites as classifier
     import skip_pin_registry as registry
+    from rust_lex import RustSource
 
 D = "src/services/discord/"
 R = D + "runtime_bootstrap/boot_retirement"
@@ -101,7 +103,10 @@ def audit(sources, entries=ENTRIES, protected=PROTECTED, skips=frozenset()):
 def check(root):
     try:
         files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
-        sources = {p.relative_to(root).as_posix(): classifier._production_text(p) for p in files}
+        sources = {
+            p.relative_to(root).as_posix(): classifier._production_text(p, parsed=RustSource.read(p))
+            for p in files
+        }
         errors = audit(sources, skips={p.relative_to(root).as_posix() for p in skips})
     except (OSError, RuntimeError) as error:
         errors = [str(error)]
