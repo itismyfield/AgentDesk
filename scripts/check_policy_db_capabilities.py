@@ -9,6 +9,7 @@ callsite set so new agentdesk.db.* usage cannot grow silently.
 from __future__ import annotations
 
 import argparse
+import bisect
 import dataclasses
 import hashlib
 import json
@@ -356,15 +357,20 @@ def method_alias_call_regex(alias: str) -> re.Pattern[str]:
     return re.compile(rf"""(?<![.\w$])\b{re.escape(alias)}\s*\(""")
 
 
+def newline_offsets(text: str) -> list[int]:
+    return [match.start() for match in re.finditer("\n", text)]
+
+
 def callsite_from_match(
     text: str,
+    newlines: list[int],
     path: Path,
     rel_path: str,
     match: re.Match[str],
     op: str,
 ) -> Callsite:
     expression = extract_call_expression(text, match.start(), match.end() - 1)
-    line = text.count("\n", 0, match.start()) + 1
+    line = bisect.bisect_left(newlines, match.start()) + 1
     return Callsite(
         path=path,
         rel_path=rel_path,
@@ -381,11 +387,12 @@ def scan_callsites(path: Path, repo_root: Path = REPO_ROOT) -> list[Callsite]:
     text = path.read_text(encoding="utf-8")
     masked_text = mask_js_comments_and_strings(text)
     rel_path = path.relative_to(repo_root).as_posix()
+    newlines = newline_offsets(text)
     callsites: list[Callsite] = []
     seen: set[tuple[int, int]] = set()
     for match in RAW_DB_CALL_RE.finditer(masked_text):
         op = match.group(1) or match.group(2)
-        callsites.append(callsite_from_match(text, path, rel_path, match, op))
+        callsites.append(callsite_from_match(text, newlines, path, rel_path, match, op))
         seen.add((match.start(), match.end()))
     for alias, method_op in raw_db_aliases(masked_text).items():
         if method_op:
@@ -393,7 +400,7 @@ def scan_callsites(path: Path, repo_root: Path = REPO_ROOT) -> list[Callsite]:
             for match in pattern.finditer(masked_text):
                 if (match.start(), match.end()) in seen:
                     continue
-                callsites.append(callsite_from_match(text, path, rel_path, match, method_op))
+                callsites.append(callsite_from_match(text, newlines, path, rel_path, match, method_op))
                 seen.add((match.start(), match.end()))
             continue
         pattern = alias_call_regex(alias)
@@ -401,7 +408,7 @@ def scan_callsites(path: Path, repo_root: Path = REPO_ROOT) -> list[Callsite]:
             if (match.start(), match.end()) in seen:
                 continue
             op = match.group(1) or match.group(2)
-            callsites.append(callsite_from_match(text, path, rel_path, match, op))
+            callsites.append(callsite_from_match(text, newlines, path, rel_path, match, op))
             seen.add((match.start(), match.end()))
     callsites.sort(key=lambda callsite: (callsite.rel_path, callsite.line, callsite.expression))
     return callsites
