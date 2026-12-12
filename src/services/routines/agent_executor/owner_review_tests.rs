@@ -504,7 +504,23 @@ async fn settlement_boundary(
     boundary: SettlementBoundary,
     recover: bool,
 ) -> (String, bool, bool, i32) {
+    settlement_case(boundary, recover, false).await
+}
+
+async fn settlement_case(
+    boundary: SettlementBoundary,
+    recover: bool,
+    once: bool,
+) -> (String, bool, bool, i32) {
     let (db, pool, store, executor, run, old_handle) = accepted_fixture().await;
+    if once {
+        sqlx::query("UPDATE routine_runs SET run_spec=run_spec || $2::jsonb WHERE id=$1")
+            .bind(&run.run_id)
+            .bind(json!({"conditional_once":true,"conditional_hash":"A","retry_after_start":false}))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let mut input = OwnerInput::restore(run.result_json.unwrap()["owner_input"].clone()).unwrap();
     let deadline = u64::try_from(Utc::now().timestamp_millis()).unwrap();
     input.context[ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE] = json!(deadline);
@@ -628,6 +644,14 @@ async fn settlement_boundary(
         .await
         .unwrap();
     if matches!(boundary, SettlementBoundary::Approved) {
+        if once {
+            sqlx::query("INSERT INTO session_transcripts(turn_id,assistant_message) VALUES('wrong-turn','not this run')")
+                .execute(&pool).await.unwrap();
+            executor.recover_stale_running_runs(&store).await.unwrap();
+            let pending = store.get_routine(&run.routine_id).await.unwrap().unwrap();
+            assert_eq!(pending.status, "enabled");
+            assert!(pending.checkpoint.is_none());
+        }
         sqlx::query(
             "INSERT INTO session_transcripts(turn_id,assistant_message) VALUES($1,'late receipt')",
         )
@@ -650,6 +674,36 @@ async fn settlement_boundary(
             (closed.as_str(), evidence.as_deref()),
             (status.as_str(), Some("transcript"))
         );
+        if once {
+            executor.recover_stale_running_runs(&store).await.unwrap();
+            let settled = store.get_routine(&run.routine_id).await.unwrap().unwrap();
+            let checkpoint = settled.checkpoint.unwrap();
+            assert_eq!(checkpoint["$adk"]["detection_hashes"], json!(["A"]));
+            assert_eq!(checkpoint["$adk"]["once_completed"], true);
+            assert_eq!(settled.status, "paused");
+            assert_eq!(settled.pause_reason.as_deref(), Some("once_completed"));
+            let dir = tempfile::tempdir().unwrap();
+            let loader =
+                crate::ke_routines_tests::agent_executor_execution_pg::once_script(dir.path());
+            sqlx::query("UPDATE routines SET next_due_at=NOW()-INTERVAL '1 second' WHERE id=$1")
+                .bind(&run.routine_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let next = crate::services::routines::run_due_tick(
+                &store,
+                &loader,
+                &[dir.path().to_path_buf()],
+                Some(&executor),
+                None,
+                1,
+                false,
+            )
+            .await
+            .unwrap();
+            assert!(next.is_empty());
+            assert!(!dir.path().join("checks").exists());
+        }
     } else {
         assert!(
             !owner_input_actor()
@@ -667,6 +721,15 @@ async fn settlement_boundary(
     };
     assert_eq!(projection, expected_projection);
     (status, empty, payload_started, retries)
+}
+
+#[tokio::test]
+async fn late_owner_transcript_consumes_once_and_stops_checks_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    assert_eq!(
+        settlement_case(SettlementBoundary::Approved, false, true).await,
+        ("failed".into(), false, true, 0)
+    );
 }
 
 #[tokio::test]
