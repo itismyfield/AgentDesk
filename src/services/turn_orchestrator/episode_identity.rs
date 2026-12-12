@@ -107,26 +107,9 @@ impl ChannelMailboxHandle {
         .unwrap_or_default()
     }
 
-    /// Operator recovery preserves queue payloads, ordering and pending claims.
-    pub async fn release_turn_lease_if_matches(
-        &self,
-        expected_actor: Arc<CancelToken>,
-        expected_user_message_id: MessageId,
-        expected_turn_nonce: String,
-        active_started_before: Instant,
-        persistence: QueuePersistenceContext,
-        commit: Option<ReleaseCommit>,
-    ) -> FinishTurnResult {
+    async fn request_finish_if_matches(&self, request: FinishIfMatches) -> FinishTurnResult {
         self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            request: Box::new(FinishIfMatches {
-                expected_actor: Some(expected_actor),
-                expected_user_message_id,
-                active_started_before: Some(active_started_before),
-                turn_nonce_guard: TurnNonceGuard::exact(Some(expected_turn_nonce)),
-                preserve_queue: true,
-                commit,
-                persistence,
-            }),
+            request: Box::new(request),
             reply,
         })
         .await
@@ -138,6 +121,29 @@ impl ChannelMailboxHandle {
             persistence_error: None,
         })
     }
+
+    /// Operator recovery preserves queue payloads, ordering and pending claims.
+    pub async fn release_turn_lease_if_matches(
+        &self,
+        expected_actor: Arc<CancelToken>,
+        expected_user_message_id: MessageId,
+        expected_turn_nonce: String,
+        active_started_before: Instant,
+        persistence: QueuePersistenceContext,
+        commit: Option<ReleaseCommit>,
+    ) -> FinishTurnResult {
+        self.request_finish_if_matches(FinishIfMatches {
+            expected_actor: Some(expected_actor),
+            expected_user_message_id,
+            active_started_before: Some(active_started_before),
+            turn_nonce_guard: TurnNonceGuard::exact(Some(expected_turn_nonce)),
+            preserve_queue: true,
+            commit,
+            persistence,
+        })
+        .await
+    }
+
     /// Episode-identity + monotonic-start guarded finish for durable repair.
     /// The actor compares both axes before taking the active token, so a stale
     /// row cannot release a same-message-id successor admitted before the sweep.
@@ -166,26 +172,16 @@ impl ChannelMailboxHandle {
         expected_actor: Option<Arc<CancelToken>>,
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
-        self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            request: Box::new(FinishIfMatches {
-                expected_actor,
-                expected_user_message_id,
-                active_started_before: Some(active_started_before),
-                turn_nonce_guard: TurnNonceGuard::exact(expected_turn_nonce),
-                preserve_queue: false,
-                commit: None,
-                persistence,
-            }),
-            reply,
+        self.request_finish_if_matches(FinishIfMatches {
+            expected_actor,
+            expected_user_message_id,
+            active_started_before: Some(active_started_before),
+            turn_nonce_guard: TurnNonceGuard::exact(expected_turn_nonce),
+            preserve_queue: false,
+            commit: None,
+            persistence,
         })
         .await
-        .unwrap_or(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
-            mailbox_online: false,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
     }
 
     /// #3016 — identity-guarded finish. Finalizes the active turn ONLY when
@@ -198,26 +194,16 @@ impl ChannelMailboxHandle {
         expected_user_message_id: MessageId,
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
-        self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            request: Box::new(FinishIfMatches {
-                expected_actor: None,
-                expected_user_message_id,
-                active_started_before: None,
-                turn_nonce_guard: TurnNonceGuard::Ignore,
-                preserve_queue: false,
-                commit: None,
-                persistence,
-            }),
-            reply,
+        self.request_finish_if_matches(FinishIfMatches {
+            expected_actor: None,
+            expected_user_message_id,
+            active_started_before: None,
+            turn_nonce_guard: TurnNonceGuard::Ignore,
+            preserve_queue: false,
+            commit: None,
+            persistence,
         })
         .await
-        .unwrap_or(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
-            mailbox_online: false,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
     }
 
     /// Identity + monotonic-start guarded finish (nonce-agnostic base predicate).
@@ -233,26 +219,16 @@ impl ChannelMailboxHandle {
         active_started_before: Instant,
         persistence: QueuePersistenceContext,
     ) -> FinishTurnResult {
-        self.request(|reply| ChannelMailboxMsg::FinishTurnIfMatches {
-            request: Box::new(FinishIfMatches {
-                expected_actor: None,
-                expected_user_message_id,
-                active_started_before: Some(active_started_before),
-                turn_nonce_guard: TurnNonceGuard::Ignore,
-                preserve_queue: false,
-                commit: None,
-                persistence,
-            }),
-            reply,
+        self.request_finish_if_matches(FinishIfMatches {
+            expected_actor: None,
+            expected_user_message_id,
+            active_started_before: Some(active_started_before),
+            turn_nonce_guard: TurnNonceGuard::Ignore,
+            preserve_queue: false,
+            commit: None,
+            persistence,
         })
         .await
-        .unwrap_or(FinishTurnResult {
-            removed_token: None,
-            has_pending: false,
-            mailbox_online: false,
-            queue_exit_events: Vec::new(),
-            persistence_error: None,
-        })
     }
 }
 
@@ -609,6 +585,31 @@ mod tests {
 
     fn persistence(label: &str) -> QueuePersistenceContext {
         QueuePersistenceContext::new(&ProviderKind::Claude, label, None)
+    }
+
+    #[tokio::test]
+    async fn conditional_finishes_report_a_closed_mailbox() {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        drop(receiver);
+        let handle = ChannelMailboxHandle {
+            sender,
+            recovery_done: Arc::new(RecoveryDoneSignal::new()),
+        };
+        let id = MessageId::new(51);
+        for result in [
+            handle
+                .finish_turn_if_matches(id, persistence("plain"))
+                .await,
+            handle
+                .finish_turn_if_matches_started_before(id, Instant::now(), persistence("cutoff"))
+                .await,
+        ] {
+            assert!(result.removed_token.is_none());
+            assert!(!result.has_pending);
+            assert!(!result.mailbox_online);
+            assert!(result.queue_exit_events.is_empty());
+            assert!(result.persistence_error.is_none());
+        }
     }
 
     fn pending_intervention(message_id: u64) -> Intervention {
