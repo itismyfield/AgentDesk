@@ -92,12 +92,14 @@ pub fn read_native_codex_state(
 use crate::services::agent_protocol::StreamMessage;
 
 pub(super) fn process_native_codex_messages(
+    record: &serde_json::Value,
     messages: Vec<StreamMessage>,
     state: &mut StreamLineState,
     response: &mut String,
     tools: &mut WatcherToolState,
 ) -> WatcherLineOutcome {
     let mut result = WatcherLineOutcome::default();
+    tools.observe_native_codex_run(record);
     for message in messages {
         tools.summary_outcome.native(&message);
         let mut canonical_terminal_response = None;
@@ -114,7 +116,9 @@ pub(super) fn process_native_codex_messages(
                 input,
                 tool_use_id,
             } => serde_json::json!({
-                "type": "assistant", "message": {"content": [{
+                "type": "assistant",
+                "timestamp": tools.native_codex_call_timestamp(record),
+                "message": {"content": [{
                     "type": "tool_use", "name": name, "id": tool_use_id,
                     "input": serde_json::from_str::<serde_json::Value>(&input)
                         .unwrap_or(serde_json::Value::String(input))
