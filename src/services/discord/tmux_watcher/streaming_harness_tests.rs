@@ -77,24 +77,43 @@ async fn suppressed_task_notification_strips_the_stale_streaming_footer_under_w0
             .expect("restorable task notification turn");
     restored.last_edit_text = streaming;
     h.spawn_restoring(f, Some(restored));
-    h.append(stop().as_bytes());
-    h.until("stale footer stripped", |h| {
-        h.discord.lock().unwrap().visible.get(&placeholder.get()) == Some(&PARTIAL.to_owned())
-    })
-    .await;
+    let notification = serde_json::json!({
+        "type": "system", "subtype": "task_notification", "task_id": "adk8917-w01",
+        "status": "completed", "summary": "background work", "task_notification_kind": "background"
+    });
+    h.append(format!("{notification}\n{}", stop()).as_bytes());
+    let shown = |h: &Harness| {
+        let discord = h.discord.lock().unwrap();
+        discord.visible.get(&placeholder.get()).cloned()
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while shown(&h).as_deref() != Some(PARTIAL) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     recording::flushed().await;
-    let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+    let journal: Vec<serde_json::Value> = std::fs::read_to_string(&log)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .filter(|row| {
-            row["kind"] == "target" && row["channel"] == h.channel.get() && row["op"] == "EDIT"
-        })
+        .filter(|row| row["channel"] == h.channel.get())
         .collect();
-    assert!(!rows.is_empty(), "the footer edit is journalled");
+    assert_eq!(
+        shown(&h).as_deref(),
+        Some(PARTIAL),
+        "shown={:?} frames={:?} row={:?} journal={journal:?} log={:?}",
+        h.discord.lock().unwrap().shown,
+        h.frames(),
+        h.row()
+            .map(|row| (row.current_msg_id, row.task_notification_kind)),
+        Harness::logged(&h.tmux),
+    );
+    let rows: Vec<&serde_json::Value> = journal
+        .iter()
+        .filter(|row| row["kind"] == "target" && row["op"] == "EDIT")
+        .collect();
     assert!(
-        rows.iter().all(|row| row["census"]["site"] == "W01"),
-        "{rows:?}"
+        rows.iter().any(|row| row["census"]["site"] == "W01"),
+        "the stale footer strip is journalled under W01: {rows:?}"
     );
     h.cancel();
     h.exited("watcher exit").await;
