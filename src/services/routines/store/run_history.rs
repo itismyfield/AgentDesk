@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 
-use super::{RoutineRunRecord, RoutineRunSearchRecord, RoutineStore};
+use super::{RoutineRunDayCounts, RoutineRunRecord, RoutineRunSearchRecord, RoutineStore};
 use crate::utils::api::clamp_api_limit;
 
 impl RoutineStore {
@@ -48,6 +48,49 @@ impl RoutineStore {
         .fetch_all(&*self.pool)
         .await
         .map_err(|e| anyhow!("list latest routine runs: {e}"))
+    }
+
+    pub async fn run_day_counts(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Result<Vec<RoutineRunDayCounts>> {
+        sqlx::query_as(
+            r#"
+            SELECT ((rr.started_at AT TIME ZONE 'UTC') + INTERVAL '9 hours')::date AS date,
+                   COUNT(*) AS total,
+                   COUNT(*) FILTER (WHERE rr.status = 'succeeded') AS succeeded,
+                   COUNT(*) FILTER (WHERE rr.status IN ('failed', 'error')) AS failed,
+                   COUNT(*) FILTER (WHERE rr.status = 'interrupted') AS interrupted,
+                   COUNT(*) FILTER (WHERE rr.status = 'paused') AS paused
+            FROM routines r
+            JOIN routine_runs rr
+              ON rr.routine_id = r.id AND rr.started_at >= $1 AND rr.started_at < $2
+            GROUP BY 1
+            ORDER BY 1
+            "#,
+        )
+        .bind(start)
+        .bind(end)
+        .fetch_all(&*self.pool)
+        .await
+        .map_err(|e| anyhow!("count routine runs by KST day: {e}"))
+    }
+
+    pub async fn runs_started_between(
+        &self,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        limit: i64,
+    ) -> Result<Vec<RoutineRunSearchRecord>> {
+        let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
+        sqlx::query_as(RUNS_STARTED_BETWEEN_SQL)
+            .bind(start)
+            .bind(end)
+            .bind(limit)
+            .fetch_all(&*self.pool)
+            .await
+            .map_err(|e| anyhow!("list routine runs started between {start} and {end}: {e}"))
     }
 
     pub async fn search_run_results(
@@ -97,6 +140,16 @@ impl RoutineStore {
         .map_err(|e| anyhow!("search routine run results: {e}"))
     }
 }
+
+pub(in crate::services::routines) const RUNS_STARTED_BETWEEN_SQL: &str = r#"
+    SELECT rr.id, rr.routine_id, r.agent_id, r.script_ref, r.name, rr.status, rr.action,
+           rr.result_json, rr.error, rr.started_at, rr.finished_at, rr.created_at, rr.updated_at
+    FROM routines r
+    JOIN routine_runs rr
+      ON rr.routine_id = r.id AND rr.started_at >= $1 AND rr.started_at < $2
+    ORDER BY rr.started_at DESC, rr.created_at DESC, rr.id DESC
+    LIMIT $3
+"#;
 
 fn escape_like_pattern(value: &str) -> String {
     value

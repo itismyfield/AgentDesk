@@ -474,3 +474,128 @@ async fn i8117_diagnostic_storage_failure_is_sticky_in_run_api_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_archive_kst_date_boundary_pg() {
+    use crate::server::routes::routines::{RoutineRunArchiveQuery, routine_run_archive};
+    use axum::extract::{Query, State};
+    use chrono::NaiveDate;
+
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let late = store
+        .attach_routine(new_routine("archive-late", None, None))
+        .await
+        .unwrap();
+    let early = store
+        .attach_routine(new_routine("archive-early", None, None))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO routine_runs (id, routine_id, status, error, started_at) VALUES
+         ('kst-late-ok', $1, 'succeeded', NULL, '2026-12-01T23:55:00+09:00'),
+         ('kst-late-fail', $2, 'failed', 'late boom', '2026-12-01T23:55:00+09:00'),
+         ('kst-early-int', $1, 'interrupted', NULL, '2026-12-02T00:05:00+09:00'),
+         ('kst-early-err', $2, 'error', 'early boom', '2026-12-02T00:05:00+09:00'),
+         ('kst-early-pause', $2, 'paused', NULL, '2026-12-02T00:05:30+09:00')",
+    )
+    .bind(&late.id)
+    .bind(&early.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for statement in [
+        "INSERT INTO routines (id, script_ref, name)
+         SELECT 'bulk-' || r, 'bulk-' || r || '.js', 'bulk ' || r FROM generate_series(1, 40) r",
+        "INSERT INTO routine_runs (id, routine_id, status, started_at)
+         SELECT 'bulk-' || r || '-' || n, 'bulk-' || r, 'succeeded',
+                TIMESTAMPTZ '2025-01-01T00:00:00Z' + n * INTERVAL '3 hours'
+         FROM generate_series(1, 40) r, generate_series(1, 2500) n",
+        "ANALYZE routines",
+        "ANALYZE routine_runs",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+
+    let state = routine_api_state(&pool, root.path(), None);
+    let date = |value: &str| NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap();
+    let archive = |from: &str, to: &str, day: Option<&str>| {
+        routine_run_archive(
+            State(state.clone()),
+            Query(RoutineRunArchiveQuery {
+                from: date(from),
+                to: date(to),
+                date: day.map(date),
+                limit: None,
+            }),
+        )
+    };
+    let axum::Json(body) = archive("2026-11-30", "2026-12-03", Some("2026-12-02"))
+        .await
+        .unwrap();
+    let too_long = archive("2026-11-01", "2026-12-02", None).await;
+    let plan: Vec<String> = sqlx::query_scalar(&format!(
+        "EXPLAIN {}",
+        crate::services::routines::store::RUNS_STARTED_BETWEEN_SQL
+    ))
+    .bind(date("2026-12-02").and_hms_opt(0, 0, 0).unwrap().and_utc() - Duration::hours(9))
+    .bind(date("2026-12-03").and_hms_opt(0, 0, 0).unwrap().and_utc() - Duration::hours(9))
+    .bind(100_i64)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    db.drop().await;
+
+    let counts: Vec<_> = body["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|day| {
+            (
+                day["date"].as_str().unwrap().to_owned(),
+                ["total", "succeeded", "failed", "interrupted", "paused"]
+                    .map(|key| day[key].as_i64().unwrap()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("2026-11-30".to_owned(), [0, 0, 0, 0, 0]),
+            ("2026-12-01".to_owned(), [2, 1, 1, 0, 0]),
+            ("2026-12-02".to_owned(), [3, 0, 1, 1, 1]),
+            ("2026-12-03".to_owned(), [0, 0, 0, 0, 0]),
+        ]
+    );
+    let runs: Vec<_> = body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| {
+            (
+                run["id"].as_str().unwrap(),
+                run["name"].as_str().unwrap(),
+                run["error"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("kst-early-pause", "archive-early", None),
+            ("kst-early-int", "archive-late", None),
+            ("kst-early-err", "archive-early", Some("early boom")),
+        ]
+    );
+    assert_eq!(body["timezone"], "Asia/Seoul");
+    assert!(too_long.is_err(), "32 KST days must be refused");
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("idx_routine_runs_routine_newest")),
+        "{plan:#?}"
+    );
+}
