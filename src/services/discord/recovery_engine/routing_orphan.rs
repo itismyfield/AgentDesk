@@ -27,37 +27,74 @@ use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::session_probe::SessionLiveness;
 
-/// Route a restart-time routing-validation failure for an in-flight row.
-///
-/// - GENUINELY ORPHANED (`orphans_inflight_on_restart`) → finalize + notify via
-///   [`cleanup_routing_orphaned_inflight`] instead of stranding the row.
-/// - EXPECTED CROSS-BOT SKIP → PRESERVE the row for the owning sibling bot (the
-///   original bare-`continue` behavior). `log_expected_cross_bot_skip` keeps the
-///   per-call-site logging behavior byte-equivalent: the restart-report site
-///   suppressed expected-skip noise (`false`); the other sites logged every skip
-///   at `info` (`true`).
-pub(super) async fn route_recovery_skip(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    state: &InflightTurnState,
-    tmux_session_name: Option<&str>,
-    reason: BotChannelRoutingGuardFailure,
-    log_expected_cross_bot_skip: bool,
-) {
-    if reason.orphans_inflight_on_restart() {
-        cleanup_routing_orphaned_inflight(http, shared, provider, state, tmux_session_name, reason)
-            .await;
-        return;
+pub(super) struct RestoreRoute<'a> {
+    pub http: &'a Arc<serenity::Http>,
+    pub shared: &'a Arc<SharedData>,
+    pub settings: &'a super::DiscordBotSettings,
+    pub provider: &'a ProviderKind,
+    pub is_dm: bool,
+}
+
+pub(super) enum Destination {
+    Owned(Option<String>),
+    Orphan(BotChannelRoutingGuardFailure),
+    Sibling(BotChannelRoutingGuardFailure),
+}
+
+impl RestoreRoute<'_> {
+    pub(super) async fn classify(
+        &self,
+        state: &InflightTurnState,
+        tmux: Option<&str>,
+    ) -> Destination {
+        let channel = serenity::ChannelId::new(state.channel_id);
+        let name = state.channel_name.clone().or_else(|| {
+            crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux?)
+                .map(|(_, name)| name)
+        });
+        let (allowed, parent) = super::resolve_thread_parent(self.http, channel)
+            .await
+            .unwrap_or((channel, None));
+        match super::validate_bot_channel_routing_with_provider_channel(
+            self.settings,
+            self.provider,
+            allowed,
+            name.as_deref(),
+            parent.as_deref().or(name.as_deref()),
+            self.is_dm,
+        ) {
+            Ok(()) => Destination::Owned(name),
+            Err(reason) if reason.orphans_inflight_on_restart() => Destination::Orphan(reason),
+            Err(reason) => Destination::Sibling(reason),
+        }
     }
-    // Expected cross-bot skip — a same-provider sibling bot owns/recovers this
-    // row; preserve it untouched.
-    if log_expected_cross_bot_skip {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] ⏭ inflight recovery skip for channel {} — {reason}",
-            state.channel_id,
-        );
+
+    pub(super) async fn channel_name(
+        &self,
+        state: &InflightTurnState,
+        tmux: Option<&str>,
+        log_skip: bool,
+    ) -> Result<Option<String>, ()> {
+        match self.classify(state, tmux).await {
+            Destination::Owned(name) => return Ok(name),
+            Destination::Sibling(reason) => {
+                if log_skip {
+                    tracing::info!(channel_id = state.channel_id, %reason, "inflight recovery skip");
+                }
+            }
+            Destination::Orphan(reason) => {
+                cleanup_routing_orphaned_inflight(
+                    self.http,
+                    self.shared,
+                    self.provider,
+                    state,
+                    tmux,
+                    reason,
+                )
+                .await
+            }
+        }
+        Err(())
     }
 }
 
