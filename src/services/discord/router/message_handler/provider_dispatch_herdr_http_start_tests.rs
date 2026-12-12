@@ -10,6 +10,8 @@ use tower::ServiceExt;
 
 #[path = "provider_dispatch_herdr_internal_start_tests.rs"]
 mod internal_start;
+#[path = "provider_dispatch_herdr_http_start_tests/residual_tests.rs"]
+mod residual;
 #[path = "provider_dispatch_herdr_http_start_tests/thread_ingress_tests.rs"]
 mod thread_ingress;
 pub(in crate::services::discord::router::message_handler) use thread_ingress::run_persistent_thread_routine;
@@ -791,7 +793,7 @@ fn external_herdr_http_driver_rechecks_idle_after_its_new_reservation_pg() {
 }
 
 /// `foreign` hands the channel's hosted record to another execution before the raw closer lands.
-fn execution_gone(terminal: Option<bool>, foreign: bool) {
+fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<residual::Case>) {
     let tag = match (terminal, foreign) {
         (None, _) => "missing",
         (Some(false), false) => "raw",
@@ -818,14 +820,16 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
         ),
         202
     );
+    let gate = Arc::new(OutputGate::default());
     let intake = Intake::with_launch(
         &fx,
         &started,
         ExpectedPin::Verified,
-        Arc::default(),
+        gate.clone(),
         (terminal.is_none(), None),
         (None, None),
     );
+    let _release = OutputGateRelease(gate.clone());
     let (path, session) = (started.path.clone(), started.session.clone());
     let pasted = Mutex::new(String::new());
     fx.rig.on_send(move |params| {
@@ -865,6 +869,11 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
         assert_eq!(row.tmux_session_name.as_deref(), Some(fx.logical()));
         assert!(!discord::is_synthetic_headless_message_id_raw(row.current_msg_id),
             "the response anchor is absent or a real Discord message");
+        if let Some(case) = residual {
+            case.run(&fx, &intake, &started, &app, &gate).await;
+            fallback.assert_none();
+            return;
+        }
         let flush = terminal.map(|newline| {
             let path = started.path.clone();
             let session = started.session.clone();
@@ -1049,7 +1058,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
 
 #[test]
 fn external_herdr_http_execution_gone_without_terminal_settles_once_pg() {
-    execution_gone(None, false);
+    execution_gone(None, false, None);
 }
 
 /// Native results saved for this channel's inputs.

@@ -507,6 +507,11 @@ fn an_o_owned_cut_turn_hands_its_restart_notice_to_the_writer_pg() {
             let intent = Intent::exact(CUT, ShadowProvider::Claude, nonce, born).unwrap();
             let root = crate::config::runtime_root().unwrap();
             assert_eq!(restart_notice::pending(&root, CUT), [intent]);
+            assert!(
+                crate::services::tui_o::store::restart_end::read(&root, CUT)
+                    .unwrap()
+                    .is_empty()
+            );
             // The next input starts without waiting on the notice's post.
             let once = wait(Duration::from_secs(20), || {
                 !taken.lock().unwrap().is_empty()

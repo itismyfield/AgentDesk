@@ -140,3 +140,59 @@ async fn a_prelaunch_writer_halts_on_an_old_source_bound_only_past_its_init_floo
     let never_read = |a: &WriterAlarm| matches!(a, WriterAlarm::Halted { detail } if detail.contains("never read"));
     assert!(alarms.iter().any(never_read), "{alarms:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn residual_physical_end_posts_unsealed_codex_body_once() {
+    use crate::services::tui_o::store::restart_end::{self, RestartEnd};
+    use serde_json::json;
+
+    let (harness, path, source, bindings) = started(b"");
+    let provider = ShadowProvider::Codex;
+    let execution_nonce = "a".repeat(32);
+    {
+        let mut events = bindings.events.lock().unwrap();
+        events[0].provider = provider;
+        events[0].execution_nonce = execution_nonce.clone();
+    }
+    let (stop, task) = spawn_with(harness.writer(), provider, bindings);
+    let start =
+        codex_line(json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}));
+    let announced = codex_line(
+        json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t",
+        "item":{"type":"AgentMessage","id":"msg_k","content":[{"type":"Text","text":"remaining body"}]}}}),
+    );
+    let open_after = start.len() as u64;
+    let bytes = [start, announced].concat();
+    append(&path, &bytes);
+    polls(3).await;
+    assert_eq!(
+        harness.channel().cursor(&source).unwrap().captured_through,
+        bytes.len() as u64
+    );
+    assert!(harness.port.posts().is_empty());
+    let end = RestartEnd {
+        end_id: "provider-end".into(),
+        channel: harness.channel_id,
+        provider,
+        tmux_session: "tmux".into(),
+        execution_nonce,
+        binding_seq: 1,
+        source,
+        cutoff: bytes.len() as u64,
+        prefix_hash: hex::encode(Sha256::digest(&bytes)),
+        open_after,
+        native_turn_id: Some("t".into()),
+    };
+    restart_end::append(harness._runtime.path(), &end).unwrap();
+    tokio::time::resume();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while harness.port.posts().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    halt(stop, task).await;
+    assert_eq!(harness.port.posts(), ["remaining body"]);
+    assert_eq!(harness.alarms.taken(), []);
+}
