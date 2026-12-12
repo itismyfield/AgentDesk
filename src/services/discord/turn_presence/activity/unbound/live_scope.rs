@@ -148,11 +148,6 @@ impl Snapshot {
                 hold("current_unresolved")
             };
         };
-        if let (Some(_), Some(candidates)) = (&self.files.recovered, candidates)
-            && let Scope::Hold(reason) = self.historical_scope(candidates, Scope::LocalInventory)
-        {
-            return hold(reason);
-        }
         for (candidate, trace) in &self.files.traces {
             if candidate == name {
                 continue;

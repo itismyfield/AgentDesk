@@ -338,8 +338,12 @@ impl OwnerInputs {
         }
     }
 
-    pub(super) fn nonces_valid<'a>(&self, mut names: impl Iterator<Item = &'a str>) -> bool {
-        names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
+    pub(super) fn recovery_reads_valid<'a>(
+        &self,
+        mut names: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        self.evidence.routines.is_ok()
+            && names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
     }
 }
 

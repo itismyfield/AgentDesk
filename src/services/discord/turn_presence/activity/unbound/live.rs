@@ -632,12 +632,11 @@ impl Snapshot {
             )
         };
         if matches!(verdict, Verdict::Absent(_))
-            && matches!(self.legacy_absence, Some(Ok(_)))
+            && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
             && !self.ownership.as_ref().is_some_and(|owners| {
-                self.files
-                    .candidates
-                    .as_ref()
-                    .is_ok_and(|c| owners.nonces_valid(c.names.iter().map(|c| c.name.as_str())))
+                self.files.candidates.as_ref().is_ok_and(|c| {
+                    owners.recovery_reads_valid(c.names.iter().map(|c| c.name.as_str()))
+                })
             })
         {
             Verdict::Hold("probe_failed")

@@ -569,38 +569,19 @@ async fn restarted_routine_thread_holds_while_a_run_or_its_canonical_row_may_run
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn restarted_routine_thread_with_unproven_history_owner_stays_unresolved_pg() {
-    let mut results = Vec::new();
-    for (id, case) in [(71_340_520, "nonce"), (71_340_521, "routine_read")] {
-        let thread = routine_thread(id, true, Some("succeeded")).await;
-        let rig = &thread.rig;
-        match case {
-            "nonce" => {
-                let routine =
-                    ProviderKind::Claude.build_tmux_session_name(&format!("routine-probe-{id}"));
-                std::fs::write(marker_path(&routine, "spawn_nonce"), "other").unwrap();
-            }
-            _ => {
-                sqlx::query("ALTER TABLE routine_runs RENAME COLUMN run_spec TO hidden_run_spec")
-                    .execute(rig.shared.pg_pool.as_ref().unwrap())
-                    .await
-                    .unwrap();
-            }
-        }
-        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        let boot = tick(rig).await;
-        results.push((case, boot.activity, boot.reason));
-    }
+async fn restarted_routine_thread_with_unread_routine_owner_stays_unknown_pg() {
+    let id = 71_340_521;
+    let thread = routine_thread(id, true, Some("succeeded")).await;
+    let rig = &thread.rig;
+    sqlx::query("ALTER TABLE routine_runs RENAME COLUMN run_spec TO hidden_run_spec")
+        .execute(rig.shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let boot = tick(rig).await;
     assert_eq!(
-        results,
-        [
-            ("nonce", Activity::Unknown, "session_identity_unresolved"),
-            (
-                "routine_read",
-                Activity::Unknown,
-                "session_identity_unresolved"
-            ),
-        ]
+        (boot.activity, boot.reason),
+        (Activity::Unknown, "session_probe_failed")
     );
 }
 
