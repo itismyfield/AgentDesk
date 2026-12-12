@@ -268,7 +268,6 @@ impl Fixture {
         assert_eq!(content, text);
     }
 
-    /// The turn ended cleanly: row and mailbox released, no sink frame.
     async fn assert_released(&self) {
         assert!(self.codex.row().is_none(), "row cleared");
         let mailbox =

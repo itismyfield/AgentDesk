@@ -1,4 +1,3 @@
-//! A recovered synthetic terminal keeps a same-nonce successor actor from its duplicate finalizer.
 use super::*;
 use crate::services::session_host;
 

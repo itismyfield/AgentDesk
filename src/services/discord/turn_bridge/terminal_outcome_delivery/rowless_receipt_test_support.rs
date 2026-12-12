@@ -197,7 +197,6 @@ pub fn receipt_parts(
     let handoff_end = std::fs::metadata(&rollout).unwrap().len();
     local.last_offset = handoff_end;
     if provider == ProviderKind::Claude {
-        // The rowless source contract observes the later relay rehydration; input proof was sealed first.
         let mut rehydrated = binding;
         rehydrated.last_offset = handoff_end;
         tui_prompt_dedupe::register_tmux_runtime_binding(tmux, rehydrated);

@@ -333,7 +333,6 @@ async fn t08_fallback_death_respawn_preserves_row_one_reader_and_body_before_nex
         tx.send(terminal).unwrap();
     });
     killed_rx.await.unwrap();
-    // The pane dies during fallback while the original producer still owns its registration.
     let handed_off = discord::tmux_restart_handoff::start_restart_handoff_from_state(
         channel,
         &recorder.http,
