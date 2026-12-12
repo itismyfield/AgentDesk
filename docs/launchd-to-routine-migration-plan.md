@@ -7,13 +7,10 @@ de-duplicates by removing the launchd plist once parity is confirmed.
 
 ## Routine scripts
 
-All routine scripts live under `routines/migrated-launchd/`. Each routine's
-`tick()` returns `action: "agent"` with a prompt instructing the attached
-agent to invoke the repo-deployed entrypoint under
-`${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/`. The entrypoints
-were copied from the original `~/.local/bin/*.sh` launchd targets and are
-deployed by `adk-release`, so leadership can move between eligible nodes
-without a manual script rsync.
+The routines in this plan live under `routines/migrated-launchd/`. Each
+routine's `tick()` returns `action: "agent"` with a prompt instructing the
+attached agent to invoke its entrypoint. Since #9109, operators supply
+their own launchd scripts separately from the AgentDesk release.
 
 ### Entry scripts vs Node helpers
 
@@ -87,10 +84,9 @@ This section is for the legacy operator cutover from the original
 launchd routines unattached until each optional connector is configured
 and validated.
 
-Run on whichever node is the cluster leader. The workspace containing
-`routines/migrated-launchd/` must be deployed before the script loader
-will see the new files, and `scripts/launchd-migrated/` must be deployed
-under `${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/`.
+Run on the cluster leader. Deploy the workspace containing
+`routines/migrated-launchd/` before attaching the routines so the script
+loader can discover them.
 
 The attach commands are split into three groups: Group A
 (parallel-run-safe, attach with schedule), Group B (cutover via
@@ -243,25 +239,14 @@ curl -sf "$API/api/routines/$ID9/pause" -X POST
 
 ## Cross-leader prerequisite — script availability
 
-Migrated shell jobs now invoke scripts staged by `adk-release` at
-`${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/*.sh`; the
-helper `run-claude-message-job.sh` is staged in the same directory and
-called via the script's own directory. Cross-leader failover therefore
-uses the release artifact instead of host-local `~/.local/bin` state.
-
-Before attaching any migrated job, deploy the release on every node
-eligible to hold the `routine-runtime` lease and verify the directory:
-
-```bash
-ls -l "${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/"*.sh | sort
-```
+Before attaching a migrated job, install its entrypoint and helpers on
+every node eligible to hold the `routine-runtime` lease. Verify that the
+paths used by the routine resolve on each node.
 
 No supported `preferred-leader` / `execution_scope` knob currently exists
 to pin `routine-runtime` to mac-mini (`WORKER_SPECS` declares it
 hardcoded `LeaderOnly`; the only way to keep the lease on mac-mini is to
-keep mac-book down or out of the cluster). The release-deployed
-entrypoint directory is the supported source of truth for routine
-execution.
+keep mac-book down or out of the cluster).
 
 ## Enable-time validation for migrated routines
 
@@ -270,11 +255,9 @@ before flipping the row from `paused` to `enabled`. Validation failure
 returns `409 Conflict`, leaves that routine paused, and does not affect
 core daemon health or other routines.
 
-The built-in checks verify the release-deployed shell entrypoint exists.
-By default the entrypoint is
-`scripts/launchd-migrated/<routine-stem>.sh`, but routine metadata can
-declare a repo-relative override for jobs such as
-`queue-stability-batch`:
+AgentDesk checks for a shell entrypoint only when routine metadata
+declares one. It does not infer a script name from the routine name.
+For example, `queue-stability-batch` declares a repo-relative path.
 
 ```js
 agentdesk.routines.register({
@@ -536,5 +519,5 @@ re-spawns `routine-runtime` on the new leader, so the migrated jobs fire
 regardless of which physical node (mac-mini or mac-book) is leader at
 schedule time — unlike launchd, which only fires on the node where the
 plist is loaded (currently mac-mini). This is the principal reliability
-gain of the migration **once the release-deployed entrypoint directory
-exists on every eligible leader** (see Cross-leader prerequisite above).
+gain of the migration **once each job's entrypoint and helpers are available
+on every eligible leader** (see Cross-leader prerequisite above).

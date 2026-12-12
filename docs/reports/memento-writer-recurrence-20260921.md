@@ -90,6 +90,8 @@ and family facts instead of guessing that similar facts are interchangeable.
 
 ## Validation
 
+<!-- doc-path-refs: removed scripts/launchd-migrated/memento-hygiene.sh -->
+
 All regression tests use temporary receipt directories and loopback mock MCP
 servers; no operational memory server or database is involved.
 
