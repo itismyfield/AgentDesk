@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use adk_runtime::credential::resolved_config_bot_name;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -255,20 +256,6 @@ impl DbAgentDrift {
             ..self
         }
     }
-}
-
-fn resolved_config_bot_name(config: &Config, token: &str) -> Option<String> {
-    let mut bot_names = config.discord.bots.keys().cloned().collect::<Vec<_>>();
-    bot_names.sort();
-    bot_names.into_iter().find(|name| {
-        config
-            .discord
-            .bots
-            .get(name)
-            .and_then(|bot| adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref()))
-            .as_deref()
-            == Some(token)
-    })
 }
 
 fn write_runtime_config(root: &Path, config: &Config) -> Result<(), String> {
