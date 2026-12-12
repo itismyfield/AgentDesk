@@ -684,11 +684,11 @@ def production_bare_references(
         symbol: {} for symbol in EXPECTED_CALL_SITES
     }
     for path in _production_paths(all_files, whole_file_skips):
+        text = _texts[path] if _texts is not None else _production_text(path)
+        if not text:
+            continue
         rel = path.relative_to(root).as_posix()
-        file_bare, file_aliases = _bare_reference_counts_in_text(
-            _texts[path] if _texts is not None else _production_text(path),
-            EXPECTED_CALL_SITES,
-        )
+        file_bare, file_aliases = _bare_reference_counts_in_text(text, EXPECTED_CALL_SITES)
         for symbol, count in file_bare.items():
             bare[symbol][rel] = count
         for symbol, count in file_aliases.items():
