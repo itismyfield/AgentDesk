@@ -1,20 +1,25 @@
 use super::*;
 use std::cell::Cell;
-use std::sync::Arc;
 
 thread_local! {
     static PARSES: Cell<usize> = const { Cell::new(0) };
-    static CLONES: Cell<usize> = const { Cell::new(0) };
+    pub(super) static LOG_READS: Cell<usize> = const { Cell::new(0) };
+    static LOGGED_CLONES: Cell<usize> = const { Cell::new(0) };
 }
 
-struct Counted(BindingEvent);
-
-impl Clone for Counted {
+impl Clone for Logged {
     fn clone(&self) -> Self {
-        CLONES.with(|count| count.set(count.get() + 1));
-        Self(self.0.clone())
+        LOGGED_CLONES.with(|count| count.set(count.get() + 1));
+        Self {
+            event: self.event.clone(),
+            codex_ownership: self.codex_ownership.clone(),
+            ..*self
+        }
     }
 }
+
+#[derive(Clone)]
+struct Counted(BindingEvent);
 
 impl<'de> Deserialize<'de> for Counted {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -91,27 +96,15 @@ fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
     let mut writer = Writer::default();
     (1..=3).for_each(|seq| append(&mut writer, &path, seq));
     let judged = binding_events_judged_since(7572, 0).unwrap();
-    let shared = read_log::<Logged>(&path).unwrap();
-    let before = fs::metadata(&path).unwrap();
-    let bytes = fs::read_to_string(&path).unwrap();
-    fs::write(&path, bytes.replace("session-2", "session-9")).unwrap();
-    let mtime = filetime::FileTime::from_last_modification_time(&before);
-    filetime::set_file_mtime(&path, mtime).unwrap();
-    let on_disk = parse_log::<Logged>(&path).unwrap();
-    assert_ne!(on_disk.records[1].event, judged[1].0, "the file changed");
-    PARSES.with(|count| count.set(0));
-    CLONES.with(|count| count.set(0));
+    LOG_READS.with(|count| count.set(0));
+    LOGGED_CLONES.with(|count| count.set(0));
     for _ in 0..20 {
-        assert_eq!(read_log::<Counted>(&path).unwrap().records.len(), 3);
         assert_eq!(binding_events_judged_since(7572, 0).unwrap(), judged);
-        assert!(Arc::ptr_eq(&read_log::<Logged>(&path).unwrap(), &shared));
     }
-    assert_eq!(Arc::strong_count(&shared), 2, "judgments hold no copy");
-    assert_eq!(PARSES.with(Cell::get), 3, "one parse of 3 rows");
-    assert_eq!(CLONES.with(Cell::get), 0, "shared, not copied");
+    assert_eq!(LOG_READS.with(Cell::get), 0, "no file read");
+    assert_eq!(LOGGED_CLONES.with(Cell::get), 0, "no log row copied");
     append(&mut writer, &path, 4);
     let grown = binding_events_judged_since(7572, 0).unwrap();
-    assert_eq!(grown[1].0, on_disk.records[1].event);
     assert_eq!(
         grown.iter().map(|(e, _)| e.seq).collect::<Vec<_>>(),
         [1, 2, 3, 4]

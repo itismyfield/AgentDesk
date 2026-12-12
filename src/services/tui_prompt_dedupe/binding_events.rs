@@ -333,6 +333,8 @@ fn read_log<T: DeserializeOwned + Send + Sync + 'static>(
 }
 
 fn parse_log<T: DeserializeOwned>(path: &Path) -> io::Result<LogRead<T>> {
+    #[cfg(test)]
+    cache_tests::LOG_READS.with(|count| count.set(count.get() + 1));
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
