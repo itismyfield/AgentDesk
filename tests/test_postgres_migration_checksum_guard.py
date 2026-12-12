@@ -1,5 +1,7 @@
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shlex
@@ -8,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +69,18 @@ class PostgresMigrationChecksumGuardTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_main_hashes_each_migration_once_and_detects_drift_on_next_run(self):
+        args = ["--root", str(self.root), "--base-ref", ""]
+        with contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(self.guard, "sha256_file", wraps=self.guard.sha256_file) as hash_file:
+                self.assertEqual(self.guard.main(args), 0)
+                hash_file.assert_called_once_with(self.migration.resolve())
+
+        self.migration.write_bytes(self.changed)
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(self.guard.main(args), 1)
+        self.assertIn("checksum drift without repair allowlist", stderr.getvalue())
 
     def test_version_collision_allows_only_matching_up_down_paths(self):
         cases = (
