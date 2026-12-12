@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -415,6 +416,32 @@ class MutantHookAuditTests(AuditRepoCase):
 
 
 class SourceTextGuardAuditTests(AuditRepoCase):
+    def test_changed_file_is_masked_once_for_reads_and_test_ownership(self) -> None:
+        path = "src/owner/reader_tests.rs"
+        source = (
+            "#[test]\nfn guard() {\n"
+            '    // include_str!("decoy.rs");\n'
+            '    let _ = include_str!(\n        "lib.rs"\n    );\n}\n'
+        )
+        inline = "src/owner/session.rs"
+        helper = '#[cfg(test)]\nmod probes {\n    fn inspect() { read_dir(REPO_ROOT.join("src")); }\n}\n'
+        stale = '    let _ = include_bytes!("other.rs");'
+        added = [AUDIT.AddedLine(path, n, text) for n, text in enumerate(source.splitlines(), 1)]
+        added.append(AUDIT.AddedLine(path, 2, stale))
+        added.append(AUDIT.AddedLine(inline, 3, helper.splitlines()[2]))
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            self.write(Path("."), {**self.BASE_FILES, path: source, inline: helper})
+            with patch.object(AUDIT, "strip_rust_non_code", wraps=AUDIT.strip_rust_non_code) as mask:
+                findings = AUDIT.audit_source_text_guards(added)
+        self.assertEqual([finding.split(";")[0] for finding in findings], [
+            *(f"{path}:{n}: include of a .rs file in test `guard`" for n in (4, 5, 6)),
+            f"{path}:2: include of a .rs file in code outside any allowlisted guard's file",
+            f"{inline}:3: source tree read in code outside any allowlisted guard's file",
+        ])
+        self.assertEqual(mask.call_args_list.count(call(stale)), 1)
+        self.assertEqual(mask.call_args_list.count(call(source)), 1)
+        self.assertEqual(mask.call_args_list.count(call(helper)), 1)
+
     def test_a_new_test_reading_rust_source_fails(self) -> None:
         reads = {
             "include_str": '    let text = include_str!("lib.rs");\n',
