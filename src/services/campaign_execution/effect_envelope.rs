@@ -2,7 +2,7 @@ use super::control::validate_new_start;
 use super::host_gate::{
     EffectAuthority, EffectEnvelope, HostNodeFence, HostStop, PhaseBinding, RunFence,
 };
-use super::stage_fsm::{provisional_finish_actions, validate_verification_start};
+use super::stage_fsm::{current_run, provisional_finish_actions, validate_verification_start};
 use crate::domain::campaign::model::{
     ActionKind, ActionState, AttemptBinding, CampaignState, Rejection, RejectionCode, Run, StopMode,
 };
@@ -12,13 +12,6 @@ use crate::domain::campaign::verification_run::{
 
 fn reject<T>(code: RejectionCode) -> Result<T, Rejection> {
     Err(Rejection::new(code))
-}
-
-fn current_run(state: &CampaignState) -> Result<&Run, Rejection> {
-    state
-        .run
-        .as_ref()
-        .ok_or_else(|| Rejection::new(RejectionCode::StaleRun))
 }
 
 fn node_epoch(run: &Run, node_id: &str) -> u64 {

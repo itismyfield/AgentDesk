@@ -4,7 +4,7 @@ use crate::domain::campaign::candidate_seal::CandidateSeal;
 use crate::domain::campaign::evidence::{self, EvidenceEnvelope, EvidenceStatus};
 use crate::domain::campaign::workspace::WorkspaceObservation;
 
-use super::stage_fsm::{self, Transition};
+use super::stage_fsm::{self, Transition, current_run};
 use crate::domain::campaign::model::*;
 use crate::domain::campaign::profile::ExecutionEnvironment;
 use crate::domain::campaign::verification_run::{
@@ -30,13 +30,6 @@ fn refused(error: VerificationError) -> Rejection {
         target: Some(error.to_string()),
         ..Rejection::new(code)
     }
-}
-
-fn current_run(state: &CampaignState) -> Result<&Run, Rejection> {
-    state
-        .run
-        .as_ref()
-        .ok_or_else(|| Rejection::new(RejectionCode::StaleRun))
 }
 
 fn changed(execution_id: &str) -> Transition {
