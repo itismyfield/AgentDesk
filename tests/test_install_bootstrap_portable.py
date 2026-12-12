@@ -174,7 +174,7 @@ INSTALL_COMMITTED=1
                 workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
                 job = workflow["jobs"]["dashboard"]
                 if filename == "ci-pr.yml":
-                    from tests.test_ci_script_checks_registry import runner_root
+                    from tests.test_ci_script_checks_registry import run_runner, runner_root
 
                     verify_steps = [step for step in job["steps"] if step.get("name") == "dashboard build/test"]
                     with tempfile.TemporaryDirectory() as raw:
@@ -185,6 +185,12 @@ INSTALL_COMMITTED=1
                         for step in verify_steps:
                             result = subprocess.run(["bash", "-ec", step["run"]], cwd=root, capture_output=True)
                             self.assertEqual(result.returncode, 42, result.stderr)
+                        full = run_runner(root)
+                        self.assertEqual(full.returncode, 42, full.stderr)
+                        shard = run_runner(root, "--shard", "guards")
+                        self.assertEqual(shard.returncode, 0, shard.stderr)
+                        self.assertIn("skipped:", shard.stdout)
+                        self.assertNotIn("SCRIPT_CHECK_TIME", shard.stdout)
                 else:
                     verify_steps = [step for step in job["steps"] if command.search(step.get("run", ""))]
                 self.assertTrue(verify_steps, "Dashboard verification step is required")
@@ -192,12 +198,15 @@ INSTALL_COMMITTED=1
                     self.assertNotIn("DASHBOARD_AUDIT_WAIVER", context.get("env", {}))
 
     def test_dashboard_filter_owns_all_toolchain_guard_inputs(self):
+        from scripts.ci.script_check_inputs import COMMON_INPUTS
+
         workflow = (ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(encoding="utf-8")
         dashboard_filter = workflow.split("            dashboard:\n", 1)[1].split(
             "            high_risk_recovery:\n", 1
         )[0]
 
         for path in (
+            *COMMON_INPUTS,
             ".nvmrc",
             "dashboard/**",
             "scripts/check-dashboard-install-state.mjs",

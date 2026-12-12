@@ -199,18 +199,16 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
     return skipped
 
 
-GATE_EXCLUSIONS = {
-    "Shared lib test artifact and PG15 lane gate": "GCP lib-test-artifact.py prepare and lane tests took 1131.144s at 311500ab3d, over 900s.",
-}
+GATE_EXCLUSIONS: dict[str, str] = {}
 
 
-def gate_skips(env: Mapping[str, str], root: Path) -> set[str]:
+def gate_skips(env: Mapping[str, str]) -> set[str]:
     import yaml
 
     skipped = set(skipped_checks(env))
     paths = changed_files(env)
     if paths:
-        jobs = yaml.safe_load((root / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        jobs = yaml.safe_load(Path(".github/workflows/ci-pr.yml").read_text())["jobs"]
         step = next(step for step in jobs["changes"]["steps"] if step.get("id") == "filter")
         patterns = yaml.safe_load(step["with"]["filters"])["dashboard"]
         if not any(fnmatchcase(path, pattern) for path in paths for pattern in patterns):
@@ -221,7 +219,12 @@ def gate_skips(env: Mapping[str, str], root: Path) -> set[str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-self-tests", action="store_true")
+    parser.add_argument("--gate-selection", action="store_true")
     args = parser.parse_args()
+    if args.gate_selection:
+        skipped = [] if os.environ.get("SCRIPT_CHECK_LIST") else sorted(gate_skips(os.environ))
+        print(json.dumps({"excluded": list(GATE_EXCLUSIONS), "skipped": skipped}))
+        return
     if args.list_self_tests:
         print("\n".join(SELF_TEST_INPUTS))
         return

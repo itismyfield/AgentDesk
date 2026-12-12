@@ -10,17 +10,15 @@ import sys
 import tempfile
 import time
 
-from script_check_inputs import GATE_EXCLUSIONS, gate_skips
-
 RUNNER = "./scripts/ci-script-checks.sh"
 
 
 def inventory(root, env):
+    selection = json.loads(subprocess.check_output(
+        [sys.executable, "scripts/ci/script_check_inputs.py", "--gate-selection"], cwd=root, env=env))
     rows = subprocess.check_output([RUNNER], cwd=root, env={**env, "SCRIPT_CHECK_LIST": "1"}, text=True)
-    for row in rows.splitlines():
-        shard, title = row.split("\t", 1)
-        if title not in GATE_EXCLUSIONS:
-            yield shard, title
+    checks = (row.split("\t", 1) for row in rows.splitlines())
+    return [(shard, title) for shard, title in checks if title not in selection["excluded"]], set(selection["skipped"])
 
 
 def run_shard(root, env, shard, titles):
@@ -55,10 +53,8 @@ def gate(env, temp):
     env.update(GFP_CANDIDATE_SHA=candidate, GFP_BASE_SHA=base, GFP_HEAD_SHA=head,
                GFP_REPOSITORY="itismyfield/AgentDesk", GFP_HEAD_REPOSITORY="itismyfield/AgentDesk",
                TEST_LANE_BASELINE_REF=base, GITHUB_EVENT_NAME=env["GFP_EVENT_NAME"], GITHUB_EVENT_PATH=str(event),
-               GITHUB_RUN_ID=temp.name, GITHUB_RUN_ATTEMPT="1", PR_CAP_MODE="enforce",
-               CARGO_PROFILE_TEST_DEBUG="0", CARGO_PROFILE_DEV_DEBUG="0",
-               CARGO_TARGET_DIR=str(Path(env.get("CARGO_TARGET_DIR", "target")).resolve()),
-               ADK_LIB_TEST_ARTIFACT=str(temp / "lib-test-artifact"))
+               PR_CAP_MODE="enforce", CARGO_PROFILE_TEST_DEBUG="0", CARGO_PROFILE_DEV_DEBUG="0",
+               CARGO_TARGET_DIR=str(Path(env.get("CARGO_TARGET_DIR", "target")).resolve()))
     with ExitStack() as worktrees, ThreadPoolExecutor() as workers:
         def checkout(name):
             root = temp / name
@@ -67,8 +63,7 @@ def gate(env, temp):
             return root
 
         first = checkout("candidate")
-        skipped = gate_skips(env, first)
-        checks = list(inventory(first, env))
+        checks, skipped = inventory(first, env)
         shards = {}
         for shard, title in checks:
             if title in skipped:
@@ -83,7 +78,8 @@ def gate(env, temp):
             shard_env = dict(env, RUNNER_TEMP=str(runner_temp))
             if shard != "cargo":
                 shard_env.pop("CARGO_TARGET_DIR")
-                shard_env.pop("ADK_LIB_TEST_ARTIFACT")
+            if shard == "contracts":
+                shard_env["GENERATED_ARTIFACT_REPORT_DIR"] = str(runner_temp / "generated-contracts")
             results.append(workers.submit(run_shard, root, shard_env, shard, titles))
         failures = {title for result in results for title in result.result()}
         return [title for _, title in checks if title in failures]
@@ -91,10 +87,12 @@ def gate(env, temp):
 
 def main():
     env = dict(os.environ)
-    env.pop("SCRIPT_CHECK_SHARD", None)
-    env.pop("SCRIPT_CHECK_SELF_TESTS_ONLY", None)
-    if env.pop("SCRIPT_CHECK_LIST", ""):
-        for row in inventory(".", env):
+    for key in ("SCRIPT_CHECK_SHARD", "SCRIPT_CHECK_SELF_TESTS_ONLY", "GITHUB_ACTIONS", "GITHUB_SHA",
+                "GENERATED_ARTIFACT_REPORT_DIR", "ADK_LIB_TEST_ARTIFACT"):
+        env.pop(key, None)
+    if env.get("SCRIPT_CHECK_LIST"):
+        checks, _ = inventory(".", env)
+        for row in checks:
             print(*row, sep="\t")
         return 0
     try:

@@ -66,9 +66,12 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 r"|\./scripts/ci/(?:postgres-service|run-writer-namespace-windows-targets)\.sh\b)"
             )
             required = set(jobs["required_contexts"]["needs"])
-            for job in list(required):
-                needs = jobs[job].get("needs", [])
-                required.update([needs] if isinstance(needs, str) else needs)
+            pending = list(required)
+            while pending:
+                needs = jobs[pending.pop()].get("needs", [])
+                unseen = ({needs} if isinstance(needs, str) else set(needs)) - required
+                pending.extend(unseen)
+                required.update(unseen)
             for job in required - {"lint"}:
                 for step in jobs[job]["steps"]:
                     run = step.get("run", "").strip()
@@ -87,7 +90,12 @@ class WriterGateCiWiringTests(unittest.TestCase):
                         yield job, step.get("name")
 
         self.assertEqual(list(outside_registry()), [])
-        for job, command in (("scripts", "bash scripts/guard.sh"), ("dashboard", "python3 -m unittest tests.extra")):
+        jobs["required_contexts"]["needs"].append("parent")
+        jobs["parent"] = {"needs": "child", "steps": []}
+        jobs["child"] = {"needs": ["leaf"], "steps": []}
+        jobs["leaf"] = {"steps": []}
+        for job, command in (("scripts", "bash scripts/guard.sh"), ("dashboard", "python3 -m unittest tests.extra"),
+                             ("leaf", "python3 scripts/guard.py")):
             jobs[job]["steps"].append({"run": command})
             self.assertIn((job, command), list(outside_registry()))
             jobs[job]["steps"].pop()
@@ -97,7 +105,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
 
         gate = run_runner(REPO_ROOT, "--gate", SCRIPT_CHECK_LIST="1", SCRIPT_CHECK_SHARD="guards")
         self.assertEqual(gate.returncode, 0, gate.stderr)
-        self.assertEqual(set(GATE_EXCLUSIONS), {"Shared lib test artifact and PG15 lane gate"})
+        self.assertEqual(GATE_EXCLUSIONS, {})
         registry = listed(REPO_ROOT)
         self.assertIn(("cargo", "Shared lib test artifact and PG15 lane gate"), registry)
         expected = [(shard, title) for shard, title in registry if title not in GATE_EXCLUSIONS]
@@ -113,9 +121,11 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 (root / rel).parent.mkdir(parents=True, exist_ok=True)
                 (root / rel).write_bytes((REPO_ROOT / rel).read_bytes())
             (checks / "0010-parents.sh").write_text(
-                'if run_check guards "merge candidate"; then\n'
+                'if run_check contracts "merge candidate"; then\n'
                 'test "$(git rev-parse HEAD^1)" = "$TEST_LANE_BASELINE_REF"\n'
-                'test "$(git rev-parse HEAD^2)" = "$GFP_HEAD_SHA"\nfi\n')
+                'test "$(git rev-parse HEAD^2)" = "$GFP_HEAD_SHA"\n'
+                'test -z "${GITHUB_ACTIONS:-}${GITHUB_SHA:-}"\n'
+                'mkdir -p "${GENERATED_ARTIFACT_REPORT_DIR:?}/user-feature-map"\nfi\n')
             for shard in ("contracts2", "cargo"):
                 (checks / f"0015-{shard}.sh").write_text(
                     f'if run_check {shard} "{shard} output"; then\nmkdir target\nfi\n')
@@ -131,18 +141,27 @@ class WriterGateCiWiringTests(unittest.TestCase):
             git("add", ".")
             git("commit", "-qm", "base")
             base = git("rev-parse", "HEAD")
-            for path, summary, status in (("docs/note", "GATE_OK", "SKIP"),
-                                           ("changed/input", "FAILED_CHECKS: cargo test | contracts2 test", "FAIL")):
+            block = checks / "0020-contracts2.sh"
+            block.write_text(block.read_text().replace("changed/**", "changed/** newly_guarded/**"))
+            git("commit", "-qam", "expand inputs on base")
+            advanced = git("rev-parse", "HEAD")
+            for baseline, path, summary, statuses in (
+                (base, "docs/note", "GATE_OK", ["SKIP", "SKIP"]),
+                (base, "changed/input", "FAILED_CHECKS: cargo test | contracts2 test", ["FAIL", "FAIL"]),
+                (advanced, "newly_guarded/bad.py", "FAILED_CHECKS: contracts2 test", ["SKIP", "FAIL"]),
+            ):
+                git("switch", "-q", "--detach", base)
                 (root / path).parent.mkdir()
                 (root / path).touch()
                 git("add", path)
                 git("commit", "-qm", path)
-                result = run_runner(root, "--gate", TEST_LANE_BASELINE_REF=base, GFP_EVENT_NAME="pull_request",
+                result = run_runner(root, "--gate", TEST_LANE_BASELINE_REF=baseline, GFP_EVENT_NAME="pull_request",
+                                    GITHUB_ACTIONS="true", GITHUB_SHA=base,
                                     SCRIPT_CHECK_CHANGES_RESULT="success", SCRIPT_CHECK_CHANGED_FILES=f'["{path}"]')
-                self.assertEqual(result.returncode, int(status == "FAIL"), result.stderr)
+                self.assertEqual(result.returncode, int("FAIL" in statuses), result.stdout + result.stderr)
                 *rows, last = result.stdout.splitlines()
                 self.assertCountEqual([row.split("\t")[0] for row in rows],
-                                      ["PASS"] * 3 + [status] * 2, result.stderr)
+                                      ["PASS"] * 3 + statuses, result.stdout + result.stderr)
                 self.assertEqual(last, summary)
                 self.assertEqual(git("worktree", "list", "--porcelain").count("worktree "), 1)
 
