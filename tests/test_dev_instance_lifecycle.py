@@ -672,12 +672,10 @@ class ResourceFixture(unittest.TestCase):
         self.worktree.mkdir()
         environment = {"PATH": "/usr/bin:/bin", "HOME": str(self.scratch), "LC_ALL": "C"}
         def git(*arguments):
-            subprocess.run(["git", "-C", str(self.worktree), *arguments], env=environment,
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(self.worktree), "-c", "user.name=Resource Fixture",
+                            "-c", "user.email=resource@example.invalid", "-c", "commit.gpgsign=false", *arguments],
+                           env=environment, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         git("init", "-q")
-        git("config", "user.name", "Resource Fixture")
-        git("config", "user.email", "resource@example.invalid")
-        git("config", "commit.gpgsign", "false")
         (self.worktree / "fixture").write_text("synthetic resource declaration\n")
         (self.worktree / "policies").mkdir()
         (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
@@ -711,6 +709,24 @@ class ResourceFixture(unittest.TestCase):
 
 class ResourceAuthorityTests(ResourceFixture):
     def test_postgres_server_capacity_covers_both_pools_and_dedicated_leases(self):
+        fixture = ResourceFixture()
+        self.addCleanup(fixture.doCleanups)
+        commands, original = [], prepare
+
+        def measured_prepare(*args):
+            prefix = ["git", "-C", str(fixture.worktree)]
+            commands.extend(call.args[0] for call in run.call_args_list if call.args[0][:3] == prefix)
+            return original(*args)
+
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run, \
+                mock.patch(f"{__name__}.prepare", side_effect=measured_prepare):
+            fixture.setUp()
+        self.assertEqual(len(commands), 3)
+        self.assertFalse(any("config" in command for command in commands))
+        head = subprocess.check_output(
+            ["git", "-C", str(fixture.worktree), "log", "-1", "--format=%H%n%an <%ae>"],
+            env={"PATH": "/usr/bin:/bin", "HOME": str(fixture.scratch), "LC_ALL": "C"}, text=True)
+        self.assertEqual(head.splitlines(), [fixture.manifest["head"], "Resource Fixture <resource@example.invalid>"])
         from scripts.dev_instance.config import build_config
         config=build_config(self.root,self.manifest['profile'],self.manifest['api']['port'],
                             self.manifest['postgres']['port'],self.root.name)
