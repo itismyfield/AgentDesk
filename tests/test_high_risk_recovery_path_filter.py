@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import tempfile
 import unittest
+from functools import cache, cached_property
 from pathlib import Path
 from unittest import mock
 
@@ -36,32 +37,37 @@ ONE_HOP_IMPORTS = """defaults.json policies/default-pipeline.yaml src/config.rs
 SUPPORTED_SEGMENT = re.compile(r"^[A-Za-z0-9._-]*\*?[A-Za-z0-9._-]*$")
 
 
+@cache
 def workflow_files() -> list[Path]:
     """GitHub honours both extensions; walking one leaves a blind spot."""
     return sorted(q for ext in ("*.yml", "*.yaml") for q in WORKFLOW_DIR.glob(ext))
 
 
-def filter_blocks(workflow: Path):
-    """Each `dorny/paths-filter` step's parsed `filters:` block, any job."""
-    jobs = (yaml.safe_load(workflow.read_text(encoding="utf-8")) or {}).get("jobs") or {}
-    for job in jobs.values():
-        for step in job.get("steps") or []:
-            if str(step.get("uses", "")).startswith("dorny/paths-filter"):
-                assert "predicate-quantifier" not in step["with"], "quantifier moved"
-                yield yaml.safe_load(step["with"]["filters"])
+class Workflow:
+    def __init__(self, path: Path):
+        self.path = path
+        self.text = path.read_text(encoding="utf-8")
+        self.jobs = (yaml.safe_load(self.text) or {}).get("jobs") or {}
+
+    @cached_property
+    def filter_blocks(self) -> tuple[dict, ...]:
+        blocks = []
+        for job in self.jobs.values():
+            for step in job.get("steps") or []:
+                if str(step.get("uses", "")).startswith("dorny/paths-filter"):
+                    assert "predicate-quantifier" not in step["with"], "quantifier moved"
+                    blocks.append(yaml.safe_load(step["with"]["filters"]))
+        return tuple(blocks)
+
+    def lane_filters(self) -> dict[str, tuple[str, ...]]:
+        for block in self.filter_blocks:
+            if LANE in block:
+                return {n: tuple(p) for n, p in block.items()}
+        raise AssertionError(f"{self.path.name}: no paths-filter block defines {LANE}")
 
 
 def load_filters(workflow: Path = WORKFLOW_PATH) -> dict[str, tuple[str, ...]]:
-    return lane_filters(workflow, filter_blocks(workflow))
-
-
-def lane_filters(workflow: Path, blocks) -> dict[str, tuple[str, ...]]:
-    """The block defining this lane -- not merely the first block declared,
-    which any new paths-filter job ahead of `changes` would displace."""
-    for block in blocks:
-        if LANE in block:
-            return {n: tuple(p) for n, p in block.items()}
-    raise AssertionError(f"{workflow.name}: no paths-filter block defines {LANE}")
+    return Workflow(workflow).lane_filters()
 
 
 def _atom(part: str) -> str:
@@ -92,11 +98,33 @@ def select(filters: dict[str, tuple[str, ...]], changed: list[str]) -> set[str]:
 class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.pr_blocks = tuple(filter_blocks(WORKFLOW_PATH))
-        cls.filters = lane_filters(WORKFLOW_PATH, cls.pr_blocks)
+        cls.workflow = staticmethod(cache(Workflow))
+        cls.addClassCleanup(cls.workflow.cache_clear)
+        cls.addClassCleanup(workflow_files.cache_clear)
+        cls.filters = cls.workflow(WORKFLOW_PATH).lane_filters()
 
-    def blocks_for(self, workflow: Path):
-        return self.pr_blocks if workflow == WORKFLOW_PATH else filter_blocks(workflow)
+    def test_lane_and_workflow_scan_share_filters_across_jobs(self) -> None:
+        text = (
+            "jobs:\n"
+            "  first:\n"
+            "    steps:\n"
+            "      - uses: dorny/paths-filter@v3\n"
+            "        with: {filters: 'docs: [README.md]'}\n"
+            "  second:\n"
+            "    steps:\n"
+            "      - uses: dorny/paths-filter@v3\n"
+            "        with: {filters: 'high_risk_recovery: [src/**]'}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "paths.yaml"
+            path.write_text(text, encoding="utf-8")
+            with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+                self.assertEqual(select(self.workflow(path).lane_filters(), ["src/lib.rs"]), {LANE})
+                self.assertEqual(list(self.workflow(path).filter_blocks), [{"docs": ["README.md"]}, {LANE: ["src/**"]}])
+            self.assertCountEqual(
+                [call.args[0] for call in parse.call_args_list],
+                [text, "docs: [README.md]", "high_risk_recovery: [src/**]"],
+            )
 
     def test_no_pattern_is_negated_in_any_workflow(self) -> None:
         """#5232 is a defect class, not one file -- `ci-main.yml` carried the
@@ -104,7 +132,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         blocks = [
             (wf.name, b)
             for wf in workflow_files()
-            for b in self.blocks_for(wf)
+            for b in self.workflow(wf).filter_blocks
         ]
         negated = [
             (wf, n, q) for wf, b in blocks for n, ps in b.items() for q in ps
@@ -122,24 +150,22 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
 
     def test_ci_main_runs_the_lane_on_cache_miss(self) -> None:
         """High-risk recovery runs whenever verified evidence is unavailable."""
-        workflow = WORKFLOW_DIR / "ci-main.yml"
-        main = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        workflow = self.workflow(WORKFLOW_DIR / "ci-main.yml")
+        main = yaml.load(workflow.text, Loader=yaml.BaseLoader)
         self.assertIn("main", main["on"]["push"]["branches"])
         self.assertIn("workflow_dispatch", main["on"])
         self.assertEqual(main["jobs"]["rust_build"]["needs"], "reuse_pr_sweep")
         self.assertEqual(main["jobs"]["rust_build"]["if"], "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}")
         for name in ("rust_tests", "test_evidence"):
             self.assertNotIn("needs.changes", main["jobs"][name]["if"])
-        self.assertEqual(list(filter_blocks(workflow)), [])
+        self.assertEqual(workflow.filter_blocks, ())
 
     def test_release_gates_doc_agrees_with_ci_main_gating(self) -> None:
         """Nothing read `docs/ci/release-gates.md`, so the commit above left
         it still describing a `needs: changes` gate on main. A reader who
         trusts the doc restores that `if:` -- which is #5232 re-opening.
         Anchor both directions on the job's own `name`, not on prose."""
-        job = yaml.safe_load(
-            (WORKFLOW_DIR / "ci-main.yml").read_text(encoding="utf-8")
-        )["jobs"]["rust_build"]
+        job = self.workflow(WORKFLOW_DIR / "ci-main.yml").jobs["rust_build"]
         _, heading, rest = GATES_DOC.read_text(encoding="utf-8").partition(ALWAYS_ON)
         self.assertTrue(heading, f"release-gates.md: `{ALWAYS_ON}` section is gone")
         self.assertEqual(
@@ -152,7 +178,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         """Same scope as the `!` guard: a pattern `pattern_to_regex` cannot
         reproduce would make every `select()` assertion above meaningless."""
         for wf in workflow_files():
-            for block in self.blocks_for(wf):
+            for block in self.workflow(wf).filter_blocks:
                 for name, patterns in block.items():
                     for q in patterns:
                         with self.subTest(workflow=wf.name, filter=name, pattern=q):
