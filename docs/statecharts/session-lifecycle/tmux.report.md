@@ -139,3 +139,20 @@ stateDiagram-v2
 ```sh
 ~/.codex/skills/statechart/scripts/statechart TmuxSession.tla --config TmuxSessionIdleCleanup.cfg --out "$(mktemp -d)/idle-cleanup"
 ```
+
+## #8339 agy 프로세스 턴의 재시작 정산
+
+Discord에서 시작한 agy 프로세스 턴은 재부착할 tmux 세션이 없다. [TmuxSession](TmuxSession.tla)의 행 보존과 제거 전이에 대응시킨다. 공지는 [I7651Restart](../input-single-path/I7651Restart.tla)의 `source = "boot"`에 대응한다. 기록된 ACP 실행은 `receipt_settle.rs:362`와 `inflight/process_driver_start.rs:34–44`에서 이 경로와 분리한다. 아래 제품 경로는 별도 표기가 없으면 `src/services/discord/` 기준이다.
+
+| 상황 | 모델 전이 | 코드와 관측 결과 |
+| --- | --- | --- |
+| 진행 중 재시작 | `Crash → Boot` (TmuxSession 125, 132) | `runtime_bootstrap/spawns.rs:281–290,460–473`에서 drain을 표시한다. `recovery_engine/restart_notice.rs:65–70`에서 이전 세대인지 확인한다. |
+| 라우팅 재검사 | `RestoreDefer` (167) 또는 `RestoreMissing` (155) | `recovery_engine/routing_orphan.rs:45–69`, `recovery_engine/restore_inflight.rs:288–298`에서 다른 봇이 인수할 수 있는 ChannelNotAllowed·AgentMismatch는 보존한다. 현재 봇 소유와 ProviderMismatch 고아는 같은 정산을 거친다. |
+| 실패 영수증 기록 직후 중단 | `Crash → Boot`에서 행은 계속 held | `recovery_engine/restart_notice.rs:74–81`에서 기록에 실패하면 행을 보존한다. 기록 후 예약 전에 중단되면 다음 복구가 같은 턴 ID로 다시 기록한다. `src/db/turns.rs:284–320`은 최초 결과를 유지한다. |
+| 공지 예약 직후 중단 | `RecoverNotice → Prepare` 이후 `Create` 또는 `MissBeforeCreate`, 결과 미확인 시 `GiveUp` (I7651Restart 40–84) | `recovery_engine/restart_notice.rs:28–54`, `src/services/tui_o/store/restart_notice.rs:87–116`에서 채널·제공자·턴 nonce·생성 세대로 한 번만 예약한다. 예약이 남으면 재부팅해도 재전송하지 않는다. POST 전 중단이나 응답 유실 시 보이는 공지는 0~1회다. |
+| 제거 직전에 다른 세대 행으로 교체 | `RestoreDefer`의 행 보존 결과 (167) | `inflight/clear_store/herdr_row_end.rs:14–44`에서 잠금 아래 nonce·저장 세대·실행 식별자·현재 세대를 재검사한다. 교체된 행은 남고 `recovery_engine/restart_notice.rs:83–87`에서 반환하므로 후속 턴의 입력 소유권을 닫지 않는다. |
+| 동일 행 제거와 다음 복구 | `RestoreMissing → Crash → Boot → RestoreNoRow` (155, 125, 132, 173) | `recovery_engine/restart_notice.rs:83–107`에서 행 제거 성공 뒤 중단 턴의 `turn_finished(failed)`를 내고 입력 소유자에게 종료를 알린다. 다음 복구에는 처리할 행이 없다. |
+
+모델은 PG 영수증과 행 교체를 개별 상태로 추적하지 않는다. 표의 중단 지점은 코드 순서와 모델의 행 상태를 대조한 것이다. 영구 예약은 `Reboot`(91)가 재시도를 허용하는 prepared 상태보다 강한 제약으로, 전송 여부가 불확실한 상태로 취급한다. `NoticeAtMostOnce`(239)는 실제 수신을 보장하지 않는다. 행 제거와 종료 이벤트 사이에 프로세스가 다시 중단되면 영수증은 남지만 이벤트가 생략될 수 있다.
+
+`recovery_engine/restore_inflight/host_probe_tests.rs`의 `agy_drain_restart_closes_the_turn_once_without_posting_partial_output_pg`가 일반 채널·스레드·바인딩 해제 후 다른 봇의 보존과 고아 정산을 확인한다. 행 교체 검사는 `the_exact_clear_removes_only_the_turn_the_pass_read`가 담당한다.
