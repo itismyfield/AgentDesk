@@ -2,6 +2,7 @@ use super::*;
 use crate::db::relay_dead_letter as dl;
 use crate::services::discord::outbound::delivery_record;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use poise::serenity_prelude::ChannelId;
 use std::{fs, path::Path};
 
@@ -121,7 +122,7 @@ fn dlq_witness_rejects_unknown_generation_without_changing_live_fallback() {
 fn dlq_witness_uses_row_generation_after_current_generation_changes() {
     let root = tempfile::tempdir().unwrap();
     let _root_guard = crate::config::set_agentdesk_root_for_test(root.path());
-    let marker = crate::services::tmux_common::session_temp_path(SESSION, "generation");
+    let marker = session_host::session_temp_path(SESSION, "generation");
     fs::write(&marker, "fixture").unwrap();
     filetime::set_file_mtime(&marker, filetime::FileTime::from_unix_time(0, 42)).unwrap();
     assert_eq!(delivery_record::current_generation_mtime_ns(SESSION), 42);

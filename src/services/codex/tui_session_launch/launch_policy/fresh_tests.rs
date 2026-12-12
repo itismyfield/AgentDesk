@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 
 #[test]
 fn herdr_fresh_argv_rejects_resume_without_rejecting_option_values() {
@@ -97,7 +98,7 @@ fn codex_herdr_prepare_rejects_resume_before_launch_effects() {
             matches!(result, Err(error) if error.contains("fresh mode")),
             "actual_codex_prepare_refuses_resume_contract"
         );
-        let script = crate::services::tmux_common::session_temp_path("fresh-argv", "sh");
+        let script = session_host::session_temp_path("fresh-argv", "sh");
         assert!(
             !std::path::Path::new(&script).exists(),
             "resume refusal precedes script publication"

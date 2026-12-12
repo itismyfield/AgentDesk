@@ -283,7 +283,7 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     if let Some(features) = outbox.as_object_mut() {
         features.insert("image_consumer_v1".to_string(), Value::Bool(true));
     }
-    let [group, flag] = crate::services::pipeline_routes::STAGE_LOCK_CAPABILITY;
+    let [group, flag] = STAGE_LOCK_CAPABILITY;
     let pipeline = capabilities
         .entry(group.to_string())
         .or_insert_with(|| json!({}));
@@ -295,6 +295,8 @@ pub fn capabilities_with_runtime_state(base: &Value) -> Value {
     }
     Value::Object(capabilities)
 }
+
+pub(crate) const STAGE_LOCK_CAPABILITY: [&str; 2] = ["pipeline", "stage_lock_v1"];
 
 pub fn node_supports_intake_provider(node: &Value, provider: &str) -> bool {
     node_intake_worker(node, provider).is_some()

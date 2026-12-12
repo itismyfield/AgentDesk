@@ -168,7 +168,7 @@
 >
 > Last refreshed: 2026-07-11 (#4424 — message_outbox source authorization and leader-owned durable failed-row recovery).
 >
-> Last refreshed: 2026-07-11 (manual: scheduled-message leader worker ownership and touch gate).
+> Last refreshed: 2026-07-11 (manual: supervised worker ownership).
 >
 > Last refreshed: 2026-07-21 (#4515 — worker-local restart budgets and the node-local fatal-exit ledger do not change worker ownership. The ledger serializes in-process read-modify-write operations and atomically replaces a node-local runtime-root file; it is deliberately not cluster-shared authority. Leader-only workers and PostgreSQL lease assumptions remain unchanged.)
 >
@@ -257,22 +257,14 @@
   `src/server/mod.rs` (`run`) creates the registry
   (`SupervisedWorkerRegistry::new`), runs boot-only steps
   (`run_boot_only_steps`), and starts workers after boot reconcile
-  (`start_after_boot_reconcile`). The
-  `ScheduledMessages` spec registers `scheduled_message_loop` as
-  `WorkerExecutionScope::LeaderOnly`; its durable claim/recovery implementation
-  lives in `src/services/scheduled_messages.rs` and
-  `src/db/scheduled_messages.rs`.
+  (`start_after_boot_reconcile`).
 - legacy_modules: none. Workers are centrally registered, but most entries still
   assume that every server process may start its local loop.
 - do_not_edit_without_migration_plan: the inventory in
   `src/server/worker_registry.rs`, lifecycle execution in
   `src/server/worker_registry/registry.rs`, status exposure in
   `src/server/worker_registry/status.rs`, and the worker starts in
-  `src/server/mod.rs`. Scheduled-message ownership changes must
-  review `src/services/scheduled_messages.rs`,
-  `src/db/scheduled_messages.rs`, and the `ScheduledMessages` registry spec
-  together; do not make the loop worker-local without a replacement ownership
-  and Discord side-effect plan.
+  `src/server/mod.rs`.
 - active_callsite_coverage: partial. Cluster identity and heartbeat are persisted
   through `src/services/cluster/node_registry.rs`; `src/server/worker_registry.rs` classifies
   supervised workers as `leader_only` or `worker_local`, and
@@ -280,9 +272,7 @@
   `policy_tick_loop` already uses a PG advisory lock in
   `src/server/policy_tick.rs`, and `github_sync_loop` uses one in
   `src/server/mod.rs` (`github_sync_loop`); leader lease loss still needs per-loop self-fencing
-  before every side effect is considered failover-safe. Scheduled messages are
-  leader-started and additionally fence each delivery attempt with a Postgres
-  lease, a per-attempt `claim_token`, and a durable fire-slot uniqueness key.
+  before every side effect is considered failover-safe.
   #5142: the `policy-tick` worker now also receives the process `HealthRegistry`
   (`src/server/worker_registry/registry.rs`, `policy_tick_loop` in `src/server/policy_tick.rs`).
   This does not change the worker's classification — it stays `leader_only`
@@ -299,8 +289,6 @@
 - invariants: `singleton_on_leader`, `pg_lease_backed_claim`.
 - allowed_changes: `bugfix` for existing workers. `new_feature` workers must add
   a leader-only, lease-backed, or worker-local classification in the same change.
-  Any scheduled-message worker/service ownership change must refresh this page
-  in the same change.
 - tests: leader failover, duplicate singleton worker suppression, and the #884
   chaos suite.
 - related_issues: #876, #877, #878, #884.
@@ -1976,21 +1964,6 @@ new binary runs there. The canonical redeploy regenerates the plist from
   classified `Failed` (never `Standby`), so a restart never skips leader
   drain-ack on an ambiguous lease result: every incomplete/failed/missing signal
   falls back to the existing drain path (fail-closed).
-- #4658 scheduled-message immutable context snapshots: **PG-lease-safe /
-  worker-local execution, no new leader or lease authority**. Snapshot capture
-  (`services::scheduled_messages::context_snapshot::capture_snapshot_tx`) and
-  validation (`validate_snapshot_pg`) store and read the fully-rendered context
-  inline in `scheduled_message_context_snapshots` (PostgreSQL), never provider
-  session files, so a snapshot captured on one node validates and fires on any
-  other node — the capture node and the fire node need not be the same. The fire
-  path reuses the existing `scheduled_message_deliveries` claim
-  (`FOR UPDATE SKIP LOCKED` + launch-commit barrier); snapshot validation runs
-  **before** that barrier, so recovery/adopt semantics and the at-most-once
-  launch contract are unchanged. The isolated session key
-  (`scheduled:{definition_id}`) is derived deterministically from PG-persisted
-  definition state, so any node computes the identical, channel-independent key
-  — the reserved turn never mutates the channel's live `sessions.session_key`
-  row. No node-local timer, leader singleton, or advisory lease is introduced.
 - #5071 S-R2c preparatory safety gate — **no runtime authority yet**: the gate
   pins both intake-outbox `done` symbols. While
   `src/services/discord/runtime_bootstrap/intake_delivery_reconciler.rs` is

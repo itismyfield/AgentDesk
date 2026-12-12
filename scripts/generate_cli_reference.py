@@ -37,6 +37,7 @@ from generate_env_reference import (  # noqa: E402
     rel_posix,
 )
 from generate_inventory_docs import scan_balanced  # noqa: E402
+from rust_lex import COMMENT, LITERAL, blank_segments
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_DOC = REPO_ROOT / "docs" / "generated" / "cli-reference.md"
@@ -203,10 +204,11 @@ class Item:
 class Cursor:
     """Small scanner over an item body (variants or struct fields)."""
 
-    def __init__(self, text: str, base_line: int) -> None:
+    def __init__(self, text: str, base_line: int, doc_lines: set[int] | None = None) -> None:
         self.text = text
         self.index = 0
         self.base_line = base_line
+        self.doc_lines = doc_lines
 
     def line(self) -> int:
         return self.base_line + self.text.count("\n", 0, self.index)
@@ -229,6 +231,8 @@ class Cursor:
         while True:
             self.skip_ws()
             if self.text.startswith("///", self.index):
+                if self.doc_lines is not None:
+                    self.doc_lines.add(self.line())
                 end = self.text.find("\n", self.index)
                 end = len(self.text) if end == -1 else end
                 docs.append(self.text[self.index + 3 : end].strip())
@@ -292,8 +296,8 @@ class Cursor:
             self.index += 1
 
 
-def parse_fields(body: str, base_line: int) -> list[Field]:
-    cursor = Cursor(body, base_line)
+def parse_fields(body: str, base_line: int, doc_lines: set[int] | None = None) -> list[Field]:
+    cursor = Cursor(body, base_line, doc_lines)
     fields: list[Field] = []
     while not cursor.at_end():
         docs, attrs = cursor.take_docs_and_attrs()
@@ -315,8 +319,8 @@ def parse_fields(body: str, base_line: int) -> list[Field]:
     return fields
 
 
-def parse_variants(body: str, base_line: int) -> list[Variant]:
-    cursor = Cursor(body, base_line)
+def parse_variants(body: str, base_line: int, doc_lines: set[int] | None = None) -> list[Variant]:
+    cursor = Cursor(body, base_line, doc_lines)
     variants: list[Variant] = []
     while not cursor.at_end():
         docs, attrs = cursor.take_docs_and_attrs()
@@ -331,61 +335,74 @@ def parse_variants(body: str, base_line: int) -> list[Variant]:
         elif cursor.peek("{"):
             cursor.skip_ws()
             field_line = cursor.line()
-            fields = parse_fields(cursor.take_balanced("{", "}"), field_line)
+            fields = parse_fields(cursor.take_balanced("{", "}"), field_line, doc_lines)
         cursor.take_comma()
         variants.append(Variant(name, docs, attrs, tuple_type, fields, line))
     return variants
+
+
+def source_items(text: str, path: str, doc_lines: set[int] | None = None):
+    if not any(derive in text for derive in CLAP_DERIVES):
+        return
+    (code,) = blank_segments(text, {COMMENT, LITERAL})
+    for match in _DERIVE_RE.finditer(code):
+        derives = {part.strip() for part in match.group("list").split(",")}
+        if doc_lines is not None:
+            derives = {derive.removeprefix("clap::") for derive in derives}
+        if not derives & set(CLAP_DERIVES):
+            continue
+        # Walk backwards over docs; forwards over sibling attributes to
+        # the item head.
+        head_cursor = Cursor(text, 1, doc_lines)
+        head_cursor.index = match.end()
+        _docs_after, attrs_after = head_cursor.take_docs_and_attrs()
+        head = _ITEM_HEAD_RE.match(text, head_cursor.index)
+        if head is None:
+            continue
+        docs, attrs_before = _docs_and_attrs_before(text, match.start(), doc_lines)
+        attrs = attrs_before + attrs_after
+        kind = head.group("kind")
+        name = head.group("name")
+        body_open = head.end()
+        if body_open >= len(text) or text[body_open] != "{":
+            continue
+        body, _after = scan_balanced(text, body_open, "{", "}")
+        body_line = text.count("\n", 0, body_open) + 1
+        item = Item(
+            kind=kind,
+            name=name,
+            derives=derives & set(CLAP_DERIVES),
+            docs=docs,
+            attrs=attrs,
+            path=path,
+            line=text.count("\n", 0, head.start()) + 1,
+        )
+        if kind == "enum":
+            item.variants = parse_variants(body, body_line, doc_lines)
+        else:
+            item.fields = parse_fields(body, body_line, doc_lines)
+        yield item
+
+
+def clap_doc_lines(text: str, path: str) -> set[int]:
+    lines: set[int] = set()
+    for _ in source_items(text, path, lines):
+        pass
+    return lines
 
 
 def collect_items() -> dict[str, Item]:
     items: dict[str, Item] = {}
     for path in production_rust_files():
         text = blank_test_modules(path.read_text(encoding="utf-8"))
-        if not any(f"{derive}" in text for derive in CLAP_DERIVES):
-            continue
-        for match in _DERIVE_RE.finditer(text):
-            derives = {part.strip() for part in match.group("list").split(",")}
-            if not derives & set(CLAP_DERIVES):
-                continue
-            # Walk backwards over docs; forwards over sibling attributes to
-            # the item head.
-            head_cursor = Cursor(text, 1)
-            head_cursor.index = match.end()
-            _docs_after, attrs_after = head_cursor.take_docs_and_attrs()
-            head = _ITEM_HEAD_RE.match(text, head_cursor.index)
-            if head is None:
-                continue
-            docs, attrs_before = _docs_and_attrs_before(text, match.start())
-            attrs = attrs_before + attrs_after
-            kind = head.group("kind")
-            name = head.group("name")
-            body_open = head.end()
-            if body_open >= len(text) or text[body_open] != "{":
-                continue
-            body, _after = scan_balanced(text, body_open, "{", "}")
-            body_line = text.count("\n", 0, body_open) + 1
-            item = Item(
-                kind=kind,
-                name=name,
-                derives=derives & set(CLAP_DERIVES),
-                docs=docs,
-                attrs=attrs,
-                path=rel_posix(path),
-                line=text.count("\n", 0, head.start()) + 1,
-            )
-            if kind == "enum":
-                item.variants = parse_variants(body, body_line)
-            else:
-                item.fields = parse_fields(body, body_line)
-            if name in items:
-                raise ParseError(
-                    f"duplicate clap item name {name} in {item.path} and {items[name].path}"
-                )
-            items[name] = item
+        for item in source_items(text, rel_posix(path)):
+            if item.name in items:
+                raise ParseError(f"duplicate clap item name {item.name} in {item.path} and {items[item.name].path}")
+            items[item.name] = item
     return items
 
 
-def _docs_and_attrs_before(text: str, offset: int) -> tuple[list[str], list[Attribute]]:
+def _docs_and_attrs_before(text: str, offset: int, doc_lines: set[int] | None = None) -> tuple[list[str], list[Attribute]]:
     """Collect ``///`` docs and ``#[...]`` attributes directly above ``offset``."""
 
     lines = text[:offset].splitlines()
@@ -395,6 +412,8 @@ def _docs_and_attrs_before(text: str, offset: int) -> tuple[list[str], list[Attr
     while cursor >= 0:
         stripped = lines[cursor].strip()
         if stripped.startswith("///"):
+            if doc_lines is not None:
+                doc_lines.add(cursor + 1)
             docs.append(stripped[3:].strip())
         elif stripped.startswith("#[") and stripped.endswith("]"):
             inner = stripped[2:-1]

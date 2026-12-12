@@ -12,6 +12,7 @@ use crate::domain::outbound::{
 };
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
+use super::execution_mode::run_attention_in_routine_thread;
 use super::provider_choice::AgentProviderChannels;
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
@@ -23,6 +24,9 @@ pub mod bot_http_tests;
 mod census;
 mod failure_alert;
 mod presentation;
+mod thread_owner;
+use thread_owner::thread_owner_bot;
+pub use thread_owner::{ThreadOwnerUnread, routine_thread_delivery_bot};
 
 #[cfg(test)]
 const RUN_LOG_SECTION_ORDER: [&str; 4] = ["started", "js_inputs", "js_action", "outcome"];
@@ -74,16 +78,15 @@ impl RoutineDiscordLogger {
         routine: &RoutineRecord,
         event: RoutineLifecycleEvent,
     ) -> RoutineDiscordLogStatus {
-        // A headless routine has no thread of its own and announces no lifecycle event.
-        match self.headless_routine(store, routine).await {
-            Ok(false) => {}
-            Ok(true) => return RoutineDiscordLogStatus::skipped(),
+        match self.routine_attention_in_thread(store, routine).await {
+            Ok(true) => {}
+            Ok(false) => return RoutineDiscordLogStatus::skipped(),
             Err(error) => return RoutineDiscordLogStatus::failed(error),
         }
         self.log_to_routine_target(
             Some(store),
-            Some(&routine.id),
-            Some(&routine.name),
+            &routine.id,
+            &routine.name,
             routine.agent_id.as_deref(),
             routine.discord_thread_id.as_deref(),
             event.reason_code(),
@@ -133,11 +136,10 @@ impl RoutineDiscordLogger {
         store: &RoutineStore,
         recovered: &RecoveredRoutineRun,
     ) -> RoutineDiscordLogStatus {
-        // The claim decides: a headless run posts no recovery diagnostic, saved thread or not.
-        let headless = store.run_execution_mode(&recovered.run_id).await;
-        let headless = headless.map(|mode| mode.as_deref() == Some("headless"));
-        if !matches!(headless, Ok(false)) {
-            let status = match headless {
+        let in_thread = store.run_execution_mode(&recovered.run_id).await;
+        let in_thread = in_thread.map(|mode| run_attention_in_routine_thread(mode.as_deref()));
+        if !matches!(in_thread, Ok(true)) {
+            let status = match in_thread {
                 Err(error) => RoutineDiscordLogStatus::failed(error),
                 Ok(_) => RoutineDiscordLogStatus::skipped(),
             };
@@ -154,8 +156,8 @@ impl RoutineDiscordLogger {
         {
             self.log_to_routine_target(
                 Some(store),
-                Some(&recovered.routine_id),
-                Some(&recovered.name),
+                &recovered.routine_id,
+                &recovered.name,
                 recovered.agent_id.as_deref(),
                 recovered.discord_thread_id.as_deref(),
                 "routine_recovery_resumed",
@@ -206,6 +208,11 @@ impl RoutineDiscordLogger {
         {
             return status;
         }
+        match self.routine_attention_in_thread(store, routine).await {
+            Ok(true) => {}
+            Ok(false) => return RoutineDiscordLogStatus::skipped(),
+            Err(error) => return RoutineDiscordLogStatus::failed(error),
+        }
 
         if routine
             .discord_thread_id
@@ -216,8 +223,8 @@ impl RoutineDiscordLogger {
             return self
                 .log_actionable_to_routine_target_with_ttl(
                     Some(store),
-                    Some(&routine.id),
-                    Some(&routine.name),
+                    &routine.id,
+                    &routine.name,
                     routine.agent_id.as_deref(),
                     routine.discord_thread_id.as_deref(),
                     STALE_PAUSED_REASON_CODE,
@@ -242,8 +249,8 @@ impl RoutineDiscordLogger {
     async fn log_to_routine_target(
         &self,
         store: Option<&RoutineStore>,
-        routine_id: Option<&str>,
-        routine_name: Option<&str>,
+        routine_id: &str,
+        routine_name: &str,
         agent_id: Option<&str>,
         discord_thread_id: Option<&str>,
         reason_code: &str,
@@ -282,8 +289,8 @@ impl RoutineDiscordLogger {
     async fn log_actionable_to_routine_target_with_ttl(
         &self,
         store: Option<&RoutineStore>,
-        routine_id: Option<&str>,
-        routine_name: Option<&str>,
+        routine_id: &str,
+        routine_name: &str,
         agent_id: Option<&str>,
         discord_thread_id: Option<&str>,
         reason_code: &str,
@@ -320,26 +327,22 @@ impl RoutineDiscordLogger {
     async fn resolve_routine_log_target(
         &self,
         store: Option<&RoutineStore>,
-        routine_id: Option<&str>,
-        routine_name: Option<&str>,
+        routine_id: &str,
+        routine_name: &str,
         agent_id: Option<&str>,
         discord_thread_id: Option<&str>,
     ) -> Result<Option<RoutineLogTarget>, String> {
         if let Some(target) = discord_thread_id.and_then(channel_target_from_id) {
             let bot = match normalized_agent_id(agent_id) {
-                Some(agent_id) => {
-                    match resolve_agent_log_bot(&self.pool, self.bot_http.as_deref(), agent_id)
-                        .await
-                    {
-                        Ok(bot) => bot,
-                        Err(error) => {
-                            tracing::warn!(
-                                "routine thread log bot resolution failed for {agent_id}: {error}"
-                            );
-                            return Err(error);
-                        }
+                Some(agent_id) => match self.routine_thread_bot(routine_id, agent_id).await {
+                    Ok(bot) => bot,
+                    Err(error) => {
+                        tracing::warn!(
+                            "routine thread log bot resolution failed for {agent_id}: {error}"
+                        );
+                        return Err(error);
                     }
-                }
+                },
                 None => UtilityBotRole::Notify.alias().to_string(),
             };
             return Ok(Some(RoutineLogTarget { target, bot }));
@@ -349,9 +352,7 @@ impl RoutineDiscordLogger {
             return Ok(None);
         };
 
-        if let (Some(store), Some(routine_id), Some(routine_name), Some(bot_http)) =
-            (store, routine_id, routine_name, self.bot_http.as_deref())
-        {
+        if let (Some(store), Some(bot_http)) = (store, self.bot_http.as_deref()) {
             match self
                 .resolve_or_create_log_thread(
                     store,
@@ -508,8 +509,12 @@ impl RoutineDiscordLogger {
         agent_id: &str,
         existing_discord_thread_id: Option<&str>,
     ) -> Result<(String, String)> {
+        let (choice, route, channels) = self.routine_thread_route(routine_id, agent_id).await?;
+        let provider = &route.provider;
         if let Some(thread_id) = existing_discord_thread_id.and_then(parse_channel_id) {
-            let bot = validate_routine_thread(bot_http, &self.pool, agent_id, thread_id).await?;
+            let bot = thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id)
+                .await
+                .map_err(|unread| anyhow!(unread.message))?;
             return Ok((format!("channel:{}", thread_id.get()), bot));
         }
 
@@ -520,7 +525,8 @@ impl RoutineDiscordLogger {
             .and_then(|routine| routine.discord_thread_id)
         {
             if let Some(thread_id) = parse_channel_id(&saved_thread_id) {
-                match validate_routine_thread(bot_http, &self.pool, agent_id, thread_id).await {
+                let owner = thread_owner_bot(bot_http, &channels, provider, agent_id, thread_id);
+                match owner.await.map_err(|unread| unread.message) {
                     Ok(bot) => return Ok((format!("channel:{}", thread_id.get()), bot)),
                     Err(error) => {
                         tracing::warn!(
@@ -534,16 +540,8 @@ impl RoutineDiscordLogger {
             }
         }
 
-        let choice = store
-            .load_provider_choices(&[routine_id.to_string()])
-            .await?
-            .remove(routine_id)
-            .unwrap_or_default();
-        let route = AgentProviderChannels::load(&self.pool, agent_id)
-            .await?
-            .route(agent_id, &choice)?;
-        let (provider, primary_channel) = (route.provider, route.channel);
-        let parent_channel_id = crate::config::resolve_channel_alias(&primary_channel)
+        let primary_channel = &route.channel;
+        let parent_channel_id = crate::config::resolve_channel_alias(primary_channel)
             .or_else(|| primary_channel.parse::<u64>().ok())
             .ok_or_else(|| {
                 anyhow!(
@@ -696,41 +694,6 @@ fn parse_message_id(value: &str) -> Option<poise::serenity_prelude::MessageId> {
         .parse::<u64>()
         .ok()
         .map(poise::serenity_prelude::MessageId::new)
-}
-
-async fn validate_routine_thread(
-    bot_http: &dyn RoutineBotHttpPort,
-    pool: &PgPool,
-    agent_id: &str,
-    thread_id: poise::serenity_prelude::ChannelId,
-) -> Result<String> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id)
-        .await
-        .map_err(|error| anyhow!("load agent bindings for routine log {agent_id}: {error}"))?
-        .ok_or_else(|| anyhow!("agent {agent_id} not found for routine log"))?;
-    let provider = bindings
-        .resolved_primary_provider_kind()
-        .ok_or_else(|| anyhow!("agent {agent_id} has no primary provider for routine log"))?;
-    let resolved = resolve_routine_thread_http(bot_http, provider.as_str(), agent_id).await?;
-    let channel = thread_id
-        .to_channel(&*resolved.http)
-        .await
-        .map_err(|error| anyhow!("fetch saved routine thread {}: {error}", thread_id.get()))?;
-    match channel {
-        poise::serenity_prelude::Channel::Guild(channel)
-            if matches!(
-                channel.kind,
-                poise::serenity_prelude::ChannelType::PublicThread
-                    | poise::serenity_prelude::ChannelType::PrivateThread
-            ) =>
-        {
-            Ok(resolved.bot)
-        }
-        _ => Err(anyhow!(
-            "saved routine discord_thread_id {} is not a thread",
-            thread_id.get()
-        )),
-    }
 }
 
 async fn create_routine_thread(
@@ -951,7 +914,10 @@ fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEve
             vec![
                 field_line("routine", &compact(&routine.name, 80)),
                 field_line("id", short_id(&routine.id)),
-                field_line("script", &script_ref_for_message(&routine.script_ref, 120)),
+                field_line(
+                    "script",
+                    &script_ref_for_message(routine.script_ref.as_deref().unwrap_or("-"), 120),
+                ),
                 field_line("status", &routine.status),
             ],
         )],
@@ -1099,7 +1065,7 @@ mod tests {
             agent_id: Some("monitoring".to_string()),
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "family-profile-probe.js".to_string(),
+            script_ref: Some("family-profile-probe.js".to_string()),
             name: "family-profile-probe-obujang".to_string(),
             status: "paused".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1174,7 +1140,7 @@ mod tests {
             agent_id: Some("maker".to_string()),
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "daily-summary.js".to_string(),
+            script_ref: Some("daily-summary.js".to_string()),
             name: "Daily Summary".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1193,7 +1159,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "complete".to_string(),
             status: "failed".to_string(),
             result_json: Some(json!({"error": "boom"})),
@@ -1220,7 +1186,7 @@ mod tests {
             agent_id: None,
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "secret.js".to_string(),
+            script_ref: Some("secret.js".to_string()),
             name: "Secret Routine".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1240,7 +1206,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "error".to_string(),
             status: "failed".to_string(),
             result_json: Some(json!({
@@ -1270,7 +1236,7 @@ mod tests {
             agent_id: Some("monitoring".to_string()),
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "monitoring/automation-candidate-recommender.js".to_string(),
+            script_ref: Some("monitoring/automation-candidate-recommender.js".to_string()),
             name: "automation-candidate-recommender".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1289,7 +1255,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "complete".to_string(),
             status: "succeeded".to_string(),
             result_json: Some(json!({
@@ -1312,7 +1278,7 @@ mod tests {
             agent_id: Some("codex".to_string()),
             fallback_agent_id: Some("claude".to_string()),
             max_retries: 1,
-            script_ref: "daily-summary.js".to_string(),
+            script_ref: Some("daily-summary.js".to_string()),
             name: "Daily Summary".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1331,7 +1297,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "agent".to_string(),
             status: "succeeded".to_string(),
             result_json: Some(json!({
@@ -1357,7 +1323,7 @@ mod tests {
             agent_id: Some("maker".to_string()),
             fallback_agent_id: None,
             max_retries: 0,
-            script_ref: "daily-summary.js".to_string(),
+            script_ref: Some("daily-summary.js".to_string()),
             name: "Daily Summary".to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),
@@ -1376,7 +1342,7 @@ mod tests {
         let outcome = RoutineRunOutcome {
             run_id: "run-123456789".to_string(),
             routine_id: routine.id.clone(),
-            script_ref: routine.script_ref.clone(),
+            script_ref: routine.script_ref.clone().unwrap(),
             action: "agent".to_string(),
             status: "succeeded".to_string(),
             result_json: Some(json!({

@@ -695,7 +695,7 @@ mod tests {
     #[tokio::test]
     async fn antigravity_cli_errors_preserve_cached_usage_pg() {
         use super::{cache_antigravity_usage, fetch_antigravity_usage};
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use std::process::Command;
 
         let db = TestPostgresDb::create().await;
@@ -751,7 +751,7 @@ mod tests {
     #[tokio::test]
     async fn antigravity_success_updates_cached_usage_pg() {
         use super::cache_antigravity_usage;
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
 
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -788,7 +788,7 @@ mod tests {
 
     #[tokio::test]
     async fn codex_footer_uses_shared_quota_on_follower_pg() {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::provider::ProviderKind;
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
         use crate::services::turn_summary_line::quota::{

@@ -19,7 +19,8 @@ use crate::services::discord::{adk_session, inflight};
 use crate::services::platform::tmux::session_inventory::test_support::ChannelProbeTrace;
 use crate::services::platform::tmux::session_inventory::{Inventory, observe_inventory};
 use crate::services::provider::ProviderKind;
-use crate::services::tmux_common::{self, host_marker::HostKindMarker};
+use crate::services::tmux_common;
+use crate::services::session_host::{self, HostKindMarker};
 use poise::serenity_prelude::ChannelId;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -184,7 +185,7 @@ impl Drop for LegacyFile {
 fn s1e_runtime_marker_restore_preserves_legacy_and_canonical_priority() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let name = format!("s1-runtime-{}", uuid::Uuid::new_v4());
-    let legacy = LegacyFile(PathBuf::from(tmux_common::legacy_tmp_session_path(
+    let legacy = LegacyFile(PathBuf::from(session_host::legacy_tmp_session_path(
         &name,
         tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
     )));
@@ -214,7 +215,7 @@ fn s1e_runtime_marker_restore_preserves_legacy_and_canonical_priority() {
     std::fs::remove_dir(&canonical).unwrap();
     std::fs::write(&legacy.0, "unknown-runtime").unwrap();
     assert!(local_trace(&name).runtime.is_err());
-    let legacy_host = LegacyFile(PathBuf::from(tmux_common::legacy_tmp_session_path(
+    let legacy_host = LegacyFile(PathBuf::from(session_host::legacy_tmp_session_path(
         &name,
         "host_kind",
     )));
@@ -554,7 +555,7 @@ async fn s1e_herdr_first_create_keeps_legacy_runtime_trace_pg() {
     assert_eq!(read, observed(Activity::Idle, "no_session"));
     assert!(count.calls() > 0);
     let name = rig.name();
-    let legacy = LegacyFile(PathBuf::from(tmux_common::legacy_tmp_session_path(
+    let legacy = LegacyFile(PathBuf::from(session_host::legacy_tmp_session_path(
         &name,
         tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
     )));
