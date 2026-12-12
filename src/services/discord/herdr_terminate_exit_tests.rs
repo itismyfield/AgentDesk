@@ -226,7 +226,7 @@ fn terminate_dedupe_mirror_drops_only_the_proven_execution_pg() {
     use crate::services::session_host::session_temp_path;
     use crate::services::tmux_common::spawn_markers::stamp_spawn_markers;
     use crate::services::tui_prompt_dedupe::binding_context::{
-        BindingContext, PreparedIncarnation,
+        BindingContext, HookBindingEnvelope, PreparedIncarnation,
     };
     use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding, binding_events};
     use binding_events::{BindingTarget, HookSignal};
@@ -247,6 +247,7 @@ fn terminate_dedupe_mirror_drops_only_the_proven_execution_pg() {
             "deleted",
             "replaced",
             "placeholder",
+            "pending-placeholder",
             "channel",
             "foreign",
             "foreign-clear",
@@ -312,7 +313,7 @@ fn terminate_dedupe_mirror_drops_only_the_proven_execution_pg() {
                 host: None,
                 expected_native_session_id: None,
                 launch_mode: "fresh".into(),
-                provider_root: None,
+                provider_root: codex.then(|| root.path().to_owned()),
                 first_prompt_digest: None,
                 source_policy: None,
                 resume_start: None,
@@ -353,15 +354,21 @@ fn terminate_dedupe_mirror_drops_only_the_proven_execution_pg() {
             let initial = previous.as_ref().unwrap_or(&launch);
             let nonce = stamp_spawn_markers(logical, Some(initial)).unwrap();
             dedupe::install_herdr_execution(logical, &nonce);
-            if codex && foreign {
-                let hook = HookSignal::from_payload_for_test(
-                    "session_start",
-                    &serde_json::json!({"source":"startup"}),
-                );
-                assert!(binding_events::codex::record(&initial.context, &id, &hook, None).unwrap());
-            }
             if codex {
                 dedupe::register_codex_herdr_placeholder(logical, CHANNEL);
+                if phase != "placeholder" {
+                    let envelope = HookBindingEnvelope::capture_from_env(name, |key| {
+                        (key == "AGENTDESK_BINDING_CONTEXT").then(|| initial.path.clone().into_os_string())
+                    });
+                    let hook = HookSignal::from_payload_for_test(
+                        "session_start",
+                        &serde_json::json!({
+                            "source": "startup",
+                            "transcript_path": root.path().join(format!("rollout-2026-12-12T10-00-00-{id}.jsonl"))
+                        }),
+                    );
+                    dedupe::observe_codex_herdr_hook(&id, &hook, Some(&envelope)).unwrap();
+                }
             } else if phase == "channel" {
                 dedupe::register_tmux_channel(logical, CHANNEL);
             } else {
@@ -435,7 +442,7 @@ fn terminate_dedupe_mirror_drops_only_the_proven_execution_pg() {
                     assert_eq!(last.execution_nonce.as_deref(), Some(latest));
                     assert_eq!(
                         matches!(last.new, BindingTarget::Pending { .. }),
-                        phase.ends_with("clear") || matches!(phase, "cold" | "foreign-placeholder")
+                        phase.ends_with("clear") || phase == "cold" || codex
                     );
                 }
             }
