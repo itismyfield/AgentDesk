@@ -199,7 +199,9 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
     return skipped
 
 
-GATE_EXCLUSIONS: dict[str, str] = {}
+GATE_EXCLUSIONS = {
+    "Shared lib test artifact and PG15 lane gate": "GCP lib-test-artifact.py prepare and lane tests took 1131.144s at 311500ab3d, over 900s.",
+}
 
 
 def gate_skips(env: Mapping[str, str], root: Path) -> set[str]:

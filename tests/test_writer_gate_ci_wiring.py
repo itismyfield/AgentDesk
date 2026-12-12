@@ -97,8 +97,10 @@ class WriterGateCiWiringTests(unittest.TestCase):
 
         gate = run_runner(REPO_ROOT, "--gate", SCRIPT_CHECK_LIST="1", SCRIPT_CHECK_SHARD="guards")
         self.assertEqual(gate.returncode, 0, gate.stderr)
-        self.assertEqual(GATE_EXCLUSIONS, {})
-        expected = [(shard, title) for shard, title in listed(REPO_ROOT) if title not in GATE_EXCLUSIONS]
+        self.assertEqual(set(GATE_EXCLUSIONS), {"Shared lib test artifact and PG15 lane gate"})
+        registry = listed(REPO_ROOT)
+        self.assertIn(("cargo", "Shared lib test artifact and PG15 lane gate"), registry)
+        expected = [(shard, title) for shard, title in registry if title not in GATE_EXCLUSIONS]
         self.assertEqual([tuple(row.split("\t", 1)) for row in gate.stdout.splitlines()], expected)
 
     def test_gate_checks_merge_and_reports_all_failures_after_input_selection(self) -> None:
