@@ -48,6 +48,58 @@ impl Harness {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn suppressed_task_notification_strips_the_stale_streaming_footer_under_w01() {
+    use crate::services::agent_protocol::TaskNotificationKind;
+    use crate::services::discord::outbound::raw_output::test_support as recording;
+    let test = "suppressed_task_notification_strips_the_stale_streaming_footer_under_w01";
+    if !isolated_in_module(module_path!(), test, &[]) {
+        return;
+    }
+    const PARTIAL: &str = "ADK8917 partial answer already on the placeholder";
+    let log = recording::journal().await;
+    let seed = format!("{}{}{}", user("T0"), said("ADK8917 T0"), stop());
+    let mut h = Harness::new(83, &seed).await;
+    let f = seed.len() as u64;
+    h.commit(0, f);
+    let streaming = format!("{PARTIAL}\n\n⠏ 계속 처리 중");
+    let placeholder =
+        crate::services::discord::http::send_channel_message(&h.http, h.channel, &streaming)
+            .await
+            .unwrap()
+            .id;
+    let mut row = h.row_at(f);
+    row.current_msg_id = placeholder.get();
+    row.task_notification_kind = Some(TaskNotificationKind::Background);
+    h.save(&row);
+    let mut restored =
+        crate::services::discord::tmux::restored_watcher_turn_from_inflight(&row, &h.tmux, true)
+            .expect("restorable task notification turn");
+    restored.last_edit_text = streaming;
+    h.spawn_restoring(f, Some(restored));
+    h.append(stop().as_bytes());
+    h.until("stale footer stripped", |h| {
+        h.discord.lock().unwrap().visible.get(&placeholder.get()) == Some(&PARTIAL.to_owned())
+    })
+    .await;
+    recording::flushed().await;
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|row| {
+            row["kind"] == "target" && row["channel"] == h.channel.get() && row["op"] == "EDIT"
+        })
+        .collect();
+    assert!(!rows.is_empty(), "the footer edit is journalled");
+    assert!(
+        rows.iter().all(|row| row["census"]["site"] == "W01"),
+        "{rows:?}"
+    );
+    h.cancel();
+    h.exited("watcher exit").await;
+}
+
 #[cfg(test)]
 #[path = "streaming_baseline_tests.rs"]
 mod streaming_baseline_tests;
