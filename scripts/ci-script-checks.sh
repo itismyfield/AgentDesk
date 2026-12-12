@@ -784,7 +784,7 @@ while IFS= read -r -d '' tracked_file; do
       esac
       ;;
   esac
-done < <(git ls-files -z)
+done < <(git ls-files -z -- ':(glob)**/'{pr-body.md,pr_body.md,prs.json,scratch.json,scratchpad.json,cargo_out.txt,npm_output.log,bun_output.txt})
 for scratch_file in scratch.sql scratchpad.sql scratch[._-]*.sql scratchpad[._-]*.sql test_scratch[._-]*.sql; do
   if [ -f "$scratch_file" ]; then
     echo "ERROR: Scratch SQL file detected in repository root: $scratch_file"
