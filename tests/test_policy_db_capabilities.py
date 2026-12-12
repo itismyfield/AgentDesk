@@ -3,6 +3,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import check_policy_db_capabilities as checker
 
@@ -113,6 +114,40 @@ db:
 
             self.assertEqual(count, 2)
             self.assertEqual(self.run_checker(root, "--no-silent-growth"), 0)
+
+    def test_callsite_lines_do_not_recount_source_prefix_per_call(self):
+        source = """module.exports = {
+  // 한글 주석 ✓
+  onTick: function() {
+    var db = agentdesk.db;
+    const execute = agentdesk.db["execute"];
+    agentdesk.db.query("SELECT '줄 하나'");
+    db.query(
+      "SELECT ✓"
+    );
+    execute("DELETE FROM kv_meta WHERE key = ?", ["é"]);
+  }
+};
+"""
+        prefix_counts: list[tuple[int, int]] = []
+
+        class PrefixCountingStr(str):
+            def count(self, sub, start=None, end=None):
+                if start == 0 and end:
+                    prefix_counts.append((start, end))
+                return super().count(sub, start, end)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policy_path = self.write(root, "policies/example.js", source)
+            with mock.patch.object(Path, "read_text", return_value=PrefixCountingStr(source)):
+                callsites = checker.scan_callsites(policy_path, root)
+
+        self.assertEqual(
+            [(callsite.line, callsite.op) for callsite in callsites],
+            [(6, "query"), (7, "query"), (10, "execute")],
+        )
+        self.assertEqual(prefix_counts, [])
 
     def test_legacy_baseline_counts_agentdesk_db_method_alias_callsites(self):
         with tempfile.TemporaryDirectory() as tmp:
