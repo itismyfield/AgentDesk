@@ -111,9 +111,17 @@ def verdict(path: str, in_root: bool) -> str | None:
     denied = any(path == prefix or path.startswith(prefix + "::") for prefix in DENIED)
     return "effect-capable path" if denied or path.endswith("::*") else None
 
+def masked_views(text: str) -> tuple[str, str]:
+    code, bare, cursor = [], [], 0
+    for match in TOKEN.finditer(text):
+        gap, token = text[cursor:match.start()], match.group(0)
+        code += [gap, blank(token) if token.startswith("/") else token]
+        bare += [gap, blank(token)]
+        cursor = match.end()
+    return "".join(code) + text[cursor:], "".join(bare) + text[cursor:]
+
 def scan_text(name: str, text: str, module: str, in_root: bool) -> list[str]:
-    code = TOKEN.sub(lambda m: m.group(0) if not m.group(0).startswith("/") else blank(m.group(0)), text)
-    bare = TOKEN.sub(lambda m: blank(m.group(0)), text)
+    code, bare = masked_views(text)
     for start, end in reversed(list(test_gate_spans(bare, text))):
         code = code[:start] + blank(code[start:end]) + code[end:]
         bare = bare[:start] + blank(bare[start:end]) + bare[end:]
