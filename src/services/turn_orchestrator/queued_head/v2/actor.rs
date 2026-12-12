@@ -97,6 +97,20 @@ impl ChannelMailboxHandle {
         .await
     }
 
+    pub(crate) async fn v2_native_reservation(
+        &self,
+        key: &AttemptRef,
+        original: &PendingQueueItem,
+        namespace: &str,
+    ) -> Result<(uuid::Uuid, String), String> {
+        let (key, original, namespace) = (key.clone(), original.clone(), namespace.to_owned());
+        self.v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("V2 not adopted")?;
+            owner.native_reservation(&key, &original, &namespace)
+        })
+        .await
+    }
+
     pub async fn v2_request<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Option<Owner>) -> Result<T, String> + Send + 'static,
