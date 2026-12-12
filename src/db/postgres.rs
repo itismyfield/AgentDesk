@@ -37,6 +37,8 @@ const STARTUP_INITIALIZATION_ADVISORY_LOCK_ID: i64 = 3_722_000_001;
 const STARTUP_INITIALIZATION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
 const STARTUP_INITIALIZATION_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const STARTUP_INITIALIZATION_LOCK_LOG_INTERVAL: Duration = Duration::from_secs(5);
+const MIGRATION_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+const MIGRATION_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// #3651: process-global count of runtime-pool connections reserved for
 /// foreground turn ingestion. Set once when the runtime pool is built
@@ -370,9 +372,14 @@ pub async fn connect_and_migrate(config: &Config) -> Result<Option<PgPool>, Stri
 pub async fn migrate(pool: &PgPool) -> Result<(), String> {
     async {
         let mut connection = pool.acquire().await?;
-        // SQLx can exit before releasing its session advisory lock on error or cancellation.
         connection.close_on_drop();
-        // A direct call avoids the generic Acquire lifetime in the spawned boot future.
+        sqlx::raw_sql(&format!(
+            "SET lock_timeout = {}; SET statement_timeout = {}",
+            MIGRATION_LOCK_TIMEOUT.as_millis(),
+            MIGRATION_STATEMENT_TIMEOUT.as_millis()
+        ))
+        .execute(&mut *connection)
+        .await?;
         POSTGRES_MIGRATOR
             .run_direct(None, &mut *connection, false)
             .await
