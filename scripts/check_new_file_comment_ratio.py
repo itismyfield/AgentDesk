@@ -97,7 +97,10 @@ def line_kinds(text: str) -> list[str | None]:
 
 
 def measure(path: str, text: str) -> Measurement:
-    kinds = line_kinds(text)
+    return measure_kinds(path, line_kinds(text))
+
+
+def measure_kinds(path: str, kinds: list[str | None]) -> Measurement:
     return Measurement(path, kinds.count(COMMENT), kinds.count(CODE))
 
 
@@ -105,7 +108,15 @@ def is_production_path(path: str) -> bool:
     return (path.startswith("src/") or path == "build.rs") and path.endswith(".rs") and not is_test_path(path)
 
 
-def diff_measure(base: str, head_ref: str) -> tuple[int, int]:
+ClassifiedSource = tuple[str, list[str | None]]
+
+
+def classified_source(head_ref: str, path: str) -> ClassifiedSource:
+    text = read_file(head_ref, path)
+    return text, line_kinds(text)
+
+
+def diff_measure(base: str, head_ref: str, head_sources: dict[str, ClassifiedSource]) -> tuple[int, int]:
     args = ["diff", "--no-renames", "--name-status", "-z", base]
     if head_ref != WORKING_TREE:
         args.append(head_ref)
@@ -118,10 +129,10 @@ def diff_measure(base: str, head_ref: str) -> tuple[int, int]:
         if not is_production_path(path):
             continue
         old = "" if status == "A" else read_file(base, path)
-        new = "" if status == "D" else read_file(head_ref, path)
+        new, new_kinds = ("", []) if status == "D" else head_sources.get(path) or classified_source(head_ref, path)
         unchanged_code &= status == "M" and normalize(old)[0] == normalize(new)[0]
         old_rows, new_rows = old.splitlines(), new.splitlines()
-        old_kinds, new_kinds = line_kinds(old), line_kinds(new)
+        old_kinds = line_kinds(old)
         for tag, start, end, new_start, new_end in difflib.SequenceMatcher(None, old_rows, new_rows, autojunk=False).get_opcodes():
             if tag == "equal":
                 continue
@@ -174,12 +185,8 @@ def check(base_ref: str, head_ref: str, max_ratio: float, min_lines: int) -> int
     print(f"base: {base_ref} -> {base}")
     print(f"head: {head_ref}")
 
-    measurements: list[Measurement] = []
-    for path in paths:
-        if not is_production_path(path):
-            continue
-        text = read_file(head_ref, path)
-        measurements.append(measure(path, text))
+    head_sources = {path: classified_source(head_ref, path) for path in paths if is_production_path(path)}
+    measurements = [measure_kinds(path, kinds) for path, (_, kinds) in head_sources.items()]
 
     print(f"added production Rust files: {len(measurements)}")
     over = [
@@ -199,7 +206,7 @@ def check(base_ref: str, head_ref: str, max_ratio: float, min_lines: int) -> int
             f"{item.measured} measured ({item.ratio:.1%}); "
             f"new-file density exceeds {max_ratio:.0%}"
         )
-    comments, code = diff_measure(base, head_ref)
+    comments, code = diff_measure(base, head_ref, head_sources)
     print(f"added production rows after comment moves/corrections: comments={comments} code={code}")
     if comments > code:
         print(f"FAIL: added comments ({comments}) exceed added code ({code})")

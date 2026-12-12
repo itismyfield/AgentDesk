@@ -8,7 +8,10 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -220,6 +223,26 @@ class GitGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("FAIL: added comments (1) exceed added code (0)", result.stdout)
         self.assertIn("added production Rust files: 0", result.stdout)
+
+    def test_explicit_head_reads_and_classifies_each_added_source_once(self) -> None:
+        base = self.seed_with_an_over_cap_file()
+        self.git("mv", "src/legacy.rs", "src/moved.rs")
+        fresh = self.OVER_CAP + "fn fresh() {}\n"
+        self.write("src/fresh.rs", fresh)
+        self.write("src/extra.rs", "// extra\n")
+        head = self.commit("add, move and over-comment")
+        stdout = StringIO()
+        with mock.patch.object(gate, "REPO_ROOT", self.root), \
+                mock.patch.object(gate, "read_file", wraps=gate.read_file) as reads, \
+                mock.patch.object(gate, "line_kinds", wraps=gate.line_kinds) as kinds, \
+                redirect_stdout(stdout):
+            returncode = gate.main(["--base-ref", base, "--head-ref", head])
+        self.assertEqual(reads.call_args_list.count(mock.call(head, "src/fresh.rs")), 1)
+        self.assertEqual(kinds.call_args_list.count(mock.call(fresh)), 1)
+        self.assertEqual(returncode, 0, stdout.getvalue())
+        self.assertIn("added production Rust files: 2", stdout.getvalue())
+        self.assertIn("::warning file=src/fresh.rs::30 comment lines of 61 measured (49.2%)", stdout.getvalue())
+        self.assertIn("comments=31 code=61", stdout.getvalue())
 
     def test_moving_an_existing_over_cap_file_stays_green(self) -> None:
         base = self.seed_with_an_over_cap_file()
