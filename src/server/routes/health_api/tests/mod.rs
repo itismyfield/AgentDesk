@@ -1223,7 +1223,7 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
                 "coverage_start":if i==0 {json!({"boot_id":ids[0],"started_at_ms":0})} else {anchor.clone()},
                 "build_sha":BUILD,"census_hash":CENSUS,"probe_coverage":true,"pending_probes":0,
                 "static_instrumentation":{"schema_version":1,"complete":true,"manifest_error":null,"pending":0,"census_hash":CENSUS}});
-            if case == "artifact_absent" {
+            if matches!(case, "artifact_absent" | "large_history") {
                 header["probe_coverage"] = json!(false);
             }
             if case == "historic_static_missing" && i == 1 {
@@ -1336,6 +1336,18 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
                     records.last_mut().unwrap()["bucket_end_ms"] = json!(CUT + 1);
                 }
             }
+            if case == "large_history" && i > 0 {
+                for at in started..started + 1700 {
+                    records.push(json!({
+                        "kind":"target","phase":"begin","op":"EDIT","at_ms":at,"channel":1,
+                        "elapsed_ms":0,"outcome":null,
+                        "census":{"site":"W14","binding_mode":"TUI","body_owner":"Legacy",
+                            "actual_runtime":"unknown","source_incarnation":null,"provider":"codex",
+                            "reason":"DEFERRED","input_origin":"managed","producer_host":null,
+                            "session_temperature":"unknown","output_class":"LegacyBody"}
+                    }));
+                }
+            }
             let target_at = match case {
                 "old_unknown" if i == 0 => Some(START),
                 "after_end" if i == 0 => Some(START - 1),
@@ -1407,6 +1419,9 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
         if case == "read_error" {
             std::fs::remove_file(directory.join("writer.lock")).unwrap();
         }
+        if case == "doctor_locked" {
+            std::fs::File::create(doctor.join("999-90.lock")).unwrap();
+        }
         ids[last].clone()
     }
     let mut contract_failures = Vec::new();
@@ -1439,6 +1454,8 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
         ("empty", "INCONCLUSIVE"),
         ("duplicate_host", "INCONCLUSIVE"),
         ("middle_boot_missing", "INCONCLUSIVE"),
+        ("doctor_locked", "INCONCLUSIVE"),
+        ("large_history", "FAIL"),
         ("read_error", "INCONCLUSIVE"),
         ("truncated", "INCONCLUSIVE"),
         ("stale", "INCONCLUSIVE"),
@@ -1523,6 +1540,33 @@ async fn legacy_body_census_detail_exposes_cached_file_evidence() {
                 );
                 assert_eq!(detail["legacy_body_census"]["pending_probes"], 0);
                 assert_eq!(detail["legacy_body_census"]["read_error"], false);
+            }
+            let census = &detail["legacy_body_census"];
+            if active == "doctor_locked" {
+                assert_eq!(census["inventory_source"]["available"], false);
+                assert_eq!(census["errors"], json!(["START_INVENTORY_UNAVAILABLE"]));
+                assert_eq!(census["read_error"], true);
+                assert_eq!(census["probe_coverage"], true);
+                assert_eq!(census["boot_files"].as_array().unwrap().len(), 3);
+            }
+            if matches!(active, "large_history" | "middle_boot_missing") {
+                let local = &census["local_evaluation"];
+                assert_eq!(census["inventory_source"]["available"], true);
+                assert_eq!(census["read_error"], false);
+                if active == "large_history" {
+                    assert_eq!(census["probe_coverage"], false);
+                    assert_eq!(local["status"], "FAIL");
+                    assert_eq!(local["violations"], json!(["LEGACY_TUI_BODY"]));
+                    assert_eq!(local["sites"]["W11"]["status"], "DELETE_NOT_READY");
+                }
+                assert_eq!(
+                    local["reasons"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("MISSING_BOOT")),
+                    active == "middle_boot_missing",
+                    "{active}"
+                );
             }
             if active == "stale" {
                 let local = &detail["legacy_body_census"]["local_evaluation"];
