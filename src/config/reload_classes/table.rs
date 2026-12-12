@@ -66,7 +66,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.keywords", Live, "`src/config/agent_memory.rs` AgentDef (still parsed; nothing reads it since voice aliases and meetings were removed)"),
     row("agents.*.peer_keywords", Live, "`src/services/discord/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt)"),
     row("agents.*.peer_directory", Live, "`src/services/discord/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt)"),
-    row("agents.*.department", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.department)"),
+    row("agents.*.department", Live, "`src/config/agent_memory.rs` AgentDef (parsed for compatibility only)"),
     row("agents.*.avatar_emoji", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji)"),
     row("agents.*.preferred_intake_node_labels", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value)"),
     row("github.repos", SeededAtBoot, "`src/services/settings/startup.rs` startup_reseed (register_repo INSERT ... ON CONFLICT DO NOTHING into github_repos)"),
