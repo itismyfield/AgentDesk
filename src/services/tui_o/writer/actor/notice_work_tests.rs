@@ -246,6 +246,7 @@ fn undelivered_reports_notice_debt_once_across_queue_and_evidence() {
     assert_eq!(actor.transition_queue_debt_for_test(), 0);
 
     let mut piece = PieceWork {
+        tool_card_members: Vec::new(),
         output_origin: None,
         unit_key: evidence.unit_key.unwrap(),
         index: 0,

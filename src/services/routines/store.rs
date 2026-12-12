@@ -211,7 +211,7 @@ pub struct NewRoutine {
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
-    pub script_ref: String,
+    pub script_ref: Option<String>,
     pub name: String,
     pub status: Option<String>,
     pub execution_strategy: String,
@@ -440,7 +440,8 @@ impl RoutineStore {
         let mut tx = self.pool.begin().await?;
         let candidate: Option<RoutineClaimCandidate> = sqlx::query_as(
             r#"
-            SELECT id, agent_id, fallback_agent_id, max_retries, script_ref, name,
+            SELECT id, agent_id, fallback_agent_id, max_retries,
+                   COALESCE(script_ref, runner->>'program') AS script_ref, name,
                    execution_strategy, checkpoint, discord_thread_id, timeout_secs
             FROM routines
             WHERE id = $1

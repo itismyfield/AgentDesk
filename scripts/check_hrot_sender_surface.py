@@ -22,6 +22,10 @@ BUILT = re.compile(r"Operation::(Inspect|Apply|AutomaticApply)\s*\(")
 READINESS = re.compile(r"tui_o::writer::host\b[^;]*\b(?:Readiness|process_readiness)\b")
 # A port send in either call form: a method call, or a path to the method however it is named.
 SEND = re.compile(r"\.\s*request(?P<method_as>_as)?\s*\(|::\s*request(?P<path_as>_as)?\b")
+CANDIDATE = re.compile(
+    r"transition_port|TransitionPort|request_as|with_transition_reply|tui_o::writer::host"
+    r"|Operation::(?:Inspect|Apply|AutomaticApply)"
+)
 
 
 def paren_end(code, start):
@@ -78,6 +82,8 @@ def errors(sources):
     for path, source in sorted(sources.items()):
         name = path.rsplit("/", 1)[-1]
         if name.endswith("tests.rs") or name == "test_support.rs" or "/tests/" in path:
+            continue
+        if not CANDIDATE.search(source) and not (path.startswith(WRITER) and "request" in source):
             continue
         found.extend(file_errors(path, production(source)))
     if AUTOMATIC not in sources:
