@@ -38,6 +38,19 @@ if pathlib.Path(sys.argv[0]).name == "curl":
         "https://agentdesk.example/api/github/repos/itismyfield/AgentDesk/sync"], a
     s["writes"].append("sync")
     finish(s.get("sync_status", "200"), s.get("sync_rc", 0))
+if "main_runs" in s:
+    if a == ["api", f"/repos/{repo}/actions/workflows/1/runs?branch=main&status=completed&per_page=5"]:
+        finish(json.dumps({"workflow_runs": s["main_runs"]}))
+    if a == ["issue", "list", "--repo", repo, "--label", "ci-red", "--state", "open",
+             "--limit", "200", "--json", "number,title"]:
+        finish(json.dumps([{"number": i["number"], "title": i["title"]} for i in s["issues"] if i["state"] == "open"]))
+    for run in s["main_runs"]:
+        run_id = run["id"]
+        job_id = run_id + 400
+        if a == ["api", f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"]:
+            finish(json.dumps({"jobs": [{"id": job_id, "name": "Tests", "conclusion": "success"}]}))
+        if a == ["run", "view", str(run_id), "--repo", repo, "--job", str(job_id), "--log-failed"]:
+            finish("test ci::smoke ... ok")
 if a[:2] == ["api", f"/repos/{repo}/actions/workflows/1/runs?branch=main&status=completed&per_page=100"]:
     assert len(a) == 2, a  # One page of run history, newest first.
     if s.get("fail_read") == "runs": finish(code=1)
@@ -87,6 +100,9 @@ else:
     if kind in ("reopen", "close"):
         assert len(a) == 5, a
         issue["state"] = "open" if kind == "reopen" else "closed"
+    elif kind == "comment" and "main_runs" in s:
+        assert a[5] == "--body" and len(a) == 7, a
+        issue["comments"].append({"body": a[6]})
     elif kind == "comment":
         assert a[5] == "--body-file" and len(a) == 7, a
         issue["comments"].append({"body": pathlib.Path(a[6]).read_text()})
@@ -288,7 +304,7 @@ class NightlyTriage(unittest.TestCase):
         for call in self.load()["calls"]:
             if call[:2] == ["gh", "api"] and "/comments?" in call[2]:
                 selected.append(call[2].split("/issues/")[1].split("/")[0])
-            elif call[:2] == ["gh", "issue"] and call[2] != "create":
+            elif call[:2] == ["gh", "issue"] and call[2] not in ("create", "list"):
                 selected.append(call[3])
         return selected
 
@@ -517,21 +533,21 @@ class NightlyTriage(unittest.TestCase):
             self.assertEqual(self.run_entry(success=False), [])
 
     def test_main_recovery_ignores_canonical_nightly_issue(self):
-        # Execute main's real recovery self-test with a nightly issue injected in the GitHub list.
-        source = (ROOT / "scripts/main-ci-triage.sh").read_text()
-        source = source.replace('cat "$scenario_dir/open-issues.json"',
-            'jq \' . + [{"number":999,"title":"[ci-red] CI Nightly 실패(main)"}] \' "$scenario_dir/open-issues.json"')
-        source = source.replace('cmd="${1-}"',
-            '[[ "${1-}" != issue || "${3-}" != 999 ]] || exit 92\ncmd="${1-}"')
-        script = self.path / "main-ci-triage.sh"
-        (self.path / "ci").mkdir()
-        (self.path / "ci/real-failure-predicate.sh").write_text(
-            (ROOT / "scripts/ci/real-failure-predicate.sh").read_text())
-        script.write_text(source)
-        result = subprocess.run(["bash", str(script), "--self-test"],
-            capture_output=True, text=True, timeout=120,
-            env={"PATH": os.environ["PATH"], "HOME": str(self.path)})
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.passing()
+        self.payload["workflow_run"].update(name="CI Main", event="push",
+            html_url=f"https://github.com/{REPO}/actions/runs/200")
+        self.seed()
+        data = self.load()
+        data["main_runs"] = [{"id": run, "conclusion": "success"} for run in (200, 199)]
+        data["issues"].append({"number": 8, "title": "[ci-red] ci::smoke 실패 (main)",
+            "state": "open", "body": "", "comments": []})
+        self.save(data)
+
+        self.assertEqual(self.run_entry(), ["comment", "close"])
+        self.assertEqual(self.numeric_arguments(), ["8", "8"])
+        nightly, main = self.load()["issues"]
+        self.assertEqual(nightly, data["issues"][0])
+        self.assertEqual(main["state"], "closed")
 
 
 class NightlyWorkflow(unittest.TestCase):
