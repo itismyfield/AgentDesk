@@ -554,7 +554,12 @@ class LiveRepoTests(unittest.TestCase):
 
     def test_the_gate_is_wired_into_ci_script_checks(self):
         body = CI_SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("scripts/check_reachability_canonical_equivalence.py", body)
+        block = body.split('"Reachability judgment-authority source lint"; then\n', 1)[1]
+        block = block.split("\nfi\n", 1)[0]
+        self.assertEqual(
+            block.splitlines(),
+            ['"$PYTHON" -m unittest tests.test_reachability_canonical_equivalence'],
+        )
 
     def test_every_declared_rust_mutation_still_anchors_on_real_source(self):
         """A `--with-rust` run needs cargo and stays out of the fast lane, but a
