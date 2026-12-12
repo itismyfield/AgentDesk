@@ -27,7 +27,7 @@ services::discord::router::intake_gate::gate::tests
 server::outbox_actionable_delivery::tests
 server::policy_tick_logging::
 services::observability::events::
-server::policy_tick_schedule_tests::
+server::maintenance_tick::slo::policy_tick_schedule_tests::
 services::message_outbox::dedupe_key_tests
 
 [High-risk recovery: Accepted turn lifetime regressions]
