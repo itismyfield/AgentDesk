@@ -45,6 +45,8 @@ import textwrap
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
 from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -278,6 +280,38 @@ class ThirdFileReExportTest(unittest.TestCase):
             )
         self.assertEqual(_kinds(violations), ["laundered-inflight-name"])
         self.assertIn(self.SECOND_HOP, violations[0].detail)
+
+    def test_scan_reuses_tree_and_prefilter_across_reexport_rounds(self) -> None:
+        first = "pub(crate) use crate::services::discord::inflight::Row as FirstHop;\n"
+        second = "pub(crate) use crate::services::discord::rows::FirstHop as FinalHop;\n"
+        private = "use crate::services::discord::inflight::FirstHop;\n"
+        with TemporaryDirectory() as tmp:
+            root = _build_root(
+                tmp,
+                child="use crate::services::discord::ledger_view::FinalHop;\n",
+                extra_files={
+                    self.LAUNDERER: first,
+                    self.SECOND_HOP: second,
+                    "src/private.rs": private,
+                    "src/unrelated.rs": "pub use crate::other::Unrelated;\n",
+                },
+            )
+            with (
+                patch.object(GATE, "tree_files", wraps=GATE.tree_files) as trees,
+                patch.object(
+                    GATE, "REEXPORT_PREFILTER", wraps=GATE.REEXPORT_PREFILTER
+                ) as prefilter,
+            ):
+                violations, _ = GATE.scan(root)
+        self.assertEqual(_kinds(violations), ["laundered-inflight-name"])
+        self.assertIn(self.SECOND_HOP, violations[0].detail)
+        with self.subTest("tree"):
+            self.assertEqual(trees.call_count, 1)
+        with self.subTest("prefilter"):
+            self.assertCountEqual(
+                [call.args[0] for call in prefilter.search.call_args_list],
+                [first, second, private],
+            )
 
     def test_a_glob_re_export_forbids_the_laundering_module_itself(self) -> None:
         """`pub use inflight::*;` publishes a set this scan cannot enumerate, so

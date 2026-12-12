@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from functools import cache
 import os
 from pathlib import Path
 import re
@@ -122,14 +123,13 @@ def sites(text):
     return sorted(found.values())
 
 
-def collect(files):
-    found = Counter()
-    locations = {}
+def collect(files, analyze=sites):
+    found, locations = Counter(), {}
     for path, text in files:
         if is_test_file(Path(path)) or 'tests' in Path(path).parts:
             continue
         try:
-            matches = sites(text)
+            matches = analyze(text)
         except Exception as error:
             raise ValueError(f'{path}: {error}') from error
         for function, argument, line in matches:
@@ -147,18 +147,18 @@ def check(root, base):
     files = sorted((root / 'src').rglob('*.rs'))
     if not files:
         raise ValueError('missing Rust source')
-    actual, locations = collect((p.relative_to(root).as_posix(), p.read_text()) for p in files)
+    analyze = cache(sites) if base else sites
+    actual, locations = collect(((p.relative_to(root).as_posix(), p.read_text()) for p in files), analyze)
     previous = Counter()
     if base:
         commit = git(root, 'rev-parse', '--verify', '--end-of-options', f'{base}^{{commit}}').strip()
         paths = git(root, 'ls-tree', '-r', '--name-only', commit, '--', 'src').splitlines()
-        # Read the base once, instead of starting git show for each source file.
         import tarfile
         import io
         archive = subprocess.check_output(['git', '-C', str(root), 'archive', commit, 'src'])
         with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
             wanted = {p for p in paths if p.endswith('.rs')}
-            previous, _ = collect((m.name, tree.extractfile(m).read().decode()) for m in tree if m.name in wanted and m.isfile())
+            previous, _ = collect(((m.name, tree.extractfile(m).read().decode()) for m in tree if m.name in wanted and m.isfile()), analyze)
     added = actual - previous
     for key in sorted(added):
         print(f'{key[0]}:{locations[key][0]} {key[1]}: use env_flag(name, default) for {key[2]}')

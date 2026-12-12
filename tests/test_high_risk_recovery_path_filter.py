@@ -245,5 +245,35 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         self.assertLessEqual({"dashboard", LANE, "rust_or_policy"}, union)
 
 
+class WorkflowFixtureTests(unittest.TestCase):
+    def test_pr_checks_share_one_parse_and_explicit_paths_are_fresh(self):
+        workflow = """jobs:
+  changes:
+    steps:
+      - uses: dorny/paths-filter@v3
+        with:
+          filters: 'other: [README.md]'
+      - uses: dorny/paths-filter@v3
+        with:
+          filters: 'high_risk_recovery: [.github/workflows/ci-pr.yml, scripts/ci/postgres-service.sh]'
+"""
+        suite = unittest.TestSuite([
+            HighRiskRecoveryPathFilterTests("test_workflow_and_check_configuration_changes_select_the_lane"),
+            HighRiskRecoveryPathFilterTests("test_no_pattern_is_negated_in_any_workflow"),
+        ])
+        with mock.patch(f"{__name__}.workflow_files", return_value=[WORKFLOW_PATH]), \
+                mock.patch.object(Path, "read_text", return_value=workflow), \
+                mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            result = suite.run(unittest.TestResult())
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(parse.call_args_list.count(mock.call(workflow)), 1)
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ci-pr.yaml"
+            for changed, expected in (("first.rs", {LANE}), ("second.rs", set())):
+                path.write_text(workflow.replace(".github/workflows/ci-pr.yml", changed))
+                self.assertEqual(select(load_filters(path), ["first.rs"]), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

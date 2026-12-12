@@ -108,6 +108,35 @@ class DiscriminationTests(unittest.TestCase):
         ok, message = self.run_guard(self.fixture())
         self.assertTrue(ok, message)
 
+    def test_only_writer_candidates_are_lexed_and_report_production_calls(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write(root, "src/main.rs", "fn main() {}\n")
+            write(root, "src/tests.rs", "fn probe() { intake_outbox::mark_done(); }\n")
+            with patch.object(guard, "strip_source", wraps=guard.strip_source) as lex:
+                ok, message = self.run_guard(root, {})
+                self.assertTrue(ok, message)
+                self.assertIn("scanned 1 Rust files under src/, skipped 1 test files", message)
+
+            write(
+                root,
+                "src/receipt.rs",
+                "// intake_outbox::mark_done();\n"
+                'const EXAMPLE: &str = "intake_outbox::mark_done();";\n'
+                "#[cfg(test)]\nfn probe() { intake_outbox::mark_done(); }\n"
+                "fn receipt() { intake_outbox::mark_done(); }\n",
+            )
+            ok, message = self.run_guard(root, {})
+            self.assertFalse(ok)
+            self.assertEqual(
+                message.splitlines()[:2],
+                [
+                    "FAIL: intake-outbox done writer call sites moved (expected 0, found 1).",
+                    "  mark_done: UNLISTED call site in src/receipt.rs (1x)",
+                ],
+            )
+            lex.assert_not_called()
+
     def test_script_process_exit_code_maps_failure(self):
         root = self.fixture()
         copied_script = root / "scripts/check_intake_outbox_done_writer_call_sites.py"

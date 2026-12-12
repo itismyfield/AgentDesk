@@ -33,28 +33,17 @@ pub(super) fn capture(session_name: &str, lines: i32) -> Capture {
             Err(reason) => unavailable("process", "jsonl", reason),
         };
     }
-    #[cfg(unix)]
-    {
-        if let Some(text) =
-            crate::services::platform::tmux::capture_pane(session_name, -lines.clamp(1, 2000))
-        {
-            return terminal_capture("tmux", text, None);
-        }
-    }
     unavailable("unattached", "unknown", "session_output_not_attached")
 }
 
-fn terminal_capture(backend: &'static str, mut text: String, lines: Option<usize>) -> Capture {
-    let line_start = lines.map_or(0, |lines| {
-        let keep: usize = text
-            .split_inclusive('\n')
-            .rev()
-            .take(lines)
-            .map(str::len)
-            .sum();
-        text.len() - keep
-    });
-    let mut start = line_start.max(text.len().saturating_sub(256 * 1024));
+fn terminal_capture(backend: &'static str, mut text: String, lines: usize) -> Capture {
+    let keep: usize = text
+        .split_inclusive('\n')
+        .rev()
+        .take(lines)
+        .map(str::len)
+        .sum();
+    let mut start = (text.len() - keep).max(text.len().saturating_sub(256 * 1024));
     while !text.is_char_boundary(start) {
         start += 1;
     }
@@ -324,7 +313,7 @@ async fn capture_hosted(
         return Err("session output execution changed during capture");
     }
     Ok(Some(match screen {
-        Ok(text) => terminal_capture(backend, text, Some(lines as usize)),
+        Ok(text) => terminal_capture(backend, text, lines as usize),
         Err(_) => unavailable(backend, "terminal", "session_output_not_attached"),
     }))
 }
