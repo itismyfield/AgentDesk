@@ -15,12 +15,12 @@ fn candidates(
     events: Vec<BindingEvent>,
     row: Option<InflightTurnState>,
 ) -> Result<Candidates, String> {
-    unbound_candidates(
+    observe_candidates(
         CHANNEL,
         &ProviderKind::Claude,
         core,
         fallback,
-        Ok(events),
+        &events,
         &Ok(row),
     )
 }

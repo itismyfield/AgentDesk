@@ -25,16 +25,18 @@ async fn activation_candidates_counter_crosses_the_blocking_worker() {
     };
     let candidates = tokio::task::spawn_blocking(move || {
         ports.scoped(|| {
-            let log = crate::services::tui_o::writer::binding::ChannelBindingLog::new(
-                CHANNEL,
-                ShadowProvider::Claude,
-            );
+            use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
+            let log = ChannelBindingLog::new(CHANNEL, ShadowProvider::Claude);
             observe_candidates(
                 CHANNEL,
                 &ProviderKind::Claude,
                 Some("worker-positive"),
                 &[],
-                &log,
+                &log.binding_events_since(CHANNEL, 0)?,
+                &crate::services::discord::inflight::load_inflight_state_read_only_result(
+                    &ProviderKind::Claude,
+                    CHANNEL,
+                ),
             )
         })
     })

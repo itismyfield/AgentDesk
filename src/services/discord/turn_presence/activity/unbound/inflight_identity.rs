@@ -128,12 +128,8 @@ impl Comparison {
     }
     pub(super) fn memory(self, snapshot: &Snapshot) -> Result<(), Rejection> {
         match self {
-            Self::Strict if snapshot.memory_current() => Ok(()),
-            Self::Strict => Err(Rejection::Superseded {
-                phase: "publication_fence",
-                field: "memory",
-            }),
-            Self::Inflight => snapshot.inflight_memory_current(),
+            Self::Strict => snapshot.memory_current(MemoryCheck::Publication),
+            Self::Inflight => snapshot.memory_current(MemoryCheck::Inflight),
         }
     }
 }

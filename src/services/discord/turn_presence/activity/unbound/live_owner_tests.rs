@@ -447,10 +447,19 @@ async fn scheduled_binding_requires_terminal_evidence_and_current_incarnation_pg
     let provider = ProviderKind::Claude;
     let hold = || external_turn_hold_for_start(Some(&registry), &provider, rig.channel.get());
     assert_eq!(hold().await, None, "completed control");
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    let worker = LiveSupervisor::new(rig.shared.clone(), provider.clone(), rig.channel.get());
+    let initial = tokio::time::Instant::now();
+    worker.tick_at(initial).await;
+    assert_eq!(worker.state()["activity"], "idle");
     let (_, stamp, watch) = unbound(&rig).await;
     let pool = rig.shared.pg_pool.as_ref().unwrap();
     sqlx::query("INSERT INTO scheduled_message_deliveries (id, scheduled_message_id, fire_scheduled_at, resume_scheduled_at, delivery_kind, status, claim_token, turn_id, launch_committed_at) VALUES ('next-delivery', 'smsg_7513-evidence', NOW(), NOW(), 'agent', 'running', 'next-claim', 'next-turn', NOW())")
         .execute(pool).await.unwrap();
+    worker
+        .tick_at(initial + LiveSupervisor::UNBOUND_REFRESH)
+        .await;
+    assert_eq!(worker.state()["activity"], "unknown");
     assert_eq!(
         hold().await,
         Some(crate::domain::human_input::ExternalHold::Unknown),

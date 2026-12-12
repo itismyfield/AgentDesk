@@ -18,7 +18,7 @@ use crate::services::session_host::{
 };
 use crate::services::tui_o::{
     shadow::ShadowProvider,
-    writer::binding::{BindingEvent, BindingEvents, BindingRecord},
+    writer::binding::{BindingEvent, BindingRecord},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,31 +51,11 @@ pub fn observe_candidates(
     provider: &ProviderKind,
     core: Option<&str>,
     fallback: &[RegisteredChannelBinding],
-    log: &dyn BindingEvents,
-) -> Result<Candidates, String> {
-    let inflight =
-        crate::services::discord::inflight::load_inflight_state_read_only_result(provider, channel);
-    unbound_candidates(
-        channel,
-        provider,
-        core,
-        fallback,
-        log.binding_events_since(channel, 0),
-        &inflight,
-    )
-}
-
-fn unbound_candidates(
-    channel: u64,
-    provider: &ProviderKind,
-    core: Option<&str>,
-    fallback: &[RegisteredChannelBinding],
-    events: Result<Vec<BindingEvent>, String>,
+    events: &[BindingEvent],
     inflight: &Result<Option<InflightTurnState>, String>,
 ) -> Result<Candidates, String> {
     #[cfg(any(test, feature = "test-support"))]
     dormancy_hook_test_support::reached(channel, dormancy_hook_test_support::Site::Collect);
-    let events = events?;
     let row = inflight.as_ref().map_err(Clone::clone)?;
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
@@ -109,7 +89,7 @@ fn unbound_candidates(
     let current = names.first().map(|c| c.name.clone());
     let conflict = names.iter().any(|c| Some(&c.name) != current.as_ref());
     let mut previous = 0;
-    for event in &events {
+    for event in events {
         if event.channel_id != channel || event.provider != shadow || event.seq <= previous {
             return Err("foreign or unordered binding".into());
         }

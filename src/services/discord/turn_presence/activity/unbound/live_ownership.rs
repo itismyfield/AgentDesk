@@ -151,12 +151,9 @@ impl OwnerInputs {
         Ok(result)
     }
 
-    pub(super) fn same(&self, other: &Self) -> bool {
-        self.membership.same(&other.membership)
-            && self.epoch == other.epoch
-            && self.evidence == other.evidence
-            && self.completed_scheduled == other.completed_scheduled
-            && self.nonces == other.nonces
+    pub(super) fn routine_keys(&self) -> Option<impl Iterator<Item = &String>> {
+        self.completed_scheduled.as_ref().ok()?;
+        Some(self.evidence.routines.as_ref().ok()?.keys.keys())
     }
 
     pub(super) fn effective_owners(&self, target: u64) -> BTreeMap<String, Option<u64>> {
@@ -279,13 +276,17 @@ impl OwnerInputs {
     }
 
     pub fn with_current<R>(&self, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
+        self.with_epoch(self.epoch, publish)
+    }
+
+    fn with_epoch<R>(&self, epoch: u64, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
         let shared = self.shared.upgrade().ok_or("membership")?;
         if !self.membership.current_registry(&shared) {
             return Err("membership");
         }
         self.membership
             .with_current(|| {
-                with_owner_publication(self.epoch, |guard| {
+                with_owner_publication(epoch, |guard| {
                     let names: Vec<_> = self.evidence.watchers.local.keys().cloned().collect();
                     let fresh = WatcherEvidence::capture(
                         guard,
@@ -310,8 +311,8 @@ impl OwnerInputs {
             .and_then(std::convert::identity)
     }
 
-    pub(super) fn current(&self) -> bool {
-        self.with_current(|| ()).map_err(rejected).is_ok()
+    pub(super) fn poll_current(&self) -> Result<(), &'static str> {
+        self.with_epoch(owner_observation_epoch().ok_or("owner_epoch")?, || ())
     }
 
     pub fn files_current(&self) -> bool {

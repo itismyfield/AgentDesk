@@ -29,6 +29,7 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
     let shared = make(Some(measured));
     let mut workers = Vec::new();
     let initial = tokio::time::Instant::now();
+    let (dispatch, warm) = acquire_census();
     for id in first..first + 6 {
         let channel = ChannelId::new(id);
         if channel != rig.channel {
@@ -42,13 +43,17 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
         .await;
         let turn = TestConfirmation::new(id);
         let worker = LiveSupervisor::new(shared.clone(), ProviderKind::Claude, id);
+        let _capture = tracing::dispatcher::set_default(&dispatch);
         worker.tick_at(initial).await;
         assert_eq!(worker.state()["activity"], "idle", "channel {id}");
         workers.push((worker, turn));
     }
+    assert!(warm("turn_presence.unbound") > 0);
+    assert!(warm("turn_presence.publish") > 0);
+    assert_eq!(warm("unscoped"), 0);
     let mut counts = Vec::new();
     let refresh = LiveSupervisor::UNBOUND_REFRESH;
-    for round in 1..=2 {
+    for round in 1..=3 {
         if round == 2 {
             let other = first + 99;
             let name = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-{other}"));
@@ -58,6 +63,12 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
                 &name,
             );
             inflight::seed_session_row_hashed(pool, &key, other, &shared.token_hash, None).await;
+        }
+        if round == 3 {
+            assert!(shared.tmux_watchers.restore_owner_channel_for_tmux_session(
+                "unrelated-owner-8926",
+                ChannelId::new(first + 99)
+            ));
         }
         let (dispatch, acquires) = acquire_census();
         let _capture = tracing::dispatcher::set_default(&dispatch);
@@ -78,7 +89,7 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
         );
         counts.push(delta);
     }
-    assert_eq!(counts, [1, 1]);
+    assert_eq!(counts, [1, 1, 1]);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -141,11 +152,14 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     .await
     .expect("an unchanged idle tick must skip PG collection");
     assert_eq!(pause.count.load(Ordering::SeqCst), 0);
-    sqlx::query("INSERT INTO sessions (session_key, status) VALUES ($1, 'disconnected')")
-        .bind(format!("a2-s2-refresh-{id}"))
-        .execute(rig.shared.pg_pool.as_ref().unwrap())
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions (session_key, status, channel_id) VALUES ($1, 'disconnected', $2)",
+    )
+    .bind(format!("a2-s2-refresh-{id}"))
+    .bind(id.to_string())
+    .execute(rig.shared.pg_pool.as_ref().unwrap())
+    .await
+    .unwrap();
     let ticking = supervisor.clone();
     let task = tokio::spawn(async move {
         ticking

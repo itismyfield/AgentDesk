@@ -8,11 +8,11 @@ use tracing::Instrument as _;
 
 use super::*;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct UnboundDbDigest(String, String, String);
+pub(super) type UnboundDbDigest = Vec<(String, Option<String>)>;
+type Index = HashMap<String, String>;
 
 type DigestDbKey = (String, u16, String);
-type DigestSlot = Arc<tokio::sync::Mutex<Option<(Instant, UnboundDbDigest)>>>;
+type DigestSlot = Arc<tokio::sync::Mutex<Option<(Instant, Index)>>>;
 
 static UNBOUND_DB_DIGESTS: LazyLock<Mutex<HashMap<DigestDbKey, DigestSlot>>> =
     LazyLock::new(Default::default);
@@ -29,33 +29,71 @@ fn digest_db_key(pool: &sqlx::PgPool) -> DigestDbKey {
     )
 }
 
-pub(super) async fn query_unbound_db_digest(
-    pool: &sqlx::PgPool,
-) -> Result<UnboundDbDigest, sqlx::Error> {
-    let row: (String, String, String) = sqlx::query_as(
-        "SELECT \
-           (SELECT md5(COALESCE(string_agg( \
-               jsonb_build_array( \
-                   id, session_key, provider, identity_kind, discord_token_hash, \
-                   channel_id, thread_channel_id, status, claude_session_id, \
-                   active_turn_nonce, active_dispatch_id, hosted_execution \
-               )::text, E'\\n' ORDER BY id \
-           ), '')) FROM sessions), \
-           (SELECT md5(COALESCE(string_agg( \
-               jsonb_build_array(session_id, session_key)::text, \
-               E'\\n' ORDER BY session_id, session_key \
-           ), '')) FROM session_key_aliases), \
-           (SELECT md5(COALESCE(string_agg( \
-               jsonb_build_array( \
-                   id, owned_tmux_session, turn_id, result_json ->> 'channel_id', status, \
-                   result_json ->> 'discord_thread_id', run_spec ->> 'discord_thread_id' \
-               )::text, E'\\n' ORDER BY owned_tmux_session, id \
-           ), '')) FROM routine_runs \
-             WHERE owned_tmux_session IS NOT NULL OR status = 'running')",
-    )
-    .fetch_one(pool)
-    .await?;
-    Ok(UnboundDbDigest(row.0, row.1, row.2))
+async fn query_index(pool: &sqlx::PgPool, keys: Option<&[String]>) -> Result<Index, sqlx::Error> {
+    let sql = format!(
+        "WITH evidence(k, v) AS (
+            SELECT unnest(ARRAY[s.channel_id, s.session_key, a.session_key]),
+                   jsonb_build_array(s.id, s.session_key, s.provider, s.identity_kind,
+                       s.discord_token_hash, s.channel_id, s.thread_channel_id, s.status,
+                       s.closed_at, s.claude_session_id, s.active_turn_nonce, s.active_dispatch_id,
+                       s.hosted_execution IS NULL, s.hosted_execution, a.session_key)::text
+            FROM sessions s LEFT JOIN session_key_aliases a ON a.session_id = s.id
+            WHERE $1::text[] IS NULL OR s.channel_id = ANY($1)
+               OR s.session_key = ANY($1) OR a.session_key = ANY($1)
+            UNION ALL
+            SELECT 'routine:' || owned_tmux_session,
+                   jsonb_build_array(id, turn_id, result_json ->> 'channel_id')::text
+            FROM routine_runs WHERE owned_tmux_session IS NOT NULL
+            UNION ALL
+            SELECT unnest(ARRAY[result_json ->> 'discord_thread_id', run_spec ->> 'discord_thread_id']),
+                   'running' FROM routine_runs WHERE status = 'running'
+            UNION ALL
+            SELECT 'routine:' || o.session_key, to_jsonb(o)::text FROM ({}) o
+         )
+         SELECT k, md5(string_agg(v, E'\\n' ORDER BY v COLLATE \"C\"))
+         FROM evidence WHERE k IS NOT NULL AND ($1 IS NULL OR k = ANY($1)) GROUP BY k",
+        completed_scheduled::OUTCOMES
+    );
+    let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(keys)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
+impl Snapshot {
+    pub(super) async fn db_digest(&self, shared: &SharedData) -> Option<UnboundDbDigest> {
+        let mut keys = vec![self.channel.to_string()];
+        if let HostedLookup::Found(row) = &self.canonical {
+            keys.extend(row.session_key().map(str::to_owned));
+        }
+        for candidate in &self.files.candidates.as_ref().ok()?.names {
+            keys.push(adk_session::build_namespaced_session_key(
+                &shared.token_hash,
+                &self.provider,
+                &candidate.name,
+            ));
+        }
+        keys.extend(
+            self.ownership
+                .as_ref()?
+                .routine_keys()?
+                .map(|key| format!("routine:{key}")),
+        );
+        keys.sort_unstable();
+        keys.dedup();
+        let mut index = query_index(shared.pg_pool.as_ref()?, Some(&keys))
+            .await
+            .ok()?;
+        Some(
+            keys.into_iter()
+                .map(|k| {
+                    let v = index.remove(&k);
+                    (k, v)
+                })
+                .collect(),
+        )
+    }
 }
 
 impl Stamp {
@@ -63,7 +101,7 @@ impl Stamp {
         if self
             .snapshot
             .as_ref()
-            .is_some_and(|snapshot| !snapshot.local_inputs_current())
+            .is_some_and(|snapshot| !snapshot.local_inputs_current(MemoryCheck::Inflight))
         {
             return None;
         }
@@ -85,7 +123,7 @@ impl Stamp {
         namespace.same_namespace(&fresh)
             && namespace.inventory == fresh.inventory
             && fresh.current()
-            && snapshot.local_inputs_current()
+            && snapshot.local_inputs_current(MemoryCheck::IdlePoll)
     }
 
     /// Confirms remote PG state read by unbound snapshots stayed identical via one shared digest
@@ -107,19 +145,21 @@ impl Stamp {
             Arc::clone(cache.entry(digest_db_key(pool)).or_default())
         };
         let mut guard = slot.lock().await;
-        if let Some((fetched_at, digest)) = guard.as_ref()
-            && *fetched_at > read_at
-            && now >= *fetched_at
-            && now.saturating_duration_since(*fetched_at) < refresh
+        if guard
+            .as_ref()
+            .is_none_or(|(at, _)| *at <= read_at || now.saturating_duration_since(*at) >= refresh)
         {
-            return (*digest == *expected).then_some(*fetched_at);
+            let fresh = query_index(pool, None)
+                .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
+                .await
+                .ok()?;
+            *guard = Some((now, fresh));
         }
-        let fresh = query_unbound_db_digest(pool)
-            .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
-            .await
-            .ok()?;
-        *guard = Some((now, fresh.clone()));
-        (fresh == *expected).then_some(now)
+        let (at, index) = guard.as_ref()?;
+        expected
+            .iter()
+            .all(|(key, value)| index.get(key) == value.as_ref())
+            .then_some(*at)
     }
 
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
