@@ -183,6 +183,34 @@ fn receiver_status_decides_whether_a_failed_send_is_resent() {
     let transport = RelayFailure::Transport("timed out".into());
     let table = [
         (RelayFailure::Status(425), "Stop", true),
+        {
+            use crate::services::claude_tui::hook_relay::drain_hook_relay_failure_markers;
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let event = "SessionStart";
+            let session = "invalid-endpoint";
+            let (queue, _) = enqueue_ordered_hook_relay_request(
+                "HTTP 425",
+                "claude",
+                event,
+                session,
+                Value::Null,
+                None,
+            )
+            .unwrap();
+            let paths = queue_ingress_paths(&queue).unwrap();
+            assert!(matches!(
+                process_ordered_hook_relay_request(&paths[0]).unwrap(),
+                OrderedHookRelayProcessOutcome::Completed
+            ));
+            let markers = drain_hook_relay_failure_markers("claude", session);
+            assert_eq!(markers.len(), 1);
+            assert!(
+                markers[0]
+                    .error
+                    .starts_with("parse hook endpoint HTTP 425:")
+            );
+            (RelayFailure::Other(markers[0].error.clone()), event, false)
+        },
         (RelayFailure::Status(409), "SessionStart", false),
         (RelayFailure::Status(500), "SessionStart", false),
         (RelayFailure::Status(503), "SessionStart", true),
