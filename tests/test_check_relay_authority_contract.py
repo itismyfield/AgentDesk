@@ -177,6 +177,26 @@ class ManifestContract(unittest.TestCase):
                     with self.assertRaisesRegex(contract.ManifestError, "relay floor check on its nextest list"):
                         contract.load_active_lanes(path, root)
 
+    def test_one_check_reads_the_pr_workflow_once_and_the_next_rereads_it(self) -> None:
+        read_text = Path.read_text
+        reads: list[Path] = []
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            reads.append(path)
+            return read_text(path, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workflow = root / contract.PR_WORKFLOW
+            copy_gate_inputs(root)
+            with mock.patch.object(Path, "read_text", counting_read_text):
+                rc, output = check_manifest(root)
+            self.assertEqual((rc, reads.count(workflow)), (0, 1), output)
+            drop_filter_judge({}, root)
+            rc, output = check_manifest(root)
+            self.assertEqual(rc, 2, output)
+            self.assertIn("mutation path filter must select every mutated and judging file", output)
+
     def test_mutation_matrix_and_shard_environment_cannot_drop_rows(self) -> None:
         lanes, _ = contract.load_active_lanes(REPO_ROOT / contract.DEFAULT_MANIFEST)
         original = yaml.safe_load((REPO_ROOT / contract.PR_WORKFLOW).read_text(encoding="utf-8"))
@@ -449,35 +469,42 @@ def drop_filter_judge(payload: dict, root: Path) -> None:
     replace_once(root / contract.PR_WORKFLOW, "              - 'src/services/discord/relay_recovery/tests.rs'\n", "")
 
 
+@functools.cache
+def real_test_ids() -> frozenset[str]:
+    return frozenset(contract.lib_test_ids(REPO_ROOT))
+
+
+def copy_gate_inputs(root: Path, mutate=None) -> None:
+    payload = json.loads((REPO_ROOT / contract.DEFAULT_MANIFEST).read_text(encoding="utf-8"))
+    copied = {contract.DEFAULT_MANIFEST.as_posix(), contract.CONDITION3_MUTATION_SCRIPT.as_posix(),
+              contract.PR_WORKFLOW.as_posix()}
+    copied |= {item["path"] for item in payload["authority_surface"]}
+    copied |= {row["judge"] for row in payload["condition3_mutations"]}
+    for relative in copied:
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / relative, root / relative)
+    if mutate is not None:
+        mutate(payload, root)
+    (root / contract.DEFAULT_MANIFEST).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def check_manifest(root: Path) -> tuple[int, str]:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
+            mock.patch.object(contract, "lib_test_ids", return_value=real_test_ids()):
+        rc = contract.main(["--repo-root", str(root), "--check-manifest"])
+    return rc, stdout.getvalue() + stderr.getvalue()
+
+
 class AuthoritySurfaceContract(unittest.TestCase):
     """Drive `--check-manifest` over a copy of the real manifest, script, workflow and sources,
     so every declaration is graded against the files the gate actually reads."""
 
     def check(self, mutate=None) -> tuple[int, str]:
-        payload = json.loads((REPO_ROOT / contract.DEFAULT_MANIFEST).read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            copied = {contract.DEFAULT_MANIFEST.as_posix(), contract.CONDITION3_MUTATION_SCRIPT.as_posix(),
-                      contract.PR_WORKFLOW.as_posix()}
-            copied |= {item["path"] for item in payload["authority_surface"]}
-            copied |= {row["judge"] for row in payload["condition3_mutations"]}
-            for relative in copied:
-                (root / relative).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(REPO_ROOT / relative, root / relative)
-            if mutate is not None:
-                mutate(payload, root)
-            (root / contract.DEFAULT_MANIFEST).write_text(json.dumps(payload), encoding="utf-8")
-            stdout, stderr = io.StringIO(), io.StringIO()
-            # The copy holds only the declared files, so entry tests resolve against this tree's sources.
-            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
-                    mock.patch.object(contract, "lib_test_ids", return_value=self.real_test_ids()):
-                rc = contract.main(["--repo-root", str(root), "--check-manifest"])
-        return rc, stdout.getvalue() + stderr.getvalue()
-
-    @staticmethod
-    @functools.cache
-    def real_test_ids() -> frozenset[str]:
-        return frozenset(contract.lib_test_ids(REPO_ROOT))
+            copy_gate_inputs(root, mutate)
+            return check_manifest(root)
 
     def test_entry_tests_resolve_only_to_lib_tests_the_linux_build_compiles(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
