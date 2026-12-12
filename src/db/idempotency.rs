@@ -92,21 +92,7 @@ pub async fn claim(
         Utc::now() + chrono::Duration::from_std(ttl).unwrap_or(chrono::Duration::days(1));
     let mut tx = pool.begin().await?;
 
-    let inserted = sqlx::query(
-        "INSERT INTO idempotency_keys (scope, key, request_fingerprint, caller, expires_at)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (scope, key) DO NOTHING
-         RETURNING scope",
-    )
-    .bind(scope)
-    .bind(key)
-    .bind(request_fingerprint)
-    .bind(caller)
-    .bind(expires_at)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    if inserted.is_some() {
+    if insert_claim(&mut tx, scope, key, request_fingerprint, caller, expires_at).await? {
         tx.commit().await?;
         return Ok(IdempotencyOutcome::Created {
             reclaimed_expired: false,
@@ -116,7 +102,7 @@ pub async fn claim(
     // Conflict path: load the existing row so we can decide between
     // expired re-execution / replay / in-flight / mismatch. FOR UPDATE
     // serializes two contenders that both arrive after the slot has expired.
-    let row = sqlx::query(
+    let mut row = sqlx::query(
         "SELECT request_fingerprint,
                 response_status,
                 response_body,
@@ -131,35 +117,9 @@ pub async fn claim(
     .fetch_optional(&mut *tx)
     .await?;
 
-    let Some(row) = row else {
-        // Row vanished between the INSERT conflict and the SELECT (likely
-        // GC-deleted). Try once to claim it as an expired re-execution.
-        let inserted = sqlx::query(
-            "INSERT INTO idempotency_keys (scope, key, request_fingerprint, caller, expires_at)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (scope, key) DO NOTHING
-             RETURNING scope",
-        )
-        .bind(scope)
-        .bind(key)
-        .bind(request_fingerprint)
-        .bind(caller)
-        .bind(expires_at)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-        return if inserted.is_some() {
-            Ok(IdempotencyOutcome::Created {
-                reclaimed_expired: true,
-            })
-        } else {
-            Ok(IdempotencyOutcome::InFlight)
-        };
-    };
-
-    let is_expired: bool = row.try_get("is_expired")?;
-    if is_expired {
+    if let Some(existing) = &row
+        && existing.try_get::<bool, _>("is_expired")?
+    {
         sqlx::query(
             "DELETE FROM idempotency_keys
               WHERE scope = $1 AND key = $2",
@@ -168,30 +128,21 @@ pub async fn claim(
         .bind(key)
         .execute(&mut *tx)
         .await?;
+        row = None;
+    }
 
-        let inserted = sqlx::query(
-            "INSERT INTO idempotency_keys (scope, key, request_fingerprint, caller, expires_at)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (scope, key) DO NOTHING
-             RETURNING scope",
-        )
-        .bind(scope)
-        .bind(key)
-        .bind(request_fingerprint)
-        .bind(caller)
-        .bind(expires_at)
-        .fetch_optional(&mut *tx)
-        .await?;
-
+    let Some(row) = row else {
+        let inserted =
+            insert_claim(&mut tx, scope, key, request_fingerprint, caller, expires_at).await?;
         tx.commit().await?;
-        return if inserted.is_some() {
+        return if inserted {
             Ok(IdempotencyOutcome::Created {
                 reclaimed_expired: true,
             })
         } else {
             Ok(IdempotencyOutcome::InFlight)
         };
-    }
+    };
 
     let stored_fingerprint: String = row.try_get("request_fingerprint")?;
     if stored_fingerprint != request_fingerprint {
@@ -215,6 +166,30 @@ pub async fn claim(
 
     tx.commit().await?;
     Ok(outcome)
+}
+
+async fn insert_claim(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    scope: &str,
+    key: &str,
+    request_fingerprint: &str,
+    caller: Option<&str>,
+    expires_at: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "INSERT INTO idempotency_keys (scope, key, request_fingerprint, caller, expires_at)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (scope, key) DO NOTHING
+         RETURNING scope",
+    )
+    .bind(scope)
+    .bind(key)
+    .bind(request_fingerprint)
+    .bind(caller)
+    .bind(expires_at)
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some())
 }
 
 /// Stamp the slot with the final response. Must be called for any slot
@@ -411,7 +386,7 @@ mod tests {
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn crash_window_retry_blocks_until_expiry_then_reexecutes_replay_safe_mutation() {
             let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
+            let pool = pg_db.connect_and_migrate_with_max_connections(1).await;
 
             sqlx::query(
                 "CREATE TABLE idempotency_crash_window_effects (
@@ -541,8 +516,21 @@ mod tests {
                 other => panic!("expected Replay after recorded re-execution, got {other:?}"),
             }
 
+            let claim_insert_count = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(DISTINCT statement) FROM pg_prepared_statements
+                 WHERE statement LIKE '%INSERT INTO idempotency_keys %'
+                   AND statement NOT LIKE '%pg_prepared%'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("count distinct prepared claim inserts");
+
             pool.close().await;
             pg_db.drop().await;
+            assert_eq!(
+                claim_insert_count, 1,
+                "claim and reclaim must share one INSERT"
+            );
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

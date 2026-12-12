@@ -176,9 +176,92 @@ async fn prune_table_by_snapshot_at(pool: &PgPool, table: &'static str, days: i6
 
 #[cfg(test)]
 mod tests {
+    use super::super::{QueuedEvent, QueuedQualityEvent, pg_io};
     use super::*;
     use crate::config::{TestEnvVarGuard, test_env_lock::acquire_shared_test_env_lock};
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn observability_insert_retry_parity_pg() {
+        let db = DispatchPostgresTestDb::create("observability_retry", "event retry").await;
+        let pool = db.connect_and_migrate_with_max_connections(2).await;
+
+        let payload = json!({"attempt": 1, "ready": true});
+        let event = QueuedEvent {
+            event_type: "turn_started".into(),
+            provider: Some("codex".into()),
+            channel_id: Some("channel-1".into()),
+            dispatch_id: Some("dispatch-1".into()),
+            session_key: Some("session-1".into()),
+            turn_id: Some("turn-1".into()),
+            status: Some("running".into()),
+            payload_json: payload.to_string(),
+        };
+        let bad_json = QueuedEvent {
+            payload_json: "{".into(),
+            ..event.clone()
+        };
+        let events = [event, bad_json];
+        let stored_events = || {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT to_jsonb(e) FROM (
+                    SELECT event_type, provider, channel_id, dispatch_id, session_key, turn_id,
+                           status, payload_json FROM observability_events
+                 ) e",
+            )
+            .fetch_all(&pool)
+        };
+        assert!(pg_io::insert_events_pg(&pool, &events).await.is_err());
+        assert!(stored_events().await.unwrap().is_empty());
+        let failed = pg_io::insert_events_pg_row_isolated(&pool, &events).await;
+        assert_eq!(json!(failed), json!([events[1]]));
+        let mut expected = json!(events[0]);
+        expected["payload_json"] = payload;
+        assert_eq!(stored_events().await.unwrap(), [expected]);
+
+        let payload = json!({"duration_ms": 42});
+        let quality = QueuedQualityEvent {
+            source_event_id: Some("source-2".into()),
+            correlation_id: Some("correlation-2".into()),
+            agent_id: Some("agent-2".into()),
+            provider: Some("claude".into()),
+            channel_id: Some("channel-2".into()),
+            card_id: Some("card-2".into()),
+            dispatch_id: Some("dispatch-2".into()),
+            event_type: "turn_complete".into(),
+            payload_json: payload.to_string(),
+        };
+        let bad_enum = QueuedQualityEvent {
+            event_type: "invalid_quality_event".into(),
+            ..quality.clone()
+        };
+        let events = [quality, bad_enum];
+        let stored_quality = || {
+            sqlx::query_scalar::<_, Value>(
+                "SELECT to_jsonb(q) FROM (
+                    SELECT source_event_id, correlation_id, agent_id, provider, channel_id,
+                           card_id, dispatch_id, event_type, payload AS payload_json
+                    FROM agent_quality_event
+                 ) q",
+            )
+            .fetch_all(&pool)
+        };
+        assert!(
+            pg_io::insert_quality_events_pg(&pool, &events)
+                .await
+                .is_err()
+        );
+        assert!(stored_quality().await.unwrap().is_empty());
+        let failed = pg_io::insert_quality_events_pg_row_isolated(&pool, &events).await;
+        assert_eq!(json!(failed), json!([events[1]]));
+        let mut expected = json!(events[0]);
+        expected["payload_json"] = payload;
+        assert_eq!(stored_quality().await.unwrap(), [expected]);
+
+        pool.close().await;
+        db.drop().await;
+    }
 
     #[tokio::test]
     async fn observability_event_sweep_deletes_in_batches_and_resumes_pg() {
