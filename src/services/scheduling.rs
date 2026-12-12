@@ -1,10 +1,3 @@
-//! Shared schedule parsing and next-occurrence calculation.
-//!
-//! Routines and scheduled messages intentionally share the same recurrence
-//! grammar (`@every <duration>` or a five-field cron expression). Keeping the
-//! implementation here prevents either domain from depending on the other's
-//! persistence or execution layer.
-
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Duration, Timelike, Utc};
 use chrono_tz::Tz;

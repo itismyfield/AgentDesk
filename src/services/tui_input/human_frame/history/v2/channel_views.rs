@@ -4,7 +4,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 pub(super) type Item<'a> = (&'a Registration, Option<&'a Entry>, &'a native::Settlement);
-type Derived = Result<native::EvidenceRegistration, String>;
+type Derived = Result<native::Shared, String>;
 
 /// One settlement item of the snapshot, in `settlement_items` order.
 #[derive(Clone, Copy)]
@@ -92,10 +92,10 @@ fn evidence_open(settlement: &native::Settlement) -> bool {
     settlement.outcome.is_none() && !settlement.cleanup_complete && !settlement.not_sent()
 }
 
-fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
+pub(super) fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
     settlement.validate(registration)?;
     let open = evidence_open(settlement);
-    Ok(native::EvidenceRegistration {
+    Ok(Arc::new(native::EvidenceRegistration {
         devices: Vec::new(),
         namespace: registration.namespace.clone(),
         candidate: open && !settlement.extra.contains_key("foreign_prompt_barrier"),
@@ -113,17 +113,7 @@ fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
             .filter(|e| matches!(e.kind.as_str(), "user" | "command"))
             .filter_map(|e| e.row.clone())
             .collect(),
-    })
-}
-
-pub(super) fn evidence_registrations(
-    state: &Snapshot,
-    classify: bool,
-) -> Result<Vec<native::EvidenceRegistration>, String> {
-    (settlement_items(state, false))
-        .filter(|(_, _, s)| classify || evidence_open(s))
-        .map(evidence_item)
-        .collect()
+    }))
 }
 
 /// The part of a stored barrier's validation that reads outside the snapshot: the ticket's source
@@ -146,15 +136,7 @@ fn indexed(slot: Slot, settlement: &native::Settlement, abandoned: bool, digest:
     }
 }
 
-fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
-    Ok(digest(
-        serde_json::to_string(value)
-            .map_err(|e| e.to_string())?
-            .as_bytes(),
-    ))
-}
-
-/// The snapshot's settlement items; a passive item's digest is its kept encoding's.
+/// The snapshot's settlement items, each with its encoding's digest.
 fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
     let mut items = Vec::new();
     for (at, bound) in state.live.iter().enumerate() {
@@ -172,7 +154,8 @@ fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
             ));
         }
     }
-    for (at, passive) in state.passive.iter_mut().enumerate() {
+    for at in 0..state.passive.len() {
+        let passive = &state.passive[at];
         let settlement = (passive.registration.as_ref()).and_then(|r| r.native_settlement.as_ref());
         let Some(item) = settlement.map(|s| {
             indexed(
@@ -184,7 +167,7 @@ fn index(state: &mut Snapshot) -> Result<Vec<Indexed>, String> {
         }) else {
             continue;
         };
-        let digest = passive.encoding()?.1;
+        let digest = state.passive.digest_at(at)?;
         items.push(Indexed { digest, ..item });
     }
     Ok(items)
@@ -306,7 +289,7 @@ impl Views {
             }))
     }
 
-    /// `evidence_registrations`, keeping each result its item's content decides; a held stored
+    /// Evidence registrations, keeping each result its item's content decides; a held stored
     /// barrier rechecks only its source file, another channel's completed one only stored data.
     pub(super) fn evidence(
         &mut self,
@@ -314,7 +297,7 @@ impl Views {
         classify: bool,
         channel: Option<u64>,
         mut on_derived: impl FnMut(),
-    ) -> Result<Vec<native::EvidenceRegistration>, String> {
+    ) -> Result<Vec<native::Shared>, String> {
         self.ensure(state)?;
         let index = self.index.as_ref().ok_or("channel index missing")?;
         let mode = usize::from(classify);

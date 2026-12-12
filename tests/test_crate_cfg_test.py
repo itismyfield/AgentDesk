@@ -1,6 +1,7 @@
 from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -168,6 +169,39 @@ mod external;
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("CFG_TEST_IN_CRATE src/dep.rs:2 cfg-test-statement\n", result.stdout)
 
+    def test_repeated_sites_after_test_module_count_newlines_once(self):
+        class MeasuredSource(str):
+            scanned = 0
+
+            def count(self, sub, start=0, end=None):
+                if sub == "\n":
+                    self.scanned += len(range(*slice(start, end).indices(len(self))))
+                return super().count(sub, start, end)
+
+        source = MeasuredSource("""#[cfg(test)]
+mod tests {
+    #[cfg(test)] fn ignored() {}
+}
+fn run() {
+    #[cfg(
+        test
+    )
+    ]
+    probe();
+    #[cfg(test)] probe();
+}
+""")
+        self.write("src/dep.rs", source)
+        result = self.run_gate("HEAD", "--snapshot")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        signature = "# [ cfg ( test ) ] probe ( ) ;"
+        self.assertEqual([json.loads(row) for row in result.stdout.splitlines()], [
+            ["src/dep.rs", "cfg-test-statement", signature, "site", n] for n in (1, 2)
+        ])
+        sites = gate.file_findings("src/dep.rs", source)
+        self.assertEqual([(site.line, site.signature) for site in sites], [(6, signature), (11, signature)])
+        self.assertLessEqual(source.scanned, len(source))
+
     def test_stale_baseline_warns_without_failing(self):
         self.write("src/dep.rs", "#[cfg(test)] fn gone() {}\n")
         self.snapshot()
@@ -234,6 +268,20 @@ mod external;
         for path, contents in ((diagnostics, code), (gate.BASELINE, baseline)):
             with self.subTest(path=path):
                 self.assertIsNone(definition.search(contents), f"Retired tmux probe in {path}")
+
+    def test_retired_claude_screen_unread_veto_stays_removed(self):
+        root = SCRIPT.parent.parent
+        retired = re.compile(r"\b(?:ScreenUnread|screen_unread)\b")
+        for path in (
+            "src/services/claude_tui/busy_inject.rs",
+            "src/services/claude_tui/host_input/busy.rs",
+            "src/services/claude_tui/host_input/busy/tmux.rs",
+            "src/services/discord/health/turn_deliver/inject/names.rs",
+        ):
+            with self.subTest(path=path):
+                source = (root / path).read_text(encoding="utf-8")
+                (code,) = blank_segments(source, {COMMENT})
+                self.assertIsNone(retired.search(code), f"Retired Claude veto in {path}")
 
     def test_allow_comment_must_be_in_base_as_an_allowance(self):
         ordinary = "#[cfg(test)]\nfn ordinary() {}\n"

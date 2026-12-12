@@ -59,9 +59,6 @@ const STAGE_SAVE_LOCK_SQL: &str =
 const STAGE_MOVE_LOCK_SQL: &str =
     "SELECT pg_advisory_xact_lock_shared(hashtext('pipeline_stages:' || $1))";
 
-/// Worker capability path a build advertises once its card moves take the stage lock.
-pub(crate) const STAGE_LOCK_CAPABILITY: [&str; 2] = ["pipeline", "stage_lock_v1"];
-
 #[derive(Debug)]
 pub enum PipelineRouteError {
     BadRequest { stage: String, error: String },
@@ -502,7 +499,7 @@ async fn ensure_every_node_locks_stage_moves(
                 AND COALESCE(capabilities #>> $1::text[], 'false') <> 'true'
          )",
     )
-    .bind(&STAGE_LOCK_CAPABILITY[..])
+    .bind(&crate::services::cluster::intake_worker_capabilities::STAGE_LOCK_CAPABILITY[..])
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| PipelineRouteError::Database(format!("check node builds: {error}")))?;

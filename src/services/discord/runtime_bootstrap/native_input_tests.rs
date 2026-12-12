@@ -202,13 +202,13 @@ async fn preferred_fixture(
     root: &std::path::Path,
 ) -> (
     Vec<Box<dyn std::any::Any>>,
-    crate::db::auto_queue::test_support::TestPostgresDb,
+    crate::db::test_postgres_db::TestPostgresDb,
     sqlx::PgPool,
     String,
     crate::db::postgres::AdvisoryLockLease,
 ) {
     let (guards, instance) = configure_preferred_node(root);
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     register_preferred_node(&pool, &instance).await;
     // The non-preferred node holds the lease, as on 11-23.
@@ -554,7 +554,7 @@ async fn real_sigterm_stops_preferred_wait_while_peer_holds_gateway_lease_pg() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let fixture = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let key = discord_gateway_lock_id(TOKEN);
     let held = AdvisoryLockLease::try_acquire(&pool, key, "remote gateway holder")

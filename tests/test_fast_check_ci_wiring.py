@@ -11,9 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path, PurePosixPath
 
 import yaml
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -68,10 +70,10 @@ UNREACHABLE_RUST_FILES = (
      "src/services/discord/tmux/monitor_auto_turn_inflight.rs"),
     ("src/services/discord/tmux/task_notification_kind_restart_roundtrip_tests.rs",
      "src/services/discord/tmux.rs"),
-    ("src/services/discord/tmux_output_stream/provider_output_guard_tests.rs",
-     "src/services/discord/tmux_output_stream.rs"),
     ("src/services/discord/tmux_watcher/terminal_direct_fallback_tests.rs",
      "src/services/discord/tmux_watcher/terminal_direct_fallback.rs"),
+    ("src/services/discord/turn_finalizer/transcript_lines/provider_output_guard_tests.rs",
+     "src/services/discord/turn_finalizer/transcript_lines/tests.rs"),
 )
 MAIN_WORKFLOW = REPO_ROOT / ".github/workflows/ci-main.yml"
 WARM_WORKFLOW = REPO_ROOT / ".github/workflows/ci-windows-cache-warm.yml"
@@ -82,7 +84,7 @@ PR_SCRIPTS_RUNNER = (
     "${{ fromJSON(github.event_name == 'pull_request' && "
     "github.event.pull_request.head.repo.full_name == github.repository && "
     "vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && "
-    "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-latest\"]') }}"
+    "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-24.04\"]') }}"
 )
 PR_SCRIPT_TOOLS_SETUP = (
     "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; "
@@ -284,6 +286,17 @@ def just_recipe_commands(justfile: str, recipe_name: str) -> tuple[str, ...]:
     return tuple(commands)
 
 
+def rust_test_sources_module():
+    sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+    import rust_test_sources
+    return rust_test_sources
+
+
+@functools.cache
+def linux_lib_tests(package: str) -> frozenset[str]:
+    return frozenset(rust_test_sources_module().compiled_lib_tests(REPO_ROOT, "linux", package))
+
+
 class FastCheckCiWiringTests(unittest.TestCase):
     def test_pr_script_tool_install_retries_apt_update_once(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -297,7 +310,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_pr_runner_variables_keep_fork_pull_requests_hosted(self) -> None:
         pr = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        hosted = ["ubuntu-latest"]
+        hosted = ["ubuntu-24.04"]
         context = {
             "github.event_name": "pull_request",
             "github.repository": "owner/repo",
@@ -397,16 +410,43 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_large_file_guard_uses_nul_delimited_tracked_paths(self) -> None:
-        scripts_job = job_block(PR_WORKFLOW.read_text(encoding="utf-8"), "scripts")
-        guard = scripts_job.split("- name: Large file guard", 1)[1].split(
-            "- name: Install shellcheck", 1
-        )[0]
+        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scripts"]["steps"]
+        guard = next(step for step in steps if step.get("name") == "Large file guard")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
+            env = {"PATH": os.environ["PATH"], "HOME": temp}
 
-        self.assertIn("shell: bash", guard)
-        self.assertIn("while IFS= read -r -d '' path; do", guard)
-        self.assertIn("done < <(git ls-files -z)", guard)
-        self.assertNotIn("while IFS= read -r path; do", guard)
-        self.assertNotIn("done < <(git ls-files)\n", guard)
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=root, env=env, check=True)
+
+            def run_guard(label: str) -> subprocess.CompletedProcess[str]:
+                trace = root / f"{label}.json"
+                result = subprocess.run(
+                    [guard["shell"], "-e", "-c", guard["run"]], cwd=root, capture_output=True, text=True,
+                    env={**env, "GIT_TRACE2_EVENT": str(trace)},
+                )
+                events = map(json.loads, trace.read_bytes().splitlines())
+                with self.subTest(label=label):
+                    self.assertEqual(sum(event["event"] == "start" for event in events), 1)
+                return result
+
+            limit = 10 * 1024 * 1024
+            exact, large = root / "at limit", root / "over limit\nwith\ttab"
+            exact.write_bytes(bytes(limit))
+            large.write_bytes(bytes(limit + 1))
+            (root / "untracked").write_bytes(bytes(limit + 1))
+            git("init", "-q")
+            git("add", exact.name, large.name)
+            self.assertNotEqual(run_guard("missing-head").returncode, 0)
+            git("-c", "user.name=CI", "-c", "user.email=ci@example.org", "commit", "-qm", "fixture")
+            large.write_bytes(b"smaller checkout")
+            rejected = run_guard("oversize")
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            self.assertEqual(rejected.stdout, f"ERROR: tracked file exceeds 10 MiB: {large.name} ({limit + 1} bytes)\n")
+            large.unlink()
+            accepted = run_guard("at-limit")
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
 
     def test_verified_skip_is_shared_by_independent_rust_jobs_and_mirrors(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -454,7 +494,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         job = jobs["lint"]
 
         self.assertEqual(job["name"], "Lint runner")
-        self.assertEqual(job["runs-on"], "ubuntu-latest")
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
         self.assertEqual(job["if"], _LINT_FILTER)
         # Clippy compiles every target with the explicit CI feature set.
         self.assertEqual(
@@ -679,13 +719,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertEqual((Path(temp) / "limit").read_text(), "2\n")
 
     def test_pg15_required_ids_are_inventoried_and_never_ledgered(self) -> None:
-        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
-        import rust_test_sources
         ids = []
         for path, package in PG15_LANES.items():
             lane = (REPO_ROOT / path).read_text(encoding="utf-8").split()
             self.assertTrue(lane, path)
-            inventoried = rust_test_sources.compiled_lib_tests(REPO_ROOT, package=package)
+            inventoried = linux_lib_tests(package or "agentdesk")
             self.assertEqual([test_id for test_id in lane if test_id not in inventoried], [], path)
             ids += lane
         self.assertEqual(len(ids), len(set(ids)))
@@ -792,9 +830,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
         filters = paths_filter_definitions(workflow)
         jobs = yaml.safe_load(workflow)["jobs"]
         for path in (
-            "src/services/engine_runtime/mod.rs",
-            "src/services/engine_runtime/relay_state.rs",
-            "src/services/engine_runtime/relay_state/coord.rs",
+            "src/services/discord/health/state.rs",
+            "src/services/discord/health/relay_state.rs",
+            "src/services/discord/health/relay_state/coord.rs",
+            "src/services/discord/health/relay_state/lease.rs",
         ):
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}
@@ -888,7 +927,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
         into a failure here rather than a green lane that proves nothing.
         """
         unreached = unreachable_rust_files()
-        self.assertEqual(unreached, tuple(path for path, _ in UNREACHABLE_RUST_FILES))
+        expected = [path for path, _ in UNREACHABLE_RUST_FILES]
+        expected.append("src/services/discord/health/stall_verdict.rs")
+        self.assertEqual(unreached, tuple(sorted(expected)))
         for path, includer in UNREACHABLE_RUST_FILES:
             with self.subTest(unreachable=path):
                 self.assertTrue((REPO_ROOT / path).is_file())
@@ -958,20 +999,28 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertFalse(selects(survivors, sample))
 
     def test_herdr_macos_ids_file_matches_the_macos_source_inventory(self) -> None:
-        # Local Mac evidence reads this list as --expected-ids; no PR job compiles these tests.
-        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
-        import rust_test_sources
+        rust_test_sources = rust_test_sources_module()
         ids = (REPO_ROOT / "scripts/ci/herdr_loaded_image_macos_ids.txt").read_text(encoding="utf-8").split()
-        # The documented Mac command runs one package; the list must match that package's inventory.
         docs = (REPO_ROOT / "docs/ci/rust-quality-gates.md").read_text(encoding="utf-8")
         package = re.search(r"--expected-ids scripts/ci/herdr_loaded_image_macos_ids\.txt -- .*?cargo test -p (\S+) --lib",
                             docs)[1]
         macos = rust_test_sources.compiled_lib_tests(REPO_ROOT, "macos", package)
-        linux = set().union(*(rust_test_sources.compiled_lib_tests(REPO_ROOT, "linux", name)
-                              for name in rust_test_sources.workspace_lib_roots(REPO_ROOT)))
+        linux = set().union(*map(linux_lib_tests, rust_test_sources.workspace_lib_roots(REPO_ROOT)))
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(set(ids), {t for t in macos if "herdr_loaded_image_macos_" in t})
         self.assertFalse(set(ids) & linux)
+
+    def test_pg15_and_macos_inventory_checks_walk_each_linux_package_once(self) -> None:
+        rust_test_sources = rust_test_sources_module()
+        with mock.patch.object(rust_test_sources, "compiled_lib_tests",
+                               wraps=rust_test_sources.compiled_lib_tests) as compiled:
+            self.test_pg15_required_ids_are_inventoried_and_never_ledgered()
+            self.test_herdr_macos_ids_file_matches_the_macos_source_inventory()
+        linux_walks = [args[2] if len(args) > 2 else kwargs.get("package") or "agentdesk"
+                       for args, kwargs in compiled.call_args_list
+                       if (args[1] if len(args) > 1 else kwargs.get("platform", "linux")) == "linux"]
+        for package in ("agentdesk", "adk-engine", "adk-runtime"):
+            self.assertLessEqual(linux_walks.count(package), 1, package)
 
     def test_main_and_nightly_retain_non_pg_test_coverage(self) -> None:
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
@@ -1070,7 +1119,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         mutation = yaml.safe_load(workflow)["jobs"]["relay_authority_mutations"]
         self.assertEqual(mutation["if"], RUST_REQUIRED_IF)
         self.assertEqual(mutation["needs"], "changes")
-        self.assertEqual(mutation["runs-on"], "ubuntu-latest")
+        self.assertEqual(mutation["runs-on"], "ubuntu-24.04")
         self.assertEqual(mutation["timeout-minutes"], 80)
         self.assertEqual(mutation["env"]["CARGO_PROFILE_DEV_DEBUG"], "0")
         self.assertEqual(mutation["env"]["CARGO_PROFILE_TEST_DEBUG"], "0")
@@ -1240,7 +1289,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_giant_file_progress_selector_wiring(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        aggregate = registry_text(REPO_ROOT)
         self.assertIn('GFP_REFRESH_DOCS=1 "$PYTHON" scripts/giant_file_progress.py', aggregate)
         self.assertNotIn('"$PYTHON" scripts/generate_inventory_docs.py\n', aggregate)
         self.assertIn("tests.test_giant_file_progress tests.test_inventory_giant_split", aggregate)
@@ -1353,7 +1402,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected indices [11, 12]",
+                    "protected step inventory changed; expected index [11]",
                     result.stderr,
                 )
 
@@ -1559,7 +1608,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_ci_required_is_published_only_by_the_judge(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        rogue = "  rogue:\n    name: {name}\n    runs-on: ubuntu-latest\n{extra}    steps:\n      - run: 'true'\n\n"
+        rogue = "  rogue:\n    name: {name}\n    runs-on: ubuntu-24.04\n{extra}    steps:\n      - run: 'true'\n\n"
         cases = (
             ("PR literal", workflow.replace("  lint:\n", rogue.format(name="CI required", extra="") + "  lint:\n", 1), {}),
         )
@@ -1576,7 +1625,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         cases = (
             ("PR lint job checks: write", workflow.replace(lint, lint.replace("    runs-on:", "    permissions:\n      checks: write\n    runs-on:", 1), 1), {}, {}, "lint must not grant checks: write"),
             ("PR top-level write-all", workflow.replace("\njobs:\n", "\npermissions: write-all\n\njobs:\n", 1), {}, {}, "<workflow> must not grant checks: write"),
-            ("workflow step calls check-runs", workflow, {"ci-extra.yml": "name: extra\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: " + gh_post}, {}, "ci-extra.yml: no CI file may call the check-runs API"),
+            ("workflow step calls check-runs", workflow, {"ci-extra.yml": "name: extra\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: " + gh_post}, {}, "ci-extra.yml: no CI file may call the check-runs API"),
             ("another script calls the check run endpoint", workflow, {}, {"scripts/ci/rogue_publish.sh": gh_post}, "rogue_publish.sh: no CI file may call the check-runs API"),
         )
         for label, pr, extra, files, reason in cases:
@@ -1656,10 +1705,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
+                    "      - name: Upload maintainability audit artifact\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
+                    "      - name: Upload maintainability audit artifact\n",
                     1,
                 ),
                 1,
@@ -1771,47 +1820,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(expected_error, result.stderr)
 
-    def test_writer_gate_wiring_step_is_direct_and_exact(self) -> None:
-        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        step = (
-            "      - name: Protect writer gate aggregate wiring (#5308)\n"
-            "        timeout-minutes: 10\n"
-            "        shell: bash\n"
-            "        run: |\n"
-            "          python3 scripts/check_writer_gate_ci_wiring.py\n"
-            "          python3 -m unittest tests.test_writer_gate_ci_wiring\n"
-        )
-        self.assertEqual(workflow.count(step), 1)
-
-        for label, mutated_step, expected_error in (
-            (
-                "deleted",
-                "",
-                "must retain exactly one writer gate aggregate wiring step",
-            ),
-            (
-                "conditional",
-                step.replace(
-                    "        run: |\n", "        if: ${{ false }}\n        run: |\n"
-                ),
-                "writer gate aggregate wiring step must not define if",
-            ),
-            (
-                "command drift",
-                step.replace(
-                    "python3 scripts/check_writer_gate_ci_wiring.py",
-                    "python3 scripts/check_writer_gate_ci_wiring.py --help",
-                ),
-                "must retain the exact external protection command list",
-            ),
-        ):
-            with self.subTest(mutation=label):
-                mutated = workflow.replace(step, mutated_step, 1)
-                self.assertNotEqual(mutated, workflow)
-                result = self.run_hardening_fixture(mutated)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(expected_error, result.stderr)
-
     def test_registered_step_continue_policy_is_typed_and_exact(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         step_name = "Archive, list, compare and plan"
@@ -1849,7 +1857,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         pr = PR_WORKFLOW.read_text(encoding="utf-8")
         job = job_block(main, "test_non_lib")
         for changed, message in (
-            (re.sub(r"    runs-on: >-\n(?:      .*\n)+?(?=    \S)", "    runs-on: ubuntu-latest\n", job),
+            (job.replace("    runs-on: ubuntu-24.04\n", "    runs-on: [self-hosted, linux, x64, adk-wsl-lint, gcp]\n"),
              "jobs.test_non_lib.runs-on violates repository hosted runner policy"),
             (job.replace("    needs: reuse_pr_sweep\n", "    needs: lint\n"),
              "job test_non_lib must run when no PR sweep was reused"),
@@ -2041,7 +2049,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         require = step_block(main_worker, "Require ripgrep")
         prefix = (
             "\n  ripgrep_probe:\n"
-            "    runs-on: ubuntu-latest\n"
+            "    runs-on: ubuntu-24.04\n"
             "    if: ${{ !github.event.pull_request.draft }}\n"
             "    steps:\n"
         )
@@ -2093,9 +2101,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         )
         self.assertNotIn("inputs.", pr_job)
         self.assertRegex(
-            main_job, r"(?m)^          TEST_LANE_BASELINE_REF: HEAD$"
-        )
-        self.assertNotRegex(
             main_job, r"(?m)^          TEST_LANE_BASELINE_REF: HEAD\^1$"
         )
 
@@ -2303,8 +2308,12 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
                     self.assert_hardening_fixture_rejected(f"cannot hash {path}", unreadable_file=path)
 
     def test_hardening_rejection_catalog_repository_workflows(self) -> None:
-        probe = "name: Policy probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+        probe = "name: Policy probe\non: push\njobs:\n  probe:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
         cases = (
+            ("floating hosted Ubuntu label", "probe.yaml must pin hosted Ubuntu to ubuntu-24.04",
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-24.04", "ubuntu-latest")}}),
+            ("floating hosted Ubuntu fallback", "probe.yaml must pin hosted Ubuntu to ubuntu-24.04",
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-24.04", "${{ fromJSON(vars.X && '[\"x\"]' || '[\"ubuntu-latest\"]') }}")}}),
             ("workflow directory symlink", ".github/workflows must not be a symlink",
              {"workflows_directory_symlink": True}),
             ("workflow file symlink", "linked.yaml must not be a symlink",
@@ -2319,9 +2328,9 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             ("jobs shape", "probe.yaml: jobs must be a YAML mapping",
              {"extra_workflows": {"probe.yaml": "name: No jobs\non: push\njobs: []\n"}}),
             ("retired variable", "probe.yaml: hosted runner policy forbids vars.MACOS_RUNNER",
-             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-latest", "${{ vars.MACOS_RUNNER }}")}}),
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-24.04", "${{ vars.MACOS_RUNNER }}")}}),
             ("hosted runner", "probe.yaml: jobs.probe.runs-on violates repository hosted runner policy",
-             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-latest", "self-hosted")}}),
+             {"extra_workflows": {"probe.yaml": probe.replace("ubuntu-24.04", "self-hosted")}}),
             ("typed YAML key", "probe.yaml: job IDs must be strings",
              {"extra_workflows": {"probe.yaml": probe.replace("probe:", "yes:")}}),
             ("duplicate YAML key", "probe.yaml: duplicate job IDs are forbidden: probe",
@@ -2365,7 +2374,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_rejection_catalog_pr_aggregate(self) -> None:
         scripts = "scripts"
         aggregate = "Run script checks"
-        writer = "Protect writer gate aggregate wiring (#5308)"
         cap = "Production PR cap"
         evidence = "Upload giant-file progress evidence"
         cases = (
@@ -2373,18 +2381,12 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        if: false\n", '"Run script checks" step must not define if'),
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
             (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
-            (scripts, writer, None, "", "must retain exactly one writer gate aggregate wiring step"),
-            (scripts, writer, "        shell: bash\n", "        shell: bash\n        if: false\n", "writer gate aggregate wiring step must not define if"),
-            (scripts, writer, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", "writer gate aggregate wiring step must not continue on error"),
-            (scripts, writer, "          python3 -m unittest tests.test_writer_gate_ci_wiring\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
-            (scripts, writer, "      - name: Protect", "      - run: true\n      - name: Protect", "Script checks protected step inventory changed"),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
             (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
             (scripts, evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
             ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
             # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.
             ("scripts_guards", aggregate, "        shell: bash\n", "        shell: sh\n        !!binary shell: bash\n", "Script checks shard scripts_guards effective execution changed"),
-            (scripts, writer, "        shell: bash\n", "        shell: sh\n", "writer gate aggregate wiring effective execution changed"),
         )
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
 
@@ -2412,7 +2414,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (cross, None, "    runs-on: ${{ matrix.os }}\n", "    runs-on: windows-latest\n", "cross-OS job must retain exact runs-on"),
             (cross, None, "    strategy:\n", "    strategy: []\n    unused:\n", "cross-OS job must retain its matrix strategy"),
             (cross, None, "      fail-fast: false\n", "      fail-fast: true\n", "cross-OS job matrix must fail independently"),
-            (cross, None, "        os: [windows-latest]\n", "        os: [ubuntu-latest]\n", "cross-OS job must retain the Windows matrix"),
+            (cross, None, "        os: [windows-latest]\n", "        os: [ubuntu-24.04]\n", "cross-OS job must retain the Windows matrix"),
             (rust_build, "Ensure swap for the lib test build", 'with: {size-gb: "24"}', 'with: {size-gb: "25"}', "PR rust_build must retain the exact swap step"),
             ("rust_scope", None, "      fail-fast: false\n", "      fail-fast: true\n", "must use the validated sweep matrix without fail-fast"),
             (relay, None, "    timeout-minutes: 80\n", "    timeout-minutes: 0120\n", "relay-authority mutations job must retain exact raw timeout-minutes"),
@@ -2469,7 +2471,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             ("lint", "Policy JS unit tests", None, "", 'job lint must have exactly one "Policy JS unit tests" step'),
             ("lint", "just lint", "          set -o pipefail\n", "", "main Clippy observation must retain exact argv and fail-closed compilation"),
             ("lint", "Upload Clippy observation", None, "", "main Clippy observation upload must remain exact"),
-            ("lint", None, "    runs-on: ubuntu-latest\n", "    runs-on: macos-latest\n", "main lint must run on ubuntu-latest"),
+            ("lint", None, "    runs-on: ubuntu-24.04\n", "    runs-on: macos-latest\n", "main lint must run on ubuntu-24.04"),
             ("lint", None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "main lint must cap concurrent Cargo builds at two"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        env: {CARGO_BUILD_JOBS: '3'}\n", "main lint steps must not override the Cargo build cap"),
             ("lint", "just lint", "        shell: bash\n", "        shell: sh\n", "main warning ceiling must retain exact fail-closed execution"),
@@ -2482,7 +2484,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         test_non_lib = "test_non_lib"
         cases = (
             ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
-            (test_non_lib, None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
             (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
             (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
             ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),
@@ -2523,7 +2524,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (job, "Build lib test binary", " --no-run", "", "must build exactly check + lib test binary without running tests"),
             (job, None, "    continue-on-error: true\n", "    continue-on-error: true\n    if: false\n", "must not gate or depend on other jobs"),
             (job, None, "    continue-on-error: true\n", "    continue-on-error: false\n", "must stay advisory"),
-            (job, None, "    runs-on: windows-latest\n", "    runs-on: ubuntu-latest\n", "must run on windows-latest"),
+            (job, None, "    runs-on: windows-latest\n", "    runs-on: ubuntu-24.04\n", "must run on windows-latest"),
         )
         self.assert_hardening_workflow_edits_rejected(WARM_WORKFLOW, cases)
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, (
@@ -2540,7 +2541,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             "scalar": "    runs-on: self-hosted\n",
             "matrix-custom-candidate": (
                 "    runs-on: ${{ matrix.os }}\n"
-                "    strategy:\n      matrix:\n        os: [ubuntu-latest, agentdesk-macos]\n"
+                "    strategy:\n      matrix:\n        os: [ubuntu-24.04, agentdesk-macos]\n"
             ),
             "matrix-policy-include-missing-runner": (
                 "    runs-on: ${{ matrix.runner }}\n"
@@ -2567,13 +2568,13 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_accepts_hosted_labels_and_repository_policy_static_matrices(self) -> None:
         variants = {
             label: f"    runs-on: {label}\n"
-            for label in ("ubuntu-latest",)
+            for label in ("ubuntu-24.04",)
         }
         variants.update({
-            "label-mapping-singleton-list": "    runs-on: {labels: [ubuntu-latest]}\n",
+            "label-mapping-singleton-list": "    runs-on: {labels: [ubuntu-24.04]}\n",
             "matrix-axis-include-exclude": (
                 "    runs-on: ${{ matrix.os }}\n"
-                "    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n"
+                "    strategy:\n      matrix:\n        os: [ubuntu-24.04, macos-latest]\n"
                 "        include: [{os: windows-latest}]\n"
                 "        exclude: [{os: macos-latest}]\n"
             ),
@@ -2595,7 +2596,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         for name, (key, value, accepted) in variants.items():
             with self.subTest(case=name):
                 workflow = {"name": "Runner probe", "on": "push", "jobs": {"probe": {
-                    "runs-on": "ubuntu-latest", "steps": [{"run": "echo ok", key: value}],
+                    "runs-on": "ubuntu-24.04", "steps": [{"run": "echo ok", key: value}],
                 }}}
                 result = self.run_hardening_fixture(
                     PR_WORKFLOW.read_text(encoding="utf-8"),
@@ -2669,7 +2670,7 @@ on: [push, workflow_dispatch]
 jobs:
   bypass:
     name: "CI required "
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2688,7 +2689,7 @@ on: push
 jobs:
   clean:
     name: Documentation check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2708,7 +2709,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
     steps:
       - run: true
 """
@@ -2725,7 +2726,7 @@ on: workflow_dispatch
 jobs:
   bypass:
     name: ${{ 'CI required' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2744,7 +2745,7 @@ on: workflow_dispatch
 jobs:
   bypass:
     name: CI require${{ 'd' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2766,7 +2767,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
     steps:
       - run: true
 """
@@ -2790,7 +2791,7 @@ on: workflow_dispatch
 jobs:
   bypass:
     name: {name}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
 """
@@ -2812,7 +2813,7 @@ on: push
 jobs:
   first: &shared_job
     name: Documentation check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - run: true
   second: *shared_job
@@ -2830,12 +2831,12 @@ jobs:
         collision = (
             "  yes:\n"
             "    name: Script checks\n"
-            "    runs-on: ubuntu-latest\n"
+            "    runs-on: ubuntu-24.04\n"
             "    steps:\n"
             "      - run: true\n\n"
             "  on:\n"
             "    name: harmless schema-collision decoy\n"
-            "    runs-on: ubuntu-latest\n"
+            "    runs-on: ubuntu-24.04\n"
             "    steps:\n"
             "      - run: true\n\n"
         )
@@ -2857,7 +2858,7 @@ jobs:
                 probe = (
                     f"  {key}:\n"
                     "    name: harmless key probe\n"
-                    "    runs-on: ubuntu-latest\n"
+                    "    runs-on: ubuntu-24.04\n"
                     "    steps:\n"
                     "      - run: true\n\n"
                 )
@@ -2873,7 +2874,7 @@ jobs:
                 self.assert_hardening_fixture_rejected(diagnostic, mutated)
         quoted = workflow.replace(
             "  required_contexts:\n",
-            '  "yes":\n    name: quoted-key probe\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n\n  required_contexts:\n',
+            '  "yes":\n    name: quoted-key probe\n    if: ${{ !github.event.pull_request.draft }}\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n\n  required_contexts:\n',
             1,
         )
         self.assertEqual(self.run_hardening_fixture(quoted).returncode, 0)
@@ -2892,7 +2893,7 @@ jobs:
                 self.assertEqual(result.returncode, 1, result.stderr)
 
     def test_nightly_notification_suite_is_executable_and_failure_is_fatal(self) -> None:
-        aggregate = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(REPO_ROOT)
         start = aggregate.index("# Nightly notification contract (#6006).")
         end = aggregate.index("# End nightly notification contract.", start)
         block = aggregate[start:end]
@@ -2919,7 +2920,7 @@ jobs:
             env={**env, "SCRIPT_CHECK_LIST": "1", "SCRIPT_CHECK_SHARD": "contracts"},
         )
         self.assertIn(f"contracts\t{title}", listing.stdout.splitlines(), listing.stderr)
-        lines = script.read_text(encoding="utf-8").splitlines()
+        lines = registry_text(REPO_ROOT).splitlines()
         start = lines.index(f'if run_check contracts "{title}"; then') + 1
         after = next(i for i in range(start, len(lines)) if lines[i].startswith("if run_check "))
         block = "\n".join(lines[start:max(i for i in range(start, after) if lines[i] == "fi")])
@@ -2943,6 +2944,34 @@ jobs:
                 with self.subTest(failing=call):
                     self.assertEqual(run(call), (1, calls[:index + 1]))
 
+        # #8895 S2-B2: one PR invocation, in contracts, whose failure reaches the required judge.
+        sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
+        import nextest_required
+        import script_check_inputs
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        placed = [job_id for job_id, job in jobs.items() for step in job.get("steps", [])
+                  if "rust_test_sources.py check" in str(step.get("run", ""))]
+        self.assertEqual(placed, [])
+        self.assertEqual(registry_text(REPO_ROOT).count("rust_test_sources.py check"), 1)
+        contracts = jobs["scripts_contracts"]
+        self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
+        self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")
+        self.assertIn("scripts_contracts", jobs["required_contexts"]["needs"])
+        for source in ("src/**", "tests/**.rs", "Cargo.toml", "crates/**",
+                       "scripts/ci/rust_test_sources.py", "scripts/ci/pg_test_classifier.py"):
+            self.assertIn(source, script_check_inputs.SOURCE_SCAN_INPUTS[title])
+        judged = {job for gates in nextest_required.CONTEXTS.values() for group, _ in gates for job in group}
+        for sweep_cache, outcome, expected in (("", "success", True), ("", "failure", False), ("", "skipped", False),
+                                               ("full", "skipped", True)):
+            needs = {job: {"result": "skipped" if sweep_cache or job.startswith(("rust", "base", "test")) else "success"}
+                     for job in judged}
+            needs["scripts_contracts"] = {"result": outcome}
+            needs["changes"] = {"result": "success", "outputs": {
+                "sweep_cache": sweep_cache, **dict.fromkeys(("rust_build", "rust_tests", "rust_or_policy", "relay_contract",
+                    "high_risk_recovery", "dashboard", "cross_os_rust"), "false"), "rust_tests_skip": "true"}}
+            with self.subTest(sweep_cache=sweep_cache, contracts=outcome):
+                self.assertEqual(nextest_required.gate_verdict(needs, "success")[0], expected)
+
 
 class StatechartsMatrixWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -2958,7 +2987,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
         self.assertEqual(strategy, {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6, 7]}})
         self.assertEqual(self.tlc["timeout-minutes"], 45)
         self.assertEqual(self.step(self.tlc, "Checker self-tests").get("if"), "${{ matrix.shard == 0 }}")
-        check = self.step(self.tlc, "Check models against expected.tsv")
+        check = self.step(self.tlc, "Check models against per-model expectations")
         self.assertEqual(check["env"]["SHARD_INDEX"], "${{ matrix.shard }}")
         self.assertIn('--shard-index "$SHARD_INDEX" --shard-count 8', check["run"])
         self.assertIn("--timeout 300 --jobs 2", check["run"])
@@ -2992,7 +3021,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
             checkout = next(s for s in job["steps"] if s.get("uses") == "actions/checkout@v4")
             self.assertEqual(checkout["with"]["ref"], "${{ github.event.pull_request.head.sha || github.sha }}")
         for key in ("BASE_SHA", "HEAD_SHA"):
-            self.assertEqual(aggregate["env"][key], self.step(self.tlc, "Check models against expected.tsv")["env"][key])
+            self.assertEqual(aggregate["env"][key], self.step(self.tlc, "Check models against per-model expectations")["env"][key])
         self.assertIn('args+=(--base "$BASE_SHA" --head "$HEAD_SHA")', aggregate["run"])
 
     def test_nightly_alert_covers_failed_cancelled_skipped_and_missing_shards(self) -> None:

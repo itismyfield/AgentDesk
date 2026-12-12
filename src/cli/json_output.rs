@@ -1,7 +1,3 @@
-//! Stable, machine-readable JSON projections for the CLI commands that
-//! historically emitted human-only text (issue #4224: `status`, `cards`,
-//! `queue`, `advance`, `terminations`).
-//!
 //! These are **pure** `Value -> Value` transformers. The caller
 //! (`super::client`) owns HTTP fetching and stdout emission, which keeps this
 //! module free of side effects and trivially unit-testable. Shapes use
@@ -9,23 +5,6 @@
 //! values — a script can consume them without re-parsing sentences.
 
 use serde_json::{Value, json};
-
-/// Read a string field, returning `Value::Null` when absent so the emitted
-/// shape stays stable (the key is always present).
-fn str_field(source: &Value, key: &str) -> Value {
-    match source.get(key).and_then(Value::as_str) {
-        Some(value) => Value::String(value.to_string()),
-        None => Value::Null,
-    }
-}
-
-/// Read an integer field, returning `Value::Null` when absent/non-integer.
-fn i64_field(source: &Value, key: &str) -> Value {
-    match source.get(key).and_then(Value::as_i64) {
-        Some(value) => json!(value),
-        None => Value::Null,
-    }
-}
 
 /// `agentdesk status --json`
 ///
@@ -150,75 +129,6 @@ pub(super) fn count_status(entries: &[Value], status: &str) -> usize {
         .count()
 }
 
-/// `agentdesk cards --json`
-///
-/// Projects one object per card carrying the columns the text table renders,
-/// plus the raw `id`, so scripts can key on a card without scraping the table.
-pub(crate) fn cards(cards: &[Value]) -> Value {
-    let rows: Vec<Value> = cards.iter().map(card_row).collect();
-    json!({ "cards": rows })
-}
-
-fn card_row(card: &Value) -> Value {
-    let agent = card
-        .get("assigned_agent_id")
-        .and_then(Value::as_str)
-        .or_else(|| card.get("assignee_agent_id").and_then(Value::as_str))
-        .map(|value| Value::String(value.to_string()))
-        .unwrap_or(Value::Null);
-    json!({
-        "id": str_field(card, "id"),
-        "github_issue_number": i64_field(card, "github_issue_number"),
-        "status": str_field(card, "status"),
-        "review_status": str_field(card, "review_status"),
-        "priority": str_field(card, "priority"),
-        "agent_id": agent,
-        "title": str_field(card, "title"),
-    })
-}
-
-/// `agentdesk queue --json`
-///
-/// Projects the auto-queue run header plus one object per entry, with each
-/// entry's thread links normalised to `{label, url, thread_id}`.
-pub(crate) fn queue(data: &Value) -> Value {
-    let run = &data["run"];
-    let entries: Vec<Value> = data["entries"]
-        .as_array()
-        .map(|entries| entries.iter().map(queue_entry).collect())
-        .unwrap_or_default();
-    json!({
-        "run": {
-            "status": str_field(run, "status"),
-            "unified_thread": run.get("unified_thread").and_then(Value::as_bool).unwrap_or(false),
-            "max_concurrent_threads": run.get("max_concurrent_threads").and_then(Value::as_i64).unwrap_or(1),
-        },
-        "entries": entries,
-    })
-}
-
-fn queue_entry(entry: &Value) -> Value {
-    let links: Vec<Value> = entry
-        .get("thread_links")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|link| {
-            json!({
-                "label": str_field(link, "label"),
-                "url": str_field(link, "url"),
-                "thread_id": str_field(link, "thread_id"),
-            })
-        })
-        .collect();
-    json!({
-        "github_issue_number": i64_field(entry, "github_issue_number"),
-        "status": str_field(entry, "status"),
-        "card_title": str_field(entry, "card_title"),
-        "thread_links": links,
-    })
-}
-
 /// `agentdesk advance <n> --json`
 ///
 /// Reports the terminal outcome of the advance action as a single object.
@@ -247,27 +157,6 @@ pub(crate) fn advance(
         "review_dispatch_id": review_dispatch_id,
         "completed_dispatch_id": completed_dispatch_id,
     })
-}
-
-/// `agentdesk terminations --json`
-///
-/// Projects one object per session-termination event carrying the columns the
-/// text table renders. `tmux_alive` stays a genuine boolean (or null).
-pub(crate) fn terminations(events: &[Value]) -> Value {
-    let rows: Vec<Value> = events
-        .iter()
-        .map(|event| {
-            json!({
-                "created_at": str_field(event, "created_at"),
-                "killer_component": str_field(event, "killer_component"),
-                "reason_code": str_field(event, "reason_code"),
-                "session_key": str_field(event, "session_key"),
-                "tmux_alive": event.get("tmux_alive").and_then(Value::as_bool),
-                "reason_text": str_field(event, "reason_text"),
-            })
-        })
-        .collect();
-    json!({ "events": rows })
 }
 
 #[cfg(test)]
@@ -345,74 +234,6 @@ mod tests {
     }
 
     #[test]
-    fn cards_projects_columns_with_agent_fallback() {
-        let input = vec![
-            json!({
-                "id": "card-1",
-                "github_issue_number": 4224,
-                "status": "in_progress",
-                "review_status": "pending",
-                "priority": "high",
-                "assignee_agent_id": "agent-fallback",
-                "title": "Add --json",
-            }),
-            json!({"id": "card-2", "title": "no issue", "status": "backlog"}),
-        ];
-        let out = cards(&input);
-        let rows = out["cards"].as_array().unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0]["github_issue_number"], 4224);
-        assert_eq!(rows[0]["agent_id"], "agent-fallback");
-        assert_eq!(rows[0]["review_status"], "pending");
-        // Missing fields degrade to null, not a panic or dropped key.
-        assert_eq!(rows[1]["github_issue_number"], Value::Null);
-        assert_eq!(rows[1]["agent_id"], Value::Null);
-        assert_eq!(rows[1]["priority"], Value::Null);
-    }
-
-    #[test]
-    fn cards_empty_is_empty_array() {
-        assert_eq!(cards(&[]), json!({ "cards": [] }));
-    }
-
-    #[test]
-    fn queue_projects_run_and_entries() {
-        let data = json!({
-            "run": {"status": "running", "unified_thread": true, "max_concurrent_threads": 3},
-            "entries": [
-                {
-                    "github_issue_number": 42,
-                    "status": "dispatched",
-                    "card_title": "Title",
-                    "thread_links": [
-                        {"label": "work", "url": "https://x/1"},
-                        {"label": "review", "thread_id": "t2"},
-                    ],
-                }
-            ],
-        });
-        let out = queue(&data);
-        assert_eq!(out["run"]["status"], "running");
-        assert_eq!(out["run"]["unified_thread"], true);
-        assert_eq!(out["run"]["max_concurrent_threads"], 3);
-        let entries = out["entries"].as_array().unwrap();
-        assert_eq!(entries[0]["github_issue_number"], 42);
-        assert_eq!(entries[0]["thread_links"][0]["label"], "work");
-        assert_eq!(entries[0]["thread_links"][0]["url"], "https://x/1");
-        assert_eq!(entries[0]["thread_links"][0]["thread_id"], Value::Null);
-        assert_eq!(entries[0]["thread_links"][1]["thread_id"], "t2");
-    }
-
-    #[test]
-    fn queue_defaults_when_run_missing() {
-        let out = queue(&json!({"entries": []}));
-        assert_eq!(out["run"]["status"], Value::Null);
-        assert_eq!(out["run"]["unified_thread"], false);
-        assert_eq!(out["run"]["max_concurrent_threads"], 1);
-        assert_eq!(out["entries"], json!([]));
-    }
-
-    #[test]
     fn advance_outcomes() {
         let advanced = advance(
             "42",
@@ -438,28 +259,5 @@ mod tests {
     fn advance_issue_number_falls_back_to_string_when_non_numeric() {
         let out = advance("not-a-number", "c", "advanced_to_review", "r", None);
         assert_eq!(out["issue_number"], "not-a-number");
-    }
-
-    #[test]
-    fn terminations_projects_events_with_bool_alive() {
-        let events = vec![json!({
-            "created_at": "2026-07-09T00:00:00Z",
-            "killer_component": "watchdog",
-            "reason_code": "stall_timeout",
-            "session_key": "AgentDesk-x",
-            "tmux_alive": false,
-            "reason_text": "no output",
-        })];
-        let out = terminations(&events);
-        let rows = out["events"].as_array().unwrap();
-        assert_eq!(rows[0]["killer_component"], "watchdog");
-        assert_eq!(rows[0]["reason_code"], "stall_timeout");
-        assert_eq!(rows[0]["tmux_alive"], false);
-        assert_eq!(rows[0]["reason_text"], "no output");
-    }
-
-    #[test]
-    fn terminations_empty_is_empty_array() {
-        assert_eq!(terminations(&[]), json!({ "events": [] }));
     }
 }

@@ -129,7 +129,8 @@ class InstanceLiveFilesTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.base = Path(temporary.name).resolve()
         self.worktree = self.base / "worktree"
-        self.worktree.mkdir()
+        (self.worktree / "policies").mkdir(parents=True)
+        (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
         self.instance_id = str(uuid.uuid4())
         with patch.object(manifest, "worktree_identity", return_value="1" * 40), \
                 patch.object(manifest, "check_port", side_effect=lambda port, pool: port):
@@ -333,7 +334,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
     def test_resource_spec_is_explicit_bounded_and_never_resolves_a_fallback(self):
         function = getattr(manifest, "resource_spec", None)
         self.assertTrue(callable(function), "resource spec API must exist")
-        value = {"startup_timeout": 60, "stop_grace": 5, "max_aux": 2, "pg_pool": 4, "pg_reserve": 1}
+        value = {"startup_timeout": 60, "stop_grace": 5, "max_aux": 3, "pg_pool": 4, "pg_reserve": 1}
         for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
             path = self.base / key
             path.write_text("#!/bin/sh\nexit 0\n")
@@ -341,7 +342,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
             value[key] = str(path)
         self.assertEqual(function(value), value)
         variants = [{**value, "extra": "unknown"}, {key: item for key, item in value.items() if key != "herdr_bin"}]
-        for key, bad in [("postgres_bin", "postgres"), ("max_aux", 3), ("pg_pool", 5), ("pg_reserve", 0),
+        for key, bad in [("postgres_bin", "postgres"), ("max_aux", 2), ("pg_pool", 5), ("pg_reserve", 0),
                          ("startup_timeout", True), ("startup_timeout", 601), ("startup_timeout", 10**1000),
                          ("startup_timeout", float("nan")), ("startup_timeout", float("inf")),
                          ("herdr_bin", "bad\0path"),

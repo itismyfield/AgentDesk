@@ -63,6 +63,7 @@ mod stash_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use stash_tests::{FAKE_TUI as FAKE_STASH_TUI, StashChannelGuard};
 
+use crate::services::session_host;
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -85,8 +86,6 @@ pub enum Veto {
     NotBusy,
     TranscriptUnavailable,
     LoadFailed,
-    /// The owned entry could not read the screen, so it cannot tell whether Enter submits.
-    ScreenUnread,
     /// The pane is in copy mode, where Enter copies instead of submitting.
     CopyMode,
 }
@@ -332,20 +331,17 @@ impl Pane {
     }
 
     fn run(&self, args: &[&str]) -> Result<Output, BoundedTmuxError> {
-        crate::services::session_host::TmuxHost.run_busy(&self.program, &self.target, args)
+        session_host::TmuxHost.run_busy(&self.program, &self.target, args)
     }
 
     pub(crate) fn input(
         &self,
-        payload: crate::services::session_host::SubmitPayload<'_>,
-    ) -> crate::services::session_host::SubmitOutcome {
-        crate::services::session_host::TmuxHost.busy_input(&self.program, &self.target, payload)
+        payload: session_host::SubmitPayload<'_>,
+    ) -> session_host::SubmitOutcome {
+        session_host::TmuxHost.busy_input(&self.program, &self.target, payload)
     }
 
-    pub fn input_ok(
-        &self,
-        payload: crate::services::session_host::SubmitPayload<'_>,
-    ) -> Option<String> {
+    pub fn input_ok(&self, payload: session_host::SubmitPayload<'_>) -> Option<String> {
         self.input(payload)
             .into_output()
             .ok()
@@ -354,7 +350,7 @@ impl Pane {
     }
 
     pub(crate) fn first_key(&self) -> bool {
-        crate::services::session_host::TmuxHost.first_key()
+        session_host::TmuxHost.first_key()
     }
 
     pub fn ok(&self, args: &[&str]) -> Option<String> {
@@ -367,7 +363,8 @@ impl Pane {
     /// `Gone` only on tmux's own word that the pane died or its session is missing.
     #[cfg(unix)]
     pub fn lost(&self) -> Screen {
-        use crate::services::platform::tmux::{SessionPresence, classify_has_session_output};
+        use crate::services::platform::tmux::classify_has_session_output;
+        use crate::services::session_host::SessionPresence;
         let dead = self.ok(&["display-message", "-p", "-t", &self.target, "#{pane_dead}"]);
         if dead.as_deref().map(str::trim) == Some("1") {
             return Screen::Gone;

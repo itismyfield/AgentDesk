@@ -45,10 +45,10 @@ import textwrap
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from scripts.ci.script_check_registry import registry_text
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "check_reachability_row_independence.py"
-CI_SCRIPT = REPO_ROOT / "scripts" / "ci-script-checks.sh"
 
 _SPEC = importlib.util.spec_from_file_location(
     "check_reachability_row_independence", SCRIPT_PATH
@@ -811,7 +811,7 @@ class LiveRepoTest(unittest.TestCase):
     def test_gate_is_wired_into_the_aggregate_script_checks_runner(self) -> None:
         """A gate nobody runs is a comment (#4255)."""
 
-        text = CI_SCRIPT.read_text(encoding="utf-8")
+        text = registry_text(REPO_ROOT)
         self.assertIn(
             '"$PYTHON" scripts/check_reachability_row_independence.py', text
         )

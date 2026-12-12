@@ -1495,7 +1495,7 @@ mod tests {
 
     #[tokio::test]
     async fn auto_queue_status_query_uses_latest_review_clock_pg() {
-        let pg_db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 
         must_ok(

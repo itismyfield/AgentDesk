@@ -19,24 +19,30 @@ const BACKGROUND_AGENT_PENDING_SNIFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(in crate::services::discord) async fn sniff_background_agent_pending_for_completion(
     tmux_session_name: Option<&str>,
+    pane_readable: bool,
 ) -> bool {
     let Some(tmux_session_name) = tmux_session_name
         .map(str::trim)
         .filter(|name| !name.is_empty())
     else {
-        // No live tmux-session context exists for this completion producer.
         return false;
     };
     let tmux_session_name = tmux_session_name.to_string();
     let claude = !matches!(crate::services::provider::parse_provider_and_channel_from_tmux_name(&tmux_session_name), Some((provider,_)) if provider != ProviderKind::Claude);
+    if !claude && !pane_readable {
+        return false;
+    }
     tokio::time::timeout(
         BACKGROUND_AGENT_PENDING_SNIFF_TIMEOUT,
         tokio::task::spawn_blocking(move || {
-            if matches!(crate::services::provider::parse_provider_and_channel_from_tmux_name(&tmux_session_name), Some((provider,_)) if provider != ProviderKind::Claude) {
-                return crate::services::tmux_common::sniff_background_agent_pending(&tmux_session_name);
+            if !claude {
+                return crate::services::tmux_common::sniff_background_agent_pending(
+                    &tmux_session_name,
+                );
             }
-            let snapshot=crate::services::claude_tui::activity::observe(&tmux_session_name);
-            !snapshot.current() || snapshot.background!=crate::services::claude_tui::activity::Background::Clear
+            let snapshot = crate::services::claude_tui::activity::observe(&tmux_session_name);
+            !snapshot.current()
+                || snapshot.background != crate::services::claude_tui::activity::Background::Clear
         }),
     )
     .await
@@ -130,22 +136,6 @@ pub(super) fn watcher_ready_for_input_turn_completed(
         post_work_observed,
         now,
     )
-}
-
-pub(super) fn merge_task_notification_kind(
-    current: Option<TaskNotificationKind>,
-    new_kind: TaskNotificationKind,
-) -> Option<TaskNotificationKind> {
-    let priority = |kind: TaskNotificationKind| match kind {
-        TaskNotificationKind::Subagent => 0,
-        TaskNotificationKind::Background => 1,
-        TaskNotificationKind::MonitorAutoTurn => 2,
-    };
-
-    match current {
-        Some(existing) if priority(existing) >= priority(new_kind) => Some(existing),
-        _ => Some(new_kind),
-    }
 }
 
 pub(super) fn terminal_relay_decision(

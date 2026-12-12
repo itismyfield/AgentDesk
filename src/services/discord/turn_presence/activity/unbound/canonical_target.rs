@@ -125,6 +125,13 @@ pub(super) async fn collect(
     if row.hosted_execution.is_some() {
         return Err("canonical row is not legacy local evidence".into());
     }
+    if !matches!(
+        row.status.as_deref(),
+        Some("idle" | "disconnected" | "aborted")
+    ) || row.active_dispatch_id.is_some()
+    {
+        return Err("canonical row may still run".into());
+    }
     let exact = resolve_session_row_pg(pool, Some(&key), None, None)
         .await
         .map_err(|_| "canonical exact locator lookup failed")?
