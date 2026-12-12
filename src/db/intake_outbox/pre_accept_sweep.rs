@@ -178,15 +178,11 @@ pub(crate) async fn prepare_locked(
             .owner_generation
             .is_some_and(|generation| generation >= 0);
     if owner_fenced {
-        let owner_key = crate::domain::intake_identity::OwnerIdentity::new(
+        let identity = crate::domain::intake_identity::OwnerIdentity::new(
             &source.provider,
             &source.channel_id,
-        )
-        .advisory_key();
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(owner_key)
-            .execute(&mut *tx)
-            .await?;
+        );
+        crate::db::channel_custody_lock::lock(&mut tx, &identity).await?;
     }
 
     // Re-check capability after the source lock (a worker may have re-heartbeated).
