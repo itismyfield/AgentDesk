@@ -136,8 +136,8 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [event["argv"] for event in map(json.loads, trace.read_text().splitlines())
                  if event["event"] == "start"]
-        self.assertCountEqual([args[-1] for args in calls if "show" in args],
-                              [f"{head}:{path}" for path in (*FILES, record)])
+        self.assertEqual([args[-1] for args in calls if "show" in args], [f"{head}:{record}"])
+        self.assertEqual(sum("cat-file" in args and "--batch" in args for args in calls), 1)
         self.assertEqual([args[-3] for args in calls if "ls-tree" in args and args[-1] == f"{directory}/"], [head])
 
         repo.write(REASONS, SEED[REASONS].replace("agentdesk a::test | removed | original\n", ""))
@@ -185,8 +185,10 @@ class UnionMergeGuardTest(unittest.TestCase):
 
         calls = [event["argv"] for event in map(json.loads, trace.read_text().splitlines())
                  if event["event"] == "start"]
-        self.assertEqual([args[-1] for args in calls if "show" in args and f":{directory}/" in args[-1]], [])
-        self.assertEqual(sum("cat-file" in args and "--batch" in args for args in calls), 4)
+        self.assertEqual([args[-1] for args in calls if "show" in args], [])
+        reads = ["batch" if "cat-file" in args else "expectations" for args in calls
+                 if ("cat-file" in args and "--batch" in args) or ("ls-tree" in args and args[-1] == directory)]
+        self.assertEqual(reads, ["batch"] + ["expectations", "batch"] * 4)
 
     def test_duplicate_wait_allowlist_row(self):
         wait = "scripts/ci/test_wait_allowlist.txt"
