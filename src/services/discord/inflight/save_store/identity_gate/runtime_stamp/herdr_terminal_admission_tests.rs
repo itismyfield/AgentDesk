@@ -355,7 +355,7 @@ async fn a_herdr_codex_terminal_is_admitted_only_from_this_tokens_own_turn() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn codex_quota_error_is_admitted_and_rendered_as_the_terminal_result() {
-    use crate::services::discord::recovery_engine::codex_rebind_stream_message_json;
+    use crate::services::discord::recovery_engine::rebind_runtime::codex_rebind_stream_message_json;
     use crate::services::discord::turn_bridge::stream_loop::codex_error_guidance;
     use crate::services::discord::turn_finalizer::transcript_lines::{
         WatcherToolState, process_watcher_lines,

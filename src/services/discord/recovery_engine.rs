@@ -64,9 +64,7 @@ pub(in crate::services::discord) mod analytics_transcript;
 #[path = "recovery_engine/producer_resume.rs"]
 pub mod producer_resume;
 #[path = "recovery_engine/rebind_runtime.rs"]
-mod rebind_runtime;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use rebind_runtime::codex_rebind_stream_message_json;
+pub(in crate::services::discord) mod rebind_runtime;
 #[path = "recovery_engine/relay_output_replacements.rs"]
 pub mod relay_output_replacements;
 #[path = "recovery_engine/state_extractors.rs"]
