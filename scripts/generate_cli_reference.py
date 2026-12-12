@@ -211,9 +211,17 @@ class Cursor:
         self.index = self.start = start
         self.base_line = base_line
         self.doc_lines = doc_lines
+        self._line_index = start
+        self._newlines = 0
 
     def line(self) -> int:
-        return self.base_line + self.text.count("\n", self.start, self.index)
+        if self.index != self._line_index:
+            if 0 <= self.start <= self._line_index < self.index:
+                self._newlines += self.text.count("\n", self._line_index, self.index)
+            else:
+                self._newlines = self.text.count("\n", self.start, self.index)
+            self._line_index = self.index
+        return self.base_line + self._newlines
 
     def skip_ws(self) -> None:
         while self.index < len(self.text) and self.text[self.index].isspace():

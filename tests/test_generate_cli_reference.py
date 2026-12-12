@@ -26,6 +26,32 @@ class NamingTests(unittest.TestCase):
 
 
 class AttributeParsingTests(unittest.TestCase):
+    def test_cursor_counts_only_new_text_and_preserves_lines_on_rewind(self) -> None:
+        spans = []
+
+        class Source(str):
+            def count(self, sub, start=0, end=None):
+                if sub == "\n":
+                    spans.append((len(self) if end is None else end) - start)
+                return super().count(sub, start, end)
+
+        n = 64
+        body = Source("\n".join(f"/// 필드 설명 {i}\r\nfield_{i}: String," for i in range(n)))
+        doc_lines = set()
+        fields = gen.parse_fields(body, 11, doc_lines)
+        self.assertEqual([field.line for field in fields], [12 + 2 * i for i in range(n)])
+        self.assertEqual(doc_lines, {11 + 2 * i for i in range(n)})
+        self.assertLessEqual(sum(spans), len(body))
+
+        cursor = gen.Cursor(body, 12, start=body.index("field_0:"))
+        cursor.index = len(body)
+        self.assertEqual(cursor.line(), fields[-1].line)
+        calls = len(spans)
+        self.assertEqual(cursor.line(), fields[-1].line)
+        self.assertEqual(len(spans), calls)
+        cursor.index = body.index("field_1:")
+        self.assertEqual(cursor.line(), 14)
+
     def test_multiple_derives_preserve_source_lines_without_prefix_copies(self) -> None:
         copied_prefixes = []
 
