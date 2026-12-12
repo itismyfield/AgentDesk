@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 
 #[test]
 fn startup_update_check_is_disabled_for_fresh_resume_and_readonly_tui() {
@@ -96,13 +97,13 @@ fn assert_codex_capacity_cold_chain_with(advance_rollout: bool, probe_handoff: b
     let pinned_len = std::fs::metadata(&rollout).unwrap().len();
     let _rollout =
         Guard::set_path_after_shared_test_env_lock("ADK_CODEX_COLD_CHAIN_ROLLOUT", &rollout);
-    let script_path = crate::services::tmux_common::session_temp_path(tmux, "sh");
+    let script_path = session_host::session_temp_path(tmux, "sh");
     std::fs::create_dir_all(std::path::Path::new(&script_path).parent().unwrap()).unwrap();
     let _script = Guard::set_path_after_shared_test_env_lock(
         "ADK_CODEX_COLD_CHAIN_SCRIPT",
         std::path::Path::new(&script_path),
     );
-    let exit_reason = crate::services::tmux_common::session_temp_path(tmux, "exit_reason");
+    let exit_reason = session_host::session_temp_path(tmux, "exit_reason");
     let _reason = Guard::set_path_after_shared_test_env_lock(
         "ADK_CODEX_COLD_CHAIN_EXIT_REASON",
         std::path::Path::new(&exit_reason),

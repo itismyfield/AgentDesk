@@ -354,7 +354,7 @@ pub(super) async fn retry<I: HostIo>(
                 let legacy = Arc::clone(&waiting.legacy);
                 let read = observed.clone();
                 let pinned = tokio::task::spawn_blocking(move || {
-                    adoption::pin_late(&*legacy, &read, channel)
+                    adoption::pin_late_clearing(&*legacy, &read, channel)
                 })
                 .await
                 .map_err(|error| Refused::retry(format!("late pin task: {error}")))
@@ -714,7 +714,10 @@ fn sampled<I: HostIo>(
     sends: (u64, u64),
     pinned: &Result<Snapshot, Refused>,
 ) -> Option<Sample> {
-    let snapshot = pinned.as_ref().ok().filter(|s| s.owed().is_none())?;
+    let snapshot = pinned
+        .as_ref()
+        .ok()
+        .filter(|s| s.skipped().is_none() && s.owed().is_none())?;
     let (source, _) = adoption::current(events)?;
     if activation::body_in_flight(sends) || source != waiting.bound.0 {
         return None;
@@ -775,6 +778,7 @@ fn note_wait(channel: u64, again: &Refused, last: &mut Option<String>, stalled: 
 }
 
 fn committed<I: HostIo>(waiting: &Waiting<'_, I>, alarms: &I::Alarms, snapshot: &Snapshot) {
+    snapshot.log_skipped(waiting.channel);
     if let Some(alarm) = snapshot.abandoned() {
         tracing::info!(
             channel = waiting.channel,

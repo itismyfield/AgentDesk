@@ -38,6 +38,7 @@ from nextest_removal import (  # noqa: E402
 
 
 PLAN_KIND = "agentdesk-nextest-plan"
+TIMINGS_KIND = "agentdesk-nextest-timings"
 PLAN_VERSION = 2
 WORKER_VERSION = 1
 VERDICT_VERSION = 1
@@ -166,10 +167,15 @@ def _seconds(element):
     return value if math.isfinite(value) and value >= 0 else None
 
 
-def case_seconds(case):
+def _retry_children(case):
+    return [child for tag in RETRY_TAGS for child in case.findall(tag)]
+
+
+def case_seconds(case, retry_children=None):
     """(wall seconds of the reported attempt, seconds summed over every attempt); None when unreadable."""
     wall = _seconds(case)
-    retries = [_seconds(child) for tag in RETRY_TAGS for child in case.findall(tag)]
+    children = _retry_children(case) if retry_children is None else retry_children
+    retries = [_seconds(child) for child in children]
     if wall is None or None in retries:
         return None, None
     return wall, wall + sum(retries)
@@ -187,6 +193,40 @@ def load_timings(paths):
             key = (binary_id, case.get("name"))
             timings[key] = max(total, timings.get(key, 0.0))
     return timings, invalid
+
+
+def _keep_slowest(timings, more):
+    for key, seconds in more.items():
+        timings[key] = max(seconds, timings.get(key, 0.0))
+    return timings
+
+
+def validated_timings(paths):
+    timings = {}
+    for path in paths:
+        report, invalid = load_timings([path])
+        if invalid:
+            raise PlanError(f"JUnit {path} has {invalid} testcases without a valid time")
+        if not report:
+            raise PlanError(f"JUnit {path} has no timed testcase")
+        _keep_slowest(timings, report)
+    return timings
+
+
+def cmd_timing_table(args):
+    rows = [[*key, seconds] for key, seconds in validated_timings(args.reports).items()]
+    Path(args.output).write_text(json.dumps({"kind": TIMINGS_KIND, "timings": rows}) + "\n")
+    return 0
+
+
+def load_timing_table(path):
+    try:
+        doc = json.loads(Path(path).read_text())
+        if doc["kind"] != TIMINGS_KIND:
+            raise ValueError(f"kind {doc['kind']!r}")
+        return {(binary_id, test): float(seconds) for binary_id, test, seconds in doc["timings"]}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise PlanError(f"cannot read timing table {path}: {exc}") from exc
 
 
 def weights_for(universe, timings):
@@ -303,17 +343,22 @@ def _replace_ci_line(lines, old, new):
     lines[hits[0]] = new
 
 
-def worker_config(base_text, tests, policy, mode="policy"):
-    """Base config with this worker's exact default-filter and its retries: the policy overrides, or
-    one retry with a passing flaky result for every test under all-once."""
-    base = tomllib.loads(base_text)
-    _check_base_config(base)
+def base_config(base_text):
+    _check_base_config(tomllib.loads(base_text))
     lines = base_text.splitlines()
     hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
     if len(hits) != 1:
         raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
+    return tuple(lines), hits[0]
+
+
+def worker_config(base, tests, policy, mode="policy"):
+    """Checked base config with this worker's exact default-filter and its retries: the policy overrides, or
+    one retry with a passing flaky result for every test under all-once."""
+    base_lines, filter_line = base
+    lines = list(base_lines)
     expr = default_filter(tests)
-    lines[hits[0]] = f'default-filter = "{expr}"'
+    lines[filter_line] = f'default-filter = "{expr}"'
     if mode == "all-once":
         _replace_ci_line(lines, "retries = 0", "retries = 1")
         _replace_ci_line(lines, 'flaky-result = "fail"', 'flaky-result = "pass"')
@@ -400,11 +445,15 @@ def census_build(args, plan):
     try:
         identity = census_source(Path.cwd())
         suites = json.loads(Path(args.universe).read_text())["rust-suites"].values()
-        binaries = [s["binary-path"] for s in suites if s["binary-id"] == "agentdesk" and s["kind"] == "lib"]
-        if len(binaries) != 1 or identity["build_sha"] != plan["identity"]["sha"] or args.only:
+        binaries = {s["binary-id"]: _sha256_file(s["binary-path"]) for s in suites if s["kind"] == "lib"}
+        if "agentdesk" not in binaries or identity["build_sha"] != plan["identity"]["sha"] or args.only:
             raise ValueError("census build identity unavailable")
-        identity.update(binary_sha256=_sha256_file(binaries[0]),
-                        required_test_ids=sorted(t[1] for w in plan["workers"] for t in w["tests"] if t[0] == "agentdesk"),
+        owners = {}
+        for binary_id, name in (t for w in plan["workers"] for t in w["tests"] if t[0] in binaries):
+            owners.setdefault(name, set()).add(binary_id)
+        identity.update(binary_sha256=hashlib.sha256(json.dumps(binaries, sort_keys=True).encode()).hexdigest(),
+                        required_test_ids=sorted(name for name, found in owners.items() if len(found) == 1),
+                        census_binaries=sorted(binaries),
                         plan_digest=plan["plan_digest"], archive_sha256=plan["identity"]["archive_sha256"],
                         ci_run_id=plan["identity"]["run_id"])
         return identity
@@ -426,11 +475,13 @@ def census_artifact(args, plan, verdict, cases):
                 or identity["ci_run_id"] != os.environ["GITHUB_RUN_ID"]):
                 raise ValueError("census audit identity mismatch")
             identity["ci_run_attempt"] = os.environ["GITHUB_RUN_ATTEMPT"]
+            required = set(identity["required_test_ids"])
             proof = {"schema_version":1, "policy_version":1, **identity,
                      "tests":[{"id":c["id"][1], "executed":c["attempts"],
                                "failed":c["attempts"] - (c["outcome"] == "passed"), "skipped":0,
                                "binary_sha256":identity["binary_sha256"]}
-                              for c in cases if c["id"][0] == "agentdesk"]}
+                              for c in cases if c["id"][0] in identity["census_binaries"]
+                              and c["id"][1] in required]}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             identity = {"available":False}
         for name, value in (("evidence", proof), ("identity", identity)):
@@ -452,6 +503,8 @@ def cmd_plan(args):
     if args.only:
         universe, ignored = only_listed(universe, ignored, args.only)
     timings, invalid = load_timings(args.timings or [])
+    if args.timing_table:
+        _keep_slowest(timings, load_timing_table(args.timing_table))
     weights, timing = weights_for(universe, timings)
     timing["invalid_records"] = invalid
     phase = None
@@ -471,12 +524,12 @@ def cmd_plan(args):
     if len({archive.parent for archive in archives}) != 1:
         raise PlanError("archives must share one directory")
     digests = [{"file": archive.name, "sha256": _sha256_file(archive)} for archive in archives]
-    base_text = Path(args.base_config).read_text()
+    base = base_config(Path(args.base_config).read_text())
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     workers = []
     for index, tests in enumerate(buckets):
-        text = worker_config(base_text, tests, policy, args.retry_mode)
+        text = worker_config(base, tests, policy, args.retry_mode)
         (out / f"worker-{index}.toml").write_bytes(text.encode())
         workers.append({"index": index, "tests": [list(t) for t in tests],
                         "expected_seconds": round(loads[index], 3),
@@ -568,16 +621,16 @@ def cmd_verify_archive(args):
     return 0
 
 
-def classify(case):
+def classify(case, retry_children=None):
     """(outcome, attempts) for one nextest JUnit testcase."""
     if case.find("skipped") is not None:
         return "skipped", 0
-    retries = sum(len(case.findall(tag)) for tag in RETRY_TAGS)
+    retries = len(_retry_children(case) if retry_children is None else retry_children)
     failed = case.find("failure") is not None or case.find("error") is not None
     return ("failed" if failed else "passed"), 1 + retries
 
 
-def audit_worker(plan, index, wdir, policy_ids):
+def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
     row = {"index": index, "planned": len(planned), "executed": 0, "exit_code": None, "seconds": 0.0,
@@ -598,6 +651,8 @@ def audit_worker(plan, index, wdir, policy_ids):
     except (OSError, ValueError) as exc:
         bad("bad-identity", f"worker.json unreadable: {exc}")
         meta = None
+    if run_attempts is not None:
+        run_attempts[index] = None if meta is None else meta.get("run_attempt")
     if meta is not None:
         ident = plan["identity"]
         want = {"version": WORKER_VERSION, "worker": index, "plan_digest": plan["plan_digest"],
@@ -619,7 +674,8 @@ def audit_worker(plan, index, wdir, policy_ids):
     executed, cases, all_once = set(), [], retry_mode(plan) == "all-once"
     for binary_id, case in _cases(root):
         test_id = (binary_id, case.get("name"))
-        outcome, attempts = classify(case)
+        retry_children = _retry_children(case)
+        outcome, attempts = classify(case, retry_children)
         if outcome == "skipped":
             bad("unexpected-skip", "testcase reported as skipped", test_id)
             continue
@@ -627,7 +683,7 @@ def audit_worker(plan, index, wdir, policy_ids):
             bad("duplicate", "testcase reported twice", test_id)
             continue
         executed.add(test_id)
-        seconds, total = case_seconds(case)
+        seconds, total = case_seconds(case, retry_children)
         if total is None:
             bad("bad-time", "testcase or retry time is missing or invalid", test_id)
             seconds = total = 0.0
@@ -654,7 +710,7 @@ def audit_worker(plan, index, wdir, policy_ids):
     return problems, cases, row
 
 
-def audit(plan, results, census_cases=None):
+def audit(plan, results, census_cases=None, run_attempts=None):
     policy = {(e["binary_id"], e["test"]): e for e in plan["retry_policy"]}
     mode = retry_mode(plan)
     problems, rows, retry_pass, totals = [], [], [], {"planned": plan["universe_count"], "executed": 0,
@@ -665,7 +721,7 @@ def audit(plan, results, census_cases=None):
         problems.append({"worker": None, "kind": "unplanned-artifact", "detail": f"{name} is not in the plan"})
     for worker in plan["workers"]:
         found, cases, row = audit_worker(plan, worker["index"], results / f"worker-{worker['index']}",
-                                         set(policy))
+                                         set(policy), run_attempts)
         problems += found
         if census_cases is not None:
             census_cases.extend(cases)
@@ -719,13 +775,13 @@ def cmd_audit(args):
     except PlanError as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
-    cases = []
-    verdict = audit(plan, Path(args.results), cases)
+    cases, run_attempts = [], {}
+    verdict = audit(plan, Path(args.results), cases, run_attempts)
     Path(args.json_out).write_text(json.dumps(verdict, indent=1, sort_keys=True) + "\n")
     if args.pr_scope_out:
         if "pr_scope" not in plan:
             raise PlanError("PR audit requires a PR scope layout")
-        pr_nextest.audit_observation(_SELF, args, plan, verdict, cases)
+        pr_nextest.audit_observation(_SELF, args, plan, verdict, cases, run_attempts)
     census_artifact(args, plan, verdict, cases)
     summary = render_summary(verdict)
     Path(args.summary_out).write_text(summary)
@@ -891,6 +947,7 @@ def main(argv=None):
     p.add_argument("--nextest-profile", default="ci")
     p.add_argument("--build-option", action="append", help="KEY=VALUE build env such as RUSTFLAGS= (repeatable)")
     p.add_argument("--timings", action="append", help="nextest JUnit from an earlier run (repeatable)")
+    p.add_argument("--timing-table", help="nextest-timings.sh JSON of validated JUnit times")
     p.add_argument("--base-config", default=".config/nextest.toml")
     p.add_argument("--retry-policy", default="scripts/ci/nextest-retry-policy.toml")
     p.add_argument("--retry-mode", choices=RETRY_MODES, default="policy",
@@ -917,6 +974,9 @@ def main(argv=None):
     a.add_argument("--pr-scope-out")
     a.add_argument("--pr-scope-result")
     a.add_argument("--pr-full-result")
+    t = sub.add_parser("timing-table")
+    t.add_argument("--output", required=True)
+    t.add_argument("reports", nargs="+")
     b = sub.add_parser("base-diff")
     b.add_argument("--plan", required=True)
     b.add_argument("--baseline", required=True)
@@ -931,7 +991,8 @@ def main(argv=None):
     delegated = nextest_required.register(sub) | pr_nextest.register(sub) | nextest_archives.register(sub)
     args = parser.parse_args(argv)
     handler = {"plan": cmd_plan, "verify-archive": cmd_verify_archive,
-               "audit": cmd_audit, "base-diff": cmd_base_diff}.get(args.command)
+               "audit": cmd_audit, "base-diff": cmd_base_diff,
+               "timing-table": cmd_timing_table}.get(args.command)
     try:
         return handler(args) if handler else delegated[args.command](_SELF, args)
     except PlanError as exc:

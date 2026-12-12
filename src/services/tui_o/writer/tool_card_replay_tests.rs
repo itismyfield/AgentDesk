@@ -301,6 +301,7 @@ async fn claude_repl_card_hides_only_empty_successful_poll() {
     writer
         .store()
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             local_retry: Some(LocalRetryMark::Budget),

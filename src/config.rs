@@ -24,8 +24,7 @@ pub use agent_memory::{
 mod agent_channels;
 use agent_channels::default_true;
 pub use agent_channels::{
-    AgentChannel, AgentChannelConfig, AgentChannels, normalize_cache_ttl_minutes,
-    normalize_dispatch_profile,
+    AgentChannel, AgentChannelConfig, AgentChannels, normalize_dispatch_profile,
 };
 mod discord;
 pub use discord::{BotConfig, DiscordBotAuthConfig, DiscordConfig};
@@ -173,20 +172,6 @@ pub struct Config {
     /// Failed edits/watchers retain the last value; `reload_classes::FIELDS` lists when fields act.
     #[serde(default = "default_true")]
     pub config_hot_reload: bool,
-}
-
-/// Read the retained global prompt-cache TTL selector from the environment
-/// (#2661).
-///
-/// `AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES` accepts `5` or `60`; anything
-/// else (including the variable being unset) returns `None`. The Discord
-/// resolver still carries this value through the existing config chain, but
-/// native subscription Claude already auto-requests the 1h TTL without an env
-/// override.
-pub fn default_cache_ttl_minutes_from_env() -> Option<u32> {
-    let raw = std::env::var("AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES").ok()?;
-    let parsed = raw.trim().parse::<u32>().ok()?;
-    normalize_cache_ttl_minutes(Some(parsed))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -1006,20 +991,7 @@ pub fn validate_config(config: &Config) -> Result<()> {
     session_hosts::validate(config)?;
     config.onboarding.warn_invalid_rules();
     transcript_homes::warn_unusable_transcript_homes(config);
-    validate_scheduled_message_required_mentions(
-        &config.discord.scheduled_message_required_mention_user_ids,
-    )
-}
-
-fn validate_scheduled_message_required_mentions(user_ids: &[String]) -> Result<()> {
-    crate::utils::discord::normalize_discord_recipient_ids(user_ids)
-        .map(|_| ())
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "discord.scheduled_message_required_mention_user_ids must contain 0..={} unique positive Discord user IDs: {error:?}",
-                crate::utils::discord::MAX_DISCORD_RECIPIENT_IDS
-            )
-        })
+    Ok(())
 }
 
 fn register_config_secrets(config: &Config) {
@@ -1107,8 +1079,11 @@ mod secret_bearing_config_file_tests {
         let path = dir.path().join("agentdesk.yaml");
         let mut config = Config::default();
         config.database.password = Some("database-secret".to_string());
-        config.discord.scheduled_message_required_mention_user_ids =
-            vec!["not-a-user-id".to_string()];
+        config
+            .providers
+            .entry("claude".to_string())
+            .or_default()
+            .runtime = Some("claude-e".to_string());
         save_to_path(&path, &config).unwrap();
 
         let mut loose_permissions = std::fs::metadata(&path).unwrap().permissions();
@@ -1117,7 +1092,7 @@ mod secret_bearing_config_file_tests {
 
         let error = format!("{:#}", load_from_path(&path).unwrap_err());
 
-        assert!(error.contains("scheduled_message_required_mention_user_ids must contain"));
+        assert!(error.contains("runtime 'claude-e' was removed"));
         let hardened_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(hardened_mode, 0o600);
     }

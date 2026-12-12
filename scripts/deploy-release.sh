@@ -129,12 +129,10 @@ fi
 #                                          cell here also runs E-50.
 #   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL  Codex E2E cell for E-51 (default:
 #                                          codex-tui; unconfigured = skipped).
-#   AGENTDESK_POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S
 #   AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S
-#                                          hard caps for the E-50 / E-51 turn +
-#                                          !clear runs (default: 120 / 150 s,
-#                                          keeping the added smoke time under
-#                                          5 minutes).
+#                                          hard cap for the E-51 turn + !clear
+#                                          run (default: 150 s). E-50 is capped
+#                                          at 60 s per scenario prompt turn.
 #   AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S
 #                                          bounded wait for startup recovery to
 #                                          report fully_recovered before wedge
@@ -201,6 +199,7 @@ RESOLVED_RELEASE_SIGNING_MODE=""
 DASHBOARD_SOURCE=""
 STAGED_BINARY=""
 SOURCE_RECORD=""
+CENSUS_DOWNLOAD_DIR=""
 POLICIES_STAGED=""
 LAUNCHD_MIGRATED_STAGED=""
 RELEASE_ROOT_SCRIPTS_STAGED=""
@@ -623,7 +622,7 @@ _write_release_source_manifest() {
 
     local manifest_tmp="$ADK_REL/runtime/release-source.json.new"
     local manifest_path="$ADK_REL/runtime/release-source.json"
-    local generated_at repo_head repo_branch repo_upstream repo_upstream_sha repo_dirty latest_migration latest_migration_name latest_migration_sha
+    local generated_at repo_head repo_branch repo_upstream repo_upstream_sha repo_dirty repo_status latest_migration latest_migration_name latest_migration_sha
 
     generated_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     repo_head="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)"
@@ -634,12 +633,9 @@ _write_release_source_manifest() {
         repo_upstream_sha="$(git -C "$REPO" rev-parse "$repo_upstream" 2>/dev/null || true)"
     fi
     repo_dirty="unknown"
-    if git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        if [ -n "$(git -C "$REPO" status --porcelain 2>/dev/null)" ]; then
-            repo_dirty="true"
-        else
-            repo_dirty="false"
-        fi
+    if repo_status="$(git -C "$REPO" status --porcelain --untracked-files=normal 2>/dev/null)"; then
+        repo_dirty="false"
+        [ -z "$repo_status" ] || repo_dirty="true"
     fi
 
     latest_migration="$(_latest_postgres_migration_path)"
@@ -671,9 +667,11 @@ _write_release_source_manifest() {
     AGENTDESK_MANIFEST_O_LEDGER_OPERATOR_RESUME="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_operator_resume)" \
     AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_input_notice)" \
     AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_scheduled_input_notice)" \
-    python3 - "$manifest_tmp" <<PY
+    python3 -B - "$manifest_tmp" "$REL_BINARY" "$SCRIPT_DIR" "${STAGED_SOURCE_ID:-}" \
+        "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" <<'PY'
 import json
 import os
+from pathlib import Path
 import sys
 
 path = sys.argv[1]
@@ -700,6 +698,21 @@ payload = {
     "o_ledger_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE") == "true",
     "o_ledger_scheduled_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE") == "true",
 }
+if os.environ.get("AGENTDESK_CENSUS_EVIDENCE_DIR"):
+    source_sha = sys.argv[4].partition(" ")[0]
+    rollback_record = sys.argv[5]
+    if not source_sha or source_sha != payload["repo_head"]:
+        print("▸ Census attestation skipped: installed binary source is unknown or differs from checkout HEAD",
+              file=sys.stderr)
+    else:
+        sys.path.insert(0, sys.argv[3])
+        from package_release import census_bundle
+
+        bundle = census_bundle(Path(payload["repo_path"]), Path(path).parent.parent, source_sha,
+                               payload["repo_dirty"] != "false", Path(sys.argv[2]), log_unavailable=True,
+                               rollback_manifest=Path(rollback_record) if rollback_record else None)
+        if bundle["available"]:
+            payload["legacy_body_census"] = bundle
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
     handle.write("\n")
@@ -1336,6 +1349,11 @@ _rollback_release_binary() {
         fi
         # The release-source record follows the binary back; with no paired copy the new record would lie.
         if [ -f "${RELEASE_SOURCE_ROLLBACK_RECORD:-}" ]; then
+            local evidence_backup
+            for evidence_backup in "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev; do
+                [ ! -f "$evidence_backup" ] || mv -f "$evidence_backup" "${evidence_backup%.prev}" \
+                    || echo "⚠ Rollback could not restore census evidence ${evidence_backup##*/}" >&2
+            done
             mv -f "$RELEASE_SOURCE_ROLLBACK_RECORD" "$ADK_REL/runtime/release-source.json" || record_failed=1
         elif [ "${RELEASE_SOURCE_WRITTEN:-0}" = 1 ]; then
             rm -f "$ADK_REL/runtime/release-source.json" || record_failed=1
@@ -1650,6 +1668,9 @@ _cleanup_on_exit() {
         rm -f "$STAGED_BINARY" "$STAGED_BINARY.source.json" 2>/dev/null || true
     fi
     [ -z "${SOURCE_RECORD:-}" ] || rm -f "$SOURCE_RECORD" 2>/dev/null || true
+    if [ -n "${CENSUS_DOWNLOAD_DIR:-}" ]; then
+        python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$CENSUS_DOWNLOAD_DIR" || true
+    fi
     if [ -n "${POLICIES_STAGED:-}" ] && [ -d "$POLICIES_STAGED" ]; then
         rm -rf "$POLICIES_STAGED" 2>/dev/null || true
     fi
@@ -2363,6 +2384,7 @@ exec >>$(printf '%q' "$log_path") 2>&1
 sleep $(printf '%q' "$DEPLOY_DELAY_SECS")
 export AGENTDESK_REPORT_CHANNEL_ID=$(printf '%q' "$REPORT_CHANNEL_ID")
 export AGENTDESK_REPORT_PROVIDER=$(printf '%q' "$REPORT_PROVIDER")
+export AGENTDESK_RESTART_REPORT_ORIGIN=$(printf '%q' "$AGENTDESK_RESTART_REPORT_ORIGIN")
 export AGENTDESK_REPO_DIR=$(printf '%q' "$REPO")
 export AGENTDESK_ROOT_DIR=$(printf '%q' "$ADK_REL")
 export AGENTDESK_DEPLOY_DETACHED_CHILD=1
@@ -2446,6 +2468,12 @@ if [ -z "${AGENTDESK_DEPLOY_ALL_NODES:-}" ] && [ "$DEPLOY_PEER_INVOCATION" != 1 
     configured_peers="$(_read_deploy_peers_file)"
     [ -z "$configured_peers" ] || DEPLOY_ALL_NODES=1
     unset configured_peers
+fi
+
+if [ "$DEPLOY_PEER_INVOCATION" = 1 ]; then
+    export AGENTDESK_RESTART_REPORT_ORIGIN=
+else
+    export AGENTDESK_RESTART_REPORT_ORIGIN="${AGENTDESK_RESTART_REPORT_ORIGIN-$(_restart_report_origin "$ADK_REL")}"
 fi
 
 if _self_hosted_release_session; then
@@ -2859,6 +2887,17 @@ echo "▸ [timing] phase=release-staging seconds=$((SECONDS - STAGING_PHASE_STAR
 ACTIVATION_PHASE_STARTED="$SECONDS"
 _clean_release_build_cache_after_staging
 _prepare_release_runtime_guide || exit 1
+
+# Fetch optional evidence while the previous runtime is still serving.
+if [ -z "${AGENTDESK_CENSUS_EVIDENCE_DIR:-}" ]; then
+    if ! CENSUS_DOWNLOAD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-census.XXXXXX" 2>/dev/null)"; then
+        echo "▸ Census attestation skipped: could not create evidence download directory" >&2
+    elif census_run="$(python3 -B "$SCRIPT_DIR/package_release.py" download-census "$REPO" "$CENSUS_DOWNLOAD_DIR")"; then
+        export AGENTDESK_CENSUS_EVIDENCE_DIR="$CENSUS_DOWNLOAD_DIR"
+        export AGENTDESK_CENSUS_CI_RUN_ID="${census_run% *}"
+        export AGENTDESK_CENSUS_CI_RUN_ATTEMPT="${census_run#* }"
+    fi
+fi
 
 # ── Fail-closed PostgreSQL tunnel migration (#4378) ───────────────────────────
 # Prove the new remote Unix-socket route on an alternate local port, then replace
@@ -3326,6 +3365,7 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
         "$DEPLOY_PEER_BOOT_WAIT_SECS" || _peer_boot_rc=$?
     [ "$_peer_boot_rc" != "1" ] || exit 1
 fi
+wait_for_desktop_handoffs_to_close "$REL_PORT"
 # `$ADK_REL` is the sole canonical restart-marker root; `$ADK_REL/runtime` is not one.
 if ! request_restart_drain_mode_or_fail \
     "release" "$PLIST_REL" "$REL_PORT" "$ADK_REL" "deploy-release"; then
@@ -3494,7 +3534,8 @@ elif [ -f "$REL_BINARY" ]; then
     # .prev.tmp, which the `[ -f "$REL_BINARY_BACKUP" ]` guard never consumes.
     echo "▸ Backing up current release binary for rollback..."
     cp -p "$REL_BINARY" "$REL_BINARY_BACKUP.tmp"
-    rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev"
+    rm -f "$REL_BINARY_BACKUP.source.json" "$ADK_REL/runtime/release-source.json.prev" \
+        "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev
     mv -f "$REL_BINARY_BACKUP.tmp" "$REL_BINARY_BACKUP"
     REL_BINARY_BACKUP_FRESH=1
     if [ -f "$REL_BINARY.source.json" ] \
@@ -3818,7 +3859,8 @@ chflags uchg "$REL_BINARY" 2>/dev/null || true
 chflags nouchg "$REL_BINARY_BACKUP" 2>/dev/null || true
 rm -f "$REL_BINARY_BACKUP" 2>/dev/null || true
 if [ ! -e "$REL_BINARY_BACKUP" ]; then
-    rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" 2>/dev/null || true
+    rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" \
+        "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev 2>/dev/null || true
 fi
 # Also drop a stray atomic-backup temp, then the policy backup paired with .prev.
 rm -f "$REL_BINARY_BACKUP.tmp" 2>/dev/null || true
@@ -3870,9 +3912,6 @@ POST_DEPLOY_SMOKE_GATEWAY_READY_S="${AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S
 # seconds; 900 seconds is an operational cutoff, not that component sum.
 # Reset costs zero because E-35 forbids reset/force-cancel.
 POST_DEPLOY_SMOKE_E35_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_E35_DEADLINE_S:-900}"
-# E-50/E-51 phase caps: 120 + 150 s plus two idle preflights (5 s each) stay
-# under the 300 s budget the turn scenarios may add to the smoke.
-POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S:-120}"
 POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S:-150}"
 POST_DEPLOY_SMOKE_CREATE_ISSUE="${AGENTDESK_POST_DEPLOY_SMOKE_CREATE_ISSUE:-off}"
 POST_DEPLOY_SMOKE_TMP_DIR=""
@@ -4507,7 +4546,7 @@ PY
 }
 
 _post_deploy_smoke_run_turn_scenario() {
-    local scenario="$1" cell="$2" channel_id="$3" deadline_s="$4"
+    local scenario="$1" cell="$2" channel_id="$3" deadline_flag="$4" deadline_s="$5"
     local output="$ADK_REL/logs/post-deploy-smoke-turns-${POST_DEPLOY_SMOKE_STAMP}"
     local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}.log"
     local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}.log"
@@ -4519,7 +4558,7 @@ _post_deploy_smoke_run_turn_scenario() {
     # Same idle proof as E-1, read fresh: an earlier phase may have left the cell busy.
     if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
-        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:5}" 2>&1); then :; else
+        --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1); then :; else
         rc=$?; if [ "$rc" -eq 4 ]; then "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true; _post_deploy_smoke_fail "relay ${scenario} cell=${cell} result=FAIL ${idle}" || true; POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=FAIL"; return 1; fi
         if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
             _post_deploy_smoke_note "relay ${scenario}=${idle}" || return 1
@@ -4546,7 +4585,7 @@ _post_deploy_smoke_run_turn_scenario() {
             ;;
     esac
     _post_deploy_smoke_note \
-        "relay ${scenario} cell=${cell} channel=${channel_id} deadline=${deadline_s}s output=${output}" \
+        "relay ${scenario} cell=${cell} channel=${channel_id} ${deadline_flag#--}=${deadline_s} output=${output}" \
         || return 1
     (
         cd "$REPO" || exit 1
@@ -4555,7 +4594,7 @@ _post_deploy_smoke_run_turn_scenario() {
             --cell "$cell" --channel-id "$channel_id" \
             --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
             --filter "$scenario" --run-id "$run_id" --no-reset-before-each \
-            --phase-deadline-s "$deadline_s" \
+            "$deadline_flag" "$deadline_s" \
             --output "$output" --queue-runtime-root "$ADK_REL/runtime" \
             --required-agent-mode real_live --required-coverage-class live
     ) > "$relay_log" 2>&1 || rc=$?
@@ -4598,7 +4637,7 @@ _post_deploy_smoke_check_turn_scenarios() {
     case "$POST_DEPLOY_SMOKE_RELAY_CELL" in
         claude-*)
             _post_deploy_smoke_run_turn_scenario E-50 "$POST_DEPLOY_SMOKE_RELAY_CELL" \
-                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" "$POST_DEPLOY_SMOKE_CLAUDE_TURNS_DEADLINE_S" --require-writer-ready \
+                "$POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID" --phase-deadline-per-turn-s 60 --require-writer-ready \
                 || failed=1
             ;;
         *)
@@ -4625,7 +4664,7 @@ except (FileNotFoundError, SmokeConfigError) as error:
 PY
     ); then
         _post_deploy_smoke_run_turn_scenario E-51 "$POST_DEPLOY_SMOKE_CODEX_TURNS_CELL" \
-            "$codex_channel" "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" || failed=1
+            "$codex_channel" --phase-deadline-s "$POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S" || failed=1
     else
         resolve_rc=$?
         if [ "$resolve_rc" -eq 2 ]; then

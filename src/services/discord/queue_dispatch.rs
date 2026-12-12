@@ -1,6 +1,5 @@
 use super::busy_followup_retry_store::{RetryClass, auto_pick, input_class};
 use super::*;
-use crate::services::turn_orchestrator::registry_purge::retry_while_closed;
 use crate::services::turn_orchestrator::{QueueIdentity, TakeHeadCondition};
 
 pub mod busy_followup_retry;
@@ -491,9 +490,8 @@ pub async fn mailbox_requeue_intervention_front(
     intervention: Intervention,
 ) -> MailboxEnqueueOutcome {
     let persistence = super::queue_persistence_context(shared, provider, channel_id);
-    mailbox_front_requeue_outcome(shared, provider, channel_id, |h| {
-        let (i, p) = (intervention.clone(), persistence.clone());
-        async move { h.requeue_front(i, p).await }
+    mailbox_front_requeue_outcome(shared, provider, channel_id, |handle| async move {
+        handle.requeue_front(intervention, persistence).await
     })
     .await
 }
@@ -506,33 +504,28 @@ pub async fn mailbox_restore_dequeued_head(
     dispatch_lease: DispatchLeaseHandle,
 ) -> MailboxEnqueueOutcome {
     let persistence = super::queue_persistence_context(shared, provider, channel_id);
-    mailbox_front_requeue_outcome(shared, provider, channel_id, |h| {
-        let (i, p, lease) = (
-            intervention.clone(),
-            persistence.clone(),
-            dispatch_lease.clone(),
-        );
-        async move { h.restore_dequeued_head(i, p, lease).await }
+    mailbox_front_requeue_outcome(shared, provider, channel_id, |handle| async move {
+        handle
+            .restore_dequeued_head(intervention, persistence, dispatch_lease)
+            .await
     })
     .await
 }
 
-/// Restitution: a purge-closed actor's `MailboxClosed` is replayed
-/// on the fresh actor (whose lease check then sees a plain front requeue).
 async fn mailbox_front_requeue_outcome<Fut>(
     shared: &SharedData,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    request: impl FnMut(ChannelMailboxHandle) -> Fut,
+    request: impl FnOnce(ChannelMailboxHandle) -> Fut,
 ) -> MailboxEnqueueOutcome
 where
     Fut:
         std::future::Future<Output = crate::services::turn_orchestrator::RequeueInterventionResult>,
 {
-    let resolve = || Some(shared.mailbox(channel_id));
-    let Some((_, result)) = retry_while_closed(channel_id, resolve, request).await else {
-        return MailboxEnqueueOutcome::default();
-    };
+    let result = shared
+        .mailboxes
+        .with_current_mailbox(channel_id, request)
+        .await;
     super::apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if let Some(error) = result.persistence_error.as_ref() {
         tracing::warn!(

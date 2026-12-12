@@ -30,6 +30,7 @@ use crate::services::tui_o::store::ledger::{
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission::EpisodePermissionRecord;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::dormant::OwedOrigin;
 
+mod card_edits;
 #[path = "input_notices/migration.rs"]
 mod notice_migration;
 #[path = "input_notices/retry.rs"]
@@ -507,11 +508,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if let Some(step) = self.exclude_tool_result(&piece.unit_key) {
             return step;
         }
-        use super::reply_anchor::ReplyRef;
-        let progress = matches!(
-            piece.reply,
-            Some(ReplyRef::Thinking(..) | ReplyRef::Progress(_))
-        );
         let reply_to = match self.reply_for(piece).await {
             Ok(reply_to) => reply_to,
             Err(step) => return step,
@@ -521,7 +517,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             self.store.ledger().anchor(),
         );
         let Some(held) = self.lease.try_acquire(self.channel, serial) else {
-            return Step::LeaseBusy;
+            return super::diagnostics::before_prepare(piece, "delivery_lease", Step::LeaseBusy);
         };
         let (gate, port, channel) = (Arc::clone(&self.gate), Arc::clone(&self.port), self.channel);
         let mut posts = self.posts.clone();
@@ -543,6 +539,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     // The exact permit is checked first and its lock held through the first poll.
                     let mut start = || {
                         let prepared = || LedgerEntry::Prepared {
+                            tool_card_members: piece.tool_card_members.clone(),
                             notice_origin: piece.notice_origin.clone(),
                             serial,
                             unit_key: piece.unit_key.clone(),
@@ -580,11 +577,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         let post: Request = match attachment {
                             Some(image) => Box::pin(port.post_unit_attachment(
                                 channel, piece.payload.clone(), piece.output_origin.clone(),
-                                piece.unit_key.kind, image.bytes.clone(), image.filename.clone(),
+                                image.bytes.clone(), image.filename.clone(),
                             )),
-                            None => Box::pin(port.post_unit_reply(
+                            None => Box::pin(port.post_origin_reply(
                                 channel, piece.payload.clone(), piece.output_origin.clone(),
-                                piece.unit_key.kind, progress, reply_to,
+                                reply_to,
                             )),
                         };
                         // `map` forwards each poll to the request; the count ends when it is ready or dropped.
@@ -632,7 +629,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 if !std::mem::replace(&mut self.paused, true) {
                     self.alarms.raise(channel, WriterAlarm::PausedNoGateway);
                 }
-                return Step::NoGateway;
+                return super::diagnostics::before_prepare(
+                    piece,
+                    "gateway_not_owned",
+                    Step::NoGateway,
+                );
             }
             Some(Err(Refusal::Store { detail, unsent })) => {
                 return self.stop_with(WriterAlarm::Halted { detail }, unsent.map(|u| *u));
@@ -648,7 +649,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     "[tui_o] verified piece withheld before Prepared");
                 return Step::Withheld;
             }
-            Some(Err(Refusal::Later)) => return Step::LeaseBusy,
+            Some(Err(Refusal::Later)) => {
+                return super::diagnostics::before_prepare(piece, "prepare_fence", Step::LeaseBusy);
+            }
             Some(Ok(started)) => started,
         };
         // Admitted under an owned gateway, so the pause is over for health as well.
@@ -747,6 +750,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 LedgerEntry::Posted {
                     serial,
                     msg_id,
+                    tool_card_members: open.tool_card_members.clone(),
                     confirmation: None,
                 },
                 None,
@@ -845,8 +849,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> RepostWriter for ChannelWri
         let ledger = self.store.ledger();
         let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
         let (origin, reply) = self.piece_origins(permit.key());
+        let tool_card_members = ledger
+            .latest_piece(permit.key().unit(), permit.key().piece_index())
+            .map(|(_, piece)| piece.tool_card_members.clone())
+            .unwrap_or_default();
         prepared::append_origins(&mut self.store, serial, origin, reply)?;
         let prepared = || LedgerEntry::Prepared {
+            tool_card_members: tool_card_members.clone(),
             notice_origin: None,
             serial,
             unit_key: permit.key().unit().clone(),

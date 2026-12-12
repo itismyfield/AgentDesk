@@ -9,8 +9,8 @@ use crate::services::discord::{
     owner_effect_for_test as effect, owner_held_watch_for_test as held_watch,
 };
 use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
-use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::{self, HerdrTarget};
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding, binding_context};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -40,7 +40,6 @@ enum Case {
     MovedFenced,
     /// The same wait and metadata row under a screen that shows a turn.
     MovedBusy,
-    /// An idle transcript never moves, but the pane still shows its own turn.
     QuietBusy,
 }
 use Case::{Moved, MovedBusy, MovedFenced, MovedRunning};
@@ -164,7 +163,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
         let launch = binding_context::PreparedIncarnation::create(context.clone()).unwrap();
         rig.run_provider(&launch.path, false);
         for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-            let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+            let marker = session_host::session_temp_path(&logical, marker);
             std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, value).unwrap();
         }
@@ -389,7 +388,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             assert_eq!(items.len(), if case == Moved { 2 } else { 1 });
             assert!(retained.is_empty());
             let hold_count = snapshot["readiness_holds"].as_array().map_or(0, Vec::len);
-            assert_eq!(hold_count, usize::from(case == Moved), "{case:?}");
+            assert_eq!(hold_count, 1, "{case:?}");
             if case == Moved {
                 assert_eq!(
                     snapshot["readiness_holds"][0]["members"]
@@ -467,7 +466,7 @@ fn owner_outcome_with_pre_key_hold(cases: &[(Case, u64)], enabled: bool) {
             // Only the `_pg` test's channel checks the actual outbox enqueue.
             let notice_db = (channel == 816_106).then(|| {
                 runtime.block_on(async {
-                    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+                    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
                     let pool = db.connect_and_migrate().await;
                     let namespace = snapshot["namespace"].as_str().unwrap();
                     let first =
@@ -718,7 +717,7 @@ fn held_front_wakes_once_cleared(dialog: Option<&str>, proven: bool) {
     let launch = binding_context::PreparedIncarnation::create(context).unwrap();
     rig.run_provider(&launch.path, false);
     for (marker, value) in [("host_kind", "herdr"), ("spawn_nonce", NONCE)] {
-        let marker = crate::services::tmux_common::session_temp_path(&logical, marker);
+        let marker = session_host::session_temp_path(&logical, marker);
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, value).unwrap();
     }

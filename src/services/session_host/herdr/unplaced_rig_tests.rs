@@ -336,7 +336,7 @@ impl ProcessOs for RigOs {
 /// A channel's row on PG, the stateful server and a host over it.
 struct Rig {
     _root: crate::config::TestRuntimeRootGuard,
-    db: crate::db::auto_queue::test_support::TestPostgresDb,
+    db: crate::db::test_postgres_db::TestPostgresDb,
     pool: PgPool,
     owner: HostedOwner,
     server: Server,
@@ -346,7 +346,7 @@ struct Rig {
 impl Rig {
     async fn new() -> Self {
         let root = crate::config::TestRuntimeRootGuard::new();
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = make_shared_data_for_tests();
         let owner = HostedOwner {

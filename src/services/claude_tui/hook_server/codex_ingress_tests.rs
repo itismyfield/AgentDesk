@@ -2,6 +2,7 @@ use crate::config::TestEnvVarGuard as Guard;
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::claude_tui::hook_server::*;
 use crate::services::codex_tui::{rollout_index, session};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe as dedupe;
 use axum::Router;
 use chrono::Utc;
@@ -63,8 +64,7 @@ impl Harness {
         )
         .unwrap();
         let context = prepared.context;
-        let marker =
-            crate::services::tmux_common::session_temp_path(&context.tmux_session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&context.tmux_session, "spawn_nonce");
         fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &context.execution_nonce).unwrap();
         let local = |payload: &Value| {
@@ -551,9 +551,9 @@ fn codex_marker_failure_retries_the_durable_source_without_a_duplicate_event() {
     let h = Harness::new();
     write(&h.path, &h.header);
     let before = h.snapshot();
-    let path = crate::services::tmux_common::session_temp_path(
+    let path = session_host::session_temp_path(
         &h.context.tmux_session,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     );
     let permissions = fs::metadata(&path).unwrap().permissions();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
@@ -639,9 +639,9 @@ fn codex_restore_after_a_crash_between_source_and_marker_completes_the_hook_sour
     let h = Harness::new();
     let _tmux = dedupe::binding_context::tests::fake_tmux(h.root.path());
     write(&h.path, &h.header);
-    let marker = crate::services::tmux_common::session_temp_path(
+    let marker = session_host::session_temp_path(
         &h.context.tmux_session,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     );
     let permissions = fs::metadata(&marker).unwrap().permissions();
     fs::set_permissions(&marker, fs::Permissions::from_mode(0o400)).unwrap();

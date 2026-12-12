@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import importlib.util
 import copy
+import functools
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,10 +41,24 @@ def empty_counts() -> dict[str, dict[str, int]]:
     return {category: {} for category in ratchet.CATEGORIES}
 
 
+@functools.lru_cache(maxsize=None)
+def scan_baseline_listed_files() -> tuple[dict[str, dict[str, int]], dict[str, int]]:
+    baseline, _payload = ratchet.load_baseline(ROOT / ratchet.BASELINE_PATH)
+    listed = set(ratchet.MANAGED_TMUX_KILL_ALLOWED)
+    for category in ("registry_remove", *ratchet.FENCE_PAIR, *ratchet.WARRANT_PAIR):
+        listed.update(baseline.get(category, {}))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for rel in listed:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, root / rel)
+        return ratchet.scan(root)
+
+
 class SourceContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.actual, cls.registry_subcounts = ratchet.scan(ROOT)
+        cls.actual, cls.registry_subcounts = scan_baseline_listed_files()
         cls.baseline, cls.payload = ratchet.load_baseline(ROOT / ratchet.BASELINE_PATH)
 
     def test_input_executors_have_no_direct_tmux_primitive_calls(self) -> None:
@@ -116,11 +133,11 @@ class SourceContractTests(unittest.TestCase):
         self.assertEqual(ratchet.pairing_errors(self.actual), [])
 
     def test_ci_wiring_runs_scanner(self) -> None:
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn("check_destructive_call_site_ratchet.py --check", wiring)
 
     def test_ci_wiring_checks_baseline_against_head(self) -> None:
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn(
             '"$PYTHON" scripts/check_destructive_call_site_ratchet.py --check\n'
             "git diff --exit-code HEAD -- scripts/destructive_call_site_baseline.json\n",
@@ -177,7 +194,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
     def test_registry_consumers_across_src_require_reviewed_counts(self) -> None:
         for rel in (
             "src/services/discord/probe.rs",
-            "src/services/engine_runtime/probe.rs",
+            "src/services/discord/health/probe.rs",
             "src/services/other.rs",
             "src/domain/probe.rs",
         ):
@@ -201,10 +218,10 @@ class RatchetDiscriminationTests(unittest.TestCase):
                     "state.under_identity_fence(identity).with_terminal_delivery_fence(delivery); }")
             for owner in (
                 "src/services/discord/tmux_watcher_registry.rs",
-                "src/services/engine_runtime/relay_state.rs",
+                "src/services/discord/health/relay_state.rs",
             ):
                 write(root, owner, body)
-            child = "src/services/engine_runtime/relay_state/probe.rs"
+            child = "src/services/discord/health/relay_state/probe.rs"
             write(root, child, body)
             actual, subcounts = ratchet.scan(root)
             for category in ("registry_remove", "identity_fence_bind", "delivery_fence_bind"):
@@ -580,7 +597,7 @@ class RatchetDiscriminationTests(unittest.TestCase):
 
     def test_stale_sweep_consumers_are_inside_the_warrant_pairing_gate(self) -> None:
         rel = "src/services/stale_turn_reconciler.rs"
-        actual, _subcounts = ratchet.scan(ROOT)
+        actual, _subcounts = scan_baseline_listed_files()
         self.assertEqual(actual["structural_candidate_apply"].get(rel), 1)
         self.assertEqual(actual["destructive_warrant_bind"].get(rel), 1)
         production = ratchet.RUST_LEXER._production_text(ROOT / rel)
@@ -673,6 +690,25 @@ fn test_only_turbofish() { std::fs::remove_file::<&Path>(test_path); }
                 result = ratchet.main(["--check"], repo_root=root)
         self.assertEqual(result, 1)
         self.assertIn("fs_unlink: UNLISTED call site", stderr.getvalue())
+
+    def test_whole_test_fixture_source_is_read_once_per_scan(self) -> None:
+        rel = "src/services/session_host/herdr/close_probe_tests.rs"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, rel, 'fn close() { send("pane.close"); }\n')
+            fixture = (root / rel).resolve()
+            original = Path.read_text
+            reads: list[Path] = []
+
+            def counting_read_text(path: Path, *args, **kwargs) -> str:
+                if path.resolve() == fixture:
+                    reads.append(path)
+                return original(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", counting_read_text):
+                actual, _subcounts = ratchet.scan(root)
+        self.assertEqual(actual["host_terminate"], {rel: 1})
+        self.assertEqual(len(reads), 1)
 
     def test_cfg_test_is_included_for_map_wide_categories_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -978,7 +1014,7 @@ class ManagedTmuxKillTests(unittest.TestCase):
                 self.assertIn(f"{self.CATEGORY}: {rel} has 1x", stderr.getvalue())
 
     def test_current_tree_contains_only_the_three_non_managed_calls(self) -> None:
-        actual, subcounts = ratchet.scan(ROOT)
+        actual, _subcounts = scan_baseline_listed_files()
         self.assertEqual(actual[self.CATEGORY], {
             "src/cli/dcserver.rs": 1,
             "src/server/routes/provider_auth_profiles.rs": 2,

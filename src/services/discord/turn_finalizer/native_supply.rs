@@ -1,5 +1,6 @@
 //! Source evidence creates a result; live or restored custody alone grants its cleanup rights.
 use super::*;
+use crate::services::session_host::with_tmux_source_authority;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
     native::{Outcome, Ticket},
@@ -33,7 +34,7 @@ enum Job {
     Boot(
         Box<super::super::native_prepare::RestoredInput>,
         Registry,
-        Option<BootProof>,
+        Option<Box<BootProof>>,
     ),
 }
 #[derive(Clone)]
@@ -88,13 +89,10 @@ impl SourceFence {
     pub(super) fn commit<T>(&self, write: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         #[cfg(any(test, feature = "test-support"))]
         let _root = source_binding::BindingRoot::enter(self.binding_root.as_deref());
-        crate::services::tmux_common::with_tmux_source_authority(
-            &self.origin.logical_session,
-            |_| {
-                check_origin(self.bindings.as_ref(), self.channel, &self.origin)?;
-                write()
-            },
-        )
+        with_tmux_source_authority(&self.origin.logical_session, |_| {
+            check_origin(self.bindings.as_ref(), self.channel, &self.origin)?;
+            write()
+        })
     }
 }
 
@@ -685,7 +683,7 @@ impl Port {
             {
                 proof.refused = kept.refused.clone();
             }
-            Job::Boot(Box::new(input), history, Some(proof))
+            Job::Boot(Box::new(input), history, Some(Box::new(proof)))
         };
         self.pending
             .lock()

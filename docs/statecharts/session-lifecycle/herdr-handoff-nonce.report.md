@@ -216,3 +216,53 @@ After main `d40c06eb47` merged, the model is unchanged: the same-session promoti
 start's record verified earlier, which `Verified = TRUE` already covers, and the recovery still
 covers records without it. The Herdr reboot test now refuses another execution's Retired row at the
 identity check (its pin is verified) instead of the pin check; both rest on the missing end proof.
+## Legacy tmux end proof after a host reboot (#8905)
+
+A `Legacy` row can have no `.host_kind` file even when the tmux probe proves
+the named session ended. The earlier reboot rule required a `tmux` marker,
+so it refused a transcript whose device alone had changed. A proven reboot
+transcript can now use the absent marker together with the `Legacy` row and
+the ended probe. An explicit Herdr marker still requires its own retired row.
+
+`Transcript = "renumbered"` represents the same path, inode, and first-record
+session from a pre-boot binding. Before launching, the resolved transcript
+must match that verified file and still reach O's stored read offset. The
+binding has no recorded birth time or file size.
+
+`ResumeSameTranscript` requires delivery on that transcript from a queued
+request with the legacy end evidence. Both configurations use
+`ResumeLogged = TRUE`, so the last tmux resume nonce matches the binding.
+`IdLegacyRebootBefore` expects a liveness violation. `IdLegacyRebootFixed`
+expects all enabled rules to hold. When the last resume goes unlogged and
+leaves a different nonce, the absent marker cannot prove tmux ownership at
+the earlier nonce check, so that combination remains outside the guarantee.
+
+## A resume whose provider exits before SessionStart (#8521)
+
+`Start = "deadresume"` starts like `killed` (tmux ended, `tmux` marker, renumbered transcript), but
+every resume's provider exits at once ("can't be resumed"). The failed execution h2 rewrites the
+marker, the host kind and the row (Retired h2), and the owner retries the same input.
+
+Before the fix the next judgment has no end proof: the marker names h2, the host kind is `herdr`
+and the Retired row names h2, not the binding's execution. Every retry is refused with
+`handoff transcript identity changed`, and even without that refusal the same session would be
+resumed forever. The fix adds two rules:
+
+- `SuccessorRetired`: a Retired row whose own launch resumed the recorded session proves the
+  binding's execution ended, since that launch was only made after it ended.
+- `Stale`: the next install counts a Retired never-started resume of the same session in the
+  original's resume plan (`resume_remaining`), whether or not the SessionStart wait saw the exit;
+  a started execution in between resets it. When the second such row is observed the launch skips
+  selection and starts fresh, and the channel is told once after the fresh pane is created.
+
+`ResumeOrFresh` asks that the input is eventually delivered, and that a fresh delivery was told.
+
+| Config | Mutant | `ResumeOrFresh` |
+|---|---|---|
+| DeadBefore | neither rule | RED |
+| DeadNoSuccessor | no `SuccessorRetired` | RED |
+| DeadNoFresh | no `Stale` | RED |
+| DeadWaitCount | counts only exits the wait saw | RED |
+| DeadFixed | none | GREEN |
+
+Earlier configs never set `succ` or `deaths`, so their results are unchanged.

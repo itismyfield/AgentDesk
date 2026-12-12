@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from scripts.ci.script_check_registry import CHECKS_DIR, RUNNER, check_files, registry_text
 from tests.test_fast_check_ci_wiring import eval_expression, eval_step_if
 
 
@@ -58,7 +59,6 @@ LIB_BUILD_MARKERS = (
     re.compile(r"\bjust cargo-check\b|\bcargo check\b[^\n]*--all-targets\b"),
 )
 CLIPPY_MARKER = re.compile(r"\bjust lint\b|\bcargo clippy\b")
-CI_SCRIPT_CHECKS = REPO_ROOT / "scripts/ci-script-checks.sh"
 # The shared lib producer replaced these duplicate per-job selection observers.
 REMOVED_OBSERVER_STEPS = ("Observe curated lane selections", "Require observer summary")
 MEM_PROBE = re.compile(r"mem-measure\.sh \S+ --")
@@ -127,7 +127,7 @@ class SwapStepWiring(unittest.TestCase):
         self.assertEqual(["prompts/agentdesk-runtime-guide.md"], ignored_paths)
 
     def test_rust_jobs_route_only_trusted_events_to_self_hosted_runners(self):
-        hosted = ["ubuntu-latest"]
+        hosted = ["ubuntu-24.04"]
         repo = "owner/project"
 
         def build_routes(label):
@@ -162,9 +162,9 @@ class SwapStepWiring(unittest.TestCase):
                 events = {**events, "push": push}
             self.assertEqual(events, expected_events, workflow)
             runners = {"rust_build": build_routes("adk-wsl-rust")}
+            self.assertEqual(jobs["test_non_lib"]["runs-on"], "ubuntu-24.04")
             if is_main:
-                self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-latest")
-                runners["test_non_lib"] = build_routes("adk-wsl-lint")
+                self.assertEqual(jobs["rust_tests"]["runs-on"], "ubuntu-24.04")
             else:
                 worker_routes = {
                     "adk-test": ["self-hosted", "linux", "x64", "adk-test"],
@@ -216,7 +216,7 @@ class SwapStepWiring(unittest.TestCase):
         for workflow in DUAL_RUNNER_WORKFLOWS:
             with self.subTest(workflow=workflow):
                 job = yaml.safe_load((REPO_ROOT / workflow).read_text("utf-8"))["jobs"]["lint"]
-                self.assertEqual(job["runs-on"], "ubuntu-latest")
+                self.assertEqual(job["runs-on"], "ubuntu-24.04")
                 actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION, "taiki-e/install-action@v2"}
                 known_actions = actions | {MOZILLA_SCCACHE_ACTION}
                 hosted_steps = [step for step in job["steps"] if step.get("uses") in known_actions]
@@ -298,7 +298,7 @@ class SwapStepWiring(unittest.TestCase):
         jobs = yaml.safe_load(
             (REPO_ROOT / ".github/workflows/ci-pr.yml").read_text("utf-8")
         )["jobs"]
-        return jobs, CI_SCRIPT_CHECKS.read_text("utf-8")
+        return jobs, registry_text(REPO_ROOT)
 
     def test_observe_steps_report_memory_without_changing_their_pipeline(self) -> None:
         jobs, script = self.observer_inputs()
@@ -322,6 +322,15 @@ class SwapStepWiring(unittest.TestCase):
             "backgrounded": f"{script}{probe} &\n",
         }
         self.assertEqual(memory_observer_problems(jobs, f"{script}{probe}\n"), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / CHECKS_DIR).mkdir(parents=True)
+            (root / RUNNER).write_bytes((REPO_ROOT / RUNNER).read_bytes())
+            for path in check_files(REPO_ROOT):
+                (root / CHECKS_DIR / path.name).write_bytes(path.read_bytes())
+            relaxed = check_files(root)[-1]
+            relaxed.write_text(relaxed.read_text("utf-8").replace("\nfi\n", "\nset +e\nfi\n"))
+            self.assertNotEqual(memory_observer_problems(jobs, registry_text(root)), [])
         for label, mutant in script_mutants.items():
             with self.subTest(script=label):
                 self.assertNotEqual(mutant, script)

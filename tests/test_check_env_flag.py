@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import check_env_flag as guard
+from scripts.ci.script_check_registry import registry_text
 
 
 class EnvFlagGuardTests(unittest.TestCase):
@@ -112,7 +113,7 @@ class EnvFlagGuardTests(unittest.TestCase):
             source.write_text('fn old() { std::env::var("OLD").as_deref() == Ok("1"); }')
             git('add', '.')
             git('commit', '-qm', 'base')
-            ci = (guard.ROOT / 'scripts/ci-script-checks.sh').read_text()
+            ci = registry_text(guard.ROOT)
             registration = re.search(r'if run_check guards "Environment bool single parser"; then\n(.*?)\nfi', ci, re.S)
             self.assertIsNotNone(registration, 'required guards registration missing')
             command = registration[1].splitlines()[0]
