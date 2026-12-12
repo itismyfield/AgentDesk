@@ -230,6 +230,26 @@ mod projection {
         Command(Vec<String>),
         Prompt(Vec<String>),
     }
+    fn vec_bytes<T>(values: &Vec<T>) -> usize {
+        values.capacity() * size_of::<T>()
+    }
+    fn hash_bytes(hashes: &Vec<String>) -> usize {
+        vec_bytes(hashes) + hashes.iter().map(String::capacity).sum::<usize>()
+    }
+    impl Event {
+        fn heap_bytes(&self) -> usize {
+            match self {
+                Self::Enqueue(hashes)
+                | Self::Withdraw(hashes)
+                | Self::Delivered(hashes)
+                | Self::Absorbed(hashes)
+                | Self::Human(hashes)
+                | Self::Command(hashes)
+                | Self::Prompt(hashes) => hash_bytes(hashes),
+                Self::WithdrawAll | Self::Dequeue => 0,
+            }
+        }
+    }
     enum Edge {
         Opened {
             range: (u64, u64),
@@ -250,10 +270,32 @@ mod projection {
         notice_absorption: Option<Box<notice_absorption::Removal>>,
         interrupt: Option<Vec<String>>,
     }
+    impl Fact {
+        fn heap_bytes(&self) -> usize {
+            let edge_ids: usize = self
+                .boundaries
+                .iter()
+                .map(|edge| match edge {
+                    Edge::Opened { native_turn_id, .. } => {
+                        native_turn_id.as_ref().map_or(0, String::capacity)
+                    }
+                    Edge::Closed { .. } => 0,
+                })
+                .sum();
+            self.row.as_ref().map_or(0, String::capacity)
+                + self.event.as_ref().map_or(0, Event::heap_bytes)
+                + vec_bytes(&self.boundaries)
+                + edge_ids
+                + self.receipt.as_ref().map_or(0, |r| hash_bytes(&r.hashes))
+                + self.notice_absorption.as_deref().map_or(0, size_of_val)
+                + self.interrupt.as_ref().map_or(0, hash_bytes)
+        }
+    }
     /// Source-owned input hashes and native ranges, without output bodies or raw JSON records.
     pub struct Projection {
         binding: SourceBinding,
         facts: Vec<Fact>,
+        fact_heap_bytes: usize,
         tracker: TurnTracker,
         state: super::super::TurnState,
         through: u64,
@@ -266,12 +308,20 @@ mod projection {
     impl Projection {
         /// Kept facts and an estimate of their bytes, rows and boundaries included.
         pub fn size(&self) -> (usize, usize) {
-            let heap = self.facts.iter().map(|fact| {
-                fact.row.as_ref().map_or(0, String::len) + size_of_val(fact.boundaries.as_slice())
-            });
+            let source = &self.binding.source;
+            let open_id = match &self.state {
+                super::super::TurnState::Open { native_turn_id } => {
+                    native_turn_id.as_ref().map_or(0, String::capacity)
+                }
+                _ => 0,
+            };
             (
                 self.facts.len(),
-                size_of_val(self.facts.as_slice()) + heap.sum::<usize>(),
+                self.fact_heap_bytes
+                    + vec_bytes(&self.facts)
+                    + source.session_id.capacity()
+                    + source.path.capacity()
+                    + open_id,
             )
         }
         /// Only the existing reopen hash pass can publish an authenticated seed.
@@ -284,6 +334,7 @@ mod projection {
                 projection: Self {
                     binding: binding.clone(),
                     facts: Vec::new(),
+                    fact_heap_bytes: 0,
                     tracker: TurnTracker::starting_at(0),
                     state: super::super::TurnState::Unknown,
                     through: 0,
@@ -527,7 +578,7 @@ mod projection {
                 QueueRecord::Prompt(b) => Event::Prompt(frame_hashes(&b)),
             });
             if event.is_some() || !boundaries.is_empty() {
-                self.facts.push(Fact {
+                let fact = Fact {
                     range,
                     row: value["uuid"].as_str().map(str::to_string),
                     receipt: (!strict)
@@ -541,9 +592,27 @@ mod projection {
                         || crate::services::tui_o::shadow::identity::record_is_compact_summary(
                             &value,
                         ),
-                });
+                };
+                self.fact_heap_bytes += fact.heap_bytes();
+                self.facts.push(fact);
             }
             Ok(())
+        }
+    }
+    #[cfg(test)]
+    mod size_baseline {
+        impl super::Projection {
+            pub(in super::super) fn legacy_bytes(&self) -> usize {
+                size_of_val(self.facts.as_slice())
+                    + self
+                        .facts
+                        .iter()
+                        .map(|fact| {
+                            fact.row.as_ref().map_or(0, String::len)
+                                + size_of_val(fact.boundaries.as_slice())
+                        })
+                        .sum::<usize>()
+            }
         }
     }
     impl PrefixConsumer for Decoder {

@@ -158,6 +158,45 @@ fn native_8148_b2_known_receipt_rejects_the_first_foreign_row() {
     assert_eq!(proof[0].disposition, Disposition::Executed);
 }
 
+#[test]
+fn native_8471_replay_reports_projection_bytes() {
+    use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource};
+
+    let fixtures: [(&str, &[u8]); 2] = [
+        (
+            "claude-2.1.281.jsonl",
+            include_bytes!("../../../../../../tests/fixtures/tui_input/claude-2.1.281.jsonl"),
+        ),
+        (
+            "claude-2.1.283.jsonl",
+            include_bytes!("../../../../../../tests/fixtures/tui_input/claude-2.1.283.jsonl"),
+        ),
+    ];
+    for (fixture, bytes) in fixtures {
+        let mut f = Fixture::new();
+        let prefix = bytes.iter().position(|&byte| byte == b'\n').unwrap() + 1;
+        let first: Value = serde_json::from_slice(&bytes[..prefix]).unwrap();
+        f.binding.source.session_id = first["sessionId"].as_str().unwrap().to_owned();
+        std::fs::write(&f.binding.source.path, bytes).unwrap();
+        let hash = hex::encode(sha2::Sha256::digest(&bytes[..prefix]));
+        let (mut capture, projection) =
+            Projection::reopen(f.binding.clone(), prefix as u64, &hash).unwrap();
+        let mut projection = projection.unwrap();
+        let CaptureOutcome::Batch(batch) = capture.poll(u64::MAX) else {
+            panic!("could not replay {fixture}");
+        };
+        for record in &batch.records {
+            projection.append(record).unwrap();
+        }
+        let size_old = projection.legacy_bytes();
+        let (facts, size_new) = projection.size();
+        eprintln!(
+            "I8471_PROJECTION_BYTES fixture={fixture} facts={facts} size_old={size_old} size_new={size_new}"
+        );
+        assert!(size_new >= size_old);
+    }
+}
+
 impl Fixture {
     fn analysis(&self) -> Analysis {
         let mut facts = InputFacts::open(self.binding.clone()).unwrap();
