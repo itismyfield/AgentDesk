@@ -866,6 +866,7 @@ mod tests {
                 render(
                     Outcome::Completed,
                     Footer {
+                        elapsed_ms: Some(2_000),
                         quota: Some(quota),
                         ..Footer::default()
                     },
