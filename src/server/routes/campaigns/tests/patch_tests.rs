@@ -465,7 +465,7 @@ async fn postgres_campaign_ledger_reads_rows_mixing_null_and_counted_attempts_pg
     let nodes = &read["campaign"]["nodes"];
     assert_eq!(
         (nodes[0].get("attempts"), &nodes[1]["attempts"]),
-        (Some(&Value::Null), &json!(1))
+        (None, &json!(1))
     );
     let mut revision = 1;
     for (node, phase, index, attempts) in [

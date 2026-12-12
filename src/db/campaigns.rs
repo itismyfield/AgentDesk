@@ -119,7 +119,7 @@ pub struct Node {
     pub input: NodeInput,
     pub updated_at: DateTime<Utc>,
     /// Repair legs started: each write that moves `phase` into `repair` adds one.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_closed_from: Option<AutoClosedFrom>,
