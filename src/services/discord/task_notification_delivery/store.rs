@@ -176,20 +176,6 @@ pub(super) async fn begin_card_post(
     }
 }
 
-pub(super) async fn mark_card_post_ambiguous(
-    pool: Option<&PgPool>,
-    claimed: &ClaimedCard,
-    error: &str,
-) -> Result<(), String> {
-    match pool {
-        Some(pool) => mark_failure_pg(pool, claimed, None, "posting", error).await,
-        #[cfg(any(test, feature = "test-support"))]
-        None => mark_failure_memory(claimed, None, MemoryState::Posting, error),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
-    }
-}
-
 pub(super) async fn mark_edited(
     pool: Option<&PgPool>,
     claimed: &ClaimedCard,
