@@ -9,6 +9,7 @@ use super::{AttemptId, AttemptPhase, State};
 pub struct Budget {
     pub passive: usize,
     pub debt: usize,
+    pub bytes: usize,
 }
 
 impl Default for Budget {
@@ -16,6 +17,7 @@ impl Default for Budget {
         Self {
             passive: 1024,
             debt: 256,
+            bytes: 8 << 20,
         }
     }
 }

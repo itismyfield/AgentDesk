@@ -288,6 +288,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
         Budget {
             passive: 0,
             debt: 3,
+            ..Budget::default()
         },
     );
     for ordinal in 1..=3 {
@@ -334,6 +335,7 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
         Budget {
             passive: 1,
             debt: 4,
+            ..Budget::default()
         },
     );
     for input in 1..5 {
@@ -387,6 +389,7 @@ fn provider_error_only_turn_settles_and_frees_the_channel() {
         Budget {
             passive: 0,
             debt: 1,
+            ..Budget::default()
         },
     );
     plan(&mut settlement, "x", 1, 1).unwrap();
@@ -413,6 +416,7 @@ fn operator_release_without_a_live_turn_settles_only_its_attempt() {
         Budget {
             passive: 0,
             debt: 2,
+            ..Budget::default()
         },
     );
     for (key, ordinal) in [("x", 1), ("y", 2)] {
@@ -460,6 +464,7 @@ fn delivered_input_never_settles_twice_after_its_last_attempt_is_compressed() {
         Budget {
             passive: 0,
             debt: 4,
+            ..Budget::default()
         },
     );
     plan(&mut settlement, "a", 42, 1).unwrap();
@@ -493,6 +498,7 @@ fn a_closed_source_outside_the_prefix_refuses_late_binding() {
         Budget {
             passive: 0,
             debt: 8,
+            ..Budget::default()
         },
     );
     for ordinal in 1..=3 {

@@ -50,7 +50,7 @@ impl Drop for Slot {
 type Worker = JoinHandle<Result<FlushStatus, String>>;
 
 pub struct ChannelStore {
-    root: PathBuf,
+    root: OwnedRuntimeRoot,
     namespace: String,
     settlement: ChannelSettlement,
     flight: Option<(u64, Worker)>,
@@ -70,9 +70,8 @@ impl ChannelStore {
         if namespace.is_empty() || !named {
             return Err(StoreError::InvalidNamespace);
         }
-        let root = root.path().to_path_buf();
-        let path = (root.join("runtime/native-settlement").join(namespace))
-            .join(format!("{channel}.json"));
+        let dir = root.path().join("runtime/native-settlement");
+        let path = dir.join(namespace).join(format!("{channel}.json"));
         let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
         if !open.insert(path.clone()) {
             return Err(StoreError::PredecessorLive);
@@ -80,8 +79,11 @@ impl ChannelStore {
         drop(open);
         let slot = Slot(path);
         let settlement = load(&slot.0, namespace, channel, budget)?;
+        let bytes = encode(namespace, channel, settlement.epoch, &settlement.committed)
+            .map_err(StoreError::PublishFailed)?;
+        confirmed(write(root.path(), &slot.0, &bytes))?;
         Ok(Self {
-            root,
+            root: root.clone(),
             namespace: namespace.into(),
             settlement,
             flight: None,
@@ -94,6 +96,7 @@ impl ChannelStore {
     }
 
     pub fn apply(&mut self, epoch: u64, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
+        let admission = matches!(event, SettlementEvent::Plan { .. });
         let Some(revision) = (self.settlement)
             .apply(epoch, event)
             .map_err(StoreError::Refused)?
@@ -109,36 +112,38 @@ impl ChannelStore {
             ),
             None => Err("candidate missing".into()),
         };
-        let (root, path) = (self.root.clone(), self.slot.0.clone());
-        let spawned = encoded.and_then(|bytes| publish(root, path, bytes));
-        match spawned {
-            Ok(worker) => {
-                self.flight = Some((revision, worker));
-                Ok(Some(revision))
+        let (root, path) = (self.root.path().to_path_buf(), self.slot.0.clone());
+        let refused = match encoded {
+            Ok(bytes) if admission && bytes.len() > self.settlement.budget.bytes => {
+                StoreError::Refused(Refusal::AdmissionHeld)
             }
-            Err(error) => {
-                self.settlement.commit_failed(revision);
-                Err(StoreError::PublishFailed(error))
-            }
-        }
+            Ok(bytes) => match publish(root, path, bytes) {
+                Ok(worker) => {
+                    self.flight = Some((revision, worker));
+                    return Ok(Some(revision));
+                }
+                Err(error) => StoreError::PublishFailed(error),
+            },
+            Err(error) => StoreError::PublishFailed(error),
+        };
+        self.settlement.commit_failed(revision);
+        Err(refused)
     }
 
     pub fn wait_commit(&mut self) -> Result<Option<u64>, StoreError> {
         let Some((revision, worker)) = self.flight.take() else {
             return Ok(None);
         };
-        match worker.join() {
-            Ok(Ok(FlushStatus::SyncFailed { error, .. })) => Err(StoreError::Unconfirmed(error)),
-            Ok(Ok(_)) => {
-                self.settlement.commit_ack(revision);
-                Ok(Some(revision))
-            }
-            Ok(Err(error)) => {
-                self.settlement.commit_failed(revision);
-                Err(StoreError::PublishFailed(error))
-            }
-            Err(_) => Err(StoreError::Unconfirmed("store worker panicked".into())),
-        }
+        let Ok(written) = worker.join() else {
+            return Err(StoreError::Unconfirmed("store worker panicked".into()));
+        };
+        let result = confirmed(written);
+        match &result {
+            Ok(()) => self.settlement.commit_ack(revision),
+            Err(StoreError::PublishFailed(_)) => self.settlement.commit_failed(revision),
+            Err(_) => false,
+        };
+        result.map(|()| Some(revision))
     }
 }
 
@@ -153,11 +158,21 @@ impl Drop for ChannelStore {
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
     std::thread::Builder::new()
         .name("native-settlement-io".into())
-        .spawn(move || {
-            let context = AtomicWriteContext::new("native-settlement").durable_root(&root);
-            critical_publish_status(&path, &bytes, context)
-        })
+        .spawn(move || write(&root, &path, &bytes))
         .map_err(|error| error.to_string())
+}
+
+fn write(root: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
+    let context = AtomicWriteContext::new("native-settlement").durable_root(root);
+    critical_publish_status(path, bytes, context)
+}
+
+fn confirmed(written: Result<FlushStatus, String>) -> Result<(), StoreError> {
+    match written {
+        Ok(FlushStatus::SyncFailed { error, .. }) => Err(StoreError::Unconfirmed(error)),
+        Ok(_) => Ok(()),
+        Err(error) => Err(StoreError::PublishFailed(error)),
+    }
 }
 
 fn digest(state: &State) -> Result<String, String> {

@@ -6,8 +6,10 @@
    After (After = TRUE): each channel's ChannelSettlement owns its own commit and effect work,
    one uncommitted candidate per channel, and NotSent/Abandoned siblings leave the rival set.
    A channel in Stuck can stall forever inside its publish/fsync or inside its DB write.
-   StoreSpec (P3a): a channel store's I/O worker renames candidates; Before unlinks the store
-   before joining that worker, After opens a successor only after the join; one crash. *)
+   StoreSpec (P3a): a channel store's I/O worker renames candidates, and a rename may stay
+   visible without a confirmed flush. Before unlinks the store before joining that worker and
+   reopens from the visible file at its epoch + 1; After opens a successor only after the join
+   and publishes the new epoch durably before it accepts an event; one crash. *)
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -36,11 +38,14 @@ VARIABLES
     epoch,        \* epoch of the newest owner
     rev,          \* committed revision in the owner's memory
     flights,      \* candidates a worker renames: [rev, epoch]
-    disk,         \* the channel file: [rev, epoch]
-    high,         \* the highest revision and epoch ever renamed onto the file
+    disk,         \* the visible channel file: [rev, epoch]
+    durable,      \* the channel file a crash keeps: [rev, epoch]
+    high,         \* the highest revision and epoch ever durable
+    used,         \* epochs handed to owners so far
+    reused,       \* an owner got an epoch an earlier owner had
     crashed       \* the one process crash happened
 
-storeVars == <<open, epoch, rev, flights, disk, high, crashed>>
+storeVars == <<open, epoch, rev, flights, disk, durable, high, used, reused, crashed>>
 
 oldVars == <<writing, commit, follow, ioStalled, clear, unknown, finQ, active, cleanup,
              dbStalled, sibling, receipt, notice>>
@@ -83,7 +88,10 @@ TypeOK ==
     /\ rev \in [Channels -> 0..MaxRev]
     /\ flights \in [Channels -> SUBSET Snap]
     /\ disk \in [Channels -> Snap]
+    /\ durable \in [Channels -> Snap]
     /\ high \in [Channels -> Snap]
+    /\ used \in [Channels -> SUBSET (1..MaxEpoch)]
+    /\ reused \in [Channels -> BOOLEAN]
     /\ crashed \in BOOLEAN
 
 Init ==
@@ -105,7 +113,10 @@ Init ==
     /\ rev = [c \in Channels |-> 0]
     /\ flights = [c \in Channels |-> {}]
     /\ disk = [c \in Channels |-> [rev |-> 0, epoch |-> 1]]
+    /\ durable = [c \in Channels |-> [rev |-> 0, epoch |-> 1]]
     /\ high = [c \in Channels |-> [rev |-> 0, epoch |-> 1]]
+    /\ used = [c \in Channels |-> {1}]
+    /\ reused = [c \in Channels |-> FALSE]
     /\ crashed = FALSE
 
 HistoryOnly == UNCHANGED <<clear, unknown, finQ, active, cleanup, dbStalled, sibling, receipt, notice,
@@ -241,46 +252,65 @@ Issue(c) ==
     /\ \A f \in flights[c] : f.epoch # epoch[c]
     /\ rev[c] < MaxRev
     /\ flights' = [flights EXCEPT ![c] = @ \cup {[rev |-> rev[c] + 1, epoch |-> epoch[c]]}]
-    /\ UNCHANGED <<open, epoch, rev, disk, high, crashed>> /\ StoreOnly
+    /\ UNCHANGED <<open, epoch, rev, disk, durable, high, used, reused, crashed>> /\ StoreOnly
+
+Raise(c, f) == [high EXCEPT ![c] = [rev |-> Max(@.rev, f.rev), epoch |-> Max(@.epoch, f.epoch)]]
 
 Rename(c, f) ==
     /\ f \in flights[c]
     /\ flights' = [flights EXCEPT ![c] = @ \ {f}]
     /\ disk' = [disk EXCEPT ![c] = f]
-    /\ high' = [high EXCEPT ![c] = [rev |-> Max(@.rev, f.rev), epoch |-> Max(@.epoch, f.epoch)]]
+    /\ durable' = [durable EXCEPT ![c] = f]
+    /\ high' = Raise(c, f)
     /\ rev' = IF open[c] /\ f.epoch = epoch[c] THEN [rev EXCEPT ![c] = f.rev] ELSE rev
-    /\ UNCHANGED <<open, epoch, crashed>> /\ StoreOnly
+    /\ UNCHANGED <<open, epoch, used, reused, crashed>> /\ StoreOnly
+
+SyncFail(c, f) ==
+    /\ f \in flights[c]
+    /\ flights' = [flights EXCEPT ![c] = @ \ {f}]
+    /\ disk' = [disk EXCEPT ![c] = f]
+    /\ UNCHANGED <<open, epoch, rev, durable, high, used, reused, crashed>> /\ StoreOnly
 
 FailRename(c, f) ==
     /\ f \in flights[c]
     /\ flights' = [flights EXCEPT ![c] = @ \ {f}]
-    /\ UNCHANGED <<open, epoch, rev, disk, high, crashed>> /\ StoreOnly
+    /\ UNCHANGED <<open, epoch, rev, disk, durable, high, used, reused, crashed>> /\ StoreOnly
 
 Close(c) ==
     /\ open[c]
     /\ After => flights[c] = {}
     /\ open' = [open EXCEPT ![c] = FALSE]
-    /\ UNCHANGED <<epoch, rev, flights, disk, high, crashed>> /\ StoreOnly
+    /\ UNCHANGED <<epoch, rev, flights, disk, durable, high, used, reused, crashed>> /\ StoreOnly
 
 Reopen(c) ==
     /\ ~open[c]
-    /\ epoch[c] < MaxEpoch
-    /\ open' = [open EXCEPT ![c] = TRUE]
-    /\ epoch' = [epoch EXCEPT ![c] = @ + 1]
-    /\ rev' = [rev EXCEPT ![c] = disk[c].rev]
-    /\ UNCHANGED <<flights, disk, high, crashed>> /\ StoreOnly
+    /\ disk[c].epoch < MaxEpoch
+    /\ LET next == disk[c].epoch + 1
+           now == [rev |-> disk[c].rev, epoch |-> next]
+       IN /\ open' = [open EXCEPT ![c] = TRUE]
+          /\ epoch' = [epoch EXCEPT ![c] = next]
+          /\ rev' = [rev EXCEPT ![c] = disk[c].rev]
+          /\ reused' = [reused EXCEPT ![c] = @ \/ next \in used[c]]
+          /\ used' = [used EXCEPT ![c] = @ \cup {next}]
+          /\ IF After
+                THEN /\ disk' = [disk EXCEPT ![c] = now]
+                     /\ durable' = [durable EXCEPT ![c] = now]
+                     /\ high' = Raise(c, now)
+                ELSE UNCHANGED <<disk, durable, high>>
+    /\ UNCHANGED <<flights, crashed>> /\ StoreOnly
 
 Crash ==
     /\ ~crashed
     /\ crashed' = TRUE
     /\ open' = [c \in Channels |-> FALSE]
     /\ flights' = [c \in Channels |-> {}]
-    /\ UNCHANGED <<epoch, rev, disk, high>> /\ StoreOnly
+    /\ disk' = durable
+    /\ UNCHANGED <<epoch, rev, durable, high, used, reused>> /\ StoreOnly
 
 StoreNext ==
     \/ \E c \in Channels :
           \/ Issue(c) \/ Close(c) \/ Reopen(c)
-          \/ \E f \in flights[c] : Rename(c, f) \/ FailRename(c, f)
+          \/ \E f \in flights[c] : Rename(c, f) \/ SyncFail(c, f) \/ FailRename(c, f)
     \/ Crash
 
 StoreSpec == Init /\ [][StoreNext]_vars
@@ -311,9 +341,13 @@ IndependentChannelEventuallySettles ==
     \A c \in Free :
         /\ (commit[c] = "Want") ~> (commit[c] = "Durable")
         /\ (cleanup[c] = "Queued") ~> (cleanup[c] = "Done")
-DurableRevisionNeverRegresses == \A c \in Channels : disk[c].rev = high[c].rev
+DurableRevisionNeverRegresses == \A c \in Channels : durable[c].rev = high[c].rev
 
-NoOldEpochMutation == \A c \in Channels : disk[c].epoch = high[c].epoch
+NoOldEpochMutation == \A c \in Channels : durable[c].epoch = high[c].epoch
+
+NoEpochReuse == \A c \in Channels : ~reused[c]
+
+CommittedIsDurable == \A c \in Channels : open[c] => rev[c] <= durable[c].rev
 
 NoSuccessorOpenBeforePriorWorkerJoined ==
     \A c \in Channels : open[c] => \A f \in flights[c] : f.epoch = epoch[c]

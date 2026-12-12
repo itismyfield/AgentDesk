@@ -34,12 +34,16 @@ independent of `c1` and also runs `/clear`.
 | `DurableRevisionNeverRegresses` | invariant (`StoreSpec`) | The channel file always holds the highest revision ever renamed onto it, across a crash and a successor store. |
 | `NoOldEpochMutation` | invariant (`StoreSpec`) | No candidate of an older owner epoch is renamed over a newer owner's file. |
 | `NoSuccessorOpenBeforePriorWorkerJoined` | invariant (`StoreSpec`) | An open store never has a predecessor's candidate still in flight. |
+| `NoEpochReuse` | invariant (`StoreSpec`) | No owner gets an epoch an earlier owner of the channel had, even when that owner never committed. |
+| `CommittedIsDurable` | invariant (`StoreSpec`) | An open owner's committed revision is never ahead of the file a crash keeps. |
 
 `StoreSpec` (P3a) checks the channel store alone: `Issue` hands one candidate to the I/O worker,
-`Rename`/`FailRename` publish or lose it, `Close` drops the store, `Reopen` opens a successor at
-the file's revision with the next epoch, and `Crash` (once) closes every store and loses the
-unrenamed candidates. Before, `Close` unlinks the store without joining its worker
-(`registry_purge.rs` in-memory unlink); After, `Close` waits for the worker to join.
+`Rename` publishes it durably, `SyncFail` leaves it visible without a confirmed flush,
+`FailRename` loses it, `Close` drops the store, `Reopen` opens a successor at the visible file's
+revision with the file's epoch + 1, and `Crash` (once) closes every store, loses the unrenamed
+candidates and the unflushed rename. Before, `Close` unlinks the store without joining its worker
+(`registry_purge.rs` in-memory unlink) and `Reopen` only reads; After, `Close` waits for the
+worker to join and `Reopen` republishes the file with its new epoch and a confirmed flush first.
 
 ## Results (TLC 1.7.4, `scripts/ci/statecharts_tlc.py`)
 
@@ -62,8 +66,10 @@ After: 14,151 states, 3,720 distinct.
 | `DurableRevisionNeverRegresses` | RED | GREEN |
 | `NoOldEpochMutation` | RED | GREEN |
 | `NoSuccessorOpenBeforePriorWorkerJoined` | RED | GREEN |
+| `NoEpochReuse` | RED | GREEN |
+| `CommittedIsDurable` | RED | GREEN |
 
-StoreAfter: 8,210 states, 2,677 distinct.
+StoreAfter: 10,997 states, 2,725 distinct.
 
 ## Counterexamples
 
@@ -78,6 +84,11 @@ StoreAfter: 8,210 states, 2,677 distinct.
 - Late rename: the store of `c` issues candidate 1 and `Close` unlinks it while the worker still
   holds the candidate. The successor reopens at revision 0 with epoch 2, renames its own
   revisions 1 and 2, and then the old worker renames its revision 1 over them.
+- Epoch reuse: a store opens at epoch 2 and closes without a commit; the next `Reopen` reads the
+  same file and gets epoch 2 again, so an event of the first owner passes the epoch check.
+- Unconfirmed promotion: revision 1 is renamed but its flush fails (`SyncFail`); the store
+  closes and `Reopen` takes the visible revision 1 as committed while the durable file is still
+  revision 0.
 
 ## Code mapping
 
@@ -91,7 +102,9 @@ After: `src/services/turn_orchestrator/native_settlement.rs` is not wired into t
 | one fixed result | tests `control_and_result_race_fixes_one_outcome`, `duplicate_receipt_has_one_owner_and_commits_once` |
 | `Issue` / `Rename` / `FailRename` | `ChannelStore::apply` hands the format 4 envelope to one `native-settlement-io` thread; `wait_commit` acks or drops the candidate |
 | `Close` waits for the join | `Drop for ChannelStore` joins the worker before its `Slot` leaves the open set |
-| `Reopen` | `ChannelStore::open` refuses `PredecessorLive`, loads the file, takes epoch + 1 |
+| `Reopen` | `ChannelStore::open` refuses `PredecessorLive`, loads the file, takes epoch + 1 and republishes it; a failed or unconfirmed republish refuses the open |
+| `SyncFail` | `critical_publish_status` returns `FlushStatus::SyncFailed`; `wait_commit` keeps the candidate pending |
+| P1 regressions | tests `a_reopen_without_a_commit_never_reuses_the_previous_epoch`, `an_unconfirmed_rename_is_not_committed_by_a_reopen`, `the_store_keeps_the_singleton_root_until_its_worker_joined`, `an_admission_over_the_byte_budget_is_held_and_debt_still_settles` |
 | `Crash` | tests `a_crash_before_rename_reopens_at_the_last_durable_revision`, `a_successor_opens_only_after_the_late_rename_of_its_predecessor_joined` |
 
 | Model (Before) | Code (at the Before SHA) |
