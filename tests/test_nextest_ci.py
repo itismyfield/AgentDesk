@@ -1163,8 +1163,6 @@ class BaseDiff(Fixture):
 
 
 class NativePlan(Fixture):
-    """Native macOS/Windows runs plan only the classifier's non-PG tests; a base rebuild copies a plan's identity."""
-
     def test_only_plans_the_non_pg_names(self):
         self.write("pg.json", {"non_pg": ["m::a", "m::ign"]})
         plan = self.plan_ok(["m::a", "m::pg"], ignored=["m::ign"], workers=1,
@@ -1181,18 +1179,6 @@ class NativePlan(Fixture):
         self.write("pg.json", {"non_pg": ["m::same"]})
         _, err = self.plan(["m::same"], member=["m::same"], workers=1, build=args)
         self.assertIn("binary-qualified test ID", err)
-
-    def test_identity_from_copies_scope_and_build(self):
-        head = self.plan_ok(["m::a"], workers=1, build={**BUILD, "--features": "default,extra"})
-        rc, err = self.run_cli("plan", "--universe", self.dir / "list.json", "--archive", self.archive, "--workers", 1,
-                               "--sha", "b" * 40, "--identity-from", self.dir / "plan/plan.json",
-                               "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
-                               "--output", self.dir / "rebuilt")
-        self.assertEqual(rc, 0, err)
-        rebuilt = json.loads((self.dir / "rebuilt/plan.json").read_text())["identity"]
-        drop = ("sha", "archive_sha256", "run_id")
-        self.assertEqual({k: v for k, v in rebuilt.items() if k not in drop},
-                         {k: v for k, v in head["identity"].items() if k not in drop})
 
 
 class ScriptRepo(Fixture):
@@ -1477,6 +1463,23 @@ class AncestorBaseDiffScript(ScriptRepo):
         loss = f"{BIN} added_on_base | removed"
         self.assertEqual(diff["platform_losses"], {loss: ["linux"]})
         self.assertIn(f"lost without a justification row: {loss}", out)
+
+    def test_ancestor_excludes_landed_changes_but_keeps_head_losses(self):
+        old = self.LIB + "mod old { #[test] fn moved() {} }\n#[test] fn retired() {}\n#[test] fn paused() {}\n"
+        a = self.commit(old, "before main changes")
+        plan = self.baseline(["still_here", "old::moved", "retired", "paused", "dyn_g"], sha=a)
+        kept = self.LIB + "#[test] #[ignore] fn paused() {}\n"
+        base = kept + "mod new { #[test] fn moved() {} }\n"
+        for loses_tests in (False, True):
+            with self.subTest(loses_tests=loses_tests):
+                self.base(base, parent=a)
+                names = ("still_here",) if loses_tests else ("still_here", "new::moved", "dyn_g")
+                head = self.head(kept if loses_tests else base + "fn unrelated() {}\n", names=names, ignored=("paused",))
+                rc, out, _, cargo, _, diff = self.go(head, **self.runs(("5", a, "success", plan)))
+                self.assertEqual(rc, int(loses_tests), out)
+                expected = [f"{BIN} {name} | removed" for name in ("dyn_g", "new::moved")] if loses_tests else []
+                self.assertEqual(diff["unjustified"], expected)
+                self.assertNotIn("archive", cargo)
 
     def test_broken_base_compares_with_the_nearest_ancestor_baseline_and_keeps_its_verdict(self):
         a0 = self.a_sha

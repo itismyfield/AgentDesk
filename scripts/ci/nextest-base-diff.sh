@@ -99,6 +99,10 @@ for sha in $ancestors; do
   fetch_main_baseline "$sha" || continue
   echo "::warning title=nextest ancestor baseline::comparing with $sha, $distance first-parent commits below $base_sha"
   echo "nextest comparison baseline: ancestor $sha ($distance first-parent commits below $base_sha); tests $base_sha has and the head lacks are also checked from the sources" >>"$summary"
+  if [ -z "$missing" ]; then
+    git worktree add --detach "$work/ancestor-src" "$sha" >/dev/null
+    diff_args+=(--ancestor-root "$work/ancestor-src")
+  fi
   phase="diff"
   status=0
   ci base-diff --baseline "$work/main/plan.json" --baseline-sha "$sha" "${diff_args[@]}" || status=$?
