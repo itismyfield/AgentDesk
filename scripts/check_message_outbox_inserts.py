@@ -32,6 +32,8 @@ def audit(root: Path) -> list[str]:
         if relative in CANONICAL or relative in TEST_ONLY_PATHS:
             continue
         text = path.read_text(encoding="utf-8")
+        if "outbox" not in text.lower():
+            continue
         matches = list(INSERT.finditer(text))
         if relative == TEST_FIXTURE_PATH:
             fixture_matches = [
