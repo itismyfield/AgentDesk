@@ -390,15 +390,16 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let current = gate.current() == expected && owned_now(gate);
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
-    let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
+    let local = || {
+        if settled_prefix(log, channel)? != judged {
+            return Err(format!("the binding log moved past seq {judged}"));
+        }
+        Ok(io.local_custody(channel, provider)? != Custody::Free)
+    };
     let recheck = |pinned: &adoption::Snapshot| pinned.recheck(&*legacy, log, channel);
     let settled = || {
         let sources = pinned.as_ref().map(recheck).transpose()?;
-        let floor = settled_prefix(log, channel)?;
-        let moved = || format!("the binding log moved past seq {judged}");
-        (floor == judged)
-            .then(|| (sources.unwrap_or_default(), floor))
-            .ok_or_else(moved)
+        Ok((sources.unwrap_or_default(), judged))
     };
     let activate =
         || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
@@ -410,8 +411,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         release(candidate, &io.alarms(), channel, &detail);
         return Ok(false);
     }
-    let changed = || Err("gateway ownership changed".into());
-    created.flatten().unwrap_or_else(changed)?;
+    created.flatten().ok_or("gateway ownership changed")??;
     if let Some(pinned) = pinned {
         pinned.log_skipped(channel);
     }
