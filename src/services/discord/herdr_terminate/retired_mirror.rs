@@ -40,20 +40,14 @@ pub(super) async fn evict(held: &RetiredExclusion) {
 }
 
 fn prove(pin: &SourceRef, channel: u64, binding: Option<&TuiRuntimeBinding>) -> Option<()> {
-    let source = binding.map(|b| {
-        (
-            b.runtime_kind,
-            b.session_id.as_deref(),
-            b.output_path.as_str(),
-        )
-    });
-    let bound = match (pin.provider.as_str(), source) {
-        ("codex" | "claude", None) | ("codex", Some((CodexTui, None, ""))) => None,
-        ("claude", Some((ClaudeTui, Some(id), path)))
-        | ("codex", Some((CodexTui, Some(id), path)))
-            if !id.trim().is_empty() && !path.trim().is_empty() =>
-        {
-            Some((id, Path::new(path)))
+    let provider = pin.provider.as_str();
+    let bound = match binding.map(|b| (provider, b.runtime_kind, b)) {
+        None => None,
+        Some(("codex", CodexTui, b)) if b.session_id.is_none() && b.output_path.is_empty() => None,
+        Some(("claude", ClaudeTui, b) | ("codex", CodexTui, b)) => {
+            let id = b.session_id.as_deref().filter(|s| !s.trim().is_empty())?;
+            (!b.output_path.trim().is_empty()).then_some(())?;
+            Some((id, Path::new(&b.output_path)))
         }
         _ => return None,
     };
