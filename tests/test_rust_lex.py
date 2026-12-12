@@ -11,6 +11,7 @@ from unittest import mock
 # Load rust_lex module
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import generate_inventory_docs
+import rust_lex
 from generate_inventory_docs import scan_balanced
 from rust_lex import StripState, cfg_item_end, strip_line
 import audit_maintainability.common as audit_common
@@ -74,6 +75,32 @@ class CfgItemEndTests(unittest.TestCase):
 
 class RustLexStripperTests(unittest.TestCase):
     """Test rust_lex.StripState and strip_line() stripper behavior."""
+
+    def test_blank_segments_substitutes_only_requested_runs_once(self):
+        source = 'let x = "a\nb"; /* c\nd */ f(); // e\n'
+        comments_removed = 'let x = "a\nb";     \n     f();     \n'
+        code = 'let x =   \n  ;     \n     f();     \n'
+        comments = ["/* c\n", "d */", "// e\n"]
+        literals = ['"a\n', 'b"']
+        comment_only = {rust_lex.COMMENT}
+        both = {rust_lex.COMMENT, rust_lex.LITERAL}
+        newlines = [i for i, char in enumerate(source) if char == "\n"]
+        for kinds, expected, runs in (
+            ((comment_only,), (comments_removed,), comments),
+            ((both, comment_only), (code, comments_removed), literals + comments),
+        ):
+            with (
+                self.subTest(kinds=kinds),
+                mock.patch.object(rust_lex, "re", wraps=rust_lex.re) as regex,
+                mock.patch.object(rust_lex, "_NON_NEWLINE", wraps=rust_lex._NON_NEWLINE) as pattern,
+            ):
+                views = rust_lex.blank_segments(source, *kinds)
+                self.assertEqual(views, expected)
+                for view in views:
+                    self.assertEqual(len(view), len(source))
+                    self.assertEqual([i for i, char in enumerate(view) if char == "\n"], newlines)
+                calls = regex.sub.call_args_list + pattern.sub.call_args_list
+                self.assertCountEqual([call.args[-1] for call in calls], runs)
 
     def test_strip_line_with_state(self):
         """StripState and strip_line should export correctly."""
