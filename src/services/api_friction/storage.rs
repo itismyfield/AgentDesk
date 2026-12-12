@@ -245,34 +245,17 @@ async fn persist_event_rows_pg(
     Ok(())
 }
 
-fn build_fingerprint(endpoint: &str, friction_type: &str) -> String {
-    let endpoint = endpoint
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() {
-                ch.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
+fn normalize_fingerprint_part(value: &str) -> String {
+    value
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
         .filter(|segment| !segment.is_empty())
         .collect::<Vec<_>>()
-        .join("-");
-    let friction_type = friction_type
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() {
-                ch.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>()
-        .split('-')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
+        .join("-")
+        .to_ascii_lowercase()
+}
+
+pub(super) fn build_fingerprint(endpoint: &str, friction_type: &str) -> String {
+    let endpoint = normalize_fingerprint_part(endpoint);
+    let friction_type = normalize_fingerprint_part(friction_type);
     format!("{endpoint}::{friction_type}")
 }
