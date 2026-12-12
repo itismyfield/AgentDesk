@@ -14,8 +14,9 @@ fn intake_owner_wait_lock_uses_shared_primitive() {
     for (name, nonblocking) in [("worker_status.rs", 1), ("pre_accept_sweep.rs", 0)] {
         let text = production_text(&std::fs::read_to_string(root.join(name)).expect(name));
         assert!(!text.contains("pg_advisory_xact_lock"), "{name}");
-        assert_eq!(text.matches("channel_custody_lock::lock(").count(), 1, "{name}");
-        assert_eq!(text.matches("pg_try_advisory_xact_lock").count(), nonblocking, "{name}");
+        let shared = text.matches("channel_custody_lock::lock(").count();
+        let tries = text.matches("pg_try_advisory_xact_lock").count();
+        assert_eq!((shared, tries), (1, nonblocking), "{name}");
     }
 }
 
