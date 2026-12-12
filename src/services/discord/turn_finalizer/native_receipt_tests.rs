@@ -531,7 +531,7 @@ async fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_op
         writeln!(transcript, "{row}").unwrap();
     }
 
-    let message = channel.get() + 2;
+    let message = channel.get() + 3;
     let body = "새 턴 입력";
     let key = json!({"identity":{"primary":message,"sources":[{"message_id":message,"queued_generation":1}]},
         "attempt":{"nonce":format!("attempt-{message}"),"provider":"claude","target":target("incarnation-1"),
@@ -583,6 +583,14 @@ async fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_op
         .native_settlement(&namespace, &next.ticket)
         .unwrap();
     let cancel_token = shared.mailbox(channel).snapshot().await.cancel_token;
+    let checks: Vec<u64> = shared
+        .turn_view_reconciler
+        .ops()
+        .iter()
+        .filter(|op| op.add && op.emoji == '✅')
+        .map(|op| op.target.message_id.get())
+        .collect();
+    control_next_head(shared.mailbox(channel), channel.get(), runtime.path()).await;
     pool.close().await;
     db.drop().await;
     let old_outcome = old_settled
@@ -599,5 +607,6 @@ async fn an_old_receipt_beside_a_not_sent_sibling_does_not_hold_the_next_turn_op
     assert_eq!(outcome.disposition, Disposition::Executed);
     assert!(settled.cleanup_complete);
     assert!(cancel_token.is_none());
+    assert_eq!(checks, [message]);
     assert!(events.try_recv().unwrap().queue_is_eligible());
 }
