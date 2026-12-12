@@ -41,15 +41,15 @@ mod session_owner;
 pub use session_owner::{SessionOwnerResolution, resolve_session_owner};
 
 pub use super::intake_routing_config::{
-    EffectiveIntakeRoutingConfig, effective_intake_routing_config, intake_routing_status_json,
+    EffectiveIntakeRoutingConfig, IntakeRoutingMode, effective_intake_routing_config,
+    intake_routing_status_json,
 };
 
 mod model;
 mod placement;
 pub use model::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis,
-    IntakeRoutingMode, ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner,
-    TransientIntake,
+    ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner, TransientIntake,
 };
 use model::{apply_observe_mode, build_payload_for_insert, open_route_precheck, required_block};
 use placement::route_by_preference;
@@ -573,7 +573,7 @@ async fn route_to_instance(
         );
     }
 
-    if matches!(ctx.mode, IntakeRoutingMode::Observe) {
+    if ctx.mode.is_observe() {
         let outcome = match observe_target_kind {
             ObserveTargetKind::LiveForeignOwner => {
                 ObservedIntakeOutcome::WouldForwardLiveForeignOwner {

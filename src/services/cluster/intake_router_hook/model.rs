@@ -1,16 +1,7 @@
 //! Placement inputs and outcomes; transport and ownership remain in the routing hook.
+use super::IntakeRoutingMode;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
-
-enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum IntakeRoutingMode {
-        Disabled => "disabled",
-        Observe => "observe",
-        Enforce => "enforce",
-    }
-    pub fn as_str(self) -> &'static str
-);
 
 /// Evidence used to choose the execution node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +217,7 @@ pub(super) fn apply_observe_mode(
     mode: IntakeRoutingMode,
     decision: IntakeRouterDecision,
 ) -> IntakeRouterDecision {
-    if !matches!(mode, IntakeRoutingMode::Observe) {
+    if !mode.is_observe() {
         return decision;
     }
 
