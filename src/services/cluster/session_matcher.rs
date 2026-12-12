@@ -418,9 +418,6 @@ pub fn match_session_detailed(
     })
 }
 
-/// Reverse function: given (channel_id, provider), produce the expected tmux
-/// session name.
-///
 /// `agent_id` is not used by the current naming convention — sessions are
 /// identified by `(provider, channel_id)`. It is accepted as a parameter for
 /// forward-compatibility (and for symmetry with [`MatchedChannel`]); callers
