@@ -248,7 +248,21 @@ class StatechartIndexReportTest(unittest.TestCase):
         env = {"GITHUB_EVENT_NAME": "pull_request", "GFP_HEAD_SHA": second, "GITHUB_SHA": head,
                "TEST_LANE_BASELINE_REF": "HEAD^1", "GITHUB_REPOSITORY": "owner/repo"}
         output = self.root / "result"
-        statechart_index_report.report(self.root, output, env)
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            statechart_index_report.report(self.root, output, env)
+        batches = []
+        for call in run.call_args_list:
+            command = call.args[0]
+            if "show" in command:
+                self.assertNotIn("docs/statecharts/index.d/", " ".join(command))
+            if "cat-file" in command:
+                self.assertIn("--batch", command)
+                batches.append(call.kwargs["input"].splitlines())
+        self.assertCountEqual(batches, [
+            self.git("ls-tree", "-r", "--format=%(objectname)", sha,
+                     "--", "docs/statecharts/index.d").stdout.encode().splitlines()
+            for sha in (head, self.base)
+        ])
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertEqual((manifest["base"], manifest["head"]), (self.base, head))
         self.assertNotEqual(manifest["base"], self.first)
