@@ -997,9 +997,7 @@ async fn headless_placeholder_cleanup_edit_inherits_the_w17_census_site() {
         recording::client(&mock),
     ));
     driver.gateway = Arc::new(HeadlessGateway);
-    let (ctx, mut state) = driver.parts();
-    state.terminal_full_replay_cleanup_msg_ids.clear();
-    state.last_edit_text = "partial answer\n\n⠙ Processing...".into();
+    let (ctx, state) = driver.parts_after_streaming("partial answer\n\n⠙ Processing...");
     let output = tokio::time::timeout(DRIVER_TIMEOUT, run_terminal_outcome_delivery(ctx, state))
         .await
         .expect("headless terminal delivery must settle");

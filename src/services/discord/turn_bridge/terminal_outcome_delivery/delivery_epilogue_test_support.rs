@@ -679,6 +679,16 @@ impl TerminalDeliveryDriver {
         }
         (ctx, state)
     }
+
+    pub fn parts_after_streaming(
+        &self,
+        last_edit_text: &str,
+    ) -> (TerminalOutcomeDeliveryContext, TerminalOutcomeDeliveryState) {
+        let (ctx, mut state) = self.parts();
+        state.terminal_full_replay_cleanup_msg_ids.clear();
+        state.last_edit_text = last_edit_text.to_owned();
+        (ctx, state)
+    }
 }
 
 impl TerminalOutcomeDeliveryOutput {
