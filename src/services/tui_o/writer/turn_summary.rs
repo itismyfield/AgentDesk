@@ -351,6 +351,7 @@ impl TurnSummaryRun {
             snapshot.model_between(turn.started.zip(ended))
         };
         vec![Derived::Piece(PieceWork {
+            tool_card_members: Vec::new(),
             output_origin: None,
             unit_key: key,
             index: 0,
