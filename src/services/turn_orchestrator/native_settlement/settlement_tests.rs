@@ -757,12 +757,13 @@ mod store {
         };
         commit(&mut old, planned("a", 1)).unwrap();
         commit(&mut old, planned("b", 2)).unwrap();
+        commit(&mut old, planned("small", 3)).unwrap();
         commit(&mut old, on("a", Command::BindSource(wide))).unwrap();
         commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
         drop(old);
 
         let budget = Budget {
-            debt: 1,
+            debt: 2,
             ..Budget::default()
         };
         let mut store = open(&root, budget).unwrap();
@@ -770,6 +771,9 @@ mod store {
         assert_eq!(frozen["sources"].as_array().unwrap().len(), 1);
         let bytes = || std::fs::metadata(&file).unwrap().len();
         assert!(bytes() < 12 << 20);
+        commit(&mut store, on("small", Command::MarkNotSent)).unwrap();
+        drop(store);
+        let mut store = open(&root, budget).unwrap();
         let row = Receipt {
             source: src.clone(),
             ..receipt(1, 20)
@@ -788,7 +792,7 @@ mod store {
             Provenance::Attempt(id("a"))
         );
         assert_eq!(
-            commit(&mut store, planned("new", 3)),
+            commit(&mut store, planned("new", 4)),
             Err(StoreError::Refused(Refusal::AdmissionHeld))
         );
         for command in [executed(20), Command::AckCleanup, Command::Retire] {
@@ -806,7 +810,66 @@ mod store {
             Provenance::BelowFloor
         );
         assert_eq!(phase(&store, "b"), Some("Planned"));
-        commit(&mut store, planned("new", 3)).unwrap();
+        commit(&mut store, planned("new", 4)).unwrap();
+    }
+
+    #[test]
+    fn migration_drain_binds_unbound_keyed_only_to_a_frozen_source_and_ordinal() {
+        let (_dir, root, file) = owned_root();
+        let mut old = open(&root, Budget::default()).unwrap();
+        let mut frozen = handle(1);
+        frozen.source.path = "s".repeat(16 << 10);
+        commit(&mut old, planned("seed", 1)).unwrap();
+        commit(&mut old, on("seed", Command::BindSource(frozen.clone()))).unwrap();
+        commit(&mut old, on("seed", Command::MarkNotSent)).unwrap();
+        commit(&mut old, planned("a", 2)).unwrap();
+        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
+        drop(old);
+
+        let budget = Budget {
+            debt: 0,
+            ..Budget::default()
+        };
+        let mut store = open(&root, budget).unwrap();
+        let initial = drain(&file);
+        assert!(initial.is_object());
+        for invalid in [
+            handle(1),
+            SourceHandle {
+                ordinal: 2,
+                ..frozen.clone()
+            },
+        ] {
+            assert_eq!(
+                commit(&mut store, on("a", Command::BindSource(invalid))),
+                Err(StoreError::Refused(Refusal::AdmissionHeld))
+            );
+        }
+        let row = Receipt {
+            source: frozen.source.clone(),
+            ..receipt(1, 20)
+        };
+        for command in [
+            Command::BindSource(frozen),
+            Command::RecordReceipt(row.clone()),
+            executed(20),
+        ] {
+            commit(&mut store, on("a", command)).unwrap();
+        }
+        drop(store);
+
+        let store = open(&root, budget).unwrap();
+        assert_eq!(drain(&file), initial);
+        assert_eq!(
+            store
+                .settlement()
+                .provenance(&row.source, row.kind, row.row),
+            Provenance::Attempt(id("a"))
+        );
+        assert_eq!(
+            outcome(store.settlement(), "a").unwrap().disposition,
+            Disposition::Executed
+        );
     }
 
     #[test]
