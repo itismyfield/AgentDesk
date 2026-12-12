@@ -24,28 +24,8 @@ Examples:
 | `research-gm` | gemini   | `AgentDesk-gemini-research-gm`     |
 | `sandbox-qw`  | qwen     | `AgentDesk-qwen-sandbox-qw`        |
 
-The CLI is the source of truth — never hard-code these names in scripts.
-
-```sh
-# Suffix is recognized — provider is inferred.
-agentdesk show session-name --channel dev-cdx
-# → AgentDesk-codex-dev-cdx
-
-# No registered suffix — pass --provider explicitly.
-agentdesk show session-name --channel my-channel --provider claude
-# → AgentDesk-claude-my-channel
-
-# Numeric Discord ids work too, but always need --provider.
-agentdesk show session-name --channel 1234567890 --provider codex
-# → AgentDesk-codex-1234567890
-```
-
-The CLI deliberately resolves the provider from the arguments alone — it
-never reads the live agent-bindings table. Operator output must be
-reproducible from the command line; discovery / supervisor code that
-genuinely needs the binding directory should call
-`expected_session_name_for` from `services::cluster::session_matcher`
-directly.
+The binding directory computes these names with
+`services::cluster::session_matcher::expected_session_name_for`.
 
 ## Convention details
 
@@ -157,25 +137,6 @@ version drift: vendoring `codex-1.2.0` or replacing the shim with
 `codex_release` continues to match without code changes, because the registry
 remains the single source of truth.
 
-## Operator playbook: pre-create a matching session
-
-```sh
-# 1. Ask AgentDesk for the canonical name.
-NAME="$(agentdesk show session-name --channel <channel-id> --provider codex)"
-
-# 2. Create the tmux session yourself.
-tmux new -s "$NAME"
-
-# 3. Inside the session, start the provider you declared.
-codex
-```
-
-Once the upcoming `SessionDiscovery` loop (E2) ships, AgentDesk will enumerate
-tmux sessions, run them through `SessionMatcher::match_session`, and attach a
-watcher automatically — no extra "adopt this session" command. The same path
-covers AgentDesk-launched sessions, monitor-pattern-triggered turns, and
-operator-typed prompts.
-
 ## What this contract does **not** promise
 
 - It does not prevent name collisions for adversarial / malformed channel ids.
@@ -186,10 +147,7 @@ operator-typed prompts.
   `runtime_root/runtime/sessions/agentdesk-<runtime>-<host>-<session>.jsonl`;
   `expected_rollout_path_for(session_name)` is the canonical helper. The path
   is session-scoped, not provider-scoped.
-- It does not commit to a stable session name across major refactors. If/when
-  a nonce is introduced (e.g. to support multiple AgentDesk instances on the
-  same host), the CLI subcommand will continue to be the operator-facing
-  source of truth — pin to `agentdesk show session-name`, not to the format.
+- It does not commit to a stable session name across major refactors.
 
 ## Cross-references
 
@@ -198,6 +156,5 @@ operator-typed prompts.
   (`src/services/provider.rs`).
 - Reverse parser: `parse_provider_and_channel_from_tmux_name`
   (`src/services/provider.rs`).
-- CLI: `agentdesk show session-name --channel <id> [--provider <kind>]`.
 - Epic: #2285. This document: E1 (#2343). Follow-ups: E2 discovery, E3
   registry + watcher supervisor, E4 relay refactor.

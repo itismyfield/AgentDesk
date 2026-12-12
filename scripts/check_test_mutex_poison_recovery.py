@@ -423,6 +423,8 @@ def discover_inventory(repo_root: Path, files: list[Path]) -> dict[str, list[str
     inventory: dict[str, list[str]] = {}
     for path in files:
         raw = path.read_text("utf-8", errors="replace")
+        if "Mutex" not in raw:
+            continue
         text = _mask_non_code(raw, _lex_rust_tokens(raw))
         rel = str(path.relative_to(repo_root))
         for match in STATIC_UNIT_MUTEX.finditer(text):
@@ -439,6 +441,8 @@ def discover_inventory(repo_root: Path, files: list[Path]) -> dict[str, list[str
 
 def scan_file(repo_root: Path, path: Path, names: frozenset[str]) -> list[Violation]:
     raw = path.read_text("utf-8", errors="replace")
+    if "lock" not in raw:
+        return []
     tokens = _lex_rust_tokens(raw)
     text = _mask_non_code(raw, tokens)
     rel = str(path.relative_to(repo_root))

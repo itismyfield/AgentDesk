@@ -1808,7 +1808,7 @@ jobs:
             git worktree remove "$worktree"
           fi
           git worktree add --detach "$worktree" "$PR_HEAD_SHA"
-          trap 'git worktree remove "$worktree"' EXIT
+          trap 'git worktree remove --force "$worktree"' EXIT
           python3 scripts/landing/regen_after_merge.py --check --pr-head \
             --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff
