@@ -106,13 +106,7 @@ async fn decision_route_dispute_scope_mismatch_close<R>(
             }
             (Some(_), None) => {
                 // Already guarded above; defensive only.
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": "no pending review-decision dispatch for this card",
-                        "card_id": body.card_id,
-                    })),
-                );
+                return super::no_pending_review_decision(&body.card_id);
             }
         };
 
