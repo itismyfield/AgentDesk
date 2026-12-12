@@ -210,19 +210,20 @@ class StatechartIndexReportTest(unittest.TestCase):
         self.charts = self.root / "docs/statecharts"
         self.fragments = self.charts / "index.d"
         self.fragments.mkdir(parents=True)
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
-        (self.charts / "README.md").write_bytes(PREFIX + SUFFIX)
-        report = self.charts / "area/report.md"
-        report.parent.mkdir()
-        report.write_text("# Report\n")
-        self.fragment("alpha")
-        self.base = self.commit("start")
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.git("init", "-q", "-b", "main")
+            (self.charts / "README.md").write_bytes(PREFIX + SUFFIX)
+            report = self.charts / "area/report.md"
+            report.parent.mkdir()
+            report.write_text("# Report\n")
+            self.fragment("alpha")
+            self.base = self.commit("start")
+        self.setup_git = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
 
     def git(self, *args, check=True):
-        return subprocess.run(["git", "-C", str(self.root), *args], text=True,
-                              capture_output=True, check=check, timeout=30)
+        return subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+            text=True, capture_output=True, check=check, timeout=30)
 
     def fragment(self, key, row=ROW):
         (self.fragments / f"{key}.md").write_bytes(f"key: {key}\n".encode() + row)
@@ -233,6 +234,8 @@ class StatechartIndexReportTest(unittest.TestCase):
         return self.git("rev-parse", "HEAD").stdout.strip()
 
     def test_pr_merge_of_independent_rows_uses_merge_base_and_keeps_manual_edits(self):
+        self.assertLessEqual(len(self.setup_git), 4)
+        self.assertFalse(any("config" in command for command in self.setup_git))
         self.git("branch", "other")
         self.fragment("beta")
         self.first = self.commit("first row")
