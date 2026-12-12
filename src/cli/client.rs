@@ -504,25 +504,8 @@ pub fn cmd_status(json: bool) -> Result<(), String> {
         .get("sessions")
         .and_then(Value::as_array)
         .ok_or_else(|| "invalid /api/dispatched-sessions response".to_string())?;
-    let total_sessions = sessions_list.len();
-    let working_sessions = sessions_list
-        .iter()
-        .filter(|session| {
-            matches!(
-                session.get("status").and_then(Value::as_str),
-                Some("turn_active" | "awaiting_bg" | "working")
-            )
-        })
-        .count();
-    let active_dispatch_sessions = sessions_list
-        .iter()
-        .filter(|session| {
-            !session
-                .get("active_dispatch_id")
-                .unwrap_or(&Value::Null)
-                .is_null()
-        })
-        .count();
+    let (total_sessions, working_sessions, active_dispatch_sessions) =
+        super::json_output::session_tallies(sessions_list);
     let queue_entries = queue
         .get("entries")
         .and_then(Value::as_array)
