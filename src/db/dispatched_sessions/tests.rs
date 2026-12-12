@@ -159,8 +159,16 @@ async fn entry_state(pool: &PgPool, entry_id: &str) -> (String, Option<String>, 
 async fn session_listing_from_row_preserves_modes_and_joins_pg() {
     let (database, pool) = setup().await;
     let (card, dispatch) = seed_origin(&pool, "listing").await;
-    let (run, entry) =
-        seed_owner(&pool, "listing", &card, &dispatch, "active", "dispatched", true).await;
+    let (run, entry) = seed_owner(
+        &pool,
+        "listing",
+        &card,
+        &dispatch,
+        "active",
+        "dispatched",
+        true,
+    )
+    .await;
     let (_, stopped) = seed_origin(&pool, "stopped").await;
     sqlx::query(
         "INSERT INTO sessions (id, session_key, agent_id, status, active_dispatch_id, tokens)
