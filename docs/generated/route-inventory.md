@@ -171,9 +171,9 @@
 | `POST` | `/api/memory/forget` | `memory_api::memory_forget` | `src/server/routes/memory_api.rs:200` | `src/server/routes/domains/agents.rs:50` |
 | `POST` | `/api/memory/recall` | `memory_api::memory_recall` | `src/server/routes/memory_api.rs:94` | `src/server/routes/domains/agents.rs:48` |
 | `POST` | `/api/memory/remember` | `memory_api::memory_remember` | `src/server/routes/memory_api.rs:117` | `src/server/routes/domains/agents.rs:49` |
-| `GET` | `/api/message-outbox/failed` | `message_outbox::list_failed` | `src/server/routes/message_outbox.rs:201` | `src/server/routes/domains/ops.rs:27` |
-| `POST` | `/api/message-outbox/failed/redrive` | `message_outbox::redrive_failed` | `src/server/routes/message_outbox.rs:236` | `src/server/routes/domains/ops.rs:32` |
-| `POST` | `/api/message-outbox/monitor-alerts` | `message_outbox::enqueue_monitor_alert` | `src/server/routes/message_outbox.rs:144` | `src/server/routes/domains/ops.rs:28` |
+| `GET` | `/api/message-outbox/failed` | `message_outbox::list_failed` | `src/server/routes/message_outbox.rs:195` | `src/server/routes/domains/ops.rs:27` |
+| `POST` | `/api/message-outbox/failed/redrive` | `message_outbox::redrive_failed` | `src/server/routes/message_outbox.rs:220` | `src/server/routes/domains/ops.rs:32` |
+| `POST` | `/api/message-outbox/monitor-alerts` | `message_outbox::enqueue_monitor_alert` | `src/server/routes/message_outbox.rs:148` | `src/server/routes/domains/ops.rs:28` |
 | `GET` | `/api/messages` | `messages::list_messages` | `src/server/routes/messages.rs:47` | `src/server/routes/domains/ops.rs:150` |
 | `POST` | `/api/messages` | `messages::create_message` | `src/server/routes/messages.rs:57` | `src/server/routes/domains/ops.rs:150` |
 | `GET` | `/api/onboarding/channels` | `onboarding::channels` | `src/server/routes/onboarding.rs:33` | `src/server/routes/domains/onboarding.rs:24` |
