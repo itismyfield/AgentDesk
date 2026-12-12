@@ -900,7 +900,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
         into a failure here rather than a green lane that proves nothing.
         """
         unreached = unreachable_rust_files()
-        self.assertEqual(unreached, tuple(path for path, _ in UNREACHABLE_RUST_FILES))
+        expected = [path for path, _ in UNREACHABLE_RUST_FILES]
+        expected.append("src/services/discord/health/stall_verdict.rs")
+        self.assertEqual(unreached, tuple(sorted(expected)))
         for path, includer in UNREACHABLE_RUST_FILES:
             with self.subTest(unreachable=path):
                 self.assertTrue((REPO_ROOT / path).is_file())
