@@ -235,13 +235,25 @@ sync does not complete a `deploy_check` node when its issue closes.
 `GET /campaigns` adds `stale`, computed on every read and never written back,
 like `issue_drift`. `stale.nodes` maps campaign id to the non-finished nodes of
 active campaigns with `reasons`: `overdue` (past `due_at`), `wait_satisfied`
-(blocked while its `node` wait is completed or its `time` wait has passed;
-`issue`, `deploy`, `decision` and `human` are not judged yet and surface only
-through `due_at`) and `blocked_without_wait` (blocked without `wait` or `due_at`,
-from documents written before the fields existed). Each entry carries `node_id`,
-`issue_url`, `status`, `phase`, `due_at`, `wait` and `reasons`. `view=digest`
-omits `stale`. `GET /campaigns/{id}` returns that campaign's node entries as
-`stale`.
+(blocked while its `node` wait is completed, its `time` wait has passed, or its
+`issue` wait names an issue missing from a complete open-issue list that
+github-sync read after the node was last written; `deploy`, `decision` and
+`human` are not judged yet and surface only through `due_at`) and
+`blocked_without_wait` (blocked without `wait` or `due_at`, from documents
+written before the fields existed). Each entry carries `node_id`, `issue_url`,
+`status`, `phase`, `due_at`, `wait` and `reasons`.
+
+Each github-sync cycle also reads up to 1000 open issues per repo into
+`github_open_issues` and records the read time in `kv_meta` under
+`github_sync.open_issues_refreshed_at:<owner/repo>`. A read that fails or returns
+the full 1000 changes neither the list nor the time.
+`stale.open_issues_without_node` lists the open issues of repos that active
+campaign nodes link to which no unfinished node of any active campaign links;
+`finished_nodes` names the completed or skipped nodes that do. It is computed
+over all active campaigns regardless of `limit`/`offset`.
+`stale.open_issues_refreshed_at` maps each of those repos to its last complete
+read. `view=digest` omits `stale`. `GET /campaigns/{id}` returns that
+campaign's node entries as `stale`.
 
 Ready nodes that cannot be queued are listed in `waiting` with a reason:
 `no_issue_card`, `no_assigned_agent`, `previous_attempt_stopped` (its last queue

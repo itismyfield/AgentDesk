@@ -1095,6 +1095,11 @@
       "path": "migrations/postgres/0227_routine_command_runner.sql",
       "sha256": "2d7d671e3ca2a06d6a37f4297070b406858a66da466056f2bb72b315d13e619b",
       "version": 227
+    },
+    {
+      "path": "migrations/postgres/0228_github_open_issues.sql",
+      "sha256": "bed059f43e19754d3bfbfffa9257d5582f1c4c8e1b256e6a6506dcde7628deba",
+      "version": 228
     }
   ],
   "version": 1
