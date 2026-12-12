@@ -5,6 +5,8 @@ use anyhow::Result;
 use serde_json::json;
 use sqlx::{PgPool, Row};
 
+use crate::db::cluster::task_semaphores;
+
 pub(super) async fn restore_auto_queue_mainline_after_review_skip_on_pg(
     pool: &PgPool,
     card_id: &str,
@@ -75,7 +77,7 @@ pub(super) async fn restore_auto_queue_mainline_after_review_skip_on_pg(
     .map_err(db("cancel skipped review dispatches"))?;
     // The cancelled row stays, so its semaphore slots are freed here rather than by cascade.
     for dispatch_id in &cancelled {
-        crate::db::dispatch_semaphores::release_dispatch_semaphores_on_pg_tx(&mut tx, dispatch_id)
+        task_semaphores::release_dispatch_semaphores_on_pg_tx(&mut tx, dispatch_id)
             .await
             .map_err(db("release skipped review semaphores"))?;
     }
@@ -112,7 +114,7 @@ pub(super) async fn restore_auto_queue_mainline_after_review_skip_on_pg(
 mod semaphore_pg_tests {
     use super::restore_auto_queue_mainline_after_review_skip_on_pg;
     use crate::config::ClusterSemaphoreConfig;
-    use crate::db::dispatch_semaphores::try_acquire_dispatch_semaphores_on_pg_tx;
+    use crate::db::cluster::task_semaphores::try_acquire_dispatch_semaphores_on_pg_tx;
     use crate::db::test_postgres_db::TestPostgresDb;
     use serde_json::json;
     use sqlx::PgPool;

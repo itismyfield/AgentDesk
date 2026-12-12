@@ -5,6 +5,7 @@ use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 
 use crate::config::{ClusterConfig, ClusterSemaphoreConfig};
+use crate::db::cluster::task_semaphores;
 use crate::services::cluster::{capability_routing, node_registry};
 
 const DEFAULT_TASK_DISPATCH_CLAIM_TTL_SECS: i64 = 10 * 60;
@@ -81,7 +82,7 @@ async fn claim_task_dispatches_with_cluster_config(
         .begin()
         .await
         .map_err(|error| format!("claim task dispatches begin tx: {error}"))?;
-    crate::db::dispatch_semaphores::reclaim_expired_dispatch_semaphores_on_pg_tx(&mut tx)
+    task_semaphores::reclaim_expired_dispatch_semaphores_on_pg_tx(&mut tx)
         .await
         .map_err(|error| format!("reclaim expired task dispatch semaphores: {error}"))?;
     let rows = sqlx::query(
@@ -191,7 +192,7 @@ async fn claim_task_dispatches_with_cluster_config(
                 continue;
             }
 
-            let acquire = crate::db::dispatch_semaphores::try_acquire_dispatch_semaphores_on_pg_tx(
+            let acquire = task_semaphores::try_acquire_dispatch_semaphores_on_pg_tx(
                 &mut tx,
                 &id,
                 &claim_owner,
@@ -270,9 +271,7 @@ async fn semaphore_aware_route_candidates_on_pg_tx(
 ) -> Result<Vec<capability_routing::CapabilityRouteCandidate>, String> {
     let mut candidates =
         capability_routing::select_capability_route(worker_nodes, required_capabilities);
-    if crate::db::dispatch_semaphores::required_semaphore_names(Some(required_capabilities))
-        .is_empty()
-    {
+    if task_semaphores::required_semaphore_names(Some(required_capabilities)).is_empty() {
         return Ok(candidates);
     }
 
@@ -285,7 +284,7 @@ async fn semaphore_aware_route_candidates_on_pg_tx(
                 .push("candidate is missing instance_id".to_string());
             continue;
         };
-        let reasons = crate::db::dispatch_semaphores::semaphore_unavailable_reasons_on_pg_tx(
+        let reasons = task_semaphores::semaphore_unavailable_reasons_on_pg_tx(
             tx,
             Some(required_capabilities),
             semaphore_configs,
