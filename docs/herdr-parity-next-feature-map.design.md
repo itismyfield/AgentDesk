@@ -74,7 +74,7 @@
 11개 ID 및 부속 행, 양쪽 동작, 판정, 담당, 근거가 표에 있어야 한다. `다름` 행은 담당 이슈를, `불가피` 행은 구체 사유와 사용자 확인 상태를 요구한다. 11-13 승인된 인사말 순서 외에는 승인 완료로 올릴 근거를 추가로 확인한다. 기존 명령의 기능을 표에 추가하는 데 새 운영 명령·스위치는 필요 없다.
 
 - RED는 현재 재생성된 기능 지도에서 호스트 열과 차이가 있는 세부 행을 찾을 수 없거나, fixture의 미등록 ID·호스트 한쪽 누락·다름에 담당 이슈 누락·불가피 사유/승인 상태 누락이 유효하게 처리되는 경우다.
-- GREEN은 동일 기능 ID와 scope의 한 생성 표에 양쪽 동작과 판정이 나타나고, 위 누락 fixture 모두 검사 오류를 받는 경우다. 기존 applicable/required 조합, coverage, scenario qualifier가 그대로인지 검증한다. 생성물은 `python3 scripts/generate_user_feature_map.py --write --base-ref origin/main`에서 기록하고 `--check`와 CI의 User feature map generation contract(`scripts/ci-script-checks.sh:596,605`)로 검사한다.
+- GREEN은 동일 기능 ID와 scope의 한 생성 표에 양쪽 동작과 판정이 나타나고, 위 누락 fixture 모두 검사 오류를 받는 경우다. 기존 applicable/required 조합, coverage, scenario qualifier가 그대로인지 검증한다. 생성물은 `python3 scripts/generate_user_feature_map.py --write --base-ref origin/main`에서 기록하고 `--check`와 CI의 User feature map generation contract(`scripts/ci/checks.d/0540-user-feature-map-generation-contract.sh`)로 검사한다.
 - 원인 제거 뮤턴트는 필수 host 열 검사나 render join을 제거하고 대응 시험이 RED임을 확인한 뒤 복원 SHA를 대조한다. 이 레그에서 실행할 검사는 현행 coverage 선언 검사와 문서 행 대조다. E-50/E-51의 4/23은 명세 연결 숫자다. 양쪽 실행은 #8120에서 별도로 head·실행 수·assertion·실제 host의 증거를 모은다.
 - 행 4 상태 차트는 **해당 없음(관측 계약과 문서 생성만 바뀌어 세션 전이가 없음)**이다.
 - M의 생성 계약은 지금 착수할 수 있다. 현재 판정의 기준은 위 SHA다. 구현 조각별 증거가 확인되면 최종 판정을 갱신한다. 생성 표는 일반 중지, 걸린 턴 해제, 수동 lease 해제를 각각 표시한다. 현재 generator·정본·검사 입력 목록으로 추산한 변경은 prod 1개(`scripts/generate_user_feature_map.py`)와 그 시험, 수기 YAML/생성물이다. 원시 순 코드 증가는 +60~120줄(검사/정규화 +30~55, 렌더 +25~50, 배선 +5~15)로 예상하며 공통 보고서의 실측 보정을 적용한다. #7583 실행 코드와 파일 공유가 없다.

@@ -70,14 +70,28 @@ witness는 `instance_id`, `head`, `applied_env`, `features`, `host`, `execution_
 credential은 stdin만 받는다. 운영 credential을 복사하지 않는다. 공급자가 준비된
 시험 비밀을 pipe로 보내도록 연결하며 값은 argv·env·manifest·receipt에 넣지 않는다.
 
+시험 봇 토큰 출처는 1Password 금고 `AgentDesk`의 아래 항목이다.
+
+| credential 이름 | 1Password 항목 |
+|---|---|
+| `claude_bot_token` | `Test-ClaudeCode` |
+| `codex_bot_token` | `Test-Codex` |
+| `announce_bot_token` | `Test-Announce` |
+| `notify_bot_token` | `Test-Notify` |
+| `antigravity_bot_token`(agy 프로필) | `Test-Antigravity` |
+
+필드 라벨은 한글('자격 증명')이지만 CLI가 한글 라벨을 거부하므로 필드 ID `credential`로 읽는다.
+값은 화면·로그·인자·파일에 남기지 않고 stdin 파이프로만 넘긴다.
+
 ```sh
-scripts/dev-instance.sh credential --instance <uuid> --name claude_bot_token < /secure/test-input
+agent-op read "op://AgentDesk/Test-Codex/credential" | scripts/dev-instance.sh credential --instance <uuid> --name codex_bot_token
 scripts/dev-instance.sh validate --instance <uuid> --require-credentials
 ```
 
 허용 파일명은 `claude_bot_token`, `codex_bot_token`, `driver_bot_token`,
-`announce_bot_token`, `notify_bot_token`이다. live admission은 claude·codex·announce·notify
-네 credential을 요구한다. driver_bot_token은 기존 선언 검증용이다.
+`announce_bot_token`, `notify_bot_token`이다. live admission과 `validate --require-credentials`는
+claude·codex·announce·notify 네 credential(agy 프로필은 antigravity·announce·notify 세 개)을
+서로 다른 값으로 요구한다. driver_bot_token은 이 집합에 들지 않는다.
 PATH 첫 디렉터리의 레인 바이너리 `agentdesk dev-instance credential-write`가 stdin을
 받아 기존 Rust `write_secret_file`의 공유 정책·저장 코어로 쓴다. 디렉터리0700/
 파일0600·fsync 및 fresh leaf를 적용하며 Python 직접 쓰기 fallback은 없다.
@@ -94,15 +108,16 @@ HOME/provider 인증, tmux/Herdr socket, launchd label, 공유 Memento 접근 �
 
 macOS의 `prepare --claude-login`은 지금 활성 개인 로그인(슬롯 2·3)을 그대로 쓴다.
 Linux에는 Keychain이 없으므로 `--claude-login`이 인스턴스 밖 시험 전용 디렉터리
-`$HOME/.adk/dev/claude-login/slot-<N>`(`--claude-slot 2|3`, 기본 2)을 `CLAUDE_CONFIG_DIR`과
-`test-claude` 인증 프로필 home으로 연결한다. 운영 `~/.claude`·`~/.claude-swap-backup`은
+`$HOME/.adk/dev/claude-login/slot-<N>`(`--claude-slot 2|3`, 기본 2)을 자격 저장소
+(`CLAUDE_SECURESTORAGE_CONFIG_DIR`)로만 연결한다. `CLAUDE_CONFIG_DIR`과 `test-claude` 인증 프로필
+home은 macOS와 같이 인스턴스의 `home/.adk/profiles/claude/test-claude`이고, prepare가 그곳에
+onboarding·작업 폴더 신뢰·권한 생략 확인을 미리 기록한다. 슬롯에는 아무것도 쓰지 않는다. 운영 `~/.claude`·`~/.claude-swap-backup`은
 읽거나 복사하지 않는다. prepare·up·Gateway admission은 슬롯 디렉터리(0700, 소유)와
 `.credentials.json`(0600 이하, 소유, 단일 링크, 비어 있지 않음)의 메타데이터만 확인하며
 파일 내용은 열지 않는다.
 
 로그인이 없으면 prepare가 exit 4로 `{"status":"BLOCKED","login":[...]}`를 출력한다.
-아래처럼 슬롯마다 한 번 시험 계정으로 로그인한다. 권한 생략 확인을 이 실행에서 수락하면
-슬롯 `settings.json`에 남아 시험 세션의 시작 확인이 자동 처리된다.
+아래처럼 슬롯마다 한 번 시험 계정으로 로그인한다.
 
 ```sh
 install -d -m 700 "$HOME/.adk/dev/claude-login/slot-2"
@@ -171,7 +186,7 @@ prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을
 
 깨끗한 worktree의 HEAD와 PATH 첫 디렉터리의 레인 바이너리 SHA256을 지정한다.
 resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `herdr_bin`의 안전한 절대경로와
-`startup_timeout`, `stop_grace`, `max_aux=2`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
+`startup_timeout`, `stop_grace`, `max_aux=3`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
 wall 상한은 600초, stop grace 상한은 30초이며 resources의 grace와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.
@@ -193,14 +208,20 @@ scripts/dev-instance.sh down --instance <uuid>
 lease를 잡은 뒤 `runtime/agentdesk`에 소유 `0755` 사본을 만들고 SHA256을 다시 대조해
 그 사본으로 검증·실행한다. 원본 권한은 바꾸지 않으며 `0755` 산출물은 그대로 실행한다.
 
-`up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·Herdr만 실행한다.
+`up`은 foreground에서 Gateway 하나와 keeper가 소유한 PG·Herdr·tmux server만 실행한다.
+인스턴스 PATH에 tmux가 있으면(Gateway가 쓰는 것과 같은 tmux) keeper는 `runtime/tmux/socket`의
+foreground tmux server(`tmux -D`)를 띄워 소유를 확인하고,
+닫을 때 server를 멈춘 뒤 그 아래 pane 프로세스가 모두 끝나기를 기다린다.
+Claude 로그인이 선언된 인스턴스는 `--resources` 없이 기동하지 않는다.
 완료 시 `STOPPED`, 기한 초과 시 `TIMEOUT`, 회수 불확실 시 `HOLD`를 반환한다.
 `runtime/instance-run.json`의 verified/live_ready는 현재 실행의 검증 결과다.
 Discord identity와 Driver는 공통 `DiscordBot (https://github.com/itismyfield/AgentDesk, 0.1)`
 User-Agent를 사용한다.
 
-`down`은 살아 있는 keeper에 기존 nonce/socket을 대조한 종료 요청을 보내고 원래
-핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
+`down`은 살아 있는 keeper에 먼저 `witness`를 요청해 최신 socket 기록을 받는다.
+keeper는 자기 tmux server 아래 프로세스가 만든 `tmp/cc-socks/<pid>.sock`과 주인 pid가 이미 끝난
+남은 소켓만 그 기록에 올리고, 닫을 때 server 아래 프로세스가 끝난 뒤 남은 그 소켓을 지운다.
+그다음 기존 nonce/socket을 대조한 종료 요청을 보내고 원래 핸들의 회수를 기다린다. supervisor가 죽은 기록 PID는 기존 root/cwd 검사로만 회수한다.
 자식 종료·keeper 종료·pool lease 해제를 확인한 뒤 credential을 포함한 canonical
 `$HOME/.adk/dev/instances/<uuid>` 하나를 삭제하고 `REMOVED`를 반환한다.
 root 밖 경로, release 경로, 임의 symlink, hardlink 및 소유하지 않은 특수 파일을 거절한다.
@@ -214,10 +235,10 @@ down은 링크 자체만 unlink한다.
 시험 PG 서버 상한은 runtime pool + `max(ceil(max(pool_max,1)×3/2),2)` warmup pool +
 설정된 Discord bot 수의 전용 advisory 연결 + 활성 hub/auto cluster lease + reserve로 계산한다.
 현재 프로필은 4 + 6 + 2 + 1 + 1 = 14다. runtime/warmup의 동시 보유와 pool 밖
-advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1`, `max_aux=2` 계약은 유지한다.
+advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1`, `max_aux=3` 계약은 유지한다.
 Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확인한다.
 
 기동은 clean HEAD 일치를 계속 요구한다. down은 저장된 선언을 검증하되 worktree의
 HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
-두 자원 종류(PG·Herdr), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
+자원 종류(PG·Herdr와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
 경우에만 회수한다. 살아 있거나 소유 증거가 부족한 기록은 계속 HOLD다.

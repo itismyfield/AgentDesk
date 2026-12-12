@@ -53,7 +53,7 @@ ALLOWED_TREE_REFERENCES = (
 # descriptive `divergence` record joins here, not below.
 SANCTIONED_TREE_CONSUMERS: set[str] = set()
 # #5071 T4-B6 (4987 S3): the slice that lands judgment authority. These files
-# may spell the composition, verdict, and external-verdict paths that every
+# may spell the composition and verdict paths that every
 # earlier slice was refused, and — unlike the T4-B4 sanction above — they may
 # name those paths in a `use` item, because a tree type appearing as a struct
 # FIELD has no fully-qualified spelling that survives `cargo fmt`.
@@ -137,7 +137,7 @@ SANCTIONED_REFERENCE_RE = re.compile(r"reachability\s*::\s*divergence\s*::")
 # ladder directly would rebuild the classification outside the one module that
 # owns it.
 JUDGMENT_REFERENCE_RE = re.compile(
-    r"reachability\s*::\s*(?:composite|verdict|external_verdict|divergence)\s*::"
+    r"reachability\s*::\s*(?:composite|verdict|divergence)\s*::"
 )
 # `use ... as name;` renames a segment; `pub use ...` re-exports it. Both are the
 # laundering the consumer scan cannot follow, so both stay refused even for a
@@ -633,8 +633,8 @@ def judgment_read_problems(rel: str, cleaned: str) -> list[str]:
         if JUDGMENT_REFERENCE_RE.match(cleaned, match.start()) is None:
             line = cleaned.count("\n", 0, match.start()) + 1
             problems.append(
-                f"{rel}:{line}: #5071 T4-B6 unlocks the `composite`, `verdict`, "
-                "`external_verdict` and `divergence` paths for this file. Any "
+                f"{rel}:{line}: #5071 T4-B6 unlocks the `composite`, `verdict` "
+                "and `divergence` paths for this file. Any "
                 "other tree path — the ledger and the resolution ladder above "
                 "all — belongs to the composition module, not to its consumers"
             )

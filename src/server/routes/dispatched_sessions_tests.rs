@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use std::{future::Future, io::Write, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 use axum::{
@@ -7,7 +8,7 @@ use axum::{
 };
 
 use super::{AppState, reconcile_stale_turn};
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::discord::host_teardown_fixture_test_host as host_runtime;
 use crate::services::discord::host_teardown_gate::test_support as host;
@@ -512,7 +513,7 @@ async fn idle_kill_route_case(
         .await
         .unwrap();
         for n in 1..=65 {
-            let marker = crate::services::tmux_common::session_temp_path(
+            let marker = session_host::session_temp_path(
                 &format!("AgentDesk-codex-marker-{n}"),
                 "host_kind",
             );
@@ -803,7 +804,7 @@ async fn kill_tmux_route_checks_the_host_before_any_probe_or_write_pg() {
         .await
         .unwrap();
     }
-    let marker = crate::services::tmux_common::session_temp_path(&tmux("traced"), "host_kind");
+    let marker = session_host::session_temp_path(&tmux("traced"), "host_kind");
     std::fs::write(marker, "herdr").unwrap();
     sqlx::query(
         "INSERT INTO session_key_aliases (session_key, session_id)
@@ -814,7 +815,7 @@ async fn kill_tmux_route_checks_the_host_before_any_probe_or_write_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    let marker = |n| crate::services::tmux_common::session_temp_path(&tmux(n), "host_kind");
+    let marker = |n| session_host::session_temp_path(&tmux(n), "host_kind");
     std::fs::write(marker("old-locator"), "herdr").unwrap();
     std::fs::write(marker("process"), "process").unwrap();
     std::fs::create_dir(marker("unreadable-marker")).unwrap();
@@ -1155,7 +1156,7 @@ async fn seed_host_row(
         "json-null" => Some(serde_json::Value::Null),
         _ => None,
     };
-    let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
+    let marker = session_host::session_temp_path(name, "host_kind");
     match host {
         "herdr" | "zellij" => std::fs::write(marker, host).unwrap(),
         "marker-dir" => std::fs::create_dir_all(marker).unwrap(),
@@ -1346,7 +1347,7 @@ async fn assert_row_keyed_force_kill_order(pool: &sqlx::PgPool) {
     let inflight = host::inflight_needing_backfill(channel);
     let other_inflight = host::inflight_needing_backfill(other);
 
-    let marker = crate::services::tmux_common::session_temp_path(name, "generation");
+    let marker = session_host::session_temp_path(name, "generation");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "wrapper generation").unwrap();
     let generation =
@@ -1851,7 +1852,7 @@ async fn routine_teardown_kept_by_the_host_guard_disconnects_nothing_pg() {
                     agent_id: Some("r-agent".to_string()),
                     fallback_agent_id: None,
                     max_retries: 0,
-                    script_ref: "script".to_string(),
+                    script_ref: Some("script".to_string()),
                     name: "Routine".to_string(),
                     status: "enabled".to_string(),
                     execution_strategy: strategy.to_string(),
@@ -2185,7 +2186,7 @@ async fn routine_teardown_of_a_thread_running_another_session_disconnects_nothin
                     agent_id: Some("r-agent".to_string()),
                     fallback_agent_id: None,
                     max_retries: 0,
-                    script_ref: "script".to_string(),
+                    script_ref: Some("script".to_string()),
                     name: "Routine".to_string(),
                     status: "enabled".to_string(),
                     execution_strategy: strategy.to_string(),

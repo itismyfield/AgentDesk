@@ -700,7 +700,7 @@ mod tests {
 
     #[tokio::test]
     async fn issue_creation_writes_labels_through_shared_writer_and_keeps_metadata_pg() {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let card_metadata = |pool: PgPool| async move {
             sqlx::query_scalar::<_, serde_json::Value>(

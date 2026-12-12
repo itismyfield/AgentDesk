@@ -150,7 +150,7 @@ pub(super) async fn policy_tick_loop(
                 match crate::services::stale_turn_reconciler::reconcile_stale_turns_pg(
                     pool,
                     stale_sweep_port(health_registry.as_deref()),
-                    crate::services::engine_runtime::health_port::AxisBSite::PolicyTickStaleSweep,
+                    crate::services::discord::health::health_port::AxisBSite::PolicyTickStaleSweep,
                     crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
                 )
                 .await
@@ -173,7 +173,7 @@ pub(super) async fn policy_tick_loop(
                 // restarted process converges residual provider sessions and slot tokens.
                 match crate::services::auto_queue::cleanup_tasks::replay_pending_run_cleanup_tasks_pg(
                     engine.slot_row_guard(),
-                    crate::services::engine_runtime::health_port::slot_runtime_health(
+                    crate::services::discord::health::health_port::slot_runtime_health(
                         health_registry.clone(),
                     ),
                     pool,

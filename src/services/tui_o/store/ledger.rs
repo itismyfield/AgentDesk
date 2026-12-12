@@ -31,6 +31,7 @@ mod reply_to;
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
 pub use test_access::{append_for_test, prepared_payloads_for_test, recover_for_test};
+pub(in crate::services::tui_o) mod tool_cards;
 pub mod tool_images;
 #[cfg(test)]
 mod tool_images_tests;
@@ -48,6 +49,9 @@ pub enum LocalRetryMark {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum LedgerEntry {
+    ToolCard {
+        entry: Box<tool_cards::CardEntry>,
+    },
     InputNotice {
         entry: Box<input_notices::NoticeEntry>,
     },
@@ -76,6 +80,8 @@ pub enum LedgerEntry {
         anchor: u64,
     },
     Prepared {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_card_members: Vec<String>,
         serial: u64,
         unit_key: UnitKey,
         piece_index: u32,
@@ -92,6 +98,8 @@ pub enum LedgerEntry {
         reply_to: Option<Option<u64>>,
     },
     Posted {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tool_card_members: Vec<String>,
         serial: u64,
         msg_id: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -250,6 +258,7 @@ pub struct LedgerState {
     approvals: BTreeMap<u64, ResumeApproval>,
     input_notices: input_notices::NoticeState,
     tool_images: tool_images::ImageState,
+    tool_cards: tool_cards::Cards,
 }
 
 impl LedgerState {
@@ -454,6 +463,7 @@ impl LedgerState {
         posted_payload_nonblank: bool,
     ) {
         match entry {
+            LedgerEntry::ToolCard { entry } => tool_cards::apply(self, *entry),
             LedgerEntry::InputNotice { entry } => {
                 input_notices::settlement::apply(self, at, *entry);
             }
@@ -514,6 +524,7 @@ impl LedgerState {
                 }
             }
             LedgerEntry::Prepared {
+                tool_card_members,
                 serial,
                 unit_key,
                 piece_index,
@@ -524,6 +535,7 @@ impl LedgerState {
                 notice_origin,
                 reply_to,
             } => {
+                self.tool_cards.settle_membership(&unit_key);
                 if serial != self.next_serial || self.open_serial.is_some() {
                     self.violate(format!("prepared serial {serial} out of order"));
                 } else if anchor_id != self.anchor {
@@ -571,6 +583,7 @@ impl LedgerState {
                     .insert(latest_fingerprint(&unit_key, piece_index), serial);
                 self.latest.insert((unit_key.clone(), piece_index), serial);
                 let piece = PieceRecord {
+                    tool_card_members,
                     unit_key,
                     piece_index,
                     payload,
@@ -598,6 +611,7 @@ impl LedgerState {
                 }
                 self.posted.insert(msg_id);
                 self.resolve(serial, PieceOutcome::Posted(msg_id), at);
+                tool_cards::posted(self, serial);
             }
             LedgerEntry::Rejected { serial, status } => {
                 self.resolve(serial, PieceOutcome::Rejected(status), at)
@@ -611,6 +625,15 @@ impl LedgerState {
                 self.resolve(serial, PieceOutcome::Unresolved(reason), at)
             }
             LedgerEntry::Excluded { unit_key, reason } => {
+                if reason == "tool_card_empty" {
+                    self.tool_cards.settle_membership(&unit_key);
+                    tool_cards::excluded(self, &unit_key);
+                }
+                if reason == exclusion_reason::TOOL_CALL_CARD
+                    && self.excluded.get(&unit_key).is_none()
+                {
+                    self.tool_cards.observe_member(&unit_key);
+                }
                 self.excluded.record(
                     unit_key,
                     exclusion_reason::ExclusionReason::from_owned(reason),
@@ -840,6 +863,7 @@ mod tests {
             &LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: Some(Box::new(confirmation)),
             },
         )
@@ -881,6 +905,7 @@ mod tests {
             kind,
         };
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             local_retry: None,
             notice_origin: None,
@@ -909,6 +934,7 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, 20),
@@ -929,11 +955,13 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: 20,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 Posted {
                     serial: 0,
                     msg_id: 21,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ],
@@ -942,6 +970,7 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: 9,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ],
@@ -966,12 +995,14 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: first,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, first),
             Posted {
                 serial: 1,
                 msg_id: reordered,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(2, first),
@@ -984,18 +1015,21 @@ mod tests {
                 Posted {
                     serial: 0,
                     msg_id: first,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 prepared(1, first),
                 Posted {
                     serial: 1,
                     msg_id: reordered,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
                 prepared(2, first),
                 Posted {
                     serial: 2,
                     msg_id: behind,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 },
             ]);
@@ -1030,6 +1064,7 @@ mod tests {
                     Posted {
                         serial,
                         msg_id: anchor,
+                        tool_card_members: Vec::new(),
                         confirmation: None,
                     }
                 }
@@ -1104,6 +1139,7 @@ mod tests {
             Posted {
                 serial: 0,
                 msg_id: 20,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             },
             prepared(1, 20),

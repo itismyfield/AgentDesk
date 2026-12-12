@@ -6,6 +6,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
 use crate::services::discord::queue_io::input_owner::claude_handoff;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{self as discord, SharedData, inflight};
+use crate::services::session_host;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -765,7 +766,7 @@ fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
                 context.created_at = chrono::Utc::now();
                 let context = PreparedIncarnation::create(context).unwrap();
                 std::fs::write(
-                    crate::services::tmux_common::session_temp_path(fx.logical(), "spawn_nonce"),
+                    session_host::session_temp_path(fx.logical(), "spawn_nonce"),
                     &nonce,
                 )
                 .unwrap();
@@ -782,7 +783,7 @@ fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
                     .await
                     .unwrap();
                 assert!(
-                    crate::services::session_host::herdr_endpoints()
+                    session_host::herdr_endpoints()
                         .target(&record)
                         .unwrap()
                         .execution_alive(),

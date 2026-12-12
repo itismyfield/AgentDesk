@@ -66,17 +66,24 @@ pub trait Transport {
 pub enum Effect {
     ClearInflight,
     ReleaseLease,
-    WakeQueue,
 }
 
-/// Idempotent against the supplied full turn key and lease revision. A missing projection
-/// counts as settled only after checking identity. Queue wakes may be coalesced or replayed.
+pub enum QueueEvidence {
+    CheckedEmpty,
+    DurableHandoff,
+}
+
 pub trait Projection {
     fn apply(
         &self,
         lease: TurnLease,
         effect: Effect,
     ) -> impl Future<Output = Result<(), String>> + Send;
+
+    fn wake_queue(
+        &self,
+        lease: TurnLease,
+    ) -> impl Future<Output = Result<QueueEvidence, String>> + Send;
 }
 
 pub(crate) struct Replay<'a> {
@@ -163,6 +170,7 @@ impl<'a> Replay<'a> {
                 "agy delivery bot differs from saved receipts".into(),
             ));
         }
+        let lease = self.lease;
         match state.ended {
             None => {
                 let index = state.receipts.len();
@@ -179,16 +187,29 @@ impl<'a> Replay<'a> {
                     .await
             }
             Some(Stage::Inflight) => {
-                self.project(projection, Effect::ClearInflight, Stage::Release)
-                    .await
+                self.project(
+                    async { projection.apply(lease, Effect::ClearInflight).await },
+                    Stage::Release,
+                )
+                .await
             }
             Some(Stage::Release) => {
-                self.project(projection, Effect::ReleaseLease, Stage::Queue)
-                    .await
+                self.project(
+                    async { projection.apply(lease, Effect::ReleaseLease).await },
+                    Stage::Queue,
+                )
+                .await
             }
             Some(Stage::Queue) => {
-                self.project(projection, Effect::WakeQueue, Stage::Complete)
-                    .await
+                self.project(
+                    async {
+                        match projection.wake_queue(lease).await? {
+                            QueueEvidence::CheckedEmpty | QueueEvidence::DurableHandoff => Ok(()),
+                        }
+                    },
+                    Stage::Complete,
+                )
+                .await
             }
             Some(Stage::Complete) => Ok(Progress::Complete),
         }
@@ -355,17 +376,10 @@ impl<'a> Replay<'a> {
 
     async fn project(
         &mut self,
-        target: &impl Projection,
-        effect: Effect,
+        projection: impl Future<Output = Result<(), String>>,
         next: Stage,
     ) -> Result<Progress, Error> {
-        let result = guarded(
-            self.gate,
-            self.epoch,
-            async { target.apply(self.lease, effect).await },
-            || Ok(()),
-        )
-        .await?;
+        let result = guarded(self.gate, self.epoch, projection, || Ok(())).await?;
         match result {
             Ok(()) => self.commit(|state| state.ended = Some(next)),
             Err(reason) => Ok(Progress::Held(reason)),

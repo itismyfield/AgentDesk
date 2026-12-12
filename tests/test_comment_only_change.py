@@ -7,6 +7,7 @@ would otherwise wave through unread.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -172,11 +173,11 @@ class GitIntegrationTests(unittest.TestCase):
             check=True, capture_output=True, text=True,
         ).stdout.strip()
 
-    def run_checker(self, *args: str) -> subprocess.CompletedProcess[str]:
+    def run_checker(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, str(self.root / "scripts" / "check_comment_only_change.py"), *args],
             cwd=self.root,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})},
             capture_output=True,
             text=True,
             check=False,
@@ -217,6 +218,34 @@ class GitIntegrationTests(unittest.TestCase):
         self.assertIn("src/lib.rs: code differs after comment removal", result.stdout)
         self.assertIn(":4:", result.stdout)
         self.assertIn(":2:", result.stdout)
+
+    def test_commit_comparison_batches_multiple_files(self) -> None:
+        spaced_path = "src/space name.rs"
+        self.write(spaced_path, "// 설명\nfn value() -> u32 {\n    1\n}\n")
+        self.write("src/lib.rs", "// old note\nfn other() {}")
+        base = self.commit("seed two files")
+        self.write(spaced_path, "fn value() -> u32 {\n    1\n}\n")
+        self.write("src/lib.rs", "fn other() {}")
+        comment_head = self.commit("drop comments")
+        self.write(spaced_path, "fn value() -> u32 {\n    2\n}\n")
+        code_head = self.commit("edit code")
+
+        trace = self.root / ".git" / "checker-trace.jsonl"
+        env = {"GIT_TRACE2_EVENT": str(trace)}
+        comments = self.run_checker(base, comment_head, env=env)
+        self.assertEqual(comments.returncode, 0, comments.stdout + comments.stderr)
+        self.assertIn("changed Rust files: 2", comments.stdout)
+        code = self.run_checker(base, code_head, env=env)
+        self.assertEqual(code.returncode, 1, code.stdout + code.stderr)
+        self.assertIn("changed Rust files: 2", code.stdout)
+        self.assertIn(f"{spaced_path}: code differs after comment removal", code.stdout)
+        self.assertIn(f"base {base}:3: 1", code.stdout)
+        self.assertIn(f"head {code_head}:2: 2", code.stdout)
+
+        events = (json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines())
+        commands = [event["name"] for event in events if event["event"] == "cmd_name"]
+        self.assertNotIn("show", commands)
+        self.assertEqual(commands.count("cat-file"), 2, commands)
 
     def test_working_tree_is_the_default_head(self) -> None:
         base = self.seed()
