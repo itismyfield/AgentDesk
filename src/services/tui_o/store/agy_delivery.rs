@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ChannelStore, StoreError, damage, durable};
 use crate::domain::file_sync::fsync_parent_dir;
-use crate::services::tui_o::writer::agy_delivery::plan::{Plan, Recorded, Seal};
+use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
@@ -22,6 +22,31 @@ pub struct TurnKey {
 pub struct TurnLease {
     pub key: TurnKey,
     pub revision: NonZeroU64,
+}
+
+pub(crate) struct Seal {
+    pub key: TurnKey,
+    pub last_seq: u64,
+    pub terminal: Terminal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Terminal {
+    Done {
+        conversation: Uuid,
+        body: String,
+        sha256: Hash,
+        split_version: u32,
+    },
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Recorded {
+    pub terminal: Terminal,
+    pub output_origin: Option<Origin>,
 }
 
 pub(crate) struct PlanStamp<'a> {
@@ -108,25 +133,19 @@ impl State {
         }
     }
 
-    pub(crate) fn restore_plan(&self) -> Result<Plan, StoreError> {
-        let recorded = self
-            .recorded
-            .as_ref()
-            .ok_or_else(|| damage("missing agy delivery source"))?;
-        let plan = Plan::derive(
-            Seal {
-                key: self.key,
-                last_seq: self.last_seq,
-                terminal: recorded.terminal.clone(),
-            },
-            recorded.output_origin.as_ref(),
-        )
-        .map_err(damage)?;
-        self.validate_plan(plan.stamp())?;
-        Ok(plan)
+    pub(in super::super) fn recorded_source(&self) -> Result<(Seal, Option<&Origin>), StoreError> {
+        let Some(recorded) = &self.recorded else {
+            return Err(damage("missing agy delivery source"));
+        };
+        let seal = Seal {
+            key: self.key,
+            last_seq: self.last_seq,
+            terminal: recorded.terminal.clone(),
+        };
+        Ok((seal, recorded.output_origin.as_ref()))
     }
 
-    fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
+    pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         let fingerprint = match (self.version, &self.recorded) {
             (1 | 2, None) => plan.legacy_fingerprint,
             (3, Some(source)) if source == plan.recorded => plan.fingerprint,

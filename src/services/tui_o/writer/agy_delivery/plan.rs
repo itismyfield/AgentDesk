@@ -1,38 +1,12 @@
 use std::ops::Range;
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::domain::message_split::split_with_source_ranges;
 use crate::services::cluster::intake_router_hook::owner_record::output::{Artifact, Origin};
-use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, TurnKey};
-
-/// Terminal output after the spool reader verifies custody and the committed prefix.
-pub(crate) struct Seal {
-    pub key: TurnKey,
-    pub last_seq: u64,
-    pub terminal: Terminal,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) enum Terminal {
-    Done {
-        conversation: Uuid,
-        body: String,
-        sha256: Hash,
-        split_version: u32,
-    },
-    Failed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Recorded {
-    pub terminal: Terminal,
-    pub output_origin: Option<Origin>,
-}
+use crate::services::tui_o::store::agy_delivery::{Hash, PlanStamp, State, TurnKey};
+pub(crate) use crate::services::tui_o::store::agy_delivery::{Recorded, Seal, Terminal};
+use crate::services::tui_o::store::{StoreError, damage};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -55,6 +29,15 @@ pub struct Piece {
     pub correlation: String,
     pub payload_hash: Hash,
     pub output_origin: Option<Artifact>,
+}
+
+impl State {
+    pub(crate) fn restore_plan(&self) -> Result<Plan, StoreError> {
+        let (seal, origin) = self.recorded_source()?;
+        let plan = Plan::derive(seal, origin).map_err(damage)?;
+        self.validate_plan(plan.stamp())?;
+        Ok(plan)
+    }
 }
 
 impl Plan {
@@ -108,12 +91,8 @@ impl Plan {
                 Piece::new(key, range, payload, output_origin)
             })
             .collect();
-        let footer = Piece::new(
-            identity.clone().chain_update(b"footer"),
-            0..0,
-            footer.into(),
-            output_origin,
-        );
+        let footer_key = identity.clone().chain_update(b"footer");
+        let footer = Piece::new(footer_key, 0..0, footer.into(), output_origin);
 
         let mut fingerprint = Sha256::new();
         fingerprint.update(terminal);
