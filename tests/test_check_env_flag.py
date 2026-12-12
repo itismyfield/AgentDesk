@@ -119,8 +119,16 @@ class EnvFlagGuardTests(unittest.TestCase):
             commit_baseline(root)
             changed.write_text('fn enabled() -> bool {\n    std::env::var("NEW").as_deref() == Ok("1")\n}')
             output = io.StringIO()
-            with patch.object(guard, 'sites', wraps=guard.sites) as analyze, contextlib.redirect_stdout(output):
+            with (
+                patch.object(subprocess, 'check_output', wraps=subprocess.check_output) as captured,
+                patch.object(guard, 'sites', wraps=guard.sites) as analyze,
+                contextlib.redirect_stdout(output),
+            ):
                 self.assertEqual(guard.main(['--root', tmp, '--base-ref', 'HEAD']), 1)
+            for invocation in captured.call_args_list:
+                command = invocation.args[0]
+                if command[0] == 'git':
+                    self.assertNotIn('archive', command)
             self.assertEqual(output.getvalue().splitlines(), [
                 'src/changed.rs:2 enabled: use env_flag(name, default) for "NEW"',
                 'ENV_FLAG FAIL direct=2 base=1 added=1',
