@@ -117,9 +117,6 @@ REQUIRED_SURFACE_MARKERS = (
 # say so in the same bullet, naming the slice that lands it.
 FUTURE_SLICE_MARKER = re.compile(r"not yet on disk")
 
-# The body is captured because the launder closure reads a file's own `use`
-# bindings through the same expander it reads `pub use` items with; `segment_hits`
-# still matches on group(0).
 USE_ITEM = re.compile(r"\buse\b([^;]*);", re.DOTALL)
 # A re-export: only a `pub` one publishes a name a third file can be reached
 # through. `pub(crate)`/`pub(in path)` count — the tree is inside the crate.
@@ -460,7 +457,9 @@ def collect_launderers(
     return [laundered[name] for name in sorted(laundered)], violations
 
 
-def segment_hits(cleaned: str, segment: str) -> list[tuple[int, bool]]:
+def segment_hits(
+    cleaned: str, segment: str, use_items: list[tuple[int, str]]
+) -> list[tuple[int, bool]]:
     """`(line, qualified)` for every use of `segment` as a module path segment.
 
     Qualified means a `segment::` prefix anywhere in the file; the other channel
@@ -471,14 +470,12 @@ def segment_hits(cleaned: str, segment: str) -> list[tuple[int, bool]]:
 
     qualified = re.compile(rf"\b{re.escape(segment)}\b\s*::")
     bare = re.compile(rf"\b{re.escape(segment)}\b")
-    hits: list[tuple[int, bool]] = []
-    for match in qualified.finditer(cleaned):
-        hits.append((line_of(cleaned, match.start()), True))
-    for item in USE_ITEM.finditer(cleaned):
-        found = bare.search(item.group(0))
+    hits = [(line_of(cleaned, m.start()), True) for m in qualified.finditer(cleaned)]
+    for start, item in use_items:
+        found = bare.search(item)
         if found is None:
             continue
-        absolute = item.start() + found.start()
+        absolute = start + found.start()
         if qualified.match(cleaned, absolute):
             continue  # already reported by the qualified-path scan
         hits.append((line_of(cleaned, absolute), False))
@@ -580,7 +577,10 @@ def scan_row_independence(
             )
             continue
 
-        for line, qualified in segment_hits(cleaned, INFLIGHT_MODULE):
+        use_items = [
+            (item.start(), item.group(0)) for item in USE_ITEM.finditer(cleaned)
+        ]
+        for line, qualified in segment_hits(cleaned, INFLIGHT_MODULE, use_items):
             violations.append(
                 Violation(
                     rel,
@@ -595,7 +595,7 @@ def scan_row_independence(
 
         for launder in laundered:
             if launder.glob:
-                for line, _qualified in segment_hits(cleaned, launder.name):
+                for line, _qualified in segment_hits(cleaned, launder.name, use_items):
                     violations.append(
                         Violation(
                             rel,
