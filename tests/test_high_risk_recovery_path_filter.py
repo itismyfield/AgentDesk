@@ -11,8 +11,10 @@ honest: it fails if a pattern uses a picomatch feature it cannot reproduce.
 from __future__ import annotations
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -50,9 +52,13 @@ def filter_blocks(workflow: Path):
 
 
 def load_filters(workflow: Path = WORKFLOW_PATH) -> dict[str, tuple[str, ...]]:
+    return lane_filters(workflow, filter_blocks(workflow))
+
+
+def lane_filters(workflow: Path, blocks) -> dict[str, tuple[str, ...]]:
     """The block defining this lane -- not merely the first block declared,
     which any new paths-filter job ahead of `changes` would displace."""
-    for block in filter_blocks(workflow):
+    for block in blocks:
         if LANE in block:
             return {n: tuple(p) for n, p in block.items()}
     raise AssertionError(f"{workflow.name}: no paths-filter block defines {LANE}")
@@ -84,8 +90,13 @@ def select(filters: dict[str, tuple[str, ...]], changed: list[str]) -> set[str]:
 
 
 class HighRiskRecoveryPathFilterTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.filters = load_filters()
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.pr_blocks = tuple(filter_blocks(WORKFLOW_PATH))
+        cls.filters = lane_filters(WORKFLOW_PATH, cls.pr_blocks)
+
+    def blocks_for(self, workflow: Path):
+        return self.pr_blocks if workflow == WORKFLOW_PATH else filter_blocks(workflow)
 
     def test_no_pattern_is_negated_in_any_workflow(self) -> None:
         """#5232 is a defect class, not one file -- `ci-main.yml` carried the
@@ -93,7 +104,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         blocks = [
             (wf.name, b)
             for wf in workflow_files()
-            for b in filter_blocks(wf)
+            for b in self.blocks_for(wf)
         ]
         negated = [
             (wf, n, q) for wf, b in blocks for n, ps in b.items() for q in ps
@@ -141,7 +152,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         """Same scope as the `!` guard: a pattern `pattern_to_regex` cannot
         reproduce would make every `select()` assertion above meaningless."""
         for wf in workflow_files():
-            for block in filter_blocks(wf):
+            for block in self.blocks_for(wf):
                 for name, patterns in block.items():
                     for q in patterns:
                         with self.subTest(workflow=wf.name, filter=name, pattern=q):
@@ -206,6 +217,36 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         union = set().union(*(select(self.filters, area) for area in areas))
         self.assertEqual(select(self.filters, [p for a in areas for p in a]), union)
         self.assertLessEqual({"dashboard", LANE, "rust_or_policy"}, union)
+
+
+class WorkflowFixtureTests(unittest.TestCase):
+    def test_pr_checks_share_one_parse_and_explicit_paths_are_fresh(self):
+        workflow = """jobs:
+  changes:
+    steps:
+      - uses: dorny/paths-filter@v3
+        with:
+          filters: 'other: [README.md]'
+      - uses: dorny/paths-filter@v3
+        with:
+          filters: 'high_risk_recovery: [.github/workflows/ci-pr.yml, scripts/ci/postgres-service.sh]'
+"""
+        suite = unittest.TestSuite([
+            HighRiskRecoveryPathFilterTests("test_workflow_and_check_configuration_changes_select_the_lane"),
+            HighRiskRecoveryPathFilterTests("test_no_pattern_is_negated_in_any_workflow"),
+        ])
+        with mock.patch(f"{__name__}.workflow_files", return_value=[WORKFLOW_PATH]), \
+                mock.patch.object(Path, "read_text", return_value=workflow), \
+                mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            result = suite.run(unittest.TestResult())
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(parse.call_args_list.count(mock.call(workflow)), 1)
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "ci-pr.yaml"
+            for changed, expected in (("first.rs", {LANE}), ("second.rs", set())):
+                path.write_text(workflow.replace(".github/workflows/ci-pr.yml", changed))
+                self.assertEqual(select(load_filters(path), ["first.rs"]), expected)
 
 
 if __name__ == "__main__":
