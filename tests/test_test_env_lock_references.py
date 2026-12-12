@@ -3,7 +3,9 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
+from scripts import check_test_env_lock_references as checker
 from scripts.check_test_env_lock_references import audit, canonical_owners, rust_text, use_paths
 
 
@@ -170,6 +172,26 @@ class FileReferencePolicy(unittest.TestCase):
 
     def test_unrelated_import_scope_cannot_supply_owner(self):
         self.check('mod a { use crate::config::shared_test_env_lock; } mod b { shared_test_env_lock();' + WRITE + '}', False)
+
+    def test_call_scope_compares_only_its_own_alias_declarations(self):
+        unrelated = []
+
+        class Alias(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                if str(self) != str(other):
+                    unrelated.append((str(self), str(other)))
+                return str.__eq__(self, other)
+
+        use_paths = checker.use_paths
+        noise = "use crate::other::{a0, a1, a2, a3, a4, a5, a6, a7};"
+        guard = "use crate::config::shared_test_env_lock as guard;"
+        with mock.patch.object(checker, "use_paths", lambda *args: [
+                (target, Alias(alias)) for target, alias in use_paths(*args)]):
+            self.check(f"use crate::other::lock as guard; {noise} mod outer {{ {noise} mod inner {{ {guard} {noise} guard();" + WRITE + "} }", True)
+            self.check(f"mod a {{ {guard} }} mod b {{ {noise} guard();" + WRITE + "}", False)
+        self.assertEqual(unrelated, [])
 
     def test_root_table_dynamic_restore_is_checked(self):
         self.check('const KEYS: &[&str] = &["AGENTDESK_ROOT_DIR", "OTHER"];\nstd::env::remove_var(name);', False)
