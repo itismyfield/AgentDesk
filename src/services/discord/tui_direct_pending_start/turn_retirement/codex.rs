@@ -64,21 +64,24 @@ pub fn confirm_current(channel: u64, config: &TurnConfig) -> Confirmation {
 /// an init of another origin. After a restart only the init still records the takeover.
 fn takeover_source(channel: u64, late: bool) -> Result<Option<SourceBinding>, String> {
     let store = crate::config::runtime_root().and_then(|root| OStore::existing(&root));
-    let Some(store) = store else {
-        return if late {
-            Err("no O store".into())
-        } else {
-            Ok(None)
-        };
+    let missing = |detail: &str| match late {
+        true => Err(detail.to_owned()),
+        false => Ok(None),
     };
-    let origin = store.read_init_origin(channel);
-    if !late && origin.map_err(|error| format!("{error:?}"))? != InitOrigin::LateCodexTakeover {
-        return Ok(None);
-    }
+    let Some(store) = store else {
+        return missing("no O store");
+    };
     let init = store
         .read_init(channel)
         .map_err(|error| format!("{error:?}"))?;
-    let sources = init.map(|init| init.sources).unwrap_or_default();
+    let Some(init) = init else {
+        return missing("no channel init");
+    };
+    let origin = store.read_init_origin(channel);
+    if origin.map_err(|error| format!("{error:?}"))? != InitOrigin::LateCodexTakeover {
+        return Ok(None);
+    }
+    let sources = init.sources;
     let [source] = sources.as_slice() else {
         return Err(format!("the takeover init holds {} sources", sources.len()));
     };
