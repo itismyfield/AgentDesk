@@ -2,8 +2,6 @@
 
 pub(crate) use super::handle_value::ActionHandle;
 
-#[cfg(test)]
-const CUSTOM_ID_PREFIX: &str = "msteer:";
 const CUSTOM_ID_VERSION: &str = "v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,16 +19,6 @@ impl ActionHandle {
                 return handle;
             }
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn to_custom_id(self) -> String {
-        self.to_namespaced_id(CUSTOM_ID_PREFIX)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn parse_custom_id(custom_id: &str) -> Result<Self, CustomIdError> {
-        Self::parse_namespaced_id(custom_id, CUSTOM_ID_PREFIX)
     }
 
     pub(crate) fn to_namespaced_id(self, prefix: &str) -> String {
@@ -61,12 +49,15 @@ mod tests {
     fn custom_id_round_trips_to_the_same_handle_within_discord_limit() {
         for _ in 0..64 {
             let handle = ActionHandle::generate();
-            let custom_id = handle.to_custom_id();
+            let custom_id = handle.to_namespaced_id("msteer:");
             assert!(
                 custom_id.len() <= 100,
                 "Discord caps custom_id at 100: {custom_id}"
             );
-            assert_eq!(ActionHandle::parse_custom_id(&custom_id), Ok(handle));
+            assert_eq!(
+                ActionHandle::parse_namespaced_id(&custom_id, "msteer:"),
+                Ok(handle)
+            );
         }
     }
 
@@ -74,7 +65,7 @@ mod tests {
     fn custom_id_parse_rejects_foreign_versioned_and_malformed_ids() {
         let valid = ActionHandle::from_bytes([0xab; HANDLE_BYTES])
             .unwrap()
-            .to_custom_id();
+            .to_namespaced_id("msteer:");
         let hex = &valid["msteer:v1:".len()..];
         let cases = [
             (
@@ -109,7 +100,7 @@ mod tests {
         ];
         for (custom_id, expected) in cases {
             assert_eq!(
-                ActionHandle::parse_custom_id(&custom_id),
+                ActionHandle::parse_namespaced_id(&custom_id, "msteer:"),
                 Err(expected),
                 "{custom_id}"
             );
