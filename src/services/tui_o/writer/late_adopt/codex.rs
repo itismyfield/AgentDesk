@@ -133,14 +133,11 @@ pub(super) async fn activate<I: HostIo>(
             }
             let sampled = baseline.map_or_else(|| takeover.baseline(), Ok);
             let parts = ((store, log), candidate, gate);
-            if let Ok(events) = takeover.events()
-                && let Some(done) =
-                    super::unbound(io, (channel, ShadowProvider::Codex), parts, &events).await
-            {
+            if let Some(done) = super::unbound(io, (channel, takeover.provider), parts).await {
                 return done;
             }
-            if let Some(source) = stall.expired(&takeover) {
-                match eof::take(&takeover, source).await {
+            if let Some(progress) = stall.expired(&takeover) {
+                match eof::take(&takeover, progress).await {
                     Ok(()) => {
                         tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
                         return true;

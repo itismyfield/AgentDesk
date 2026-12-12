@@ -160,6 +160,45 @@ async fn a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_s
     );
 }
 
+fn confirm_fresh(harness: &Harness) {
+    use crate::services::discord::tui_direct_pending_start::turn_retirement::codex::{
+        Confirmation, confirm_current,
+    };
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    let _root = crate::config::set_agentdesk_root_for_test(harness._runtime.path());
+    let channel = harness.channel_id;
+    let turn = cutover::codex_turn_awaited(channel).unwrap();
+    assert_eq!(confirm_current(channel, &turn), Confirmation::Confirmed);
+    let _confirmed = TestConfirmation::confirmed(channel);
+    assert!(cutover::codex_turn_awaited(channel).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn unbound_codex_confirms_turns_or_reports_a_failed_era_seal() {
+    use crate::services::tui_o::store::fault;
+    for (channel, fail) in [(61_825, false), (61_826, true)] {
+        let harness = fresh_on(channel);
+        harness.gate.acquired();
+        let _reserved = reserve(channel);
+        p5::set_test_root(Some(harness._runtime.path()));
+        let era = harness._runtime.path().join("o_store/o_era");
+        let _cut =
+            fail.then(|| fault::plant(&era, fault::Step::Write, std::io::ErrorKind::Other, None));
+        let io = TestIo::for_late_adoption(&harness);
+        let tasks = start_codex(&harness, &io, &Arc::default());
+        polls(3).await;
+        if fail {
+            assert_eq!(adoption(channel), Adoption::Held);
+            assert_eq!(io.alarms.halted().len(), 1);
+        } else {
+            assert_eq!(adoption(channel), Adoption::Committed);
+            assert!(init_sources(&harness, channel).is_empty());
+            confirm_fresh(&harness);
+        }
+        abort(tasks);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() {
     const CODEX: u64 = 61_824;
@@ -183,6 +222,7 @@ async fn an_old_rollout_legacy_left_quiet_is_taken_at_its_end_after_the_stall() 
         .map(|(_, start)| start)
         .collect();
     assert_eq!(starts, [len]);
+    confirm_fresh(&harness);
     append(&old, &answer("msg_1", "after the takeover"));
     polls(3).await;
     assert_eq!(harness.port.posts(), ["after the takeover"]);

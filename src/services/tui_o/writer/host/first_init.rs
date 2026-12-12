@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use super::{
     Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, unless_stopped, until_owned,
 };
-use crate::services::tui_o::channel_policy::Candidate;
+use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
@@ -337,7 +337,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     candidate: &Candidate,
     gate: &OwnershipGate,
 ) -> bool {
-    use crate::services::tui_o::channel_policy::Adoption;
     let mut wake = late_adopt::Wake::new(log, channel);
     let mut logged = None;
     while candidate.peek() == Adoption::Deferred {
@@ -348,10 +347,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
                 Ok(done) => return done,
                 Err(detail) => detail,
             };
-            if candidate.peek() == Adoption::Held {
-                hold(&io.alarms(), channel, &detail);
-                return false;
-            }
             if logged.replace(detail.clone()) != Some(detail.clone()) {
                 tracing::info!(channel, detail, "[tui_o] Claude prelaunch init waits");
             }
@@ -370,9 +365,20 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
+    let history = || {
+        if prelaunch {
+            return log.binding_events_since(channel, 0);
+        }
+        let events = log.binding_history(channel)?;
+        if events.iter().any(names_source)
+            || logged(&events).is_err_and(|r| r.hold == adoption::Hold::Binding)
+        {
+            return Err("the binding log names a source or pending launch".into());
+        }
+        Ok(events)
+    };
+    let events = history()?;
     let legacy = io.legacy();
-    let events = log.binding_events_since(channel, 0);
-    let events = events.map_err(|error| format!("binding log: {error}"))?;
     let judged = events.last().map_or(0, |event| event.seq);
     // A pending bind may still name output: only a log binding no source starts O with none.
     let dead = || only_dead_pending(&*legacy, &events, channel);
@@ -391,7 +397,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
-        if settled_prefix(log, channel)? != judged {
+        if settled_prefix(&history()?, channel)? != judged {
             return Err(format!("the binding log moved past seq {judged}"));
         }
         Ok(io.local_custody(channel, provider)? != Custody::Free)
@@ -411,7 +417,13 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         release(candidate, &io.alarms(), channel, &detail);
         return Ok(false);
     }
-    created.flatten().ok_or("gateway ownership changed")??;
+    if let Err(detail) = created.flatten().ok_or("gateway ownership changed")? {
+        if candidate.peek() == Adoption::Deferred {
+            return Err(detail);
+        }
+        stop(candidate, &io.alarms(), channel, &detail);
+        return Ok(false);
+    }
     if let Some(pinned) = pinned {
         pinned.log_skipped(channel);
     }
@@ -462,9 +474,7 @@ fn only_dead_pending(legacy: &dyn LegacyView, events: &[BindingEvent], channel: 
 }
 
 /// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.
-fn settled_prefix<B: BindingEvents>(log: &B, channel: u64) -> Result<u64, String> {
-    let events = log.binding_events_since(channel, 0);
-    let events = events.map_err(|error| format!("binding log: {error}"))?;
+fn settled_prefix(events: &[BindingEvent], channel: u64) -> Result<u64, String> {
     let mut seqs = events.iter().zip(1..);
     let gapless = seqs.all(|(event, seq)| event.seq == seq && event.channel_id == channel);
     let gap = || "the binding log is not one gapless log of the channel".to_owned();

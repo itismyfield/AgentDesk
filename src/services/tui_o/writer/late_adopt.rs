@@ -121,9 +121,8 @@ pub(super) async fn unbound<I: HostIo>(
     io: &I,
     at: (u64, ShadowProvider),
     ((store, log), candidate, gate): ((&OStore, &I::Bindings), &Candidate, &OwnershipGate),
-    events: &[BindingEvent],
 ) -> Option<bool> {
-    if first_bound(events).is_some() || candidate.child_surface().is_some() {
+    if candidate.child_surface().is_some() {
         return None;
     }
     let init =
@@ -220,7 +219,7 @@ async fn attempt<I: HostIo>(
                 }
             };
             let parts = ((store, log), candidate, gate);
-            if let Some(done) = unbound(io, (channel, provider), parts, &events).await {
+            if let Some(done) = unbound(io, (channel, provider), parts).await {
                 return done;
             }
             let boundary = reservation_boundary(io, (channel, provider), candidate, sends, &events);

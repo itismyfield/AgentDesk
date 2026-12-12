@@ -488,16 +488,26 @@ async fn late_adopt_under_a_busy_legacy_takes_eof_after_the_stall() {
     let f = Late::new();
     f.io.busy.store(true, Ordering::SeqCst);
     let source = source_id_for("s1", &f.path).unwrap();
-    startup_binds(&f, &[source]);
-    let history = [
-        row("late-old", "old payload legacy never delivered"),
-        closed(),
-    ]
-    .concat();
+    startup_binds(&f, std::slice::from_ref(&source));
+    let history = row("late-old", "old payload legacy never delivered");
     append(&f.path, &history);
     let handle = f.start();
     tokio::time::sleep(Duration::from_secs(41 * 60)).await;
-    f.assert_new_once(history.len() as u64).await;
+    assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+    assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
+    assert!(f.io.alarms.0.lock().unwrap().is_empty());
+    let end = closed();
+    append(&f.path, &end);
+    let to = (history.len() + end.len()) as u64;
+    f.assert_new_once(to).await;
+    assert!(f.io.alarms.has(
+        CHANNEL,
+        &WriterAlarm::Abandoned {
+            source,
+            from: 0,
+            to
+        }
+    ));
     await_within(handle.stop_and_join(), WAIT_CAP)
         .await
         .unwrap();

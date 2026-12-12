@@ -300,7 +300,7 @@ pub fn holds_output<B: BindingEvents>(bindings: &B, channel: u64) -> bool {
 
 /// A source as first read: its init starts at `len`, over bytes hashing to `hash`.
 #[derive(Clone, Debug)]
-struct Pinned {
+pub(super) struct Pinned {
     source: SourceId,
     /// The file's identity as this read opened it; `source` may keep a dev a reboot renumbered.
     live: (u64, u64),
@@ -311,7 +311,7 @@ struct Pinned {
 
 impl Pinned {
     /// A stat only: the same file, the same length and the same modification time.
-    fn unchanged(&self) -> Result<(), String> {
+    pub(super) fn unchanged(&self) -> Result<(), String> {
         let path = self.source.path.display();
         let meta = std::fs::metadata(&self.source.path);
         let meta = meta.map_err(|error| format!("source {path}: {error}"))?;
@@ -336,7 +336,7 @@ impl Pinned {
         }
     }
 
-    fn init(&self) -> InitSource {
+    pub(super) fn init(&self) -> InitSource {
         InitSource {
             source_id: self.source.clone(),
             delivery_start: self.len,
@@ -425,12 +425,10 @@ enum Unread {
     Other(String),
 }
 
-pub(super) fn at_end(source: &SourceId) -> Result<InitSource, String> {
-    let shown = source.path.display();
-    let meta =
-        std::fs::metadata(&source.path).map_err(|error| format!("source {shown}: {error}"))?;
-    match read(source, meta.len(), None) {
-        Ok(pinned) => Ok(pinned.init()),
+pub(super) fn at_end(source: &SourceId, version: &ReadVersion) -> Result<Pinned, String> {
+    match read(source, version.len, None) {
+        Ok(pinned) if pinned.version() == *version => Ok(pinned),
+        Ok(_) => Err("the rollout changed after the stall".into()),
         Err(Unread::Short(detail) | Unread::Other(detail)) => Err(detail),
     }
 }
@@ -636,17 +634,19 @@ fn pin_at_mode(
         .flatten();
     let skipped = (mode == PinMode::LateClearing && recorded != Some(start))
         .then(|| recorded.unwrap_or_default().min(start)..start);
-    let (head, undelivered, frontier) = if at == At::Cleared || skipped.is_some() {
+    let cleared = at == At::Cleared || (at == At::Cursor && cursor.is_none() && skipped.is_some());
+    let (head, undelivered, frontier) = if cleared {
         (read(current, start, None).map_err(unread)?, None, start)
     } else {
-        if late && recorded != Some(start) {
+        if mode == PinMode::LateSettled && recorded != Some(start) {
             return Err(Refused::retry(format!(
                 "Legacy frontier {recorded:?} does not cover EOF {start}"
             )));
         }
         let not_authority =
             || Refused::new(Hold::Final, "the delivery record is not authoritative");
-        let frontier = recorded.ok_or_else(not_authority)?;
+        let frontier = skipped.as_ref().map(|r| r.start).or(recorded);
+        let frontier = frontier.ok_or_else(not_authority)?;
         let mut turns = Turns::new(frontier);
         let head = read(current, start, Some(&mut turns)).map_err(unread)?;
         let open = || {
@@ -666,7 +666,10 @@ fn pin_at_mode(
         if turns.open {
             return Err(open());
         }
-        if late && turns.undelivered.is_some() {
+        if at == At::Cursor && skipped.is_some() {
+            turns.undelivered = None;
+        }
+        if late && at == At::Cursor && turns.undelivered.is_some() {
             return Err(Refused::retry("Legacy still owes records before O's start"));
         }
         (head, turns.undelivered, frontier)
