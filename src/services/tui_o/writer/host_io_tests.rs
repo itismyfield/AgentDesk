@@ -219,6 +219,11 @@ impl HostIo for TestHost {
         Arc::new(Startup { event, notice })
     }
 
+    fn late_adopt_enabled(&self) -> bool {
+        crate::services::tui_o::cutover::boot_snapshot()
+            .is_some_and(|boot| boot.late_adopt_capable())
+    }
+
     fn activation_facts(
         &self,
         _: u64,
