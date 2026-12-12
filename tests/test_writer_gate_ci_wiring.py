@@ -222,6 +222,42 @@ class WriterGateCiWiringTests(unittest.TestCase):
                 )
             return guard.check_test_module_wiring(root)
 
+    def test_check_reads_each_registry_file_once_per_call(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            checks = root / "scripts/ci/checks.d"
+            checks.mkdir(parents=True)
+            runner = root / "scripts/ci-script-checks.sh"
+            first = checks / "0010-first.sh"
+            second = checks / "0020-second.sh"
+            registry = [runner, first, second]
+            prefix, rest = self.fixture_text().split("scripts/", 1)
+            runner.write_text(prefix, encoding="utf-8")
+            first.write_text("scripts/" + rest + "# ", encoding="utf-8")
+            (root / "scripts/check-ci-runner-hardening.sh").write_text(
+                "\n\n".join(EXPECTED_HARDENING_SNIPPETS), encoding="utf-8"
+            )
+            (root / "tests").mkdir()
+            for name in ("test_wired", "test_unwired"):
+                (root / "tests" / f"{name}.py").write_text(
+                    "import unittest\nclass Fixture(unittest.TestCase): pass\n", encoding="utf-8"
+                )
+            missing = "test module tests.test_unwired is not run by any CI entry point"
+            for marker, expected in (("# ", [missing]), ("", [])):
+                second.write_text(
+                    '"$PYTHON" -m unittest tests.test_wired\n'
+                    f'{marker}"$PYTHON" -m unittest tests.test_unwired\n',
+                    encoding="utf-8",
+                )
+                with mock.patch.object(
+                    Path, "read_text", autospec=True, side_effect=Path.read_text
+                ) as read:
+                    self.assertEqual(guard.check(root), expected)
+                self.assertEqual(
+                    [call.args[0] for call in read.call_args_list if call.args[0] in registry],
+                    registry,
+                )
+
     def test_unwired_test_module_fails(self) -> None:
         for extra in ("", '# "$PYTHON" -m unittest tests.test_fixture_wiring\n'):
             with self.subTest(extra=extra):
