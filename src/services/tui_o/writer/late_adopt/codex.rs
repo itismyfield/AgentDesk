@@ -16,6 +16,7 @@ use crate::services::tui_o::writer::binding::{
 use crate::services::tui_o::writer::host::{FencedFacts, HostIo, release, until_owned};
 use crate::services::tui_o::writer::renumbered;
 
+mod eof;
 pub(super) mod prefix;
 use prefix::{Prefix, Verdict};
 
@@ -117,6 +118,7 @@ pub(super) async fn activate<I: HostIo>(
     let mut admission_changes = candidate.first_changes();
     let (mut baseline, mut logged) = (None, None);
     let (mut retry_order, mut short_retries) = (0, 0);
+    let mut stall = eof::Stall::default();
     loop {
         if candidate.peek() != Adoption::Deferred {
             return false;
@@ -127,6 +129,31 @@ pub(super) async fn activate<I: HostIo>(
                 tokio::select! {
                     () = until_owned(gate) => {},
                     changed = admission_changes.changed() => { if changed.is_err() { return false; } }
+                }
+            }
+            let parts = ((store, log), candidate, gate);
+            if let Ok(events) = takeover.events()
+                && let Some(done) =
+                    super::unbound(io, (channel, ShadowProvider::Codex), parts, &events).await
+            {
+                return done;
+            }
+            if let Some(source) = stall.expired(&takeover) {
+                match eof::take(&takeover, source).await {
+                    Ok(()) => {
+                        tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
+                        return true;
+                    }
+                    Err(Taken::Final(detail)) => {
+                        release(candidate, &alarms, channel, &detail);
+                        return false;
+                    }
+                    Err(taken) => {
+                        let detail = taken.detail().to_owned();
+                        if logged.replace(detail.clone()) != Some(detail.clone()) {
+                            tracing::info!(channel, detail, "[tui_o] Codex takeover waits");
+                        }
+                    }
                 }
             }
             let sampled = baseline.map_or_else(|| takeover.baseline(), Ok);
