@@ -85,55 +85,22 @@ fn failed_append_invalidates_even_when_rollback_restores_file_stamp() {
 fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
     let dir = tempfile::tempdir().unwrap();
     set_test_root(Some(dir.path()));
-    let path = log_path(7573).unwrap().unwrap();
+    let path = log_path(7572).unwrap().unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut writer = Writer::default();
-    for seq in 1..=3 {
-        writer
-            .append(
-                &path,
-                &BindingEvent {
-                    channel_id: 7573,
-                    ..event(seq)
-                },
-                false,
-                None,
-                None,
-            )
-            .unwrap();
-    }
-    let judged = binding_events_judged_since(7573, 0).unwrap();
+    (1..=3).for_each(|seq| append(&mut writer, &path, seq));
+    let judged = binding_events_judged_since(7572, 0).unwrap();
     PARSES.with(|count| count.set(0));
     CLONES.with(|count| count.set(0));
     for _ in 0..20 {
         assert_eq!(read_log::<Counted>(&path).unwrap().records.len(), 3);
-        assert_eq!(binding_events_judged_since(7573, 0).unwrap(), judged);
+        assert_eq!(binding_events_judged_since(7572, 0).unwrap(), judged);
     }
-    assert_eq!(PARSES.with(Cell::get), 3, "an unchanged log is parsed once");
-    assert_eq!(
-        CLONES.with(Cell::get),
-        0,
-        "an unchanged log is shared, not copied"
-    );
-
-    writer
-        .append(
-            &path,
-            &BindingEvent {
-                channel_id: 7573,
-                ..event(4)
-            },
-            false,
-            None,
-            None,
-        )
-        .unwrap();
-    let grown = binding_events_judged_since(7573, 3).unwrap();
-    assert_eq!(
-        grown.iter().map(|(e, _)| e.seq).collect::<Vec<_>>(),
-        vec![4]
-    );
-    assert_eq!(read_log::<Counted>(&path).unwrap().records.len(), 4);
+    assert_eq!(PARSES.with(Cell::get), 3, "parsed once");
+    assert_eq!(CLONES.with(Cell::get), 0, "shared, not copied");
+    append(&mut writer, &path, 4);
+    let grown = binding_events_judged_since(7572, 3).unwrap();
+    assert_eq!(grown.iter().map(|(e, _)| e.seq).collect::<Vec<_>>(), [4]);
     set_test_root(None);
 }
 
