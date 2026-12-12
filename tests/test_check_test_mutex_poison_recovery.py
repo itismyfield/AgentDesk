@@ -273,14 +273,14 @@ fn case() {
 
 class LexerRegression(GateCase):
     def test_skips_unrelated_source_and_reports_multiline_lock(self) -> None:
-        unrelated = "pub fn unrelated() {}\n"
+        unrelated = "pub fn unrelated() { local.lock(); }\n"
         self.write(unrelated, "src/unrelated.rs")
         self.write(
             "pub static SHARED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());\n",
             "src/lib.rs",
         )
         source = """fn case() {
-    let _guard = crate::SHARED_TEST_LOCK
+    let _guard = crate::SHARED_TEST_LOCK /**/
         .lock()
         .unwrap_or_else(|p| p.into_inner());
 }
