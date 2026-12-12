@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
+import tempfile
 
 from generate_inventory_docs import cfg_requires_test, is_test_file, scan_balanced
 from rust_lex import COMMENT, StripState, blank_segments, cfg_item_end, strip_line
@@ -153,12 +155,12 @@ def check(root, base):
     if base:
         commit = git(root, 'rev-parse', '--verify', '--end-of-options', f'{base}^{{commit}}').strip()
         paths = git(root, 'ls-tree', '-r', '--name-only', commit, '--', 'src').splitlines()
-        import tarfile
-        import io
-        archive = subprocess.check_output(['git', '-C', str(root), 'archive', commit, 'src'])
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
-            wanted = {p for p in paths if p.endswith('.rs')}
-            previous, _ = collect(((m.name, tree.extractfile(m).read().decode()) for m in tree if m.name in wanted and m.isfile()), analyze)
+        wanted = {p for p in paths if p.endswith('.rs')}
+        with tempfile.TemporaryFile() as archive:
+            subprocess.run(['git', '-C', str(root), 'archive', commit, 'src'], stdout=archive, check=True)
+            archive.seek(0)
+            with tarfile.open(fileobj=archive, mode='r|') as tree:
+                previous, _ = collect(((m.name, tree.extractfile(m).read().decode()) for m in tree if m.name in wanted and m.isfile()), analyze)
     added = actual - previous
     for key in sorted(added):
         print(f'{key[0]}:{locations[key][0]} {key[1]}: use env_flag(name, default) for {key[2]}')
@@ -173,7 +175,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return check(args.root, args.base_ref)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
         print(f'ENV_FLAG ERROR: {error}')
         return 1
 
