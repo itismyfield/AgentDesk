@@ -237,6 +237,13 @@ pub fn publish(provider: &str, profile: &str, data: &str, fetched_at: i64) {
     let quota = buckets(data, fetched, provider == "claude");
     if let Ok(mut cache) = CACHE.write() {
         let key = (provider.to_string(), profile.to_string());
+        if cache
+            .quotas
+            .get(&key)
+            .is_some_and(|(held, _)| *held > fetched)
+        {
+            return;
+        }
         if let Some(quota) = quota {
             cache.quotas.insert(key, (fetched, quota));
         } else {

@@ -120,6 +120,7 @@ impl MaintenanceJobRegistry {
             Arc::new(MemoryMementoConsolidationJob),
             Arc::new(DiscordAuditRecoveryJob),
             Arc::new(FrameEvidencePruneJob),
+            Arc::new(CodexFooterQuotaJob),
         ])
     }
 
@@ -157,6 +158,33 @@ impl MaintenanceJob for DiscordAuditRecoveryJob {
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
         Box::pin(async move {
             crate::db::discord_audit::publish_pending(pool, None)
+                .await
+                .map_err(Into::into)
+        })
+    }
+}
+
+struct CodexFooterQuotaJob;
+
+impl MaintenanceJob for CodexFooterQuotaJob {
+    fn name(&self) -> &'static str {
+        "rate_limit.codex_footer_quota"
+    }
+
+    fn schedule(&self) -> MaintenanceSchedule {
+        MaintenanceSchedule::every(
+            super::rate_limit_sync::backoff::RATE_LIMIT_SYNC_BASE_INTERVAL,
+            Duration::ZERO,
+        )
+    }
+
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
+    }
+
+    fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
+        Box::pin(async move {
+            super::rate_limit_profiles::publish_shared_codex_quotas(pool)
                 .await
                 .map_err(Into::into)
         })
@@ -905,6 +933,7 @@ mod registry_membership_tests {
                 "storage.hang_dump_cleanup",
                 "discord.audit_recovery",
                 "storage.frame_evidence_prune",
+                "rate_limit.codex_footer_quota",
             ]
         );
     }

@@ -786,6 +786,113 @@ mod tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn codex_footer_uses_shared_quota_on_follower_pg() {
+        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::services::provider::ProviderKind;
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+        use crate::services::turn_summary_line::quota::{
+            Selected, publish, record_launch, snapshot,
+        };
+        use crate::services::turn_summary_line::{Footer, Outcome, render};
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let now = chrono::Utc::now().timestamp();
+        let data = |five: u8, seven: u8| {
+            serde_json::json!({"buckets": [
+                {"name": "5h", "used": five, "limit": 100, "reset": now + 18_000},
+                {"name": "7d", "used": seven, "limit": 100, "reset": now + 604_800},
+            ]})
+            .to_string()
+        };
+        let profiles = [
+            (
+                8_734_001,
+                "i8734-follower-selected",
+                Some((data(15, 38), now)),
+            ),
+            (8_734_002, "i8734-follower-missing", None),
+            (
+                8_734_003,
+                "i8734-follower-expired",
+                Some((data(55, 66), now - 16 * 60)),
+            ),
+            (
+                8_734_004,
+                "i8734-follower-newer-held",
+                Some((data(91, 92), now - 60)),
+            ),
+        ];
+        for (channel, profile, row) in &profiles {
+            let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Codex);
+            overlay.profile_id = (*profile).into();
+            record_launch(Some(*channel), overlay).unwrap();
+            if let Some((data, fetched_at)) = row {
+                sqlx::query(
+                    "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+                     VALUES ('codex', $1, $2, $3)",
+                )
+                .bind(profile)
+                .bind(data)
+                .bind(fetched_at)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+             VALUES ('codex', 'i8734-follower-other', $1, $2)",
+        )
+        .bind(data(77, 88))
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        publish("codex", "i8734-follower-newer-held", &data(21, 42), now);
+        let started = chrono::Utc::now();
+        let footer = |channel: u64| {
+            snapshot(
+                "codex",
+                channel,
+                Some(Selected::Before(started)),
+                None,
+                None,
+                true,
+            )
+            .quota
+            .map(|quota| {
+                render(
+                    Outcome::Completed,
+                    Footer {
+                        quota: Some(quota),
+                        ..Footer::default()
+                    },
+                )
+            })
+        };
+        assert_eq!(footer(8_734_001), None);
+
+        super::super::rate_limit_profiles::publish_shared_codex_quotas(&pool)
+            .await
+            .unwrap();
+
+        let selected = footer(8_734_001).expect("selected profile quota from shared cache");
+        assert!(selected.contains("\n-# 5h 15% ("), "{selected}");
+        assert!(selected.contains(" · 7d 38% ("), "{selected}");
+        assert!(
+            !selected.contains("77%") && !selected.contains("88%"),
+            "{selected}"
+        );
+        assert_eq!(footer(8_734_002), None);
+        assert_eq!(footer(8_734_003), None);
+        let held = footer(8_734_004).expect("newer in-memory quota");
+        assert!(held.contains("5h 21%") && held.contains("7d 42%"), "{held}");
+        pool.close().await;
+        db.drop().await;
+    }
+
     fn rate_limited(retry_after: Option<Duration>) -> anyhow::Error {
         let buckets = Vec::new();
         anyhow::Error::new(ClaudeUsageRateLimited {
