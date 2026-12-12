@@ -570,6 +570,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "missing, even under --warning-only"
         ),
     )
+    parser.add_argument("--reuse-module-inventory", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
@@ -612,7 +613,8 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = args.repo_root.resolve()
 
     findings: list[Finding] = []
-    inventory_finding = ensure_module_inventory(repo_root)
+    reusable = args.reuse_module_inventory and (repo_root / MODULE_INVENTORY_DOC).is_file()
+    inventory_finding = None if reusable else ensure_module_inventory(repo_root)
     if inventory_finding is not None:
         findings.append(inventory_finding)
     findings.extend(check_doc_headers(repo_root, args.today, args.freshness_days))

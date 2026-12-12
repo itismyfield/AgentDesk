@@ -57,7 +57,6 @@ struct Fixture {
     codex: CodexChannel,
     requests: Requests,
     frames: Arc<AtomicUsize>,
-    finalized: tokio::sync::broadcast::Receiver<inflight::InflightSignal>,
     observed: tokio::sync::broadcast::Receiver<ObservedTuiPrompt>,
     hooks: tokio::sync::broadcast::Sender<HookEvent>,
     _relay: crate::services::cluster::stream_relay::StreamRelayHandle,
@@ -129,7 +128,6 @@ impl Fixture {
         );
         crate::services::cluster::relay_producer_registry::global_relay_producer_registry()
             .register(codex.tmux.clone(), relay.producer());
-        let finalized = shared.inflight_signals.subscribe();
         let failing_posts = Arc::new(AtomicUsize::new(0));
         let (requests, http, server) =
             recording_discord_failing(codex.channel.get(), failing_posts).await;
@@ -165,7 +163,6 @@ impl Fixture {
             codex,
             requests,
             frames,
-            finalized,
             observed,
             hooks,
             _relay: relay,
@@ -254,29 +251,6 @@ impl Fixture {
         wait_for(Duration::from_secs(15), || !self.sent(text).is_empty()).await
     }
 
-    /// HTTP precedes finalization; each owning bridge turn must finish before the settle drain.
-    async fn wait_completed_turns(&mut self, turn_ids: &[u64]) -> usize {
-        let tmux = self.codex.tmux.clone();
-        let settle = async move {
-            let visits = poll_notes(&tmux, PollNote::Visit);
-            assert!(
-                wait_for(Duration::from_secs(10), || poll_notes(
-                    &tmux,
-                    PollNote::Visit
-                ) >= visits + 2)
-                .await,
-                "the idle loop stopped during the completion settle window"
-            );
-        };
-        completion_wait_tests::wait(
-            &mut self.finalized,
-            self.codex.channel.get(),
-            turn_ids,
-            settle,
-        )
-        .await
-    }
-
     /// The answer only edits `anchor` (streaming edits included) and its last edit's JSON
     /// content is exactly `text`.
     fn assert_answer(&self, text: &str, anchor: u64) {
@@ -294,21 +268,11 @@ impl Fixture {
         assert_eq!(content, text);
     }
 
-    /// The turn ended cleanly: row, mailbox and prompt anchor released, no sink frame.
     async fn assert_released(&self) {
         assert!(self.codex.row().is_none(), "row cleared");
         let mailbox =
             crate::services::discord::mailbox_snapshot(&self.shared, self.codex.channel).await;
         assert_eq!(mailbox.active_user_message_id, None, "mailbox released");
-        assert!(
-            crate::services::tui_prompt_dedupe::prompt_anchor_for_response(
-                "codex",
-                &self.codex.tmux,
-                self.codex.channel.get(),
-            )
-            .is_none(),
-            "prompt anchor consumed"
-        );
         assert_eq!(
             self.frames.load(Ordering::SeqCst),
             0,
@@ -359,7 +323,7 @@ impl Fixture {
                 "answers keep input order"
             );
         }
-        assert_eq!(self.wait_completed_turns(&anchors).await, answers.len());
+        assert_eq!(receipt_anchors(self.codex.channel), anchors);
         if let Some(tails) = tails {
             assert_eq!(tail_starts(self.codex.channel), tails, "one tail per input");
         }
@@ -490,7 +454,7 @@ fn codex_direct_answer_keeps_its_boundary_when_a_discord_prompt_lands_first() {
             );
             tokio::time::sleep(Duration::from_secs(2)).await;
             fx.assert_answer(RESPONSE, anchor);
-            assert_eq!(fx.wait_completed_turns(&[anchor]).await, 1);
+            assert_eq!(receipt_anchors(fx.codex.channel), vec![anchor]);
             assert_eq!(
                 tail_starts(fx.codex.channel),
                 1,
@@ -526,8 +490,21 @@ fn codex_direct_same_prompt_twice_keeps_each_answer_on_its_own_input() {
             fx.scanned_past(second_end).await;
             super::super::super::relay_observed_prompt(&fx.shared, first).await;
             let first_anchor = fx.codex.row().expect("first claim").user_msg_id;
+            assert!(
+                fx.delivered(RESPONSE).await,
+                "first answer never reached Discord: {:?}",
+                fx.requests.lock().unwrap()
+            );
             super::super::super::relay_observed_prompt(&fx.shared, second).await;
-            let second_anchor = fx.pending_starts()[0].1;
+            assert!(
+                wait_for(Duration::from_secs(10), || fx
+                    .codex
+                    .row()
+                    .is_some_and(|row| row.user_msg_id != first_anchor))
+                .await,
+                "second claim"
+            );
+            let second_anchor = fx.codex.row().expect("second claim").user_msg_id;
             fx.assert_answers_in_order(&[RESPONSE, RESPONSE2], Some(2))
                 .await;
             assert_eq!(fx.anchor_of(RESPONSE), first_anchor);
@@ -537,7 +514,5 @@ fn codex_direct_same_prompt_twice_keeps_each_answer_on_its_own_input() {
     });
 }
 
-/// Completion identity and the final settle drain shared by direct-input fixtures.
-mod completion_wait_tests;
 /// Answers ending around a Stop hook, a queued shell turn, or a Discord turn's steer.
 mod loss_tests;

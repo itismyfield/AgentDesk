@@ -1412,7 +1412,7 @@ D08FreshAdopt == turn = "none" /\ FreshAdopt
 
 D08TerminalLong(retired) ==
     /\ Booted /\ turn = "running"
-    /\ (Answer = "owned" \/ ~retired)
+    /\ (Answer = "owned" \/ ~retired \/ Mut = "uncaptured")
     /\ IF Answer = "owned"
        THEN /\ rowCleared' = TRUE /\ turn' = "done" /\ waitMark' = FALSE
             /\ dispatchSettled' = TRUE /\ UNCHANGED <<lp, adopt>>
@@ -1423,8 +1423,24 @@ D08TerminalLong(retired) ==
     /\ UNCHANGED <<store, oStart, otherCustody, op, attempts, restarts, recovered,
                     rejected, commitWithOther, hturn, hp>>
 
+\* The idle relay recovers the retained row with one receipt (idle_captured_response.rs:40).
+D08RetainedRecovery ==
+    /\ Booted /\ turn = "running" /\ Answer # "owned" /\ attempts = 0 /\ Mut # "uncaptured"
+    /\ attempts' = 1 /\ turn' = "done" /\ rowCleared' = TRUE
+    /\ waitMark' = FALSE /\ dispatchSettled' = TRUE
+    /\ adopt' = IF adopt = "Pending" THEN "Released" ELSE adopt
+    /\ Fixed
+    /\ UNCHANGED <<store, oStart, otherCustody, lp, op, restarts, recovered,
+                    rejected, commitWithOther, hturn, hp>>
+
+\* An idle channel whose settled range Legacy covers is adopted at EOF (adoption.rs:525, child_run.rs:197).
+D08LateAdopt ==
+    /\ Booted /\ turn = "done" /\ rowCleared /\ adopt = "Deferred" /\ bound = "fresh"
+    /\ ~Blocked /\ Commit("EOF")
+
 D08LongNext(retired) ==
-    /\ (Input \/ D08TerminalLong(retired) \/ WatcherDispatch
+    /\ (Input \/ D08TerminalLong(retired) \/ (retired /\ (D08RetainedRecovery \/ D08LateAdopt))
+        \/ WatcherDispatch
         \/ D08FreshAdopt \/ EofHandoff \/ Reject \/ OPost \/ OtherTurnEnds \/ Restart
         \/ HeadlessInput \/ HeadlessTerminal \/ Rest)
     /\ UNCHANGED <<lateVars, agy>>
@@ -1437,11 +1453,12 @@ D08LongFair(retired) ==
 D08LongBeforeSpec == D08CohortInit /\ [][D08LongBeforeNext]_<<vars, lateVars, agy>>
                      /\ D08LongFair(FALSE)
 D08LongAfterSpec == D08CohortInit /\ [][D08LongAfterNext]_<<vars, lateVars, agy>>
-                    /\ D08LongFair(TRUE)
+                    /\ D08LongFair(TRUE) /\ WF_vars(D08RetainedRecovery) /\ WF_vars(D08LateAdopt)
 
 D08NoQueueGuardStall == (turn = "done") => (rowCleared /\ ~waitMark)
 D08QueueUnblocked == [](turn = "running" => <>(turn = "done" /\ rowCleared /\ ~waitMark))
 D08DispatchSettled == [](turn = "running" => <>(dispatchSettled))
+D08SettledHasReceipt == (rowCleared \/ dispatchSettled) => (Evidence \/ attempts = 1)
 D08OwnedTurnSettles ==
     (turn = "running" /\ Answer = "owned") ~>
         (turn = "done" /\ rowCleared /\ ~waitMark /\ dispatchSettled)

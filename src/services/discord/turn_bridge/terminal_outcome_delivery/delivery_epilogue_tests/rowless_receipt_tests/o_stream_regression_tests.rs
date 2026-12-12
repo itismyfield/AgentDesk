@@ -4,7 +4,7 @@ use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::turn_bridge::BridgeCompletionSignal;
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
-    DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID,
+    DRIVER_BODY, DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID,
     ReplaceBehaviour, TerminalDeliveryDriver,
 };
 use crate::services::discord::turn_bridge::{
@@ -686,6 +686,33 @@ async fn i7453_o_done_after_saved_frontier_5311_pg() {
     }
 }
 
+async fn enqueue_waiting_input(driver: &TerminalDeliveryDriver, provider: &ProviderKind) {
+    let queued = crate::services::turn_orchestrator::Intervention {
+        author_id: UserId::new(3),
+        author_is_bot: false,
+        message_id: MessageId::new(DRIVER_USER_MSG_ID + 70),
+        queued_generation: crate::services::discord::runtime_store::process_generation(),
+        source_message_ids: vec![MessageId::new(DRIVER_USER_MSG_ID + 70)],
+        source_message_queued_generations: Vec::new(),
+        source_text_segments: Vec::new(),
+        text: "queued behind the unowned answer".into(),
+        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
+        created_at: std::time::Instant::now(),
+        reply_context: None,
+        has_reply_boundary: false,
+        merge_consecutive: false,
+        pending_uploads: Vec::new(),
+    };
+    let enqueued = crate::services::discord::mailbox_enqueue_intervention(
+        &driver.shared,
+        provider,
+        ChannelId::new(DRIVER_CHANNEL_ID),
+        queued,
+    )
+    .await;
+    assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
+}
+
 /// A TUI-direct answer without an O writer retains its body and queued input for recovery.
 async fn unowned_long_synthetic_case() {
     use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
@@ -765,30 +792,7 @@ async fn unowned_long_synthetic_case() {
         .await
     );
     crate::services::discord::increment_global_active(&driver.shared, "unowned long synthetic");
-    let queued = crate::services::turn_orchestrator::Intervention {
-        author_id: UserId::new(3),
-        author_is_bot: false,
-        message_id: MessageId::new(DRIVER_USER_MSG_ID + 70),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(DRIVER_USER_MSG_ID + 70)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "queued behind the unowned long answer".into(),
-        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    };
-    let enqueued = crate::services::discord::mailbox_enqueue_intervention(
-        &driver.shared,
-        &ProviderKind::Claude,
-        channel,
-        queued,
-    )
-    .await;
-    assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
+    enqueue_waiting_input(&driver, &ProviderKind::Claude).await;
     let mut bridge = context(&driver);
     bridge.is_external_input_tui_direct = true;
     let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
@@ -841,5 +845,67 @@ async fn i7651_tui_direct_unowned_long_preserves_answer_and_queue_pg() {
     );
     if isolated(name, false) {
         unowned_long_synthetic_case().await;
+    }
+}
+
+async fn live_pinned_unowned_case() {
+    use crate::services::discord::outbound::delivery_record as dr;
+    use crate::services::discord::turn_bridge::terminal_outcome_delivery::rowless_receipt_test_support::{
+        receipt_parts, run, run_postlude,
+    };
+    let channel = ChannelId::new(DRIVER_CHANNEL_ID);
+    for body in [DRIVER_BODY.to_string(), "long answer ".repeat(700)] {
+        let mut driver =
+            TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 1)
+                .with_body(body.clone());
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
+            "agentdesk_i7651_live_pinned",
+            "live pinned unowned answer",
+        )
+        .await
+        .expect("PG required, never skip");
+        Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
+        *driver.queued_dispatches.lock().unwrap() = Some(0);
+        let (ctx, mut state, source) = receipt_parts(&driver, ProviderKind::Codex);
+        let rollout = std::fs::metadata(state.inflight_state.output_path.as_deref().unwrap());
+        let pinned = crate::services::tui_o::shadow::capture::file_identity(&rollout.unwrap());
+        state.inflight_state.tui_terminal_source_file_identity = Some(pinned);
+        state.inflight_state.full_response = body.clone();
+        inflight::save_inflight_state(&state.inflight_state).unwrap();
+        enqueue_waiting_input(&driver, &ProviderKind::Codex).await;
+        let output = run(ctx, state).await;
+        assert!(!output.terminal_delivery_committed);
+        run_postlude(&driver, output, false, false).await;
+        assert_eq!(driver.completed_publications(), 0, "bridge body POST/PATCH");
+        assert!(
+            driver.observations().is_empty(),
+            "{:?}",
+            driver.observations()
+        );
+        let retained = inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID)
+            .expect("the unowned answer must remain recoverable");
+        assert_eq!(retained.full_response, body);
+        assert!(!retained.terminal_delivery_committed);
+        assert_eq!(retained.response_sent_offset, 0);
+        assert!(!dr::confirmed_delivery_receipt_exists(
+            &ProviderKind::Codex,
+            channel,
+            DRIVER_CURRENT_MSG_ID,
+            &source,
+        ));
+        assert_eq!(*driver.queued_dispatches.lock().unwrap(), Some(0));
+        let mailbox = mailbox_snapshot(&driver.shared, channel).await;
+        assert_eq!(mailbox.intervention_queue.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn i7651_live_pinned_terminal_keeps_unowned_answer_pg() {
+    let name = concat!(
+        module_path!(),
+        "::i7651_live_pinned_terminal_keeps_unowned_answer_pg"
+    );
+    if isolated(name, false) {
+        live_pinned_unowned_case().await;
     }
 }

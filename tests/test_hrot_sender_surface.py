@@ -1,6 +1,7 @@
 import importlib.util
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -101,6 +102,14 @@ class SenderSurfaceTests(unittest.TestCase):
         for predicate in ('any(test, feature = "production")', 'feature = "test-support"'):
             with self.subTest(predicate=predicate):
                 self.assertTrue(self.with_source(ACTOR, f"\n#[cfg({predicate})]" + send))
+
+    def test_unrelated_files_skip_lexing_but_port_free_request_as_stays_red(self):
+        unrelated = "fn unrelated() { http.request(url); }\n"
+        send = "async fn f(p: P) { <Port>::request_as(&p, &p, o, c).await; }\n"
+        with mock.patch.object(guard, "production", wraps=guard.production) as spy:
+            found = guard.errors({AUTOMATIC: "", "src/services/x.rs": unrelated, OTHER: send})
+        self.assertEqual(([call.args[0] for call in spy.call_args_list], found),
+                         ([send], [f"{OTHER}: calls request_as outside the port"]))
 
 
 if __name__ == "__main__":
