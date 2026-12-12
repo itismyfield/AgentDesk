@@ -328,6 +328,7 @@ pub struct Snapshot {
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
+    herdr_admission: Option<herdr_bound::Admission>,
     legacy_absence: Option<Result<Box<legacy_divergence::Proof>, String>>,
     canonical_target: Option<Result<canonical_target::CanonicalTarget, String>>,
     pub owners: BTreeMap<String, Option<u64>>,
@@ -454,6 +455,11 @@ impl Snapshot {
             registration,
             files,
             exact,
+            herdr_admission: session_host::thread_host::current_execution_cached(channel.get())
+                .endpoint()
+                .and_then(|at| {
+                    herdr_bound::Admission::local(shared, provider, channel, &canonical, &at)
+                }),
             canonical,
             legacy_absence,
             canonical_target,
@@ -528,6 +534,7 @@ impl Snapshot {
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical
+            && self.herdr_admission == other.herdr_admission
             && self.legacy_absence == other.legacy_absence
             && self.canonical_target == other.canonical_target
             && match (&self.ownership, &other.ownership) {
@@ -823,8 +830,15 @@ impl Snapshot {
         Ok(files)
     }
 
+    fn admission_current(&self) -> bool {
+        self.herdr_admission
+            .as_ref()
+            .is_none_or(herdr_bound::Admission::current)
+    }
+
     fn local_inputs_current(&self) -> bool {
-        self.inflight_memory_current().is_ok()
+        self.admission_current()
+            && self.inflight_memory_current().is_ok()
             && self
                 .publication_files()
                 .is_ok_and(|files| self.files.same(&files))

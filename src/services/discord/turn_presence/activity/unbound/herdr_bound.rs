@@ -1,6 +1,7 @@
 //! A Herdr channel's own admitted Bound execution, found before any watcher claims it.
 use super::*;
 use crate::services::discord::SharedData;
+use crate::services::session_host::thread_host::current_execution_cached;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
@@ -11,38 +12,61 @@ pub(in crate::services::discord::turn_presence::activity) async fn admitted(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<String> {
-    let endpoint =
-        crate::services::session_host::thread_host::current_execution_cached(channel.get())
-            .endpoint()?;
-    let token_hash = &shared.token_hash;
+    let endpoint = current_execution_cached(channel.get()).endpoint()?;
     let pool = shared.pg_pool.as_ref()?;
-    let HostedLookup::Found(found) = live::canonical(pool, provider, token_hash, channel).await
-    else {
-        return None;
-    };
-    let owner = admitted_owner(&found)?;
-    let node = crate::config::session_hosts::local_node();
-    let root = crate::config::runtime_root()?;
-    let local = local_owner(
-        owner,
-        provider,
-        channel.get(),
-        token_hash,
-        &owner.logical_key,
-        node.as_deref(),
-    );
-    (local
-        && owner.runtime_root == root.display().to_string()
-        && herdr_record_at(&found, HostedState::Bound, owner, &endpoint))
-    .then(|| owner.logical_key.clone())
+    let row = live::canonical(pool, provider, &shared.token_hash, channel).await;
+    let admission = Admission::local(shared, provider, channel, &row, &endpoint)?;
+    admission.admitted.then_some(admission.logical)
 }
 
-pub(super) fn admitted_owner(found: &HostedObservation) -> Option<&HostedOwner> {
-    let HostedRecord::Known(record) = &found.record else {
-        return None;
-    };
-    let logical = &record.owner.logical_key;
-    (record.state == HostedState::Bound
-        && crate::services::tui_prompt_dedupe::herdr_claim_admission(logical, true).is_ok())
-    .then_some(&record.owner)
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Admission {
+    logical: String,
+    nonce: String,
+    pub(super) admitted: bool,
+}
+
+impl Admission {
+    pub(super) fn local(
+        shared: &SharedData,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        row: &HostedLookup,
+        endpoint: &ChannelEndpoint,
+    ) -> Option<Self> {
+        let HostedLookup::Found(found) = row else {
+            return None;
+        };
+        let HostedRecord::Known(record) = &found.record else {
+            return None;
+        };
+        let owner = &record.owner;
+        let logical = &owner.logical_key;
+        if !local_owner(
+            owner,
+            provider,
+            channel.get(),
+            &shared.token_hash,
+            logical,
+            crate::config::session_hosts::local_node().as_deref(),
+        ) || owner.runtime_root != crate::config::runtime_root()?.display().to_string()
+            || !herdr_record_at(found, HostedState::Bound, owner, endpoint)
+        {
+            return None;
+        }
+        Some(Self {
+            logical: logical.clone(),
+            nonce: record.execution_nonce.clone(),
+            admitted: Self::read(logical, &record.execution_nonce),
+        })
+    }
+
+    fn read(logical: &str, nonce: &str) -> bool {
+        crate::services::tui_prompt_dedupe::herdr_listing(logical)
+            .is_some_and(|(listed, admitted)| admitted && listed == nonce)
+    }
+
+    pub(super) fn current(&self) -> bool {
+        self.admitted == Self::read(&self.logical, &self.nonce)
+    }
 }

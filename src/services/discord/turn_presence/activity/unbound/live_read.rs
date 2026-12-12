@@ -106,7 +106,12 @@ async fn collect(
     let candidates = snapshot.files.candidates.clone();
     let owners = snapshot.effective_owners();
     let verdict = snapshot.verdict(shared, &namespace.inventory);
-    if !snapshot.same_inputs(&next) {
+    if snapshot
+        .herdr_admission
+        .as_ref()
+        .is_some_and(|a| a.admitted)
+        || !snapshot.same_inputs(&next)
+    {
         return Ok((
             observed(Activity::Unknown, "superseded"),
             snapshot,

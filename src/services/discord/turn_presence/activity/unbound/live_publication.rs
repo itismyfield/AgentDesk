@@ -81,11 +81,6 @@ impl Stamp {
         else {
             return false;
         };
-        if let HostedLookup::Found(found) = &snapshot.canonical
-            && herdr_bound::admitted_owner(found).is_some()
-        {
-            return false;
-        }
         let fresh = observe_inventory(self.channel.get());
         namespace.same_namespace(&fresh)
             && namespace.inventory == fresh.inventory
@@ -166,6 +161,13 @@ impl Stamp {
         }
         #[cfg(any(test, feature = "test-support"))]
         publication_hook_test_support::before_publication(self.channel.get());
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| !s.admission_current())
+        {
+            return None;
+        }
         let shared = self.shared.upgrade()?;
         let apply = || -> Result<Option<R>, &'static str> {
             let guard = watch.try_lock().map_err(|_| "watch_busy")?;
