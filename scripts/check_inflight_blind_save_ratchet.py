@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 try:
@@ -101,12 +102,18 @@ CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*(?:all|any)?\s*\(?\s*test\b")
 # multi-line raw string poisons the brace depth.
 
 
-def gated_support_files(repo_root: Path) -> set[Path]:
-    """`*_test_support.rs` files mounted by a `mod` declaration under a test or test-support cfg."""
+def discord_sources(repo_root: Path) -> Iterator[tuple[Path, str]]:
     gated: set[Path] = set()
+    candidates: list[tuple[Path, str]] = []
     for decl in sorted((repo_root / "src").rglob("*.rs")):
+        source = decl.read_text(encoding="utf-8")
+        rel = decl.relative_to(repo_root)
+        if rel.is_relative_to(SCAN_ROOT) and "target" not in rel.parts:
+            if decl.name != "tests.rs" and not decl.name.endswith("_tests.rs"):
+                candidates.append((rel, source))
+
         attrs: list[str] = []
-        for line in decl.read_text(encoding="utf-8").splitlines():
+        for line in source.splitlines():
             stripped = line.strip()
             if stripped.startswith("#["):
                 attrs.append(stripped)
@@ -124,7 +131,11 @@ def gated_support_files(repo_root: Path) -> set[Path]:
                     gated.add(target.resolve())
             if stripped and not stripped.startswith("//"):
                 attrs = []
-    return gated
+
+    for rel, source in candidates:
+        if rel.name.endswith(SUPPORT_SUFFIX) and (repo_root / rel).resolve() in gated:
+            continue
+        yield rel, source
 
 
 def count_blind_saves(repo_root: Path) -> tuple[int, list[str]]:
@@ -134,25 +145,12 @@ def count_blind_saves(repo_root: Path) -> tuple[int, list[str]]:
     fn definition."""
     total = 0
     locations: list[str] = []
-    scan_root = repo_root / SCAN_ROOT
-    gated_supports = gated_support_files(repo_root)
-    for path in sorted(scan_root.rglob("*.rs")):
-        rel = path.relative_to(repo_root)
-        if "target" in rel.parts:
-            continue
-        name = path.name
-        if name == "tests.rs" or name.endswith("_tests.rs"):
-            continue
-        if name.endswith(SUPPORT_SUFFIX) and path.resolve() in gated_supports:
-            continue
-
+    for rel, source in discord_sources(repo_root):
         strip_state = StripState()
         brace_depth = 0
         mode = "normal"  # normal | armed (saw cfg(test) attr) | skip (in test block)
         skip_start_depth = 0
-        for lineno, raw in enumerate(
-            path.read_text(encoding="utf-8").splitlines(), start=1
-        ):
+        for lineno, raw in enumerate(source.splitlines(), start=1):
             code = strip_line(raw, strip_state)
             countable = mode == "normal"
 
