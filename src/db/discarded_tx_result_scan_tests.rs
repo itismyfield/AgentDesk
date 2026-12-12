@@ -2,7 +2,7 @@
 //! aborts it, and COMMIT then rolls back while sqlx still returns `Ok`.
 
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::test_support::rust_code_mask;
+use crate::test_support::{rust_code_mask, strip_rust_comments};
 use regex::Regex;
 use sqlx::AssertSqlSafe;
 use std::path::{Path, PathBuf};
@@ -118,6 +118,7 @@ fn static_sql(
     dynamic: &mut Vec<String>,
 ) {
     let code = rust_code_mask(text).unwrap_or_else(|error| panic!("{file}: {error}"));
+    let bare = strip_rust_comments(text).unwrap_or_else(|error| panic!("{file}: {error}"));
     for found in call.find_iter(&code) {
         let mut cursor = found.end();
         if code[cursor..].starts_with("::<") {
@@ -137,11 +138,11 @@ fn static_sql(
         let Some(open) = code[cursor..].strip_prefix('(').map(|_| cursor + 1) else {
             continue;
         };
-        let start = open + text[open..].len() - text[open..].trim_start().len();
+        let start = open + bare[open..].len() - bare[open..].trim_start().len();
         let end = start + code[start..].len() - code[start..].trim_start().len();
         let site = format!("{file}:{}", text[..start].matches('\n').count() + 1);
         if end > start && code[end..].starts_with([',', ')']) {
-            let sql = literal_value(text[start..end].trim_end());
+            let sql = literal_value(bare[start..end].trim_end());
             out.push(StaticSql { site, sql });
         } else {
             dynamic.push(site);
@@ -257,7 +258,7 @@ async fn rust_sql_prepares_against_migrated_schema_pg() {
         failures.len()
     );
     assert!(
-        prepared >= 1846,
+        prepared >= 1853,
         "prepared only {prepared} Rust SQL statements"
     );
     assert!(
