@@ -45,9 +45,6 @@ pub struct Manifest {
     pub prefix: String,
     pub body: String,
     pub pieces: Vec<Piece>,
-    /// Older v10 manifests could store pieces from several versions.
-    #[serde(default)]
-    pub(super) single_layout: bool,
     pub completed: bool,
     pub input: Option<String>,
 }
@@ -508,7 +505,6 @@ fn derive_lines(
         prefix,
         body: String::new(),
         pieces: Vec::new(),
-        single_layout: true,
         completed: false,
         input: None,
     };
