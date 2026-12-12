@@ -65,7 +65,11 @@ async fn run_status_preserves_auto_queue_http_errors_pg() {
     let closed = load_run_status_pg(&pool, "run-1").await.unwrap_err();
     assert_eq!(closed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(closed.code(), ErrorCode::AutoQueue);
-    assert!(closed.message().starts_with("load auto-queue run 'run-1': "));
+    assert!(
+        closed
+            .message()
+            .starts_with("load auto-queue run 'run-1': ")
+    );
     pg_db.drop().await;
 }
 
