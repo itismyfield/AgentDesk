@@ -1,7 +1,6 @@
 //! The per-Context reader behind policy `config.get` and `kv.get`: one thread, one current-thread
 //! runtime and at most one PostgreSQL connection, started on the first read, kept until drop.
 
-use std::any::Any;
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -147,22 +146,9 @@ fn stopped(worker: Worker) -> String {
     let Worker { requests, thread } = worker;
     drop(requests);
     match thread.join() {
-        Err(payload) => format!(
-            "tokio bridge thread panicked: {}",
-            panic_message(payload.as_ref())
-        ),
+        Err(payload) => crate::utils::async_bridge::bridge_panic_message(payload.as_ref()),
         Ok(()) => "tokio bridge thread stopped without a reply".to_string(),
     }
-}
-
-fn panic_message(payload: &(dyn Any + Send + 'static)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "unknown panic payload".to_string()
 }
 
 /// A multi-thread runtime worker blocks in place, as the shared-pool bridge path does.

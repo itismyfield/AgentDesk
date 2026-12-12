@@ -1,3 +1,4 @@
+use crate::utils::home_path::env_first_home_dir;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -259,7 +260,7 @@ fn obsidian_remote_vault_root() -> Option<PathBuf> {
             .map(|root| root.join("RemoteVault"))
             .or_else(runtime_root_obsidian_remote_vault_root)
             .or_else(|| {
-                operator_home_dir().map(|home| home.join("ObsidianVault").join("RemoteVault"))
+                env_first_home_dir().map(|home| home.join("ObsidianVault").join("RemoteVault"))
             })
     })
 }
@@ -269,18 +270,6 @@ fn runtime_root_obsidian_remote_vault_root() -> Option<PathBuf> {
         .join("ObsidianVault")
         .join("RemoteVault");
     remote.exists().then_some(remote)
-}
-
-fn operator_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(dirs::home_dir)
 }
 
 #[cfg(test)]
@@ -419,15 +408,18 @@ mod tests {
     fn implicit_missing_connector_reports_missing_config() {
         with_connector_env(|| {
             let temp = tempfile::tempdir().unwrap();
+            let profile = tempfile::tempdir().unwrap();
             unsafe {
                 std::env::set_var("HOME", temp.path());
-                std::env::set_var("USERPROFILE", temp.path());
+                std::env::set_var("USERPROFILE", profile.path());
+                std::env::set_var("AGENTDESK_ROOT_DIR", temp.path());
                 std::env::remove_var("OBSIDIAN_VAULT_ROOT");
                 std::env::remove_var("OBSIDIAN_REMOTE_VAULT_ROOT");
                 std::env::remove_var("AGENTDESK_OBSIDIAN_AGENTS_SRC");
                 std::env::remove_var("AGENTDESK_OBSIDIAN_SKILL_ROOT");
             }
 
+            assert_eq!(super::env_first_home_dir().as_deref(), Some(temp.path()));
             let statuses = optional_connector_statuses();
             assert!(
                 statuses
@@ -438,6 +430,12 @@ mod tests {
             assert_eq!(summary.missing_config, statuses.len());
             assert_eq!(summary.skipped, 0);
             assert_eq!(summary.invalid, 0);
+
+            let _empty_home = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "HOME",
+                std::ffi::OsStr::new(""),
+            );
+            assert_eq!(super::env_first_home_dir().as_deref(), Some(profile.path()));
         });
     }
 

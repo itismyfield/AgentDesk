@@ -515,37 +515,7 @@ fn tool_name_pattern() -> String {
 /// Only lines matching known tool names are replaced; all other text is
 /// preserved verbatim. Lines inside code blocks (``` ... ```) are NOT filtered.
 pub fn filter_codex_tool_logs(s: &str) -> String {
-    use regex::Regex;
-    use std::sync::LazyLock;
-
-    static TOOL_RE: LazyLock<Regex> = LazyLock::new(|| {
-        let names = tool_name_pattern();
-        Regex::new(&format!(r"^\s*\[({names})\](\s.*)?$")).unwrap()
-    });
-
-    let mut result = Vec::new();
-    let mut in_code_block = false;
-
-    for line in s.lines() {
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
-            result.push(line.to_string());
-            continue;
-        }
-        if in_code_block {
-            result.push(line.to_string());
-            continue;
-        }
-
-        if let Some(caps) = TOOL_RE.captures(line) {
-            let tool_name = &caps[1];
-            result.push(format!("⚙\u{fe0f} {tool_name}"));
-        } else {
-            result.push(line.to_string());
-        }
-    }
-
-    result.join("\n")
+    rewrite_codex_tool_logs(s, |name| Some(format!("⚙\u{fe0f} {name}")))
 }
 
 /// Remove Codex CLI tool-call marker lines from response text.
@@ -554,6 +524,10 @@ pub fn filter_codex_tool_logs(s: &str) -> String {
 /// content should not keep `[Bash] ...` style marker lines. Lines inside code
 /// fences are preserved.
 pub fn strip_codex_tool_log_lines(s: &str) -> String {
+    rewrite_codex_tool_logs(s, |_| None)
+}
+
+fn rewrite_codex_tool_logs(s: &str, marker: impl Fn(&str) -> Option<String>) -> String {
     use regex::Regex;
     use std::sync::LazyLock;
 
@@ -568,12 +542,11 @@ pub fn strip_codex_tool_log_lines(s: &str) -> String {
     for line in s.lines() {
         if line.trim_start().starts_with("```") {
             in_code_block = !in_code_block;
-            result.push(line.to_string());
+        } else if !in_code_block && let Some(caps) = TOOL_RE.captures(line) {
+            result.extend(marker(&caps[1]));
             continue;
         }
-        if in_code_block || !TOOL_RE.is_match(line) {
-            result.push(line.to_string());
-        }
+        result.push(line.to_string());
     }
 
     result.join("\n")
