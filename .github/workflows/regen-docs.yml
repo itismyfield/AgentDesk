@@ -1,14 +1,31 @@
 name: Regen inventory docs
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "docs/data/**"
+      - "docs/user-feature-map.rows.yaml"
+      - "tests/e2e/tui_relay/scenarios/**"
+      - "scripts/e2e/tui_relay/**"
+      - "scripts/generate_inventory_docs.py"
+      - "scripts/generate_env_reference.py"
+      - "scripts/generate_cli_reference.py"
+      - "scripts/generate_user_feature_map.py"
+      - "scripts/env_descriptions.py"
+      - "scripts/rust_lex.py"
+      - "scripts/rust_cfg.py"
+      - "scripts/giant_file_registry.toml"
+      - "scripts/giant_file_issue_metadata.json"
+      - "scripts/giant_file_closed_issue_transition_list.txt"
   workflow_dispatch:
   schedule:
-    # Monday 01:00 UTC (10:00 KST). Surfaces accumulated docs drift weekly.
     - cron: "0 1 * * 1"
 
 concurrency:
   group: regen-docs-main
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -17,6 +34,7 @@ permissions:
 jobs:
   regen:
     name: Regen inventory docs
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -31,51 +49,64 @@ jobs:
 
       - name: Generate inventory docs
         run: |
-          python3 scripts/generate_inventory_docs.py --review-docs-only
+          python3 scripts/generate_inventory_docs.py --review-docs-only --sync-giant-docs
           python3 scripts/generate_env_reference.py
           python3 scripts/generate_cli_reference.py
 
-      - name: Detect tracked-doc drift
+      - name: Generate user feature map
+        run: |
+          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
+          python3 scripts/generate_user_feature_map.py --write --base-ref HEAD
+
+      - name: Stage only generated docs
         id: drift
         shell: bash
         run: |
           set -euo pipefail
+          docs=(ARCHITECTURE.md docs/agent-maintenance/change-surfaces.md docs/user-feature-map.md
+                docs/generated/route-inventory.md docs/generated/worker-inventory.md
+                docs/generated/env-reference.md docs/generated/cli-reference.md)
+          git diff --cached --quiet
+          git add -- "${docs[@]}"
+          git log -1 --format='docs_base=%H' -- "${docs[@]}" >> "$GITHUB_OUTPUT"
           drift_status=0
-          git diff --quiet -- ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md || drift_status=$?
-          if [ "$drift_status" -eq 0 ]; then
-            echo "has_drift=false" >> "$GITHUB_OUTPUT"
-            echo "Tracked inventory docs are up to date."
-          elif [ "$drift_status" -eq 1 ]; then
-            echo "has_drift=true" >> "$GITHUB_OUTPUT"
-          else
-            exit "$drift_status"
-          fi
+          git diff --cached --quiet || drift_status=$?
+          case "$drift_status" in
+            0) echo "has_drift=false" >> "$GITHUB_OUTPUT" ;;
+            1) echo "has_drift=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$drift_status" ;;
+          esac
 
       - name: Open maintenance PR with regenerated docs
         if: steps.drift.outputs.has_drift == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.sha }}
+          DOCS_BASE: ${{ steps.drift.outputs.docs_base }}
           SERVER_URL: ${{ github.server_url }}
           REPOSITORY: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          short_sha="${BASE_SHA:0:7}"
-          branch="regen-docs/${short_sha}"
-
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-            echo "Branch $branch already exists on remote; another regen run handled it."
-            exit 0
+          base=$(git rev-parse HEAD)
+          patch=$(git diff --cached --binary | git hash-object --stdin)
+          branch="regen-docs/${DOCS_BASE:0:12}-$patch"
+          prior="refs/remotes/origin/$branch"
+          if git show-ref --verify --quiet "$prior"; then
+            existing=$(gh pr list --base main --head "$branch" --state all --json isCrossRepository,number \
+              --jq '.[] | select(.isCrossRepository == false) | .number')
+            if [[ -n "$existing" ]]; then
+              echo "Maintenance PR already exists for this documentation change: $existing"
+              exit 0
+            fi
+            git merge-base --is-ancestor "$prior^" HEAD
+            previous=$(git diff --binary "$prior^" "$prior" | git hash-object --stdin)
+            [[ "$patch" == "$previous" ]]
+            base=$(git rev-parse "$prior^")
+          else
+            git commit -m 'Refs #9062'
+            git push origin "HEAD:refs/heads/$branch"
           fi
 
-          git checkout -b "$branch"
-          git add ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md
-          git commit -m "chore: regenerate inventory docs"
-          git push -u origin "$branch"
-
-          gh pr create \
-            --base main \
-            --head "$branch" \
-            --title "chore: weekly inventory docs regen (${short_sha})" \
-            --body "Automated weekly maintenance PR. Inventory drift detected against main HEAD [\`${short_sha}\`](${SERVER_URL}/${REPOSITORY}/commit/${BASE_SHA}). Review and merge when convenient. No auto-merge — drift in generated inventory is informational only."
+          gh pr create --base main --head "$branch" \
+            --title "Refresh generated docs (${base:0:12})" \
+            --body "Refs #9062. Generated from [${base:0:12}]($SERVER_URL/$REPOSITORY/commit/$base). Approve the CI run, then review and merge manually."

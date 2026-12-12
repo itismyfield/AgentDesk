@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import json
+from fnmatch import fnmatchcase
 from pathlib import Path
 import shutil
 import subprocess
@@ -78,6 +79,50 @@ class GateReviewWiring(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("::warning", result.stdout)
         self.assertIn("fixture git diff crashed", result.stderr)
+
+    def test_main_push_regenerates_only_owned_docs(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
+        triggers = workflow.get("on", workflow.get(True))
+        self.assertIn("push", triggers)
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        paths = triggers["push"]["paths"]
+        self.assertTrue({"src/**", "docs/data/**", "docs/user-feature-map.rows.yaml",
+                         "tests/e2e/tui_relay/scenarios/**"}.issubset(paths))
+        self.assertEqual(workflow["concurrency"], {"group": "regen-docs-main", "cancel-in-progress": True})
+        self.assertEqual(workflow["permissions"], {"contents": "write", "pull-requests": "write"})
+        steps = workflow["jobs"]["regen"]["steps"]
+        checkout = next(step for step in steps if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"]["ref"], "main")
+        commands = "\n".join(step.get("run", "") for step in steps)
+        for generator in ("inventory_docs", "cli_reference", "env_reference", "user_feature_map"):
+            script = f"scripts/generate_{generator}.py"
+            self.assertIn(script, paths)
+            self.assertIn(f"python3 {script}", commands)
+        self.assertIn("--review-docs-only --sync-giant-docs", commands)
+        self.assertIn("generate_user_feature_map.py --write --base-ref HEAD", commands)
+        self.assertIn("gh pr create --base main", commands)
+        self.assertNotIn("gh pr merge", commands)
+        self.assertNotIn("--force", commands)
+        self.assertIn('git push origin "HEAD:refs/heads/$branch"', commands)
+        self.assertIn('branch="regen-docs/${DOCS_BASE:0:12}-$patch"', commands)
+        self.assertEqual(steps[-1]["if"], "steps.drift.outputs.has_drift == 'true'")
+        self.assertEqual(steps[-1]["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertNotIn("--admin", commands)
+        owned = {*DOCS, "docs/agent-maintenance/change-surfaces.md", "docs/user-feature-map.md"}
+        self.assertFalse(any(fnmatchcase(path, pattern) for path in owned for pattern in paths))
+        drift = next(step for step in steps if step.get("id") == "drift")
+        output = self.root / "output"
+        for path in owned:
+            self.write(path, "regenerated\n")
+        self.write("docs/generated/manual.md", "manual change\n")
+        for expected in ("true", "false"):
+            subprocess.run(["bash", "-c", drift["run"]], cwd=self.root, check=True,
+                           env={**os.environ, "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text().splitlines()[-1], f"has_drift={expected}")
+            staged = self.git("diff", "--cached", "--name-only").stdout.splitlines()
+            self.assertEqual(set(staged), owned if expected == "true" else set())
+            if staged:
+                self.git("commit", "-qm", "refresh")
 
     def test_weekly_regeneration_git_failure_is_fatal(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
@@ -190,6 +235,7 @@ pub enum Commands { Fixture }
                    inventory.ARCHITECTURE_SRC_TREE_START, "stale", inventory.ARCHITECTURE_SRC_TREE_END,
                    inventory.ARCHITECTURE_TOP_LEVEL_MAP_START, "stale",
                    inventory.ARCHITECTURE_TOP_LEVEL_MAP_END, "")))
+        self.write("docs/agent-maintenance/change-surfaces.md", "manual\n")
         for name in DOCS[1:]:
             self.write(name, "stale\n")
         if existing_snapshots:
@@ -224,13 +270,16 @@ pub enum Commands { Fixture }
                 after = self.all_file_bytes()
                 changed = {path for path in before.keys() | after.keys()
                            if before.get(path) != after.get(path)}
-                self.assertEqual(changed, set(DOCS), result.stdout)
+                expected = set(DOCS)
+                if weekly:
+                    expected.add("docs/agent-maintenance/change-surfaces.md")
+                self.assertEqual(changed, expected, result.stdout)
                 self.assertEqual(self.git("diff", "--cached", "--name-only").stdout, "")
 
     def test_push_hook_real_generators_write_only_five_docs(self):
         self.assert_real_output_scope(weekly=False)
 
-    def test_weekly_real_generators_write_only_five_docs(self):
+    def test_weekly_real_generators_write_only_inventory_and_reference_docs(self):
         self.assert_real_output_scope(weekly=True)
 
     def test_document_only_push_warns_for_each_generated_path_without_changing_head(self):
