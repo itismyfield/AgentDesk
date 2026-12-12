@@ -870,8 +870,29 @@ async fn first_thread_answer(order: FirstTurnOrder) {
     };
     let before = leaks();
     let (ctx, state) = driver.parts();
-    let output = run(ctx, state).await;
-    run_postlude(&driver, output, false, false).await;
+    let completion = async {
+        let output = run(ctx, state).await;
+        run_postlude(&driver, output, false, false).await;
+    };
+    tokio::pin!(completion);
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        let (attempted, fence) = tokio::sync::oneshot::channel();
+        test_hook::set(CH, Step::BeforeFence, move || {
+            attempted.send(()).unwrap();
+            Ok(())
+        });
+        tokio::select! {
+            biased;
+            () = &mut completion => panic!("held answer settled before writer admission"),
+            result = timeout(limit, fence) => result.unwrap().unwrap(),
+        }
+        let held = inflight::load_inflight_state(&ProviderKind::Claude, CH).unwrap();
+        assert_eq!(held.full_response, DRIVER_BODY);
+        assert_eq!(leaks(), before);
+        assert!(f.body_posts().is_empty());
+        *f.io.fence_error.lock().unwrap() = None;
+    }
+    completion.await;
     assert_eq!(
         leaks(),
         before,
@@ -881,14 +902,6 @@ async fn first_thread_answer(order: FirstTurnOrder) {
             .last()
             .map(|event| &event.new)
     );
-    let retained = inflight::load_inflight_state(&ProviderKind::Claude, CH);
-    if matches!(order, FirstTurnOrder::FenceBlocked) {
-        assert_eq!(retained.unwrap().full_response, DRIVER_BODY);
-        assert!(f.body_posts().is_empty());
-        *f.io.fence_error.lock().unwrap() = None;
-    } else {
-        assert!(retained.is_none());
-    }
     timeout(limit, post.notified()).await.unwrap();
     assert_eq!(f.init(), [(source_id_for(SESSION, path).unwrap(), 0)]);
     assert_eq!(f.body_posts(), [DRIVER_BODY]);

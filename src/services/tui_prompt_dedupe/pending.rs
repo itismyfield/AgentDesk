@@ -530,29 +530,28 @@ pub fn awaits_exact_path(tmux_session: &str, binding: &TuiRuntimeBinding) -> boo
     )
 }
 
-pub(crate) fn thread_launch(tmux: &str, path: &str) -> Option<(u64, u64, LaunchTranscript)> {
+fn thread_launch(tmux: &str, path: &str) -> Option<(u64, LaunchTranscript)> {
     let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(tmux) else {
         return None;
     };
     let ctx = super::binding_context::pane_context(tmux, &nonce)?;
-    let parent = ctx.claude_thread_writer_parent()?;
-    let session_id = ctx.expected_native_session_id?;
-    let transcript = PathBuf::from(path);
+    ctx.claude_thread_writer_parent()?;
+    let launch = LaunchTranscript {
+        session_id: ctx.expected_native_session_id?,
+        transcript: path.into(),
+    };
     (ctx.owner_runtime_root == crate::services::session_host::current_tmux_owner_marker()
-        && is_top_level_transcript(ctx.provider_root.as_deref()?, &transcript, &session_id))
-    .then_some((
-        ctx.channel_id?,
-        parent,
-        LaunchTranscript {
-            session_id,
-            transcript,
-        },
-    ))
+        && is_top_level_transcript(
+            ctx.provider_root.as_deref()?,
+            &launch.transcript,
+            &launch.session_id,
+        ))
+    .then_some((ctx.channel_id?, launch))
 }
 
 pub(crate) fn handoff_claude_pane(tmux: &str, binding: TuiRuntimeBinding) {
     with_tmux_source_authority(tmux, |authority| {
-        if let Some((channel, _, launch)) = thread_launch(tmux, &binding.output_path)
+        if let Some((channel, launch)) = thread_launch(tmux, &binding.output_path)
             && super::binding_events::pending_seq(channel, tmux, &launch.session_id).is_some()
         {
             restore_under_source_authority(authority, channel, Some(launch), |id, path| {

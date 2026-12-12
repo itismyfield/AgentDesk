@@ -149,28 +149,21 @@ fn tmux_context(channel: u64, session: &str) -> Option<BindingContext> {
     .then_some(context)
 }
 
-pub async fn awaiting_takeover(channel: u64, tmux: Option<&str>, path: Option<&str>) -> bool {
-    use crate::services::tui_o::{channel_policy::Adoption, writer::late_adopt};
+pub async fn accept_held_body(channel: u64) -> bool {
+    use crate::services::tui_o::channel_policy::Adoption;
     let Some(child) = super::test_override::with_channels(|boot| boot?.child(channel)?.ok()) else {
         return false;
     };
-    let candidate = child.candidate;
-    if child.kind != RuntimeHandoffKind::ClaudeTui || !candidate.late_adopt_origin() {
+    if child.kind != RuntimeHandoffKind::ClaudeTui || !child.candidate.late_adopt_origin() {
         return false;
     }
-    let mut decision = candidate.first_changes();
-    if candidate.peek() != Adoption::Deferred {
-        return false;
+    let mut decision = child.candidate.first_changes();
+    while child.candidate.peek() == Adoption::Deferred {
+        if decision.changed().await.is_err() {
+            return false;
+        }
     }
-    let Some((tmux, path)) = tmux.zip(path) else {
-        return false;
-    };
-    let launch = crate::services::tui_prompt_dedupe::pending::thread_launch(tmux, path);
-    if !launch.is_some_and(|(id, parent, _)| (id, parent) == (channel, child.parent)) {
-        return false;
-    }
-    let _ = tokio::time::timeout(late_adopt::DISK_RECHECK, decision.changed()).await;
-    candidate.peek() != Adoption::Committed
+    child.candidate.peek() == Adoption::Committed
 }
 
 pub fn restored_kind(

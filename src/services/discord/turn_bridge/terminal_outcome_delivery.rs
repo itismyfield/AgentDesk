@@ -94,30 +94,10 @@ pub async fn run_terminal_outcome_delivery(
         state.cancel_token.turn_nonce(),
     )
     .await;
-    let awaiting_takeover = false;
-    #[cfg(unix)]
-    let awaiting_takeover =
-        if !ctx.cancelled && !ctx.transport_error && !ctx.is_prompt_too_long && !ctx.recovery_retry
-        {
-            let mut captured = state.inflight_state.clone();
-            captured.full_response = state.full_response.clone();
-            let waiting = state.provider == ProviderKind::Claude
-                && !captured.full_response.trim().is_empty()
-                && cutover::claude_thread::awaiting_takeover(
-                    ctx.channel_id.get(),
-                    captured.tmux_session_name.as_deref(),
-                    captured.output_path.as_deref(),
-                )
-                .await;
-            super::super::outbound::completed_turn_ledger::o_pending::capture(
-                &state.provider,
-                &captured,
-            )
+    if !ctx.cancelled && !ctx.transport_error && !ctx.is_prompt_too_long && !ctx.recovery_retry {
+        completion_proof::capture((&state.provider, &state.inflight_state, &state.full_response))
             .await;
-            waiting
-        } else {
-            awaiting_takeover
-        };
+    }
     let claude_tui_followup_busy_readiness_timeout =
         bridge_claude_tui_followup_busy_readiness_timeout(
             &state.provider,
@@ -464,7 +444,13 @@ pub async fn run_terminal_outcome_delivery(
         .await;
         // Ownership is only read here; each Legacy arm below claims at its own transport.
         let direct = can_deliver_directly;
-        let o_body_cut = bridge_o_body_peek_decision(channel_id, &inflight_state, direct);
+        let o_body_cut = completion_proof::terminal_body(
+            channel_id,
+            (&provider, &inflight_state, &full_response),
+            direct,
+            &mut preserve_inflight_for_cleanup_retry,
+        )
+        .await;
         provider_failure = status_panel::provider_failure::is_provider_failure_turn(
             transport_error,
             resume_failure_detected,
@@ -492,7 +478,7 @@ pub async fn run_terminal_outcome_delivery(
             body_held_for_child_writer =
                 o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
             preserve_inflight_for_cleanup_retry |=
-                o_body_cut.is_err() && (!body_held_for_child_writer || awaiting_takeover);
+                o_body_cut.is_err() && !body_held_for_child_writer;
         } else if delivery_response.trim().is_empty() {
             if empty_sink_commits_fully_consumed_response(&full_response, response_sent_offset) {
                 if o_body_cut == Ok(true)
