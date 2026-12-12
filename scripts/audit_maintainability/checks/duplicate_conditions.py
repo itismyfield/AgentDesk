@@ -30,7 +30,7 @@ def _views(repo):
     for path, production in sorted(inventory.source_tokens.items()):
         if production is None:
             continue
-        text = path.read_text("utf-8")
+        text = inventory.source_texts[path]
         ts = tokens(text)
         matched = pairs(ts)
         metadata, _ = scopes(ts, matched)
