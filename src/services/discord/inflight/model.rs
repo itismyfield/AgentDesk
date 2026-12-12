@@ -240,6 +240,8 @@ pub struct InflightTurnState {
     /// The provider terminal a Herdr admission committed for this turn; `None` is unadmitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tui_terminal_kind: Option<crate::services::agent_protocol::NativeTerminalKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_terminal_error: Option<crate::services::agent_protocol::CodexTurnError>,
     /// The policy receipt of a stop before input started; `None` on every other turn.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::save_store::identity_gate::runtime_stamp::before_start_stop_admission::deserialize_receipt")]
     pub herdr_before_start_stop: Option<super::save_store::identity_gate::runtime_stamp::before_start_stop_admission::BeforeStartReceipt>,
@@ -800,6 +802,7 @@ mod turn_source_tests {
         );
         state.source_message_ids = vec![5_071_401, 5_071_402];
         let mut encoded = serde_json::to_value(&state).expect("serialize source ids");
+        assert!(encoded.get("tui_terminal_error").is_none());
         assert_eq!(
             encoded["source_message_ids"],
             serde_json::json!([5_071_401, 5_071_402])
@@ -818,7 +821,9 @@ mod turn_source_tests {
             legacy.is_ok(),
             "legacy inflight row without source_message_ids must deserialize"
         );
-        assert!(legacy.unwrap().source_message_ids.is_empty());
+        let legacy = legacy.unwrap();
+        assert!(legacy.source_message_ids.is_empty());
+        assert!(legacy.tui_terminal_error.is_none());
     }
 
     #[test]
@@ -1128,6 +1133,7 @@ impl InflightTurnState {
             tui_terminal_source_file_identity: None,
             tui_terminal_generation_mtime_ns: None,
             tui_terminal_kind: None,
+            tui_terminal_error: None,
             herdr_before_start_stop: None,
             stop_notice_message_id: None,
             anchorless_turn_mode: false,
