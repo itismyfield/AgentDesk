@@ -58,6 +58,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }
                 (
                     PieceWork {
+                        tool_card_members: original.tool_card_members.clone(),
                         output_origin: ledger.output_origin(rejected_serial).cloned(),
                         unit_key: original.unit_key.clone(),
                         index: original.piece_index,
@@ -93,6 +94,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             && let Some(mut hook) = self.repost.take()
         {
             let record = PieceRecord {
+                tool_card_members: Vec::new(),
                 notice_origin: piece.notice_origin.clone(),
                 local_retry: None,
                 outcome_at: None,

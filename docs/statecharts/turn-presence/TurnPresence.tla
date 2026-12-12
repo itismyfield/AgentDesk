@@ -503,10 +503,14 @@ RestartInputs ==
     {RestartTrace("current", "present", "clear", FALSE),
      RestartTrace("read-failed", "absent", "clear", FALSE)}
     \cup {RestartTrace(kind, inventory, "clear", FALSE) :
-           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"},
+           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected",
+                    "routine-thread-settled", "routine-thread-running",
+                    "routine-thread-active-row"},
            inventory \in {"absent", "present", "failed"}}
     \cup {RestartTrace(kind, "absent", "conflict", FALSE) :
-           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"}}
+           kind \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected",
+                    "routine-thread-settled", "routine-thread-running",
+                    "routine-thread-active-row"}}
     \cup {RestartTrace(kind, "absent", "clear", TRUE) :
            kind \in {"legacy-disconnected", "binding-history"}}
     \* The local Legacy row survives idle cleanup. The remaining pane has a terminal scheduled
@@ -546,7 +550,8 @@ RestartReconnect ==
 RestartStable == history.before = history.after /\ history.after = history.observed
 RestartAbsent(e) ==
     /\ e.owner = "clear" /\ ~e.inflight
-    /\ \/ /\ e.row \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected"}
+    /\ \/ /\ e.row \in {"legacy-disconnected", "binding-history", "local-legacy-disconnected",
+                       "routine-thread-settled"}
           /\ e.inventory = "absent"
        \/ e.row = "local-legacy-disconnected" /\ e.inventory = "completed-scheduled"
 \* activity/unbound/live.rs:573-620 filters local completed reservations before the verdict.

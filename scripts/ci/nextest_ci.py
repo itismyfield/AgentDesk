@@ -445,11 +445,15 @@ def census_build(args, plan):
     try:
         identity = census_source(Path.cwd())
         suites = json.loads(Path(args.universe).read_text())["rust-suites"].values()
-        binaries = [s["binary-path"] for s in suites if s["binary-id"] == "agentdesk" and s["kind"] == "lib"]
-        if len(binaries) != 1 or identity["build_sha"] != plan["identity"]["sha"] or args.only:
+        binaries = {s["binary-id"]: _sha256_file(s["binary-path"]) for s in suites if s["kind"] == "lib"}
+        if "agentdesk" not in binaries or identity["build_sha"] != plan["identity"]["sha"] or args.only:
             raise ValueError("census build identity unavailable")
-        identity.update(binary_sha256=_sha256_file(binaries[0]),
-                        required_test_ids=sorted(t[1] for w in plan["workers"] for t in w["tests"] if t[0] == "agentdesk"),
+        owners = {}
+        for binary_id, name in (t for w in plan["workers"] for t in w["tests"] if t[0] in binaries):
+            owners.setdefault(name, set()).add(binary_id)
+        identity.update(binary_sha256=hashlib.sha256(json.dumps(binaries, sort_keys=True).encode()).hexdigest(),
+                        required_test_ids=sorted(name for name, found in owners.items() if len(found) == 1),
+                        census_binaries=sorted(binaries),
                         plan_digest=plan["plan_digest"], archive_sha256=plan["identity"]["archive_sha256"],
                         ci_run_id=plan["identity"]["run_id"])
         return identity
@@ -471,11 +475,13 @@ def census_artifact(args, plan, verdict, cases):
                 or identity["ci_run_id"] != os.environ["GITHUB_RUN_ID"]):
                 raise ValueError("census audit identity mismatch")
             identity["ci_run_attempt"] = os.environ["GITHUB_RUN_ATTEMPT"]
+            required = set(identity["required_test_ids"])
             proof = {"schema_version":1, "policy_version":1, **identity,
                      "tests":[{"id":c["id"][1], "executed":c["attempts"],
                                "failed":c["attempts"] - (c["outcome"] == "passed"), "skipped":0,
                                "binary_sha256":identity["binary_sha256"]}
-                              for c in cases if c["id"][0] == "agentdesk"]}
+                              for c in cases if c["id"][0] in identity["census_binaries"]
+                              and c["id"][1] in required]}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             identity = {"available":False}
         for name, value in (("evidence", proof), ("identity", identity)):

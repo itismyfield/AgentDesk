@@ -11,6 +11,10 @@ use crate::services::discord::health::routine_ports::{
     build_routine_agent_executor, build_routine_discord_logger,
 };
 use crate::services::discord::health::{HealthRegistry, register_bot_auth_for_tests};
+use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+use crate::services::routines::RoutineDiscordLogger;
+use crate::services::routines::discord_log::routine_thread_delivery_bot;
+use crate::services::routines::discord_port::{RoutineBotHttpPort, RoutineBotHttpResult};
 use crate::services::routines::execution_mode::{
     ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
 };
@@ -18,6 +22,9 @@ use crate::services::routines::store::{ClaimedRoutineRun, NewRoutine, RoutineSto
 use crate::services::routines::{
     RoutineScriptLoader, after_startup_grace, run_due_tick, runtime::RoutineRunOutcome,
 };
+use axum::http::Method;
+use futures::future::BoxFuture;
+use serde_json::json;
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -277,6 +284,126 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
                 .unwrap();
         assert!(finished);
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+struct BotHttp(Vec<(&'static str, Arc<poise::serenity_prelude::Http>)>);
+
+impl RoutineBotHttpPort for BotHttp {
+    fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+        let found = self.0.iter().find(|(name, _)| *name == bot);
+        let found = found.map(|(_, http)| http.clone());
+        Box::pin(async move { found.ok_or(("404 Not Found", format!("no bot {bot}"))) })
+    }
+}
+
+async fn failed_agy_cc_run(pool: &PgPool, store: &RoutineStore) -> RoutineRunOutcome {
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+         VALUES ('agy-agent', 'agy agent', 'antigravity', '6552001', '6552002')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let thread = Some("1578350217277870150");
+    let routine = new_routine("agy-cc-routine", Some("agy-agent"), thread);
+    store.attach_routine(routine).await.unwrap();
+    let claimed = store
+        .claim_due_runs(1)
+        .await
+        .unwrap()
+        .pop()
+        .expect("due run");
+    let failed = store.fail_run(&claimed.run_id, "provider down", None, None);
+    failed.await.unwrap();
+    RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "agent".to_string(),
+        status: "failed".to_string(),
+        result_json: None,
+        error: Some("provider down".to_string()),
+        fresh_context_guaranteed: false,
+    }
+}
+
+async fn queued_attention(pool: &PgPool) -> Option<(String, String)> {
+    sqlx::query_as(
+        "SELECT target, bot FROM message_outbox WHERE reason_code = 'routine_run_attention'",
+    )
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_attention_goes_out_as_the_parent_channel_bot_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let outcome = failed_agy_cc_run(&pool, &store).await;
+    let refusing = MockDiscord::start_with(Arc::new(|_, _| {
+        Some((403, json!({"code": 50001, "message": "Missing Access"})))
+    }))
+    .await;
+    let reading = MockDiscord::start_with(Arc::new(|method, path| {
+        (*method == Method::GET && path == "/api/v10/channels/1578350217277870150").then(|| {
+            (
+                200,
+                json!({"id": "1578350217277870150", "type": 11, "guild_id": "1",
+                "parent_id": "6552002", "name": "routine", "thread_metadata": {"archived": false,
+                "auto_archive_duration": 1440, "archive_timestamp": "2026-12-08T00:00:00Z",
+                "locked": false}}),
+            )
+        })
+    }))
+    .await;
+    let bots = BotHttp(vec![
+        ("antigravity", refusing.http.clone()),
+        ("claude", reading.http.clone()),
+    ]);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+    let status = logger.log_run_outcome(&store, &outcome).await;
+    assert_eq!(status.status, "ok", "{:?}", status.warning);
+    let queued = queued_attention(&pool).await.map(|(target, _)| target);
+    assert_eq!(queued.as_deref(), Some("channel:1578350217277870150"));
+    let owner = routine_thread_delivery_bot(&pool, &bots, 1578350217277870150).await;
+    assert_eq!(
+        owner.expect("routine thread").expect("readable parent"),
+        "claude"
+    );
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn thread_attention_is_queued_while_discord_is_unavailable_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    let outcome = failed_agy_cc_run(&pool, &store).await;
+    let down = MockDiscord::start_with(Arc::new(|_, _| {
+        Some((503, json!({"message": "Service Unavailable"})))
+    }))
+    .await;
+    let bots = BotHttp(vec![
+        ("antigravity", down.http.clone()),
+        ("claude", down.http.clone()),
+    ]);
+    let bots = Arc::new(bots);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(bots.clone()));
+    let status = logger.log_run_outcome(&store, &outcome).await;
+    let queued = queued_attention(&pool).await;
+    assert!(queued.is_some(), "{status:?}");
+    let owner = routine_thread_delivery_bot(&pool, bots.as_ref(), 1578350217277870150).await;
+    let unread = owner
+        .expect("routine thread")
+        .expect_err("parent unreadable");
+    assert!(unread.transient, "{}", unread.message);
+
     pool.close().await;
     db.drop().await;
 }

@@ -99,6 +99,7 @@ fn settle(
 
 fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     Derived::Piece(PieceWork {
+        tool_card_members: Vec::new(),
         output_origin: None,
         unit_key: unit(key),
         index: 0,

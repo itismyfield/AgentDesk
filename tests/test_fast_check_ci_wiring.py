@@ -1354,7 +1354,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected indices [11, 12]",
+                    "protected step inventory changed; expected index [11]",
                     result.stderr,
                 )
 
@@ -1657,10 +1657,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
+                    "      - name: Upload maintainability audit artifact\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Contract symbol-ref sync gate (always, #4268)\n",
+                    "      - name: Upload maintainability audit artifact\n",
                     1,
                 ),
                 1,
@@ -1771,47 +1771,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     result = self.run_hardening_fixture(mutated)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(expected_error, result.stderr)
-
-    def test_writer_gate_wiring_step_is_direct_and_exact(self) -> None:
-        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        step = (
-            "      - name: Protect writer gate aggregate wiring (#5308)\n"
-            "        timeout-minutes: 10\n"
-            "        shell: bash\n"
-            "        run: |\n"
-            "          python3 scripts/check_writer_gate_ci_wiring.py\n"
-            "          python3 -m unittest tests.test_writer_gate_ci_wiring\n"
-        )
-        self.assertEqual(workflow.count(step), 1)
-
-        for label, mutated_step, expected_error in (
-            (
-                "deleted",
-                "",
-                "must retain exactly one writer gate aggregate wiring step",
-            ),
-            (
-                "conditional",
-                step.replace(
-                    "        run: |\n", "        if: ${{ false }}\n        run: |\n"
-                ),
-                "writer gate aggregate wiring step must not define if",
-            ),
-            (
-                "command drift",
-                step.replace(
-                    "python3 scripts/check_writer_gate_ci_wiring.py",
-                    "python3 scripts/check_writer_gate_ci_wiring.py --help",
-                ),
-                "must retain the exact external protection command list",
-            ),
-        ):
-            with self.subTest(mutation=label):
-                mutated = workflow.replace(step, mutated_step, 1)
-                self.assertNotEqual(mutated, workflow)
-                result = self.run_hardening_fixture(mutated)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(expected_error, result.stderr)
 
     def test_registered_step_continue_policy_is_typed_and_exact(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -2094,9 +2053,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         )
         self.assertNotIn("inputs.", pr_job)
         self.assertRegex(
-            main_job, r"(?m)^          TEST_LANE_BASELINE_REF: HEAD$"
-        )
-        self.assertNotRegex(
             main_job, r"(?m)^          TEST_LANE_BASELINE_REF: HEAD\^1$"
         )
 
@@ -2370,7 +2326,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_rejection_catalog_pr_aggregate(self) -> None:
         scripts = "scripts"
         aggregate = "Run script checks"
-        writer = "Protect writer gate aggregate wiring (#5308)"
         cap = "Production PR cap"
         evidence = "Upload giant-file progress evidence"
         cases = (
@@ -2378,18 +2333,12 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        if: false\n", '"Run script checks" step must not define if'),
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
             (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
-            (scripts, writer, None, "", "must retain exactly one writer gate aggregate wiring step"),
-            (scripts, writer, "        shell: bash\n", "        shell: bash\n        if: false\n", "writer gate aggregate wiring step must not define if"),
-            (scripts, writer, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", "writer gate aggregate wiring step must not continue on error"),
-            (scripts, writer, "          python3 -m unittest tests.test_writer_gate_ci_wiring\n", "", "writer gate aggregate wiring step must retain the exact external protection command list"),
-            (scripts, writer, "      - name: Protect", "      - run: true\n      - name: Protect", "Script checks protected step inventory changed"),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
             (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
             (scripts, evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
             ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
             # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.
             ("scripts_guards", aggregate, "        shell: bash\n", "        shell: sh\n        !!binary shell: bash\n", "Script checks shard scripts_guards effective execution changed"),
-            (scripts, writer, "        shell: bash\n", "        shell: sh\n", "writer gate aggregate wiring effective execution changed"),
         )
         self.assert_hardening_workflow_edits_rejected(PR_WORKFLOW, cases)
 
@@ -2961,7 +2910,9 @@ jobs:
         self.assertEqual(contracts["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
         self.assertEqual(next(s for s in contracts["steps"] if s.get("name") == "Run script checks")["env"]["SCRIPT_CHECK_SHARD"], "contracts")
         self.assertIn("scripts_contracts", jobs["required_contexts"]["needs"])
-        self.assertNotIn(title, script_check_inputs.SELF_TEST_INPUTS)
+        for source in ("src/**", "tests/**.rs", "Cargo.toml", "crates/**",
+                       "scripts/ci/rust_test_sources.py", "scripts/ci/pg_test_classifier.py"):
+            self.assertIn(source, script_check_inputs.SOURCE_SCAN_INPUTS[title])
         judged = {job for gates in nextest_required.CONTEXTS.values() for group, _ in gates for job in group}
         for sweep_cache, outcome, expected in (("", "success", True), ("", "failure", False), ("", "skipped", False),
                                                ("full", "skipped", True)):
