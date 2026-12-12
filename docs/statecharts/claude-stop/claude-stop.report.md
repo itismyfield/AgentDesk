@@ -64,3 +64,64 @@ FirstRepair 최단 반례(첫 수리 리뷰의 P1 두 건):
 차트의 `턴 종료 · 화면 갱신 전` 상태는 식별 읽음·미판독을 한 상태로 묶어 그린다. 그래서 그 상태에서 `!stop 판정` 화살표가 둘로 갈라질 수 있다(미판독 + 스피너만 거절).
 
 [Before 차트](claude-stop-before.chart.mmd), [FirstRepair 차트](claude-stop-first-repair.chart.mmd), [Fixed 차트](claude-stop-fixed.chart.mmd).
+
+## 현재 실행의 전경 증거
+
+위 설정은 이전 화면 정책의 기록이다. `ClaudeStopForegroundBefore.cfg`는 이 레인 기준점 `586163ceedea`의 화면 허가를 모델링한다. `ClaudeStopForegroundFixed.cfg`는 같은 입력에 두 호스트의 공통 활동 판정을 적용한다. 현재 source visit에서 시작한 턴의 `Generating`과 `Tool`을 허가한다. `Submitted`, `Idle`, `Unknown`, 배경 하위 작업만 있는 표본은 거절한다. 화면에서는 초안과 모달을 확인한다. 캡처가 실패하면 초안·모달을 확인할 수 없으므로 Esc를 보내지 않는다(fail-closed). `ClaudeStopForegroundBlindRead.cfg`는 캡처 실패를 veto 없음으로 읽던 이전 판정을 모델링하며 `EscapeRespectsInput`을 깬다. 전경 Bash는 자기 호출의 `bash_progress`가 5초 안에 이어지는 동안 30초 임대가 지나도 `Tool`이다. PostToolUse 또는 결과가 Bash 호출을 닫으면 그 진행 기록의 효력이 끝난다. Code Mode `REPL`의 반환 뒤 새로 도착한 중첩 Bash 진행 기록은 별도로 유효하다. 명시적 stop은 현재 턴에 귀속된 PreToolUse와 아직 닫히지 않은 전경 비-Bash 호출도 인정한다. 동기식 Agent는 전경 호출이며 `run_in_background=true`인 Agent는 이 판정에서 제외한다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Requested
+    Requested: 중지 요청
+    Checking: 현재 실행과 입력 확인
+    Refused: Esc 거절
+    Sent: Esc 전송
+    Requested --> Checking: tmux 초기 허가 또는 Herdr 운영 진입
+    Requested --> Refused: tmux 초기 거절
+    Checking --> Refused: 전경 증거 소실, 초안, 모달 또는 실행 교체
+    Checking --> Sent: 같은 실행의 생성 또는 전경 도구 확인
+    Refused --> [*]
+    Sent --> [*]
+```
+
+### 모델 전이와 코드 좌표
+
+표의 `tmux_runtime/`은 `src/services/discord/turn_bridge/tmux_runtime/`이다.
+
+| 전이 | 코드 |
+|---|---|
+| `ForegroundInit` — 현재 소스와 활동 관측 | `activity/source.rs`의 `Source::current`, `activity/mod.rs`의 `observe_for_stop` |
+| `BeginStop` — tmux 초기 허가 또는 Herdr 운영 진입 | `claude_stop_foreground.rs`의 `TmuxForegroundProbe::observe`, `codex_stop_delivery.rs`의 `deliver` |
+| `LoseForeground` — 완료·배경 전환·미확인 | `activity/hooks.rs`의 `note_hook`, `activity/transcript.rs`의 `read`, `activity/tools.rs`의 `lease_end`와 `open_non_bash` |
+| `ShowProtectedInput`, `HideProtectedInput` — 보호 입력과 캡처 실패 veto | `claude_stop_foreground.rs`의 `ForegroundEvidence::phase`, `claude_stop_pane.rs`의 `veto` |
+| `ReplaceExecution` — 소스·nonce·턴·generation 교체 veto | `activity/mod.rs`의 `Snapshot::foreground_matches`와 `Snapshot::same_turn`, `claude_stop_delivery.rs`의 `deliver_claimed_claude_stop` |
+| `DecideEscape`, `StopDecided` — 재검증·키 전달·판정 종료 | `claude_stop_foreground.rs`의 `TmuxForegroundProbe::recheck`와 `send_escape`, `codex_stop_delivery.rs`의 `deliver` |
+
+### 운영 진입점 전수표
+
+| 판정 위치 | 전경과 신원 확인 |
+|---|---|
+| tmux 초기 — `TmuxForegroundProbe::observe` | 현재 transcript와 전경 관측을 대조한다. 세션 stop은 요청의 채널과 파일 신원도 확인한다. Native turn identity가 있으면 다시 읽는다. |
+| tmux 전송 직전 — `TmuxForegroundProbe::recheck`와 `send` | composer 잠금 아래 같은 소스·턴의 전경을 다시 읽고 초안·모달을 거절한다. 토큰 generation과 transcript identity 또는 세션의 open turn을 확인한 뒤 관측을 재검증한다. |
+| Herdr 운영 — `codex_stop_delivery.rs`의 `deliver` | composer 잠금 아래 nonce와 transcript에 묶인 전경을 읽고 화면 veto를 적용한다. Cancel pin 뒤 transcript, 소스, 관측, holder, 취소 스위치를 확인한다. |
+
+### 호스트 키 계약
+
+| 호스트 | `InteractiveSessionHost::send_keys` |
+|---|---|
+| tmux | `claude_stop_foreground::send_escape`가 명시적 `Escape`를 전달한다. |
+| Herdr | `HerdrHost::send_keys`가 기존 Cancel pin을 소비해 `esc`를 전송한다. 일반 `InteractiveSessionHost::interrupt`는 Ctrl-C를 보낸다. |
+
+### TLC 1.7.4 결과
+
+| 정책 | 위반 | 실행 |
+|---|---|---|
+| 수정 전 `ClaudeStopForegroundBefore` | `ForegroundStops`, `EscapeNeedsForeground` | 3회, 6.0초 |
+| 캡처 실패 허가 `ClaudeStopForegroundBlindRead` | `EscapeRespectsInput` | 1회, 2초 미만 |
+| 수정 후 `ClaudeStopForegroundFixed` | 0건. 전경 허가, 전경 필요, 입력 보호(캡처 실패 포함), 동일 실행 규칙 통과 | 1회, 2초 미만 |
+
+역사적 설정 10개도 기존 기대 결과를 충족했다. 수정 전 반례는 ① 줄바꿈된 화면 → 전경 도구가 있는데 거절, ② 전경이 사라지고 배경 작업과 footer만 남음 → Esc 전송이다. 두 표본은 `claude_stop_uses_current_foreground_evidence`에서 훅과 Herdr 전송 요청으로 확인한다.
+
+모델은 완료 뒤 최근 진행 기록이 남은 상태, 동기·비동기 Agent, 임대가 지난 열린 도구를 표본으로 다룬다. 두 Herdr 회귀 시험은 실제 transcript와 훅을 통해 이 표본을 검증한다. 모델은 transcript 파서의 동작을 추상화한다.
+
+재실행은 `TLA2TOOLS=/path/to/tla2tools-1.7.4.jar python3 scripts/ci/statecharts_tlc.py --base 2736c9f49e --head HEAD --jobs 2`로 한다. 도표는 여러 화면과 전경 변화를 같은 전이로 묶는다. 모델은 Esc 전송 결정까지 다룬다.
