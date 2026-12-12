@@ -365,11 +365,12 @@ def collect_occurrences(source_root: Path = SOURCE_ROOT) -> Counter[tuple[str, s
         if ambiguous or attr_ambiguous:
             _count_all_governed(occurrences, relative)
             continue
-        body_ambiguous = False
         for attribute in attributes:
+            if "allow" not in attribute and "expect" not in attribute:
+                continue
             bodies, imbalance = suppression_bodies(attribute)
             if imbalance:
-                body_ambiguous = True
+                _count_all_governed(occurrences, relative)
                 break
             for body in bodies:
                 for lint_match in LINT_RE.finditer(body):
@@ -378,8 +379,6 @@ def collect_occurrences(source_root: Path = SOURCE_ROOT) -> Counter[tuple[str, s
                     for governed_lint in governed:
                         if governed_lint in LINTS:
                             occurrences[(relative, governed_lint)] += 1
-        if body_ambiguous:
-            _count_all_governed(occurrences, relative)
     return occurrences
 
 

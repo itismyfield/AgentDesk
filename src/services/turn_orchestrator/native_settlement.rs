@@ -108,7 +108,9 @@ impl MigrationDrain {
 
     fn permits(&self, state: &State, event: &SettlementEvent) -> bool {
         match event {
-            SettlementEvent::Plan { attempt, ticket, .. } => {
+            SettlementEvent::Plan {
+                attempt, ticket, ..
+            } => {
                 self.inputs.contains(&ticket.input)
                     && self.attempts.contains(attempt)
                     && state.attempts.contains_key(attempt)
