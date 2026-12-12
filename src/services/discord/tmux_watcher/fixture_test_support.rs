@@ -410,6 +410,12 @@ exit 0
             let path = uri.path();
             let tail: Option<u64> = path.rsplit('/').next().and_then(|id| id.parse().ok());
             self.calls += 1;
+            eprintln!(
+                "DIAG8917 SERVER method={} path={} content={:?}",
+                method,
+                path,
+                payload["content"].as_str()
+            );
             let id = match (method, tail) {
                 (Method::POST, _) if path.ends_with("/messages") => {
                     self.posts += 1;

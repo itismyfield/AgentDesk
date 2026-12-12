@@ -108,6 +108,26 @@ pub fn request<T, E: RequestError>(
     raw: impl Future<Output = Result<T, E>>,
 ) -> Pin<Box<impl Future<Output = Result<T, E>>>> {
     Box::pin(async move {
+        #[cfg(test)]
+        {
+            let bt = format!("{}", std::backtrace::Backtrace::force_capture());
+            let frames: Vec<&str> = bt
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.starts_with("at ") && (l.contains("services::discord") || l.contains("legacy_body_census")))
+                .filter(|l| !l.contains("raw_output::request"))
+                .take(40)
+                .collect();
+            let ctx = request_context::current();
+            eprintln!(
+                "DIAG8917 RAW op={} channel={} ctx={} census={} frames={:?}",
+                serde_json::to_string(&op).unwrap(),
+                channel.get(),
+                ctx.is_some(),
+                ctx.as_ref().and_then(|c| c.census.clone()).map(|v| v.to_string()).unwrap_or_else(|| "None".into()),
+                frames
+            );
+        }
         let Some(context) = request_context::current() else {
             return raw.await;
         };

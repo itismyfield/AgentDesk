@@ -206,6 +206,14 @@ impl BodySource {
     ) -> std::pin::Pin<Box<impl Future<Output = T>>> {
         // Keep the observation envelope off callers' stacks even for large delivery futures.
         Box::pin(async move {
+            #[cfg(test)]
+            eprintln!(
+                "DIAG8917 OBSERVE site={} inherited={} self_tag={} outer={}",
+                json!(site),
+                self.1,
+                self.0,
+                current_census().map(|v| v.to_string()).unwrap_or_else(|| "None".into())
+            );
             let mut object = match self.inherited_tag() {
                 Value::Object(object) => object,
                 _ => serde_json::Map::new(),
