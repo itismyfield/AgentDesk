@@ -876,6 +876,17 @@ async fn complete_work_dispatch_snapshot(
 mod tests {
     use super::{DispatchSnapshot, should_complete_work_dispatch};
 
+    #[test]
+    fn db_fallback_noop_preserves_completion_contract() {
+        let result = super::db_fallback_noop_completion_context(None, Some("  note  "));
+        assert_eq!(result["work_outcome"], "noop");
+        assert_eq!(result["completed_without_changes"], true);
+        assert_eq!(result["card_status_target"], "ready");
+        assert_eq!(result["notes"], "note");
+        assert_eq!(result["completion_source"], "turn_bridge_db_fallback_noop");
+        assert_eq!(result["needs_reconcile"], true);
+    }
+
     fn snap(dispatch_type: &str, status: &str) -> DispatchSnapshot {
         DispatchSnapshot {
             dispatch_type: dispatch_type.to_string(),
