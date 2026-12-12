@@ -13,6 +13,7 @@ mod identity;
 mod legacy_replay_coordinate;
 mod presence_identity;
 mod serde_adapters;
+mod state_ops;
 mod turn_kinds;
 
 pub use identity::{InflightTurnIdentity, opt_channel_id, opt_message_id, transfer_end};
@@ -852,14 +853,194 @@ mod turn_source_tests {
 }
 
 impl InflightTurnState {
-    /// Adopt the current external lease as one unit, including legacy/unkeyed rows.
-    pub fn restamp_external_turn_lease(
+    /// Adopt the intake outbox identity at the sole production construction
+    /// boundary. Deserialization separately restores persisted state and is not
+    /// a runtime wiring entry point. Once present, the identity is immutable so
+    /// a later adoption attempt cannot replace the durable row association.
+    pub fn adopt_intake_outbox(&mut self, intake_outbox_id: Option<i64>) {
+        if self.intake_outbox_id.is_none() {
+            self.intake_outbox_id = intake_outbox_id;
+        }
+    }
+
+    pub fn intake_outbox_id(&self) -> Option<i64> {
+        self.intake_outbox_id
+    }
+
+    pub(in crate::services::discord) fn bind_managed_submission(
         &mut self,
-        lease: &crate::services::tui_prompt_dedupe::ExternalInputRelayLease,
+        submission: super::managed_submission::ManagedSubmission,
     ) {
-        self.session_key = lease.session_key.clone();
-        self.runtime_kind = lease.runtime_kind;
-        self.external_turn_id = lease.turn_id.clone();
+        self.managed_submission_capability = Some(submission);
+    }
+
+    pub(in crate::services::discord) fn managed_submission_capability(
+        &self,
+    ) -> Option<&super::managed_submission::ManagedSubmission> {
+        self.managed_submission_capability.as_ref()
+    }
+
+    /// Keep the immutable intake row association across a same-turn durable refresh.
+    pub(in crate::services::discord) fn preserve_intake_outbox_identity_from(
+        &mut self,
+        prior: &Self,
+    ) {
+        if let Some(prior_id) = prior.intake_outbox_id {
+            if self
+                .intake_outbox_id
+                .is_some_and(|loaded_id| loaded_id != prior_id)
+            {
+                tracing::warn!(
+                    prior_outbox_id = prior_id,
+                    loaded_outbox_id = ?self.intake_outbox_id,
+                    channel_id = self.channel_id,
+                    "same-turn inflight refresh carried conflicting intake identity; preserving bridge authority"
+                );
+            }
+            self.intake_outbox_id = Some(prior_id);
+        }
+    }
+
+    pub fn provider_kind(&self) -> Option<ProviderKind> {
+        ProviderKind::from_str(&self.provider)
+    }
+
+    pub fn effective_finalizer_turn_id(&self) -> u64 {
+        if self.user_msg_id != 0 {
+            return self.user_msg_id;
+        }
+        if let Some(id) = self.injected_prompt_message_id.filter(|id| *id != 0) {
+            return id;
+        }
+        if self.finalizer_turn_id != 0 {
+            return self.finalizer_turn_id;
+        }
+        synthetic_finalizer_turn_id(
+            &self.provider,
+            self.channel_id,
+            &self.started_at,
+            self.tmux_session_name.as_deref(),
+            self.output_path.as_deref(),
+            self.turn_start_offset,
+            self.last_offset,
+            self.born_generation,
+        )
+    }
+
+    pub fn ensure_finalizer_turn_id(&mut self) -> bool {
+        let resolved = self.effective_finalizer_turn_id();
+        if self.finalizer_turn_id == resolved {
+            false
+        } else {
+            self.finalizer_turn_id = resolved;
+            true
+        }
+    }
+
+    pub(in crate::services::discord) fn matches_finalizer_turn_id(&self, expected: u64) -> bool {
+        expected != 0
+            && (self.user_msg_id == expected || self.effective_finalizer_turn_id() == expected)
+    }
+
+    pub fn effective_relay_owner_kind(&self) -> RelayOwnerKind {
+        match self.relay_owner_kind {
+            RelayOwnerKind::None if self.watcher_owns_live_relay => RelayOwnerKind::Watcher,
+            kind => kind,
+        }
+    }
+
+    /// #4400 (b): is this row the orphaned headless synthetic shape that the
+    /// #3107 watcher self-heal (`reacquire_watcher_inflight_for_active_stream`)
+    /// re-mints after a stall-watchdog force-clean deleted the real row?
+    ///
+    /// Zero ids (`user_msg_id == 0 && request_owner_user_id == 0`) exclude both
+    /// real user turns AND the #4018 TUI-direct synthetic relay owner
+    /// (`request_owner_user_id == 1`), so adopting this shape can never steal a
+    /// live turn (invariant I2). Watcher ownership plus non-blank restore
+    /// anchors (tmux session + output path) are the self-heal birth stamps;
+    /// rebind-origin rows keep their own #3581 replace/reap lifecycle and a
+    /// terminal-committed row keeps the committed-cleanup path authoritative.
+    ///
+    /// Single source of truth shared by the rebind preflight classifier
+    /// (`recovery_engine::phase_policy::can_adopt_orphaned_synthetic_watcher_row`),
+    /// the adoption-save identity gate
+    /// (`save_existing_inflight_rebind_adoption_impl_in_root`), and the
+    /// adopted-transcript offset preservation check
+    /// (`claude_tui_force_initial_offset_for_adopted_transcript`) — the three
+    /// layers must not drift or the adoption either 409s (classifier), 500s
+    /// (identity gate), or drops the dead-window backlog (offset rebase).
+    pub(in crate::services::discord) fn is_adoptable_orphaned_synthetic_watcher_row(&self) -> bool {
+        !self.rebind_origin
+            && self.user_msg_id == 0
+            && self.request_owner_user_id == 0
+            && !self.terminal_delivery_committed
+            && self.effective_relay_owner_kind() == RelayOwnerKind::Watcher
+            && self
+                .tmux_session_name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty())
+            && self
+                .output_path
+                .as_deref()
+                .is_some_and(|path| !path.trim().is_empty())
+    }
+
+    pub fn set_watcher_owner_channel_id(&mut self, owner_channel_id: u64) -> bool {
+        let normalized = (owner_channel_id != 0).then_some(owner_channel_id);
+        let changed = self.watcher_owner_channel_id != normalized;
+        self.watcher_owner_channel_id = normalized;
+        if let (Some(provider), Some(tmux_session_name)) = (
+            ProviderKind::from_str(&self.provider),
+            self.tmux_session_name.as_deref().filter(|name| !name.is_empty()),
+        ) && let Some(owner_channel_id) = normalized
+            && let Some(self_channel_id) = opt_channel_id(self.channel_id)
+            && let Err(error) =
+                crate::services::discord::outbound::delivery_record::record_watcher_owner_channel_context(
+                    &provider,
+                    self_channel_id,
+                    poise::serenity_prelude::ChannelId::new(owner_channel_id),
+                    tmux_session_name,
+                )
+        {
+            tracing::info!("⚠ delivery-record owner-channel save failed: {error}");
+        }
+        changed
+    }
+
+    pub fn delivery_record_owner_channel_id(&self) -> u64 {
+        self.watcher_owner_channel_id
+            .filter(|id| *id != 0)
+            .unwrap_or(self.channel_id)
+    }
+
+    pub fn terminal_delivery_completed(&self) -> bool {
+        self.terminal_delivery_committed
+    }
+
+    pub fn runtime_kind_for_recovery(&self) -> RuntimeHandoffKind {
+        if let Some(kind) = self.runtime_kind {
+            return kind;
+        }
+        if self
+            .input_fifo_path
+            .as_deref()
+            .is_some_and(|path| !path.is_empty())
+        {
+            return RuntimeHandoffKind::LegacyTmuxWrapper;
+        }
+        if self.provider == ProviderKind::Claude.as_str()
+            && self
+                .tmux_session_name
+                .as_deref()
+                .is_some_and(|name| !name.is_empty())
+            && self
+                .output_path
+                .as_deref()
+                .is_some_and(|path| !path.is_empty())
+        {
+            return RuntimeHandoffKind::ClaudeTui;
+        }
+        RuntimeHandoffKind::ProcessBackend
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1005,247 +1186,6 @@ impl InflightTurnState {
             legacy_replay_coordinate: None,
             scheduled: crate::services::discord::scheduled_turn::ScheduledTurnMark::NotScheduled,
         }
-    }
-
-    /// Adopt the intake outbox identity at the sole production construction
-    /// boundary. Deserialization separately restores persisted state and is not
-    /// a runtime wiring entry point. Once present, the identity is immutable so
-    /// a later adoption attempt cannot replace the durable row association.
-    pub fn adopt_intake_outbox(&mut self, intake_outbox_id: Option<i64>) {
-        if self.intake_outbox_id.is_none() {
-            self.intake_outbox_id = intake_outbox_id;
-        }
-    }
-
-    pub fn intake_outbox_id(&self) -> Option<i64> {
-        self.intake_outbox_id
-    }
-
-    pub(in crate::services::discord) fn bind_managed_submission(
-        &mut self,
-        submission: super::managed_submission::ManagedSubmission,
-    ) {
-        self.managed_submission_capability = Some(submission);
-    }
-
-    pub(in crate::services::discord) fn managed_submission_capability(
-        &self,
-    ) -> Option<&super::managed_submission::ManagedSubmission> {
-        self.managed_submission_capability.as_ref()
-    }
-
-    /// Keep the immutable intake row association across a same-turn durable refresh.
-    pub(in crate::services::discord) fn preserve_intake_outbox_identity_from(
-        &mut self,
-        prior: &Self,
-    ) {
-        if let Some(prior_id) = prior.intake_outbox_id {
-            if self
-                .intake_outbox_id
-                .is_some_and(|loaded_id| loaded_id != prior_id)
-            {
-                tracing::warn!(
-                    prior_outbox_id = prior_id,
-                    loaded_outbox_id = ?self.intake_outbox_id,
-                    channel_id = self.channel_id,
-                    "same-turn inflight refresh carried conflicting intake identity; preserving bridge authority"
-                );
-            }
-            self.intake_outbox_id = Some(prior_id);
-        }
-    }
-
-    pub fn provider_kind(&self) -> Option<ProviderKind> {
-        ProviderKind::from_str(&self.provider)
-    }
-
-    pub fn effective_finalizer_turn_id(&self) -> u64 {
-        if self.user_msg_id != 0 {
-            return self.user_msg_id;
-        }
-        if let Some(id) = self.injected_prompt_message_id.filter(|id| *id != 0) {
-            return id;
-        }
-        if self.finalizer_turn_id != 0 {
-            return self.finalizer_turn_id;
-        }
-        synthetic_finalizer_turn_id(
-            &self.provider,
-            self.channel_id,
-            &self.started_at,
-            self.tmux_session_name.as_deref(),
-            self.output_path.as_deref(),
-            self.turn_start_offset,
-            self.last_offset,
-            self.born_generation,
-        )
-    }
-
-    pub fn ensure_finalizer_turn_id(&mut self) -> bool {
-        let resolved = self.effective_finalizer_turn_id();
-        if self.finalizer_turn_id == resolved {
-            false
-        } else {
-            self.finalizer_turn_id = resolved;
-            true
-        }
-    }
-
-    pub(in crate::services::discord) fn matches_finalizer_turn_id(&self, expected: u64) -> bool {
-        expected != 0
-            && (self.user_msg_id == expected || self.effective_finalizer_turn_id() == expected)
-    }
-
-    pub fn effective_relay_owner_kind(&self) -> RelayOwnerKind {
-        match self.relay_owner_kind {
-            RelayOwnerKind::None if self.watcher_owns_live_relay => RelayOwnerKind::Watcher,
-            kind => kind,
-        }
-    }
-
-    /// #4400 (b): is this row the orphaned headless synthetic shape that the
-    /// #3107 watcher self-heal (`reacquire_watcher_inflight_for_active_stream`)
-    /// re-mints after a stall-watchdog force-clean deleted the real row?
-    ///
-    /// Zero ids (`user_msg_id == 0 && request_owner_user_id == 0`) exclude both
-    /// real user turns AND the #4018 TUI-direct synthetic relay owner
-    /// (`request_owner_user_id == 1`), so adopting this shape can never steal a
-    /// live turn (invariant I2). Watcher ownership plus non-blank restore
-    /// anchors (tmux session + output path) are the self-heal birth stamps;
-    /// rebind-origin rows keep their own #3581 replace/reap lifecycle and a
-    /// terminal-committed row keeps the committed-cleanup path authoritative.
-    ///
-    /// Single source of truth shared by the rebind preflight classifier
-    /// (`recovery_engine::phase_policy::can_adopt_orphaned_synthetic_watcher_row`),
-    /// the adoption-save identity gate
-    /// (`save_existing_inflight_rebind_adoption_impl_in_root`), and the
-    /// adopted-transcript offset preservation check
-    /// (`claude_tui_force_initial_offset_for_adopted_transcript`) — the three
-    /// layers must not drift or the adoption either 409s (classifier), 500s
-    /// (identity gate), or drops the dead-window backlog (offset rebase).
-    pub(in crate::services::discord) fn is_adoptable_orphaned_synthetic_watcher_row(&self) -> bool {
-        !self.rebind_origin
-            && self.user_msg_id == 0
-            && self.request_owner_user_id == 0
-            && !self.terminal_delivery_committed
-            && self.effective_relay_owner_kind() == RelayOwnerKind::Watcher
-            && self
-                .tmux_session_name
-                .as_deref()
-                .is_some_and(|name| !name.trim().is_empty())
-            && self
-                .output_path
-                .as_deref()
-                .is_some_and(|path| !path.trim().is_empty())
-    }
-
-    pub fn set_relay_owner_kind(&mut self, kind: RelayOwnerKind) {
-        self.relay_owner_kind = kind;
-        self.watcher_owns_live_relay = matches!(kind, RelayOwnerKind::Watcher);
-    }
-
-    pub fn set_watcher_owner_channel_id(&mut self, owner_channel_id: u64) -> bool {
-        let normalized = (owner_channel_id != 0).then_some(owner_channel_id);
-        let changed = self.watcher_owner_channel_id != normalized;
-        self.watcher_owner_channel_id = normalized;
-        if let (Some(provider), Some(tmux_session_name)) = (
-            ProviderKind::from_str(&self.provider),
-            self.tmux_session_name.as_deref().filter(|name| !name.is_empty()),
-        ) && let Some(owner_channel_id) = normalized
-            && let Some(self_channel_id) = opt_channel_id(self.channel_id)
-            && let Err(error) =
-                crate::services::discord::outbound::delivery_record::record_watcher_owner_channel_context(
-                    &provider,
-                    self_channel_id,
-                    poise::serenity_prelude::ChannelId::new(owner_channel_id),
-                    tmux_session_name,
-                )
-        {
-            tracing::info!("⚠ delivery-record owner-channel save failed: {error}");
-        }
-        changed
-    }
-
-    pub fn delivery_record_owner_channel_id(&self) -> u64 {
-        self.watcher_owner_channel_id
-            .filter(|id| *id != 0)
-            .unwrap_or(self.channel_id)
-    }
-
-    pub fn terminal_delivery_completed(&self) -> bool {
-        self.terminal_delivery_committed
-    }
-
-    pub fn set_restart_mode(&mut self, restart_mode: InflightRestartMode) {
-        self.restart_mode = Some(restart_mode);
-        self.restart_generation = Some(super::super::runtime_store::process_generation());
-    }
-
-    pub fn clear_restart_mode(&mut self) {
-        self.restart_mode = None;
-        self.restart_generation = None;
-    }
-
-    pub fn runtime_kind_for_recovery(&self) -> RuntimeHandoffKind {
-        if let Some(kind) = self.runtime_kind {
-            return kind;
-        }
-        if self
-            .input_fifo_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty())
-        {
-            return RuntimeHandoffKind::LegacyTmuxWrapper;
-        }
-        if self.provider == ProviderKind::Claude.as_str()
-            && self
-                .tmux_session_name
-                .as_deref()
-                .is_some_and(|name| !name.is_empty())
-            && self
-                .output_path
-                .as_deref()
-                .is_some_and(|path| !path.is_empty())
-        {
-            return RuntimeHandoffKind::ClaudeTui;
-        }
-        RuntimeHandoffKind::ProcessBackend
-    }
-
-    pub fn set_worktree_context(
-        &mut self,
-        worktree_path: Option<String>,
-        worktree_branch: Option<String>,
-        base_commit: Option<String>,
-    ) {
-        self.worktree_path = worktree_path;
-        self.worktree_branch = worktree_branch;
-        self.base_commit = base_commit;
-    }
-
-    /// FIX #6 (Codex P2): record the originating `Intervention`'s follow-up
-    /// requeue context so a PRE-submit busy-timeout requeue
-    /// (`mailbox_requeue_inflight_for_followup_retry`) can faithfully rebuild
-    /// the retry Intervention (reply context / attachments)
-    /// instead of dropping it. Called at the follow-up turn-start construction
-    /// site; non-follow-up paths leave the defaults (empty/None), which is
-    /// correct.
-    pub fn set_followup_requeue_context(
-        &mut self,
-        reply_context: Option<String>,
-        has_reply_boundary: bool,
-        merge_consecutive: bool,
-        pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        // #4247 FIX 2: the genuine-human intake's preserve decision, carried
-        // forward so a PRE-submit busy-timeout requeue can reconstruct a
-        // correctly marked/unmarked `Intervention` (see field doc above).
-        preserve_on_cancel: bool,
-    ) {
-        self.followup_reply_context = reply_context;
-        self.followup_has_reply_boundary = has_reply_boundary;
-        self.followup_merge_consecutive = merge_consecutive;
-        self.followup_pending_uploads = pending_uploads;
-        self.followup_preserve_on_cancel = preserve_on_cancel;
     }
 }
 
