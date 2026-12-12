@@ -1933,6 +1933,7 @@ adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recu
 adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: The Qwen wrapper error frame is retired
 adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and session lifecycle are retired
 adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C: The Qwen managed tmux wrapper is retired
+adk-engine services::routines::execution_mode::tests::create_refuses_every_explicit_mode_until_its_runtime_exists | removed | #8216 F2: Script and Headless now run, so create_refuses_explicit_modes_without_a_runtime covers the modes still refused
 adk-engine services::routines::store::tests::automation_candidate_card_observations_are_executor_only | removed | #8705 E①b 루틴의 자동화 후보 칸반 관측 소스 제거.
 adk-engine services::turn_orchestrator::queued_head::v2::unit_tests::expired_unkeyed_evidence_leaves_on_the_next_commit_without_a_tick | removed | #8720: unkeyed evidence no longer has a 24h at_ms expiry; it leaves in the commit that takes its original out, covered by unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out.
 adk-engine services::turn_orchestrator::registry_purge::tests::enqueue_closed_retry_lands_on_a_fresh_actor_after_purge | removed | #8997: enqueue_with_closed_retry was removed. enqueue_during_purge_lands_on_the_successor checks that the enqueue reaches the successor and leaves the retired actor empty.
@@ -3572,6 +3573,7 @@ agentdesk server::routes::github::issue_duplicate::tests::duplicate_threshold_us
 agentdesk server::routes::health_api::tests::public_health_json_omits_opencode_warm_server_array | removed | #8466 C: The retired OpenCode warm-server producer is gone
 agentdesk server::routes::kakao_calendar::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 agentdesk server::routes::provider_auth_profiles::tests::unsupported_provider_account_is_not_reported_as_empty_usage | removed | #8466 C: The Qwen-only account usage fallback is retired
+agentdesk server::routes::routines::execution_mode_http_tests::explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg | removed | #8216 F2: Script and Headless now run, so unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg covers the 422 refusals and the enabled modes
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::kanban_blocked_counts_only_open_cards_pg | removed | renamed to stats_kanban_counts_use_one_statement_pg (#8400): open-only blocked 단언을 같은 픽스처(done-today·cancelled의 needs:human)로 흡수
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_grok_mailbox | removed | #8466 C: Renamed to handoff_turn_target_reaches_antigravity_mailbox to keep the primary-channel contract
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_opencode_mailbox | removed | renamed to handoff_turn_target_reaches_grok_mailbox: the primary-channel mailbox contract now uses grok because opencode was retired (#8466 C)
