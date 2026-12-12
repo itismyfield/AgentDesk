@@ -96,6 +96,55 @@ fn session_output_reads_bound_herdr_execution_with_null_instance_id_pg() {
     check_bound_herdr_output(OutputOwnerCase::UnassignedRow);
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn session_output_of_a_tmux_only_row_is_not_attached_pg() {
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt;
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let calls = tempfile::NamedTempFile::new().unwrap();
+    let (_probe, _path) = install_tmux_probe(&format!(
+        "echo \"$@\" >> {}\necho legacy-tmux-screen",
+        calls.path().display()
+    ));
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate_with_max_connections(4).await;
+    let host = crate::services::platform::hostname_short();
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO sessions (session_key, provider, status, last_heartbeat)
+         VALUES ($1, 'claude', 'idle', NOW()) RETURNING id",
+    )
+    .bind(format!("{host}:AgentDesk-claude-i8709"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let state = pg_route_state(pool.clone(), None);
+    let app = axum::Router::new().nest(
+        "/api",
+        crate::server::routes::compose_api_router(state.clone()).with_state(state),
+    );
+    for route in ["output", "tmux-output"] {
+        let uri = format!("/api/sessions/{id}/{route}?lines=5");
+        let request = axum::http::Request::builder().uri(uri);
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{route}: {body}");
+        assert_eq!(body["available"], false, "{route}: {body}");
+        assert_eq!(body["unavailable_reason"], "session_output_not_attached");
+        assert_eq!(body["recent_output"], "", "{route}: {body}");
+    }
+    let calls = std::fs::read_to_string(calls.path()).unwrap();
+    assert_eq!(calls, "", "tmux calls");
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
+
 enum OutputOwnerCase {
     Assigned,
     Standalone,

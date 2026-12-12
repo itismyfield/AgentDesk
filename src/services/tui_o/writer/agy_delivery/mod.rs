@@ -316,8 +316,9 @@ impl<'a> Replay<'a> {
                 state
                     .receipts
                     .last()
-                    .map_or(self.plan.key.id.get(), |receipt| receipt.message.get())
-                    .saturating_add(1),
+                    .map_or(self.plan.key.id.get().saturating_add(1), |receipt| {
+                        snowflake_millisecond_start(receipt.message.get())
+                    }),
                 false,
             ),
         };
