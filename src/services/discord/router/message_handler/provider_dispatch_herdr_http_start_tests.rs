@@ -868,10 +868,13 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<Residu
         assert_eq!(row.tmux_session_name.as_deref(), Some(fx.logical()));
         assert!(!discord::is_synthetic_headless_message_id_raw(row.current_msg_id),
             "the response anchor is absent or a real Discord message");
+        let delayed = residual == Some(ResidualCase::Delayed);
         if let Some(case) = residual {
-            case.run(&fx, &intake, &started, &app, &gate).await;
-            fallback.assert_none();
-            return;
+            case.run(&fx, &intake, &started, &gate).await;
+            if !delayed {
+                fallback.assert_none();
+                return;
+            }
         }
         let flush = terminal.map(|newline| {
             let path = started.path.clone();
@@ -909,7 +912,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<Residu
             assert_eq!(next.0, StatusCode::OK, "{}", next.1);
             next_message = Some(next.1["turn_id"].as_str().unwrap().rsplit(':').next().unwrap().parse::<u64>().unwrap());
             assert_eq!(fx.rig.sends().len(), before + 2, "the machine waits for its own turn");
-            intake.mock.refuse_message_writes(true);
+            intake.mock.refuse_message_writes(!delayed);
         }
         let context = super::super::context_of("0123456789abcdef0123456789abcdef");
         fx.rig.show_panes(&[PANE]);
@@ -919,21 +922,25 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<Residu
         if terminal.is_none() {
             tokio::time::timeout(LIMIT, async {
                 loop {
+                    if delayed && !crate::services::tui_o::store::restart_end::read_durable(&crate::config::runtime_root().unwrap(), CHANNEL).unwrap().is_empty() {
+                        assert!(intake.posts.to(CHANNEL).is_empty());
+                        break;
+                    }
                     if let Some(text) = intake.mock.refused_texts().into_iter().find(|text| text == &notice || text.contains("재시작")) { assert_eq!(text, notice); break; }
                     discord::recovery_engine::herdr_row_end::row_end_pass(&intake.shared, &ProviderKind::Claude).await;
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-            }).await.expect("the actual end pass reaches the refused notice transport");
-            let after_refusal = intake.shared.session_transition_locks.lock(ChannelId::new(CHANNEL)).lock_owned().await;
+            }).await.expect("the end pass records the witness or reaches notice transport");
+            let transition = intake.shared.session_transition_locks.lock(ChannelId::new(CHANNEL)).lock_owned().await;
             let held = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
-                .expect("a refused notice preserves the captured inflight row");
-            assert_eq!(held.turn_nonce, row.turn_nonce, "a refused notice preserves the same inflight episode");
+                .expect("pending delivery preserves the captured inflight row");
+            assert_eq!(held.turn_nonce, row.turn_nonce, "pending delivery preserves the same inflight episode");
             assert!(intake.mailbox.cancel_token().await.unwrap().is_some_and(|token| Arc::ptr_eq(&token, &actor)),
-                "a refused notice preserves the exact mailbox token");
+                "pending delivery preserves the exact mailbox token");
             assert!(!actor.is_completion_cleanup() && !actor.cancelled.load(Ordering::SeqCst));
             assert_eq!(fx.rig.sends().len(), before + 2);
             assert!(!intake.mock.delivered_texts().contains(&notice));
-            drop(after_refusal);
+            drop(transition);
             intake.mock.refuse_message_writes(false);
             // The shell from the ended execution has gone; the queued owner launches its successor.
             std::fs::write(fx.cwd.path().join("tmux"),
@@ -941,6 +948,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<Residu
             fx.rig.show_panes(&[]);
             fx.rig.answer("workspace.create", json!({"type":"workspace_created","root_pane":{
                 "pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","revision":0,"cwd":fx.cwd.path()}}));
+            gate.open();
             discord::recovery_engine::herdr_row_end::row_end_pass(&intake.shared, &ProviderKind::Claude).await;
             let pending = tokio::time::timeout(LIMIT, async {
                 loop {
@@ -991,7 +999,8 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<Residu
             // The receiver and executor must share the live hook bus.
             let hooked = hooks.as_ref().unwrap().clone().oneshot(hook).await.unwrap();
             assert_eq!(hooked.status(), StatusCode::ACCEPTED);
-            completed(&intake, 1).await;
+            let answers = 1 + usize::from(delayed);
+            completed(&intake, answers).await;
             {
                 let heads = heads.lock().unwrap();
                 assert_eq!(heads.len(), 2, "the next machine original has one paste and Enter");
@@ -1002,17 +1011,16 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, residual: Option<Residu
             }
             assert!(actor.is_completion_cleanup() && actor.cancelled.load(Ordering::SeqCst));
             assert_eq!(fx.rig.sends().len(), before + 5, "one launch command, then one paste and Enter per original");
-            // The native writer posts one answer and its existing turn-end tool summary.
             tokio::time::timeout(LIMIT, async {
                 while !intake.posts.to(CHANNEL).iter().any(|text| text.starts_with("-# ⏱️ ")) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             }).await.expect("the next own-turn publishes its tool summary");
             let posts = intake.posts.to(CHANNEL);
-            assert_eq!(posts.iter().filter(|text| text.contains("HTTP session answered")).count(), 1);
+            assert_eq!(posts.iter().filter(|text| *text == "HTTP session answered B").count(), usize::from(delayed));
             assert_eq!(posts.iter().filter(|text| text.starts_with("-# ⏱️ ")).count(), 1);
-            assert_eq!(posts.len(), 2);
-            assert_eq!(intake.mock.delivered_texts().iter().filter(|text| *text == &notice).count(), 1);
+            assert_eq!(posts.len(), answers + 1);
+            assert_eq!(intake.mock.delivered_texts().iter().filter(|text| *text == &notice).count(), usize::from(!delayed));
             assert!(!intake.mock.written_texts().iter().any(|text| text.contains("재시작") || text.contains("[Interrupted by restart]")));
             let bound: Value = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
                 .bind(CHANNEL.to_string()).fetch_one(&fx.pool).await.unwrap();

@@ -438,41 +438,32 @@ impl ResidualCase {
         fx: &Fixture,
         intake: &Intake,
         started: &Started,
-        app: &Router,
         gate: &OutputGate,
     ) {
         let actor = intake.mailbox.cancel_token().await.unwrap().unwrap();
         let before = fx.rig.sends().len();
         let path = &started.path;
-        let answer = |letter: &str| {
+        use crate::services::tui_o::store::restart_end::read_durable;
+        let b = "HTTP session answered B";
+        let answer = |text: &str| {
             json!({"type":"assistant","uuid":uuid(),"sessionId":started.session,
             "timestamp":chrono::Utc::now().to_rfc3339(),"apiBlockIndex":0,
             "message":{"id":uuid(),"role":"assistant","stop_reason":null,
-            "content":[{"type":"text","text":format!("HTTP session answered {letter}")}]}})
+            "content":[{"type":"text","text":text}]}})
         };
         let posts = || intake.posts.to(CHANNEL);
-        let notices = || {
-            intake
-                .mock
-                .delivered_texts()
-                .iter()
-                .filter(|text| text.contains("공급자 프로세스가 종료") || text.contains("재시작"))
-                .count()
-        };
-        let root = crate::config::runtime_root().unwrap();
-        let ends =
-            || crate::services::tui_o::store::restart_end::read_durable(&root, CHANNEL).unwrap();
+        let is_notice =
+            |text: &&String| text.contains("공급자 프로세스가 종료") || text.contains("재시작");
+        let delivered = || intake.mock.delivered_texts();
+        let notices = || delivered().iter().filter(is_notice).count();
         let posted = matches!(self, Self::Posted | Self::Torn);
-        let mut expected = Vec::new();
+        let mut expected = Vec::<String>::new();
         if posted || self == Self::Residual {
             let count = if self == Self::Posted { 257 } else { 1 };
-            let records: Vec<_> = (0..count)
-                .map(|i| {
-                    let label = format!("A{i}");
-                    expected.push(format!("HTTP session answered {label}"));
-                    answer(&label)
-                })
+            expected = (0..count)
+                .map(|i| format!("HTTP session answered A{i}"))
                 .collect();
+            let records: Vec<_> = expected.iter().map(|text| answer(text)).collect();
             append(path, &records);
             let through = path.metadata().unwrap().len();
             let delivered = discord::recovery_engine::o_delivery_progress::o_delivered_through;
@@ -488,17 +479,13 @@ impl ResidualCase {
         }
         if self == Self::Delayed {
             gate.held.store(true, Ordering::SeqCst);
-            append(path, &[answer("B")]);
+            append(path, &[answer(b)]);
             tokio::time::timeout(LIMIT, gate.entered.notified())
                 .await
                 .unwrap();
-            let next = call_source(app, "start", "pending-behind-output", "api").await;
-            assert_eq!(next.0, StatusCode::OK, "{}", next.1);
-        } else if self == Self::Torn {
-            let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-            let tail = answer("B").to_string();
-            file.write_all(&tail.as_bytes()[..tail.len() - 1]).unwrap();
-        } else if self != Self::Posted {
+            return;
+        }
+        if self != Self::Posted {
             if self == Self::Replaced {
                 let old = path.with_extension("previous");
                 std::fs::rename(path, &old).unwrap();
@@ -510,13 +497,16 @@ impl ResidualCase {
                 append(path, &[other]);
             }
             let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-            write!(file, "{}", answer("B")).unwrap();
+            let tail = answer(b).to_string();
+            let len = tail.len() - usize::from(self == Self::Torn);
+            file.write_all(&tail.as_bytes()[..len]).unwrap();
         }
         let context = super::super::super::context_of("0123456789abcdef0123456789abcdef");
         fx.rig.show_panes(&[PANE]);
         fx.rig
             .foreground(&[session_host::herdr_socket_rig_tests::SHELL]);
         fx.rig.provider_seen(&context, false);
+        let held = matches!(self, Self::Replaced | Self::Mixed);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let _hook = row_end_hook_tests::on_while("live_after_end", move || {
             let _ = tx.send(());
@@ -524,44 +514,30 @@ impl ResidualCase {
         });
         let pass = || row_end_pass(&intake.shared, &ProviderKind::Claude);
         tokio::time::timeout(LIMIT, async {
-            loop {
+            while !(actor.is_completion_cleanup() || held && rx.try_recv().is_ok()) {
                 pass().await;
                 row_end_hook_tests::settled_tasks().await;
-                if rx.try_recv().is_ok() {
-                    break;
-                }
                 tokio::task::yield_now().await;
             }
         })
         .await
         .unwrap();
-        if matches!(self, Self::Replaced | Self::Mixed | Self::Delayed) {
+        if held {
             assert_eq!(notices(), 0);
             assert!(posts().is_empty());
             assert_eq!(fx.rig.sends().len(), before);
             assert!(!actor.is_completion_cleanup() && !actor.cancelled.load(Ordering::SeqCst));
             let held = intake.mailbox.cancel_token().await.unwrap().unwrap();
             assert!(Arc::ptr_eq(&held, &actor));
-            if self != Self::Delayed {
-                assert!(ends().is_empty());
-                return;
-            }
-            gate.open();
+            let root = crate::config::runtime_root().unwrap();
+            assert!(read_durable(&root, CHANNEL).unwrap().is_empty());
+            return;
         }
-        tokio::time::timeout(LIMIT, async {
-            while !actor.is_completion_cleanup() {
-                pass().await;
-                row_end_hook_tests::settled_tasks().await;
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
         pass().await;
         row_end_hook_tests::settled_tasks().await;
         assert_eq!(notices(), usize::from(posted));
         if !posted {
-            expected.push("HTTP session answered B".to_owned());
+            expected.push(b.to_owned());
         }
         assert_eq!(posts(), expected);
         if self == Self::Posted {

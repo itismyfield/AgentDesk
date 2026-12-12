@@ -207,6 +207,7 @@ thread_local! {
 }
 
 pub const MAX_REQUESTED_KEYS: usize = 256;
+pub const MAX_REQUESTED_KEY_BYTES: usize = 64 * 1024;
 
 pub fn local(
     root: &Path,
@@ -222,7 +223,7 @@ pub fn local(
             .iter()
             .map(|(key, _)| key.native_key.len())
             .sum::<usize>()
-            > 64 * 1024
+            > MAX_REQUESTED_KEY_BYTES
         || Instant::now() >= deadline
     {
         return None;

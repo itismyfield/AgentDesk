@@ -236,29 +236,40 @@ pub(in crate::services::discord) fn proof<'a>(
     deadline: tokio::time::Instant,
 ) -> Option<Verdict> {
     use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
-    let requested: Vec<_> = pieces
-        .clone()
-        .map(|(key, index, ..)| (key.clone(), index))
-        .collect();
-    let ledger = delivery_evidence::local(root, channel, &requested, deadline)?;
-
+    let mut pieces = pieces.peekable();
     let mut remaining = false;
-    for (key, index, payload, thinking_label) in pieces {
-        match ledger.latest_piece(key, index).map(|(_, record)| record) {
-            Some(record)
-                if matches!(record.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
-                    && (record.payload == payload
-                        || (thinking_label
-                            && payload.strip_prefix(
-                                crate::services::tui_o::shadow::identity::THINKING_LABEL,
-                            ) == Some(record.payload.as_str()))) => {}
-            Some(record)
-                if matches!(record.outcome, Some(PieceOutcome::Rejected(_)))
-                    && record.local_retry.is_none() =>
-            {
-                return Some(Verdict::Unsettled);
+    loop {
+        let mut bytes = 0;
+        let requested: Vec<_> = pieces
+            .clone()
+            .take(delivery_evidence::MAX_REQUESTED_KEYS)
+            .take_while(|(key, ..)| {
+                bytes += key.native_key.len();
+                bytes <= delivery_evidence::MAX_REQUESTED_KEY_BYTES
+            })
+            .map(|(key, index, ..)| (key.clone(), index))
+            .collect();
+        let ledger = delivery_evidence::local(root, channel, &requested, deadline)?;
+        for (key, index, payload, thinking_label) in pieces.by_ref().take(requested.len()) {
+            match ledger.latest_piece(key, index).map(|(_, record)| record) {
+                Some(record)
+                    if matches!(record.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
+                        && (record.payload == payload
+                            || (thinking_label
+                                && payload.strip_prefix(
+                                    crate::services::tui_o::shadow::identity::THINKING_LABEL,
+                                ) == Some(record.payload.as_str()))) => {}
+                Some(record)
+                    if matches!(record.outcome, Some(PieceOutcome::Rejected(_)))
+                        && record.local_retry.is_none() =>
+                {
+                    return Some(Verdict::Unsettled);
+                }
+                _ => remaining = true,
             }
-            _ => remaining = true,
+        }
+        if pieces.peek().is_none() {
+            break;
         }
     }
     Some(if remaining {

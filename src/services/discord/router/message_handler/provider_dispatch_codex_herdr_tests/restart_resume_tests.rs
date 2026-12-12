@@ -138,3 +138,74 @@ fn resumed_pending_after_boot_reads_only_seed_reply_pg() {
         1
     );
 }
+
+#[test]
+fn residual_physical_end_posts_unsealed_codex_body_once_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+    use crate::services::discord::{self, inflight, recovery_engine::herdr_row_end::row_end_pass};
+    use crate::services::tui_o::writer::{binding::BindingLog, test_support};
+    use crate::services::tui_o::{cutover, shadow::ShadowProvider, store::restart_end};
+    let fx = Fixture::admitted("residual");
+    let o = test_support::Harness::new();
+    o.channel().set_binding_checkpoint(0).unwrap();
+    o.gate.acquired();
+    let root = o._runtime.path();
+    let _env = Guard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+    let _channels = cutover::test_override::force_channels(&[(CHANNEL, CodexTui)]);
+    let generation = discord::runtime_store::generation_path().unwrap();
+    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+    std::fs::write(generation, "1").unwrap();
+    let mut shared = stop_runtime(&fx);
+    let own = Arc::get_mut(&mut shared).unwrap();
+    own.provider = ProviderKind::Codex;
+    own.restart.current_generation = discord::runtime_store::process_generation();
+    own.restart.reconcile_done.store(true, Ordering::Release);
+    let launcher = Arc::new(Launcher::default());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _ = fx.turn(&HostedRecord::Legacy, &fx.ports(&launcher), || {
+        let nonce = fx.start_provider(&launcher, true).unwrap();
+        assert!(wait_for(&fx.finished, "prompt", || fx.rig.sends().len() == 2));
+        let actor = fx.cancel.lock().unwrap().clone();
+        mailbox_turn(&fx, &shared, actor.clone());
+        let session = uuid::Uuid::new_v4().to_string();
+        let path = fx.rollout(&session);
+        let mut row = inflight::InflightTurnState::new(ProviderKind::Codex, CHANNEL, None, 7, CHANNEL + 1, 0, "질문".into(), Some(session.clone()), Some(fx.logical().into()), Some(path.display().to_string()), None, 0);
+        row.runtime_kind = Some(CodexTui);
+        row.turn_nonce = actor.turn_nonce().map(str::to_owned);
+        inflight::save_inflight_state(&row).unwrap();
+        assert_eq!(fx.session_start(&context_of(&nonce), &session, &path), 202);
+        append(&path, &[json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}),
+            json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"t",
+            "item":{"type":"AgentMessage","id":"msg_k","content":[{"type":"Text","text":"remaining body"}]}}})]);
+        assert!(wait_for(&fx.finished, "turn start", || actor.herdr_interrupt_state().unwrap().turn_start.get().is_some()));
+        rt.block_on(async {
+            let (log, _rest) = discord::shared_state::test_rest::recording_mock(101, CHANNEL).await;
+            let (stop, task) = test_support::spawn_with(o.writer(), ShadowProvider::Codex, Arc::new(BindingLog));
+            let len = path.metadata().unwrap().len();
+            tokio::time::timeout(LIMIT, async {
+                while !o.channel().cursors().any(|c| c.captured_through == len) {
+                    tokio::task::yield_now().await;
+                }
+                assert!(o.port.posts().is_empty());
+                fx.rig.show_panes(&[PANE]);
+                fx.rig.foreground(&[session_host::herdr_socket_rig_tests::SHELL]);
+                fx.rig.provider_seen(&context_of(&nonce), false);
+                while !actor.is_completion_cleanup() {
+                    row_end_pass(&shared, &ProviderKind::Codex).await;
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap_or_else(|_| panic!("posts={:?}, ends={:?}, alarms={:?}",
+                o.port.posts(), restart_end::read_durable(root, CHANNEL).map(|ends| ends.len()), o.alarms.taken()));
+            test_support::halt(stop, task).await;
+            assert_eq!(restart_end::read_durable(root, CHANNEL).unwrap().len(), 1);
+            assert_eq!(o.port.posts(), ["remaining body"]);
+            assert!(log.lock().unwrap().is_empty());
+            assert!(inflight::load_inflight_state_read_only(&ProviderKind::Codex, CHANNEL).is_none());
+        });
+    });
+}
