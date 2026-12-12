@@ -90,11 +90,7 @@ pub async fn get_dispatch(
             StatusCode::OK,
             Json(DispatchRouteResponse::dispatch(dispatch)),
         ),
-        Err(error) if error.to_string().contains("Query returned no rows") => (
-            StatusCode::NOT_FOUND,
-            Json(DispatchRouteResponse::error("dispatch not found")),
-        ),
-        Err(error) => internal_error(format!("{error}")),
+        Err(error) => dispatch_query_error(error),
     }
 }
 
@@ -108,14 +104,7 @@ pub async fn get_dispatch_delivery_events(
     };
 
     if let Err(error) = crate::dispatch::query_dispatch_row_pg(pool, &id).await {
-        return if error.to_string().contains("Query returned no rows") {
-            (
-                StatusCode::NOT_FOUND,
-                Json(DispatchRouteResponse::error("dispatch not found")),
-            )
-        } else {
-            internal_error(format!("{error}"))
-        };
+        return dispatch_query_error(error);
     }
 
     match crate::db::dispatches::delivery_events::list_dispatch_delivery_events_pg(pool, &id).await
@@ -343,10 +332,7 @@ pub async fn update_dispatch(
 }
 
 fn pg_unavailable() -> (StatusCode, Json<DispatchRouteResponse>) {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(DispatchRouteResponse::error("postgres pool unavailable")),
-    )
+    internal_error("postgres pool unavailable")
 }
 
 fn empty_json_object() -> serde_json::Value {
@@ -375,39 +361,41 @@ fn internal_error(error: impl Into<String>) -> (StatusCode, Json<DispatchRouteRe
     )
 }
 
-fn dispatch_create_error(message: String) -> (StatusCode, Json<DispatchRouteResponse>) {
-    if message.contains("not found") {
-        (
-            StatusCode::NOT_FOUND,
-            Json(DispatchRouteResponse::error(message)),
-        )
-    } else if message.starts_with("Cannot create ") || message.contains("already exists") {
-        (
-            StatusCode::CONFLICT,
-            Json(DispatchRouteResponse::error(message)),
-        )
+fn dispatch_query_error(error: anyhow::Error) -> (StatusCode, Json<DispatchRouteResponse>) {
+    let message = error.to_string();
+    if message.contains("Query returned no rows") {
+        status_patch::dispatch_not_found()
     } else {
         internal_error(message)
     }
+}
+
+fn dispatch_create_error(message: String) -> (StatusCode, Json<DispatchRouteResponse>) {
+    let status = if message.contains("not found") {
+        StatusCode::NOT_FOUND
+    } else if message.starts_with("Cannot create ") || message.contains("already exists") {
+        StatusCode::CONFLICT
+    } else {
+        return internal_error(message);
+    };
+    (status, Json(DispatchRouteResponse::error(message)))
 }
 
 fn dispatch_update_error(
     dispatch_id: &str,
     message: String,
 ) -> (StatusCode, Json<DispatchRouteResponse>) {
-    if message.contains("not found") {
-        (
-            StatusCode::NOT_FOUND,
-            Json(DispatchRouteResponse::dispatch_error(message, dispatch_id)),
-        )
+    let status = if message.contains("not found") {
+        StatusCode::NOT_FOUND
     } else if message.contains("no agent execution evidence") {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(DispatchRouteResponse::dispatch_error(message, dispatch_id)),
-        )
+        StatusCode::BAD_REQUEST
     } else {
-        internal_error(message)
-    }
+        return internal_error(message);
+    };
+    (
+        status,
+        Json(DispatchRouteResponse::dispatch_error(message, dispatch_id)),
+    )
 }
 
 fn dispatch_status_conflict(
@@ -722,8 +710,8 @@ async fn update_dispatch_result_pg(
 #[cfg(test)]
 mod tests {
     use super::{
-        UpdateDispatchBody, get_dispatch_delivery_events, get_dispatch_delivery_reconcile_stats,
-        update_dispatch,
+        UpdateDispatchBody, get_dispatch, get_dispatch_delivery_events,
+        get_dispatch_delivery_reconcile_stats, status_patch, update_dispatch,
     };
     use crate::server::routes::api_transport_tests::pg_policy_engine;
     use axum::extract::{Path, State};
@@ -766,6 +754,29 @@ mod tests {
 
         const PG_TEST_PREFIX: &str = "agentdesk_dispatch_route_events";
         const PG_TEST_LABEL: &str = "dispatch delivery events route test";
+
+        #[tokio::test]
+        async fn dispatch_missing_routes_share_not_found_pg() {
+            let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, PG_TEST_LABEL).await;
+            let pool = pg_db.connect_and_migrate().await;
+            let state = test_state_with_pg(pool.clone());
+            let id = "missing-dispatch".to_string();
+            let (status, expected) = status_patch::dispatch_not_found();
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            for (actual, body) in [
+                get_dispatch(State(state.clone()), Path(id.clone())).await,
+                get_dispatch_delivery_events(State(state), Path(id)).await,
+            ] {
+                assert_eq!(actual, status);
+                assert_eq!(body.0, expected.0);
+                assert_eq!(
+                    serde_json::to_value(body.0).unwrap(),
+                    serde_json::json!({"error": "dispatch not found"})
+                );
+            }
+            pool.close().await;
+            pg_db.drop().await;
+        }
 
         #[tokio::test]
         async fn publish_only_dispatch_patch_broadcasts_without_mutating_result_or_phase_gate_pg() {
