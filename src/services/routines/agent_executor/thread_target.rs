@@ -140,7 +140,7 @@ pub(super) async fn create(
     provider_name: &str,
     parent_channel_id: ChannelId,
 ) -> Result<RoutineThreadTarget> {
-    let title = routine_thread_title(&claimed.name, agent_id);
+    let title = routine_agent_session_name(&claimed.name, agent_id);
     let (thread_id, delivery_bot) =
         create_routine_thread(bot_http, provider_name, agent_id, parent_channel_id, &title).await?;
     let thread_id_string = thread_id.get().to_string();
