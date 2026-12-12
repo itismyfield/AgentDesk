@@ -552,6 +552,76 @@ fn nothing_ran(fixture: &Fixture, channels: &[ChannelId]) -> bool {
     !fixture.stubs.join("spawned").exists() && channels.iter().all(idle)
 }
 
+#[tokio::test]
+async fn process_expires_after_start_reservation_pg() {
+    use crate::services::routines::{
+        CHECK_NOW, RoutineScriptLoader, agent_executor::owner_hook_tests::OWNER,
+        execute_claimed_script_run,
+    };
+    if !api_child(&format!("{TEST}process_expires_after_start_reservation_pg")) {
+        return;
+    }
+    let fixture = fixture().await;
+    let (store, executor, claimed, _) = routine_claim(&fixture, true, None, 1).await;
+    let id = claimed.run_id.clone();
+    let root = fixture._workdir.path();
+    let path = root.join("nightly.js");
+    let expiry = "2099-01-01T00:00:00Z";
+    std::fs::write(
+        &path,
+        format!(
+            r#"agentdesk.routines.register({{
+        name: "nightly", metadata: {{once: true, expiresAt: "{expiry}"}},
+        tick() {{ return {{action: "agent", prompt: "nightly report"}}; }}
+    }});"#
+        ),
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(root, &path).unwrap();
+    let dirs = [root.to_path_buf()];
+    let core = fixture.shared.core.lock().await;
+    let mut start = std::pin::pin!(OWNER.scope(
+        fixture.shared.mailbox(PRIMARY),
+        execute_claimed_script_run(
+            &store,
+            &loader,
+            &dirs,
+            Some(&executor),
+            claimed,
+            false,
+            None
+        )
+    ));
+    let reserved = crate::test_support::wait::poll_within(
+        async || {
+            let status = run_state(&fixture, &id).await.2;
+            (status.as_deref() == Some("start_pending"))
+                .then_some(())
+                .ok_or_else(|| format!("{status:?}"))
+        },
+        WAIT_CAP,
+        "process reservation",
+    );
+    tokio::select! {
+        result = &mut start => panic!("ended before reservation: {result:?}"),
+        result = reserved => result.unwrap(),
+    }
+    drop(core);
+    let outcome = CHECK_NOW
+        .scope(expiry.parse().unwrap(), start)
+        .await
+        .unwrap()
+        .unwrap();
+    turn_ended(&fixture, PRIMARY).await;
+    assert!(nothing_ran(&fixture, &[PRIMARY]), "{outcome:?}");
+    assert_eq!(
+        run_state(&fixture, &id).await,
+        ("failed".into(), 0, Some("expired".into()))
+    );
+    fixture.db.drop().await;
+}
+
 #[path = "isolated_context_thread_tests.rs"]
 mod thread_tests;
 #[path = "unverified_thread_tests.rs"]

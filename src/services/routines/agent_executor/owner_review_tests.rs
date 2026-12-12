@@ -588,16 +588,16 @@ async fn settlement_boundary(
     boundary: SettlementBoundary,
     recover: bool,
 ) -> (String, bool, bool, i32) {
-    settlement_case(boundary, recover, false).await
+    settlement_case(boundary, recover, None).await
 }
 
 async fn settlement_case(
     boundary: SettlementBoundary,
     recover: bool,
-    once: bool,
+    once_status: Option<&str>,
 ) -> (String, bool, bool, i32) {
     let (db, pool, store, executor, run, old_handle) = accepted_fixture().await;
-    if once {
+    if once_status.is_some() {
         sqlx::query("UPDATE routine_runs SET run_spec=run_spec || $2::jsonb WHERE id=$1")
             .bind(&run.run_id)
             .bind(json!({"conditional_once":true,"conditional_hash":"A","retry_after_start":false}))
@@ -728,13 +728,16 @@ async fn settlement_case(
         .await
         .unwrap();
     if matches!(boundary, SettlementBoundary::Approved) {
-        if once {
+        if let Some(expected) = once_status {
             sqlx::query("INSERT INTO session_transcripts(turn_id,assistant_message) VALUES('wrong-turn','not this run')")
                 .execute(&pool).await.unwrap();
             executor.recover_stale_running_runs(&store).await.unwrap();
             let pending = store.get_routine(&run.routine_id).await.unwrap().unwrap();
             assert_eq!(pending.status, "enabled");
             assert!(pending.checkpoint.is_none());
+            if expected == "detached" {
+                assert!(store.detach_routine(&run.routine_id).await.unwrap());
+            }
         }
         sqlx::query(
             "INSERT INTO session_transcripts(turn_id,assistant_message) VALUES($1,'late receipt')",
@@ -758,22 +761,29 @@ async fn settlement_case(
             (closed.as_str(), evidence.as_deref()),
             (status.as_str(), Some("transcript"))
         );
-        if once {
+        if let Some(expected) = once_status {
             executor.recover_stale_running_runs(&store).await.unwrap();
             let settled = store.get_routine(&run.routine_id).await.unwrap().unwrap();
             let checkpoint = settled.checkpoint.unwrap();
             assert_eq!(checkpoint["$adk"]["detection_hashes"], json!(["A"]));
             assert_eq!(checkpoint["$adk"]["once_completed"], true);
-            assert_eq!(settled.status, "paused");
-            assert_eq!(settled.pause_reason.as_deref(), Some("once_completed"));
+            assert_eq!(settled.status, expected);
+            assert_eq!(
+                settled.pause_reason.as_deref(),
+                (expected == "paused").then_some("once_completed")
+            );
             let dir = tempfile::tempdir().unwrap();
             let loader =
                 crate::ke_routines_tests::agent_executor_execution_pg::once_script(dir.path());
-            sqlx::query("UPDATE routines SET next_due_at=NOW()-INTERVAL '1 second' WHERE id=$1")
+            if expected == "paused" {
+                sqlx::query(
+                    "UPDATE routines SET next_due_at=NOW()-INTERVAL '1 second' WHERE id=$1",
+                )
                 .bind(&run.routine_id)
                 .execute(&pool)
                 .await
                 .unwrap();
+            }
             let next = crate::services::routines::run_due_tick(
                 &store,
                 &loader,
@@ -787,6 +797,18 @@ async fn settlement_case(
             .unwrap();
             assert!(next.is_empty());
             assert!(!dir.path().join("checks").exists());
+            if expected == "detached" {
+                assert!(matches!(
+                    store
+                        .delete_detached_routine(&run.routine_id, Some("primary"), None)
+                        .await
+                        .unwrap(),
+                    crate::services::routines::DeleteRoutineResult::Deleted {
+                        run_history_deleted: 1,
+                        ..
+                    }
+                ));
+            }
         }
     } else {
         assert!(
@@ -809,11 +831,13 @@ async fn settlement_case(
 
 #[tokio::test]
 async fn late_owner_transcript_consumes_once_and_stops_checks_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    assert_eq!(
-        settlement_case(SettlementBoundary::Approved, false, true).await,
-        ("failed".into(), false, true, 0)
-    );
+    for expected in ["paused", "detached"] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        assert_eq!(
+            settlement_case(SettlementBoundary::Approved, false, Some(expected)).await,
+            ("failed".into(), false, true, 0)
+        );
+    }
 }
 
 #[tokio::test]
