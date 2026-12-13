@@ -25,6 +25,7 @@ const ACK_FILTER: &str = "an_admitted_ack_outlives_a_stop_before_cleanup_pg";
 const HOLD_FILTER: &str = "restart_preserves_execution_nonce_input_hold_pg";
 const BASE: u64 = 1_479_671_301_387_160_000;
 const ACK_BASE: u64 = 1_479_671_301_387_180_000;
+const QUOTA: &str = "ADK_ACT7_QUOTA";
 const HOLD_BASE: u64 = 1_479_671_301_387_190_000;
 /// Set on a reference restart: it restores with settlement off, as production did before it.
 const REFERENCE: &str = "ADK_ACT7_REFERENCE";
@@ -556,6 +557,10 @@ async fn restart_cases(phase: &Phase) -> usize {
 /// clears the row without writing to Discord again.
 #[tokio::test(flavor = "current_thread")]
 async fn an_admitted_ack_outlives_a_stop_before_cleanup_pg() {
+    if let Ok(ownership) = std::env::var(QUOTA) {
+        quota_restart_child(ownership == "O").await;
+        return;
+    }
     if std::env::var("ADK_ACT7_PHASE").is_err() {
         let root = tempfile::tempdir().unwrap();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -582,6 +587,25 @@ async fn an_admitted_ack_outlives_a_stop_before_cleanup_pg() {
             ),
         ];
         assert!(pids[0] != pids[1] && pids[1] != pids[2] && pids[0] != pids[2]);
+        for ownership in ["legacy", "O"] {
+            let quota_root = tempfile::tempdir().unwrap();
+            let env = [
+                ("ADK_ACT7_ROOT", quota_root.path().as_os_str()),
+                env[1],
+                (QUOTA, std::ffi::OsStr::new(ownership)),
+            ];
+            let runs = [
+                run_phase(ACK_FILTER, "QUOTA_PERSIST", "QUOTA_ADMISSION_STOP", &env),
+                run_phase(ACK_FILTER, "QUOTA_RESTORE", "QUOTA_ACK_STOP", &env),
+                run_phase(
+                    ACK_FILTER,
+                    "QUOTA_CLEANUP",
+                    "ACT7_PHASE QUOTA_CLEANUP",
+                    &env,
+                ),
+            ];
+            assert!(runs[0] != runs[1] && runs[1] != runs[2] && runs[0] != runs[2]);
+        }
         db.drop().await;
         return;
     }
@@ -621,6 +645,253 @@ async fn an_admitted_ack_outlives_a_stop_before_cleanup_pg() {
         }
     }
     phase.close(1).await;
+}
+
+async fn quota_restart_child(owned: bool) {
+    use crate::db::turns::TerminalOutcome;
+    use crate::services::agent_protocol::CodexTurnError;
+    use crate::services::discord::recovery_engine::herdr_admitted_restart::test_hooks;
+    let mut phase = Phase::open().await.unwrap();
+    phase.provider = ProviderKind::Codex;
+    phase.shared.settings.write().await.provider = phase.provider.clone();
+    let channel = ChannelId::new(ACK_BASE + if owned { 2 } else { 1 });
+    let ownership = [(channel.get(), RuntimeHandoffKind::CodexTui)];
+    let _cut = crate::services::tui_o::cutover::test_override::force_channels(if owned {
+        &ownership
+    } else {
+        &[]
+    });
+    let message = if owned {
+        "Usage limit reached. Try again at Dec 13th, 2026 10:29 AM."
+    } else {
+        "Usage limit reached. Try again at 2026-12-13T10:29:00+09:00."
+    };
+    let error = CodexTurnError {
+        message: message.into(),
+        code: "usage_limit_exceeded".into(),
+    };
+    let name = phase.provider.build_tmux_session_name("act7-quota-stop");
+    let session = HostSessionRef::tmux(&name);
+    let _host = (
+        InjectedLivenessGuard::set(session, HostLiveness::DeadOrAbsent),
+        InjectedPresenceGuard::set(session, HostPresence::Present),
+    );
+    if phase.name == "QUOTA_PERSIST" {
+        test_hooks::stop_after_admitted_persist(
+            channel.get(),
+            Box::new(|kind| {
+                assert_eq!(kind, Some(NativeTerminalKind::Completed));
+                println!("QUOTA_ADMISSION_STOP pid={}", std::process::id());
+                std::process::exit(0);
+            }),
+        );
+        admit_quota_rollout(&phase, channel, &name, &error).await;
+        unreachable!("the admission must reach the durable stop");
+    }
+
+    let row = phase
+        .durable(channel)
+        .expect("the admitted row survived the process stop");
+    assert_eq!(row.tui_terminal_kind, Some(NativeTerminalKind::Completed));
+    assert_eq!(row.tui_terminal_error.as_ref(), Some(&error));
+    assert!(row.full_response.is_empty());
+    assert!(!row.terminal_delivery_committed);
+    let discord = Arc::new(
+        crate::services::discord::recovery_engine::o_cut_recorder::start(channel.get()).await,
+    );
+    if phase.name == "QUOTA_RESTORE" {
+        assert!(row.terminal_receipt.is_none());
+        let recorder = discord.clone();
+        test_hooks::set_before_cleanup(Box::new(move || {
+            Box::pin(async move {
+                let shown = written(&recorder, channel);
+                assert_eq!(shown.len(), 1, "{shown:?}");
+                assert!(shown[0].contains("Codex 계정 사용량 한도에 도달"));
+                assert!(shown[0].contains("2026-12-13 10:29:00 KST"));
+                assert!(!shown[0].contains("응답 내용 없이"));
+                println!("QUOTA_ACK_STOP pid={}", std::process::id());
+                std::process::exit(0);
+            })
+        }));
+    } else {
+        let receipt = row
+            .terminal_receipt
+            .expect("the ACK survived the process stop");
+        assert_eq!(receipt.outcome, TerminalOutcome::Failed);
+        assert_eq!(receipt.codex_quota_ack.unwrap().message_id.get(), 900_001);
+    }
+    crate::services::discord::recovery_engine::restore_inflight_turns(
+        &discord.http,
+        &phase.shared,
+        &phase.provider,
+    )
+    .await;
+    assert_eq!(
+        phase.name, "QUOTA_CLEANUP",
+        "restart never reached the ACK stop"
+    );
+    assert!(written(&discord, channel).is_empty());
+    assert!(phase.durable(channel).is_none());
+    let receipt: String =
+        sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id = $1")
+            .bind(format!("discord:{}:{}", channel.get(), row.user_msg_id))
+            .fetch_one(&phase.pool)
+            .await
+            .unwrap();
+    assert_eq!(receipt, "failed");
+    phase.close(1).await;
+}
+
+async fn admit_quota_rollout(
+    phase: &Phase,
+    channel: ChannelId,
+    name: &str,
+    error: &crate::services::agent_protocol::CodexTurnError,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+    use crate::services::agent_protocol::StreamMessage;
+    use crate::services::discord::inflight::{InflightTurnIdentity, save_inflight_state};
+    use crate::services::provider::{
+        CancelToken, ReadOutputResult, cancel_token_claude_interrupt::HerdrTurnStart,
+    };
+    use crate::services::tui_prompt_dedupe::binding_events as events;
+    use serde_json::json;
+
+    let marker = session_host::session_temp_path(name, "host_kind");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, "herdr").unwrap();
+    let path = phase.root.join("quota.jsonl");
+    let complete = |turn: Option<&str>, message: &str, code: &str| {
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":turn,
+            "error":{"message":message,"codex_error_info":code}}})
+    };
+    let rollout = format!(
+        "{}\n{}\n{}\n{}\n",
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}),
+        complete(Some("t0"), "foreign error", "foreign"),
+        complete(None, "anonymous error", "anonymous"),
+        complete(Some("t1"), &error.message, &error.code)
+    );
+    std::fs::write(&path, &rollout).unwrap();
+    let path = std::fs::canonicalize(path).unwrap();
+    let (dev, ino) = events::file_identity(&std::fs::metadata(&path).unwrap());
+    let raw_session = "act7-quota-session";
+    let token = Arc::new(CancelToken::new());
+    token.bind_unmanaged_session_name(name);
+    let owner = HostedOwner {
+        provider: phase.provider.as_str().into(),
+        discord_token_hash: phase.shared.token_hash.clone(),
+        channel_id: channel.to_string(),
+        logical_key: name.into(),
+        owner_node: "test".into(),
+        runtime_root: phase.root.display().to_string(),
+    };
+    let execution = execution_nonce(42);
+    let now = chrono::Utc::now();
+    let event = events::BindingEvent {
+        seq: 1,
+        channel_id: channel.get(),
+        provider: owner.provider.clone(),
+        tmux_session: name.into(),
+        execution_nonce: Some(execution.clone()),
+        old: None,
+        new: events::BindingTarget::Source(events::SourceId {
+            session_id: raw_session.into(),
+            path: path.clone(),
+            dev,
+            ino,
+        }),
+        cause: events::BindingCause::Startup,
+        parent_hint: None,
+        evidence: events::BindingEvidence {
+            hook_event: None,
+            received_at: now,
+        },
+        committed_at: now,
+    };
+    events::set_test_root(Some(&phase.root));
+    let log = events::log_path(channel.get()).unwrap().unwrap();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(log, format!("{}\n", serde_json::to_string(&event).unwrap())).unwrap();
+    assert!(
+        token
+            .prepare_herdr_interrupt(phase.provider.clone(), &owner)
+            .record_turn_start(HerdrTurnStart {
+                execution_nonce: execution,
+                source: path.clone(),
+                file: Some((dev, ino)),
+                offset: 0,
+                submitted_at: None
+            })
+    );
+    let user = serenity::all::MessageId::new(channel.get() + 1);
+    let mut row = InflightTurnState::new(
+        phase.provider.clone(),
+        channel.get(),
+        None,
+        7,
+        user.get(),
+        0,
+        "quota request".into(),
+        Some(raw_session.into()),
+        Some(name.into()),
+        Some(path.display().to_string()),
+        None,
+        0,
+    );
+    row.turn_nonce = token.turn_nonce().map(str::to_owned);
+    row.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+    row.turn_start_offset = Some(0);
+    row.anchorless_turn_mode = true;
+    row.input_origin_ids.push("act7-quota-origin".into());
+    save_inflight_state(&row).unwrap();
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            &phase.shared,
+            channel,
+            token.clone(),
+            serenity::all::UserId::new(7),
+            user,
+        )
+        .await
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    let result = crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset(
+        &path,
+        0,
+        Some(raw_session),
+        tx,
+        Some(token.clone()),
+        || false,
+    )
+    .unwrap();
+    let end = rollout.len() as u64;
+    assert_eq!(result, ReadOutputResult::Completed { offset: end });
+    let frames: Vec<_> = rx
+        .try_iter()
+        .filter(|frame| {
+            matches!(
+                frame,
+                StreamMessage::CodexTuiTerminalDone { .. }
+                    | StreamMessage::Done { .. }
+                    | StreamMessage::Error { .. }
+            )
+        })
+        .collect();
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    let expected = InflightTurnIdentity::from_state(&row);
+    let mut baseline = row.clone();
+    let outcome = row
+        .admit_tui_terminal_frame(
+            &mut baseline,
+            &expected,
+            true,
+            (&phase.shared, &token),
+            "",
+            frames.into_iter().next().unwrap(),
+        )
+        .await;
+    panic!("the admission did not stop: {outcome:?}");
 }
 
 /// The canonical Bound record of `name`'s session, as the executor loads it.
