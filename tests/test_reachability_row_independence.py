@@ -220,6 +220,49 @@ class ThirdFileReExportTest(unittest.TestCase):
     LAUNDERER = "src/services/discord/rows.rs"
     SECOND_HOP = "src/services/discord/ledger_view.rs"
 
+    def test_reexport_origins_count_each_newline_once(self) -> None:
+        source = (
+            "// pub use crate::inflight::Ignored;\n"
+            "pub use crate::inflight::A as First; pub use crate::inflight::B as Second;\n"
+            "pub(crate) use crate::inflight::{\n"
+            "    C as Third,\n"
+            "    D as Fourth,\n"
+            "};\n"
+            "/* split\n"
+            "   comment */ pub use crate::inflight::*;\n"
+        )
+        ranges = []
+        neutralize = GATE.neutralize_source
+
+        class TrackedSource(str):
+            def count(self, sub, start=0, end=None):
+                if sub == "\n":
+                    ranges.append((start, end))
+                return super().count(sub, start, end)
+
+        def tracked_neutralize(raw):
+            cleaned, ambiguous = neutralize(raw)
+            return TrackedSource(cleaned), ambiguous
+
+        with TemporaryDirectory() as tmp:
+            root = _build_root(tmp, extra_files={self.LAUNDERER: source})
+            with patch.object(GATE, "neutralize_source", tracked_neutralize):
+                names, violations = GATE.collect_launderers(root)
+        self.assertEqual(violations, [])
+        self.assertEqual(
+            names,
+            [
+                GATE.Launder("First", f"{self.LAUNDERER}:2", False),
+                GATE.Launder("Fourth", f"{self.LAUNDERER}:3", False),
+                GATE.Launder("Second", f"{self.LAUNDERER}:2", False),
+                GATE.Launder("Third", f"{self.LAUNDERER}:3", False),
+                GATE.Launder("rows", f"{self.LAUNDERER}:8", True),
+            ],
+        )
+        self.assertEqual(len(ranges), 4)
+        for (_, previous_end), (start, _) in zip(ranges, ranges[1:]):
+            self.assertLessEqual(previous_end, start)
+
     def test_a_renamed_third_file_re_export_is_flagged(self) -> None:
         child = textwrap.dedent(
             """\

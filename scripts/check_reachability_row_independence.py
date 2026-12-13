@@ -142,24 +142,22 @@ SURFACE_PATH = re.compile(r"`(src/[^`]+\.rs)`")
 SURFACE_GLOB = re.compile(r"`(src/[^`]+)`")
 
 
-def _load_neutralizer():
-    """Reuse the repo's single Rust lexical pre-pass rather than forking it."""
-
-    name = "check_clippy_allow_ratchet"
+def _load_script(name: str):
     if name in sys.modules:
-        return sys.modules[name].neutralize_source
+        return sys.modules[name]
     spec = importlib.util.spec_from_file_location(
-        name, Path(__file__).resolve().parent / "check_clippy_allow_ratchet.py"
+        name, Path(__file__).resolve().with_name(f"{name}.py")
     )
     if spec is None or spec.loader is None:
-        raise RuntimeError("cannot load scripts/check_clippy_allow_ratchet.py")
+        raise RuntimeError(f"cannot load scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
-    return module.neutralize_source
+    return module
 
 
-neutralize_source = _load_neutralizer()
+neutralize_source = _load_script("check_clippy_allow_ratchet").neutralize_source
+match_lines = _load_script("rust_lex").match_lines
 
 
 @dataclass(frozen=True)
@@ -398,8 +396,7 @@ def collect_launderers(
             return []
         bindings = file_local_bindings(cleaned)
         found: list[tuple[tuple[str, ...], str | None, int]] = []
-        for item in REEXPORT_ITEM.finditer(cleaned):
-            line = line_of(cleaned, item.start())
+        for item, line in match_lines(REEXPORT_ITEM, cleaned):
             for full, name in expand_use_tree(item.group(1)):
                 found.append((resolve_file_local(full, bindings), name, line))
         return found
