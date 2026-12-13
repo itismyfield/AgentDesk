@@ -592,12 +592,8 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
                 let _o = owned.then(|| force_channels(&[(channel, kind)]));
                 inflight::save_inflight_state(&recovery_state(channel, channel + 9, kind)).unwrap();
                 let state = inflight::load_inflight_state(&provider, channel).unwrap();
-                let (http, shared, row, claude) = (&recorder.http, &shared, &state, &provider);
-                let relay = |text: String| async move {
-                    relay_captured_recovery_terminal_notice(http, shared, claude, row, &text).await
-                };
                 let settle = super::idle_captured_response::settle_ready_without_output;
-                assert!(settle(&shared, &provider, &state, relay).await);
+                assert!(settle(&recorder.http, &shared, &provider, &state).await);
                 let shown = recorder.contents();
                 assert!(
                     shown.iter().all(|content| !content.contains(BODY)),
@@ -625,12 +621,12 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
         let relay = |text: String| async move {
             relay_captured_recovery_terminal_notice(http, sent, claude, row, &text).await
         };
-        let settle = super::idle_captured_response::settle_ready_without_output;
+        let settle = super::idle_captured_response::settle_ready_without_output_for_actor;
         assert_eq!(
             relay(BODY.to_owned()).await.outcome,
             RecoveryRelayOutcome::Delivered
         );
-        assert!(settle(&down, &provider, &state, relay).await);
+        assert!(settle(&down, &provider, &state, None, relay).await);
         assert_eq!(recorder.contents(), [RECOVERY_NEUTRAL_NOTICE]);
         let kept = inflight::load_inflight_state(&provider, channel).expect("the marked row stays");
         let failed = crate::db::turns::TerminalOutcome::Failed;
