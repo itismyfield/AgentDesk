@@ -1,5 +1,6 @@
-use chrono::{DateTime, NaiveTime, TimeDelta, TimeZone, Utc};
-use chrono_tz::Tz;
+use crate::services::provider::ProviderKind;
+use chrono::{DateTime, Datelike, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc};
+use chrono_tz::{Asia::Seoul, Tz};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -17,8 +18,21 @@ static RESET_TIME: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid provider quota reset pattern")
 });
 
-pub(super) fn from_error(error: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    RESET_TIME.captures_iter(error).find_map(|reset| {
+static CODEX_RESET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?ix)\btry\s+again\s+at\s+
+        (?<month_day>[a-z]{3,9}\s+[0-9]{1,2})(?<suffix>st|nd|rd|th),\s+
+        (?<year_time>[0-9]{4}\s+[0-9]{1,2}:[0-9]{2}\s+[ap]m)\b",
+    )
+    .expect("valid Codex quota reset pattern")
+});
+
+pub(super) fn from_error(
+    provider_name: &str,
+    error: &str,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let reset = RESET_TIME.captures_iter(error).find_map(|reset| {
         if let Some(remaining) = reset.name("remaining") {
             now.checked_add_signed(parse_remaining(&remaining.as_str().to_ascii_lowercase())?)
         } else if let Some(epoch) = reset.name("epoch") {
@@ -31,6 +45,23 @@ pub(super) fn from_error(error: &str, now: DateTime<Utc>) -> Option<DateTime<Utc
             let zone: Tz = reset.name("zone")?.as_str().parse().ok()?;
             next_reset_in_zone(reset.name("clock")?.as_str(), zone, now)
         }
+    });
+    if reset.is_some() || provider_name != ProviderKind::Codex.display_name() {
+        return reset;
+    }
+    CODEX_RESET.captures_iter(error).find_map(|reset| {
+        let date = format!("{} {}", &reset["month_day"], &reset["year_time"]);
+        let local = NaiveDateTime::parse_from_str(&date, "%B %d %Y %I:%M %p").ok()?;
+        let suffix = match local.day() {
+            1 | 21 | 31 => "st",
+            2 | 22 => "nd",
+            3 | 23 => "rd",
+            _ => "th",
+        };
+        if !reset["suffix"].eq_ignore_ascii_case(suffix) {
+            return None;
+        }
+        Some(local.and_local_timezone(Seoul).single()?.to_utc())
     })
 }
 

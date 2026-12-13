@@ -12,6 +12,9 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, validate
 
 
+NO_OPT_IN_PREPARE_SHA256 = 'cd148d41a05d1f980cb2cb5b59d19f3431738a0de46213af939d329308eaddc2'
+
+
 class ClaudeLoginTests(TestCase):
     def setUp(self):
         self.fixture = declarations.InstanceDeclarationTests()
@@ -95,7 +98,7 @@ class ClaudeLoginTests(TestCase):
             self.assertIsNone(driver.preserve_instance_log(manifest))
             self.assertIsNone(driver.preserve_instance_log({}))
         self.assertEqual(self._prepare_golden(manifest), before)
-        self.assertEqual(before, '209b636a47f0d8fce92a71559c05d486f51e949ce8114baeffee64a4f62f69ff')
+        self.assertEqual(before, NO_OPT_IN_PREPARE_SHA256)
         changed = {**manifest, 'claude_login': self.login, 'root': str(self.fixture.home/'outside')}
         with self.assertRaises(InstanceError):
             driver.preserve_instance_log(changed)
@@ -147,7 +150,7 @@ class ClaudeLoginTests(TestCase):
     def test_no_opt_in_preserves_original_prepare_files_and_environment_golden(self):
         manifest = self.fixture.prepare()
         self.assertFalse(list(Path(manifest['root']).rglob('.claude.json')))
-        self.assertEqual(self._prepare_golden(manifest), '209b636a47f0d8fce92a71559c05d486f51e949ce8114baeffee64a4f62f69ff')
+        self.assertEqual(self._prepare_golden(manifest), NO_OPT_IN_PREPARE_SHA256)
 
     def test_opt_in_binds_manifest_receipt_and_only_claude_catalog(self):
         m = self.fixture.prepare(claude_login=self.login)

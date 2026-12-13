@@ -320,6 +320,27 @@ class RemovedRetiredPathTests(unittest.TestCase):
 
 
 class DormantCensusTests(unittest.TestCase):
+    def test_check_reads_each_source_once_and_reports_production_caller(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "src").mkdir()
+            fixture = root / "src/fixture.rs"
+            consumer = root / "src/consumer.rs"
+            fixture.write_text('fn prose() { let text = "BootCohort"; }\n')
+            consumer.write_text(
+                "#[cfg(test)]\nfn fixture() { wait_released(); }\n"
+                "fn start() {\n    install_process();\n}\n")
+            files = [fixture, consumer]
+            with (
+                patch.object(guard.classifier, "_scan_inputs", return_value=(files, frozenset())),
+                patch.dict(guard.PROTECTED, clear=True),
+                patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened,
+            ):
+                ok, report = guard.check(root)
+            self.assertFalse(ok)
+            self.assertEqual(report, "B1_DORMANT=FAIL\nsrc/consumer.rs:4:start: external install_process")
+            self.assertCountEqual([call.args[0] for call in opened.call_args_list], files)
+
     def inspect(self, source, name="src/consumer.rs"):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "fixture.rs"

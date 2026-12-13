@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
 # Outbox 진입점 전수표
 
 좌표 기준 `92c480f00afc91d795607e4d15bf992d99a4f8c4` (S13 완료, 2026-11-12). 검색 모집단·원시 로그·정적 일치 행 수는 설계 기준 `5c3ed37cddc80036fa8a274419b0219f49926704`의 집계를 유지한다. 운영 설정·운영 DB는 열지 않았다. 함수·cfg(test)·입력/tx는 해당 소스와 대조했으며 숫자는 호출/실행 횟수가 아니다.
@@ -53,7 +54,6 @@ V=source 검증(일반 경로의 live known-agent 또는 replay hold의 정적 �
 |`src/services/codex_tui/input/submission.rs:67` (`enqueue_draft_notice`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|Codex 제출/사용자 초안 거절 lifecycle; lifecycle_notifier|
 |`src/services/discord/health/recovery/stall_alert.rs:181` (`enqueue_stall_page`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|stall watchdog 시스템; stall_watchdog|
 |`src/services/discord/inflight/removal/custody_notice.rs:105` (`enqueue_custody_notices`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|boot custody 복구 안내; boot_custody_notice|
-|`src/services/discord/mcp_credential_watcher.rs:470` (`broadcast_credential_change`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|credential 변경 lifecycle; lifecycle_notifier|
 |`src/services/discord/outbound/send_gate.rs:447` (`is_allowed_send_source_for`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|송신 시점; SQL tx 밖|공유 direct-send 승인 gate; outbox INSERT caller 아님; 요청 source/caller 입력|
 |`src/services/discord/queue_io/retained_notice.rs:40` (`enqueue`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|
 |`src/services/discord/queue_io/retained_notice.rs:67` (`draft_unproven`)|caller tx 없음; pool API의 tx 시작은 아래 INSERT 경로표|V/D/C는 선택 API의 아래 경로표를 따름(자체 선관측 없음)|retained 사용자 입력·초안 복구 안내; retained_input_notice|

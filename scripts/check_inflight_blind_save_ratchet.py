@@ -108,9 +108,14 @@ def discord_sources(repo_root: Path) -> Iterator[tuple[Path, str]]:
     for decl in sorted((repo_root / "src").rglob("*.rs")):
         source = decl.read_text(encoding="utf-8")
         rel = decl.relative_to(repo_root)
-        if rel.is_relative_to(SCAN_ROOT) and "target" not in rel.parts:
-            if decl.name != "tests.rs" and not decl.name.endswith("_tests.rs"):
-                candidates.append((rel, source))
+        if (
+            rel.is_relative_to(SCAN_ROOT)
+            and "target" not in rel.parts
+            and decl.name != "tests.rs"
+            and not decl.name.endswith("_tests.rs")
+            and "save_inflight_state" in source
+        ):
+            candidates.append((rel, source))
 
         attrs: list[str] = []
         for line in source.splitlines():
@@ -146,6 +151,8 @@ def count_blind_saves(repo_root: Path) -> tuple[int, list[str]]:
     total = 0
     locations: list[str] = []
     for rel, source in discord_sources(repo_root):
+        if "save_inflight_state" not in source:
+            continue
         strip_state = StripState()
         brace_depth = 0
         mode = "normal"  # normal | armed (saw cfg(test) attr) | skip (in test block)

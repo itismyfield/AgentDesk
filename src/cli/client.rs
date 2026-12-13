@@ -54,21 +54,6 @@ fn parse_error_message(body: &str) -> Option<String> {
         })
 }
 
-fn encode_path_segment(value: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push('%');
-            encoded.push(char::from(HEX[(byte >> 4) as usize]));
-            encoded.push(char::from(HEX[(byte & 0x0f) as usize]));
-        }
-    }
-    encoded
-}
-
 /// Assemble the error message for an HTTP *status* failure — the server
 /// answered with a non-2xx code. Deliberately hint-free: the server is
 /// reachable, so a "dcserver not running" hint would only mislead.
@@ -504,25 +489,8 @@ pub fn cmd_status(json: bool) -> Result<(), String> {
         .get("sessions")
         .and_then(Value::as_array)
         .ok_or_else(|| "invalid /api/dispatched-sessions response".to_string())?;
-    let total_sessions = sessions_list.len();
-    let working_sessions = sessions_list
-        .iter()
-        .filter(|session| {
-            matches!(
-                session.get("status").and_then(Value::as_str),
-                Some("turn_active" | "awaiting_bg" | "working")
-            )
-        })
-        .count();
-    let active_dispatch_sessions = sessions_list
-        .iter()
-        .filter(|session| {
-            !session
-                .get("active_dispatch_id")
-                .unwrap_or(&Value::Null)
-                .is_null()
-        })
-        .count();
+    let (total_sessions, working_sessions, active_dispatch_sessions) =
+        super::json_output::session_tallies(sessions_list);
     let queue_entries = queue
         .get("entries")
         .and_then(Value::as_array)
@@ -1848,7 +1816,7 @@ pub fn cmd_diag(identifier: &str, json_output: bool) -> Result<(), String> {
         return Err("identifier must not be empty".to_string());
     }
 
-    let encoded_identifier = encode_path_segment(identifier);
+    let encoded_identifier = super::utils::encode_url_component(identifier);
     let value = get_json(&format!("/api/agents/diag/{encoded_identifier}"))?;
     if json_output {
         print_json(&value);

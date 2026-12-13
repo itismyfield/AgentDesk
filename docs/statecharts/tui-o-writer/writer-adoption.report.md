@@ -253,3 +253,15 @@ stateDiagram-v2
     [*] --> Other
     Other --> Preview: 브리지 미리보기
 ```
+
+## 모든 TUI 채널의 O 소유 (#8705 o-all)
+
+코드 기준 `7967de1fd2`. `AllOSpec`은 늦은 예약 하나를 provider(claude·codex), 바인딩 기록(없음·소스 있음), Legacy 유휴 여부로 나눈다.
+Legacy 전달(`AllOLegacyDelivers`)과 새 세션(`AllONewSession`)에는 공정성을 두지 않는다. 운영의 쉬는 채널은 둘 다 일어나지 않을 수 있다.
+
+| cfg | 대상 | `EventuallyOwned` | `AllOLossOnlyAfterStall` |
+|---|---|---|---|
+| `WriterAdoptionAllOBefore.cfg` | 늦은 예약은 stall EOF 인계를 건너뜀(`deferred.rs:408`), 바인딩이 없으면 새 세션만 기다림 | RED: Claude·소스 있음·Legacy 바쁨에서 stall 뒤에도 Deferred | 유지 |
+| `WriterAdoptionAllOAfter.cfg` | 늦은 예약도 stall 뒤 EOF 인계(Claude는 LateClearing 핀, Codex는 변하지 않은 rollout의 끝), 바인딩이 없으면 바로 init | GREEN | 유지: 미전달분은 stall 뒤 EOF 인계에서만 버린다 |
+
+코드 대응: `deferred.rs` EOF 인계와 `pin_late`, `late_adopt.rs` `unbound`, `host/first_init.rs` `prelaunch_once`, `late_adopt/codex/eof.rs`.

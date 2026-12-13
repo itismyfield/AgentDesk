@@ -129,9 +129,29 @@ async fn assemble(
             "dead_lettered": backlog.dead_lettered,
         })
     });
-    let kv = initial.kv.ok().flatten();
-    let config_audit_report = kv.as_ref().and_then(|kv| kv.config_audit.clone());
-    let pipeline_override_report = kv.as_ref().and_then(|kv| kv.pipeline_overrides.clone());
+    let mut kv = initial.kv.ok().flatten();
+    let config_audit_report = kv.as_mut().and_then(|kv| kv.config_audit.take());
+    let pipeline_override_report = kv.as_mut().and_then(|kv| kv.pipeline_overrides.take());
+    let attach_optional_fields = |json: &mut serde_json::Value, pipeline_override_report| {
+        if let Some(snapshot) = disk_snapshot {
+            json["disk_free_bytes"] = serde_json::json!(snapshot.free_bytes);
+            json["disk_total_bytes"] = serde_json::json!(snapshot.total_bytes);
+            json["disk_used_pct"] = serde_json::json!(snapshot.used_pct());
+            json["disk_low"] = serde_json::json!(snapshot.is_low());
+        }
+        if let Some(stats) = outbox_json {
+            json["dispatch_outbox"] = stats;
+        }
+        if let Some(backlog) = auto_queue_cleanup_json {
+            json["auto_queue_cleanup"] = backlog;
+        }
+        if let Some(report) = config_audit_report {
+            json["config_audit"] = report;
+        }
+        if let Some(report) = pipeline_override_report {
+            json["pipeline_overrides"] = report;
+        }
+    };
     if let Some((registry, (mut status, mut json, late))) = snapshot {
         if let Some(lookups) = &late.sessions {
             health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
@@ -251,24 +271,7 @@ async fn assemble(
         json["dashboard"] = serde_json::json!(dashboard_ok);
         json["server_up"] = serde_json::json!(server_up);
         json["outbox_age"] = serde_json::json!(outbox_age);
-        if let Some(snapshot) = disk_snapshot {
-            json["disk_free_bytes"] = serde_json::json!(snapshot.free_bytes);
-            json["disk_total_bytes"] = serde_json::json!(snapshot.total_bytes);
-            json["disk_used_pct"] = serde_json::json!(snapshot.used_pct());
-            json["disk_low"] = serde_json::json!(snapshot.is_low());
-        }
-        if let Some(stats) = outbox_json {
-            json["dispatch_outbox"] = stats;
-        }
-        if let Some(backlog) = auto_queue_cleanup_json {
-            json["auto_queue_cleanup"] = backlog;
-        }
-        if let Some(report) = config_audit_report.clone() {
-            json["config_audit"] = report;
-        }
-        if let Some(report) = pipeline_override_report.clone() {
-            json["pipeline_overrides"] = report;
-        }
+        attach_optional_fields(&mut json, pipeline_override_report);
 
         // Credential-free dispatch-gate counters. Attached on both paths, but only the detail
         // body carries them: `public_health_json` does not allowlist this key.
@@ -376,24 +379,7 @@ async fn assemble(
         if !worker_restart_flapping.is_empty() {
             json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
         }
-        if let Some(snapshot) = disk_snapshot {
-            json["disk_free_bytes"] = serde_json::json!(snapshot.free_bytes);
-            json["disk_total_bytes"] = serde_json::json!(snapshot.total_bytes);
-            json["disk_used_pct"] = serde_json::json!(snapshot.used_pct());
-            json["disk_low"] = serde_json::json!(snapshot.is_low());
-        }
-        if let Some(stats) = outbox_json {
-            json["dispatch_outbox"] = stats;
-        }
-        if let Some(backlog) = auto_queue_cleanup_json {
-            json["auto_queue_cleanup"] = backlog;
-        }
-        if let Some(report) = config_audit_report {
-            json["config_audit"] = report;
-        }
-        if let Some(report) = pipeline_override_report {
-            json["pipeline_overrides"] = report;
-        }
+        attach_optional_fields(&mut json, pipeline_override_report);
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();
         if detailed {

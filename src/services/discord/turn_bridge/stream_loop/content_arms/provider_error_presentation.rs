@@ -45,9 +45,10 @@ pub(super) fn provider_error_presentation(
     let summary = if has_account_quota_marker(&combined) {
         let mut summary =
             format!("{PROVIDER_FAILURE_SUMMARY}\n{provider_name} 계정 사용량 한도에 도달했어요.");
-        if let Some(reset) =
-            quota_reset::from_error(message, now).or_else(|| quota_reset::from_error(stderr, now))
-        {
+        let reset = [message, stderr]
+            .into_iter()
+            .find_map(|error| quota_reset::from_error(provider_name, error, now));
+        if let Some(reset) = reset {
             let reset = reset.with_timezone(&Seoul).format("%Y-%m-%d %H:%M:%S KST");
             let _ = write!(summary, "\n재설정 시각은 {reset}입니다.");
         }
@@ -96,6 +97,54 @@ mod tests {
             ),
             (
                 ProviderKind::Codex,
+                "You’ve hit your usage limit … try again at Dec 13th, 2026 10:29 AM",
+                "",
+                Some(("Codex", Some("2026-12-13 10:29:00 KST"))),
+            ),
+            (
+                ProviderKind::Codex,
+                "request failed",
+                "Usage limit reached. TRY AGAIN AT jAn 1ST, 2027 12:05 am.",
+                Some(("Codex", Some("2027-01-01 00:05:00 KST"))),
+            ),
+            (
+                ProviderKind::Codex,
+                "Usage limit reached. Try again at February 22nd, 2027 12:00 PM.",
+                "",
+                Some(("Codex", Some("2027-02-22 12:00:00 KST"))),
+            ),
+            (
+                ProviderKind::Codex,
+                "Usage limit reached. Try again at Mar 3rd, 2027 7:58 pm.",
+                "",
+                Some(("Codex", Some("2027-03-03 19:58:00 KST"))),
+            ),
+            (
+                ProviderKind::Codex,
+                "Usage limit reached. Try again at Feb 29th, 2026 10:29 AM.",
+                "",
+                Some(("Codex", None)),
+            ),
+            (
+                ProviderKind::Codex,
+                "Usage limit reached. Try again at Dec 13th, 2026 13:29 PM.",
+                "",
+                Some(("Codex", None)),
+            ),
+            (
+                ProviderKind::Codex,
+                "Usage limit reached. Try again at Dec 13rd, 2026 10:29 AM.",
+                "",
+                Some(("Codex", None)),
+            ),
+            (
+                ProviderKind::Claude,
+                "Usage limit reached. Try again at Dec 13th, 2026 10:29 AM.",
+                "",
+                Some(("Claude", None)),
+            ),
+            (
+                ProviderKind::Codex,
                 "You've hit your limit. Try again at 7:58 PM.",
                 "",
                 Some(("Codex", None)),
@@ -129,6 +178,7 @@ mod tests {
                     assert!(summary.contains("재설정 시각"), "{response}");
                     assert!(summary.contains(reset), "{response}");
                 } else {
+                    assert!(!summary.contains("재설정 시각"), "{response}");
                     assert!(!summary.contains("KST"), "{response}");
                 }
                 assert!(!summary.contains("다시 시도"), "{response}");

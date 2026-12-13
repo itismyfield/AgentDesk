@@ -6,11 +6,11 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 #[derive(Clone)]
-pub(super) struct NativeClaudeRun {
+pub(super) struct NativeRun {
     started_at: Option<DateTime<Utc>>,
 }
 
-impl NativeClaudeRun {
+impl NativeRun {
     fn offset_ms(&self, record: &Value) -> Option<i64> {
         let started_at = self.started_at?;
         let called_at = claude_transcript_line_timestamp(record)?;
@@ -23,8 +23,39 @@ impl WatcherToolState {
         started_at: Option<DateTime<Utc>>,
     ) -> Self {
         Self {
-            native_claude_run: Some(NativeClaudeRun { started_at }),
+            native_run: Some(NativeRun { started_at }),
             ..Self::new()
+        }
+    }
+
+    pub fn restore_native_codex(
+        &mut self,
+        decoder: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
+        response: &mut String,
+    ) {
+        *response = decoder.response().to_string();
+        self.native_run = decoder
+            .has_started_turn()
+            .then_some(NativeRun { started_at: None });
+        self.codex_rollout = decoder;
+    }
+
+    pub(super) fn observe_native_codex_run(&mut self, record: &Value) {
+        if self.native_run.is_none()
+            && record["payload"]["type"] == "task_started"
+            && self.codex_rollout.reading_started_turn()
+        {
+            self.native_run = Some(NativeRun {
+                started_at: claude_transcript_line_timestamp(record),
+            });
+        }
+    }
+
+    pub(super) fn native_codex_call_timestamp(&self, record: &Value) -> Value {
+        if self.codex_rollout.reading_started_turn() {
+            record["timestamp"].clone()
+        } else {
+            Value::Null
         }
     }
 
@@ -49,7 +80,7 @@ impl WatcherToolState {
             status: Some("running".to_string()),
             ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
         };
-        if let Some(run) = &self.native_claude_run {
+        if let Some(run) = &self.native_run {
             event.span_id = block["id"]
                 .as_str()
                 .filter(|id| !id.trim().is_empty())

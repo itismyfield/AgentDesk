@@ -1,3 +1,4 @@
+use crate::utils::format::json_value_kind;
 use sqlx::{PgPool, Row as SqlxRow};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,17 +16,6 @@ pub struct CardIssueInfo {
 
 pub fn dispatch_context_value(dispatch_context: Option<&str>) -> Option<serde_json::Value> {
     dispatch_context.and_then(|ctx| serde_json::from_str::<serde_json::Value>(ctx).ok())
-}
-
-fn json_value_kind(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Null => "null",
-        serde_json::Value::Bool(_) => "bool",
-        serde_json::Value::Number(_) => "number",
-        serde_json::Value::String(_) => "string",
-        serde_json::Value::Array(_) => "array",
-        serde_json::Value::Object(_) => "object",
-    }
 }
 
 pub(crate) fn parse_pg_dispatch_context(
@@ -184,6 +174,19 @@ mod tests {
 
     #[test]
     fn parse_pg_dispatch_context_rejects_non_object_context() {
+        use serde_json::json;
+
+        for (value, expected) in [
+            (json!(null), "null"),
+            (json!(true), "bool"),
+            (json!(42), "number"),
+            (json!("codex"), "string"),
+            (json!([]), "array"),
+            (json!({}), "object"),
+        ] {
+            assert_eq!(crate::utils::format::json_value_kind(&value), expected);
+        }
+
         assert!(parse_pg_dispatch_context("dispatch-1", Some(r#""codex""#), "test").is_none());
     }
 

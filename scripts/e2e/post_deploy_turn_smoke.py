@@ -458,9 +458,8 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
     channels = herdr.get("channels", {}) if isinstance(herdr, dict) else None
     if not isinstance(channels, dict):
         raise ValueError("Herdr channels mapping unreadable")
-    if cell_driver.channel_reset.preserve_herdr_session(
-            channel_id=channel_id, configured_channels=[str(key) for key in channels], log=log):
-        return
+    cell_driver.channel_reset.preserve_herdr_session(
+        channel_id=channel_id, configured_channels=[str(key) for key in channels], log=lambda _action: None)
     with ExitStack() as held:
         try:
             held.enter_context(cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell))

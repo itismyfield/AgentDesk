@@ -82,6 +82,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -418,12 +419,16 @@ class UntrustedScan(RuntimeError):
     """Raised when a file cannot be classified reliably."""
 
 
-def discover_inventory(repo_root: Path, files: list[Path]) -> dict[str, list[str]]:
+def discover_inventory(
+    repo_root: Path, files: list[Path], *, lock_files: list[Path] | None = None
+) -> dict[str, list[str]]:
     """Map each process-global `Mutex<()>` name to the files declaring it."""
     inventory: dict[str, list[str]] = {}
     for path in files:
         raw = path.read_text("utf-8", errors="replace")
-        if "Mutex" not in raw:
+        if lock_files is not None and "lock" in raw:
+            lock_files.append(path)
+        if "Mutex" not in raw or "static" not in raw or "<" not in raw:
             continue
         text = _mask_non_code(raw, _lex_rust_tokens(raw))
         rel = str(path.relative_to(repo_root))
@@ -439,18 +444,16 @@ def discover_inventory(repo_root: Path, files: list[Path]) -> dict[str, list[str
     return {name: sorted(set(paths)) for name, paths in inventory.items()}
 
 
-def scan_file(repo_root: Path, path: Path, names: frozenset[str]) -> list[Violation]:
+def scan_file(repo_root: Path, path: Path, names: Collection[str]) -> list[Violation]:
     raw = path.read_text("utf-8", errors="replace")
-    if "lock" not in raw:
+    if "lock" not in raw or not any(name in raw for name in names):
         return []
     tokens = _lex_rust_tokens(raw)
     text = _mask_non_code(raw, tokens)
     rel = str(path.relative_to(repo_root))
     violations: list[Violation] = []
-    # `NAME.lock()` and `accessor().lock()`, tolerating the line breaks rustfmt
-    # inserts between the receiver and the method.
     pattern = re.compile(
-        r"\b(?P<name>" + "|".join(re.escape(name) for name in sorted(names)) + r")\b"
+        r"\b(?P<name>" + "|".join(map(re.escape, names)) + r")\b"
         r"\s*(?:\(\s*\))?\s*\.\s*lock\s*\(\s*\)"
     )
     matches = list(pattern.finditer(text))
@@ -498,7 +501,8 @@ def check(repo_root: Path, source_root: Path) -> int:
     if not files:
         print(f"FAIL: no Rust sources under {source_root}", file=sys.stderr)
         return 2
-    inventory = discover_inventory(repo_root, files)
+    lock_files: list[Path] = []
+    inventory = discover_inventory(repo_root, files, lock_files=lock_files)
     if not inventory:
         print(
             f"FAIL: no process-global Mutex<()> found under {source_root}; the "
@@ -507,10 +511,10 @@ def check(repo_root: Path, source_root: Path) -> int:
             file=sys.stderr,
         )
         return 2
-    names = frozenset(inventory)
+    names = sorted(inventory, key=len)
     violations: list[Violation] = []
     untrusted: list[str] = []
-    for path in files:
+    for path in lock_files:
         try:
             violations.extend(scan_file(repo_root, path, names))
         except UntrustedScan as error:
