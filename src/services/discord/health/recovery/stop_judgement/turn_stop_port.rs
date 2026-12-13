@@ -1,6 +1,7 @@
 //! The registry's side of the KE turn-stop port: each call runs the registry's own stop,
 //! lookup or host guard unchanged.
 
+use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -85,7 +86,7 @@ impl TurnStopPort for HealthRegistry {
         channel_id: ChannelId,
         reason: &'a str,
         cleanup_policy: TmuxCleanupPolicy,
-        approved: Option<Option<&'a str>>,
+        approved: (Option<Option<&'a str>>, Option<&'a KillExecution>),
     ) -> BoxFuture<'a, RuntimeTurnStopResult> {
         let stop = health::stop_channel_runtime;
         Box::pin(stop(

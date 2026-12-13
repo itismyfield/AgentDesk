@@ -114,7 +114,7 @@ O1–O5 각 착수 전 메인에 항목·호스트·되돌리기(`enabled=false`
 
 명령의 `<...>`는 코디네이터가 채우는 비밀 아닌 값이다. 비밀값은 `agent-op read`의 stdout을 다음 명령의 stdin으로만 넘긴다. 변수에 담지 않고, 인자·env·로그에 남기지 않으며, `set -x`를 켜지 않는다. op 참조는 필드 id를 쓴다(라벨 `자격 증명`은 참조에서 오류가 난다).
 
-**O1 Discord 채널 한 개 — 메인, announce 봇.** Test category(`1570615295284879391`, `docs/e2e-continuous.design.md:27`) 아래에 만든다. 릴리스 CLI의 채널 생성은 announce 봇으로 나간다(`src/cli/direct.rs:800–809`, 인자는 `src/cli/args.rs:405–421`). 운영 봇 권한은 바꾸지 않는다.
+**O1 Discord 채널 한 개 — 메인, announce 봇.** Test category(`1570615295284879391`, `docs/e2e-continuous.design.md:27`) 아래에 만든다. 릴리스 CLI의 채널 생성은 announce 봇으로 나간다(`src/cli/direct.rs`의 `cmd_discord_channel_create`, 인자는 `src/cli/args.rs:405–421`). 운영 봇 권한은 바꾸지 않는다.
 
 ```sh
 ~/.adk/release/bin/agentdesk discord channel-create \

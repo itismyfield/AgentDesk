@@ -409,6 +409,7 @@ async fn assemble(
 fn health_body(mut json: serde_json::Value, detailed: bool) -> serde_json::Value {
     if detailed {
         json["decision_gate"] = crate::services::decision_gate::usage();
+        json["route_calls"] = super::super::route_calls::snapshot();
     } else {
         json = public_health_json(json);
     }

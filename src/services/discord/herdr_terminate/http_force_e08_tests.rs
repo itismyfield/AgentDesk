@@ -2,6 +2,7 @@
 //! its disconnect and dispatch failure or retry happen only once the scoped run retired and settled.
 
 use super::*;
+use crate::services::cluster::node_registry::force_kill::{Authority, CLI_MEDIA, FORWARD_MEDIA};
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::dispatched_sessions::herdr_probe_tests::{
     SettlementWindowProbe, probe_before_released, probe_before_selection,
@@ -74,11 +75,34 @@ fn path(key: &str) -> String {
     format!("/sessions/{key}/force-kill")
 }
 
+async fn cli_kill(app: axum::Router, key: &str, peer: &str) -> (StatusCode, Value) {
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt;
+
+    let peer = peer.parse::<std::net::SocketAddr>().unwrap();
+    let request = axum::http::Request::post(path(key))
+        .extension(axum::extract::ConnectInfo(peer))
+        .header("authorization", format!("Bearer {AUTH}"))
+        .header("content-type", CLI_MEDIA)
+        .body(Body::from(r#"{"retry":true,"reason":"e08 test"}"#))
+        .unwrap();
+    let reply = app.oneshot(request).await.unwrap();
+    let status = reply.status();
+    let bytes = to_bytes(reply.into_body(), 1 << 20).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
 impl Node {
     /// The bound execution as the agent's session on its dispatched card, and an active auto-queue
     /// run of the agent whose only entry already failed, so an activation completes the run.
-    async fn bind_e08(rig: &herdr::P11TerminationRig, state: herdr::HostedState) -> Self {
-        let node = Self::bind(rig, state, Some(DISPATCH)).await;
+    async fn bind_e08(
+        rig: &herdr::P11TerminationRig,
+        state: impl Into<Option<herdr::HostedState>>,
+    ) -> Self {
+        let node = Self::bind_execution(rig, state.into(), Some(DISPATCH)).await;
         let channel = CHANNEL.to_string();
         sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, 'E08', 'claude', $2)")
             .bind(AGENT).bind(&channel).execute(&node.pool).await.unwrap();
@@ -192,6 +216,15 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         assert_eq!(node.killed(&rig).await.session, kept("turn_active", Some(DISPATCH)));
         node.start(51, "turn-a", Some(DISPATCH)).await;
         test_queue::queue_original(&node.shared, channel()).await;
+        let untouched = node.killed(&rig).await;
+        let boot = Authority::register_for_test(&node.pool, herdr::NODE, true, json!({})).await;
+        let app = node.app().layer(axum::Extension(boot));
+        let (status, reply) = cli_kill(app.clone(), &node.key, "192.0.2.1:1234").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+        assert_eq!(node.killed(&rig).await, untouched);
+        let (status, reply) = cli_kill(app, &node.key, "127.0.0.1:1234").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+        assert_eq!(node.killed(&rig).await, untouched);
         let before = cancelled_events();
         let (held_flag, free_flag) = (ran(), ran());
         let (shared, probe_flag) = (node.shared.clone(), held_flag.clone());
