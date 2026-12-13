@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use super::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
 
+pub(super) mod assets;
+
 /// The whole PUT body, A2UI messages included, must fit in this many bytes.
 pub const BODY_LIMIT_BYTES: usize = 1024 * 1024;
 
@@ -105,6 +107,11 @@ pub async fn put(
 ) -> AppResult<Json<Value>> {
     let (body, start, end) = validate(body)?;
     let mut tx = state.require_pg_pool()?.begin().await.map_err(database)?;
+    sqlx::query("DELETE FROM release_note_assets WHERE period_end < CURRENT_DATE - $1::int")
+        .bind(RETENTION_DAYS)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
     let expired =
         sqlx::query("DELETE FROM release_notes WHERE period_end < CURRENT_DATE - $1::int")
             .bind(RETENTION_DAYS)
