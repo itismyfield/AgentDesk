@@ -1,13 +1,5 @@
 use super::*;
 
-/// #4552 decomposition: the turn-start DISPATCH-GUARD lifted verbatim from
-/// `handle_text_message`. It runs immediately after the mailbox claim
-/// (`try_start_turn_with_stale_busy_heal`) and before the claim-success
-/// bootstrap: when THIS message won the claim (`started == true`) and the
-/// caller did not mark it preserve-on-cancel, a text still carrying a stale
-/// terminal `DISPATCH:<id>` prefix is aborted here so a re-dispatched terminal
-/// turn cannot re-run.
-///
 /// Returns `true` when the turn was aborted and the caller must `return
 /// Ok(())`; `false` when intake should proceed. All side effects (mailbox
 /// finish, checkpoint advance, exit-feedback reaction, deferred idle kickoff)

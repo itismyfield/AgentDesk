@@ -414,7 +414,6 @@ mod startup_order {
             "fixed-session GC ran before startup recovery finished"
         );
     }
-    async fn cleanup_orphan_tmux_sessions(_: &Arc<SharedData>) {}
     fn purge_legacy_durable_handoffs() {}
     async fn recover_orphan_pending_dispatches(_: &Arc<SharedData>) {}
     async fn kickoff_idle_queues(

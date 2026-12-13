@@ -36,7 +36,7 @@
 > Last refreshed: 2026-08-08 (#5071 T1 S5a — the shadow journal's **family map**
 > was corrected; no family gained instrumentation and the uninstrumented baseline
 > stays 2. The recovery / fresh-send / orphan family was anchored on
-> `tmux_reaper.rs::reap_fresh_routine_orphan`, a file that writes no delivery at
+> `tmux_reaper.rs` (removed), `reap_fresh_routine_orphan`, a file that writes no delivery at
 > all — no durable frontier write, no completed-turn ledger append, no transport,
 > no journal — and matched the family only by the words "fresh" and "orphan" in a
 > symbol name. The anchor now names

@@ -363,7 +363,7 @@ async fn turn_start_route_runs_one_provider_turn_beside_unrelated_sessions_pg() 
 }
 
 async fn completed_snapshot_on_disconnected_channel(rig: &Rig, host: &HostSessions) -> String {
-    use crate::services::discord::session_idle_cleanup::mark_session_disconnected_for_idle_cleanup;
+    use adk_discord::services::discord::mark_session_disconnected_for_idle_cleanup;
     let pool = rig.shared.pg_pool.as_ref().unwrap();
     let channel = rig.channel.to_string();
     crate::db::agents::insert_agent_channels_for_tests(pool, "e1-route", Some(&channel), None)

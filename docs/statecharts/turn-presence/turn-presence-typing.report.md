@@ -27,7 +27,7 @@ Paths beginning with `discord/` are relative to `src/services/`.
 
 | Path | Entry and convergence |
 |---|---|
-| Discord message, including queued replay | `discord/router/message_handler.rs:335` and `discord/router/message_handler/intake_turn/worker_entry.rs:76` reach `discord/router/message_handler/intake_turn.rs:2061`. The helper takes the launch host and current row before transferring the host to the producer. |
+| Discord message, including queued replay | `finish_admitted_local` in `discord/router/message_handler.rs` and `discord/router/message_handler/intake_turn/worker_entry.rs:76` reach `discord/router/message_handler/intake_turn.rs:2061`. The helper takes the launch host and current row before transferring the host to the producer. |
 | HTTP agent input and human delivery | `src/server/routes/agents_turn_target.rs:252` reaches `discord/health/headless_turn.rs:16`. `discord/health/turn_deliver.rs:510` reaches the prepared or owner-reserved entry at `:447` or `:453`. These converge at `discord/router/message_handler/headless_turn.rs:1146` when they launch a bridge. |
 | Routine, schedule, or standalone headless | `src/services/routines/agent_executor/launch.rs:253` and `:269` route DM and owner-channel launches through `discord/health/headless_turn.rs:351`. The same typing entry considers separate session keys, labels, and per-run or snapshot isolation. A process or independent run uses native typing when visible. |
 | Direct TUI input | `discord/turn_presence/activity.rs:459` reads the existing TUI observation. A reattached source can publish Busy through `discord/tui_prompt_relay/rehydration.rs:455` into `discord/turn_presence/supervisor.rs:144`. Both use the same presence state and sending guard. |

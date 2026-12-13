@@ -37,7 +37,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | `src/services/discord/router/` | Message intake, thread binding, dispatch guard, control intent parsing. |
 | `src/services/discord/turn_bridge/` | Turn execution lifecycle, completion guard, retry handling, memory capture. |
 | `src/services/discord/session_runtime.rs` | Session bootstrap, path/worktree resolution, per-channel session state. |
-| `src/services/discord/tmux.rs` / `tmux_reaper.rs` | tmux watcher lifecycle, stale session cleanup, reaping. |
+| `src/services/discord/tmux.rs` | Watcher lifecycle and restore. |
 | `src/services/discord/recovery_engine.rs` | Restart-time inflight turn recovery. |
 | `src/services/discord/placeholder_controller/queued_card_gate.rs` | #5035: sole enforcement point for destroying a channel's queued `📬` card. Evaluates contract G (G1 ∧ G2) under the channel persist lock over the whole mailbox queue and hands out a `QueuedCardTeardown` token no other module can construct. |
 | `src/services/discord/gateway.rs` / `discord_io.rs` / `queue_io.rs` | Discord gateway bridge and outbound/inbound message plumbing. |
@@ -187,7 +187,6 @@ restart does not render a still-alive tmux pane "unusable":
   - `turn_lifecycle::stop_turn_with_policy` calls
     `cleanup_session_temp_files` after a successful forced kill
     (force_kill_turn, `/clear`, etc).
-  - `discord::tmux_reaper::reap_orphan_tmux_files` uses the same helper.
   - Startup orphan sweep: `discord::tmux::sweep_orphan_session_files`
     removes files in the persistent sessions dir whose stem has no
     matching live tmux session and whose oldest mtime is older than

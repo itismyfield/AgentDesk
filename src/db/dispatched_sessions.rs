@@ -1482,8 +1482,6 @@ pub async fn load_session_update_payload_pg(
 /// Sessions with an active dispatch are owned by force-kill / the stuck-dispatch
 /// watchdog, not this reconcile.
 ///
-/// Sibling of `mark_session_disconnected_for_idle_cleanup` in the discord
-/// module (in-memory expiry path); both preserve selectors but guard differently.
 /// Returns true if a row transitioned.
 pub async fn reconcile_orphaned_tmuxless_session_pg(pool: &PgPool, session_key: &str) -> bool {
     let resolved_session_key =
