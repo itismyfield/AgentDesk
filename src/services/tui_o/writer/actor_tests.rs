@@ -478,6 +478,30 @@ fn classifier_herdr_bounds(
         replay_bound_herdr_turn(&mut file, submitted, end - 1, (session, start)),
         None
     );
+    let project = || {
+        use crate::services::tui_o::shadow::SourceBinding;
+        use crate::services::tui_o::writer::input_facts::native::Projection;
+        let binding = SourceBinding {
+            channel_id: 1,
+            provider: ShadowProvider::Claude,
+            source: source_id_for(session, &path).unwrap(),
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        Projection::reopen(
+            binding,
+            bytes.len() as u64,
+            &hex::encode(Sha256::digest(&bytes)),
+        )
+        .unwrap()
+        .1
+        .unwrap()
+    };
+    let classified = project();
+    assert!(classified.idle());
+    assert!(!classified.idle_for_settlement());
+    append(&path, format!("{closed}\n").as_bytes());
+    assert!(project().idle_for_settlement());
+
     let different_session = "8a5f6015-2ead-4a10-bb15-59593ca3a949";
     let rewritten = format!("{prefix}{task}\n{refusal}\n").replace(session, different_session);
     std::fs::write(&path, &rewritten).unwrap();
