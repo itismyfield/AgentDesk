@@ -91,6 +91,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .derive_scoped(record, source, version, origin, logical_session)
     }
 
+    pub fn start_notice_migration_for_test(&mut self) -> bool {
+        self.start_notice_migration()
+    }
+
     pub fn take_notice_evidence_for_test(&mut self) -> Vec<NoticeEvidence> {
         self.deriver.take_notice_evidence()
     }
