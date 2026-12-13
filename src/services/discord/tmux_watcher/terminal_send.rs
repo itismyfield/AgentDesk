@@ -4,8 +4,6 @@
 //! `tmux_watcher.rs` root. Long-chunk helpers live in `terminal_long_chunks.rs`;
 //! the shared heartbeat adapter lives in `controller_heartbeat.rs`.
 
-use crate::services::tui_o::cutover::BodySite;
-
 use std::sync::Arc;
 
 use super::*;

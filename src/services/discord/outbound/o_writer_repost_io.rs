@@ -293,9 +293,7 @@ impl BoundedTransport for RepostHttp {
                                 .post_hook(&response, &request, &no_callback, false)
                                 .await;
                         }
-                        let outcome = settle(response).await;
-                        if let WireOutcome::Created(created) = &outcome {}
-                        return outcome;
+                        return settle(response).await;
                     }
                     guard.throttled();
                     if !wait_out(&response, &bucket, &request).await {

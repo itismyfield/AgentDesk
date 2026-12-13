@@ -106,7 +106,6 @@ async fn o_delegated_anchor_repost_is_skipped() {
     if !isolated("o_delegated_anchor_repost_is_skipped") {
         return;
     }
-    use crate::services::discord::outbound::raw_output::tests as observation;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let codex = Some(RuntimeHandoffKind::CodexTui);
     // (case, destination, listed channel, recorded kind, expected outcome, Legacy reposts)

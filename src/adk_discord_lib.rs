@@ -147,8 +147,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::pane_readiness;
     pub(crate) use adk_runtime::services::platform;
     pub(crate) use adk_runtime::services::process;
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
     pub(crate) mod provider_stream;
     #[cfg(any(test, feature = "test-support"))]

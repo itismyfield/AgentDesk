@@ -1,7 +1,5 @@
 //! The legacy long replace and, after a failed edit, its fallback post under one claimed send.
 
-use crate::services::tui_o::cutover::BodySite;
-
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
@@ -9,10 +7,11 @@ use serenity::{ChannelId, MessageId};
 
 use crate::services::discord::SharedData;
 use crate::services::discord::formatting::{
-    DeferredReplaceLongMessageOutcome, ReplaceLongMessageOutcome, replace_long_message_raw_deferred,
+    DeferredReplaceLongMessageOutcome, ReplaceLongMessageOutcome,
+    replace_long_message_raw_deferred, send_long_message_raw_with_rollback_returning_receipts,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send_held_at};
+use crate::services::tui_o::cutover::{BodyClaim, BodySend, BodySite, claim_then_send_held_at};
 
 /// What the legacy long replace delivered, or that a failed edit's range was committed already.
 pub(super) enum WatcherDeferredReplaceOutcome {
@@ -67,13 +66,9 @@ pub(super) async fn replace_or_post_after_edit_failure(
             ) {
                 Ok(WatcherDeferredReplaceOutcome::AlreadyCommittedAfterEditFailure { edit_error })
             } else {
-                legacy_send
-                    .run(async {
-                        Box::pin(crate::services::discord::formatting::send_long_message_raw_with_rollback_returning_receipts(
-                                    http, channel_id, msg_id, relay_text, shared,
-                                ))
-                            .await
-                    })
+                Box::pin(send_long_message_raw_with_rollback_returning_receipts(
+                    http, channel_id, msg_id, relay_text, shared,
+                ))
                 .await
                 .and_then(|receipts| {
                     let message_ids =
