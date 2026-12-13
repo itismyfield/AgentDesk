@@ -26,8 +26,9 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FRESHNESS_DAYS = 90
@@ -94,12 +95,16 @@ class LastRefreshed:
     line: int
 
 
+CHANGE_SURFACE_DOC = "docs/agent-maintenance/change-surfaces.md"
+MULTINODE_DOC = "docs/agent-maintenance/multinode-transition.md"
+MODULE_INVENTORY_DOC = "docs/generated/module-inventory.md"
+
 MIGRATION_SENSITIVE_DOCS: tuple[str, ...] = (
-    "docs/agent-maintenance/change-surfaces.md",
+    CHANGE_SURFACE_DOC,
     "docs/agent-maintenance/known-legacy.md",
     "docs/agent-maintenance/discord-outbound-migration.md",
     "docs/agent-maintenance/opencode-usability-spec.md",
-    "docs/agent-maintenance/multinode-transition.md",
+    MULTINODE_DOC,
 )
 
 DOC_TOUCH_RULES: tuple[TouchRule, ...] = (
@@ -110,7 +115,7 @@ DOC_TOUCH_RULES: tuple[TouchRule, ...] = (
     ),
     TouchRule(
         patterns=("src/services/discord/tmux.rs",),
-        required_doc="docs/agent-maintenance/change-surfaces.md",
+        required_doc=CHANGE_SURFACE_DOC,
         reason="tmux watcher changes must refresh the migration-sensitive surface map.",
     ),
     TouchRule(
@@ -120,7 +125,7 @@ DOC_TOUCH_RULES: tuple[TouchRule, ...] = (
             "src/services/git_runner.rs",
             "services/git/**",
         ),
-        required_doc="docs/agent-maintenance/change-surfaces.md",
+        required_doc=CHANGE_SURFACE_DOC,
         reason="central git-helper changes must keep the maintenance map in sync.",
     ),
     TouchRule(
@@ -133,7 +138,7 @@ DOC_TOUCH_RULES: tuple[TouchRule, ...] = (
             "migrations/postgres/0093_intake_outbox_preserve_on_cancel.sql",
             "src/server/routes/dispatches/outbox.rs",
         ),
-        required_doc="docs/agent-maintenance/multinode-transition.md",
+        required_doc=MULTINODE_DOC,
         reason="multinode-sensitive ownership, singleton, and lease assumptions must stay audited.",
     ),
 )
@@ -153,13 +158,6 @@ def run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str
 def is_shallow_checkout(repo_root: Path) -> bool:
     result = run_git(repo_root, ["rev-parse", "--is-shallow-repository"])
     return result.returncode == 0 and result.stdout.strip() == "true"
-
-
-def rel_posix(path: Path, repo_root: Path) -> str:
-    try:
-        return path.relative_to(repo_root).as_posix()
-    except ValueError:
-        return path.as_posix()
 
 
 def _scan_last_refreshed(text: str) -> tuple[LastRefreshed | None, list[int]]:
@@ -187,8 +185,15 @@ def parse_last_refreshed(text: str) -> LastRefreshed | None:
     return parsed
 
 
+def _read_doc(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
 def check_doc_headers(
-    repo_root: Path, today: dt.date, freshness_days: int
+    repo_root: Path,
+    today: dt.date,
+    freshness_days: int,
+    read_doc: Callable[[Path], str] = _read_doc,
 ) -> list[Finding]:
     findings: list[Finding] = []
     for rel_path in MIGRATION_SENSITIVE_DOCS:
@@ -199,7 +204,7 @@ def check_doc_headers(
             )
             continue
 
-        parsed, skipped_lines = _scan_last_refreshed(path.read_text(encoding="utf-8"))
+        parsed, skipped_lines = _scan_last_refreshed(read_doc(path))
         if parsed is None:
             findings.append(
                 Finding(
@@ -370,31 +375,26 @@ def parse_module_inventory(path: Path) -> dict[str, int]:
     return inventory
 
 
-def check_change_surface_line_counts(repo_root: Path) -> list[Finding]:
-    change_surfaces = repo_root / "docs/agent-maintenance/change-surfaces.md"
-    inventory = parse_module_inventory(repo_root / "docs/generated/module-inventory.md")
+def check_change_surface_line_counts(
+    repo_root: Path, read_doc: Callable[[Path], str] = _read_doc
+) -> list[Finding]:
+    change_surfaces = repo_root / CHANGE_SURFACE_DOC
+    inventory = parse_module_inventory(repo_root / MODULE_INVENTORY_DOC)
     if not inventory:
         return [
             Finding(
                 "warning",
-                "docs/generated/module-inventory.md",
+                MODULE_INVENTORY_DOC,
                 "module inventory is missing or empty; cannot verify giant review entries.",
             )
         ]
     if not change_surfaces.is_file():
         return [
-            Finding(
-                "warning",
-                "docs/agent-maintenance/change-surfaces.md",
-                "change-surfaces.md is missing.",
-            )
+            Finding("warning", CHANGE_SURFACE_DOC, "change-surfaces.md is missing.")
         ]
 
     findings: list[Finding] = []
-    rel_doc = rel_posix(change_surfaces, repo_root)
-    for line_no, line in enumerate(
-        change_surfaces.read_text(encoding="utf-8").splitlines(), start=1
-    ):
+    for line_no, line in enumerate(read_doc(change_surfaces).splitlines(), start=1):
         for match in CHANGE_SURFACE_SHORTHAND_RE.finditer(line):
             path = match.group("path")
             actual = inventory.get(path)
@@ -409,7 +409,7 @@ def check_change_surface_line_counts(repo_root: Path) -> list[Finding]:
                     findings.append(
                         Finding(
                             "warning",
-                            rel_doc,
+                            CHANGE_SURFACE_DOC,
                             (
                                 f"{path} is a test file (excluded from the "
                                 "production module inventory); reword the giant review "
@@ -422,7 +422,7 @@ def check_change_surface_line_counts(repo_root: Path) -> list[Finding]:
                     findings.append(
                         Finding(
                             "warning",
-                            rel_doc,
+                            CHANGE_SURFACE_DOC,
                             (
                                 f"{path} is a giant review entry but is "
                                 + (
@@ -442,7 +442,7 @@ def check_change_surface_line_counts(repo_root: Path) -> list[Finding]:
                 findings.append(
                     Finding(
                         "warning",
-                        rel_doc,
+                        CHANGE_SURFACE_DOC,
                         (
                             f"{path} now has {actual} production lines "
                             f"(< {GIANT_FILE_THRESHOLD}); it is no longer a giant "
@@ -457,18 +457,17 @@ def check_change_surface_line_counts(repo_root: Path) -> list[Finding]:
 
 
 def check_migration_0093_rollout_contract(
-    repo_root: Path, changed_files: set[str]
+    repo_root: Path, changed_files: set[str], read_doc: Callable[[Path], str] = _read_doc
 ) -> list[Finding]:
     if MIGRATION_0093_PATH not in changed_files:
         return []
 
-    rel_path = "docs/agent-maintenance/multinode-transition.md"
-    path = repo_root / rel_path
+    path = repo_root / MULTINODE_DOC
     if not path.is_file():
         return [
-            Finding("error", rel_path, "migration 0093 rollout contract is missing")
+            Finding("error", MULTINODE_DOC, "migration 0093 rollout contract is missing")
         ]
-    normalized = " ".join(path.read_text(encoding="utf-8").lower().split())
+    normalized = " ".join(read_doc(path).lower().split())
     missing = [
         marker
         for marker in MIGRATION_0093_ROLLOUT_MARKERS
@@ -479,7 +478,7 @@ def check_migration_0093_rollout_contract(
     return [
         Finding(
             "error",
-            rel_path,
+            MULTINODE_DOC,
             "migration 0093 rollout contract is missing required marker(s): "
             + "; ".join(missing),
         )
@@ -574,11 +573,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-# Path/severity of findings produced by check_change_surface_line_counts.
-CHANGE_SURFACE_DOC = "docs/agent-maintenance/change-surfaces.md"
-MODULE_INVENTORY_DOC = "docs/generated/module-inventory.md"
-
-
 def ensure_module_inventory(repo_root: Path) -> Finding | None:
     """Regenerate the inventory before parsing its line counts."""
 
@@ -617,9 +611,15 @@ def main(argv: list[str] | None = None) -> int:
     inventory_finding = None if reusable else ensure_module_inventory(repo_root)
     if inventory_finding is not None:
         findings.append(inventory_finding)
-    findings.extend(check_doc_headers(repo_root, args.today, args.freshness_days))
-    line_count_findings = check_change_surface_line_counts(repo_root)
-    findings.extend(line_count_findings)
+
+    shared_docs = {repo_root / CHANGE_SURFACE_DOC, repo_root / MULTINODE_DOC}
+    read_shared = cache(_read_doc)
+
+    def read_doc(path: Path) -> str:
+        return read_shared(path) if path in shared_docs else _read_doc(path)
+
+    findings.extend(check_doc_headers(repo_root, args.today, args.freshness_days, read_doc))
+    findings.extend(check_change_surface_line_counts(repo_root, read_doc))
 
     if args.changed_file:
         changed_files = {path.strip() for path in args.changed_file if path.strip()}
@@ -628,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
         changed_files, warning = changed_files_from_git(repo_root, base_ref)
         if warning is not None:
             findings.append(warning)
-    rollout_findings = check_migration_0093_rollout_contract(repo_root, changed_files)
+    rollout_findings = check_migration_0093_rollout_contract(repo_root, changed_files, read_doc)
     findings.extend(rollout_findings)
     findings.extend(check_doc_touch_rules(changed_files))
 

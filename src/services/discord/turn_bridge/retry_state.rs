@@ -746,10 +746,6 @@ mod sentinel_overwrite_clamp_tests {
         ));
     }
 
-    // #3419 R3 / codex MEDIUM: drive the REAL normalizer the bridge now calls
-    // (`sync_response_delivery_state` → `normalized_response_sent_offset`), not a
-    // re-implemented clamp, so a mutation that drops the clamp OR the char-boundary
-    // walk-back is caught against actual production behaviour.
     #[test]
     fn sync_clamps_offset_within_replaced_body() {
         use crate::services::discord::InflightTurnState;
@@ -782,21 +778,11 @@ mod sentinel_overwrite_clamp_tests {
         assert!(replaced.get(offset..).is_some());
     }
 
-    // #3419 R3 / codex MEDIUM (the char-boundary case the bare `.min(len)` missed):
-    // a replacement BEGINNING with a multibyte sentinel (`⚠` = 3 bytes) with a
-    // prior offset of 1. `1 < len()`, so `.min(len)` would leave it UNCHANGED at 1
-    // — but byte 1 is INSIDE `⚠`, violating the char-boundary invariant and
-    // panicking any later `full_response[offset..]` slice. The normalizer must walk
-    // BACK to the nearest valid boundary (0).
     #[test]
     fn sync_normalizes_prior_offset_inside_leading_multibyte_char() {
         use crate::services::discord::InflightTurnState;
         use crate::services::provider::ProviderKind;
 
-        let replaced = "⚠ tool-only turn, no assistant text".to_string();
-        // Precondition: byte 1 is genuinely mid-multibyte (the bug surface).
-        assert!(!replaced.is_char_boundary(1));
-        let mut offset = 1usize; // prior valid offset that now lands mid-char
         let mut state = InflightTurnState::new(
             ProviderKind::Claude,
             1,
@@ -811,14 +797,28 @@ mod sentinel_overwrite_clamp_tests {
             None,
             10,
         );
-        super::sync_response_delivery_state(&replaced, &mut offset, &mut state);
-        // Normalized back to the leading boundary (0) — NOT left at the mid-char 1.
-        assert_eq!(offset, 0);
-        assert!(replaced.is_char_boundary(offset));
-        assert_eq!(state.response_sent_offset, 0);
-        // Mutation guard: a bare `.min(len)` (no walk-back) would leave offset 1,
-        // which is NOT a char boundary and would panic on `&replaced[1..]`.
-        assert!(replaced.get(1..).is_none());
-        assert!(replaced.get(offset..).is_some());
+        let body = "가🙂z";
+        for (replaced, prior, expected) in [
+            ("⚠ tool-only turn, no assistant text", 1, 0),
+            ("", 0, 0),
+            ("", usize::MAX, 0),
+            (body, 0, 0),
+            (body, 1, 0),
+            (body, 2, 0),
+            (body, 3, 3),
+            (body, 4, 3),
+            (body, 5, 3),
+            (body, 6, 3),
+            (body, 7, 7),
+            (body, 8, 8),
+            (body, usize::MAX, 8),
+        ] {
+            let mut offset = prior;
+            super::sync_response_delivery_state(replaced, &mut offset, &mut state);
+            assert_eq!(offset, expected, "{replaced:?} at byte {prior}");
+            assert_eq!(state.response_sent_offset, offset);
+            assert_eq!(state.full_response, replaced);
+            assert!(replaced.get(offset..).is_some());
+        }
     }
 }

@@ -4,9 +4,9 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::super::AppState;
+use super::super::{AppState, respond};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::provider::ProviderKind;
 // #3037: `SubmitVerdictBody` / `VerdictItem` relocated to the services layer so
@@ -32,6 +32,38 @@ fn verdict_error(status: StatusCode, body: serde_json::Value) -> AppError {
         AppError::new(status, ErrorCode::Dispatch, message),
         |error, (key, value)| error.with_context(key, value),
     )
+}
+
+fn invalid_verdict(message: impl Into<String>) -> AppError {
+    AppError::new(StatusCode::BAD_REQUEST, ErrorCode::Dispatch, message)
+}
+
+fn validate_reviewer(context: &Value, provider: Option<&str>) -> AppResult<()> {
+    let (Some(from), Some(target)) = (
+        context["from_provider"].as_str(),
+        context["target_provider"].as_str(),
+    ) else {
+        return Ok(());
+    };
+    let raw = provider.ok_or_else(|| {
+        invalid_verdict("provider field is required for counter-model review verdicts")
+    })?;
+    let submitter = ProviderKind::from_str(raw).ok_or_else(|| invalid_verdict(format!(
+        "unknown provider '{raw}' — expected a supported provider like 'claude', 'codex', or 'antigravity'"
+    )))?;
+    if ProviderKind::from_str(from).as_ref() == Some(&submitter) {
+        return Err(invalid_verdict(format!(
+            "self-review rejected: submitting provider '{}' matches implementing provider",
+            submitter.as_str()
+        )));
+    }
+    if ProviderKind::from_str(target).is_some_and(|expected| expected != submitter) {
+        return Err(invalid_verdict(format!(
+            "provider mismatch: expected '{target}' but got '{}'",
+            submitter.as_str()
+        )));
+    }
+    Ok(())
 }
 
 fn request_suppresses_followup_outbox(headers: &HeaderMap) -> bool {
@@ -256,184 +288,56 @@ pub async fn submit_verdict(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<SubmitVerdictBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<respond::Reply> {
     // #116: accept removed — it's a review-decision action, not a counter-model verdict.
     let valid_verdicts = ["pass", "improve", "reject", "rework", "approved"];
     if !valid_verdicts.contains(&body.overall.as_str()) {
-        return Err(verdict_error(
-            StatusCode::BAD_REQUEST,
-            json!({"error": format!("overall must be one of: {}", valid_verdicts.join(", "))}),
-        ));
+        return Err(invalid_verdict(format!(
+            "overall must be one of: {}",
+            valid_verdicts.join(", ")
+        )));
     }
 
-    let dispatch = match crate::dispatch::load_dispatch_row_with_backends(
-        state.pg_pool_ref(),
-        &body.dispatch_id,
-    ) {
-        Ok(Some(dispatch)) => dispatch,
-        Ok(None) => {
-            return Err(verdict_error(
-                StatusCode::NOT_FOUND,
-                json!({"error": "dispatch not found"}),
-            ));
-        }
-        Err(error) => {
-            return Err(verdict_error(
+    let not_found = || {
+        verdict_error(
+            StatusCode::NOT_FOUND,
+            json!({"error": "dispatch not found"}),
+        )
+    };
+    let load_dispatch =
+        || crate::dispatch::load_dispatch_row_with_backends(state.pg_pool_ref(), &body.dispatch_id);
+    let dispatch = load_dispatch()
+        .map_err(|error| {
+            verdict_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 json!({"error": format!("load dispatch: {error}")}),
+            )
+        })?
+        .ok_or_else(not_found)?;
+    let dtype = dispatch["dispatch_type"].as_str().ok_or_else(not_found)?;
+    if dtype != "review" {
+        return Err(invalid_verdict(format!(
+            "review-verdict only accepts 'review' dispatches, got '{dtype}'"
+        )));
+    }
+
+    let context = &dispatch["context"];
+    validate_reviewer(context, body.provider.as_deref())?;
+    let effective_commit = context["reviewed_commit"].as_str();
+    if let Some(submitted) = body.commit.as_deref() {
+        if !is_valid_commit_sha(submitted) {
+            return Err(invalid_verdict(
+                "commit must be a lowercase git SHA matching ^[0-9a-f]{7,64}$",
             ));
         }
-    };
-
-    let effective_commit: Option<String> = {
-        // A: Validate dispatch_type — only 'review' dispatches should go through the verdict API.
-        //    implementation/rework dispatches have their own completion path (turn_bridge explicit completion),
-        //    review-decision dispatches should use /api/reviews/decision (accept/dispute/dismiss).
-        match dispatch
-            .get("dispatch_type")
-            .and_then(|value| value.as_str())
+        if let Some(stored) = effective_commit
+            && submitted != stored
         {
-            Some("review") => {} // allowed
-            Some(dtype) => {
-                return Err(verdict_error(
-                    StatusCode::BAD_REQUEST,
-                    json!({
-                        "error": format!("review-verdict only accepts 'review' dispatches, got '{}'", dtype)
-                    }),
-                ));
-            }
-            None => {
-                return Err(verdict_error(
-                    StatusCode::NOT_FOUND,
-                    json!({"error": "dispatch not found"}),
-                ));
-            }
+            return Err(invalid_verdict(format!(
+                "commit mismatch: submitted {submitted} but dispatch was created for {stored}"
+            )));
         }
-
-        // B: Cross-provider validation for counter-model reviews.
-        //    When a review dispatch has from_provider/target_provider in context,
-        //    reject same-provider verdict submissions (self-review).
-        let dispatch_context: serde_json::Value = dispatch
-            .get("context")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-
-        let from_provider = dispatch_context
-            .get("from_provider")
-            .and_then(|v| v.as_str());
-        let target_provider = dispatch_context
-            .get("target_provider")
-            .and_then(|v| v.as_str());
-
-        if let (Some(from_p), Some(target_p)) = (from_provider, target_provider) {
-            // This is a counter-model review dispatch with provider tracking.
-            // Require provider field and normalize via ProviderKind.
-            match &body.provider {
-                None => {
-                    return Err(verdict_error(
-                        StatusCode::BAD_REQUEST,
-                        json!({
-                            "error": "provider field is required for counter-model review verdicts"
-                        }),
-                    ));
-                }
-                Some(raw_submitter) => {
-                    let submitter = ProviderKind::from_str(raw_submitter);
-                    let from_kind = ProviderKind::from_str(from_p);
-                    let target_kind = ProviderKind::from_str(target_p);
-
-                    match submitter {
-                        None => {
-                            // Unknown/unsupported provider string
-                            return Err(verdict_error(
-                                StatusCode::BAD_REQUEST,
-                                json!({
-                                    "error": format!(
-                                        "unknown provider '{}' — expected a supported provider like 'claude', 'codex', or 'antigravity'",
-                                        raw_submitter
-                                    )
-                                }),
-                            ));
-                        }
-                        Some(ref s) if Some(s) == from_kind.as_ref() => {
-                            // Same provider as implementer → self-review blocked
-                            return Err(verdict_error(
-                                StatusCode::BAD_REQUEST,
-                                json!({
-                                    "error": format!(
-                                        "self-review rejected: submitting provider '{}' matches implementing provider",
-                                        s.as_str()
-                                    )
-                                }),
-                            ));
-                        }
-                        Some(ref s) if target_kind.is_some() && Some(s) != target_kind.as_ref() => {
-                            // Known provider but doesn't match expected reviewer
-                            return Err(verdict_error(
-                                StatusCode::BAD_REQUEST,
-                                json!({
-                                    "error": format!(
-                                        "provider mismatch: expected '{}' but got '{}'",
-                                        target_p, s.as_str()
-                                    )
-                                }),
-                            ));
-                        }
-                        _ => {} // Normalized cross-provider match → allowed
-                    }
-                }
-            }
-        }
-
-        // C: Validate reviewed commit — the dispatch context stores the HEAD that was
-        //    actually sent for review. Reject mismatched commits to prevent arbitrary SHA injection.
-        //
-        // #3863: `body.commit` is attacker-influenceable, so (1) reject any
-        // value that is not a bare lowercase git SHA with 400 before it can
-        // reach the filesystem, and (2) never trust it as the authoritative
-        // marker target — the server-stored `reviewed_commit` (or, when absent,
-        // server-derived HEAD) is the only source the deploy gate honours.
-        if let Some(submitted) = body.commit.as_deref()
-            && !is_valid_commit_sha(submitted)
-        {
-            return Err(verdict_error(
-                StatusCode::BAD_REQUEST,
-                json!({
-                    "error": "commit must be a lowercase git SHA matching ^[0-9a-f]{7,64}$"
-                }),
-            ));
-        }
-
-        let stored_reviewed_commit: Option<String> = dispatch_context
-            .get("reviewed_commit")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-
-        match (&body.commit, &stored_reviewed_commit) {
-            (Some(submitted), Some(stored)) => {
-                if submitted != stored {
-                    return Err(verdict_error(
-                        StatusCode::BAD_REQUEST,
-                        json!({
-                            "error": format!(
-                                "commit mismatch: submitted {} but dispatch was created for {}",
-                                submitted, stored
-                            )
-                        }),
-                    ));
-                }
-                Some(stored.clone())
-            }
-            // body.commit is None → use stored reviewed_commit (no HEAD fallback)
-            (None, stored) => stored.clone(),
-            // #3863: legacy dispatch without a stored `reviewed_commit` must NOT
-            // let the caller forge the deploy-gate marker via `body.commit`.
-            // Fall back to the server-derived HEAD (None → HEAD in
-            // `stamp_review_passed_marker`) so the marker can only ever name a
-            // commit the server itself observed.
-            (_, None) => None,
-        }
-    };
+    }
 
     // Build result JSON
     let result_json = json!({
@@ -447,7 +351,6 @@ pub async fn submit_verdict(
         "notes": body.notes,
         "feedback": body.feedback,
     });
-    let _result_str = result_json.to_string();
 
     // #143: Mark dispatch completed via shared helper (DB-only, no OnDispatchCompleted).
     // Cancelled dispatches must NOT be promoted to completed (review loop guard #80).
@@ -459,7 +362,7 @@ pub async fn submit_verdict(
     } else {
         &["pending", "dispatched"][..]
     };
-    let updated = match crate::dispatch::set_dispatch_status_with_backends(
+    let updated = crate::dispatch::set_dispatch_status_with_backends(
         state.pg_pool_ref(),
         &body.dispatch_id,
         "completed",
@@ -467,29 +370,22 @@ pub async fn submit_verdict(
         "mark_dispatch_completed",
         Some(allowed_from),
         true,
-    ) {
-        Ok(n) => n,
-        Err(e) => {
-            return Err(verdict_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error": format!("update dispatch: {e}")}),
-            ));
-        }
-    };
-
-    if updated == 0 {
-        let current_status = crate::dispatch::load_dispatch_row_with_backends(
-            state.pg_pool_ref(),
-            &body.dispatch_id,
+    )
+    .map_err(|e| {
+        verdict_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({"error": format!("update dispatch: {e}")}),
         )
-        .ok()
-        .flatten()
-        .and_then(|dispatch| {
-            dispatch
-                .get("status")
-                .and_then(|value| value.as_str())
-                .map(|value| value.to_string())
-        });
+    })?;
+
+    let reload_field = |field: &str| {
+        load_dispatch()
+            .ok()
+            .flatten()
+            .and_then(|row| row[field].as_str().map(str::to_owned))
+    };
+    if updated == 0 {
+        let current_status = reload_field("status");
         let msg = match current_status.as_deref() {
             Some("cancelled") => "dispatch was cancelled (card may have been dismissed)",
             Some("completed") => "dispatch already completed",
@@ -500,19 +396,10 @@ pub async fn submit_verdict(
     }
 
     // Find associated card
-    let card_id =
-        crate::dispatch::load_dispatch_row_with_backends(state.pg_pool_ref(), &body.dispatch_id)
-            .ok()
-            .flatten()
-            .and_then(|dispatch| {
-                dispatch
-                    .get("kanban_card_id")
-                    .and_then(|value| value.as_str())
-                    .map(|value| value.to_string())
-            });
+    let card_id = reload_field("kanban_card_id");
 
     if body.overall == "pass" || body.overall == "approved" {
-        if let Err(e) = stamp_review_passed_marker(effective_commit.as_deref()) {
+        if let Err(e) = stamp_review_passed_marker(effective_commit) {
             // Roll back the dispatch status since we can't complete the pass flow
             let _ = crate::dispatch::set_dispatch_status_with_backends(
                 state.pg_pool_ref(),
@@ -523,12 +410,9 @@ pub async fn submit_verdict(
                 Some(&["completed"]),
                 false,
             );
-            return Ok((
+            return Ok(respond::fail(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "ok": false,
-                    "error": format!("failed to write release marker: {e}"),
-                })),
+                format!("failed to write release marker: {e}"),
             ));
         }
     }
@@ -568,15 +452,12 @@ pub async fn submit_verdict(
         emit_card_updated(&state, cid).await;
     }
 
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "ok": true,
-            "dispatch_id": body.dispatch_id,
-            "overall": body.overall,
-            "card_id": card_id,
-        })),
-    ))
+    Ok(respond::ok(json!({
+        "ok": true,
+        "dispatch_id": body.dispatch_id,
+        "overall": body.overall,
+        "card_id": card_id,
+    })))
 }
 
 #[cfg(test)]
