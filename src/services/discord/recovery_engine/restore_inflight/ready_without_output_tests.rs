@@ -326,7 +326,7 @@ async fn restore_quota_after_body_ack(
         let mut shared = make_shared_data_for_tests();
         let runtime = Arc::get_mut(&mut shared).unwrap();
         Arc::get_mut(&mut runtime.engine).unwrap().provider = ProviderKind::Codex;
-        runtime.runtime_ports.load_restart_report = |_, _| None;
+        runtime.runtime_ports.load_restart_report = |_, _| Default::default();
         runtime.restart.current_generation = super::super::runtime_store::process_generation();
         {
             let mut settings = shared.settings.write().await;
