@@ -428,7 +428,8 @@ pub async fn retire_captured_ready_response<F, Fut>(
     committed: &inflight::InflightTurnState,
     snapshot: super::turn_finalizer::SyntheticClaimSnapshot,
     finalize: F,
-) where
+) -> bool
+where
     F: FnOnce(super::turn_finalizer::SyntheticClaimSnapshot) -> Fut,
     Fut: std::future::Future<Output = Option<super::turn_finalizer::FinalizeOutcome>>,
 {
@@ -439,7 +440,7 @@ pub async fn retire_captured_ready_response<F, Fut>(
         .and_then(std::sync::Weak::upgrade);
     let outcome = finalize(snapshot).await;
     match outcome {
-        Some(FinalizeOutcome::Deferred) => return,
+        Some(FinalizeOutcome::Deferred) => return false,
         Some(FinalizeOutcome::Finalized {
             removed_token: Some(removed),
             ..
@@ -448,7 +449,7 @@ pub async fn retire_captured_ready_response<F, Fut>(
                 .as_ref()
                 .is_some_and(|expected| Arc::ptr_eq(expected, &removed))
             {
-                return;
+                return false;
             }
         }
         _ => {
@@ -459,7 +460,7 @@ pub async fn retire_captured_ready_response<F, Fut>(
                 .cancel_token
                 .is_some()
             {
-                return;
+                return false;
             }
         }
     }
@@ -472,9 +473,10 @@ pub async fn retire_captured_ready_response<F, Fut>(
         )
         .await
     {
-        return;
+        return false;
     }
     // Finalization awaited other actors. Compare the committed anchor, nonce,
     // generation and identity again under the canonical row lock before removal.
-    inflight::clear_inflight_state_for_snapshot(provider, committed);
+    inflight::clear_inflight_state_for_snapshot(provider, committed)
+        == inflight::GuardedClearOutcome::Cleared
 }

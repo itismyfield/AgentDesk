@@ -270,24 +270,25 @@ pub async fn restore_inflight_states(
         let tmux_session_name = restore_tmux_session_name(provider, &state);
         if state.runtime_kind == Some(RuntimeHandoffKind::LegacyTmuxWrapper) {
             use super::routing_orphan::Destination;
+            let captured = &state;
             if matches!(
                 route.classify(&state, tmux_session_name.as_deref()).await,
                 Destination::Owned(_) | Destination::Orphan(_)
-            ) {
-                let captured = &state;
-                settle_retired_runtime(
-                    shared,
-                    provider,
-                    captured,
-                    channel_id,
-                    |notice| async move {
-                        relay_captured_recovery_terminal_notice(
-                            http, shared, provider, captured, &notice,
-                        )
-                        .await
-                    },
-                )
-                .await;
+            ) && settle_retired_runtime(
+                shared,
+                provider,
+                captured,
+                channel_id,
+                |notice| async move {
+                    relay_captured_recovery_terminal_notice(
+                        http, shared, provider, captured, &notice,
+                    )
+                    .await
+                },
+            )
+            .await
+            {
+                clear_loaded_restart_report(restart_report.as_ref());
             }
             continue;
         }

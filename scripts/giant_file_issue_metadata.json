@@ -48,7 +48,6 @@
         "src/services/claude.rs",
         "src/services/claude_tui/input.rs",
         "src/services/codex.rs",
-        "src/services/codex_tmux_wrapper.rs",
         "src/services/codex_tui/input.rs",
         "src/services/memory/memento.rs",
         "src/services/onboarding/mod.rs",

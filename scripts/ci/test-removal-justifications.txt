@@ -5385,3 +5385,6 @@ tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_prote
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_run_accepts_equivalent_scalar_and_block_forms::scalar | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_hardening_accepts_every_repository_workflow::unmodified-workflows
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_writer_gate_wiring_step_is_direct_and_exact::hardening-deleted | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_writer_gate_wiring_step_is_direct_and_exact::command-drift
 tests.test_mcp_credential_watch_scope McpCredentialWatchScope::test_no_native_filesystem_subscription | removed | #8705 N-D1. The removed Claude MCP watcher no longer polls or subscribes to files.
+adk-engine services::codex_tmux_wrapper::* | removed | #8705: The codex-tmux-wrapper CLI command and module are retired; Codex runs only through the TUI and direct readers.
+adk-engine services::tmux_wrapper::* | removed | #8705: The tmux-wrapper CLI command and module are retired; Claude runs only through the TUI host.
+agentdesk cli::args::tests::provider_wrappers_accept_process_backend_pipe_arguments | removed | #8705: Both wrapper commands are retired; removed_top_level_commands_are_rejected_by_clap now pins their rejection.

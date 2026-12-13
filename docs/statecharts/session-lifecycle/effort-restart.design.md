@@ -605,7 +605,6 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | Codex Herdr identity | codex/herdr_turn.rs:196-203 | expected_native_session_id=None, resume=false |
 | Codex Herdr fresh guard | codex/tui_session_launch/launch_policy.rs:176-180,208-212,227-258 | resume launch 거절(다음 단락 참조) |
 | Codex warm fingerprint | codex_tui/warm_followup.rs:125-126 | reasoning_effort도 launch fingerprint에 포함 |
-| wrapper default | codex_tmux_wrapper/input.rs:279-290 | explicit effort 없고 model 지정이면 high, 양쪽 없으면 None |
 | incarnation 새 nonce | tui_prompt_dedupe/binding_context.rs:333-363 | 새 UUID execution_nonce, expected_native_session_id, launch_mode resume/fresh |
 | incarnation durable | tui_prompt_dedupe/binding_context.rs:366-401 | temp write/fsync/hard-link/parent sync 후 immutable publish; verified Codex archive |
 | Herdr incarnation | herdr_launch.rs:469-496,731 | command 생성 전 durable evidence; stamp spawn markers |

@@ -198,9 +198,7 @@ package "Providers  (src/services/)" as ProvidersPkg #Cornsilk {
     [gemini.rs] as Gemini
     [provider.rs\n(ProviderKind)] as Provider
     [provider_exec.rs] as ProvExec
-    [session_backend.rs\n(ProcessBackend)] as SessBackend
-    [tmux_wrapper.rs] as TmuxWrap
-    [codex_tmux_wrapper.rs] as CodexTmuxWrap
+    [session_backend.rs\n(stream readers)] as SessBackend
     [process.rs] as Process
     [turn_orchestrator.rs] as TurnOrch
     [turn_lifecycle.rs] as TurnLife
@@ -300,14 +298,11 @@ MsgHandler --> TurnMod : spawn turn
 TurnMod --> Claude : execute
 TurnMod --> Codex : execute
 TurnMod --> Gemini : execute
-SessRT --> SessBackend : spawn process
-SessRT --> TmuxWrap : tmux session
+SessRT --> SessBackend : read output
 Tmux --> TmuxReaper : cleanup stale
 
 ' --- Providers -> Platform ---
 Claude --> Shell : shell commands
-Codex --> CodexTmuxWrap
-TmuxWrap --> PlatTmux : tmux control
 Process --> Shell
 
 ' --- Turn orchestration ---

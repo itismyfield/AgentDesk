@@ -426,14 +426,15 @@ async fn settle_retired_runtime<F, Fut>(
     state: &inflight::InflightTurnState,
     channel_id: ChannelId,
     relay: F,
-) where
+) -> bool
+where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = CapturedRecoveryDelivery>,
 {
     if state.runtime_kind != Some(RuntimeHandoffKind::LegacyTmuxWrapper)
         || inflight::row_is_current_generation(state, shared.restart.current_generation)
     {
-        return;
+        return false;
     }
     let actor = super::mailbox_snapshot(shared, channel_id).await;
     let pin = inflight::InflightEpisodePin::from_state(state);
@@ -444,7 +445,7 @@ async fn settle_retired_runtime<F, Fut>(
     }) || inflight::load_inflight_state(provider, state.channel_id).is_none_or(|current| {
         !pin.matches_state(&current) || current.save_generation != state.save_generation
     }) {
-        return;
+        return false;
     }
     let committed = if state.terminal_delivery_completed() || state.terminal_receipt.is_some() {
         state.clone()
@@ -454,7 +455,7 @@ async fn settle_retired_runtime<F, Fut>(
             delivery.outcome,
             RecoveryRelayOutcome::Delivered | RecoveryRelayOutcome::NoticeOnly
         ) {
-            return;
+            return false;
         }
         delivery.body_withheld = true;
         let Some(committed) = completion_delivery::commit_captured_ready_delivery(
@@ -469,7 +470,7 @@ async fn settle_retired_runtime<F, Fut>(
         )
         .await
         else {
-            return;
+            return false;
         };
         committed.state
     };
@@ -486,7 +487,7 @@ async fn settle_retired_runtime<F, Fut>(
             )
         },
     )
-    .await;
+    .await
 }
 
 fn runtime_kind_for_restore(

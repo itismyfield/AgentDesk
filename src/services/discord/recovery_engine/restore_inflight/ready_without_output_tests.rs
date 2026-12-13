@@ -143,7 +143,7 @@ async fn restore_tmux_tui_row_without_kind_not_settled_as_legacy() {
             ));
         }
         let relays = std::cell::Cell::new(0);
-        settle_retired_runtime(&f.shared, &provider, &state, channel, |notice| {
+        let settled = settle_retired_runtime(&f.shared, &provider, &state, channel, |notice| {
             assert!(f.load().is_some());
             assert_eq!(notice, interrupted_recovery_message(&state, ""));
             assert!(!super::super::carries_body(&state, &notice));
@@ -156,6 +156,7 @@ async fn restore_tmux_tui_row_without_kind_not_settled_as_legacy() {
             usize::from(persisted_kind == Some(LegacyTmuxWrapper))
         );
         assert_eq!(f.load().is_none(), retired);
+        assert_eq!(settled, retired);
     }
 }
 

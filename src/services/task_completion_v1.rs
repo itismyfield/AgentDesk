@@ -14,7 +14,6 @@ const TYPE_LITERAL: &str = "system";
 const SUBTYPE_LITERAL: &str = "task_completion";
 const SCHEMA_LITERAL: &str = "task_completion.v1";
 const CODEX_PRODUCER_LITERAL: &str = "agentdesk.codex_tmux_wrapper";
-const CODEX_BACKGROUND_TASK_ID: &str = "codex-background-event";
 const MAX_ID_BYTES: usize = 256;
 const REQUIRED_FIELDS: [&str; 8] = [
     "type",
@@ -71,19 +70,6 @@ pub struct TaskCompletionV1 {
 }
 
 impl TaskCompletionV1 {
-    pub fn codex_background_completed() -> Self {
-        Self {
-            frame_type: TYPE_LITERAL,
-            subtype: SUBTYPE_LITERAL,
-            schema: SCHEMA_LITERAL,
-            producer: TaskCompletionProducer::CodexTmuxWrapper,
-            kind: TaskCompletionKind::Background,
-            status: TaskCompletionStatus::Completed,
-            task_id: TaskId(CODEX_BACKGROUND_TASK_ID.to_string()),
-            tool_use_id: None,
-        }
-    }
-
     pub fn encode_canonical(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
@@ -414,10 +400,10 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    const CANONICAL: &str = r#"{"type":"system","subtype":"task_completion","schema":"task_completion.v1","producer":"agentdesk.codex_tmux_wrapper","kind":"background","status":"completed","task_id":"codex-background-event","tool_use_id":null}"#;
+
     fn canonical() -> String {
-        TaskCompletionV1::codex_background_completed()
-            .encode_canonical()
-            .unwrap()
+        CANONICAL.to_string()
     }
 
     fn assert_rejected(raw: &str) {
@@ -435,11 +421,10 @@ mod tests {
 
     #[test]
     fn canonical_round_trip_and_field_permutation() {
-        let frame = TaskCompletionV1::codex_background_completed();
-        assert_eq!(
-            admit_raw(&frame.encode_canonical().unwrap()),
-            TaskCompletionV1Admission::TypedCandidate(frame)
-        );
+        let TaskCompletionV1Admission::TypedCandidate(frame) = admit_raw(CANONICAL) else {
+            panic!("canonical frame must be admitted");
+        };
+        assert_eq!(frame.encode_canonical().unwrap(), CANONICAL);
         assert!(matches!(
             admit_raw(
                 r#"{"tool_use_id":null,"task_id":"codex-background-event","status":"completed","kind":"background","producer":"agentdesk.codex_tmux_wrapper","schema":"task_completion.v1","subtype":"task_completion","type":"system"}"#

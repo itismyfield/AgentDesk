@@ -103,7 +103,6 @@ impl ClaudeBinary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExecutionPurpose {
     VersionProbe,
-    TuiWrapper,
     Simple,
     Agents,
     Legacy,
@@ -113,7 +112,7 @@ enum ExecutionPurpose {
 
 impl ExecutionPurpose {
     fn allowed_in_opt_in(self) -> bool {
-        matches!(self, Self::VersionProbe | Self::TuiWrapper)
+        matches!(self, Self::VersionProbe)
     }
 }
 
@@ -202,17 +201,6 @@ impl ClaudeCommandBuilder {
         builder
     }
 
-    /// Build a command that launches the Claude binary delivered by the
-    /// `agentdesk tmux-wrapper` boundary. The wrapper boundary is the sole
-    /// untyped CLI argv ingress; once it is wrapped, the path cannot escape this
-    /// module. Applies the exec-path PATH by construction.
-    pub fn for_tmux_wrapper_argv(program: &str) -> Self {
-        let binary = ClaudeBinary::from_tmux_wrapper_argv(program);
-        let mut builder = Self::build(binary.program(), None, ExecutionPurpose::TuiWrapper);
-        binary.augment_exec_path(builder.command_mut());
-        builder
-    }
-
     /// Mutable access to the wrapped command for site-specific configuration
     /// (args, cwd, env, stdio, process group). The binary-resolution PATH is
     /// already applied.
@@ -221,14 +209,11 @@ impl ClaudeCommandBuilder {
     }
 
     /// Consume the builder and return the fully-guarded `Command`.
-    pub fn into_command(mut self) -> Result<Command, String> {
-        if crate::config::test_instance::environment::claude_login_enabled_checked()? {
-            if !self.purpose.allowed_in_opt_in() {
-                return Err("test instance Claude execution purpose rejected".into());
-            }
-            if self.purpose == ExecutionPurpose::TuiWrapper {
-                crate::config::test_instance::environment::admit_claude_wrapper(&mut self.command)?;
-            }
+    pub fn into_command(self) -> Result<Command, String> {
+        if crate::config::test_instance::environment::claude_login_enabled_checked()?
+            && !self.purpose.allowed_in_opt_in()
+        {
+            return Err("test instance Claude execution purpose rejected".into());
         }
         Ok(self.command)
     }
@@ -241,7 +226,6 @@ mod tests {
     #[test]
     fn opt_in_allowlist_denies_a_future_purpose() {
         assert!(ExecutionPurpose::VersionProbe.allowed_in_opt_in());
-        assert!(ExecutionPurpose::TuiWrapper.allowed_in_opt_in());
         for purpose in [
             ExecutionPurpose::Simple,
             ExecutionPurpose::Agents,

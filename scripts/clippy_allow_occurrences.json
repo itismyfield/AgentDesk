@@ -173,11 +173,6 @@
       "count": 1
     },
     {
-      "path": "src/services/codex_tmux_wrapper.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
       "path": "src/services/codex_tui/rollout_tail.rs",
       "lint": "too_many_arguments",
       "count": 6

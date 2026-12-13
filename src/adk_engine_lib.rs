@@ -151,7 +151,6 @@ pub mod services {
     pub mod auto_queue;
     pub mod automation_candidate_contract;
     pub mod campaign_execution;
-    pub mod codex_tmux_wrapper;
     pub mod decision_gate;
     pub mod discord_config_audit;
     pub mod discord_dm_reply_store;
@@ -200,7 +199,6 @@ pub mod services {
     pub mod slo;
     pub mod stale_turn_reconciler;
     pub mod tmux_turn_liveness;
-    pub mod tmux_wrapper;
     pub mod tool_output_guard;
     pub mod turn_cancel_finalizer;
     pub mod turn_cancel_queue_guard;
