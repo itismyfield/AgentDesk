@@ -250,6 +250,46 @@ pub async fn row_host_refusal(
     ))
 }
 
+pub async fn slot_row_refusal(
+    pool: &PgPool,
+    stored_provider: Option<&str>,
+    channel_id: Option<&str>,
+    session_key: &str,
+    tmux_name: &str,
+    caller: &str,
+) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use crate::db::dispatched_sessions::hosted_execution::HostedRecord;
+        use crate::services::discord::herdr_terminate::root_replaced;
+        use crate::services::session_host::{operation_policy, thread_host};
+
+        if let HostedLookup::Found(row) =
+            load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(session_key)).await
+            && let HostedRecord::Known(record) = &row.record
+        {
+            let channel = channel_id.and_then(|raw| raw.parse::<u64>().ok());
+            let matches = channel.is_some_and(|id| {
+                record.owner.channel_id == id.to_string()
+                    && row_provider(stored_provider, session_key, tmux_name)
+                        .is_some_and(|provider| provider.as_str() == record.owner.provider)
+                    && record.owner.logical_key == tmux_name
+                    && thread_host::checked_child_endpoint(id, &row).is_some()
+            });
+            return if matches
+                && operation_policy::terminate_enabled()
+                && root_replaced::settlement_confirmed(&row)
+                && root_replaced::current(pool, &row).await.is_ok()
+            {
+                None
+            } else {
+                Some("the exact child execution has not settled".into())
+            };
+        }
+    }
+    row_host_refusal(pool, stored_provider, channel_id, session_key, tmux_name, caller).await
+}
+
 /// The runtime the nameless gate admits for a teardown holding no tmux name; `None` keeps it,
 /// as does a runtime that holds a session name after all.
 pub async fn nameless_runtime_teardown(

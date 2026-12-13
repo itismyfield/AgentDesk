@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -58,6 +58,9 @@ fn observe_row_guard<'a>(
 
 #[derive(Default)]
 struct RestThread {
+    parent: u64,
+    locked: bool,
+    unreadable: bool,
     messages: u64,
     age_minutes: i64,
     reads: usize,
@@ -73,10 +76,18 @@ async fn read_thread(
     let mut threads = threads.lock().unwrap();
     let thread = threads.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
     thread.reads += 1;
+    if thread.unreadable {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let created = chrono::Utc::now() - chrono::Duration::minutes(thread.age_minutes);
     Ok(Json(json!({
+        "parent_id": thread.parent.to_string(),
         "total_message_sent": thread.messages,
-        "thread_metadata": {"archived": thread.patches != 0, "create_timestamp": created.to_rfc3339()},
+        "thread_metadata": {
+            "archived": thread.patches != 0,
+            "locked": thread.locked,
+            "create_timestamp": created.to_rfc3339(),
+        },
     })))
 }
 
@@ -230,6 +241,9 @@ impl Fixture {
         self.threads.lock().unwrap().insert(
             thread,
             RestThread {
+                parent,
+                locked: agent == "locked",
+                unreadable: agent == "unreadable",
                 messages,
                 age_minutes,
                 ..RestThread::default()
@@ -337,17 +351,21 @@ async fn check_outbox_reset(explicit: bool) {
     exec(pool, "INSERT INTO auto_queue_runs (id, repo, status) VALUES ('guard-run', 'guard-repo', 'active')", &[]).await;
     let mut before = Vec::new();
     let mut expected_actions = Vec::new();
+    let mut blocked = BTreeSet::new();
     let mut cases = CASES.to_vec();
+    cases.push(("unreadable", Stored::Legacy, "claude"));
     if !explicit {
         cases.extend([
             ("aged", Stored::Legacy, "claude"),
             ("fresh", Stored::Legacy, "claude"),
+            ("locked", Stored::Legacy, "claude"),
+            ("released", Stored::Legacy, "claude"),
         ]);
     }
     for (offset, case) in cases.into_iter().enumerate() {
         let agent = case.0;
         let parent = OUTBOX_PARENT_BASE + (offset as u64) * 10;
-        let messages = if explicit || matches!(agent, "aged" | "fresh") {
+        let messages = if explicit || matches!(agent, "aged" | "fresh" | "locked") {
             500
         } else {
             501
@@ -359,8 +377,24 @@ async fn check_outbox_reset(explicit: bool) {
         };
         fixture.seed_slot(case, parent, messages, age).await;
         let dispatch_id = fixture.seed_outbox(agent, explicit).await;
+        if agent == "released" {
+            exec(
+                pool,
+                "UPDATE auto_queue_slots SET thread_id_map = '{}'::jsonb WHERE agent_id = $1",
+                &[Some(agent)],
+            ).await;
+            exec(
+                pool,
+                "UPDATE kanban_cards SET active_thread_id = $2 WHERE id = $1",
+                &[Some(agent), Some(&(parent + 1).to_string())],
+            ).await;
+        }
         expected_actions.push((dispatch_id.clone(), "notify".to_owned()));
-        expected_actions.push((dispatch_id, "status_reaction".to_owned()));
+        if matches!(agent, "hosted" | "unknown" | "unreadable") {
+            blocked.insert(dispatch_id);
+        } else {
+            expected_actions.push((dispatch_id, "status_reaction".to_owned()));
+        }
         before.push((agent, parent, thread_rows(pool, parent + 1).await));
     }
 
@@ -386,10 +420,15 @@ async fn check_outbox_reset(explicit: bool) {
                 .fetch_all(pool)
                 .await
                 .map_err(|error| error.to_string())?;
-            let has_error = rows.iter().any(|(.., error)| error.is_some());
-            let all_done = rows.len() >= expected_actions.len()
-                && rows.iter().all(|(_, _, status, ..)| status == "done");
-            if all_done || has_error {
+            let all_resolved = rows.len() == expected_actions.len()
+                && rows.iter().all(|(id, _, status, delivery, error)| {
+                    if blocked.contains(id) {
+                        status != "done" && delivery.as_deref() != Some("success") && error.is_some()
+                    } else {
+                        status == "done"
+                    }
+                });
+            if all_resolved {
                 Ok(rows)
             } else {
                 Err(format!("{rows:?}"))
@@ -416,11 +455,18 @@ async fn check_outbox_reset(explicit: bool) {
         .unwrap();
     let mut actual_actions = Vec::new();
     for (dispatch_id, action, status, delivery, error) in outcomes {
-        assert_eq!(
-            (status.as_str(), delivery.as_deref(), error.as_deref()),
-            ("done", Some("success"), None),
-            "{dispatch_id} {action}",
-        );
+        if blocked.contains(&dispatch_id) {
+            assert_eq!(action, "notify");
+            assert_ne!(status, "done");
+            assert_ne!(delivery.as_deref(), Some("success"));
+            assert!(error.is_some(), "{dispatch_id} not reported as held");
+        } else {
+            assert_eq!(
+                (status.as_str(), delivery.as_deref(), error.as_deref()),
+                ("done", Some("success"), None),
+                "{dispatch_id} {action}",
+            );
+        }
         actual_actions.push((dispatch_id, action));
     }
     actual_actions.sort_unstable();
@@ -430,7 +476,7 @@ async fn check_outbox_reset(explicit: bool) {
     let mut expected_guard_threads = Vec::new();
     for (agent, parent, original) in before {
         let thread = parent + 1;
-        let should_clear = matches!(agent, "legacy" | "aged");
+        let should_clear = matches!(agent, "legacy" | "aged" | "locked");
         let (patches, reads) = {
             let threads = fixture.threads.lock().unwrap();
             (threads[&thread].patches, threads[&thread].reads)
@@ -441,21 +487,28 @@ async fn check_outbox_reset(explicit: bool) {
             "REST archive PATCHes for {agent}"
         );
         if should_clear {
-            assert_eq!(reads, usize::from(!explicit), "reset branch for {agent}");
+            assert_eq!(reads, if agent == "locked" { 3 } else { 1 }, "reset branch for {agent}");
             assert_session_cleared(pool, thread).await;
         } else {
             assert_eq!(thread_rows(pool, thread).await, original, "{agent} session");
         }
-        if matches!(agent, "legacy" | "unknown" | "aged") {
+        if matches!(agent, "legacy" | "hosted" | "unknown" | "aged" | "locked") {
             expected_guard_threads.push(thread);
         }
         let maps = slot_map(pool, agent).await;
         assert_eq!(maps.len(), 1);
         let map: Value = serde_json::from_str(&maps[0]).unwrap();
-        let mut expected = json!({(parent.to_string()): (parent + 2).to_string()});
-        if !should_clear {
-            expected[(parent + 4).to_string()] = json!(thread.to_string());
+        if agent == "released" {
+            assert_eq!(reads, 0, "a released slot does not reuse the old card thread");
         }
+        let expected = if should_clear || agent == "released" {
+            json!({(parent.to_string()): (parent + 2).to_string()})
+        } else {
+            json!({
+                (parent.to_string()): thread.to_string(),
+                ((parent + 4).to_string()): thread.to_string(),
+            })
+        };
         assert_eq!(map, expected, "{agent} slot bindings");
     }
     let mut guard_threads = ROW_GUARD_CALLS.lock().unwrap().clone();
@@ -518,10 +571,7 @@ async fn manual_slot_reset_uses_the_engine_row_guard_and_archives_pg() {
             })
         );
         assert_eq!(fixture.threads.lock().unwrap()[&thread].patches, count);
-        assert_eq!(
-            ROW_GUARD_CALLS.lock().unwrap().contains(&thread),
-            agent != "hosted"
-        );
+        assert!(ROW_GUARD_CALLS.lock().unwrap().contains(&thread));
         if should_clear {
             assert_session_cleared(pool, thread).await;
             assert_eq!(slot_map(pool, agent).await, ["{}"]);

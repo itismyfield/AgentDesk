@@ -1,8 +1,7 @@
-use axum::http::StatusCode;
 use sqlx::{PgPool, Row as SqlxRow};
 
-use crate::db::auto_queue::slot_predicate::{
-    DispatchSlotPolarity, active_dispatch_on_slot_predicate,
+use crate::db::dispatches::{
+    SlotThreadBinding, lock_slot_pg_tx, slot_has_active_dispatch_excluding_pg_tx,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::discord::health::health_port::{
@@ -142,13 +141,6 @@ async fn build_slot_clear_target_pg(
     })
 }
 
-pub async fn clear_slot_sessions_pg(
-    pool: &PgPool,
-    thread_channel_ids: &[u64],
-) -> Result<usize, String> {
-    clear_slot_sessions_with_owner_pg(pool, thread_channel_ids, None).await
-}
-
 struct SlotCleanupOwner<'a> {
     agent_id: &'a str,
     slot_index: i64,
@@ -180,6 +172,7 @@ async fn clear_slot_sessions_with_owner_pg(
              tokens = 0,
              last_heartbeat = NOW()
          WHERE thread_channel_id = ANY($2::TEXT[])
+           AND hosted_execution IS NULL
            AND status = ANY($3::TEXT[])
            AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
            AND ($4::TEXT IS NULL OR EXISTS (
@@ -285,63 +278,6 @@ async fn clear_slot_threads_pg(
     Ok(cleared)
 }
 
-pub async fn slot_has_active_dispatch_excluding_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    slot_index: i64,
-    exclude_dispatch_id: Option<&str>,
-    exclude_entry_id: Option<&str>,
-) -> Result<bool, String> {
-    let exclude_id = exclude_dispatch_id.unwrap_or("");
-    let exclude_entry_id = exclude_entry_id.unwrap_or("");
-    // #2048 F5 + F8 / #3040: paused/cancelled-run entries no longer block —
-    // their dispatches are being cancelled. review / review-decision /
-    // create-pr dispatches only block when a live session is attached. The
-    // task_dispatches half of this check shares the single SQL builder
-    // (`active_dispatch_on_slot_predicate`) with claim.rs and slots.rs so
-    // slot allocation and slot reset can never disagree.
-    let auto_queue_active: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT
-         FROM auto_queue_entries e
-         LEFT JOIN auto_queue_runs r ON r.id = e.run_id
-         WHERE e.agent_id = $1
-           AND e.slot_index = $2
-           AND e.status = 'dispatched'
-           AND COALESCE(e.dispatch_id, '') != $3
-           AND e.id != $4
-           AND COALESCE(r.status, 'active') NOT IN ('paused', 'cancelled')",
-    )
-    .bind(agent_id)
-    .bind(slot_index)
-    .bind(exclude_id)
-    .bind(exclude_entry_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| {
-        format!("load postgres active slot entries for {agent_id}:{slot_index}: {error}")
-    })?;
-    if auto_queue_active > 0 {
-        return Ok(true);
-    }
-
-    let active_dispatch_exists = active_dispatch_on_slot_predicate(
-        "$1",
-        "$2",
-        DispatchSlotPolarity::Exists,
-        Some("d.id != $3"),
-    );
-    let dispatch_query = format!("SELECT {active_dispatch_exists}");
-    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(dispatch_query))
-        .bind(agent_id)
-        .bind(slot_index)
-        .bind(exclude_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| {
-            format!("load postgres active dispatches for {agent_id}:{slot_index}: {error}")
-        })
-}
-
 pub(crate) async fn reset_slot_thread_bindings_pg(
     row_guard: SlotRowGuard,
     pool: &PgPool,
@@ -359,60 +295,282 @@ pub async fn reset_slot_thread_bindings_excluding_pg(
     exclude_dispatch_id: Option<&str>,
     exclude_entry_id: Option<&str>,
 ) -> Result<(usize, usize, usize), String> {
-    if slot_has_active_dispatch_excluding_pg(
-        pool,
-        agent_id,
-        slot_index,
-        exclude_dispatch_id,
-        exclude_entry_id,
-    )
-    .await?
-    {
-        return Err(format!(
-            "slot {slot_index} for agent {agent_id} has active dispatch"
-        ));
-    }
-
-    let target = build_slot_clear_target_pg(pool, agent_id, slot_index).await?;
-    let (safe_to_clear_thread_ids, _) =
-        filter_safe_slot_thread_reset_targets(pool, row_guard, None, &target).await?;
-    let archived_threads = archive_slot_threads(&safe_to_clear_thread_ids).await?;
-    let cleared_sessions = clear_slot_sessions_pg(pool, &safe_to_clear_thread_ids).await?;
-    let cleared_bindings = if safe_to_clear_thread_ids.len() == target.thread_channel_ids.len() {
-        sqlx::query(
-            "UPDATE auto_queue_slots
-             SET thread_id_map = '{}'::jsonb,
-                 updated_at = NOW()
-             WHERE agent_id = $1 AND slot_index = $2",
-        )
-        .bind(agent_id)
-        .bind(slot_index)
-        .execute(pool)
-        .await
-        .map_err(|error| {
-            format!("clear postgres slot bindings for {agent_id}:{slot_index}: {error}")
-        })?
-        .rows_affected() as usize
-    } else {
-        tracing::warn!(
-            "[auto-queue] preserving slot thread bindings for {agent_id}:{slot_index}: a thread reset was deferred or refused"
-        );
-        0
-    };
-
-    Ok((archived_threads, cleared_sessions, cleared_bindings))
+    rotate_slot_threads_pg(
+        row_guard, pool, agent_id, slot_index, None, (exclude_dispatch_id, exclude_entry_id),
+    ).await
 }
 
-async fn archive_slot_threads(thread_channel_ids: &[u64]) -> Result<usize, String> {
+pub(crate) async fn rotate_current_slot_thread_pg(
+    row_guard: SlotRowGuard,
+    pool: &PgPool,
+    binding: &SlotThreadBinding,
+    parent: u64,
+    dispatch_id: &str,
+    entry_id: Option<&str>,
+) -> Result<bool, String> {
+    let Some(thread) = binding.thread_id.as_deref() else {
+        return Ok(false);
+    };
+    let (_, _, rotated) = rotate_slot_threads_pg(
+        row_guard, pool, &binding.agent_id, binding.slot_index, Some((parent, thread)),
+        (Some(dispatch_id), entry_id),
+    ).await?;
+    Ok(rotated == 1)
+}
+
+pub struct ReleasedSlotThreads(Vec<u64>);
+
+#[derive(PartialEq, sqlx::FromRow)]
+struct RotationRow {
+    id: i64,
+    provider: Option<String>,
+    session_key: Option<String>,
+    channel_id: Option<String>,
+    thread_channel_id: Option<String>,
+    identity_kind: Option<String>,
+    discord_token_hash: Option<String>,
+    hosted_execution: Option<serde_json::Value>,
+    status: Option<String>,
+    claude_session_id: Option<String>,
+    raw_provider_session_id: Option<String>,
+    claude_session_id_recorded_at: Option<chrono::DateTime<chrono::Utc>>,
+    raw_provider_transcript_len_watermark: Option<i64>,
+    raw_provider_transcript_watermark_session_id: Option<String>,
+    raw_provider_transcript_growth_proven: bool,
+    provider_resume_fence: Option<serde_json::Value>,
+    active_dispatch_id: Option<String>,
+    replay_held: bool,
+    turn_active: bool,
+}
+
+impl RotationRow {
+    fn names(&self, thread: &str) -> bool {
+        self.thread_channel_id.as_deref() == Some(thread)
+            || (self.hosted_execution.is_some() && self.channel_id.as_deref() == Some(thread))
+    }
+
+    fn is_native(&self) -> bool {
+        self.hosted_execution.is_some()
+    }
+
+    fn can_rotate(&self) -> bool {
+        !self.replay_held && !self.turn_active
+            && (!self.is_native() || self.active_dispatch_id.is_none())
+    }
+
+    fn clear_selector(&self) -> bool {
+        self.is_native() || self.status.as_deref().is_some_and(|status| SLOT_RESET_STATUSES.contains(&status))
+    }
+}
+
+async fn rotation_rows_pg<'e>(
+    conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    threads: &[String],
+    lock: bool,
+) -> Result<Vec<RotationRow>, String> {
+    let lock_clause = if lock { " FOR UPDATE" } else { "" };
+    let sql = format!(
+        "SELECT id, provider, session_key, channel_id, thread_channel_id, identity_kind,
+                discord_token_hash, hosted_execution, status, claude_session_id, raw_provider_session_id, claude_session_id_recorded_at,
+                raw_provider_transcript_len_watermark, raw_provider_transcript_watermark_session_id,
+                raw_provider_transcript_growth_proven, provider_resume_fence, active_dispatch_id,
+                replay_session_held(current_replay_receipt_id, active_dispatch_id) AS replay_held,
+                COALESCE(LOWER(status) IN ('turn_active', 'working')
+                    AND COALESCE(last_heartbeat, created_at) > NOW() - INTERVAL '10 minutes', FALSE)
+                    AS turn_active
+         FROM sessions
+         WHERE thread_channel_id = ANY($1::TEXT[])
+            OR (channel_id = ANY($1::TEXT[]) AND hosted_execution IS NOT NULL)
+         ORDER BY id{lock_clause}"
+    );
+    sqlx::query_as::<_, RotationRow>(sqlx::AssertSqlSafe(sql))
+        .bind(threads.to_vec())
+        .fetch_all(conn)
+        .await
+        .map_err(|error| format!("read slot rotation rows: {error}"))
+}
+
+fn slot_thread_id(value: &serde_json::Value) -> Option<u64> {
+    value.as_str().and_then(|v| v.trim().parse::<u64>().ok())
+        .or_else(|| value.as_u64()).filter(|id| *id != 0)
+}
+
+async fn rotation_authorized(
+    row_guard: SlotRowGuard,
+    pool: &PgPool,
+    threads: &[String],
+    rows: &[RotationRow],
+) -> Result<bool, String> {
+    use crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg;
+    use crate::services::session_host::host_decision::host_decision_for_rows;
+    for thread in threads {
+        let selected = || rows.iter().filter(|row| row.names(thread));
+        if selected().any(|row| !row.can_rotate())
+            || should_defer_thread_archive_pg(Some(pool), thread).await?
+        {
+            return Ok(false);
+        }
+        let channel = thread.parse::<u64>().map_err(|e| e.to_string())?;
+        if !selected().any(RotationRow::is_native)
+            && host_decision_for_rows(pool, channel).await.tmux_refusal().is_some()
+        {
+            return Ok(false);
+        }
+        for row in selected() {
+            let Some(key) = row.session_key.as_deref() else {
+                return Ok(false);
+            };
+            let Some(name) = tmux_name_from_session_key(key) else {
+                return Ok(false);
+            };
+            if row_guard(pool, row.provider.as_deref(), Some(thread), key, &name, "auto_queue_slot_reset")
+                .await.is_some()
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+async fn rotate_slot_threads_pg(
+    row_guard: SlotRowGuard,
+    pool: &PgPool,
+    agent_id: &str,
+    slot_index: i64,
+    only_binding: Option<(u64, &str)>,
+    (exclude_dispatch, exclude_entry): (Option<&str>, Option<&str>),
+) -> Result<(usize, usize, usize), String> {
+    let old_map: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT thread_id_map FROM auto_queue_slots WHERE agent_id = $1 AND slot_index = $2",
+    )
+    .bind(agent_id)
+    .bind(slot_index)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| format!("read slot map: {error}"))?
+    .flatten();
+    let old_map = old_map.unwrap_or_else(|| serde_json::json!({}));
+    let Some(map) = old_map.as_object() else {
+        return Err("slot thread map is not an object".into());
+    };
+    let selected = if let Some((parent, thread)) = only_binding {
+        let id = thread.parse::<u64>().ok().filter(|id| *id != 0);
+        if id.is_none() || map.get(&parent.to_string()).and_then(slot_thread_id) != id {
+            return Ok((0, 0, 0));
+        }
+        id
+    } else {
+        None
+    };
+    let mut remaining = map.clone();
+    let mut threads = Vec::new();
+    for (parent, value) in map {
+        let id = slot_thread_id(value).ok_or("slot map names an invalid thread")?;
+        if selected.is_none_or(|selected| id == selected) {
+            threads.push(id);
+            remaining.remove(parent);
+        }
+    }
+    threads.sort_unstable();
+    threads.dedup();
+    let keys: Vec<_> = threads.iter().map(u64::to_string).collect();
+    let observed = if keys.is_empty() { Vec::new() } else {
+        rotation_rows_pg(pool, &keys, false).await?
+    };
+    let authorized = !keys.is_empty() && rotation_authorized(row_guard, pool, &keys, &observed).await?;
+
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    lock_slot_pg_tx(&mut tx, agent_id, slot_index).await?;
+    if slot_has_active_dispatch_excluding_pg_tx(
+        &mut tx, agent_id, slot_index, exclude_dispatch, exclude_entry,
+    ).await? {
+        return Err(format!("slot {slot_index} for agent {agent_id} has active dispatch"));
+    }
+    if !authorized {
+        return Ok((0, 0, 0));
+    }
+    if rotation_rows_pg(&mut *tx, &keys, true).await? != observed {
+        return Ok((0, 0, 0));
+    }
+    let ids: Vec<_> = observed.iter().filter(|row| row.clear_selector()).map(|row| row.id).collect();
+    let updated = sqlx::query(
+        "UPDATE sessions
+         SET status = 'idle', active_dispatch_id = NULL, session_info = $1,
+             claude_session_id = NULL, tokens = 0, last_heartbeat = NOW(),
+             raw_provider_session_id = CASE WHEN hosted_execution IS NOT NULL
+                                            THEN NULL ELSE raw_provider_session_id END,
+             claude_session_id_recorded_at = CASE WHEN hosted_execution IS NOT NULL
+                                                  THEN NULL ELSE claude_session_id_recorded_at END,
+             raw_provider_transcript_len_watermark = CASE WHEN hosted_execution IS NOT NULL
+                                                          THEN 0 ELSE raw_provider_transcript_len_watermark END,
+             raw_provider_transcript_watermark_session_id = CASE WHEN hosted_execution IS NOT NULL
+                                                                 THEN NULL ELSE raw_provider_transcript_watermark_session_id END,
+             raw_provider_transcript_growth_proven = hosted_execution IS NULL AND raw_provider_transcript_growth_proven,
+             provider_resume_fence = CASE WHEN hosted_execution IS NOT NULL AND provider = 'claude'
+                                          THEN $3 ELSE provider_resume_fence END
+         WHERE id = ANY($2::BIGINT[])",
+    )
+    .bind(SLOT_THREAD_RESET_SESSION_INFO)
+    .bind(&ids)
+    .bind(crate::db::dispatched_sessions::provider_resume_fence::new_payload())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("clear exact slot sessions: {error}"))?;
+    if updated.rows_affected() != ids.len() as u64 {
+        return Ok((0, 0, 0));
+    }
+    let released = sqlx::query(
+        "UPDATE auto_queue_slots AS slot
+         SET thread_id_map = $3, updated_at = NOW()
+         WHERE slot.agent_id = $1 AND slot.slot_index = $2 AND slot.thread_id_map = $4
+           AND NOT EXISTS (
+               SELECT 1 FROM auto_queue_slots AS other,
+                    LATERAL jsonb_each_text(CASE WHEN jsonb_typeof(other.thread_id_map) = 'object'
+                                                THEN other.thread_id_map ELSE '{}'::jsonb END) AS m
+                WHERE (other.agent_id, other.slot_index) <> (slot.agent_id, slot.slot_index)
+                  AND btrim(m.value) = ANY($5::TEXT[])
+           )",
+    )
+    .bind(agent_id)
+    .bind(slot_index)
+    .bind(serde_json::Value::Object(remaining))
+    .bind(old_map)
+    .bind(&keys)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("rotate exact slot map for {agent_id}:{slot_index}: {error}"))?;
+    if released.rows_affected() != 1 {
+        return Ok((0, 0, 0));
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    let now = rotation_rows_pg(pool, &keys, false).await?;
+    let mut archive = Vec::new();
+    for (thread, key) in threads.into_iter().zip(&keys) {
+        let authority = |rows: &[RotationRow]| {
+            rows.iter().filter(|row| row.names(key)).map(|row| {
+                (row.id, row.session_key.clone(), row.hosted_execution.clone())
+            }).collect::<Vec<_>>()
+        };
+        if authority(&observed) == authority(&now)
+            && !crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg(
+                Some(pool), key,
+            ).await?
+        {
+            archive.push(thread);
+        }
+    }
+    let archived = archive_slot_threads(ReleasedSlotThreads(archive)).await?;
+    Ok((archived, ids.len(), 1))
+}
+
+pub async fn archive_slot_threads(released: ReleasedSlotThreads) -> Result<usize, String> {
+    use axum::http::StatusCode;
+    let thread_channel_ids = &released.0;
     if thread_channel_ids.is_empty() {
         return Ok(0);
     }
 
-    // #2048 F16: missing announce token → graceful skip (slot reset is
-    // best-effort; environments that wire tokens under different names
-    // should still be able to reset slot session state). The session/clear
-    // path already covers the data side; archive is the optional Discord
-    // side-effect.
     let Some(token) = crate::credential::read_bot_token(
         crate::domain::bot_role::UtilityBotRole::Announce.alias(),
     ) else {
@@ -441,10 +599,6 @@ async fn archive_slot_threads(thread_channel_ids: &[u64]) -> Result<usize, Strin
                 archived += 1;
             }
             Ok(resp) if resp.status().is_client_error() => {
-                // #2048 F16: 4xx is non-retryable and usually means the thread
-                // is already archived / permission changed / rate-limited;
-                // skip rather than fail the whole slot reset. The data-side
-                // session clear has already completed.
                 let status = resp.status();
                 let body = resp.text().await.unwrap_or_default();
                 tracing::warn!(
@@ -553,10 +707,11 @@ async fn slot_thread_host_refusal(
 ) -> Option<String> {
     let rows = sqlx::query_as::<_, (Option<String>, Option<String>, bool)>(
         "SELECT provider, session_key,
+                hosted_execution IS NOT NULL OR
                 replay_session_held(current_replay_receipt_id, active_dispatch_id)
          FROM sessions
-         WHERE thread_channel_id = $1
-           AND status = ANY($2::TEXT[])",
+         WHERE (thread_channel_id = $1 AND (status = ANY($2::TEXT[]) OR hosted_execution IS NOT NULL))
+            OR (channel_id = $1 AND hosted_execution IS NOT NULL)",
     )
     .bind(thread_id)
     .bind(&SLOT_RESET_STATUSES[..])

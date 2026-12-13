@@ -286,6 +286,7 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
             reconnect,
             candidate,
         };
+        let child = replay_channel(&runtime, shared, row, boot);
         if record.state == HostedState::Retired {
             if boot {
                 continue;
@@ -301,7 +302,6 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
             }
             continue;
         }
-        let child = replay_channel(&runtime, shared, row, boot);
         if let Some(channel) = child {
             held.insert(channel);
         } else if boot {

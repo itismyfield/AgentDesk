@@ -2,9 +2,10 @@ use super::thread_reuse::{
     clear_thread_for_channel_pg, get_thread_for_channel_pg, set_thread_for_channel_map_only_pg,
     set_thread_for_channel_pg, try_reuse_thread,
 };
+use super::transport::reset_bound_slot_thread;
 use super::{
     DispatchNotifyDeliveryResult, DispatchTransport, ReviewFollowupKind,
-    archive_duplicate_slot_threads, maybe_add_owner_to_dispatch_thread,
+    maybe_add_owner_to_dispatch_thread,
     post_dispatch_message_to_channel_with_delivery, reset_stale_slot_thread_if_needed,
     send_dispatch_with_delivery_guard,
 };
@@ -456,36 +457,6 @@ async fn load_dispatch_reaction_row(
         .map(|row| row.map(|row| (row.status, row.context)))
 }
 
-async fn read_slot_thread_binding_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    slot_index: i64,
-    channel_id: u64,
-) -> Result<Option<SlotThreadBinding>, String> {
-    crate::db::dispatches::read_slot_thread_binding_pg(pool, agent_id, slot_index, channel_id).await
-}
-
-async fn collect_slot_thread_candidates_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    card_id: &str,
-    slot_binding: Option<&SlotThreadBinding>,
-    channel_id: u64,
-    include_card_thread: bool,
-    include_recent_slot_history: bool,
-) -> Result<Vec<String>, String> {
-    crate::db::dispatches::collect_slot_thread_candidates_pg(
-        pool,
-        agent_id,
-        card_id,
-        slot_binding,
-        channel_id,
-        include_card_thread,
-        include_recent_slot_history,
-    )
-    .await
-}
-
 async fn resolve_slot_thread_binding_pg(
     pool: &PgPool,
     agent_id: &str,
@@ -520,15 +491,6 @@ async fn upsert_slot_thread_id_pg(
         pool, agent_id, slot_index, channel_id, thread_id,
     )
     .await
-}
-
-async fn clear_slot_thread_id_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    slot_index: i64,
-    channel_id: u64,
-) -> Result<(), String> {
-    crate::db::dispatches::clear_slot_thread_id_pg(pool, agent_id, slot_index, channel_id).await
 }
 
 async fn build_slot_thread_name_pg(
@@ -723,45 +685,19 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
     let reset_slot_thread_before_reuse =
         context_reset_slot_thread_before_reuse(dispatch_context_json.as_ref());
     let exclude_entry_id = context_entry_id(dispatch_context_json.as_ref());
-    if reset_slot_thread_before_reuse
-        && let Some(binding) = slot_binding.clone()
-        && binding.thread_id.is_some()
-    {
-        crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg(
-            transport.slot_row_guard,
-            pool,
-            &binding.agent_id,
-            binding.slot_index,
-            Some(dispatch_id),
-            exclude_entry_id,
-        )
-        .await?;
-        slot_binding = read_slot_thread_binding_pg(
-            pool,
-            &binding.agent_id,
-            binding.slot_index,
-            channel_id_num,
-        )
-        .await?;
-    }
-    if let Some(binding) = slot_binding.clone() {
-        if reset_stale_slot_thread_if_needed(
-            transport,
-            &client,
-            token,
-            dispatch_id,
-            &binding,
-            exclude_entry_id,
-        )
-        .await?
-        {
-            slot_binding = read_slot_thread_binding_pg(
-                pool,
-                &binding.agent_id,
-                binding.slot_index,
-                channel_id_num,
-            )
-            .await?;
+    if let Some(binding) = slot_binding.as_mut() {
+        let rotated = if binding.thread_id.is_some() && reset_slot_thread_before_reuse {
+            reset_bound_slot_thread(
+                transport, &client, token, dispatch_id, binding, channel_id_num, exclude_entry_id,
+            ).await?;
+            true
+        } else {
+            reset_stale_slot_thread_if_needed(
+                transport, &client, token, dispatch_id, binding, channel_id_num, exclude_entry_id,
+            ).await?
+        };
+        if rotated {
+            binding.thread_id = None;
         }
     }
 
@@ -773,18 +709,12 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
     let thread_name =
         build_slot_thread_name_pg(pool, dispatch_id, card_id, slot_index, issue_number, title)
             .await?;
-    let existing_thread_ids = collect_slot_thread_candidates_pg(
-        pool,
-        agent_id,
-        card_id,
-        slot_binding.as_ref(),
-        channel_id_num,
-        !independent_slot_thread,
-        !reset_slot_thread_before_reuse,
-    )
-    .await?;
-
-    for existing_tid in &existing_thread_ids {
+    let thread = match &slot_binding {
+        Some(slot) => slot.thread_id.clone(),
+        None if !independent_slot_thread => get_thread_for_channel_pg(pool, card_id, channel_id_num).await?,
+        None => None,
+    };
+    if let Some(existing_tid) = thread.as_deref() {
         match try_reuse_thread(
             &client,
             token,
@@ -816,26 +746,6 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
                         )
                         .await?;
                     }
-                    if let Some(binding) = slot_binding.as_ref() {
-                        upsert_slot_thread_id_pg(
-                            pool,
-                            &binding.agent_id,
-                            binding.slot_index,
-                            channel_id_num,
-                            existing_tid,
-                        )
-                        .await?;
-                    }
-                    archive_duplicate_slot_threads(
-                        &client,
-                        token,
-                        discord_api_base,
-                        Some(pool),
-                        channel_id_num,
-                        existing_tid,
-                        &existing_thread_ids,
-                    )
-                    .await;
                     maybe_add_owner_to_dispatch_thread(
                         &client,
                         token,
@@ -857,7 +767,12 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
                 }
             }
             Ok(None) => {}
-            Err(error) if error.is_length_error() => return Err(error.to_string()),
+            Err(error)
+                if error.is_length_error()
+                    || slot_binding.as_ref().is_some_and(|slot| slot.thread_id.is_some()) =>
+            {
+                return Err(error.to_string());
+            }
             Err(error) => {
                 tracing::warn!(
                     "[dispatch] Reusable thread probe failed for {existing_tid}: {error}; falling back to new thread"
@@ -866,9 +781,13 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
         }
     }
 
-    if let Some(binding) = slot_binding.as_ref() {
-        clear_slot_thread_id_pg(pool, &binding.agent_id, binding.slot_index, channel_id_num)
-            .await?;
+    if let Some(binding) = slot_binding.as_mut()
+        && binding.thread_id.is_some()
+    {
+        reset_bound_slot_thread(
+            transport, &client, token, dispatch_id, binding, channel_id_num, exclude_entry_id,
+        ).await?;
+        binding.thread_id = None;
     }
 
     let thread_url = discord_api_url(
@@ -947,16 +866,6 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
                                 Some(pool),
                             )
                             .await?;
-                            archive_duplicate_slot_threads(
-                                &client,
-                                token,
-                                discord_api_base,
-                                Some(pool),
-                                channel_id_num,
-                                thread_id,
-                                &existing_thread_ids,
-                            )
-                            .await;
                             maybe_add_owner_to_dispatch_thread(
                                 &client,
                                 token,

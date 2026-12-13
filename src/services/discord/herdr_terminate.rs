@@ -598,6 +598,9 @@ async fn terminate_scoped(
     let exclusion = (transition, fence);
     let (transition, fence) =
         settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?;
+    let child_row_id = crate::services::session_host::thread_host::checked_child_endpoint(
+        channel.get(), &row,
+    ).map(|_| row.session_id());
     let parts = (transition, fence, actor, token);
     let held = RetiredExclusion::new(
         parts,
@@ -609,6 +612,9 @@ async fn terminate_scoped(
         channel,
     );
     let wake = retired_wake::RetiredWake::clear_under(&shared, &held, !retired).await;
+    if let (Some(id), Some(record)) = (child_row_id, held.execution()) {
+        root_replaced::publish_scoped_settlement(pool, id, record, &request.session_key).await;
+    }
     Ok((held, wake))
 }
 /// The service's one close. A close that cannot have reached Herdr reopens the fence; the socket

@@ -348,6 +348,39 @@ pub async fn recover(
     remember_candidate(candidate);
     recover_report(shared, pool, &candidate.0, transition, false).await
 }
+pub(in crate::services::discord) fn settlement_confirmed(row: &HostedObservation) -> bool {
+    let HostedRecord::Known(record) = &row.record else {
+        return false;
+    };
+    record.state == HostedState::Retired
+        && cache(|entries| {
+            entries.get(&row.session_id()).is_some_and(|old| {
+                old.row == *row
+                    && old.row.session_key() == row.session_key()
+                    && old.result == Recovery::Retired
+            })
+        })
+        && crate::services::claude::herdr_turn::input_held(&record.execution_nonce) == Ok(false)
+}
+
+pub(super) async fn publish_scoped_settlement(
+    pool: &PgPool,
+    session_id: i64,
+    record: &HostedExecution,
+    key: &str,
+) {
+    let mut expected = record.clone();
+    expected.state = HostedState::Retired;
+    if let HostedLookup::Found(row) =
+        hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await
+        && row.session_id() == session_id
+        && row.session_key() == Some(key)
+        && row.record == HostedRecord::Known(expected)
+    {
+        report(&row, Recovery::Retired);
+    }
+}
+
 pub async fn recover_retired(
     shared: &Arc<SharedData>,
     pool: &PgPool,
@@ -360,18 +393,7 @@ pub async fn recover_retired(
     if record.state != HostedState::Retired {
         return Recovery::Held("execution is not Retired".into());
     }
-    // A completed exact row with no hold has no remaining mutation to authorize.
-    if transition.is_none()
-        && cache(|entries| {
-            entries
-                .get(&row.session_id())
-                .is_some_and(|old| old.row == *row && old.result == Recovery::Retired)
-        })
-        && matches!(
-            crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
-            Ok(false)
-        )
-    {
+    if transition.is_none() && settlement_confirmed(row) {
         return Recovery::Retired;
     }
     recover_report(shared, pool, row, transition, false).await

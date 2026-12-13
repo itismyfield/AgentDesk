@@ -303,18 +303,57 @@ fn act_route_retired_is_the_only_success_pg() {
 
 #[test]
 fn act_child_clear_closes_only_the_captured_pane_pg() {
+    use crate::config::TestEnvVarGuard;
+    use crate::ke_assembly_test_host::{
+        archive_fixture::ArchiveFixture,
+        slot_reset_host_pg_tests::host::{slot, slot_map},
+    };
+    use crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg;
+    use crate::services::discord::health::slot_row_host_refusal;
     use crate::services::discord::herdr_terminate::{
-        OperatorTerminate, TerminationResult, load, terminate_explicit_herdr,
+        OperatorTerminate, TerminationResult, load, probe_settlement_window,
+        terminate_explicit_herdr,
     };
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+
+    fn replace_nonce_after_guard<'a>(
+        pool: &'a sqlx::PgPool,
+        provider: Option<&'a str>,
+        channel: Option<&'a str>,
+        key: &'a str,
+        name: &'a str,
+        caller: &'a str,
+    ) -> futures::future::BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let verdict = slot_row_host_refusal(pool, provider, channel, key, name, caller).await;
+            assert_eq!(verdict, None);
+            sqlx::query(
+                "UPDATE sessions
+                 SET hosted_execution = jsonb_set(hosted_execution, '{execution_nonce}', to_jsonb('next-nonce'::text))
+                 WHERE session_key = $1",
+            )
+            .bind(key)
+            .execute(pool)
+            .await
+            .unwrap();
+            verdict
+        })
+    }
 
     let name = "act_child_clear_closes_only_the_captured_pane_pg";
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
-    let _root = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
+        crate::services::discord::install_engine_probes();
         let node = Node::bind(&rig, None).await;
+        let archive = ArchiveFixture::install(root.path()).await;
+        let base = format!("http://{}", archive.address());
+        let _rest = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_DISCORD_API_BASE_URL",
+            std::ffi::OsStr::new(&base),
+        );
         let child = CHANNEL + 1;
         let _parent = force_relation_for_test(child, Relation::Child { parent: CHANNEL });
         let stale = load(&node.pool, &node.key).await.unwrap();
@@ -325,7 +364,12 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
         );
         execution.owner.channel_id = child.to_string();
         execution.source_ref.channel = child.to_string();
-        sqlx::query("UPDATE sessions SET channel_id=$2, hosted_execution=$3 WHERE session_key=$1")
+        sqlx::query(
+            "UPDATE sessions
+             SET channel_id=$2, hosted_execution=$3, claude_session_id='child-selector',
+                 raw_provider_session_id='child-raw-selector'
+             WHERE session_key=$1",
+        )
             .bind(&node.key)
             .bind(child.to_string())
             .bind(serde_json::to_value(&execution).unwrap())
@@ -363,6 +407,34 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
             .unwrap();
             untouched.push((key, document));
         }
+        let agent = "herdr-child-reset";
+        slot(&node.pool, agent, &[child]).await;
+        let map = slot_map(&node.pool, agent).await;
+        let rotate = || {
+            reset_slot_thread_bindings_excluding_pg(
+                slot_row_host_refusal, &node.pool, agent, 0, None, None,
+            )
+        };
+        assert_eq!(rotate().await.unwrap(), (0, 0, 0));
+        assert_eq!(slot_map(&node.pool, agent).await, map);
+        let pool = node.pool.clone();
+        let key = node.key.clone();
+        let before = map.clone();
+        probe_settlement_window(Box::new(move || {
+            Box::pin(async move {
+                assert_eq!(
+                    herdr::row(&pool, &key).await,
+                    Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
+                );
+                assert_eq!(
+                    reset_slot_thread_bindings_excluding_pg(
+                        slot_row_host_refusal, &pool, agent, 0, None, None,
+                    ).await.unwrap(),
+                    (0, 0, 0),
+                );
+                assert_eq!(slot_map(&pool, agent).await, before);
+            })
+        }));
         let clear = |row| {
             OperatorTerminate {
                 session_key: node.key.clone(),
@@ -386,6 +458,51 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
             node.row().await,
             Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
         );
+        assert!(archive.take_patches().is_empty());
+        let retired: Value =
+            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE session_key=$1")
+                .bind(&node.key)
+                .fetch_one(&node.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            reset_slot_thread_bindings_excluding_pg(replace_nonce_after_guard, &node.pool, agent, 0, None, None)
+                .await.unwrap(),
+            (0, 0, 0),
+        );
+        assert_eq!(slot_map(&node.pool, agent).await, map);
+        assert!(archive.take_patches().is_empty());
+        let protected: (Value, Option<String>) = sqlx::query_as(
+            "SELECT hosted_execution, claude_session_id FROM sessions WHERE session_key=$1",
+        )
+        .bind(&node.key)
+        .fetch_one(&node.pool)
+        .await
+        .unwrap();
+        assert_eq!(protected.0["execution_nonce"], "next-nonce");
+        assert_eq!(protected.1.as_deref(), Some("child-selector"));
+        sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
+            .bind(&node.key)
+            .bind(&retired)
+            .execute(&node.pool)
+            .await
+            .unwrap();
+        let (first, second) = tokio::join!(rotate(), rotate());
+        let mut results = [first.unwrap(), second.unwrap()];
+        results.sort_unstable();
+        assert_eq!(results, [(0, 0, 0), (1, 1, 1)]);
+        assert_eq!(archive.take_patches(), [child]);
+        assert_eq!(slot_map(&node.pool, agent).await, ["{}"]);
+        let selector: (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE session_key=$1",
+        )
+        .bind(&node.key)
+        .fetch_one(&node.pool)
+        .await
+        .unwrap();
+        assert_eq!(selector, (None, None));
+        assert_eq!(rotate().await.unwrap(), (0, 0, 0));
+        assert!(archive.take_patches().is_empty());
         for (key, document) in untouched {
             let preserved: (Value, String) = sqlx::query_as(
                 "SELECT hosted_execution, claude_session_id FROM sessions WHERE session_key=$1",

@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use super::super::clear_slot_sessions_pg;
+    use super::super::clear_slot_sessions_with_owner_pg;
     use crate::db::test_postgres_db::TestPostgresDb;
 
     #[tokio::test]
@@ -52,13 +52,13 @@ mod tests {
         .expect("seed preserved slot sessions"); // agentdesk-audit: allow-unwrap — test-only PostgreSQL fixture
 
         assert_eq!(
-            clear_slot_sessions_pg(&pool, &[])
+            clear_slot_sessions_with_owner_pg(&pool, &[], None)
                 .await
                 .expect("skip an empty slot-session batch"),
             0
         );
         assert_eq!(
-            clear_slot_sessions_pg(&pool, &[target_thread_id, target_thread_id])
+            clear_slot_sessions_with_owner_pg(&pool, &[target_thread_id, target_thread_id], None)
                 .await
                 .expect("clear a deduplicated slot-session batch"),
             resettable_statuses.len()

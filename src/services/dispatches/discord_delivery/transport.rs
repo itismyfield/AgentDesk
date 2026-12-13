@@ -364,187 +364,88 @@ fn discord_thread_created_at(
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(timestamp_ms as i64)
 }
 
+async fn inspect_slot_thread(
+    transport: &HttpDispatchTransport,
+    client: &reqwest::Client,
+    token: &str,
+    parent: u64,
+    thread_id: &str,
+) -> Result<serde_json::Value, String> {
+    let url = discord_api_url(&transport.discord_api_base, &format!("/channels/{thread_id}"));
+    let info: serde_json::Value = client.get(url)
+        .header("Authorization", format!("Bot {token}"))
+        .send().await.and_then(reqwest::Response::error_for_status)
+        .map_err(|error| format!("inspect slot thread {thread_id}: {error}"))?
+        .json().await.map_err(|error| format!("decode slot thread {thread_id}: {error}"))?;
+    if info["parent_id"].as_str().and_then(|id| id.parse::<u64>().ok()) != Some(parent) {
+        return Err(format!("slot thread {thread_id} does not belong to {parent}"));
+    }
+    Ok(info)
+}
+
+async fn release_slot_thread(
+    transport: &HttpDispatchTransport,
+    binding: &crate::db::dispatches::SlotThreadBinding,
+    parent: u64,
+    dispatch_id: &str,
+    entry_id: Option<&str>,
+) -> Result<(), String> {
+    let pool = transport.pg_pool().ok_or("postgres pool required for slot rotation")?;
+    if crate::services::auto_queue::runtime::rotate_current_slot_thread_pg(
+        transport.slot_row_guard, pool, binding, parent, dispatch_id, entry_id,
+    ).await? {
+        Ok(())
+    } else {
+        Err(format!("slot {} for {} still holds its thread", binding.slot_index, binding.agent_id))
+    }
+}
+
+pub(super) async fn reset_bound_slot_thread(
+    transport: &HttpDispatchTransport,
+    client: &reqwest::Client,
+    token: &str,
+    dispatch_id: &str,
+    binding: &crate::db::dispatches::SlotThreadBinding,
+    parent: u64,
+    entry_id: Option<&str>,
+) -> Result<(), String> {
+    let thread_id = binding.thread_id.as_deref().ok_or("slot has no bound thread")?;
+    inspect_slot_thread(transport, client, token, parent, thread_id).await?;
+    release_slot_thread(transport, binding, parent, dispatch_id, entry_id).await
+}
+
 pub async fn reset_stale_slot_thread_if_needed(
     transport: &HttpDispatchTransport,
     client: &reqwest::Client,
     token: &str,
     dispatch_id: &str,
     slot_binding: &crate::db::dispatches::SlotThreadBinding,
+    parent: u64,
     exclude_entry_id: Option<&str>,
 ) -> Result<bool, String> {
     let Some(thread_id) = slot_binding.thread_id.as_deref() else {
         return Ok(false);
     };
-
-    let thread_info_url = discord_api_url(
-        &transport.discord_api_base,
-        &format!("/channels/{thread_id}"),
-    );
-    let response = client
-        .get(&thread_info_url)
-        .header("Authorization", format!("Bot {}", token))
-        .send()
-        .await
-        .map_err(|err| format!("failed to inspect slot thread {thread_id}: {err}"))?;
-
-    if !response.status().is_success() {
-        return Ok(false);
-    }
-
-    let thread_info = response
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|err| format!("failed to parse slot thread {thread_id}: {err}"))?;
+    let thread_info = inspect_slot_thread(transport, client, token, parent, thread_id).await?;
     let total_message_sent = thread_info
         .get("total_message_sent")
         .and_then(|value| value.as_u64())
-        .or_else(|| {
-            thread_info
-                .get("message_count")
-                .and_then(|value| value.as_u64())
-        })
+        .or_else(|| thread_info.get("message_count").and_then(|value| value.as_u64()))
         .unwrap_or(0);
     let message_limit_hit = total_message_sent > SLOT_THREAD_RESET_MESSAGE_LIMIT;
     let age_limit_hit = discord_thread_created_at(thread_id, &thread_info)
-        .map(|created_at| {
+        .is_some_and(|created_at| {
             chrono::Utc::now().signed_duration_since(created_at)
                 > chrono::Duration::days(SLOT_THREAD_RESET_MAX_AGE_DAYS)
-        })
-        .unwrap_or(false);
-
+        });
     if !message_limit_hit && !age_limit_hit {
         return Ok(false);
     }
-
-    tracing::info!(
-        "[dispatch] resetting stale slot thread before dispatch {}: agent={} slot={} messages={} age_limit_hit={}",
-        dispatch_id,
-        slot_binding.agent_id,
-        slot_binding.slot_index,
-        total_message_sent,
-        age_limit_hit,
-    );
-    let pool = transport.pg_pool().ok_or_else(|| {
-        format!("postgres pool required while resetting stale slot thread for {dispatch_id}")
-    })?;
-    crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg(
-        transport.slot_row_guard,
-        pool,
-        &slot_binding.agent_id,
-        slot_binding.slot_index,
-        Some(dispatch_id),
-        exclude_entry_id,
-    )
-    .await?;
+    release_slot_thread(transport, slot_binding, parent, dispatch_id, exclude_entry_id).await?;
     Ok(true)
 }
 
-pub async fn archive_duplicate_slot_threads(
-    client: &reqwest::Client,
-    token: &str,
-    discord_api_base: &str,
-    pg_pool: Option<&PgPool>,
-    expected_parent: u64,
-    keep_thread_id: &str,
-    candidate_thread_ids: &[String],
-) {
-    for thread_id in candidate_thread_ids {
-        if thread_id == keep_thread_id {
-            continue;
-        }
-
-        let thread_info_url = discord_api_url(discord_api_base, &format!("/channels/{thread_id}"));
-        let response = match client
-            .get(&thread_info_url)
-            .header("Authorization", format!("Bot {}", token))
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(err) => {
-                tracing::warn!(
-                    "[dispatch] Failed to inspect duplicate slot thread {thread_id}: {err}"
-                );
-                continue;
-            }
-        };
-
-        if !response.status().is_success() {
-            continue;
-        }
-
-        let thread_info = match response.json::<serde_json::Value>().await {
-            Ok(thread_info) => thread_info,
-            Err(err) => {
-                tracing::warn!(
-                    "[dispatch] Failed to parse duplicate slot thread {thread_id}: {err}"
-                );
-                continue;
-            }
-        };
-
-        let parent_id = thread_info
-            .get("parent_id")
-            .and_then(|value| value.as_str())
-            .and_then(|value| value.parse::<u64>().ok())
-            .unwrap_or_default();
-        if parent_id != expected_parent {
-            continue;
-        }
-
-        let already_archived = thread_info
-            .get("thread_metadata")
-            .and_then(|metadata| metadata.get("archived"))
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        if already_archived {
-            continue;
-        }
-
-        match crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg(
-            pg_pool, thread_id,
-        )
-        .await
-        {
-            Ok(true) => {
-                tracing::warn!(
-                    "[dispatch] Skipping duplicate slot thread archive for {thread_id}: active turn or fresh inflight still present"
-                );
-                continue;
-            }
-            Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(
-                    "[dispatch] Skipping duplicate slot thread archive for {thread_id}: active-check failed: {err}"
-                );
-                continue;
-            }
-        }
-
-        match client
-            .patch(&thread_info_url)
-            .header("Authorization", format!("Bot {}", token))
-            .json(&serde_json::json!({"archived": true}))
-            .send()
-            .await
-        {
-            Ok(resp) if resp.status().is_success() => {
-                tracing::info!("[dispatch] Archived duplicate slot thread {thread_id}");
-            }
-            Ok(resp) => {
-                tracing::warn!(
-                    "[dispatch] Failed to archive duplicate slot thread {thread_id}: {}",
-                    resp.status()
-                );
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "[dispatch] Failed to archive duplicate slot thread {thread_id}: {err}"
-                );
-            }
-        }
-    }
-}
+pub use crate::services::auto_queue::runtime::archive_slot_threads as archive_duplicate_slot_threads;
 
 /// Discord delivery side-effects boundary.
 /// Keep business rules local and swap transport behavior in tests.

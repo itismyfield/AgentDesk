@@ -76,63 +76,6 @@ fn thread_id_from_slot_map(thread_id_map: Option<&str>, channel_id: u64) -> Opti
         })
 }
 
-fn push_unique_thread_candidate(candidates: &mut Vec<String>, thread_id: Option<&str>) {
-    let Some(thread_id) = thread_id.map(str::trim).filter(|value| !value.is_empty()) else {
-        return;
-    };
-    if !candidates.iter().any(|existing| existing == thread_id) {
-        candidates.push(thread_id.to_string());
-    }
-}
-
-async fn get_thread_for_channel_pg(
-    pool: &PgPool,
-    card_id: &str,
-    channel_id: u64,
-) -> Result<Option<String>, String> {
-    let row = sqlx::query(
-        "SELECT channel_thread_map::text AS channel_thread_map, active_thread_id
-         FROM kanban_cards
-         WHERE id = $1",
-    )
-    .bind(card_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load postgres thread map for {card_id}: {error}"))?;
-
-    let Some(row) = row else {
-        return Ok(None);
-    };
-
-    let map_json: Option<String> = row
-        .try_get("channel_thread_map")
-        .map_err(|error| format!("read postgres channel_thread_map for {card_id}: {error}"))?;
-    let active_thread_id: Option<String> = row
-        .try_get("active_thread_id")
-        .map_err(|error| format!("read postgres active_thread_id for {card_id}: {error}"))?;
-
-    if let Some(thread_id) = map_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .and_then(|map| {
-            map.get(&channel_id.to_string())
-                .and_then(|value| value.as_str())
-                .map(str::to_string)
-        })
-    {
-        return Ok(Some(thread_id));
-    }
-
-    if map_json
-        .as_deref()
-        .map_or(true, |value| value.is_empty() || value == "{}")
-    {
-        return Ok(active_thread_id.filter(|value| !value.trim().is_empty()));
-    }
-
-    Ok(None)
-}
-
 pub async fn persist_dispatch_message_target_pg(
     pool: &PgPool,
     dispatch_id: &str,
@@ -300,7 +243,20 @@ pub(crate) async fn ensure_agent_slot_pool_rows_pg(
     Ok(())
 }
 
-async fn slot_has_active_dispatch_excluding_pg_tx(
+pub async fn lock_slot_pg_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent_id: &str,
+    slot_index: i64,
+) -> Result<(), String> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+        .bind(format!("agentdesk:slot:{agent_id}:{slot_index}"))
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("lock postgres slot for {agent_id}:{slot_index}: {error}"))
+}
+
+pub async fn slot_has_active_dispatch_excluding_pg_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     agent_id: &str,
     slot_index: i64,
@@ -382,99 +338,6 @@ pub async fn read_slot_thread_binding_pg(
     }))
 }
 
-async fn recent_slot_thread_history_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    slot_index: i64,
-) -> Result<Vec<String>, String> {
-    let rows = sqlx::query(
-        "SELECT id, thread_id, context
-         FROM task_dispatches
-         WHERE to_agent_id = $1
-           AND thread_id IS NOT NULL
-           AND BTRIM(thread_id) != ''
-         ORDER BY COALESCE(updated_at, created_at) DESC",
-    )
-    .bind(agent_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("load postgres slot history for {agent_id}:{slot_index}: {error}"))?;
-
-    let mut candidates = Vec::new();
-    for row in rows {
-        let dispatch_id: String = row.try_get("id").map_err(|error| {
-            format!("read postgres dispatch id for {agent_id}:{slot_index}: {error}")
-        })?;
-        let thread_id: Option<String> = match row.try_get("thread_id") {
-            Ok(thread_id) => thread_id,
-            Err(error) => {
-                tracing::warn!(
-                    dispatch_id,
-                    agent_id,
-                    slot_index,
-                    %error,
-                    "[dispatch] failed to decode postgres thread_id while checking recent slot history"
-                );
-                continue;
-            }
-        };
-        let context: Option<String> = match row.try_get("context") {
-            Ok(context) => context,
-            Err(error) => {
-                tracing::warn!(
-                    dispatch_id,
-                    agent_id,
-                    slot_index,
-                    %error,
-                    "[dispatch] failed to decode postgres dispatch context while checking recent slot history"
-                );
-                continue;
-            }
-        };
-        let matches_slot = metadata::parse_pg_dispatch_context(
-            &dispatch_id,
-            context.as_deref(),
-            "recent_slot_thread_history_pg",
-        )
-        .and_then(|value| value.get("slot_index").and_then(|value| value.as_i64()))
-            == Some(slot_index);
-        if matches_slot {
-            push_unique_thread_candidate(&mut candidates, thread_id.as_deref());
-        }
-    }
-    Ok(candidates)
-}
-
-pub async fn collect_slot_thread_candidates_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    card_id: &str,
-    slot_binding: Option<&SlotThreadBinding>,
-    channel_id: u64,
-    include_card_thread: bool,
-    include_recent_slot_history: bool,
-) -> Result<Vec<String>, String> {
-    let mut candidates = Vec::new();
-    push_unique_thread_candidate(
-        &mut candidates,
-        slot_binding.and_then(|binding| binding.thread_id.as_deref()),
-    );
-    if include_card_thread {
-        push_unique_thread_candidate(
-            &mut candidates,
-            get_thread_for_channel_pg(pool, card_id, channel_id)
-                .await?
-                .as_deref(),
-        );
-    }
-    if include_recent_slot_history && let Some(binding) = slot_binding {
-        for thread_id in recent_slot_thread_history_pg(pool, agent_id, binding.slot_index).await? {
-            push_unique_thread_candidate(&mut candidates, Some(thread_id.as_str()));
-        }
-    }
-    Ok(candidates)
-}
-
 pub(crate) async fn allocate_manual_slot_binding_pg(
     pool: &PgPool,
     agent_id: &str,
@@ -489,13 +352,7 @@ pub(crate) async fn allocate_manual_slot_binding_pg(
         .map_err(|error| format!("begin postgres manual slot allocation: {error}"))?;
 
     for slot_index in 0..max_slots {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-            .bind(format!("agentdesk:slot:{agent_id}:{slot_index}"))
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| {
-                format!("lock postgres slot allocation for {agent_id}:{slot_index}: {error}")
-            })?;
+        lock_slot_pg_tx(&mut tx, agent_id, slot_index).await?;
 
         if slot_has_active_dispatch_excluding_pg_tx(
             &mut tx,
@@ -538,13 +395,7 @@ pub async fn resolve_slot_thread_binding_pg(
                 .begin()
                 .await
                 .map_err(|error| format!("begin postgres context slot check: {error}"))?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-                .bind(format!("agentdesk:slot:{agent_id}:{slot_index}"))
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| {
-                    format!("lock postgres context slot for {agent_id}:{slot_index}: {error}")
-                })?;
+            lock_slot_pg_tx(&mut tx, agent_id, slot_index).await?;
             let slot_busy = slot_has_active_dispatch_excluding_pg_tx(
                 &mut tx,
                 agent_id,
@@ -599,13 +450,7 @@ pub async fn resolve_slot_thread_binding_pg(
                 .begin()
                 .await
                 .map_err(|error| format!("begin postgres auto-queue slot check: {error}"))?;
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
-                .bind(format!("agentdesk:slot:{agent_id}:{slot_index}"))
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| {
-                    format!("lock postgres auto-queue slot for {agent_id}:{slot_index}: {error}")
-                })?;
+            lock_slot_pg_tx(&mut tx, agent_id, slot_index).await?;
             let slot_busy = slot_has_active_dispatch_excluding_pg_tx(
                 &mut tx,
                 agent_id,
@@ -685,71 +530,27 @@ pub async fn upsert_slot_thread_id_pg(
     channel_id: u64,
     thread_id: &str,
 ) -> Result<(), String> {
-    let existing: String = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT COALESCE(thread_id_map::text, '{}')
-         FROM auto_queue_slots
-         WHERE agent_id = $1 AND slot_index = $2",
-    )
-    .bind(agent_id)
-    .bind(slot_index)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load postgres slot map for {agent_id}:{slot_index}: {error}"))?
-    .flatten()
-    .unwrap_or_else(|| "{}".to_string());
-    let mut map = json_object_from_context(Some(&existing));
-    map[channel_id.to_string()] = serde_json::json!(thread_id);
-    sqlx::query(
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    lock_slot_pg_tx(&mut tx, agent_id, slot_index).await?;
+    let updated = sqlx::query(
         "UPDATE auto_queue_slots
-         SET thread_id_map = $1::jsonb,
+         SET thread_id_map = jsonb_set(COALESCE(thread_id_map, '{}'::jsonb), ARRAY[$3::TEXT],
+                                       to_jsonb($4::TEXT)),
              updated_at = NOW()
-         WHERE agent_id = $2 AND slot_index = $3",
+         WHERE agent_id = $1 AND slot_index = $2
+           AND (thread_id_map->>($3::TEXT) IS NULL OR thread_id_map->>($3::TEXT) = $4)",
     )
-    .bind(map.to_string())
     .bind(agent_id)
     .bind(slot_index)
-    .execute(pool)
+    .bind(channel_id.to_string())
+    .bind(thread_id)
+    .execute(&mut *tx)
     .await
     .map_err(|error| format!("save postgres slot map for {agent_id}:{slot_index}: {error}"))?;
-    Ok(())
-}
-
-pub async fn clear_slot_thread_id_pg(
-    pool: &PgPool,
-    agent_id: &str,
-    slot_index: i64,
-    channel_id: u64,
-) -> Result<(), String> {
-    let existing: String = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT COALESCE(thread_id_map::text, '{}')
-         FROM auto_queue_slots
-         WHERE agent_id = $1 AND slot_index = $2",
-    )
-    .bind(agent_id)
-    .bind(slot_index)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("load postgres slot map for {agent_id}:{slot_index}: {error}"))?
-    .flatten()
-    .unwrap_or_else(|| "{}".to_string());
-    if let Ok(mut map) = serde_json::from_str::<serde_json::Value>(&existing)
-        && let Some(obj) = map.as_object_mut()
-    {
-        obj.remove(&channel_id.to_string());
-        sqlx::query(
-            "UPDATE auto_queue_slots
-             SET thread_id_map = $1::jsonb,
-                 updated_at = NOW()
-             WHERE agent_id = $2 AND slot_index = $3",
-        )
-        .bind(map.to_string())
-        .bind(agent_id)
-        .bind(slot_index)
-        .execute(pool)
-        .await
-        .map_err(|error| format!("clear postgres slot map for {agent_id}:{slot_index}: {error}"))?;
+    if updated.rows_affected() != 1 {
+        return Err(format!("slot binding changed for {agent_id}:{slot_index}:{channel_id}"));
     }
-    Ok(())
+    tx.commit().await.map_err(|error| error.to_string())
 }
 
 pub async fn build_slot_thread_name_pg(

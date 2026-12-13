@@ -31,7 +31,7 @@ pub(crate) fn slot_row_host_refusal<'a>(
     tmux_name: &'a str,
     caller: &'a str,
 ) -> BoxFuture<'a, Option<String>> {
-    Box::pin(host_teardown_gate::row_host_refusal(
+    Box::pin(host_teardown_gate::slot_row_refusal(
         pool,
         stored_provider,
         channel_id,
