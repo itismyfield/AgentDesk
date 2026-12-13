@@ -14,7 +14,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
 use crate::services::tmux_common as tc;
 
-const WAIT: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 45_000 });
+pub(super) const WAIT: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 45_000 });
 
 type Target = (HerdrTarget, String, String);
 

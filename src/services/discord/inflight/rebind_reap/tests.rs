@@ -14,6 +14,15 @@ fn probe_runtime_watcher(
     pane: PaneLiveness,
     activity_recent: bool,
 ) -> (bool, Vec<(&'static str, String)>) {
+    probe_with_nested_call(session, pane, activity_recent, || {})
+}
+
+fn probe_with_nested_call(
+    session: Option<&str>,
+    pane: PaneLiveness,
+    activity_recent: bool,
+    nested: impl FnOnce(),
+) -> (bool, Vec<(&'static str, String)>) {
     PROBES.with(|slot| {
         assert!(slot.borrow().is_none());
         slot.replace(Some(ProbeOverride {
@@ -24,6 +33,7 @@ fn probe_runtime_watcher(
     });
     let _guard = ProbeGuard;
     let state = watcher_state(session);
+    nested();
     let result = runtime_watcher_is_proven_dead(&state);
     let calls = PROBES.with(|slot| slot.borrow_mut().take().unwrap().calls);
     (result, calls)
@@ -84,6 +94,25 @@ fn rebind_reap_requires_matching_owner_and_no_progress_at_expiry() {
             );
         }
     }
+}
+
+#[test]
+fn runtime_watcher_nested_probes_are_isolated() {
+    let (dead, calls) =
+        probe_with_nested_call(Some("  outer\t"), PaneLiveness::Live, false, || {
+            let (dead, calls) =
+                probe_runtime_watcher(Some("inner"), PaneLiveness::ProbeError, false);
+            assert!(!dead);
+            assert_eq!(calls, [("pane", "inner".to_owned())]);
+        });
+    assert!(dead);
+    assert_eq!(
+        calls,
+        [
+            ("pane", "outer".to_owned()),
+            ("activity", "outer".to_owned())
+        ]
+    );
 }
 
 #[test]

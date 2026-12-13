@@ -96,6 +96,30 @@ fn captured_ids(fixture: &Value) -> (String, String, String) {
 }
 
 #[test]
+fn rollout_rejection_drops_unused_identity_hook() {
+    let fixture = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = materialize(dir.path(), &fixture);
+    let (id, path, source) = &hooks[0];
+    let header = meta_for(&runs(&fixture)[0], id);
+    let mut wrong = header.clone();
+    wrong["payload"]["id"] = json!(uuid::Uuid::new_v4().to_string());
+    write_rollout(path, &wrong);
+    let claim = claim(id, Some(path), *source);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = calls.clone();
+    before_final_identity(move || counter.set(counter.get() + 1));
+    assert_eq!(
+        verify_codex_hook_source(dir.path(), &claim),
+        Err(CodexHookSourceRejection::SessionMetaIdMismatch)
+    );
+    write_rollout(path, header);
+    let verified = verify_codex_hook_source(dir.path(), &claim).unwrap();
+    assert_eq!(&verified.session_id, id);
+    assert_eq!(calls.get(), 0);
+}
+
+#[test]
 fn payload_path_naming_another_session_is_rejected() {
     let fixture = fixture();
     let dir = tempfile::tempdir().expect("tempdir");

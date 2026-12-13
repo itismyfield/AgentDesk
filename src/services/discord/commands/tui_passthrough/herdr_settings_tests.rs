@@ -24,6 +24,12 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE,
 use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 const CHANNEL: u64 = 7_940_001;
+
+#[test]
+fn herdr_settings_wait_is_scoped_to_the_command() {
+    assert_eq!(herdr_settings::WAIT, std::time::Duration::from_secs(45));
+}
+
 /// The pane's native session, unique per test process: its statusline record lives in a
 /// directory every test process shares, so a fixed id would read another test's record.
 fn native() -> &'static str {
