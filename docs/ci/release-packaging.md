@@ -96,7 +96,11 @@ $hubAddress = [System.Net.IPAddress](Read-Host 'Hub IP address')
 Set `AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=api` to validate API contracts without
 sending provider turns or Discord test messages. The default `full` retains
 conversation roundtrips. The report explicitly marks omitted coverage.
-Account discovery for Qwen, Grok and AGY runs only for configured runtime IDs.
+
+Only `claude` and `codex` support multiple account profiles. The deployment
+smoke test accepts HTTP 503 only from `/api/claude-accounts`, and only when
+the response code is `not_installed` and `/api/health/detail` confirms that
+Claude is not configured.
 
 Release deployment preserves existing launchd `StandardOutPath` and
 `StandardErrorPath`; missing values use the generated defaults. Local restart
