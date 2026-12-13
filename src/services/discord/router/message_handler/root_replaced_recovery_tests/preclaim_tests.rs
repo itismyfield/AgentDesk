@@ -563,6 +563,7 @@ fn rr_wake_reader_completion_restarts_the_same_held_ingress_through_the_live_dri
     use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
     use owner::RootRecoveryDriveEvent;
 
+    let (_cache, install_cache) = recovery::fixture_cache();
     let case = Case::launched("rr-wake-live-drive");
     let _intake = IntakeGate::configure(&case);
     let channel = ChannelId::new(CHANNEL);
@@ -610,6 +611,7 @@ fn rr_wake_reader_completion_restarts_the_same_held_ingress_through_the_live_dri
         .on_thread_start(move || {
             std::mem::forget(crate::config::session_hosts::force_config_for_test(&config));
             install_registry();
+            install_cache();
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(log_root.as_deref());
         })
         .build()
