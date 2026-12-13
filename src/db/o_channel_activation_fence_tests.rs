@@ -64,11 +64,15 @@ async fn message(
     )
     .await?
     .ok_or_else(|| sqlx::Error::Protocol("fixture enqueue returned no row".into()))?;
-    sqlx::query("UPDATE message_outbox SET status = $1 WHERE id = $2")
-        .bind(status)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE message_outbox SET status = $1,
+            cancelled_at = CASE WHEN $1 = 'cancelled' THEN NOW() END
+         WHERE id = $2",
+    )
+    .bind(status)
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -445,12 +449,7 @@ async fn state_copy_preserves_activation_and_owner_facts_pg()
     message(&pool, "channel:7", "headless_turn", "pending").await?;
     message(&pool, "channel:7", "system", "processing").await?;
     message(&pool, "channel:8", "headless_turn", "processing").await?;
-    sqlx::query(
-        "INSERT INTO message_outbox(target,content,status,cancelled_at)
-                VALUES ('channel:7','private','cancelled',NOW())",
-    )
-    .execute(&pool)
-    .await?;
+    message(&pool, "channel:7", "system", "cancelled").await?;
     let receipt:i64 = sqlx::query_scalar("INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,
         channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,
         replay_only,replay_disposition,replay_source_message_ids)
