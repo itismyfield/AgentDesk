@@ -230,15 +230,18 @@ pub(super) async fn handle_text_message(
             load_session_runtime_state(&mut data.sessions, channel_id)
         };
         let mut pending_uploads = preloaded_uploads;
-        let mut session_was_cleared = None;
-        if !pre_admission_control::may_complete_locally(user_text) {
+        let taken = if !pre_admission_control::may_complete_locally(user_text) {
             let (taken_uploads, cleared) =
                 pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
+            let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
-            session_was_cleared = Some(cleared);
             #[cfg(any(test, feature = "test-support"))]
             super::super::intake_dispatch::after_upload_take(original_channel_id).await;
-        }
+            Some((count, cleared))
+        } else {
+            None
+        };
+        let session_was_cleared = taken.map(|(_, cleared)| cleared);
         let provider = settings_provider;
         let parsed_dispatch = super::super::super::adk_session::parse_dispatch_id(user_text);
         let dispatch_id_for_thread =
@@ -602,6 +605,12 @@ pub(super) async fn handle_text_message(
                 (&mut dispatch_type_str, &mut dispatch_effective_path),
             )
             .await;
+        let Some(mut resolved_role_binding) = adk_thread::turn_binding(
+            deps, route, final_thread_parent.as_ref(),
+            (original_channel_id, &mut pending_uploads, taken),
+        ).await else {
+            return pre_admission_control::handled_locally(owner).await;
+        };
         let Some(intake_runtime_transition) = runtime_transition::acquire_after_redirect_or_requeue(
             (http, shared, token, &provider),
             (channel_id, original_channel_id),
@@ -705,20 +714,6 @@ pub(super) async fn handle_text_message(
         let sanitized_input =
             ai_screen::sanitize_user_input(user_text);
 
-        let mut resolved_role_binding = {
-            // For cross-channel dispatch reuse (e.g. review in implementation thread),
-            // resolve role from the override channel instead of the thread's parent.
-            if let Some(alt_ch) = route.role {
-                ResolvedThreadRoleBinding::direct(resolve_role_binding(alt_ch, None))
-            } else {
-                let data = shared.core.lock().await;
-                let ch_name = data
-                    .sessions
-                    .get(&channel_id)
-                    .and_then(|s| s.channel_name.as_deref());
-                resolve_thread_role_binding(channel_id, ch_name, final_thread_parent.as_ref())
-            }
-        };
         if resolved_role_binding.role_binding.is_none() {
             resolved_role_binding.role_binding = dm_default_agent
                 .as_ref()
@@ -727,9 +722,7 @@ pub(super) async fn handle_text_message(
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
 
-        // For cross-channel dispatch reuse, override the provider so the turn
-        // executes via the counter-model CLI (e.g. Codex reviews Claude's work).
-        let provider = if route.role.is_some() {
+        let provider = if route.role.is_some() || super::super::super::e2e_control::is_e2e_channel(channel_id) {
             role_binding
                 .as_ref()
                 .and_then(|rb| rb.provider.clone())
@@ -1446,8 +1439,10 @@ pub(super) async fn handle_text_message(
         )
         .await;
 
-        let model_for_turn =
-            super::super::super::commands::resolve_model_for_turn(shared, channel_id, &provider).await;
+        let launch = super::super::super::commands::turn_launch_settings(
+            shared, channel_id, channel_id, role_binding.as_ref(),
+        ).await;
+        let (model_for_turn, effort_for_turn) = launch.model_and_effort(&provider).await;
         let adk_session_name = channel_name.clone();
         let adk_session_info = derive_adk_session_info(
             Some(user_text),
@@ -2008,8 +2003,6 @@ pub(super) async fn handle_text_message(
 
         let (native_fast_mode_override, codex_goals_override) =
             feature_settings::overrides_for_turn(shared, &provider, fast_mode_channel_id).await;
-        let effort_for_turn =
-            super::super::super::commands::channel_effort_level(shared, &provider, channel_id).await;
 
         // Fetch context compact percent from ADK settings (provider-specific)
         let ctx_thresholds =
