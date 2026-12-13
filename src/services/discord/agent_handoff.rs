@@ -126,48 +126,12 @@ impl AgentHandoffError {
     }
 
     pub(crate) fn one_line(&self) -> String {
-        let error = self
-            .body
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("send-to-agent failed");
-        match error {
-            "agent not found" => {
-                let to_agent_id = self
-                    .body
-                    .get("to_agent_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                format!("agent not found: {to_agent_id}")
-            }
-            "channel_kind unset" => {
-                let channel_kind = self
-                    .body
-                    .get("channel_kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let available = self
-                    .body
-                    .get("available_kinds")
-                    .and_then(Value::as_array)
-                    .map(|values| {
-                        values
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    })
-                    .unwrap_or_default();
-                format!("channel_kind unset: {channel_kind}; available_kinds=[{available}]")
-            }
-            "Discord send failed" => self
-                .body
-                .get("detail")
-                .and_then(Value::as_str)
-                .map(|detail| format!("Discord send failed: {detail}"))
-                .unwrap_or_else(|| "Discord send failed".to_string()),
-            other => other.to_string(),
-        }
+        crate::domain::agent_handoff::one_line(&self.body).unwrap_or_else(|| {
+            self.body["error"]
+                .as_str()
+                .unwrap_or("send-to-agent failed")
+                .to_owned()
+        })
     }
 }
 
