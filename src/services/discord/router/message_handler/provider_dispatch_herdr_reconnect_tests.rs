@@ -455,8 +455,6 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
     assert_eq!(WAKES.load(Ordering::SeqCst), 2);
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     assert_eq!(fx.rig.sends(), prompt_sends());
-    server.abort();
-    drop(writer_boot);
     reset();
     fx.rt.block_on(async {
         sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE channel_id = $1")
@@ -468,11 +466,14 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
     thread_host::record_judged(CHANNEL, Some(false));
     assert!(reconnect_at_boot(&shared));
     assert!(!held());
+    assert_eq!(relation(CHANNEL), Relation::Child { parent });
     assert_eq!(
         thread_host::current_execution_cached(CHANNEL),
         thread_host::Execution::Tmux
     );
     thread_host::record_judged(CHANNEL, None);
+    server.abort();
+    drop(writer_boot);
 }
 
 /// The launched execution's own SessionStart(clear) Pending of `cleared`, as its hook logs it
