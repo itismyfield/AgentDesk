@@ -736,9 +736,23 @@ fn a_tmux_pane_switch_never_looks_up_the_herdr_hold() {
 // execution's refusal or admission leaves the listed one alone, and that one holds until admitted.
 #[test]
 fn a_herdr_hold_follows_only_the_execution_it_names() {
-    use crate::services::tui_prompt_dedupe::{admit_herdr_execution, withhold_herdr_execution};
+    use crate::services::tui_prompt_dedupe::{
+        admit_herdr_execution, herdr_claim_admission, herdr_execution_listed, herdr_listing,
+        install_herdr_execution, release_herdr_execution, withhold_herdr_execution,
+    };
+    use crate::test_support::wait::{WAIT_CAP, join_within};
     let ingress = Ingress::new();
-    let (channel, tmux) = (7_431, "ingress-herdr-hold");
+    let logical = format!("ingress-herdr-hold-{}", uuid());
+    let (channel, tmux) = (7_431, logical.as_str());
+    let claim_on_another_thread = || {
+        let logical = logical.clone();
+        let worker = std::thread::spawn(move || {
+            let listed = herdr_execution_listed(&logical);
+            let admission = herdr_claim_admission(&logical, false).map(|guard| guard.map(drop));
+            (listed, admission)
+        });
+        join_within(worker, WAIT_CAP)
+    };
     let (a, b, c, d) = (uuid(), uuid(), uuid(), uuid());
     ingress.pane(tmux, channel, &a);
     let bound = || runtime_binding_for_tmux_session(tmux).unwrap().session_id;
@@ -752,7 +766,13 @@ fn a_herdr_hold_follows_only_the_execution_it_names() {
     assert_eq!(bound().as_deref(), Some(b.as_str()));
     clear_claude_session_rotation(tmux);
 
+    install_herdr_execution(tmux, "n1");
+    install_herdr_execution(tmux, "n2");
+    assert_eq!(claim_on_another_thread(), (true, Err(())));
     admit_herdr_execution(tmux, "n2");
+    assert_eq!(claim_on_another_thread(), (true, Ok(Some(()))));
+    release_herdr_execution(tmux, "n1");
+    assert_eq!(herdr_listing(tmux), Some(("n2".to_owned(), true)));
     withhold_herdr_execution(tmux, Some("n1"));
     assert_eq!(switch(&c, &uuid()), 202);
     assert_eq!(bound().as_deref(), Some(c.as_str()));
@@ -768,6 +788,7 @@ fn a_herdr_hold_follows_only_the_execution_it_names() {
     admit_herdr_execution(tmux, "n2");
     assert_eq!(switch(&d, &id), 202);
     assert_eq!(bound().as_deref(), Some(d.as_str()));
+    release_herdr_execution(tmux, "n2");
 }
 
 // A refusal that lands while a hook is past its check returns only after that hook commits, so
