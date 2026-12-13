@@ -306,7 +306,7 @@ impl HerdrTurnLines {
     pub(super) fn process_unterminated(
         &mut self,
         line: &str,
-        sender: &Sender<StreamMessage>,
+        sender: &mpsc::Sender<StreamMessage>,
     ) -> bool {
         if self.classifier_task_seen
             && serde_json::from_str(line)

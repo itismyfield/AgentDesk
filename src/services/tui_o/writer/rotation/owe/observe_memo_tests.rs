@@ -74,7 +74,7 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
             has_open_barrier: false,
         };
         let native = native.as_ref().unwrap();
-        let observed = native.observe((channel, &[]), source, &origin, snapshot, None);
+        let observed = native.observe((channel, &[]), source, &origin, snapshot, None, || None);
         (observed.unwrap().0.evidence, native.seeds[source].reduced())
     };
     let old = f.binding.source.clone();
@@ -150,7 +150,14 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
         has_open_barrier: false,
     };
     let observe = |devices: &[u64]| {
-        let observed = native.observe((channel, devices), &source, &origin, snapshot(), None);
+        let observed = native.observe(
+            (channel, devices),
+            &source,
+            &origin,
+            snapshot(),
+            None,
+            || None,
+        );
         observed.unwrap().0.registrations_fingerprint
     };
     let anchor = |devices: &[u64]| {
