@@ -47,7 +47,8 @@ class ErrorStringRatchet(unittest.TestCase):
         self.commit()
         checks = runner_root(self.root)
         registration, = (ROOT / "scripts/ci/checks.d").glob("*-error-string-ratchet.sh")
-        shutil.copy2(registration, checks)
+        self_test = '"$PYTHON" -m unittest tests.test_error_string_ratchet\n'
+        (checks / registration.name).write_text(registration.read_text().replace(self_test, ""))
         alias = 'fn copied(err: String) -> bool { let text = err; text.to_lowercase()\n.ends_with("busy") }'
         for code, location in ((DIRECT, "1 contains"), (CHAIN, "1 starts_with"), (alias, "2 ends_with")):
             self.write(code)
