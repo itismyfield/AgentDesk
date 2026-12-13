@@ -394,9 +394,7 @@ export function selectDefaultPipelineRepo(
   viewerLogin: string,
 ): string {
   return (
-    repos.find((repo) => repo.nameWithOwner === "itismyfield/AgentDesk")
-      ?.nameWithOwner
-    || repos.find((repo) => repo.nameWithOwner.endsWith("/AgentDesk"))
+    repos.find((repo) => repo.nameWithOwner.endsWith("/AgentDesk"))
       ?.nameWithOwner
     || repos.find(
       (repo) => viewerLogin && repo.nameWithOwner.startsWith(`${viewerLogin}/`),

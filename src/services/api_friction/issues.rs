@@ -6,6 +6,7 @@ use super::patterns::{
     API_FRICTION_MIN_REPEAT_COUNT, ApiFrictionPattern, DEFAULT_PATTERN_LIMIT,
     load_pattern_candidates_pg,
 };
+use crate::config::GitHubConfig;
 use crate::github::CreatedIssue;
 use crate::services::github_issue_creation::{
     GitHubIssueCreateRequest, GitHubIssueCreationResult, IssueAnnouncementSyncOutcome,
@@ -70,8 +71,9 @@ pub async fn process_api_friction_patterns(
         ..ApiFrictionProcessSummary::default()
     };
 
+    let configured_repo = std::env::var("AGENTDESK_API_FRICTION_PUBLISH_REPO").ok();
     for pattern in patterns {
-        match process_pattern_issue_pg(pg_pool, pattern).await? {
+        match process_pattern_issue_pg(pg_pool, pattern, configured_repo.as_deref()).await? {
             ApiFrictionPatternProcessResult::Created(issue) => {
                 summary.created_issues.push(issue);
             }
@@ -90,6 +92,7 @@ pub async fn process_api_friction_patterns(
 async fn process_pattern_issue_pg(
     pg_pool: &PgPool,
     pattern: ApiFrictionPattern,
+    configured_repo: Option<&str>,
 ) -> Result<ApiFrictionPatternProcessResult, String> {
     if pattern
         .issue_url
@@ -99,12 +102,16 @@ async fn process_pattern_issue_pg(
         return Ok(ApiFrictionPatternProcessResult::Skipped(pattern));
     }
 
+    let Some(repo) = publication_repo(pattern.repo_id.as_deref(), configured_repo) else {
+        return Ok(ApiFrictionPatternProcessResult::Skipped(pattern));
+    };
+
     let issue_title = issue_title(&pattern);
     let issue_body = build_issue_body_pg(pg_pool, &pattern).await?;
 
     let issue_create_request = GitHubIssueCreateRequest::github_only(
         "api_friction_issue_processing",
-        pattern.repo_id.clone(),
+        repo.to_owned(),
         issue_title.clone(),
         issue_body.clone(),
         "API-friction issue processing persists issue_url in api_friction_issues and intentionally skips kanban/announcement sync",
@@ -112,21 +119,43 @@ async fn process_pattern_issue_pg(
 
     match create_github_issue_with_side_effects(Some(pg_pool), issue_create_request).await {
         Ok(result) => {
-            upsert_created_issue_pg(pg_pool, &pattern, &issue_title, &issue_body, &result.issue)
-                .await?;
+            upsert_created_issue_pg(
+                pg_pool,
+                &pattern,
+                repo,
+                &issue_title,
+                &issue_body,
+                &result.issue,
+            )
+            .await?;
             Ok(ApiFrictionPatternProcessResult::Created(processed_issue(
-                &pattern, result,
+                &pattern, repo, result,
             )))
         }
         Err(error) => {
             let error = error.to_string();
-            record_issue_creation_failure_pg(pg_pool, &pattern, &issue_title, &issue_body, &error)
-                .await?;
+            record_issue_creation_failure_pg(
+                pg_pool,
+                &pattern,
+                repo,
+                &issue_title,
+                &issue_body,
+                &error,
+            )
+            .await?;
             Ok(ApiFrictionPatternProcessResult::Failed(pattern_failure(
-                &pattern, error,
+                &pattern, repo, error,
             )))
         }
     }
+}
+
+fn publication_repo<'a>(source: Option<&'a str>, configured: Option<&'a str>) -> Option<&'a str> {
+    [source, configured]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|repo| GitHubConfig::is_repo_slug(repo))
 }
 
 fn issue_title(pattern: &ApiFrictionPattern) -> String {
@@ -139,6 +168,7 @@ fn issue_title(pattern: &ApiFrictionPattern) -> String {
 async fn upsert_created_issue_pg(
     pg_pool: &PgPool,
     pattern: &ApiFrictionPattern,
+    repo: &str,
     issue_title: &str,
     issue_body: &str,
     issue: &CreatedIssue,
@@ -168,7 +198,7 @@ async fn upsert_created_issue_pg(
                 updated_at = NOW()",
     )
     .bind(&pattern.fingerprint)
-    .bind(&pattern.repo_id)
+    .bind(repo)
     .bind(&pattern.endpoint)
     .bind(&pattern.friction_type)
     .bind(issue_title)
@@ -187,6 +217,7 @@ async fn upsert_created_issue_pg(
 async fn record_issue_creation_failure_pg(
     pg_pool: &PgPool,
     pattern: &ApiFrictionPattern,
+    repo: &str,
     issue_title: &str,
     issue_body: &str,
     error: &str,
@@ -214,7 +245,7 @@ async fn record_issue_creation_failure_pg(
                 updated_at = NOW()",
     )
     .bind(&pattern.fingerprint)
-    .bind(&pattern.repo_id)
+    .bind(repo)
     .bind(&pattern.endpoint)
     .bind(&pattern.friction_type)
     .bind(issue_title)
@@ -241,6 +272,7 @@ fn event_count_i32(event_count: usize) -> Result<i32, String> {
 
 fn processed_issue(
     pattern: &ApiFrictionPattern,
+    repo: &str,
     result: GitHubIssueCreationResult,
 ) -> ProcessedApiFrictionIssue {
     let issue = result.issue;
@@ -248,7 +280,7 @@ fn processed_issue(
         fingerprint: pattern.fingerprint.clone(),
         endpoint: pattern.endpoint.clone(),
         friction_type: pattern.friction_type.clone(),
-        repo_id: pattern.repo_id.clone(),
+        repo_id: repo.to_owned(),
         event_count: pattern.event_count,
         issue_number: issue.number,
         issue_url: issue.url,
@@ -258,12 +290,16 @@ fn processed_issue(
     }
 }
 
-fn pattern_failure(pattern: &ApiFrictionPattern, error: String) -> ApiFrictionPatternFailure {
+fn pattern_failure(
+    pattern: &ApiFrictionPattern,
+    repo: &str,
+    error: String,
+) -> ApiFrictionPatternFailure {
     ApiFrictionPatternFailure {
         fingerprint: pattern.fingerprint.clone(),
         endpoint: pattern.endpoint.clone(),
         friction_type: pattern.friction_type.clone(),
-        repo_id: pattern.repo_id.clone(),
+        repo_id: repo.to_owned(),
         error,
     }
 }
@@ -271,6 +307,20 @@ fn pattern_failure(pattern: &ApiFrictionPattern, error: String) -> ApiFrictionPa
 #[cfg(test)]
 mod retention_pg_tests {
     use super::*;
+
+    #[test]
+    fn missing_source_and_unconfigured_publication_have_no_destination() {
+        assert_eq!(publication_repo(None, None), None);
+        assert_eq!(publication_repo(None, Some("unknown-alias")), None);
+        assert_eq!(
+            publication_repo(None, Some("operator/repo")),
+            Some("operator/repo")
+        );
+        assert_eq!(
+            publication_repo(Some("source/repo"), Some("operator/repo")),
+            Some("source/repo")
+        );
+    }
 
     async fn exec(pool: &PgPool, sql: &str) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_string()))

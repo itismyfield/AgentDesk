@@ -35,6 +35,12 @@ pub struct LoadedRoutineScript {
     source: String,
 }
 
+impl LoadedRoutineScript {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+}
+
 pub type RoutineScriptStore = Arc<Mutex<HashMap<String, LoadedRoutineScript>>>;
 
 #[derive(Debug)]

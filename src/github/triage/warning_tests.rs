@@ -17,7 +17,7 @@ async fn unknown_agent_caller_preserves_routing_identity_and_recovery_paths() {
         let labels: Vec<_> = label.into_iter().collect();
         let mut issue = issue("Dashboard frontend", None, &labels);
         let repo = format!("triage-caller/{expected_source}");
-        let routing = resolve_agent_routing(&issue, true);
+        let routing = resolve_agent_routing(&issue, true, &fixture_agent_routes());
         let expected_agent = if label.is_some() {
             "missing-caller-agent"
         } else {
@@ -61,9 +61,14 @@ async fn unknown_agent_caller_preserves_routing_identity_and_recovery_paths() {
                 _ => {
                     issue.state = "CLOSED".into();
                     assert_eq!(
-                        triage_new_issues_pg(&pool, &repo, &[issue.clone()])
-                            .await
-                            .unwrap(),
+                        triage_new_issues_pg(
+                            &pool,
+                            &repo,
+                            &[issue.clone()],
+                            &fixture_agent_routes()
+                        )
+                        .await
+                        .unwrap(),
                         0
                     );
                     issue.state = "OPEN".into();

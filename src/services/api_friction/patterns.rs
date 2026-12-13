@@ -1,7 +1,6 @@
 use serde::Serialize;
 use sqlx::PgPool;
 
-use super::storage::DEFAULT_API_FRICTION_REPO;
 use crate::utils::api::clamp_api_limit;
 
 pub(super) const API_FRICTION_MIN_REPEAT_COUNT: usize = 2;
@@ -24,7 +23,7 @@ type LatestPatternEventRow = (
     String,
     Option<String>,
     Option<String>,
-    String,
+    Option<String>,
     Option<String>,
 );
 
@@ -37,7 +36,7 @@ pub struct ApiFrictionPattern {
     pub summary: String,
     pub workaround: Option<String>,
     pub suggested_fix: Option<String>,
-    pub repo_id: String,
+    pub repo_id: Option<String>,
     pub event_count: usize,
     pub first_seen_at: String,
     pub last_seen_at: String,
@@ -96,15 +95,16 @@ async fn load_latest_pattern_event_pg(
                     summary,
                     workaround,
                     suggested_fix,
-                    COALESCE(repo_id, $2),
+                    CASE WHEN EXISTS (
+                        SELECT 1 FROM kanban_cards c WHERE c.id = e.card_id AND c.repo_id = e.repo_id
+                    ) THEN e.repo_id END,
                     task_summary
-             FROM api_friction_events
+             FROM api_friction_events e
              WHERE fingerprint = $1
              ORDER BY created_at DESC, id DESC
              LIMIT 1",
     )
     .bind(fingerprint)
-    .bind(DEFAULT_API_FRICTION_REPO)
     .fetch_one(pg_pool)
     .await
     .map_err(|err| format!("load latest api_friction pattern row: {err}"))

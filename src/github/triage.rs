@@ -1,5 +1,6 @@
 //! Issue auto-triage: create kanban backlog cards for new GitHub issues.
 
+use crate::config::GitHubAgentRoute;
 use crate::db::kanban::{
     CardLabelsUpdate, IssueCardUpsert, card_labels_csv, set_card_labels_pg,
     upsert_card_from_issue_with_labels_pg,
@@ -12,69 +13,11 @@ use super::sync::GhIssue;
 
 const AGENT_LABEL_PREFIX: &str = "agent:";
 
-/// Declarative signal table for deterministic issue routing.
-///
-/// Multiple matching rules may share the same owner. If signals point at more
-/// than one owner, the issue remains unassigned so the existing PMD fallback can
-/// classify it.
-const AGENT_ROUTING_RULES: &[AgentRoutingRule] = &[
-    AgentRoutingRule {
-        agent_id: "adk-dashboard",
-        confidence: 90,
-        signals: &["dashboard", "frontend", "kanbanheadersurface", "dashboard/"],
-    },
-    AgentRoutingRule {
-        agent_id: "project-agentdesk",
-        confidence: 90,
-        signals: &[
-            "relay",
-            "discord",
-            "tui",
-            "tmux",
-            "codex-tui",
-            "turn_bridge",
-            "inflight",
-            "watcher",
-        ],
-    },
-    AgentRoutingRule {
-        agent_id: "token-manager",
-        confidence: 90,
-        signals: &[
-            "token",
-            "rate limit",
-            "rate_limit",
-            "rate-limit",
-            "quota",
-            "usage",
-        ],
-    },
-    AgentRoutingRule {
-        // GitHub currently has no agent:adk-e2e-orchestrator label, so keep
-        // E2E routing on the existing AgentDesk owner label.
-        agent_id: "project-agentdesk",
-        confidence: 85,
-        signals: &["e2e", "tui-relay-e2e", "scenario", "tests/e2e/"],
-    },
-    AgentRoutingRule {
-        agent_id: "project-agentdesk",
-        confidence: 95,
-        signals: &["area:security", "ci-red"],
-    },
-];
-
-#[derive(Debug, Clone, Copy)]
-struct AgentRoutingRule {
-    agent_id: &'static str,
-    confidence: u8,
-    signals: &'static [&'static str],
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AgentRoutingResolution {
     Explicit(String),
     Inferred {
-        agent_id: &'static str,
+        agent_id: String,
         matches: Vec<AgentRoutingMatch>,
     },
     Unrouted {
@@ -85,8 +28,8 @@ enum AgentRoutingResolution {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AgentRoutingMatch {
-    agent_id: &'static str,
-    signal: &'static str,
+    agent_id: String,
+    signal: String,
     confidence: u8,
 }
 
@@ -167,6 +110,7 @@ pub async fn triage_new_issues_pg(
     pool: &PgPool,
     repo: &str,
     issues: &[GhIssue],
+    routes: &[GitHubAgentRoute],
 ) -> Result<usize, String> {
     let mut created = 0;
     let mut routing_stats = TriageRoutingStats::default();
@@ -179,7 +123,8 @@ pub async fn triage_new_issues_pg(
 
         let existing_assignment =
             existing_issue_card_assignment_pg(pool, repo, issue.number).await?;
-        let routing = resolve_agent_routing(issue, existing_assignment.allows_inferred_routing());
+        let routing =
+            resolve_agent_routing(issue, existing_assignment.allows_inferred_routing(), routes);
         let validated = validate_agent_routing_pg(pool, repo, issue, &routing).await?;
         let assigned_agent_id = match &routing {
             AgentRoutingResolution::Explicit(_) => validated.assigned_agent_id.clone(),
@@ -312,7 +257,7 @@ where
                 issue.number,
                 routing_matches_summary(matches)
             );
-            (*agent_id, "inferred routing")
+            (agent_id.as_str(), "inferred routing")
         }
         AgentRoutingResolution::Unrouted {
             reason: UnroutedReason::NoMatch,
@@ -464,7 +409,11 @@ async fn update_card_metadata_with_inferred_agent_label_pg(
     Ok(())
 }
 
-fn resolve_agent_routing(issue: &GhIssue, allow_inferred_routing: bool) -> AgentRoutingResolution {
+fn resolve_agent_routing(
+    issue: &GhIssue,
+    allow_inferred_routing: bool,
+    routes: &[GitHubAgentRoute],
+) -> AgentRoutingResolution {
     if let Some(agent_id) = explicit_agent_label(issue) {
         return AgentRoutingResolution::Explicit(agent_id);
     }
@@ -479,15 +428,24 @@ fn resolve_agent_routing(issue: &GhIssue, allow_inferred_routing: bool) -> Agent
     let mut matches = Vec::new();
     let mut owners = BTreeSet::new();
 
-    for rule in AGENT_ROUTING_RULES {
-        for signal in rule.signals {
+    for route in routes {
+        let id = route.agent_id.trim();
+        if id.is_empty() || route.confidence > 100 {
+            continue;
+        }
+        for signal in route
+            .signals
+            .iter()
+            .map(|signal| signal.trim())
+            .filter(|signal| !signal.is_empty())
+        {
             if issue_matches_signal(issue, signal) {
                 matches.push(AgentRoutingMatch {
-                    agent_id: rule.agent_id,
-                    signal,
-                    confidence: rule.confidence,
+                    agent_id: id.to_owned(),
+                    signal: signal.to_owned(),
+                    confidence: route.confidence,
                 });
-                owners.insert(rule.agent_id);
+                owners.insert(id);
             }
         }
     }
@@ -498,7 +456,7 @@ fn resolve_agent_routing(issue: &GhIssue, allow_inferred_routing: bool) -> Agent
             matches,
         },
         1 => AgentRoutingResolution::Inferred {
-            agent_id: owners.into_iter().next().expect("one owner"),
+            agent_id: owners.into_iter().next().expect("one owner").to_owned(),
             matches,
         },
         _ => AgentRoutingResolution::Unrouted {
@@ -682,6 +640,46 @@ mod metadata_pg_tests;
 mod warning_tests;
 
 #[cfg(test)]
+fn fixture_agent_routes() -> Vec<GitHubAgentRoute> {
+    [
+        (
+            "adk-dashboard",
+            &["dashboard", "frontend", "kanbanheadersurface", "dashboard/"][..],
+        ),
+        (
+            "project-agentdesk",
+            &[
+                "relay",
+                "discord",
+                "tui",
+                "watcher",
+                "e2e",
+                "area:security",
+                "ci-red",
+            ][..],
+        ),
+        (
+            "token-manager",
+            &[
+                "token",
+                "rate limit",
+                "rate_limit",
+                "rate-limit",
+                "quota",
+                "usage",
+            ][..],
+        ),
+    ]
+    .into_iter()
+    .map(|(agent_id, signals)| GitHubAgentRoute {
+        agent_id: agent_id.to_owned(),
+        signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
+        confidence: 90,
+    })
+    .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::github::sync::GhLabel;
@@ -725,7 +723,7 @@ mod tests {
         );
 
         assert_eq!(
-            resolve_agent_routing(&issue, true),
+            resolve_agent_routing(&issue, true, &fixture_agent_routes()),
             AgentRoutingResolution::Explicit("project-agentdesk".to_string())
         );
     }
@@ -738,7 +736,7 @@ mod tests {
             &[],
         );
 
-        let resolution = resolve_agent_routing(&issue, true);
+        let resolution = resolve_agent_routing(&issue, true, &fixture_agent_routes());
         match resolution {
             AgentRoutingResolution::Inferred { agent_id, matches } => {
                 assert_eq!(agent_id, "token-manager");
@@ -755,7 +753,7 @@ mod tests {
         let issue = issue("Clarify release note wording", Some("copy edit only"), &[]);
 
         assert_eq!(
-            resolve_agent_routing(&issue, true),
+            resolve_agent_routing(&issue, true, &fixture_agent_routes()),
             AgentRoutingResolution::Unrouted {
                 reason: UnroutedReason::NoMatch,
                 matches: Vec::new()
@@ -771,7 +769,7 @@ mod tests {
             &[],
         );
 
-        let resolution = resolve_agent_routing(&issue, true);
+        let resolution = resolve_agent_routing(&issue, true, &fixture_agent_routes());
         match resolution {
             AgentRoutingResolution::Unrouted {
                 reason: UnroutedReason::Ambiguous,
@@ -779,7 +777,7 @@ mod tests {
             } => {
                 let owners = matches
                     .iter()
-                    .map(|matched| matched.agent_id)
+                    .map(|matched| matched.agent_id.as_str())
                     .collect::<BTreeSet<_>>();
                 assert_eq!(owners, BTreeSet::from(["adk-dashboard", "token-manager"]));
             }
@@ -792,7 +790,7 @@ mod tests {
         let issue = issue("Discord relay watcher", None, &[]);
 
         assert_eq!(
-            resolve_agent_routing(&issue, false),
+            resolve_agent_routing(&issue, false, &fixture_agent_routes()),
             AgentRoutingResolution::Unrouted {
                 reason: UnroutedReason::ExistingCardAssigned,
                 matches: Vec::new()
@@ -809,7 +807,7 @@ mod tests {
         );
 
         assert_eq!(
-            resolve_agent_routing(&issue, true),
+            resolve_agent_routing(&issue, true, &fixture_agent_routes()),
             AgentRoutingResolution::Unrouted {
                 reason: UnroutedReason::NoMatch,
                 matches: Vec::new()
@@ -823,19 +821,33 @@ mod tests {
         let security_issue = issue("Secret exposure", None, &["area:security"]);
 
         assert!(matches!(
-            resolve_agent_routing(&dashboard_issue, true),
-            AgentRoutingResolution::Inferred {
-                agent_id: "adk-dashboard",
-                ..
-            }
+            resolve_agent_routing(&dashboard_issue, true, &fixture_agent_routes()),
+            AgentRoutingResolution::Inferred { agent_id, .. } if agent_id == "adk-dashboard"
         ));
         assert!(matches!(
-            resolve_agent_routing(&security_issue, true),
-            AgentRoutingResolution::Inferred {
-                agent_id: "project-agentdesk",
-                ..
-            }
+            resolve_agent_routing(&security_issue, true, &fixture_agent_routes()),
+            AgentRoutingResolution::Inferred { agent_id, .. } if agent_id == "project-agentdesk"
         ));
+    }
+
+    #[test]
+    fn configured_routes_are_repo_specific_and_missing_routes_do_not_infer() {
+        let mut config = crate::config::GitHubConfig::default();
+        config
+            .agent_routes
+            .insert("fixture/repo".into(), fixture_agent_routes());
+        let issue = issue("Dashboard frontend", None, &[]);
+        assert!(
+            matches!(resolve_agent_routing(&issue, true, config.agent_routes_for("fixture/repo")),
+            AgentRoutingResolution::Inferred { agent_id, .. } if agent_id == "adk-dashboard")
+        );
+        assert_eq!(
+            resolve_agent_routing(&issue, true, config.agent_routes_for("other/repo")),
+            AgentRoutingResolution::Unrouted {
+                reason: UnroutedReason::NoMatch,
+                matches: Vec::new()
+            }
+        );
     }
 
     #[test]

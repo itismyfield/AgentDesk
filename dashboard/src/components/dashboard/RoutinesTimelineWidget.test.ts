@@ -112,17 +112,6 @@ describe("RoutinesTimelineWidget helpers", () => {
     expect(
       describeRoutinePurpose(
         routineFixture({
-          id: "morning",
-          name: "family-morning-briefing-obujang",
-          script_ref: "migrated-launchd/family-morning-briefing-obujang.js",
-        }),
-        koT,
-      ),
-    ).toContain("아침 브리핑");
-
-    expect(
-      describeRoutinePurpose(
-        routineFixture({
           id: "janitor",
           name: "harness-worktree-janitor",
           script_ref: "local-worktree-gc.js",

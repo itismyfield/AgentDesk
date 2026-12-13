@@ -54,7 +54,7 @@ async fn issue_sync_preserves_metadata_on_label_change_and_removal_pg() {
             &labels,
         );
         assert_eq!(
-            triage_new_issues_pg(&pool, "sync/repo", &[issue])
+            triage_new_issues_pg(&pool, "sync/repo", &[issue], &fixture_agent_routes())
                 .await
                 .unwrap(),
             0
@@ -151,7 +151,7 @@ async fn issue_label_writes_keep_concurrent_metadata_pg() {
                 .await
                 .unwrap();
             } else {
-                triage_new_issues_pg(&task_pool, "sync/repo", &[issue])
+                triage_new_issues_pg(&task_pool, "sync/repo", &[issue], &fixture_agent_routes())
                     .await
                     .unwrap();
             }
@@ -225,7 +225,7 @@ async fn label_writes_replace_non_object_metadata_with_object_pg() {
             .unwrap();
             json!({"labels": "bug,agent:project-agentdesk"})
         } else {
-            triage_new_issues_pg(&pool, "sync/repo", &[issue])
+            triage_new_issues_pg(&pool, "sync/repo", &[issue], &fixture_agent_routes())
                 .await
                 .unwrap();
             json!({"labels": "bug"})
@@ -268,9 +268,14 @@ async fn new_issue_card_is_inserted_with_labels_before_inferred_label_write_pg()
     let mut new_issue = issue("Unrouted maintenance", None, &[" bug", " ", "ready "]);
     new_issue.number = 43;
     assert_eq!(
-        triage_new_issues_pg(&pool, "sync/repo", &[new_issue.clone()])
-            .await
-            .unwrap(),
+        triage_new_issues_pg(
+            &pool,
+            "sync/repo",
+            &[new_issue.clone()],
+            &fixture_agent_routes()
+        )
+        .await
+        .unwrap(),
         1
     );
     let card: String = sqlx::query_scalar(

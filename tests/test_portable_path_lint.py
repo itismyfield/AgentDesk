@@ -56,60 +56,88 @@ class PortablePathLintTests(unittest.TestCase):
             )
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("/Users/itismyfield", result.stderr)
+        self.assertIn("bad.sh:1: private-home", result.stderr)
+        self.assertNotIn("/Users/itismyfield", result.stderr)
 
-    def test_default_scan_includes_release_scripts(self) -> None:
+    def scan_checkout(self, files: dict[str, str]) -> subprocess.CompletedProcess:
         with tempfile.TemporaryDirectory() as tmp:
-            scripts_dir = Path(tmp) / "scripts"
-            scripts_dir.mkdir()
-            deploy_release = scripts_dir / "deploy-release.sh"
-            deploy_release.write_text("echo portable\n", encoding="utf-8")
-            deploy_dashboard = scripts_dir / "deploy-dashboard.sh"
-            deploy_dashboard.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
+            root = Path(tmp)
+            (root / "skills").mkdir()
+            (root / "skills/SKILL.md").write_text("# Portable fixture\n", encoding="utf-8")
+            for name, data in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(data, encoding="utf-8")
+            subprocess.run(["git", "-C", tmp, "init", "-q"], check=True)
+            subprocess.run(["git", "-C", tmp, "add", "."], check=True)
+            return subprocess.run([sys.executable, str(SCRIPT), "--root", tmp], text=True, capture_output=True)
 
-            result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", tmp],
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
-
+    def test_default_scan_includes_each_product_tree(self) -> None:
+        files = {
+            "src/probe.rs": 'const ROOT: &str = "/Users/probe-operator/project";',
+            "crates/probe/src/lib.rs": 'const HOME_PATH: &str = r"C:\\Users\\probe-operator\\project";',
+            "scripts/deploy-dashboard.sh": 'PG_TUNNEL_SSH_TARGET="mac-mini-probe"',
+            "dashboard/src/main.ts": 'const defaultEndpoint = "http://10.92.81.73:8791";',
+            "policies/lib/portable.js": 'const root = home.join("ObsidianVault");',
+            "routines/sample.js": 'const privateRepo = "itismyfield/AgentDesk-copy";',
+        }
+        result = self.scan_checkout(files)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("scripts/deploy-dashboard.sh", result.stderr)
+        rules = ("private-home", "private-home", "private-host", "private-network-default",
+                 "private-vault-fallback", "private-repo-default")
+        for name, rule in zip(files, rules):
+            self.assertIn(f"{name}:1: {rule}", result.stderr)
+        for value in ("probe-operator", "mac-mini-probe", "10.92.81.73", "ObsidianVault", "AgentDesk-copy"):
+            self.assertNotIn(value, result.stderr)
 
-    def test_default_scan_includes_release_helpers_and_policies(self) -> None:
+    def test_portable_root_links_and_known_fixture_shapes_pass(self) -> None:
+        result = self.scan_checkout({
+            "src/probe.rs": 'const SRC: &str = "https://github.com/itismyfield/AgentDesk/issues/42";',
+            "crates/probe/src/lib.rs": 'const SOCKET: &str = "http://127.0.0.1:8791";',
+            "scripts/deploy.sh": 'root="${USERPROFILE}/app"; cache="$HOME/.cache"; api="http://192.0.2.15:8791"',
+            "dashboard/src/probe.ts": 'const copy = "cooking_heart"; const endpoint = "http://[::1]:8791";',
+            "src/relay_tests.rs": 'const FIXTURE: &str = "/Users/alice/demo";',
+        })
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_fixture_source_does_not_excuse_a_new_private_literal(self) -> None:
+        result = self.scan_checkout({
+            "src/relay_tests.rs": 'const BAD: &str = "/Users/probe-operator/hidden";',
+            "dashboard/src/probe.test.ts": 'const URL = "http://10.108.10.1:8791";',
+        })
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("src/relay_tests.rs:1: private-home", result.stderr)
+        self.assertIn("dashboard/src/probe.test.ts:1: private-network-default", result.stderr)
+
+    def test_explicit_and_index_symlinks_do_not_read_their_targets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            scripts_dir = Path(tmp) / "scripts"
-            scripts_dir.mkdir()
-            bad_script_paths = [
-                scripts_dir / "_defaults.sh",
-                scripts_dir / "deploy.sh",
-                scripts_dir / "ensure-agentdesk-cli.sh",
-                scripts_dir / "queue-stability-batch.sh",
-            ]
-            for path in bad_script_paths:
-                path.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
+            workspace = Path(tmp)
+            checkout = workspace / "repo"
+            private = workspace / "outside"
+            private.mkdir()
+            (private / "anything.txt").write_text("echo /Users/probe-operator/...", encoding="utf-8")
+            (checkout / "scripts").mkdir(parents=True)
+            (checkout / "skills").mkdir()
+            (checkout / "skills/SKILL.md").write_text("# Sample\n", encoding="utf-8")
+            try:
+                (checkout / "scripts/linked.sh").symlink_to(private / "anything.txt")
+                (checkout / "scripts/linked-dir").symlink_to(private, target_is_directory=True)
+            except OSError as err:
+                self.skipTest(f"symlinks unavailable: {err}")
+            subprocess.run(["git", "-C", str(checkout), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(checkout), "add", "."], check=True)
+            for paths in ([], [str(checkout / "scripts/linked-dir/anything.txt")],
+                          [str(checkout / "scripts/linked.sh")]):
+                result = subprocess.run([sys.executable, str(SCRIPT), "--root", str(checkout), *paths],
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("probe-operator", result.stderr)
 
-            policies_dir = Path(tmp) / "policies" / "lib"
-            policies_dir.mkdir(parents=True)
-            policy_path = policies_dir / "portable.js"
-            policy_path.write_text("const path = '/Users/itismyfield/.adk/release';\n", encoding="utf-8")
-
-            result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", tmp],
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
-
+    def test_private_path_is_reported_without_echoing_the_filename(self) -> None:
+        result = self.scan_checkout({"scripts/mac-mini-probe.sh": "exit 0\n"})
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("scripts/_defaults.sh", result.stderr)
-        self.assertIn("scripts/deploy.sh", result.stderr)
-        self.assertIn("scripts/ensure-agentdesk-cli.sh", result.stderr)
-        self.assertIn("scripts/queue-stability-batch.sh", result.stderr)
-        self.assertIn("policies/lib/portable.js", result.stderr)
+        self.assertIn("scripts/<redacted>:1: private-host", result.stderr)
+        self.assertNotIn("mac-mini-probe", result.stderr)
 
     def test_placeholder_home_literals_are_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -159,9 +187,9 @@ class PortablePathLintTests(unittest.TestCase):
             )
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("/Users/user-name", result.stderr)
-        self.assertIn("/Users/me.dev", result.stderr)
-        self.assertIn("/Users/example-prod", result.stderr)
+        for line in (1, 2, 3):
+            self.assertIn(f"bad.md:{line}: private-home", result.stderr)
+        self.assertNotIn("/Users/", result.stderr)
 
 
 if __name__ == "__main__":

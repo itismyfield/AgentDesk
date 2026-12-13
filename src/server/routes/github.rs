@@ -99,20 +99,6 @@ fn issue_kanban_sync_options(
     }
 }
 
-fn resolve_issue_repo(input: &str) -> Result<String, String> {
-    let repo = input.trim();
-    if repo.is_empty() {
-        return Err("repo is required".to_string());
-    }
-
-    match repo.to_ascii_uppercase().as_str() {
-        "ADK" => Ok("itismyfield/AgentDesk".to_string()),
-        "CH" => Ok("itismyfield/CookingHeart".to_string()),
-        _ if repo.contains('/') => Ok(repo.to_string()),
-        _ => Err("repo must be ADK, CH, or owner/repo".to_string()),
-    }
-}
-
 fn render_dependency_line(value: &IssueDependencyInput) -> Option<String> {
     match value {
         IssueDependencyInput::IssueNumber(issue_number) => {
@@ -290,7 +276,10 @@ pub async fn create_issue(
 
     if dry_run {
         let mut validation_warnings = Vec::new();
-        let repo = resolve_issue_repo(&body.repo)
+        let repo = state
+            .config
+            .github
+            .issue_repo(&body.repo)
             .map_err(|error| validation_warnings.push(error))
             .ok();
         if trim_non_empty(&body.title).is_none() {
@@ -344,7 +333,7 @@ pub async fn create_issue(
 
     let validated = (|| {
         Ok::<_, String>((
-            resolve_issue_repo(&body.repo)?,
+            state.config.github.issue_repo(&body.repo)?,
             trim_non_empty(&body.title).ok_or_else(|| "title is required".to_string())?,
             build_pmd_issue_body(&body)?,
             normalize_block_on_issue_numbers(&body)?,
@@ -585,7 +574,7 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         let cases: [(fn(&mut CreateIssueBody), &str); 5] = [
             (
                 |b| b.repo = "nope".into(),
-                "repo must be ADK, CH, or owner/repo",
+                "repo must be ADK, a registered alias, or owner/repo",
             ),
             (|b| b.title = " ".into(), "title is required"),
             (|b| b.background = String::new(), "background is required"),
@@ -785,9 +774,14 @@ pub async fn sync_repo(
             format!("gh fetch failed: {e}"),
         )
     })?;
-    let triaged = github::triage::triage_new_issues_pg(pool, &repo_id, &issues)
-        .await
-        .map_err(|error| database_error(format!("triage failed: {error}")))?;
+    let triaged = github::triage::triage_new_issues_pg(
+        pool,
+        &repo_id,
+        &issues,
+        state.config.github.agent_routes_for(&repo_id),
+    )
+    .await
+    .map_err(|error| database_error(format!("triage failed: {error}")))?;
     let sync_result = github::sync::sync_github_issues_for_repo_pg(pool, &repo_id, &issues)
         .await
         .map_err(|error| database_error(format!("sync failed: {error}")))?;

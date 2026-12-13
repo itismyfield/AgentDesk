@@ -144,7 +144,7 @@ mod tests {
             summary: "missing kanban docs".to_string(),
             workaround: Some("read source".to_string()),
             suggested_fix: Some("document the endpoint".to_string()),
-            repo_id: "itismyfield/AgentDesk".to_string(),
+            repo_id: Some("itismyfield/AgentDesk".to_string()),
             event_count: 3,
             first_seen_at: "2026-05-07 00:00:00+00".to_string(),
             last_seen_at: "2026-05-07 00:03:00+00".to_string(),

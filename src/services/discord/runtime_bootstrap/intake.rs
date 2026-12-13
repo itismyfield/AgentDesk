@@ -20,9 +20,6 @@ pub(super) fn run_bot_maybe_spawn_intake_worker(shared: &Arc<SharedData>, provid
             let intake_worker_provider = provider.as_str().to_string();
             // The intake_worker spawn runs concurrently with `cluster::bootstrap`
             // which is the writer of `SELF_INSTANCE_ID`. Resolving
-            // `target_instance_id` eagerly here would race and pick up the
-            // hostname+PID fallback (e.g. `itismyfieldui-Macmini-46662`)
-            // instead of the configured cluster id (e.g. `mac-mini-release`).
             // The leader hook (`intake_router_hook::try_route_intake`) resolves
             // the same function later, by which time bootstrap has populated
             // the OnceLock — the two ids must match or every claim misses.

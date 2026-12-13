@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 REL_PORT="${AGENTDESK_REL_PORT:-$ADK_DEFAULT_PORT}"
 API="http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}"
-REPO="${AQ_REPO:-itismyfield/AgentDesk}"
+REPO="${AQ_REPO:-}"
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 
@@ -25,7 +25,7 @@ PHASES=(
     ""  # Phase 3:
 )
 
-AGENT_ID="project-agentdesk"
+AGENT_ID="${AQ_ASSIGNEE_AGENT_ID:-}"
 
 api_get() {
     curl -sf "$API$1"
@@ -45,9 +45,11 @@ api_patch_json() {
 
 card_for_issue() {
     local issue="$1"
-    api_get "/api/kanban-cards" \
-        | jq -c --argjson issue "$issue" \
-            'first(.cards[]? | select((.github_issue_number // empty | tonumber) == $issue)) // empty'
+    api_get "/api/kanban-cards?repo_id=$REPO" \
+        | jq -c --arg repo "$REPO" --argjson issue "$issue" \
+            '[.cards[]? | select(((.repo_id // "") | ascii_downcase) == ($repo | ascii_downcase)
+              and (.github_issue_number // empty | tonumber) == $issue)]
+             | if length == 1 then .[0] else empty end'
 }
 
 sync_repo_cards() {
@@ -113,19 +115,6 @@ build_entries_json() {
             })'
 }
 
-# -- Pre-checks -------------------------------------------------------------
-if ! api_get "/api/health" >/dev/null 2>&1; then
-    log "x Release server not healthy - aborting"
-    exit 1
-fi
-
-ACTIVE_RUN=$(api_get "/api/queue/history?limit=20" \
-    | jq -r 'first(.runs[]? | select(.status == "active" or .status == "pending" or .status == "paused") | "\(.id) \(.status)") // ""')
-if [ -n "$ACTIVE_RUN" ]; then
-    log "> Active run exists ($ACTIVE_RUN) - skipping"
-    exit 0
-fi
-
 # -- Build issue list -------------------------------------------------------
 ALL_ISSUES=()
 for phase_issues in "${PHASES[@]}"; do
@@ -136,7 +125,34 @@ done
 
 if [ ${#ALL_ISSUES[@]} -eq 0 ]; then
     log "x No issues configured - edit PHASES array"
+    exit 0
+fi
+
+if ! [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && "${REPO#*/}" != "." && "${REPO#*/}" != ".." ]]; then
+    log "x Set AQ_REPO to the exact owner/repo"
     exit 1
+fi
+if ! [[ "$AGENT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    log "x Set AQ_ASSIGNEE_AGENT_ID to an explicitly selected agent ID"
+    exit 1
+fi
+for issue in "${ALL_ISSUES[@]}"; do
+    if ! [[ "$issue" =~ ^[1-9][0-9]*$ ]]; then
+        log "x Invalid issue number in PHASES"
+        exit 1
+    fi
+done
+
+if ! api_get "/api/health" >/dev/null 2>&1; then
+    log "x Release server not healthy - aborting"
+    exit 1
+fi
+
+ACTIVE_RUN=$(api_get "/api/queue/history?limit=20" \
+    | jq -r 'first(.runs[]? | select(.status == "active" or .status == "pending" or .status == "paused") | "\(.id) \(.status)") // ""')
+if [ -n "$ACTIVE_RUN" ]; then
+    log "> Active run exists ($ACTIVE_RUN) - skipping"
+    exit 0
 fi
 
 # -- Ensure cards are ready -------------------------------------------------

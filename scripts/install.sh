@@ -21,12 +21,13 @@ DEFAULT_INSTALL_DIR="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 INSTALL_DIR="${AGENTDESK_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 LAUNCHD_LABEL="${AGENTDESK_LAUNCHD_LABEL:-}"
 INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"
-CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-Developer ID Application: Wonchang Oh (A7LJY7HNGA)}"
+CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:--}"
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
 LEGACY_CONFIG_PATH="$INSTALL_DIR/agentdesk.yaml"
 INSTALL_SUPPORT_REF="4f85407f3197e0849f6ac748829a754d2438d50e"
 INSTALL_SUPPORT_HELPER_SHA256="e9fd618c9739c2065554bba1bb833e7b54e919d6064ce857e1ec241a005c1f45"
-INSTALL_SUPPORT_CONTRACT_SHA256="5614a02a53aec87093c029da9ac2db1489eadb12c93c3770ab4b55ba12f2e13a"
+INSTALL_SUPPORT_CONTRACT_SHA256="0ece2ddedf0ffd19ae2c0ade817ef25a4448d94701ff01e28887156bd7506741"
+INSTALL_SUPPORT_PINNED_CONTRACT_SHA256="5614a02a53aec87093c029da9ac2db1489eadb12c93c3770ab4b55ba12f2e13a"
 READINESS_TIMEOUT_SECONDS=60
 
 # Read defaults from defaults.json if available (single source of truth)
@@ -165,11 +166,25 @@ EOF
 }
 
 sign_binary_with_fallback() {
-  local target="$1"
-  local identity="${CODESIGN_IDENTITY:--}"
+  local target="$1" previous="${2:-}" identity="${CODESIGN_IDENTITY:--}"
+  local bundle_id="${AGENTDESK_BUNDLE_ID:-}" previous_details old_id old_signer
+
+  if [ -f "$previous" ]; then
+    [ -n "$bundle_id" ] || fail "Set AGENTDESK_BUNDLE_ID to the existing signing identifier before upgrading"
+    codesign -v "$previous" 2>/dev/null || fail "Cannot verify the installed binary's signing identity"
+    previous_details=$(codesign -dvv "$previous" 2>&1) || fail "Cannot read the installed binary's signing identity"
+    old_id=$(printf '%s\n' "$previous_details" | sed -n 's/^Identifier=//p')
+    old_signer=$(printf '%s\n' "$previous_details" | sed -n 's/^Authority=//p' | head -1)
+    [ "$old_id" = "$bundle_id" ] || fail "AGENTDESK_BUNDLE_ID does not match the installed binary"
+    [ -z "$old_signer" ] || [ "$old_signer" = "$identity" ] || fail "Set AGENTDESK_CODESIGN_IDENTITY to the installed signing identity"
+  else
+    bundle_id="${bundle_id:-org.agentdesk.cli}"
+  fi
+  [[ "$bundle_id" =~ ^[[:alnum:]][[:alnum:].-]*$ ]] || fail "Invalid AGENTDESK_BUNDLE_ID"
 
   if [ -n "$identity" ] && [ "$identity" != "-" ] && command -v security >/dev/null 2>&1; then
     if ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$identity"; then
+      [ ! -f "$previous" ] || fail "Configured upgrade signing identity not available"
       warn "Signing identity not found locally; falling back to ad-hoc signature"
       identity="-"
     fi
@@ -180,9 +195,9 @@ sign_binary_with_fallback() {
   fi
 
   if [ "$identity" = "-" ]; then
-    codesign -s "$identity" --identifier "com.itismyfield.agentdesk" --force "$target"
+    codesign -s "$identity" --identifier "$bundle_id" --force "$target"
   else
-    codesign -s "$identity" --options runtime --identifier "com.itismyfield.agentdesk" --force "$target"
+    codesign -s "$identity" --options runtime --identifier "$bundle_id" --force "$target"
   fi
 
   if ! codesign -v "$target" 2>/dev/null; then
@@ -207,12 +222,14 @@ verify_install_support() {
 import hashlib, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 try:
-    valid = all(hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
-                for name, digest in zip(("install_runtime_assets.py", "runtime-assets.txt"), sys.argv[2:]))
+    def digest(name):
+        return hashlib.sha256((root / name).read_bytes()).hexdigest()
+
+    valid = digest("install_runtime_assets.py") == sys.argv[2] and digest("runtime-assets.txt") in sys.argv[3:]
 except OSError:
     valid = False
 sys.exit(0 if valid else 1)
-' "$1" "$INSTALL_SUPPORT_HELPER_SHA256" "$INSTALL_SUPPORT_CONTRACT_SHA256"
+' "$1" "$INSTALL_SUPPORT_HELPER_SHA256" "$INSTALL_SUPPORT_CONTRACT_SHA256" "${@:2}"
 }
 
 prepare_install_support() {
@@ -232,7 +249,12 @@ prepare_install_support() {
         -o "$INSTALL_SUPPORT_DIR/$name" || fail "Cannot fetch installer support: $name"
     done
   fi
-  verify_install_support "$INSTALL_SUPPORT_DIR" || fail "Installer support checksum mismatch"
+  verify_install_support "$INSTALL_SUPPORT_DIR" "$INSTALL_SUPPORT_PINNED_CONTRACT_SHA256" ||
+    fail "Installer support checksum mismatch"
+  sed '/^scripts\/launchd-migrated\(\/.*\)\{0,1\}$/d' "$INSTALL_SUPPORT_DIR/runtime-assets.txt" \
+    > "$INSTALL_SUPPORT_DIR/runtime-assets.active"
+  mv "$INSTALL_SUPPORT_DIR/runtime-assets.active" "$INSTALL_SUPPORT_DIR/runtime-assets.txt"
+  verify_install_support "$INSTALL_SUPPORT_DIR" || fail "Installer asset contract checksum mismatch"
 }
 
 select_release_tag() {
@@ -381,7 +403,7 @@ install_runtime() {
   if [ -f "$source_record" ]; then
     witness=$(install_source_record read "$INSTALL_STAGE/agentdesk" "$source_record")
   fi
-  sign_binary_with_fallback "$INSTALL_STAGE/agentdesk"
+  sign_binary_with_fallback "$INSTALL_STAGE/agentdesk" "$target"
   if [ -n "$witness" ]; then
     install_source_record write "$INSTALL_STAGE/agentdesk" "$witness"
   fi

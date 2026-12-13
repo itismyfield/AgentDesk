@@ -3,7 +3,6 @@ routines
 skills
 prompts/agentdesk-runtime-guide.md
 prompts/tool-output-efficiency.md
-scripts/launchd-migrated
 scripts/_defaults.sh
 scripts/queue-stability-batch.sh
 scripts/install-windows-runtime-task.ps1

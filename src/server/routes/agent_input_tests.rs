@@ -619,7 +619,7 @@ mod desktop_handoff {
     const LOCAL: &str = "127.0.0.1:50000";
     const TAILNET: &str = "100.71.169.11:50000";
     const BEARER: &str = "Bearer desktop-handoff-fixture";
-    const SERVING: &str = "http://100.71.169.10:8791";
+    const SERVING: &str = "http://100.64.0.11:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
 import base64, json, sys, time
 from pathlib import Path
@@ -801,7 +801,7 @@ print(json.dumps({"ok": True}))
                 .unwrap()
                 .to_owned();
             let id = url
-                .strip_prefix("http://100.71.169.10:8791/handoff/")
+                .strip_prefix("http://100.64.0.11:8791/handoff/")
                 .unwrap()
                 .to_owned();
             assert_eq!(id.len(), 22);

@@ -54,19 +54,12 @@ if [[ "$(uname)" == "Darwin" \
 fi
 
 # ENV (operator-overridable; defaults preserve current behavior):
-#   AGENTDESK_BUNDLE_ID         codesign --identifier value (default: com.itismyfield.agentdesk)
 #   AGENTDESK_DCSERVER_LABEL    release launchd plist Label / file basename.
 #                               Read by the Rust dcserver as well — use this to keep
 #                               launchd label and plist filename in sync across both sides.
 #                               (default: com.agentdesk.release)
 #   AGENTDESK_PLIST_REL         Deprecated alias for AGENTDESK_DCSERVER_LABEL; honored as
 #                               fallback when AGENTDESK_DCSERVER_LABEL is unset.
-#   OBSIDIAN_VAULT_ROOT         Obsidian vault root used for agent prompt staging
-#                               (default: $HOME/ObsidianVault; full source path is
-#                               $OBSIDIAN_VAULT_ROOT/RemoteVault/adk-config/agents)
-#   AGENTDESK_OBSIDIAN_AGENTS_SRC
-#                               Full override for the agent prompt source directory.
-#                               Takes precedence over OBSIDIAN_VAULT_ROOT when set.
 # Additional AGENTDESK_* env vars (codesign, lock, peers, freshness, …) are
 # defined inline below — search for "${AGENTDESK_" to enumerate them.
 # Source safety overrides:
@@ -169,7 +162,7 @@ POST_DEPLOY_SMOKE_CODEX_TURNS_CELL="${AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL:-co
 # The Rust dcserver reads AGENTDESK_DCSERVER_LABEL for the plist Label; honor it first
 # so launchd Label and plist filename never diverge when the operator overrides one side.
 PLIST_REL="${AGENTDESK_DCSERVER_LABEL:-${AGENTDESK_PLIST_REL:-com.agentdesk.release}}"
-BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-com.itismyfield.agentdesk}"
+BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-}"
 REL_LAUNCHD_ENV_FILE="$ADK_REL/config/launchd.env"
 REPO="${AGENTDESK_REPO_DIR:-}"
 if [ -z "$REPO" ]; then
@@ -191,7 +184,7 @@ DEPLOY_HEALTH_DELAY_SECS="${AGENTDESK_DEPLOY_HEALTH_DELAY_SECS:-2}"
 DEPLOY_LOCK_FILE="${AGENTDESK_DEPLOY_LOCK_FILE:-$ADK_REL/runtime/deploy-release.lock}"
 DEPLOY_LOCK_TIMEOUT_SECS="$(python3 "$SCRIPT_DIR/build_token.py" --validate-deploy-lock-timeout "${AGENTDESK_DEPLOY_LOCK_TIMEOUT_SECS:-1800}")"
 DEPLOY_MKDIR_LOCK_DIR=""
-CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-Developer ID Application: Wonchang Oh (A7LJY7HNGA)}"
+CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
 ALLOW_ADHOC_RELEASE_SIGN="${AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN:-0}"
 CODESIGN_KEYCHAIN_OP_REF="${AGENTDESK_CODESIGN_KEYCHAIN_OP_REF:-}"
 CODESIGN_KEYCHAIN_NAME="${AGENTDESK_CODESIGN_KEYCHAIN_NAME:-$HOME/Library/Keychains/login.keychain-db}"
@@ -201,7 +194,6 @@ STAGED_BINARY=""
 SOURCE_RECORD=""
 CENSUS_DOWNLOAD_DIR=""
 POLICIES_STAGED=""
-LAUNCHD_MIGRATED_STAGED=""
 RELEASE_ROOT_SCRIPTS_STAGED=""
 PG_TUNNEL_PREFLIGHT_PID=""
 PG_TUNNEL_PREFLIGHT_CONNINFO_DIR=""
@@ -238,7 +230,6 @@ elif [ -n "$DEPLOY_TARGET_SHA" ] && [ -n "${AGENTDESK_DEPLOY_BINARY:-}" ]; then
     exit 2
 fi
 # #4348 Defect 3: bound the peer SSH connection phase so an unreachable mDNS
-# alias (e.g. mac-book.local not resolving) fails fast instead of hanging the
 # whole cluster deploy. Only the connect is bounded; a reachable peer's long
 # remote build is unaffected.
 DEPLOY_SSH_CONNECT_TIMEOUT="${AGENTDESK_DEPLOY_SSH_CONNECT_TIMEOUT:-10}"
@@ -331,6 +322,39 @@ _unlock_codesign_keychain_if_configured() {
     fi
 }
 
+_check_release_signing_identifier() {
+    local installed="$1" details installed_id installed_signer
+    BUNDLE_ID="${AGENTDESK_BUNDLE_ID:-}"
+    CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
+    if [ -f "$installed" ]; then
+        if [ -z "$BUNDLE_ID" ]; then
+            echo "✗ Set AGENTDESK_BUNDLE_ID to the existing signing identifier before upgrading" >&2
+            return 1
+        fi
+        if ! codesign -v "$installed" 2>/dev/null || ! details=$(codesign -dvv "$installed" 2>&1); then
+            echo "✗ Cannot verify the installed binary's signing identity" >&2
+            return 1
+        fi
+        installed_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+        installed_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+        if [ "$BUNDLE_ID" != "$installed_id" ]; then
+            echo "✗ AGENTDESK_BUNDLE_ID does not match the installed binary" >&2
+            return 1
+        fi
+        if [ -n "$installed_signer" ] && [ "$CODESIGN_IDENTITY" != "$installed_signer" ]; then
+            echo "✗ Set AGENTDESK_CODESIGN_IDENTITY to the installed signing identity" >&2
+            return 1
+        fi
+        [ -z "$installed_signer" ] || ALLOW_ADHOC_RELEASE_SIGN=0
+    else
+        BUNDLE_ID="${BUNDLE_ID:-org.agentdesk.cli}"
+    fi
+    if ! [[ "$BUNDLE_ID" =~ ^[[:alnum:]][[:alnum:].-]*$ ]]; then
+        echo "✗ Invalid AGENTDESK_BUNDLE_ID" >&2
+        return 1
+    fi
+}
+
 sign_binary_with_fallback() {
     local target="$1"
     local identity="${CODESIGN_IDENTITY:--}"
@@ -378,7 +402,7 @@ sign_binary_with_fallback() {
             current_authority=$(printf '%s\n' "$signature_details" | grep "^Authority=" | head -1 || true)
             current_identifier=$(printf '%s\n' "$signature_details" | grep "^Identifier=" | head -1 || true)
             identifier_matches=0
-            if [ -n "$current_identifier" ] && printf '%s\n' "$current_identifier" | grep -qF "=$BUNDLE_ID" 2>/dev/null; then
+            if [ -n "$current_identifier" ] && printf '%s\n' "$current_identifier" | grep -qxF "Identifier=$BUNDLE_ID" 2>/dev/null; then
                 identifier_matches=1
             fi
             if printf '%s\n' "$current_authority" | grep -qF "$identity" 2>/dev/null && [ "$identifier_matches" = "1" ]; then
@@ -427,7 +451,6 @@ _staged_deploy_binary_path() {
 }
 
 # #4727: pure-shell fallback for `server.port` when python3 lacks PyYAML.
-# Non-interactive SSH (peer/mac-mini deploy) may resolve a system python3 without
 # PyYAML on PATH even though the interactive shell's homebrew python3 has it.
 # Parses the simple top-level `server:` mapping agentdesk.yaml uses:
 #   server:
@@ -530,7 +553,7 @@ _notify_channel() {
     [ -n "$REPORT_CHANNEL_ID" ] || return 0
 
     local payload
-    payload=$(printf '%s' "$content" | jq -Rs --arg source "project-agentdesk" --arg target "channel:$REPORT_CHANNEL_ID" '{target:$target, content: ., source:$source, bot:"notify"}')
+    payload=$(printf '%s' "$content" | jq -Rs --arg source "${AGENTDESK_DEPLOY_REPORT_SOURCE:-release-deploy}" --arg target "channel:$REPORT_CHANNEL_ID" '{target:$target, content: ., source:$source, bot:"notify"}')
 
     local rel_port
     rel_port="${REL_PORT:-$(_resolve_release_server_port)}"
@@ -1674,9 +1697,6 @@ _cleanup_on_exit() {
     if [ -n "${POLICIES_STAGED:-}" ] && [ -d "$POLICIES_STAGED" ]; then
         rm -rf "$POLICIES_STAGED" 2>/dev/null || true
     fi
-    if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
-        rm -rf "$LAUNCHD_MIGRATED_STAGED" 2>/dev/null || true
-    fi
     if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
         rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED" 2>/dev/null || true
     fi
@@ -1765,8 +1785,7 @@ _deploy_peer_env_prelude() {
         AGENTDESK_BUNDLE_ID \
         AGENTDESK_DCSERVER_LABEL \
         AGENTDESK_PLIST_REL \
-        OBSIDIAN_VAULT_ROOT \
-        AGENTDESK_OBSIDIAN_AGENTS_SRC
+        AGENTDESK_DEPLOY_REPORT_SOURCE
     do
         value="${!name:-}"
         [ -n "$value" ] || continue
@@ -2127,7 +2146,7 @@ _deploy_to_all_peers() {
         echo "▸ --all-nodes set but no peers resolved; skipping cluster deploy."
         echo "  configure peers via:"
         echo "    - $DEPLOY_PEERS_FILE  (one SSH alias per line, '#' comments allowed)"
-        echo "    - AGENTDESK_DEPLOY_PEERS=mac-book,other-node  (comma-separated env)"
+        echo "    - AGENTDESK_DEPLOY_PEERS=worker-a,worker-b  (comma-separated env)"
         echo "    - --peer <ssh-alias>  (repeatable flag)"
         return 0
     fi
@@ -2425,10 +2444,10 @@ export AGENTDESK_DEPLOY_ALL_NODES=$(printf '%q' "${DEPLOY_ALL_NODES:-0}")
 export AGENTDESK_DEPLOY_PEERS=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS:-}")
 export AGENTDESK_DEPLOY_PEERS_FILE=$(printf '%q' "${AGENTDESK_DEPLOY_PEERS_FILE:-}")
 export AGENTDESK_DEPLOY_PEER_INVOCATION=$(printf '%q' "${AGENTDESK_DEPLOY_PEER_INVOCATION:-0}")
-export AGENTDESK_BUNDLE_ID=$(printf '%q' "$BUNDLE_ID")
+export AGENTDESK_BUNDLE_ID=$(printf '%q' "${AGENTDESK_BUNDLE_ID:-}")
 export AGENTDESK_DCSERVER_LABEL=$(printf '%q' "$PLIST_REL")
 export AGENTDESK_PLIST_REL=$(printf '%q' "${AGENTDESK_PLIST_REL:-}")
-export OBSIDIAN_VAULT_ROOT=$(printf '%q' "${OBSIDIAN_VAULT_ROOT:-}")
+export AGENTDESK_DEPLOY_REPORT_SOURCE=$(printf '%q' "${AGENTDESK_DEPLOY_REPORT_SOURCE:-}")
 export AGENTDESK_OBSIDIAN_AGENTS_SRC=$(printf '%q' "${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}")
 unset AGENTDESK_DEPLOY_LOCK_HELD
 cd $(printf '%q' "$REPO")
@@ -2667,12 +2686,8 @@ fi
 
 # Stage agent prompt files atomically (source-of-truth: Obsidian vault, private).
 # See docs/source-of-truth.md.
-OBSIDIAN_DEFAULT_VAULT_ROOT="$HOME/ObsidianVault"
-if [ -d "$ADK_REL/ObsidianVault" ]; then
-    OBSIDIAN_DEFAULT_VAULT_ROOT="$ADK_REL/ObsidianVault"
-fi
-OBSIDIAN_AGENTS_SRC="${AGENTDESK_OBSIDIAN_AGENTS_SRC:-${OBSIDIAN_VAULT_ROOT:-$OBSIDIAN_DEFAULT_VAULT_ROOT}/RemoteVault/adk-config/agents}"
-if [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
+OBSIDIAN_AGENTS_SRC="${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}"
+if [ -n "$OBSIDIAN_AGENTS_SRC" ] && [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
     echo "▸ Staging agent prompts from Obsidian vault..."
     PROMPTS_STAGED="$ADK_REL/config/agents.new"
     rm -rf "$PROMPTS_STAGED"
@@ -2692,10 +2707,10 @@ if [ -d "$OBSIDIAN_AGENTS_SRC" ]; then
     fi
 else
     if [ -n "${AGENTDESK_OBSIDIAN_AGENTS_SRC:-}" ]; then
-        echo "⚠ Optional connector obsidian_agent_prompts invalid: $OBSIDIAN_AGENTS_SRC"
+        echo "⚠ Optional connector obsidian_agent_prompts has an invalid configured source"
         echo "  state=missing_path reason=missing_path; core release deploy will continue."
     else
-        echo "ℹ Optional connector obsidian_agent_prompts skipped: $OBSIDIAN_AGENTS_SRC"
+        echo "ℹ Optional connector obsidian_agent_prompts skipped"
         echo "  state=missing_config reason=missing_config; core release deploy will continue."
     fi
     echo "  Existing $ADK_REL/config/agents/ will be retained."
@@ -2719,19 +2734,6 @@ rsync -a --delete "$REPO/policies/" "$POLICIES_STAGED/"
 # Stage routine scripts before stopping release when the checkout supplies tracked files.
 . "$SCRIPT_DIR/lib/deploy_routines.sh"
 ROUTINES_STAGED="$(_stage_release_routines "$REPO" "$ADK_REL")"
-
-# Stage launchd-migrated shell entrypoints before stopping release so routines
-# can invoke the same release-owned path on whichever node holds leadership.
-if [ -d "$REPO/scripts/launchd-migrated" ]; then
-    echo "▸ Staging launchd-migrated entrypoints..."
-    LAUNCHD_MIGRATED_STAGED="$ADK_REL/scripts/launchd-migrated.new"
-    rm -rf "$LAUNCHD_MIGRATED_STAGED"
-    mkdir -p "$LAUNCHD_MIGRATED_STAGED"
-    rsync -a --delete "$REPO/scripts/launchd-migrated/" "$LAUNCHD_MIGRATED_STAGED/"
-else
-    echo "⚠ Launchd-migrated entrypoint source missing: $REPO/scripts/launchd-migrated"
-    echo "  Skipping launchd-migrated entrypoint staging — existing $ADK_REL/scripts/launchd-migrated/ will be retained."
-fi
 
 # Stage release-owned root shell entrypoints referenced by bundled migrated
 # routines. queue-stability-batch.sh sources _defaults.sh from the same
@@ -2876,6 +2878,7 @@ if [ "${PEER_BINARY_ACCEPTED:-0}" = 1 ]; then
 elif [ -n "$SOURCE_RECORD" ]; then
     STAGED_SOURCE_ID="$(python3 "$SCRIPT_DIR/release_source.py" inspect "$SOURCE_RECORD" "$STAGED_BINARY")"
 fi
+_check_release_signing_identifier "$ADK_REL/bin/agentdesk"
 sign_binary_with_fallback "$STAGED_BINARY"
 if [ -n "$STAGED_SOURCE_ID" ]; then
     python3 "$SCRIPT_DIR/release_source.py" seal "$STAGED_BINARY" \
@@ -3704,15 +3707,6 @@ if [ -n "${ROUTINES_STAGED:-}" ] && [ -d "$ROUTINES_STAGED" ]; then
     mv "$ROUTINES_STAGED" "$ADK_REL/routines"
     ROUTINES_STAGED=""
     rm -rf "$ADK_REL/routines.old"
-fi
-
-if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
-    mkdir -p "$ADK_REL/scripts"
-    rm -rf "$ADK_REL/scripts/launchd-migrated.old"
-    [ -d "$ADK_REL/scripts/launchd-migrated" ] && mv "$ADK_REL/scripts/launchd-migrated" "$ADK_REL/scripts/launchd-migrated.old"
-    mv "$LAUNCHD_MIGRATED_STAGED" "$ADK_REL/scripts/launchd-migrated"
-    LAUNCHD_MIGRATED_STAGED=""
-    rm -rf "$ADK_REL/scripts/launchd-migrated.old"
 fi
 
 if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then

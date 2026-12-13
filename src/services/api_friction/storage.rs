@@ -4,8 +4,6 @@ use super::core::ApiFrictionRecordContext;
 use super::markers::ApiFrictionReport;
 use super::memory_sync::{EventMemoryDraft, build_memento_request};
 
-pub(super) const DEFAULT_API_FRICTION_REPO: &str = "itismyfield/AgentDesk";
-
 #[derive(Clone, Debug, Default)]
 pub(super) struct SourceContext {
     pub(super) card_id: Option<String>,
@@ -28,7 +26,7 @@ struct PreparedEventRow {
     keywords_json_value: serde_json::Value,
     payload_json_value: serde_json::Value,
     card_id: Option<String>,
-    repo_id: String,
+    repo_id: Option<String>,
     github_issue_number_pg: Option<i32>,
     task_summary: Option<String>,
     agent_id: Option<String>,
@@ -152,10 +150,6 @@ fn prepare_event_rows(
                 .map_err(|err| format!("serialize api_friction payload: {err}"))?;
             let keywords_json_value = serde_json::to_value(&report.keywords)
                 .map_err(|err| format!("serialize api_friction keywords: {err}"))?;
-            let repo_id = source_context
-                .repo_id
-                .clone()
-                .unwrap_or_else(|| DEFAULT_API_FRICTION_REPO.to_string());
             let memory_draft = EventMemoryDraft {
                 event_id: event_id.clone(),
                 request: build_memento_request(
@@ -178,7 +172,7 @@ fn prepare_event_rows(
                 keywords_json_value,
                 payload_json_value,
                 card_id: source_context.card_id.clone(),
-                repo_id,
+                repo_id: source_context.repo_id.clone(),
                 github_issue_number_pg: source_context
                     .issue_number
                     .and_then(|value| i32::try_from(value).ok()),
@@ -229,7 +223,7 @@ async fn persist_event_rows_pg(
         .bind(context.provider)
         .bind(context.dispatch_id)
         .bind(row.card_id.as_deref())
-        .bind(&row.repo_id)
+        .bind(row.repo_id.as_deref())
         .bind(row.github_issue_number_pg)
         .bind(row.task_summary.as_deref())
         .bind(row.agent_id.as_deref())

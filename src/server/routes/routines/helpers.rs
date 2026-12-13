@@ -18,7 +18,6 @@ use crate::services::routines::{
 use crate::utils::api::clamp_api_limit;
 
 use super::super::AppState;
-use super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
 use super::responses::store_error;
 
 pub(super) fn ensure_routine_runtime_runnable(
@@ -56,33 +55,40 @@ pub(super) async fn load_run_now_scripts(dirs: &[PathBuf]) -> AppResult<RoutineS
     })
 }
 
-pub(super) async fn migrated_launchd_metadata_for_state(
+pub(super) async fn validate_migrated_launchd_for_state(
     state: &AppState,
     script_ref: &str,
-) -> AppResult<Option<Value>> {
+    checkpoint: Option<&Value>,
+) -> AppResult<()> {
     if !is_migrated_launchd_script_ref(script_ref) {
-        return Ok(None);
+        return Ok(());
     }
     let loader = load_run_now_scripts(&state.config.routines.script_dirs()).await?;
-    migrated_launchd_metadata(&loader, script_ref)
+    validate_migrated_launchd(&loader, script_ref, checkpoint)
 }
 
-pub(super) fn migrated_launchd_metadata(
+pub(super) fn validate_migrated_launchd(
     loader: &RoutineScriptLoader,
     script_ref: &str,
-) -> AppResult<Option<Value>> {
+    checkpoint: Option<&Value>,
+) -> AppResult<()> {
     if !is_migrated_launchd_script_ref(script_ref) {
-        return Ok(None);
+        return Ok(());
     }
-    loader
+    let script = loader
         .get_script(script_ref)
         .map_err(store_error)?
-        .map(|script| Some(script.metadata))
         .ok_or_else(|| {
             AppError::conflict(format!(
                 "migrated routine {script_ref} is invalid: routine script not loaded"
             ))
-        })
+        })?;
+    crate::services::routines::validate_migrated_launchd_activation(
+        script_ref,
+        checkpoint,
+        Some(&script.metadata),
+        script.root(),
+    )
 }
 
 fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
@@ -143,9 +149,7 @@ pub(super) fn fallback_name(script_ref: &str) -> String {
 }
 
 pub(super) fn initial_attach_status(script_ref: &str) -> &'static str {
-    if script_ref != PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF
-        && is_migrated_launchd_script_ref(script_ref)
-    {
+    if is_migrated_launchd_script_ref(script_ref) {
         "paused"
     } else {
         "enabled"
@@ -231,8 +235,10 @@ pub(super) async fn validate_agent_id_request(
 
 #[cfg(test)]
 mod tests {
-    use super::super::PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF;
-    use super::{initial_attach_status, normalize_routine_run_limit};
+    use super::{
+        RoutineScriptLoader, initial_attach_status, normalize_routine_run_limit,
+        validate_migrated_launchd,
+    };
 
     #[test]
     fn routine_run_limit_has_explicit_default_and_bounds() {
@@ -248,14 +254,42 @@ mod tests {
     }
 
     #[test]
+    fn migrated_attach_resume_validation_uses_the_selected_operator_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("default");
+        let selected = temp.path().join("operator");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir_all(selected.join("migrated-launchd")).unwrap();
+        let script = selected.join("migrated-launchd/weekly.js");
+        std::fs::write(
+            &script,
+            r#"agentdesk.routines.register({
+            name: "Operator maintenance",
+            metadata: { portable: { entrypoint: "maintenance.sh" } },
+            tick: () => ({ action: "complete", result: true })
+        });"#,
+        )
+        .unwrap();
+        std::fs::write(base.join("maintenance.sh"), "").unwrap();
+
+        let loader = RoutineScriptLoader::new().unwrap();
+        let reference = loader.load_script(&selected, &script).unwrap();
+        let error = validate_migrated_launchd(&loader, &reference, None).unwrap_err();
+        assert_eq!(error.status(), axum::http::StatusCode::CONFLICT);
+        std::fs::write(selected.join("maintenance.sh"), "").unwrap();
+        validate_migrated_launchd(&loader, &reference, None).unwrap();
+        assert_eq!(initial_attach_status(&reference), "paused");
+    }
+
+    #[test]
     fn migrated_launchd_attach_defaults_to_paused() {
         assert_eq!(
             initial_attach_status("migrated-launchd/memory-merge.js"),
             "paused"
         );
         assert_eq!(
-            initial_attach_status(PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF),
-            "enabled"
+            initial_attach_status("migrated-launchd/queue-stability-batch.js"),
+            "paused"
         );
         assert_eq!(
             initial_attach_status("monitoring/automation-candidate-detector.js"),

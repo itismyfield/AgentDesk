@@ -59,7 +59,7 @@ pub use config_path::resolved_config_path;
 pub use database_values::DatabaseConfig;
 pub use disk_write::render_config_for_path;
 pub use disk_write::save_to_path;
-pub use github_settings::GitHubConfig;
+pub use github_settings::{GitHubAgentRoute, GitHubConfig};
 pub use kanban_review::{KanbanConfig, ReviewConfig};
 pub use mcp_values::{McpServerAuthConfig, McpServerAuthType, McpServerConfig};
 pub use onboarding::OnboardingConfig;
@@ -311,13 +311,13 @@ semaphores:
             r#"
 enabled: true
 nodes:
-  mac-mini-release:
+  worker-a-release:
     max_concurrent_dispatches: 4
-    trusted_forward_origin: "http://mac-mini.tailnet.example:8791"
+    trusted_forward_origin: "http://worker-a.example:8791"
     allow_private_forwarding: true
     allow_insecure_http_forwarding: true
 blackout_windows:
-  mac-mini-release:
+  worker-a-release:
     - start: "23:00"
       end: "23:30"
       reason: maintenance
@@ -328,17 +328,17 @@ dispatch_routing:
         .expect("cluster node config parses");
 
         assert_eq!(
-            config.nodes["mac-mini-release"].max_concurrent_dispatches,
+            config.nodes["worker-a-release"].max_concurrent_dispatches,
             Some(4)
         );
         assert_eq!(
-            config.nodes["mac-mini-release"]
+            config.nodes["worker-a-release"]
                 .trusted_forward_origin
                 .as_deref(),
-            Some("http://mac-mini.tailnet.example:8791")
+            Some("http://worker-a.example:8791")
         );
-        assert!(config.nodes["mac-mini-release"].allow_private_forwarding);
-        assert!(config.nodes["mac-mini-release"].allow_insecure_http_forwarding);
+        assert!(config.nodes["worker-a-release"].allow_private_forwarding);
+        assert!(config.nodes["worker-a-release"].allow_insecure_http_forwarding);
         let defaults: ClusterConfig = serde_yaml::from_str(
             "nodes:\n  worker-default:\n    trusted_forward_origin: https://worker.example:8791\n",
         )
@@ -346,7 +346,7 @@ dispatch_routing:
         assert!(!defaults.nodes["worker-default"].allow_private_forwarding);
         assert!(!defaults.nodes["worker-default"].allow_insecure_http_forwarding);
         assert_eq!(
-            config.blackout_windows["mac-mini-release"][0]
+            config.blackout_windows["worker-a-release"][0]
                 .reason
                 .as_deref(),
             Some("maintenance")
@@ -760,7 +760,7 @@ mod routine_config_unit_tests {
     fn routine_script_dirs_preserve_default_then_operator_order() {
         let config = RoutinesConfig {
             additional_dirs: vec![
-                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Users/user/routines"),
                 PathBuf::from("./routines"),
                 PathBuf::from("/Volumes/ops/agentdesk-routines"),
             ],
@@ -771,7 +771,7 @@ mod routine_config_unit_tests {
             config.script_dirs(),
             vec![
                 PathBuf::from("./routines"),
-                PathBuf::from("/Users/kunkun/routines"),
+                PathBuf::from("/Users/user/routines"),
                 PathBuf::from("/Volumes/ops/agentdesk-routines")
             ]
         );

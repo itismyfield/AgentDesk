@@ -263,7 +263,7 @@ function koreanSetupSteps({ id, reason, env_var: env, source }: ConnectorSetupIn
   if (reason === "home_unavailable") return [`${env}를 이미 있는 폴더로 지정하세요.`];
   if (reason === "missing_path" && source) return [`지정한 폴더를 만드세요: ${source}`, `${env}를 지우거나 이미 있는 폴더로 바꾸세요.`];
   if (reason === "missing_skill_files" && source) return [`${source} 아래에 SKILL.md가 든 스킬 폴더를 하나 이상 넣으세요.`];
-  if (reason === "missing_config" && id === "obsidian_agent_prompts") return [`${env}를 이미 있는 프롬프트 폴더로 지정하세요. 시작용 폴더가 필요하면 ${OBSIDIAN_STUBS}를 실행하세요.`];
+  if (reason === "missing_config" && id === "obsidian_agent_prompts") return [`${env}를 이미 있는 프롬프트 폴더로 지정하세요. 시작용 폴더가 필요하면 ${OBSIDIAN_STUBS}를 실행한 뒤 생성된 경로를 지정하세요.`];
   if (reason === "missing_config" && id === "obsidian_skill_root") return [`${env}를 <스킬>/SKILL.md가 하나 이상 든 폴더로 지정하세요. 실제 스킬을 동기화하기 전이라면 ${OBSIDIAN_STUBS}를 실행하세요.`];
   return null;
 }

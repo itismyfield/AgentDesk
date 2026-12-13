@@ -1385,34 +1385,16 @@ struct MachineRow {
 }
 
 fn classify_machine_label(node: &Value) -> String {
-    let labels = node
-        .get("labels")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for label in &labels {
-        if let Some(text) = label.as_str() {
-            let lower = text.to_ascii_lowercase();
-            if lower.contains("mac-mini") || lower.contains("mac_mini") {
-                return "mac-mini".to_string();
-            }
-            if lower.contains("mac-book") || lower.contains("macbook") {
-                return "mac-book".to_string();
-            }
-        }
-    }
-    if let Some(host) = node.get("hostname").and_then(Value::as_str) {
-        let lower = host.to_ascii_lowercase();
-        if lower.contains("mac-mini") || lower.contains("macmini") {
-            return "mac-mini".to_string();
-        }
-        if lower.contains("mac-book") || lower.contains("macbook") {
-            return "mac-book".to_string();
-        }
-        return host.to_string();
-    }
-    node.get("instance_id")
-        .and_then(Value::as_str)
+    node["labels"]
+        .as_array()
+        .and_then(|labels| {
+            labels
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|s| !s.is_empty())
+        })
+        .or_else(|| node["hostname"].as_str().filter(|s| !s.is_empty()))
+        .or_else(|| node["instance_id"].as_str())
         .unwrap_or("unknown")
         .to_string()
 }
@@ -1484,173 +1466,86 @@ fn diff_marker(left: &str, right: &str) -> &'static str {
 }
 
 fn render_machine_compare_table(rows: &[MachineRow]) -> String {
-    // Build a transposed table: each row is a metric, columns are machines.
-    // Always present at least two slots (mac-mini left, mac-book right) even
-    // if one side has no live heartbeat, so the diff column stays meaningful.
-    let mut left = rows
-        .iter()
-        .find(|row| row.label == "mac-mini")
-        .cloned()
-        .unwrap_or_else(|| MachineRow {
-            label: "mac-mini".to_string(),
-            hostname: "-".to_string(),
-            instance_id: "(no heartbeat)".to_string(),
-            role: "-".to_string(),
-            status: "offline".to_string(),
-            pid: "-".to_string(),
-            version: "-".to_string(),
-            started_at: None,
-            last_heartbeat_at: None,
-            active_dispatches: 0,
-        });
-    let mut right = rows
-        .iter()
-        .find(|row| row.label == "mac-book")
-        .cloned()
-        .unwrap_or_else(|| MachineRow {
-            label: "mac-book".to_string(),
-            hostname: "-".to_string(),
-            instance_id: "(no heartbeat)".to_string(),
-            role: "-".to_string(),
-            status: "offline".to_string(),
-            pid: "-".to_string(),
-            version: "-".to_string(),
-            started_at: None,
-            last_heartbeat_at: None,
-            active_dispatches: 0,
-        });
-    // Normalise empty markers for clarity.
-    if left.hostname.is_empty() {
-        left.hostname = "-".to_string();
+    if rows.is_empty() {
+        return "No worker_node rows registered.\n".to_owned();
     }
-    if right.hostname.is_empty() {
-        right.hostname = "-".to_string();
-    }
-
-    let left_started = left.started_at.clone().unwrap_or_else(|| "-".to_string());
-    let right_started = right.started_at.clone().unwrap_or_else(|| "-".to_string());
-    let left_started_age = iso_age(left.started_at.as_deref());
-    let right_started_age = iso_age(right.started_at.as_deref());
-    let left_hb_age = iso_age(left.last_heartbeat_at.as_deref());
-    let right_hb_age = iso_age(right.last_heartbeat_at.as_deref());
-
-    let metric_rows: Vec<[String; 4]> = vec![
-        [
-            "hostname".to_string(),
-            left.hostname.clone(),
-            right.hostname.clone(),
-            diff_marker(&left.hostname, &right.hostname).to_string(),
-        ],
-        [
-            "instance_id".to_string(),
-            left.instance_id.clone(),
-            right.instance_id.clone(),
-            diff_marker(&left.instance_id, &right.instance_id).to_string(),
-        ],
-        [
-            "role".to_string(),
-            left.role.clone(),
-            right.role.clone(),
-            diff_marker(&left.role, &right.role).to_string(),
-        ],
-        [
-            "status".to_string(),
-            left.status.clone(),
-            right.status.clone(),
-            diff_marker(&left.status, &right.status).to_string(),
-        ],
-        [
-            "pid".to_string(),
-            left.pid.clone(),
-            right.pid.clone(),
-            String::new(),
-        ],
-        [
-            "version".to_string(),
-            left.version.clone(),
-            right.version.clone(),
-            diff_marker(&left.version, &right.version).to_string(),
-        ],
-        [
-            "started_at".to_string(),
-            format!("{left_started} ({left_started_age})"),
-            format!("{right_started} ({right_started_age})"),
-            String::new(),
-        ],
-        [
-            "heartbeat_age".to_string(),
-            left_hb_age,
-            right_hb_age,
-            String::new(),
-        ],
-        [
-            "active_dispatch".to_string(),
-            left.active_dispatches.to_string(),
-            right.active_dispatches.to_string(),
-            String::new(),
-        ],
+    let metrics = [
+        ("hostname", true),
+        ("instance_id", true),
+        ("role", true),
+        ("status", true),
+        ("pid", false),
+        ("version", true),
+        ("started_at", false),
+        ("heartbeat_age", false),
+        ("active_dispatch", false),
     ];
-
-    let metric_w = metric_rows
+    let columns = rows
         .iter()
-        .map(|row| row[0].chars().count())
-        .max()
-        .unwrap_or(8)
-        .max(10);
-    let left_w = metric_rows
+        .map(|row| {
+            [
+                if row.hostname.is_empty() {
+                    "-".to_owned()
+                } else {
+                    row.hostname.clone()
+                },
+                row.instance_id.clone(),
+                row.role.clone(),
+                row.status.clone(),
+                row.pid.clone(),
+                row.version.clone(),
+                format!(
+                    "{} ({})",
+                    row.started_at.as_deref().unwrap_or("-"),
+                    iso_age(row.started_at.as_deref())
+                ),
+                iso_age(row.last_heartbeat_at.as_deref()),
+                row.active_dispatches.to_string(),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let widths = rows
         .iter()
-        .map(|row| row[1].chars().count())
-        .max()
-        .unwrap_or(8)
-        .clamp(10, 80);
-    let right_w = metric_rows
+        .zip(&columns)
+        .map(|(row, values)| {
+            values
+                .iter()
+                .map(|value| value.chars().count())
+                .chain([row.label.chars().count()])
+                .max()
+                .unwrap_or(10)
+                .clamp(10, 80)
+        })
+        .collect::<Vec<_>>();
+    let metric_w = metrics
         .iter()
-        .map(|row| row[2].chars().count())
+        .map(|(name, _)| name.len())
         .max()
-        .unwrap_or(8)
-        .clamp(10, 80);
-
-    let mut out = String::new();
-    out.push_str(&format!(
-        "{}  {}  {}  diff\n",
-        pad_to("metric", metric_w),
-        pad_to("mac-mini", left_w),
-        pad_to("mac-book", right_w),
-    ));
-    out.push_str(&format!(
-        "{}  {}  {}  ----\n",
-        "-".repeat(metric_w),
-        "-".repeat(left_w),
-        "-".repeat(right_w),
-    ));
-    for row in &metric_rows {
-        out.push_str(&format!(
-            "{}  {}  {}  {}\n",
-            pad_to(&row[0], metric_w),
-            pad_to(&row[1], left_w),
-            pad_to(&row[2], right_w),
-            row[3],
-        ));
+        .unwrap_or(10);
+    let mut out = pad_to("metric", metric_w);
+    for (row, width) in rows.iter().zip(&widths) {
+        out.push_str("  ");
+        out.push_str(&pad_to(&row.label, *width));
     }
-    // Report any other registered nodes that didn't fit mac-mini / mac-book.
-    let extras: Vec<&MachineRow> = rows
-        .iter()
-        .filter(|row| row.label != "mac-mini" && row.label != "mac-book")
-        .collect();
-    if !extras.is_empty() {
-        out.push_str("\nOther nodes:\n");
-        for extra in extras {
-            out.push_str(&format!(
-                "  - {label} (host={host}, instance={id}, role={role}, status={status}, pid={pid}, hb_age={hb})\n",
-                label = extra.label,
-                host = extra.hostname,
-                id = extra.instance_id,
-                role = extra.role,
-                status = extra.status,
-                pid = extra.pid,
-                hb = iso_age(extra.last_heartbeat_at.as_deref()),
-            ));
+    if rows.len() > 1 {
+        out.push_str("  diff");
+    }
+    out.push('\n');
+    for (index, (name, compare)) in metrics.into_iter().enumerate() {
+        out.push_str(&pad_to(name, metric_w));
+        for (values, width) in columns.iter().zip(&widths) {
+            out.push_str("  ");
+            out.push_str(&pad_to(&values[index], *width));
         }
+        if compare
+            && columns
+                .iter()
+                .skip(1)
+                .any(|values| !diff_marker(&columns[0][index], &values[index]).is_empty())
+        {
+            out.push_str("  !=");
+        }
+        out.push('\n');
     }
     out
 }
@@ -2138,23 +2033,21 @@ mod health_compare_tests {
     #[test]
     fn classify_machine_label_prefers_explicit_labels() {
         let node = json!({
-            "labels": ["mac-mini", "release"],
-            "hostname": "mac-book.local",
+            "labels": ["worker-a", "release"],
+            "hostname": "worker-b.local",
         });
-        assert_eq!(classify_machine_label(&node), "mac-mini");
+        assert_eq!(classify_machine_label(&node), "worker-a");
     }
 
     #[test]
     fn classify_machine_label_falls_back_to_hostname() {
-        let node = json!({"hostname": "mac-book"});
-        assert_eq!(classify_machine_label(&node), "mac-book");
+        let node = json!({"hostname": "worker-b"});
+        assert_eq!(classify_machine_label(&node), "worker-b");
     }
 
     #[test]
     fn classify_machine_label_falls_back_to_instance_id_for_unknown_hosts() {
         let node = json!({"instance_id": "worker-x", "hostname": "linux-build-01"});
-        // hostname doesn't match either alias, but isn't empty — we expose
-        // it so operators can still see the row.
         assert_eq!(classify_machine_label(&node), "linux-build-01");
         let node = json!({"instance_id": "worker-x"});
         assert_eq!(classify_machine_label(&node), "worker-x");
@@ -2180,13 +2073,11 @@ mod health_compare_tests {
     }
 
     #[test]
-    fn render_machine_compare_table_synthesises_offline_columns() {
-        // Only one machine has a live heartbeat — the other side should be
-        // rendered as `(no heartbeat)` so the diff column is meaningful.
+    fn render_machine_compare_table_uses_only_registered_rows() {
         let rows = vec![MachineRow {
-            label: "mac-mini".to_string(),
-            hostname: "mac-mini.local".to_string(),
-            instance_id: "mac-mini-rel-1".to_string(),
+            label: "worker-a".to_string(),
+            hostname: "worker-a.local".to_string(),
+            instance_id: "worker-a-rel-1".to_string(),
             role: "leader".to_string(),
             status: "online".to_string(),
             pid: "1234".to_string(),
@@ -2196,12 +2087,29 @@ mod health_compare_tests {
             active_dispatches: 3,
         }];
         let table = render_machine_compare_table(&rows);
-        assert!(table.contains("mac-mini"));
-        assert!(table.contains("mac-book"));
-        assert!(table.contains("(no heartbeat)"));
-        // The single-side row must still surface its pid so operators can
-        // distinguish leader-only deployments from full clusters.
+        assert!(table.contains("worker-a"));
+        assert!(!table.contains("node 2"));
+        assert!(!table.contains("(no heartbeat)"));
+        assert!(!table.contains("diff"));
         assert!(table.contains("1234"));
+        assert_eq!(
+            render_machine_compare_table(&[]),
+            "No worker_node rows registered.\n"
+        );
+
+        let mut rows = rows;
+        for (id, host) in [
+            ("worker-b", "fixture-macmini"),
+            ("worker-c", "fixture-windows"),
+        ] {
+            rows.push(machine_row_from_node(&json!({
+                "instance_id": id, "hostname": host, "labels": [id], "status": "online",
+            })));
+        }
+        let table = render_machine_compare_table(&rows);
+        assert!(table.contains("worker-b") && table.contains("worker-c"));
+        assert!(table.contains("fixture-macmini") && table.contains("fixture-windows"));
+        assert!(table.contains("diff"));
     }
 
     #[test]
