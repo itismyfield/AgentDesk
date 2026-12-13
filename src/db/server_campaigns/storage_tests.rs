@@ -1112,7 +1112,22 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "validated_constraint:public.github_open_issues:github_open_issues_pkey",
             ],
         ),
-        (230, &["constraint:campaigns_node_plans"]),
+        (
+            230,
+            &[
+                "!table:scheduled_external_delivery_outbox",
+                "!table:scheduled_message_deliveries",
+                "!table:scheduled_messages",
+                "!table:scheduled_message_context_snapshots",
+                "!function:agentdesk_scrub_terminal_scheduled_provider_targets",
+                "!function:agentdesk_assert_scheduled_discord_mention_consumer_v1_ready",
+                "!function:agentdesk_require_scheduled_discord_mention_consumer_v1",
+                "!function:agentdesk_require_scheduled_image_consumer_v1",
+                "function:agentdesk_require_outbox_image_consumer_v1",
+                "trigger:message_outbox:trg_outbox_image_consumer_v1",
+            ],
+        ),
+        (231, &["constraint:campaigns_node_plans"]),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -1175,6 +1190,11 @@ async fn assert_schema_objects(pool: &PgPool, version: i64, objects: &[&str]) {
                 "SELECT EXISTS(SELECT 1 FROM pg_constraint
                    WHERE conrelid=to_regclass(split_part($1, ':', 1))
                      AND conname=split_part($1, ':', 2) AND convalidated)"
+            }
+            "trigger" => {
+                "SELECT EXISTS(SELECT 1 FROM pg_trigger
+                   WHERE tgrelid=to_regclass(split_part($1, ':', 1))
+                     AND tgname=split_part($1, ':', 2) AND tgenabled IN ('O','A'))"
             }
             "function" => "SELECT EXISTS(SELECT 1 FROM pg_proc WHERE proname=$1)",
             "index" => {

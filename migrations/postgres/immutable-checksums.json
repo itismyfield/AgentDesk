@@ -1107,9 +1107,14 @@
       "version": 229
     },
     {
-      "path": "migrations/postgres/0230_campaign_node_plans.sql",
-      "sha256": "06defbbce5241a10cc60e827998108dd5ad2518233858852c869f637ee91abe5",
+      "path": "migrations/postgres/0230_drop_scheduled_messages.sql",
+      "sha256": "a00ac687060c9601d7aa8de2cf96d1aceb39cb791a78352b321cef35494e55d1",
       "version": 230
+    },
+    {
+      "path": "migrations/postgres/0231_campaign_node_plans.sql",
+      "sha256": "06defbbce5241a10cc60e827998108dd5ad2518233858852c869f637ee91abe5",
+      "version": 231
     }
   ],
   "version": 1

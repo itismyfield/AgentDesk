@@ -213,7 +213,7 @@ change, are read by number together with the closing event.
 
 ## Wait, due_at, checks and stale (설계: #9061)
 
-Apply migration `0230_campaign_node_plans.sql` on the shared database before
+Apply migration `0231_campaign_node_plans.sql` on the shared database before
 writing plans. It leaves existing documents readable and requires every node
 in a new or rewritten document to include `wait`, `due_at` and `checks`.
 Automatic close records must also include `due_at`. During a rolling upgrade,

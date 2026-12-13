@@ -64,6 +64,7 @@ mod respond;
 pub mod resume;
 pub mod review_verdict;
 pub mod reviews;
+mod route_calls;
 pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
@@ -551,6 +552,7 @@ pub(super) fn api_router_with_dashboard_access(
 
     compose_api_router(state.clone())
         .with_state(state)
+        .route_layer(axum::middleware::map_request(route_calls::count))
         .layer(axum::Extension(access))
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(axum::middleware::from_fn(
