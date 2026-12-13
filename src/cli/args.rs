@@ -536,7 +536,7 @@ mod tests {
             match profile {
                 "runner" => (StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#),
                 error if error.starts_with('{') => (StatusCode::BAD_REQUEST, error),
-                _ if body["content"] == "truncated" => (StatusCode::OK, ""),
+                _ if body["content"] == "truncated" || body["message"] == "truncated" => (StatusCode::OK, ""),
                 _ => (StatusCode::OK, r#"{"ok":true}"#),
             }
         }));
@@ -651,12 +651,18 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let error = cli_error(invoke(
-            &base,
+        for command in [
             "agentdesk send --target channel:123 --content offline",
-        ));
-        assert_eq!(error.lines().count(), 1, "{error}");
-        assert!(error.contains("장애 알림은 discord-sendmessage"), "{error}");
+            "agentdesk send-to-agent --from a --to b --message hi --expect-reply false",
+            "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --json --start-turn",
+        ] {
+            let error = cli_error(invoke(&base, command));
+            assert_eq!(
+                error,
+                "Error: Full 서버 응답을 확인할 수 없습니다. 장애 알림은 discord-sendmessage\n",
+                "{command}"
+            );
+        }
     }
 
     #[test]
@@ -1144,28 +1150,49 @@ mod tests {
     #[test]
     fn send_to_agent_parses_expect_reply_true() {
         let (_server, base, requests) = isolated_api("full");
-        assert_cli_success(invoke(
-            &base,
-            "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true",
-        ));
+        let command = "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true";
+        let first = invoke(&base, command);
+        let stdout = first.stdout.clone();
+        assert_cli_success(first);
         let post = requests.try_recv().unwrap();
+        let id = post["body"]["semantic_event_id"].as_str().unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok());
         assert_eq!(post["path"], "/api/agents/b%2Fc/message");
         assert_eq!(
             post["body"],
             serde_json::json!({
-                "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":true
+                "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":true,
+                "correlation_id":"cli:send","semantic_event_id":id,
             })
         );
+        let retry = invoke(&base, &format!("{command} --delivery-id {id} --json"));
+        assert_eq!(retry.stdout, stdout);
+        assert_cli_success(retry);
+        assert_eq!(requests.try_recv().unwrap(), post);
+
+        assert_cli_success(invoke(&base, command));
+        assert_ne!(
+            requests.try_recv().unwrap()["body"]["semantic_event_id"],
+            id
+        );
+
+        let ambiguous = command.replace("--message hi", "--message truncated");
+        assert_eq!(cli_error(invoke(&base, &ambiguous)).lines().count(), 1);
+        assert_eq!(requests.try_recv().unwrap()["body"]["message"], "truncated");
         assert!(requests.try_recv().is_err());
     }
 
     #[test]
     fn send_to_agent_parses_expect_reply_false() {
         let (_server, base, requests) = isolated_api("full");
-        assert_cli_success(invoke(
-            &base,
-            "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn --no-prefix --channel-kind cdx",
-        ));
+        let command = "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn --no-prefix --channel-kind cdx";
+        let mut flags: Vec<_> = command.split_whitespace().collect();
+        flags.extend(["--delivery-id", "fixture-id"]);
+        let Err(error) = Cli::try_parse_from(flags) else {
+            panic!("--start-turn has no delivery ID");
+        };
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        assert_cli_success(invoke(&base, command));
         let post = requests.try_recv().unwrap();
         assert_eq!(post["path"], "/api/agents/b/handoff");
         assert_eq!(

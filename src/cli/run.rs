@@ -17,18 +17,23 @@ fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoff
     }
 }
 
-fn send(args: SendArgs) -> Result<(), String> {
-    use crate::domain::bot_role::UtilityBotRole;
-    let event = args
-        .delivery_id
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+const SEND_CORRELATION_ID: &str = "cli:send";
+
+fn send_event_id(delivery_id: Option<String>) -> Result<String, String> {
+    let event = delivery_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     if event.trim().is_empty() {
         return Err("--delivery-id must not be blank".into());
     }
+    Ok(event)
+}
+
+fn send(args: SendArgs) -> Result<(), String> {
+    use crate::domain::bot_role::UtilityBotRole;
+    let event = send_event_id(args.delivery_id)?;
     let body = serde_json::json!({
         "target": args.target,
         "semantic_event_id": event,
-        "correlation_id": "cli:send",
+        "correlation_id": SEND_CORRELATION_ID,
         "content": args.content,
         "source": args.source.as_deref().unwrap_or("system"),
         "bot": args.bot.as_deref().unwrap_or(UtilityBotRole::Announce.alias()),
@@ -203,7 +208,13 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 body["prompt"] = args.message.into();
                 "handoff"
             } else {
+                let event = match send_event_id(args.delivery_id) {
+                    Ok(event) => event,
+                    Err(error) => return exit_for_cli(Err(error)),
+                };
                 body["message"] = args.message.into();
+                body["correlation_id"] = SEND_CORRELATION_ID.into();
+                body["semantic_event_id"] = event.into();
                 "message"
             };
             exit_for_cli(super::client::post_full(
