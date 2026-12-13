@@ -70,6 +70,7 @@ class Retry(unittest.TestCase):
         self.path = Path(self.tmp.name)
         self.script = self.path / SCRIPT.name
         self.script.write_bytes(SCRIPT.read_bytes())
+        (self.path / "checks.d").symlink_to(SCRIPT.parent / "checks.d", target_is_directory=True)
         for name in ("pr_head_current.py", "nextest_required.py"):
             (self.path / name).write_bytes((SCRIPT.parent / name).read_bytes())
         self.write("known-flaky-tests.json", [{
