@@ -1,8 +1,37 @@
 """Keep cfg-like carrier tokens visible to the durable writer classifier."""
 
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from tests import test_durable_frontier_writer_call_sites as fixture
+
+
+class BareReferenceTests(unittest.TestCase):
+    def test_empty_production_text_skips_bare_and_alias_counting(self):
+        guard = fixture.guard
+        alias = "use ledger::upsert_lease as lease;"
+        reference = "fn capture() { let f = clear_lease; }"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture.write(root, "src/plain.rs", "fn plain() {}")
+            fixture.write(root, "src/alias.rs", alias)
+            fixture.write(root, "src/reference.rs", reference)
+            scan = guard._scan_inputs(root, ())
+            texts = guard._production_texts(*scan)
+            self.assertEqual(texts[root / "src/plain.rs"], "")
+            with patch.object(
+                guard, "_bare_reference_counts_in_text", wraps=guard._bare_reference_counts_in_text
+            ) as count:
+                bare, aliases = guard.production_bare_references(root, _scan=scan, _texts=texts)
+
+        inputs = [call.args[0] for call in count.call_args_list]
+        self.assertNotIn("", inputs)
+        self.assertCountEqual(inputs, [alias, reference])
+        empty = {symbol: {} for symbol in guard.EXPECTED_CALL_SITES}
+        self.assertEqual(bare, {**empty, "clear_lease": {"src/reference.rs": 1}})
+        self.assertEqual(aliases, {**empty, "upsert_lease": {"src/alias.rs": 1}})
 
 
 class CfgCarrierTests(unittest.TestCase):

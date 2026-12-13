@@ -185,7 +185,7 @@ def load_timings(paths):
     """Per-ID seconds over all attempts from earlier nextest JUnit reports; the slowest observation wins."""
     timings, invalid = {}, 0
     for path in paths:
-        for binary_id, case in _cases(_junit_root(path)):
+        for binary_id, case in nextest_archives.iter_timing_cases(path, RETRY_TAGS, PlanError):
             _, total = case_seconds(case)
             if total is None:
                 invalid += 1

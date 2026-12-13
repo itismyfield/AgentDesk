@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -87,8 +88,8 @@ class GateError(ValueError):
     """The gate cannot establish a trustworthy base or input; it fails closed."""
 
 
-def _git(repo, *args, check=True, binary=False):
-    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=not binary)
+def _git(repo, *args, check=True, binary=False, input_bytes=None):
+    result = subprocess.run(["git", "-C", str(repo), *args], input=input_bytes, capture_output=True, text=not binary)
     if check and result.returncode:
         raise GateError(f"git {' '.join(args[:3])} failed: {(result.stderr or b'')!s:.200}")
     return result.stdout if binary else result.stdout.strip()
@@ -267,14 +268,50 @@ def _base_measurement(repo, base, code_root, workdir, local, label="base"):
     return (process, out), None, cache
 
 
+def _landed_approvals(repo, base):
+    listing = _git(repo, "ls-tree", "-rz", base, "--", APPROVALS, binary=True).split(b"\0")
+    if listing.pop():
+        raise GateError("incomplete git ls-tree approval listing")
+    entries = []
+    for record in listing:
+        metadata, _, path = record.partition(b"\t")
+        if not path:
+            raise GateError("invalid git ls-tree approval entry")
+        if path.endswith(b".toml"):
+            name = os.fsdecode(path.rsplit(b"/", 1)[-1])
+            match = re.fullmatch(rb"[0-7]+ blob ([0-9a-f]{40}|[0-9a-f]{64})", metadata)
+            if not match:
+                raise GateError(f"invalid approval blob entry for {name}")
+            entries.append((name, match[1]))
+    if not entries:
+        return {}
+    requests = b"".join(oid + b"\n" for _, oid in entries)
+    batch = BytesIO(_git(repo, "cat-file", "--batch", binary=True, input_bytes=requests))
+    landed = {}
+    for name, oid in entries:
+        header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", batch.readline())
+        if not header or header[1] != oid:
+            raise GateError(f"missing or unexpected approval blob for {name}")
+        try:
+            size = int(header[2])
+            data = batch.read(size)
+        except (ValueError, OverflowError) as exc:
+            raise GateError(f"invalid approval blob size for {name}") from exc
+        if len(data) != size or batch.read(1) != b"\n":
+            raise GateError(f"incomplete approval blob for {name}")
+        landed[name] = data
+    if batch.read(1):
+        raise GateError("unexpected data after approval blobs")
+    return landed
+
+
 def _load_approvals(repo, base):
     """Return (effective entries by kind, used file names, errors) for files this candidate adds."""
     errors, effective = [], {kind: [] for kind in ENTRY_KEYS}
-    landed = {}
-    for path in _git(repo, "ls-tree", "-r", "--name-only", base, "--", APPROVALS).splitlines():
-        name = path.rsplit("/", 1)[-1]
-        if name.endswith(".toml"):
-            landed[name] = _git(repo, "show", f"{base}:{path}", binary=True)
+    try:
+        landed = _landed_approvals(repo, base)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GateError(f"cannot read landed approvals: {exc}") from exc
     directory = Path(repo) / APPROVALS
     current = {p.name: p.read_bytes() for p in sorted(directory.glob("*.toml"))} if directory.is_dir() else {}
     for name, data in sorted(landed.items()):

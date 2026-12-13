@@ -240,6 +240,8 @@ def scan(
         mask, literals = lex_rust(text)
         spans = test_spans(mask, text)
         for start, line, body in literals:
+            if not OWNER_TABLE_RE.search(body):
+                continue
             if any(low <= start <= high for low, high in spans):
                 continue
             for name in owner_writes(body):

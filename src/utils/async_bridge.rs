@@ -142,6 +142,17 @@ where
     build_runtime(map_runtime_error)?.block_on(future)
 }
 
+pub fn run_async_bridge_pg<F, T>(
+    pool: &PgPool,
+    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>> + Send + 'static,
+    T: Send + 'static,
+{
+    block_on_pg_result(pool, future_factory, |error| error)
+}
+
 pub fn block_on_pg_result<F, T, E, M, B>(
     pool: &PgPool,
     future_factory: B,
