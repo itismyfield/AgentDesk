@@ -639,7 +639,7 @@ impl<B: BindingEvents> Sources<B> {
             .and_then(|native| native.seeds.get(source))
             .is_some_and(|seed| {
                 seed.projection().is_ok_and(|seed| {
-                    seed.idle()
+                    seed.idle_for_settlement()
                         && self
                             .complete_native_capture(source, seed.through())
                             .is_some()

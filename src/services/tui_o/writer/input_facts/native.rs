@@ -235,6 +235,8 @@ mod projection {
         binding: SourceBinding,
         facts: Vec<Fact>,
         classifier_task: bool,
+        task_open: bool,
+        task_classifier_idle: bool,
         tracker: TurnTracker,
         state: super::super::TurnState,
         through: u64,
@@ -266,6 +268,8 @@ mod projection {
                     binding: binding.clone(),
                     facts: Vec::new(),
                     classifier_task: false,
+                    task_open: false,
+                    task_classifier_idle: false,
                     tracker: TurnTracker::starting_at(0),
                     state: super::super::TurnState::Unknown,
                     through: 0,
@@ -477,6 +481,9 @@ mod projection {
         pub fn idle(&self) -> bool {
             self.state == super::super::TurnState::Idle
         }
+        pub(crate) fn idle_for_settlement(&self) -> bool {
+            self.idle() && !self.task_classifier_idle
+        }
         pub(crate) fn append(
             &mut self,
             record: &crate::services::tui_o::shadow::CapturedRecord,
@@ -552,19 +559,25 @@ mod projection {
                 if let Some(next) = next {
                     match &next {
                         super::super::TurnState::Open { native_turn_id } => {
+                            self.task_open = task && native_turn_id.is_some();
+                            self.task_classifier_idle = false;
                             boundaries.push(Edge::Opened {
                                 range,
                                 native_turn_id: native_turn_id.clone(),
                             })
                         }
                         _ if self.state != super::super::TurnState::Idle => {
+                            let classifier = super::super::classifier_closer(&self.binding, &value)
+                                .map(str::to_owned);
+                            self.task_classifier_idle = self.task_open && classifier.is_some();
+                            self.task_open = false;
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, &value),
-                                classifier: super::super::classifier_closer(&self.binding, &value)
-                                    .map(str::to_owned),
+                                classifier,
                             })
                         }
+                        _ if strict => self.task_classifier_idle = false,
                         _ => {}
                     }
                     self.state = next;
