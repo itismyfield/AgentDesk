@@ -42,7 +42,7 @@ stateDiagram-v2
 
 | 경로 | 코드 | S4b에서의 관계 |
 |---|---|---|
-| 사용자 stop | `turn_bridge/tmux_runtime/judged_stop.rs:345` `begin_user_stop` | 같은 mailbox token을 본다. 재기동이 token을 정산한 뒤에는 `NoActiveTurn`이며, 대기 중 C는 취소하지 않는다(S6 몫) |
+| 사용자 stop | `turn_stop/judged_stop.rs:300` `begin_user_stop` | 같은 mailbox token을 본다. 재기동이 token을 정산한 뒤에는 `NoActiveTurn`이며, 대기 중 C는 취소하지 않는다(S6 몫) |
 | `/clear` | `commands/control.rs:510` | 전환 guard를 같이 쓴다. 큐·세션을 버리는 clear의 범위는 그대로다. 이 head에서는 owner가 C 항목만 지우고 intent는 남아 barrier가 풀리지 않는다(첫 리뷰 P1, 수리는 [s4b2](effort-restart-s4b2.report.md)) |
 | 다음 턴 재기동 소비 | `commands/control.rs` `reset_provider_session_if_pending` | 즉시 재기동이 끝나면 `channel_relaunch_pending`을 풀어 두 번 재기동하지 않는다. `Kept`이면 기존 경로가 그대로 처리 |
 | Herdr terminate | `herdr_terminate.rs` `terminate_scoped` | 같은 `capture_turn`·`settle_captured`를 쓴다. 로컬 tmux 채널만 S4b 대상 |

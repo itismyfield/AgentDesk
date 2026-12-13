@@ -85,7 +85,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 ### Session died or output stopped
 
 1. `src/services/discord/tmux.rs` — watcher, session kill, resume, orphan handling.
-2. `src/services/discord/turn_bridge/tmux_runtime.rs` — active token and watcher handoff helpers.
+2. `src/services/discord/turn_stop/mod.rs` — active turn cancellation and provider interruption.
 3. `src/services/tmux_diagnostics.rs` / `src/services/process.rs` — exit diagnostics and process-tree cleanup.
 4. `src/services/discord/recovery_engine.rs` — restart-time restoration.
 
