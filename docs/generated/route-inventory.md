@@ -137,7 +137,7 @@
 | `GET` | `/api/human-waits` | `human_waits::list_human_waits` | `src/server/routes/domains/admin/human_waits.rs:38` | `src/server/routes/domains/admin.rs:38` |
 | `POST` | `/api/inflight/rebind` | `health_api::rebind_inflight_handler` | `src/server/routes/health_api.rs:1008` | `src/server/routes/domains/runtime.rs:31` |
 | `GET` | `/api/internal/card-thread` | `dispatches::get_card_thread` | `src/server/routes/dispatches/thread_reuse.rs:59` | `src/server/routes/domains/runtime.rs:54` |
-| `POST` | `/api/internal/escalation/emit` | `escalation::emit_escalation` | `src/server/routes/escalation.rs:595` | `src/server/routes/domains/admin.rs:123` |
+| `POST` | `/api/internal/escalation/emit` | `escalation::emit_escalation` | `src/server/routes/escalation.rs:589` | `src/server/routes/domains/admin.rs:123` |
 | `POST` | `/api/internal/link-dispatch-thread` | `dispatches::link_dispatch_thread` | `src/server/routes/dispatches/thread_reuse.rs:37` | `src/server/routes/domains/runtime.rs:50` |
 | `GET` | `/api/internal/node-probe` | `cluster::node_probe` | `src/server/routes/cluster.rs:139` | `src/server/routes/domains/runtime.rs:183` |
 | `GET` | `/api/internal/pending-dispatch-for-thread` | `dispatches::get_pending_dispatch_for_thread` | `src/server/routes/dispatches/thread_reuse.rs:99` | `src/server/routes/domains/runtime.rs:55` |
@@ -156,7 +156,7 @@
 | `POST` | `/api/kanban-cards/{id}/redispatch` | `kanban::redispatch_card` | `src/server/routes/kanban.rs:754` | `src/server/routes/domains/kanban.rs:34` |
 | `POST` | `/api/kanban-cards/{id}/reopen` | `kanban::reopen_card` | `src/server/routes/kanban.rs:1881` | `src/server/routes/domains/kanban.rs:28` |
 | `POST` | `/api/kanban-cards/{id}/rereview` | `kanban::rereview_card` | `src/server/routes/kanban.rs:1576` | `src/server/routes/domains/kanban.rs:26` |
-| `POST` | `/api/kanban-cards/{id}/resume` | `resume::resume_card` | `src/server/routes/resume.rs:210` | `src/server/routes/domains/kanban.rs:38` |
+| `POST` | `/api/kanban-cards/{id}/resume` | `resume::resume_card` | `src/server/routes/resume.rs:181` | `src/server/routes/domains/kanban.rs:38` |
 | `POST` | `/api/kanban-cards/{id}/retry` | `kanban::retry_card` | `src/server/routes/kanban.rs:608` | `src/server/routes/domains/kanban.rs:33` |
 | `GET` | `/api/kanban-cards/{id}/review-state` | `kanban::get_card_review_state` | `src/server/routes/kanban.rs:924` | `src/server/routes/domains/kanban.rs:41` |
 | `GET` | `/api/kanban-cards/{id}/reviews` | `kanban::list_card_reviews` | `src/server/routes/kanban.rs:940` | `src/server/routes/domains/kanban.rs:40` |
@@ -165,8 +165,8 @@
 | `POST` | `/api/kanban-repos` | `kanban_repos::create_repo` | `src/server/routes/kanban_repos.rs:74` | `src/server/routes/domains/kanban.rs:50` |
 | `DELETE` | `/api/kanban-repos/{owner}/{repo}` | `kanban_repos::delete_repo` | `src/server/routes/kanban_repos.rs:201` | `src/server/routes/domains/kanban.rs:54` |
 | `PATCH` | `/api/kanban-repos/{owner}/{repo}` | `kanban_repos::update_repo` | `src/server/routes/kanban_repos.rs:135` | `src/server/routes/domains/kanban.rs:54` |
-| `PATCH` | `/api/kanban-reviews/{id}/decisions` | `reviews::update_decisions` | `src/server/routes/reviews.rs:585` | `src/server/routes/domains/reviews.rs:13` |
-| `POST` | `/api/kanban-reviews/{id}/trigger-rework` | `reviews::trigger_rework` | `src/server/routes/reviews.rs:628` | `src/server/routes/domains/reviews.rs:17` |
+| `PATCH` | `/api/kanban-reviews/{id}/decisions` | `reviews::update_decisions` | `src/server/routes/reviews.rs:576` | `src/server/routes/domains/reviews.rs:13` |
+| `POST` | `/api/kanban-reviews/{id}/trigger-rework` | `reviews::trigger_rework` | `src/server/routes/reviews.rs:619` | `src/server/routes/domains/reviews.rs:17` |
 | `GET` | `/api/maintenance/jobs` | `maintenance::list_jobs` | `src/server/routes/maintenance.rs:8` | `src/server/routes/domains/ops.rs:158` |
 | `POST` | `/api/memory/forget` | `memory_api::memory_forget` | `src/server/routes/memory_api.rs:200` | `src/server/routes/domains/agents.rs:50` |
 | `POST` | `/api/memory/recall` | `memory_api::memory_recall` | `src/server/routes/memory_api.rs:94` | `src/server/routes/domains/agents.rs:48` |
@@ -240,10 +240,10 @@
 | `GET` | `/api/release-notes` | `release_notes::list` | `src/server/routes/release_notes.rs:147` | `src/server/routes/domains/admin.rs:90` |
 | `PUT` | `/api/release-notes` | `release_notes::put` | `src/server/routes/release_notes.rs:102` | `src/server/routes/domains/admin.rs:90` |
 | `GET` | `/api/release-notes/{id}` | `release_notes::get` | `src/server/routes/release_notes.rs:162` | `src/server/routes/domains/admin.rs:94` |
-| `POST` | `/api/reviews/decision` | `review_verdict::submit_review_decision` | `src/server/routes/review_verdict/decision_route.rs:45` | `src/server/routes/domains/reviews.rs:23` |
-| `POST` | `/api/reviews/recovery` | `reviews::recover_review_target` | `src/server/routes/reviews.rs:613` | `src/server/routes/domains/reviews.rs:21` |
+| `POST` | `/api/reviews/decision` | `review_verdict::submit_review_decision` | `src/server/routes/review_verdict/decision_route.rs:23` | `src/server/routes/domains/reviews.rs:23` |
+| `POST` | `/api/reviews/recovery` | `reviews::recover_review_target` | `src/server/routes/reviews.rs:604` | `src/server/routes/domains/reviews.rs:21` |
 | `POST` | `/api/reviews/tuning/aggregate` | `review_verdict::aggregate_review_tuning` | `src/server/routes/review_verdict/tuning_aggregate.rs:10` | `src/server/routes/domains/reviews.rs:27` |
-| `POST` | `/api/reviews/verdict` | `review_verdict::submit_verdict` | `src/server/routes/review_verdict/verdict_route.rs:255` | `src/server/routes/domains/reviews.rs:22` |
+| `POST` | `/api/reviews/verdict` | `review_verdict::submit_verdict` | `src/server/routes/review_verdict/verdict_route.rs:287` | `src/server/routes/domains/reviews.rs:22` |
 | `GET` | `/api/routines` | `routines::list_routines` | `src/server/routes/routines/handlers.rs:45` | `src/server/routes/domains/ops.rs:163` |
 | `POST` | `/api/routines` | `routines::attach_routine` | `src/server/routes/routines/handlers.rs:265` | `src/server/routes/domains/ops.rs:163` |
 | `GET` | `/api/routines/metrics` | `routines::routine_metrics` | `src/server/routes/routines/handlers.rs:120` | `src/server/routes/domains/ops.rs:167` |
