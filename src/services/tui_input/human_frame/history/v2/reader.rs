@@ -92,15 +92,14 @@ fn owned_store(
     }
     view(path, |state| {
         state.map(|state| {
-            let entries = (state.live.iter().map(|b| &b.entry))
+            let mut candidates = (state.live.iter().map(|b| &b.entry))
                 .chain(state.passive.iter().filter_map(|p| p.entry.as_ref()));
-            if append && !entries.clone().any(|e| e.append.is_some()) {
+            if append && !candidates.any(|e| e.append.is_some()) {
                 return Arc::default();
             }
             let selected = owned(state, include, on_materialize);
-            Arc::new(Store {
-                entries: selected.map(|(entry, _)| entry).collect(),
-            })
+            let entries = selected.map(|(entry, _)| entry).collect();
+            Arc::new(Store { entries })
         })
     })
 }
