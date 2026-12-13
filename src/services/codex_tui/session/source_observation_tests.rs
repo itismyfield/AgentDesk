@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, before_final_identity,
-    verify_codex_hook_source,
+    CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, verify_codex_hook_source,
 };
 use crate::services::claude_tui::hook_bundle::{CodexHookActivation, codex_hook_capability};
 use crate::services::codex_tui::rollout_index::lock_cache_for_tests;
+
+fn before_final_identity(hook: impl FnOnce() + 'static) {
+    super::BEFORE_FINAL_IDENTITY.set(Some(Box::new(hook)));
+}
 
 fn fixture() -> Value {
     let path = Path::new(crate::runtime_layout::REPO_ROOT)

@@ -14,7 +14,15 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
 use crate::services::tmux_common as tc;
 
-pub(super) const WAIT: Duration = Duration::from_millis(if cfg!(test) { 250 } else { 45_000 });
+tokio::task_local! {
+    pub(super) static COMMAND_WAIT: Duration;
+}
+
+pub(super) fn command_wait() -> Duration {
+    COMMAND_WAIT
+        .try_with(|&timeout| timeout)
+        .unwrap_or(Duration::from_secs(45))
+}
 
 type Target = (HerdrTarget, String, String);
 
@@ -97,8 +105,8 @@ pub(super) async fn target_at(
     Ok((pane, logical, native))
 }
 
-fn wait<T>(mut observe: impl FnMut() -> Result<T, String>) -> Result<T, String> {
-    let deadline = Instant::now() + WAIT;
+fn wait<T>(timeout: Duration, mut observe: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let deadline = Instant::now() + timeout;
     loop {
         let reason = match observe() {
             Ok(value) => return Ok(value),
@@ -134,13 +142,19 @@ fn ready(capture: &str) -> bool {
 
 /// One Escape closes a dialog left open, which would take the next prompt's Enter as its answer;
 /// it is sent only while `open` sees it, so an idle composer never gets a stray one.
-fn close_after(pane: &HerdrTarget, reason: String, open: fn(&str) -> bool, what: &str) -> String {
+fn close_after(
+    pane: &HerdrTarget,
+    timeout: Duration,
+    reason: String,
+    open: fn(&str) -> bool,
+    what: &str,
+) -> String {
     let closed = if screen(pane).map_or(true, |c| open(&c)) {
         host_input::run_herdr(pane, &[input::TuiInputAction::Escape], None).into_legacy()
     } else {
         Ok(())
     };
-    match closed.and_then(|()| wait(|| ready_pane(pane))) {
+    match closed.and_then(|()| wait(timeout, || ready_pane(pane))) {
         Ok(()) => reason,
         Err(why) => format!("{reason} ({what}이 남았을 수 있음: {why})"),
     }
@@ -202,7 +216,7 @@ fn record(session: &str, after: f64) -> Result<Value, &'static str> {
 async fn with_ready_pane<T: Send + 'static>(
     shared: &Arc<SharedData>,
     (token, channel): (&str, ChannelId),
-    apply: impl FnOnce(&HerdrTarget, &str, f64) -> Result<T, String> + Send + 'static,
+    apply: impl FnOnce(&HerdrTarget, &str, f64, Duration) -> Result<T, String> + Send + 'static,
     save: impl FnOnce(&T, &mut crate::services::discord::DiscordBotSettings),
 ) -> Result<T, String> {
     let after = SystemTime::now()
@@ -212,12 +226,13 @@ async fn with_ready_pane<T: Send + 'static>(
     let transition = shared.session_transition_locks.lock(channel);
     let _transition = transition.lock().await;
     let reader = shared.clone();
+    let timeout = command_wait();
     let applied = tokio::task::spawn_blocking(move || -> Result<T, String> {
         let shared = reader;
         let handle = tokio::runtime::Handle::current();
         let original = handle.block_on(target(&shared, channel))?;
         let (pane, logical, native) = original.clone();
-        wait(|| ready_pane(&pane))?;
+        wait(timeout, || ready_pane(&pane))?;
         composer_lock::with_composer_mutation_lock(&logical, || {
             if handle.block_on(target(&shared, channel))? != original {
                 return Err("pane 소유 실행 변경".into());
@@ -230,7 +245,7 @@ async fn with_ready_pane<T: Send + 'static>(
             {
                 return Err("초안 보호: draft 또는 준비 상태가 바뀌었습니다".into());
             }
-            let result = apply(&pane, &native, after)?;
+            let result = apply(&pane, &native, after, timeout)?;
             if handle.block_on(target(&shared, channel))? != original {
                 return Err("적용 미확인: pane 소유 실행 변경".into());
             }
@@ -261,12 +276,12 @@ pub(super) async fn effort(
         .into_iter()
         .position(|listed| listed == level)
         .ok_or("Herdr effort 선택창에 없는 값입니다")?;
-    let apply = move |pane: &HerdrTarget, native: &str, after| {
+    let apply = move |pane: &HerdrTarget, native: &str, after, timeout| {
         use input::TuiInputAction::{Enter, Left, Literal, Right};
         let send =
             |plan: &[input::TuiInputAction]| host_input::run_herdr(pane, plan, None).into_legacy();
         send(&[Literal("/effort".into()), Enter])?;
-        let overlay = wait(|| {
+        let overlay = wait(timeout, || {
             let capture = screen(pane)?;
             tc::tmux_capture_indicates_claude_tui_selector_open(&capture)
                 .then_some(capture)
@@ -280,7 +295,7 @@ pub(super) async fn effort(
             plan.extend(std::iter::repeat_n(Right, steps));
             plan.push(Enter);
             send(&plan)?;
-            wait(|| {
+            wait(timeout, || {
                 let seen = &record(native, after).map_err(str::to_string)?["effort"]["level"];
                 (seen.as_str() == Some(level))
                     .then_some(())
@@ -290,7 +305,7 @@ pub(super) async fn effort(
         };
         choose().map_err(|reason| {
             let open = tc::tmux_capture_indicates_claude_tui_selector_open;
-            close_after(pane, reason, open, "effort 선택창")
+            close_after(pane, timeout, reason, open, "effort 선택창")
         })
     };
     let key = channel.get().to_string();
@@ -322,13 +337,13 @@ pub(in crate::services::discord::commands) async fn fast(
     {
         return Err("Herdr /fast는 live Claude TUI pane에서만 지원합니다.".into());
     }
-    let apply = move |pane: &HerdrTarget, native: &str, after| {
+    let apply = move |pane: &HerdrTarget, native: &str, after, timeout| {
         let read = |after| {
             record(native, after).map_err(str::to_string)?["fast_mode"]
                 .as_bool()
                 .ok_or("fast_mode 없는 기록".into())
         };
-        let before = wait(|| read(after))?;
+        let before = wait(timeout, || read(after))?;
         let next = desired.unwrap_or(!before);
         if next == before {
             return Ok((next, false));
@@ -349,10 +364,12 @@ pub(in crate::services::discord::commands) async fn fast(
         // Older Claude toggles at once; 2.1.319 opens an overlay that applies on Space, Enter.
         let toggle = || {
             send(&[Literal("/fast".into()), Enter])?;
-            let opened = wait(|| match screen(pane).ok().and_then(|c| fast_overlay(&c)) {
-                Some(Some(shown)) => Ok(Some(shown)),
-                Some(None) => Err("fast 선택창 상태 미확인".into()),
-                None => applied().map(|()| None),
+            let opened = wait(timeout, || {
+                match screen(pane).ok().and_then(|c| fast_overlay(&c)) {
+                    Some(Some(shown)) => Ok(Some(shown)),
+                    Some(None) => Err("fast 선택창 상태 미확인".into()),
+                    None => applied().map(|()| None),
+                }
             })
             .map_err(|e| format!("적용 미확인: {e}"))?;
             match opened {
@@ -360,13 +377,19 @@ pub(in crate::services::discord::commands) async fn fast(
                 // Toggles only when the overlay agrees with the record; a typed space is Space's byte.
                 Some(shown) if shown == before => {
                     send(&[Literal(" ".into()), Enter])?;
-                    wait(applied).map_err(|e| format!("적용 미확인: {e}"))
+                    wait(timeout, applied).map_err(|e| format!("적용 미확인: {e}"))
                 }
                 Some(_) => Err("적용 미확인: fast 선택창 상태가 기록과 다름".into()),
             }
         };
         toggle().map_err(|reason| {
-            close_after(pane, reason, |c| fast_overlay(c).is_some(), "fast 선택창")
+            close_after(
+                pane,
+                timeout,
+                reason,
+                |c| fast_overlay(c).is_some(),
+                "fast 선택창",
+            )
         })?;
         Ok((next, true))
     };

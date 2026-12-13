@@ -1,13 +1,4 @@
-use super::probe_hooks::{PROBES, ProbeOverride};
 use super::*;
-
-struct ProbeGuard;
-
-impl Drop for ProbeGuard {
-    fn drop(&mut self) {
-        PROBES.with(|slot| slot.borrow_mut().take());
-    }
-}
 
 fn probe_runtime_watcher(
     session: Option<&str>,
@@ -23,20 +14,20 @@ fn probe_with_nested_call(
     activity_recent: bool,
     nested: impl FnOnce(),
 ) -> (bool, Vec<(&'static str, String)>) {
-    PROBES.with(|slot| {
-        assert!(slot.borrow().is_none());
-        slot.replace(Some(ProbeOverride {
-            pane,
-            activity_recent,
-            calls: Vec::new(),
-        }));
-    });
-    let _guard = ProbeGuard;
-    let state = watcher_state(session);
-    nested();
-    let result = runtime_watcher_is_proven_dead(&state);
-    let calls = PROBES.with(|slot| slot.borrow_mut().take().unwrap().calls);
-    (result, calls)
+    let calls = std::cell::RefCell::new(Vec::new());
+    let result = watcher_is_proven_dead_with(
+        &watcher_state(session),
+        |name, _| {
+            calls.borrow_mut().push(("pane", name.to_owned()));
+            nested();
+            pane
+        },
+        |name| {
+            calls.borrow_mut().push(("activity", name.to_owned()));
+            activity_recent
+        },
+    );
+    (result, calls.into_inner())
 }
 
 fn watcher_state(session: Option<&str>) -> InflightTurnState {
@@ -127,8 +118,6 @@ fn runtime_watcher_proven_dead_preserves_probe_error() {
         assert_eq!(calls, [("pane", "watcher-test".to_owned())]);
     }
 }
-
-// The warm sweeper's dead-watcher reap reads the stored rows before it unlinks: a found legacy
 
 #[test]
 fn runtime_watcher_proven_dead_skips_probes_without_session() {
