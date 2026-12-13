@@ -136,7 +136,11 @@ async fn serve(
             if let (Some((status, body)), &Method::PATCH) = (edit_rejection, &method) {
                 return (status, body).into_response();
             }
-            let path_id = uri.path().rsplit('/').next().and_then(|id| id.parse().ok());
+            let path_id = uri
+                .path()
+                .rsplit('/')
+                .next()
+                .and_then(|id| id.parse::<u64>().ok());
             if let (Some(parent), Some(id), &Method::GET) = (parent, path_id, &method) {
                 if id == channel_id {
                     return Json(serde_json::json!({
