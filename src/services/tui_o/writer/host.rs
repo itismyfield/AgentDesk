@@ -106,17 +106,6 @@ pub trait HostIo: Send + Sync + 'static {
         channel: u64,
         provider: ShadowProvider,
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            async move {
-                Ok(FencedFacts {
-                    hold: crate::db::o_channel_activation::IntakeFence::empty_for_test(),
-                    facts: self.activation_facts(channel, provider).await?,
-                    queued_bodies: 0,
-                })
-            }
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
         self.intake_fence(channel, provider)
     }
     /// Legacy custody under its adoption lock before first `init`; never judges TUI output.

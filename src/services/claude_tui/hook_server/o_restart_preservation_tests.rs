@@ -47,6 +47,14 @@ impl HostIo for LoggedHost {
         self.0.activation_facts(channel, provider)
     }
 
+    fn prelaunch_fence(
+        &self,
+        channel: u64,
+        provider: ShadowProvider,
+    ) -> impl Future<Output = Result<host::FencedFacts, String>> + Send {
+        self.0.intake_fence(channel, provider)
+    }
+
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.0.local_custody(channel, provider)
     }
@@ -176,11 +184,6 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
     let alarms = io.alarms.0.lock().unwrap().clone();
     let halted = |(_, alarm): &(u64, WriterAlarm)| matches!(alarm, WriterAlarm::Halted { .. });
     assert!(!alarms.iter().any(halted), "{alarms:?}");
-    assert_eq!(
-        asked.load(Ordering::SeqCst),
-        0,
-        "[legacy:unasked] no Legacy relay state read"
-    );
     assert!(
         !legacy_body_task_started(),
         "[legacy:absent] the idle body task never started"

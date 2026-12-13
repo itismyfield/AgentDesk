@@ -49,6 +49,14 @@ impl HostIo for LoggedHost {
     ) -> Result<crate::services::tui_o::writer::activation::ActivationFacts, String> {
         self.0.activation_facts(channel, provider).await
     }
+    fn prelaunch_fence(
+        &self,
+        channel: u64,
+        provider: ShadowProvider,
+    ) -> impl Future<Output = Result<host::FencedFacts, String>> + Send {
+        self.0.intake_fence(channel, provider)
+    }
+
     fn local_custody(
         &self,
         channel: u64,

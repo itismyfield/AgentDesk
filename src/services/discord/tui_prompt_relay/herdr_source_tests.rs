@@ -513,6 +513,18 @@ impl crate::services::tui_o::writer::host::HostIo for LaunchedLog {
         std::future::ready(Ok(Default::default()))
     }
 
+    async fn prelaunch_fence(
+        &self,
+        channel: u64,
+        provider: crate::services::tui_o::shadow::ShadowProvider,
+    ) -> Result<crate::services::tui_o::writer::host::FencedFacts, String> {
+        Ok(crate::services::tui_o::writer::host::FencedFacts {
+            hold: crate::db::o_channel_activation::IntakeFence::empty_for_test(),
+            facts: self.activation_facts(channel, provider).await?,
+            queued_bodies: 0,
+        })
+    }
+
     fn local_custody(
         &self,
         _: u64,

@@ -116,22 +116,19 @@ fn admitted(
     activate: impl FnOnce() -> Result<(), String>,
 ) -> Option<Result<(), String>> {
     #[cfg(any(test, feature = "test-support"))]
-    {
-        use activation::test_hook::{Step, note_refused, run};
-        if let Err(detail) = run(_channel, Step::BeforeAdmit) {
-            return Some(Err(detail));
-        }
-        let admitted = gate
-            .admit(|current| (current == epoch).then(activate))
-            .flatten();
-        if admitted.is_none() {
-            note_refused(_channel);
-        }
-        admitted
+    use activation::test_hook::{Step, note_refused, run};
+    #[cfg(any(test, feature = "test-support"))]
+    if let Err(detail) = run(_channel, Step::BeforeAdmit) {
+        return Some(Err(detail));
     }
-    #[cfg(not(any(test, feature = "test-support")))]
-    gate.admit(|current| (current == epoch).then(activate))
-        .flatten()
+    let admitted = gate
+        .admit(|current| (current == epoch).then(activate))
+        .flatten();
+    #[cfg(any(test, feature = "test-support"))]
+    if admitted.is_none() {
+        note_refused(_channel);
+    }
+    admitted
 }
 
 /// A Codex init judged under the adoption lock: none while the typed log names no source, else
