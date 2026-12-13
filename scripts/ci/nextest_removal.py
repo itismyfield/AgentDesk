@@ -30,7 +30,17 @@ def _module_targets(test):
 
 def load_justifications(path):
     """Reasons keyed by exact test or module prefix, kind and optional platform."""
-    return parse_justifications(Path(path).read_text(encoding="utf-8"), path)
+    if __package__:
+        from .list_fragments import merged_text
+    else:
+        from list_fragments import merged_text
+
+    path = Path(path)
+    try:
+        text = merged_text(path.parent, path.name)
+    except (OSError, ValueError) as error:
+        raise PlanError(f"{path}: cannot read removal justifications: {error}") from error
+    return parse_justifications(text, path)
 
 
 def parse_justifications(text, path):

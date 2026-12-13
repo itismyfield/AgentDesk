@@ -484,20 +484,20 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(job["name"], "Lint runner")
         self.assertEqual(job["runs-on"], "ubuntu-24.04")
         self.assertEqual(job["if"], _LINT_FILTER)
-        # Clippy compiles every target with the explicit CI feature set.
         self.assertEqual(
             [line.strip() for step in job["steps"] if step.get("name") not in RUNNER_MEMORY_OBSERVER_NAMES
              for line in str(step.get("run", "")).splitlines() if line.strip()],
             [
-                "just fmt-check",
-                "npm run test:policies",
-                "set -o pipefail",
-                "mkdir -p target/clippy-observation",
-                "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF"',
+                "sudo apt-get update",
+                "sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libclang-dev",
+                "./scripts/ci-script-checks.sh",
                 "sccache --show-stats || true",
             ],
         )
+        self.assertEqual(next(step for step in job["steps"] if step.get("name") == "just lint")["env"],
+                         {"BASH_ENV": "/dev/null", "PYTHON": "python3",
+                          "GFP_EVENT_NAME": "${{ github.event_name }}", "SCRIPT_CHECK_SHARD": "lint",
+                          "CLIPPY_BASE_REF": "${{ github.event.pull_request.base.sha }}"})
         self.assertNotIn("continue-on-error", job)
         for step in job["steps"]:
             if step.get("name") in RUNNER_MEMORY_OBSERVER_NAMES:
@@ -688,23 +688,28 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertTrue(any(s.get("with", {}).get("tool") == "cargo-nextest@0.9.149" for s in job["steps"]))
 
     def test_lint_build_limit_reaches_the_cargo_process(self) -> None:
-        for workflow in (PR_WORKFLOW, REPO_ROOT / ".github/workflows/ci-main.yml"):
-            with self.subTest(workflow=workflow.name), tempfile.TemporaryDirectory() as temp:
-                job = yaml.safe_load(workflow.read_text())["jobs"]["lint"]
-                self.assertEqual(job.get("env", {}).get("CARGO_BUILD_JOBS"), "2")
+        from tests.test_ci_script_checks_registry import runner_root
+
+        for name in ("ci-pr.yml", "ci-main.yml"):
+            with self.subTest(workflow=name), tempfile.TemporaryDirectory() as temp:
+                job = yaml.safe_load((REPO_ROOT / ".github/workflows" / name).read_text())["jobs"]["lint"]
+                self.assertEqual(job["env"], {"CARGO_BUILD_JOBS": "2", "CARGO_TARGET_DIR": "target"})
                 step = next(s for s in job["steps"] if s.get("name") == "just lint")
-                self.assertNotIn("CARGO_BUILD_JOBS", step.get("env", {}))
-                for tool, body in (("cargo", 'printf "%s\\n" "$CARGO_BUILD_JOBS" > "$LIMIT_LOG"'),
-                                   ("python3", "exit 0")):
-                    path = Path(temp) / tool
-                    path.write_text("#!/bin/sh\n" + body + "\n")
-                    path.chmod(0o755)
-                env = {**os.environ, **job["env"], **step.get("env", {}),
-                       "PATH": f"{temp}:{os.environ['PATH']}", "LIMIT_LOG": str(Path(temp) / "limit")}
-                result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=temp, env=env,
+                self.assertNotIn("CARGO_BUILD_JOBS", step["env"])
+                root = Path(temp)
+                checks = runner_root(root)
+                file = "1000-lint-rust-format.sh"
+                shutil.copyfile(REPO_ROOT / "scripts/ci/checks.d" / file, checks / file)
+                cargo = root / "cargo"
+                cargo.write_text('#!/bin/sh\nprintf "%s %s\n" "$CARGO_BUILD_JOBS" "$*" > "$LIMIT_LOG"\n')
+                cargo.chmod(0o755)
+                env = {**os.environ, **job["env"], **step["env"],
+                       "PATH": f"{temp}:{Path(sys.executable).parent}:{os.environ['PATH']}",
+                       "LIMIT_LOG": str(root / "limit")}
+                result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=root, env=env,
                                         text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((Path(temp) / "limit").read_text(), "2\n")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((root / "limit").read_text(), "2 fmt --all --check\n")
 
     def test_pg15_required_ids_are_inventoried_and_never_ledgered(self) -> None:
         ids = []
@@ -1024,29 +1029,17 @@ class FastCheckCiWiringTests(unittest.TestCase):
                                    "cargo test --doc ClaudeBinary"])
 
         main_jobs = yaml.safe_load(MAIN_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        lint_run = next(step["run"] for step in main_jobs["lint"]["steps"] if step.get("name") == "just lint")
-        observed = next(line.strip().split(" | tee ")[0] for line in lint_run.splitlines() if line.strip().startswith("cargo clippy "))
+        lint_step = next(step for step in main_jobs["lint"]["steps"] if step.get("name") == "just lint")
+        self.assertEqual(lint_step["run"], "./scripts/ci-script-checks.sh")
+        self.assertEqual(lint_step["env"]["SCRIPT_CHECK_SHARD"], "lint")
+        self.assertEqual(lint_step["env"]["CLIPPY_BASE_REF"], "HEAD^1")
+        lint = (REPO_ROOT / "scripts/ci/checks.d/1020-lint-clippy-changed-lines.sh").read_text()
+        observed = next(line.strip().split(" | tee ")[0] for line in lint.splitlines() if line.strip().startswith("cargo clippy "))
         self.assertEqual(observed.replace(" --message-format=json", ""), just_recipe_commands(justfile, "lint")[0])
-        self.assertIn("set -o pipefail", lint_run)
-        self.assertNotIn("cargo clippy --workspace --all-targets --features adk-base/test-support -- -D warnings", lint_run)
-        self.assertEqual(
-            [
-                line.strip()
-                for step in main_jobs["lint"]["steps"]
-                if step.get("name") not in RUNNER_MEMORY_OBSERVER_NAMES
-                for line in str(step.get("run", "")).splitlines()
-                if line.strip()
-            ],
-            [
-                "npm run test:policies",
-                "just fmt-check",
-                "set -o pipefail",
-                "mkdir -p target/clippy-observation",
-                "cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl",
-                "python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1",
-                "sccache --show-stats || true",
-            ],
-        )
+        fmt = (REPO_ROOT / "scripts/ci/checks.d/1000-lint-rust-format.sh").read_text().splitlines()[1]
+        self.assertEqual(fmt, just_recipe_commands(justfile, "fmt-check")[0])
+        self.assertIn("set -euo pipefail", (REPO_ROOT / "scripts/ci-script-checks.sh").read_text())
+        self.assertNotIn("cargo clippy --workspace --all-targets --features adk-base/test-support -- -D warnings", lint)
         test_job = main_jobs["test_non_lib"]
         self.assertEqual(test_job["needs"], "reuse_pr_sweep")
         non_lib_step, = [step for step in test_job["steps"] if step.get("name") == "Non-lib tests and doctests"]
@@ -1681,20 +1674,26 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if code:
                     self.assertIn("content hash mismatch", result.stdout + result.stderr)
 
-    def test_warning_ceiling_and_cap_mode_reject_bypass(self) -> None:
+    def test_clippy_diff_and_cap_mode_reject_bypass(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
-        command = 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref '
+        lint = job_block(workflow, "lint")
         variants = (
             (workflow.replace("          SCRIPT_CHECK_SHARD: cargo", "          SCRIPT_CHECK_SHARD: cargo\n          PR_CAP_CI: '0'", 1), main, "aggregate effective execution changed"),
-            (workflow.replace(command + '"$CLIPPY_BASE_REF"', 'true', 1), main, "PR warning ceiling"),
-            (workflow, main.replace(command + "HEAD^1", "true", 1), "main Clippy observation"),
+            (workflow.replace(lint, lint.replace("run: ./scripts/ci-script-checks.sh", "run: true")), main, "PR lint must retain exact fail-closed execution"),
+            (workflow, main.replace("CLIPPY_BASE_REF: HEAD^1", "CLIPPY_BASE_REF: HEAD"), "main lint must retain exact fail-closed execution"),
         )
         for pr, altered_main, expected in variants:
             with self.subTest(expected=expected):
                 result = self.run_hardening_fixture(pr, {"ci-main.yml": altered_main})
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(expected, result.stderr)
+        for path in ("1020-lint-clippy-changed-lines.sh", "1030-lint-windows-gnu.sh"):
+            source = "scripts/ci/checks.d/" + path
+            before = (REPO_ROOT / source).read_text().splitlines()[0]
+            result = self.run_hardening_fixture(workflow, extra_files={source: before + "\ntrue\nfi\n"})
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"{source} content hash mismatch", result.stderr)
 
     def test_documented_harmless_surface_edits_are_not_overblocked(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -2232,6 +2231,8 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
                 helper, encoding="utf-8"
             )
             shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
+            shutil.copyfile(REPO_ROOT / "scripts/check_clippy_warning_count.py",
+                            root / "scripts/check_clippy_warning_count.py")
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
                            "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh"):
@@ -2463,17 +2464,18 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (test_non_lib, None, None, "", "job test_non_lib is missing"),
             ("lint", None, f"    name: {main_lint}\n", "    name: Renamed lint\n", f'job lint must be named "{main_lint}"'),
             (test_non_lib, None, "    needs: reuse_pr_sweep\n", "    needs: lint\n", "job test_non_lib must run when no PR sweep was reused"),
-            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        continue-on-error: false\n", 'job lint step "just fmt-check" must not set continue-on-error'),
-            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        if: false\n", 'job lint step "just fmt-check" must retain if'),
-            ("lint", "Policy JS unit tests", None, "", 'job lint must have exactly one "Policy JS unit tests" step'),
-            ("lint", "just lint", "          set -o pipefail\n", "", "main Clippy observation must retain exact argv and fail-closed compilation"),
+            ("lint", "just lint", "        run: ./scripts/ci-script-checks.sh\n", "        run: ./scripts/ci-script-checks.sh\n        continue-on-error: false\n", 'job lint step "just lint" must not set continue-on-error'),
+            ("lint", "just lint", "        run: ./scripts/ci-script-checks.sh\n", "        run: ./scripts/ci-script-checks.sh\n        if: false\n", 'job lint step "just lint" must retain if'),
+            ("lint", "Install MinGW for Windows GNU", None, "", "main lint must retain Install MinGW for Windows GNU"),
+            ("lint", "just lint", "          SCRIPT_CHECK_SHARD: lint\n", "          SCRIPT_CHECK_SHARD: guards\n", "main lint must retain exact fail-closed execution"),
             ("lint", "Upload Clippy observation", None, "", "main Clippy observation upload must remain exact"),
             ("lint", None, "    runs-on: ubuntu-24.04\n", "    runs-on: macos-latest\n", "main lint must run on ubuntu-24.04"),
             ("lint", None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "main lint must cap concurrent Cargo builds at two"),
-            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: just fmt-check\n        env: {CARGO_BUILD_JOBS: '3'}\n", "main lint steps must not override the Cargo build cap"),
-            ("lint", "just lint", "        shell: bash\n", "        shell: sh\n", "main warning ceiling must retain exact fail-closed execution"),
-            ("lint", None, "          fetch-depth: 2\n", "          fetch-depth: 1\n", "main warning baseline comparison requires the base commit checkout"),
-            ("lint", "Install Rust toolchain", '"1.94.1"', '"1.94.0"', "main warning ceiling requires the measured toolchain"),
+            ("lint", "just lint", "          SCRIPT_CHECK_SHARD: lint\n", "          SCRIPT_CHECK_SHARD: lint\n          CARGO_BUILD_JOBS: '3'\n", "main lint steps must not override the Cargo build cap"),
+            ("lint", "just lint", "        shell: bash\n", "        shell: sh\n", "main lint must retain exact fail-closed execution"),
+            ("lint", None, "          fetch-depth: 2\n", "          fetch-depth: 1\n", "main Clippy comparison requires the base commit checkout"),
+            ("lint", "Install Rust toolchain", '"1.94.1"', '"1.94.0"', "main lint must retain Install Rust toolchain"),
+            ("lint", "Install Rust toolchain", "targets: x86_64-pc-windows-gnu", "targets: x86_64-pc-windows-msvc", "main lint must retain Install Rust toolchain"),
         )
         self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, cases)
 
@@ -2483,12 +2485,12 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             ("rust_build", None, "ADK_CI_BUILD_RUNNER == 'wsl'", "ADK_CI_BUILD_RUNNER == 'gcp'", "hosted runner policy"),
             (test_non_lib, "Non-lib tests and doctests", "        shell: bash\n", "        shell: sh\n", "job test_non_lib must retain the exact non-lib tests and doctests step"),
             (test_non_lib, None, '      CARGO_BUILD_JOBS: "2"\n', '      CARGO_BUILD_JOBS: "3"\n', "job test_non_lib must cap concurrent Cargo builds at two"),
-            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),
+            ("lint", "just lint", "        run: ./scripts/ci-script-checks.sh\n", "        run: cargo test --bins\n", "lint must keep non-lib tests and doctests in the dedicated job"),
             ("rust_tests", None, None, "", "job rust_tests must exist in both workflows"),
             ("rust_tests", None, "    needs: rust_build\n", "    needs: [rust_build]\n", "main rust_tests must keep needs"),
             ("rust_build", None, "--retry-mode all-once", "--retry-mode policy", "main rust_build must retain the full sweep job"),
             ("rust_build", "Upload nextest baseline", "          retention-days: 14\n", "          retention-days: 3\n", "main rust_build must upload the plan as nextest-baseline for 14 days"),
-            ("lint", "just fmt-check", "        run: just fmt-check\n", "        run: cargo test --lib\n", "only rust_build, rust_tests and test_evidence may run the main lib tests"),
+            ("lint", "just lint", "        run: ./scripts/ci-script-checks.sh\n", "        run: cargo test --lib\n", "only rust_build, rust_tests and test_evidence may run the main lib tests"),
         )
         self.assert_hardening_workflow_edits_rejected(MAIN_WORKFLOW, cases)
         self.assert_hardening_workflow_edits_rejected(NIGHTLY_WORKFLOW, (

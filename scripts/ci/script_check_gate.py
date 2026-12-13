@@ -76,7 +76,10 @@ def gate(env, temp):
             runner_temp = temp / f"{shard}-tmp"
             runner_temp.mkdir()
             shard_env = dict(env, RUNNER_TEMP=str(runner_temp))
-            if shard != "cargo":
+            if shard == "lint":
+                shard_env.update(CARGO_TARGET_DIR=str(Path(env["CARGO_TARGET_DIR"]) / "lint"),
+                                 CARGO_BUILD_JOBS="2", CLIPPY_BASE_REF=base)
+            elif shard != "cargo":
                 shard_env.pop("CARGO_TARGET_DIR")
             if shard == "contracts":
                 shard_env["GENERATED_ARTIFACT_REPORT_DIR"] = str(runner_temp / "generated-contracts")

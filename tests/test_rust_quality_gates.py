@@ -7,44 +7,67 @@ import subprocess
 import os
 import tempfile
 import shutil
+import sys
 import re
 from scripts.ci.script_check_registry import check_files, registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
-RUN = """set -o pipefail
-mkdir -p target/clippy-observation
-cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
-"""
-PR_RUN = RUN.replace("--base-ref HEAD^1", '--base-ref "$CLIPPY_BASE_REF"')
+RUN = "./scripts/ci-script-checks.sh"
+LINT_CHECKS = (
+    ("1000-lint-rust-format.sh", "Rust format"),
+    ("1010-lint-policy-js.sh", "Policy JS unit tests"),
+    ("1020-lint-clippy-changed-lines.sh", "Clippy changed-line diagnostics"),
+    ("1030-lint-windows-gnu.sh", "Windows GNU workspace check"),
+)
+LINT_TOOLS = (
+    ["fmt", "--all", "--check"], ["run", "test:policies"],
+    ["clippy", "--workspace", "--all-targets", "--features", "adk-base/test-support",
+     "--message-format=json", "--", "-W", "clippy::all"],
+    ["check", "--workspace", "--all-targets", "--target", "x86_64-pc-windows-gnu",
+     "--features", "adk-base/test-support"],
+)
 
 
-def valid(document):
+def lint_step(document):
+    return next(step for step in document["jobs"]["lint"]["steps"] if step.get("name") == "just lint")
+
+
+def valid(document, base):
     job = document["jobs"]["lint"]
-    steps = job["steps"]
-    lint = [s for s in steps if s.get("name") == "just lint"]
-    upload = [s for s in steps if s.get("name") == "Upload Clippy observation"]
-    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact@v4", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and "continue-on-error" not in job and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
+    aggregate = [s for s in job["steps"] if s.get("name") == "just lint" or RUN in s.get("run", "")]
+    expected = {"name": "just lint", "shell": "bash", "run": RUN, "env": {
+        "BASH_ENV": "/dev/null", "PYTHON": "python3", "GFP_EVENT_NAME": "${{ github.event_name }}",
+        "SCRIPT_CHECK_SHARD": "lint", "CLIPPY_BASE_REF": base}}
+    return aggregate == [expected] and "continue-on-error" not in job
 
 
 class QualityWiringTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.document = json.loads(subprocess.check_output([
+        cls.document = cls.read_workflow("ci-main.yml")
+
+    @staticmethod
+    def read_workflow(name):
+        return json.loads(subprocess.check_output([
             "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))",
-            str(ROOT / ".github/workflows/ci-main.yml"),
+            str(ROOT / ".github/workflows" / name),
         ]))
 
     def test_clean(self):
-        self.assertTrue(valid(self.document))
+        self.assertTrue(valid(self.document, "HEAD^1"))
+        self.assertEqual(self.document["jobs"]["lint"]["if"],
+                         "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}")
         aggregate = registry_text(ROOT)
         self.assertIn('"$PYTHON" scripts/check_dead_code_allow_ratchet.py', aggregate)
 
     def test_weakening_observation_fails(self):
-        for replacement in ("true", RUN.replace("set -o pipefail", "true"), RUN.replace("--all-targets", ""), RUN.replace("-- -W clippy::all", "-- -A warnings")):
+        for replacement in ("true", RUN + " --check \"Rust format\"", RUN + " || true"):
             document = copy.deepcopy(self.document)
-            next(s for s in document["jobs"]["lint"]["steps"] if s.get("name") == "just lint")["run"] = replacement
-            self.assertFalse(valid(document))
+            lint_step(document)["run"] = replacement
+            self.assertFalse(valid(document, "HEAD^1"))
+        document = copy.deepcopy(self.document)
+        lint_step(document)["env"]["CLIPPY_BASE_REF"] = "HEAD"
+        self.assertFalse(valid(document, "HEAD^1"))
 
     def test_clean_and_weakened_checks_parse_main_once(self):
         class MainChecks(QualityWiringTest):
@@ -64,54 +87,140 @@ class QualityWiringTest(unittest.TestCase):
         for filename in ("ci-pr.yml", "ci-main.yml"):
             self.assertNotIn("run: just lint-strict", (ROOT / ".github/workflows" / filename).read_text())
 
-    def test_pr_existing_lint_enforces_same_ceiling(self):
-        document = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(ROOT / ".github/workflows/ci-pr.yml")]))
+    def test_pr_runs_same_lint_shard_without_the_native_windows_deferral(self):
+        document = self.read_workflow("ci-pr.yml")
+        self.assertTrue(valid(document, "${{ github.event.pull_request.base.sha }}"))
         job = document["jobs"]["lint"]
-        lint = [s for s in job["steps"] if s.get("name") == "just lint"]
-        self.assertEqual(lint, [{"name": "just lint", "shell": "bash", "run": PR_RUN, "env": {"CLIPPY_BASE_REF": "${{ github.event.pull_request.base.sha }}"}}])
         self.assertEqual(job["steps"][0], {"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}})
+        self.assertNotIn("cross_os_rust", job["if"])
+        self.assertNotIn("landing_platform", job["if"])
+        self.assertIn("lint", document["jobs"]["required_contexts"]["needs"])
 
-    def test_main_step_executes_same_argv_and_preserves_failures(self):
+    def lint_fixture(self, root):
+        from tests.test_clippy_warning_count import CLIPPY, RUSTC
+        from tests.test_ci_script_checks_registry import runner_root
+
+        root.mkdir()
+        checks = runner_root(root)
+        for file, _ in LINT_CHECKS:
+            shutil.copy2(ROOT / "scripts/ci/checks.d" / file, checks / file)
+        for file in ("scripts/check_clippy_warning_count.py", "scripts/ci/script_check_gate.py"):
+            shutil.copy2(ROOT / file, root / file)
+        fake = root.parent / "bin"
+        fake.mkdir()
+        probe = fake / "probe"
+        probe.write_text(f"#!{sys.executable}\n" + """
+import json, os, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+args = sys.argv[1:]
+if name == "rustc":
+    print(os.environ["RUSTC_VERSION"], end="")
+elif name == "cargo" and args == ["clippy", "-V"]:
+    print(os.environ["CLIPPY_VERSION"], end="")
+elif name == "x86_64-w64-mingw32-gcc":
+    assert args == ["-print-file-name=libkernel32.a"]
+    print(os.environ["IMPORT_LIB"])
+else:
+    with open(os.environ["LINT_LOG"], "a") as out:
+        print(json.dumps([args, os.environ.get("CARGO_BUILD_JOBS"),
+                          os.environ.get("CARGO_TARGET_DIR"),
+                          os.environ.get("CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER"),
+                          os.environ.get("BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu")]), file=out)
+    if args[0] == "clippy":
+        print(os.environ["PAYLOAD"])
+        sys.exit(int(os.environ["CLIPPY_RC"]))
+    if args[0] == "check":
+        sys.exit(int(os.environ["CROSS_RC"]))
+""")
+        probe.chmod(0o755)
+        for name in ("cargo", "rustc", "npm", "x86_64-w64-mingw32-gcc"):
+            (fake / name).symlink_to(probe)
+        include = root.parent / "cross toolchain/include"
+        include.mkdir(parents=True)
+        (include / "windows.h").touch()
+        link = include.parent / "lib/libkernel32.a"
+        link.parent.mkdir()
+        link.touch()
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+        git("init", "-q", "-b", "main")
+        git("config", "user.name", "Lint fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        git("config", "commit.gpgsign", "false")
+        (root / "fixture.rs").write_text("old\nkept\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        (root / "fixture.rs").write_text("changed\nkept\n")
+        git("commit", "-qam", "head")
+        env = {**os.environ, "PATH": f"{fake}{os.pathsep}{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+               "RUSTC_VERSION": RUSTC, "CLIPPY_VERSION": CLIPPY, "IMPORT_LIB": str(link),
+               "LINT_LOG": str(root.parent / "lint-log"), "CLIPPY_RC": "0", "CROSS_RC": "0",
+               "BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu": ""}
+        return git, env
+
+    def test_pr_and_main_use_the_same_fail_closed_lint_argv(self):
+        from tests.test_clippy_warning_count import FINISHED, stream, warning
+
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "scripts").mkdir()
-            shutil.copyfile(ROOT / "scripts/check_clippy_warning_count.py", root / "scripts/check_clippy_warning_count.py")
-            shutil.copyfile(ROOT / "scripts/clippy_warning_baseline.json", root / "scripts/clippy_warning_baseline.json")
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
-            for value in ("parent", "head"):
-                subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-qm", value], cwd=root, check=True)
-            (root / "bin").mkdir()
-            cargo = root / "bin/cargo"
-            cargo.write_text('#!/bin/bash\nif [[ "$*" == "clippy -V" ]]; then\n printf "%s" "$ADK_CARGO_SLOT_HELD" > version_held\n echo "clippy 0.1.94 (e408947bf 2026-03-25)"\n exit 0\nfi\nprintf "%s" "$ADK_CARGO_SLOT_HELD" > build_held\nprintf "%s\\n" "$*" > argv\nprintf "%s\\n" "$PAYLOAD"\nexit "$RC"\n')
-            cargo.chmod(0o755)
-            rustc = root / "bin/rustc"
-            rustc.write_text('#!/bin/bash\nprintf "%s" "$RUSTC_VERSION"\n')
-            rustc.chmod(0o755)
-            from tests.test_clippy_warning_count import RUSTC
-            env = dict(os.environ, PATH=str(root / "bin") + ":" + os.environ["PATH"], RUSTC_VERSION=RUSTC, RUNNER_OS="Linux")
-            env.pop("ADK_CARGO_SLOT_HELD", None)
-            from tests.test_clippy_warning_count import stream
-            warning = {"reason": "compiler-message", "message": {"level": "warning"}}
-            finished = {"reason": "build-finished", "success": True}
-            env["CLIPPY_BASE_REF"] = "HEAD^1"
-            limit = json.loads((ROOT / "scripts/clippy_warning_baseline.json").read_text())["warnings"]
-            for run in (RUN, PR_RUN):
-                for payload, rc, expected in ((stream(*([warning] * limit), finished), 0, 0), (stream(*([warning] * (limit + 1)), finished), 0, 1), ("garbage", 0, 1), ("garbage", 17, 17)):
-                    with self.subTest(run=run, cargo_rc=rc, gate_rc=expected):
-                        env.update(PAYLOAD=payload, RC=str(rc))
+            root = Path(tmp) / "repo"
+            git, env = self.lint_fixture(root)
+            log = Path(env["LINT_LOG"])
+            pr = self.read_workflow("ci-pr.yml")
+            for doc in (pr, self.document):
+                job = doc["jobs"]["lint"]
+                step = lint_step(doc)
+                caller_env = {**env, **job["env"], **step["env"], "GFP_EVENT_NAME": "pull_request",
+                              "CLIPPY_BASE_REF": git("rev-parse", "HEAD^1")}
+                cases = [
+                    (stream(warning("fixture.rs", 2), FINISHED), "0", "0", 0, 4),
+                    (stream(warning("fixture.rs", 1), FINISHED), "0", "0", 1, 3),
+                    ("garbage", "0", "0", 1, 3),
+                    ("garbage", "17", "0", 17, 3),
+                    (stream(FINISHED), "0", "23", 23, 4),
+                ]
+                for payload, clippy_rc, cross_rc, expected, count in cases:
+                    with self.subTest(payload=payload, clippy_rc=clippy_rc, cross_rc=cross_rc):
+                        log.write_text("")
                         report = root / "target/clippy-observation/report.json"
                         report.unlink(missing_ok=True)
-                        (root / "version_held").unlink(missing_ok=True)
-                        result = subprocess.run(["bash", "-e", "-c", run], cwd=root, env=env, capture_output=True, text=True)
-                        self.assertEqual(result.returncode, expected, result.stderr)
-                        self.assertEqual((root / "argv").read_text().strip(), "clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all")
-                        if payload == "garbage" and rc == 0:
-                            self.assertFalse(json.loads(report.read_text())["valid"])
-                        self.assertEqual((root / "build_held").read_text(), "")
-                        if rc == 17:
-                            self.assertFalse(report.exists())
-                        else:
-                            self.assertEqual((root / "version_held").read_text(), "")
+                        result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=root, text=True,
+                                                env=dict(caller_env, PAYLOAD=payload, CLIPPY_RC=clippy_rc,
+                                                         CROSS_RC=cross_rc), capture_output=True)
+                        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                        calls = [json.loads(line) for line in log.read_text().splitlines()]
+                        self.assertEqual([call[0] for call in calls], list(LINT_TOOLS[:count]))
+                        self.assertEqual({(call[1], call[2]) for call in calls}, {("2", "target")})
+                        if count == 4:
+                            self.assertEqual(calls[-1][3], "x86_64-w64-mingw32-gcc")
+                            self.assertIn('cross toolchain/include"', calls[-1][4])
+                        self.assertEqual(report.is_file(), clippy_rc == "0")
+                        if report.is_file():
+                            self.assertEqual(json.loads(report.read_text())["valid"], payload != "garbage")
+
+    def test_gate_runs_same_lint_checks_with_candidate_base_and_isolated_target(self):
+        from tests.test_clippy_warning_count import FINISHED, stream, warning
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            git, env = self.lint_fixture(root)
+            base = git("rev-parse", "HEAD^1")
+            target = (root.parent / "stable-target").resolve()
+            env.update(GFP_EVENT_NAME="pull_request", TEST_LANE_BASELINE_REF=base,
+                       CLIPPY_BASE_REF="wrong-caller-base", CARGO_TARGET_DIR=str(target),
+                       PAYLOAD=stream(warning("fixture.rs", 2), FINISHED), PYTHON=sys.executable)
+            result = subprocess.run(["bash", RUN, "--gate"], cwd=root, env=env,
+                                    capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("GATE_OK", result.stdout)
+            self.assertEqual([row.rsplit("\t", 1)[1] for row in result.stdout.splitlines() if row.startswith("PASS\tlint\t")],
+                             [title for _, title in LINT_CHECKS])
+            calls = [json.loads(line) for line in Path(env["LINT_LOG"]).read_text().splitlines()]
+            self.assertEqual([call[0] for call in calls], list(LINT_TOOLS))
+            self.assertEqual({(call[1], call[2]) for call in calls}, {("2", str(target / "lint"))})
+            report = json.loads((target / "lint/clippy-observation/report.json").read_text())
+            self.assertEqual(report["comparison_base"], base)
 
     def test_configured_denies_are_documented(self):
         import tomllib

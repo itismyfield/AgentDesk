@@ -116,6 +116,8 @@ def changed_warnings(messages, root, ranges):
                     or type(start) is not int or type(end) is not int or not 0 < start <= end:
                 raise ValueError("invalid Cargo diagnostic primary span")
             path = Path(os.path.normpath(root / name))
+            if not path.is_relative_to(root) and Path(name).is_absolute():
+                path = path.resolve()
             if not path.is_relative_to(root):
                 continue
             relative = path.relative_to(root).as_posix()

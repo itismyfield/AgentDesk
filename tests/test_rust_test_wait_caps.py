@@ -306,13 +306,16 @@ class UnboundedWaitCheckTest(unittest.TestCase):
         found = rts.check_findings(self.repo, base)[1]
         self.assertEqual(len(found), 1, found)
         self.assertIn("src/late_tests.rs is new against the base allowlist", found[0])
-        # A row in both places, or a file not named after its path, is malformed.
-        (entries / "src__lib.rs.txt").write_text("src/lib.rs\n", encoding="utf-8")
-        (entries / "misnamed.txt").write_text("tests/smoke.rs\n", encoding="utf-8")
+        (entries / "fixture-two-paths.txt").write_text("src/lib.rs\ntests/smoke.rs\n", encoding="utf-8")
         problems = rts.wait_allowlist(self.repo)[1]
-        self.assertEqual(len(problems), 3, problems)
+        self.assertEqual(len(problems), 2, problems)
         self.assertTrue(any("duplicate entry src/lib.rs" in p for p in problems), problems)
-        self.assertTrue(any("misnamed.txt must hold exactly one path" in p for p in problems), problems)
+        self.assertTrue(any("duplicate entry tests/smoke.rs" in p for p in problems), problems)
+        self.allowlist.write_text("", encoding="utf-8")
+        allowed, problems = rts.wait_allowlist(self.repo)
+        self.assertEqual(problems, [])
+        self.assertEqual(allowed["src/lib.rs"], "scripts/ci/test_wait_allowlist.d/fixture-two-paths.txt")
+        self.assertEqual(allowed["tests/smoke.rs"], allowed["src/lib.rs"])
 
     def test_a_symlinked_entry_file_reads_the_same_from_the_checkout_and_from_git(self):
         entries = self.repo / "scripts/ci/test_wait_allowlist.d"

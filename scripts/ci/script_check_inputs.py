@@ -159,6 +159,7 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/ci/workspace_deps.py",
         "scripts/ci/test_wait_allowlist.txt",
         "scripts/ci/test_wait_allowlist.d/**",
+        "scripts/ci/list_fragments.py",
         "scripts/ci/wait_allow_entries.py",
         "tests/**.rs",
         "crates/**",

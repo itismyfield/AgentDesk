@@ -27,6 +27,8 @@ def script_jobs():
         if not match:
             raise ValueError(f"{path}: invalid script check registration")
         shard = match[1]
+        if shard == "lint":
+            continue
         jobs["scripts" if shard == "cargo" else f"scripts_{shard}"] = shard
     return dict(sorted(jobs.items(), key=lambda item: item[0] != "scripts"))
 

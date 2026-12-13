@@ -70,7 +70,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'User feature map generation contract'),
     ('contracts2', 'Fast compile check PR/main/nightly split contract (#4747)'),
     ('contracts', 'Script checks shard ownership + result mirror contract'),
-    ('contracts', 'Union list merge guard and required CI contract'),
+    ('contracts', 'CI list fragment contract'),
     ('contracts', 'Script checks input selection contract'),
     ('contracts', 'Statechart index source contract'),
     ('contracts', 'Statechart index generator tests'),
@@ -108,6 +108,10 @@ SPLIT_INVENTORY = (
     ('guards', 'Repeated condition advisory tests'),
     ('cargo', 'Maintainability audit'),
     ('contracts', 'Landing regeneration contracts'),
+    ('lint', 'Rust format'),
+    ('lint', 'Policy JS unit tests'),
+    ('lint', 'Clippy changed-line diagnostics'),
+    ('lint', 'Windows GNU workspace check'),
 )
 
 

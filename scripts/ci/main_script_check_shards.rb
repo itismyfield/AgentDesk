@@ -21,7 +21,8 @@ errors << "workflow env must not set script-check selector variables" if (docume
 runners = jobs.select do |_, job|
   job.is_a?(Hash) && Array(job["steps"]).any? { |step| step.is_a?(Hash) && step["run"].to_s.include?("ci-script-checks.sh") }
 end
-errors << "jobs running ci-script-checks.sh must be exactly #{expected_shards.keys.sort}, found #{runners.keys.sort}" unless runners.keys.sort == expected_shards.keys.sort
+runner_jobs = (expected_shards.keys + ["lint"]).sort
+errors << "jobs running ci-script-checks.sh must be exactly #{runner_jobs}, found #{runners.keys.sort}" unless runners.keys.sort == runner_jobs
 expected_shards.each do |job_id, shard|
   name = shard == "cargo" ? "Main script checks" : "Main script checks (#{shard})"
   job = jobs[job_id]

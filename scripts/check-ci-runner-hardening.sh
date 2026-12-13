@@ -39,13 +39,18 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 324d1d1f2f586998e58d048037766be69cd4373f0a69876f1c5638d6e7978423 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 6f77f42217ddc59c41fd670e6de59cfd624dd1f4601550aaa574cd689a540fea || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb de24504d04883ebec1e073d9bfd63ce5b86a10f40fd8c0981fc1a1c0a7cf3c31 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py f9b47eab7082b6ec36eaadc033373661e8bf20135d354e2d6dbf7f7aaaeef18d || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 54a66a6e396b7d8addf2274cd745938ce86e2854611dd9e104e9aceee70781e5 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
+verify_helper_hash scripts/ci/checks.d/1000-lint-rust-format.sh 18040781a26f86f83f990a421716b18585040e6c4db62651a5224c6782ffe6d9 || exit 1
+verify_helper_hash scripts/ci/checks.d/1010-lint-policy-js.sh 1c2be2a666314cf12687964658b6f6e8ff4ebfb3101f107e955e9cc568e3f763 || exit 1
+verify_helper_hash scripts/ci/checks.d/1020-lint-clippy-changed-lines.sh 55ea1b4045261666866da5968c5cf451ca918f0a1c2bc10ef38ba9681ce3dfb5 || exit 1
+verify_helper_hash scripts/ci/checks.d/1030-lint-windows-gnu.sh defd81bc494e541131b23d746b2392401235c7f6e55fb43aee5d6d6c19d35cbd || exit 1
+verify_helper_hash scripts/check_clippy_warning_count.py 532027cd33890491208f26afed21bdf168c309e426c11f7b6b8a0dbd29b4e397 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh 8c6fc4591916ffb241b956817aef3a7dc39bc71a5e981baf70196cccc0933cba || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
@@ -975,31 +980,33 @@ tests_name = "Non-lib tests and doctests"
     errors << "#{label} must retain if #{expected_if.inspect}" unless expected_if ? step["if"] == expected_if : !step.key?("if")
   end
 end
-lint = main_jobs["lint"]
-if lint.is_a?(Hash)
-  lint_steps = Array(lint["steps"]).select { |step| step.is_a?(Hash) }
-  ["Policy JS unit tests", "just fmt-check", "just lint"].each do |name|
-    errors << "job lint must have exactly one #{name.inspect} step" unless lint_steps.count { |step| step["name"] == name } == 1
-  end
-  expected_lint_run = <<~CLIPPY
-    set -o pipefail
-    mkdir -p target/clippy-observation
-    cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-    python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
-  CLIPPY
-  expected_lint = {"name" => "just lint", "shell" => "bash", "run" => expected_lint_run}
-  errors << "main Clippy observation must retain exact argv and fail-closed compilation" unless lint_steps.select { |step| step["name"] == "just lint" } == [expected_lint]
-  expected_upload = {"name" => "Upload Clippy observation", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
-  errors << "main Clippy observation upload must remain exact" unless lint_steps.select { |step| step["name"] == "Upload Clippy observation" } == [expected_upload]
-  {"main" => [lint, expected_lint, 2], "PR" => [pr_jobs["lint"], expected_lint.merge("run" => expected_lint_run.sub("--base-ref HEAD^1", '--base-ref "$CLIPPY_BASE_REF"'), "env" => {"CLIPPY_BASE_REF" => "${{ github.event.pull_request.base.sha }}"}), 0]}.each do |label, (job, expected, depth)|
-    steps = Array(job && job["steps"])
-    errors << "#{label} lint must run on ubuntu-24.04" unless job && job["runs-on"] == "ubuntu-24.04"
-    errors << "#{label} lint must cap concurrent Cargo builds at two" unless job && job.dig("env", "CARGO_BUILD_JOBS") == "2"
-    errors << "#{label} lint steps must not override the Cargo build cap" if steps.any? { |step| step.fetch("env", {}).key?("CARGO_BUILD_JOBS") }
-    errors << "#{label} warning ceiling must retain exact fail-closed execution" unless steps.select { |step| step["name"] == "just lint" } == [expected]
-    errors << "#{label} warning baseline comparison requires the base commit checkout" unless steps.first == {"uses" => "actions/checkout@v4", "with" => {"fetch-depth" => depth}}
-    toolchain = steps.find { |step| step["name"] == "Install Rust toolchain" }
-    errors << "#{label} warning ceiling requires the measured toolchain" unless toolchain && toolchain.dig("with", "toolchain") == "1.94.1"
+lint_steps = Array(main_jobs.dig("lint", "steps"))
+expected_upload = {"name" => "Upload Clippy observation", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
+errors << "main Clippy observation upload must remain exact" unless lint_steps.select { |step| step["name"] == "Upload Clippy observation" } == [expected_upload]
+toolchain = {"name" => "Install Rust toolchain", "uses" => "dtolnay/rust-toolchain@master",
+             "with" => {"toolchain" => "1.94.1", "components" => "clippy, rustfmt", "targets" => "x86_64-pc-windows-gnu"}}
+mingw = {"name" => "Install MinGW for Windows GNU", "shell" => "bash",
+         "run" => "sudo apt-get update\nsudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libclang-dev\n"}
+node = {"name" => "Setup Node.js", "uses" => "actions/setup-node@v4", "with" => {"node-version-file" => ".nvmrc"}}
+sccache = {"name" => "Setup sccache", "uses" => "./.github/actions/sccache-or-nothing"}
+cache = {"name" => "Cache Cargo dependencies", "uses" => "Swatinem/rust-cache@v2", "with" => {
+  "cache-targets" => false, "cache-bin" => false, "shared-key" => "cargo-dependencies-v2",
+  "save-if" => "${{ github.ref == 'refs/heads/main' }}",
+}}
+{"main" => [main_jobs["lint"], "HEAD^1", 2], "PR" => [pr_jobs["lint"], "${{ github.event.pull_request.base.sha }}", 0]}.each do |label, (job, base, depth)|
+  steps = Array(job && job["steps"])
+  expected = {"name" => "just lint", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => {
+    "BASH_ENV" => "/dev/null", "PYTHON" => "python3", "GFP_EVENT_NAME" => "${{ github.event_name }}",
+    "SCRIPT_CHECK_SHARD" => "lint", "CLIPPY_BASE_REF" => base,
+  }}
+  errors << "#{label} lint must run on ubuntu-24.04" unless job && job["runs-on"] == "ubuntu-24.04"
+  errors << "#{label} lint must cap concurrent Cargo builds at two and use the claimed target directory" unless job && job["env"] == {"CARGO_BUILD_JOBS" => "2", "CARGO_TARGET_DIR" => "target"}
+  errors << "#{label} lint steps must not override the Cargo build cap or target directory" if steps.any? { |step| (step.fetch("env", {}).keys & %w[CARGO_BUILD_JOBS CARGO_TARGET_DIR]).any? }
+  runs = steps.select { |step| step["name"] == "just lint" || step["run"].to_s.include?("ci-script-checks.sh") }
+  errors << "#{label} lint must retain exact fail-closed execution of the lint shard" unless runs == [expected]
+  errors << "#{label} Clippy comparison requires the base commit checkout" unless steps.first == {"uses" => "actions/checkout@v4", "with" => {"fetch-depth" => depth}}
+  [toolchain, mingw, node, sccache, cache].each do |setup|
+    errors << "#{label} lint must retain #{setup["name"]} before the lint shard" unless steps.select { |step| step["name"] == setup["name"] } == [setup] && steps.include?(expected) && steps.index(setup) < steps.index(expected)
   end
 end
 non_lib_run = <<~TESTS

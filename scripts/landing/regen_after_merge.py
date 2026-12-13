@@ -13,10 +13,6 @@ import sys
 
 from merge_autoresolve import generated_block
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
-from list_merge import LISTS, merge_text
-from wait_allow_entries import dropped_entry_files
-
 BLOCKS = {
     "ARCHITECTURE.md": ("SRC TREE", "TOP LEVEL MODULE MAP"),
     "docs/agent-maintenance/change-surfaces.md": ("GIANT PATHS",),
@@ -44,27 +40,6 @@ CONFLICT = re.compile(rb"^(?:<{7,}|={7}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 def git(root: Path, *args: str) -> bytes:
     return subprocess.run(["git", "-C", str(root), *args], check=True,
                           capture_output=True).stdout
-
-
-def merged_lists(root: Path, parents: list[str], *, check_head: bool = False) -> dict[str, bytes]:
-    if len(parents) != 2:
-        return {}
-    try:
-        bases = git(root, "merge-base", "--all", *parents).decode().splitlines()
-    except subprocess.CalledProcessError as error:
-        if error.returncode == 1:
-            return {}
-        raise
-    if len(bases) != 1:
-        return {}
-    base = bases[0]
-    refs = (*parents, "HEAD") if check_head else parents
-    changed = set()
-    for ref in refs:
-        changed.update(git(root, "diff", "--name-only", "-z", base, ref, "--", *LISTS).decode().split("\0"))
-    return {path: merge_text(path, *(git(root, "show", f"{ref}:{path}").decode()
-                                     for ref in (base, *parents))).encode()
-            for path in LISTS if path in changed}
 
 
 def manual_bytes(data: bytes, names: tuple[str, ...]) -> bytes:
@@ -167,13 +142,6 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         report.update(head=git(root, "rev-parse", "HEAD").decode().strip(),
                       head_tree=git(root, "rev-parse", "HEAD^{tree}").decode().strip(),
                       parents=git(root, "show", "-s", "--format=%P", "HEAD").decode().split())
-        merge_head = root / git(root, "rev-parse", "--git-path", "MERGE_HEAD").decode().strip()
-        pending = merge_head.is_file()
-        parents = ["HEAD", *merge_head.read_text(encoding="ascii").split()] if pending else report["parents"]
-        lists = {} if check and pending else merged_lists(root, parents, check_head=check)
-        # None deletes a per-row allowlist file whose row one parent removed.
-        lists.update(dict.fromkeys(() if check and pending else dropped_entry_files(root, parents, check_head=check)))
-        outputs += tuple(lists)
         unresolved = git(root, "diff", "--name-only", "--diff-filter=U", "-z").decode().split("\0")
         unresolved = [path for path in unresolved if path]
         report["raw_conflicts"] = unresolved
@@ -185,7 +153,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         before = snapshot(root, outputs)
         manual = {name: manual_bytes(before[name] or b"", names) for name, names in BLOCKS.items()}
         json_manual = {name: json_manual_bytes(before[name] or b"", keys) for name, keys in MIXED_JSON.items()}
-        resolved = dict(lists)
+        resolved = {}
         for name in BLOCKS:
             lines = generated_block((before[name] or b"").decode().splitlines(keepends=True),
                                     "<!-- BEGIN GENERATED", "<!-- END GENERATED", "GENERATED")
@@ -231,7 +199,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
             report["status"] = "DRIFT"
             result = 1
         else:
-            stage = set(unresolved) | (lists.keys() if pending else set())
+            stage = set(unresolved)
             if stage and not check and not check_merge:
                 git(root, "add", "--", *sorted(stage))
             report["status"] = "REGEN_OK"

@@ -109,7 +109,11 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                 sites += ["aggregate"] * len(command.findall(aggregate))
                 if owner == "lint":
                     self.assertEqual(sites, [])
-                    self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
+                    lint = next(step for step in jobs["lint"]["steps"] if step.get("name") == "just lint")
+                    self.assertEqual(lint["env"]["SCRIPT_CHECK_SHARD"], "lint")
+                    self.assertFalse(any("npm run test:policies" in s.get("run", "") for s in jobs["lint"]["steps"]))
+                    self.assertEqual(aggregate.count("npm run test:policies"), 1)
+                    self.assertIn(("lint", "Policy JS unit tests"), listed(list_checks(SCRIPT, "--shard", "lint")))
                 else:
                     self.assertEqual(sites, [owner, "aggregate"] if owner == JUDGE_JOB else [owner])
 
@@ -315,7 +319,8 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         job = jobs[JUDGE_JOB]
         self.assertIn("Script checks", nextest_required.CONTEXTS)
         self.assertEqual(job["name"], nextest_required.GATE)
-        shard_jobs = sorted(workflow_shards(jobs))
+        shard_jobs = sorted(nextest_required.SCRIPT_JOBS)
+        self.assertEqual(set(workflow_shards(jobs)), {*shard_jobs, "lint"})
         self.assertTrue(shard_jobs)
         self.assertLessEqual(set(shard_jobs), set(job["needs"]))
         baseline = {name: "success" for name in job["needs"]}

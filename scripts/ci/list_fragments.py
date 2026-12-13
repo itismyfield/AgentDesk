@@ -132,7 +132,7 @@ def validate(root: Path, base_ref: str) -> dict[str, int]:
             _, problems = read_tree(root)
             if problems:
                 raise ValueError("\n".join(problems))
-    if (root / EXPECTED_REPO_PATH).exists():
+    if (root / EXPECTED_REPO_PATH.parent).is_dir():
         read_expected(root / EXPECTED_REPO_PATH)
     return counts
 

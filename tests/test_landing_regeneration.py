@@ -185,6 +185,9 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(REGEN.snapshot(self.root), expected)
 
     def test_landing_merges_independent_list_fragments_without_a_driver(self) -> None:
+        from scripts.audit_state_lint_hardening import load_source_guard_allowlist
+        from scripts.ci.nextest_removal import load_justifications
+
         for name in (".gitattributes", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())
         templates = {
@@ -221,6 +224,10 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.git("rev-parse", "HEAD^{tree}").stdout.strip(), tree)
         self.assertEqual(validate(self.root, base), {path: 1 if path == WAITS else 3 for path in LISTS})
+
+        self.assertEqual(set(load_justifications(self.root / REMOVALS)),
+                         {(f"agentdesk {key}::test", "removed", None) for key in ("seed", "left", "right")})
+        self.assertEqual(load_source_guard_allowlist(self.root / SOURCE_GUARDS), ({"test"}, []))
         for path in LISTS:
             with self.subTest(path=path):
                 keys = ("seed",) if path == WAITS else ("seed", "left", "right")

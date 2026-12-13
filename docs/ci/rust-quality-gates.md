@@ -28,6 +28,15 @@ in `scripts/ci/checks.d/`. Do not maintain a separate gate checklist. Record
 only checks measured above 15 minutes on the gate host in `GATE_EXCLUSIONS`
 in `scripts/ci/script_check_inputs.py`, with the measured duration.
 
+## CI list fragments
+
+Test relocation, bounded-wait exemptions, test-removal justifications and
+source-text guard entries are read from each existing `.txt` list followed by
+the sorted `.d/*.txt` fragments beside it. Use a separate fragment named for
+the change. The old lists may lose rows but cannot gain rows. Duplicate or
+overlapping keys still fail, and the unbounded-wait allowlist may still only
+shrink. Git merges independent fragments without a custom list driver.
+
 ## Current Staging
 
 The root `Cargo.toml` defines eleven denies in `[workspace.lints.clippy]`.
