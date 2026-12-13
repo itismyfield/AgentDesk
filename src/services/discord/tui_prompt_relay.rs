@@ -55,9 +55,8 @@ use super::tmux_watcher_registry::idle_tail_state::CLAUDE_IDLE_RESPONSE_TAILS;
 mod idle_transcript_scan;
 use self::idle_transcript_scan::{
     ClaudeIdleTranscriptScan, CodexIdleRolloutScan, claude_idle_compaction_reanchor,
-    claude_idle_safe_reanchor_offset,
-    scan_claude_idle_transcript_for_last_prompt, scan_claude_idle_transcript_for_prompt,
-    scan_codex_idle_rollout_for_latest_prompt_matching,
+    claude_idle_safe_reanchor_offset, scan_claude_idle_transcript_for_last_prompt,
+    scan_claude_idle_transcript_for_prompt, scan_codex_idle_rollout_for_latest_prompt_matching,
 };
 
 #[cfg(unix)]
