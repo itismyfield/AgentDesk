@@ -6,6 +6,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
@@ -24,6 +25,28 @@ use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE,
 use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
 
 const CHANNEL: u64 = 7_940_001;
+
+async fn short_wait<F: Future>(command: F) -> F::Output {
+    herdr_settings::COMMAND_WAIT
+        .scope(Duration::from_millis(250), command)
+        .await
+}
+
+#[tokio::test]
+async fn herdr_settings_wait_is_scoped_to_the_command() {
+    use herdr_settings::command_wait;
+    let default = Duration::from_secs(45);
+    assert_eq!(command_wait(), default);
+    short_wait(async {
+        assert_eq!(command_wait(), Duration::from_millis(250));
+        let concurrent = tokio::spawn(async { command_wait() });
+        assert_eq!(concurrent.await.unwrap(), default);
+        assert_eq!(command_wait(), Duration::from_millis(250));
+    })
+    .await;
+    assert_eq!(command_wait(), default);
+}
+
 /// The pane's native session, unique per test process: its statusline record lives in a
 /// directory every test process shares, so a fixed id would read another test's record.
 fn native() -> &'static str {
@@ -206,6 +229,21 @@ fn runtime(rig: &HerdrRig, tmux_keys: Arc<AtomicUsize>) -> tokio::runtime::Runti
         .unwrap()
 }
 
+fn settings_env() -> (
+    crate::config::TestEnvVarGuard,
+    crate::config::TestEnvVarGuard,
+) {
+    let node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        std::ffi::OsStr::new(NODE),
+    );
+    let config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_CONFIG",
+        &crate::config::runtime_root().unwrap().join("missing.yaml"),
+    );
+    (config, node)
+}
+
 fn hosting() -> impl Drop {
     let mut config = crate::config::Config::default();
     config.providers.insert(
@@ -233,20 +271,18 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
+    let _env = settings_env();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     let rig = HerdrRig::start();
     let keys = Arc::new(AtomicUsize::new(0));
     runtime(&rig, keys.clone()).block_on(async {
         let fx = Fixture::new(&rig).await;
+        {
+            let _e2e = crate::services::discord::e2e_control::TestControlGuard::set(true, [CHANNEL]);
+            assert!(fx.command().await.contains("E2E"));
+            assert!(rig.sends().is_empty());
+        }
         fx.record_on_confirm(
             &rig,
             json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}),
@@ -316,7 +352,7 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
         rig.on_send(|_| {});
         rig.answer("pane.read", screen(READY));
         rig.answer_after_send("pane.read", screen(OVERLAY));
-        let without_receipt = fx.command().await;
+        let without_receipt = short_wait(fx.command()).await;
         assert!(
             !without_receipt.contains("적용했습니다"),
             "ACK is not application: {without_receipt}"
@@ -331,14 +367,7 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
+    let _env = settings_env();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     for record in [
@@ -355,7 +384,7 @@ fn herdr_effort_mismatch_or_stale_record_never_reports_success_pg() {
             if let Some(value) = record {
                 fx.record_on_confirm(&rig, value);
             }
-            let notice = fx.command().await;
+            let notice = short_wait(fx.command()).await;
             assert!(!notice.contains("적용했습니다"), "{notice}");
             assert!(notice.contains("적용 미확인"), "{notice}");
             assert!(
@@ -374,14 +403,7 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
+    let _env = settings_env();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     for case in [
@@ -411,7 +433,7 @@ fn herdr_settings_reject_foreign_channel_cwd_or_agent_before_keys_pg() {
                 _ => unreachable!(),
             }
             if matches!(case,"channel"|"pending") {sqlx::query("UPDATE sessions SET hosted_execution=$1").bind(serde_json::to_value(&fx.bound).unwrap()).execute(pool).await.unwrap();}
-            let notice = fx.command().await;
+            let notice = short_wait(fx.command()).await;
             if case == "pane-missing" {
                 let requests = rig.requests();
                 assert!(requests.iter().any(|r| r["method"] == "session.snapshot"));
@@ -456,6 +478,7 @@ impl Fixture {
         after: Option<Value>,
         command: impl std::future::Future<Output = std::io::Result<String>> + Send + 'static,
     ) -> String {
+        let confirms = after.is_some();
         rig.answer_after_send("pane.read", screen(READY));
         let path = self.record.clone();
         rig.on_send(move |params| {
@@ -469,7 +492,7 @@ impl Fixture {
                 }
             }
         });
-        self.run_with_before(rig, before, command).await
+        self.run_with_before(rig, before, confirms, command).await
     }
 
     /// Publishes the pre-command record before the first pane read returns to its consumer.
@@ -477,6 +500,7 @@ impl Fixture {
         &self,
         rig: &HerdrRig,
         before: Option<Value>,
+        confirms: bool,
         command: impl std::future::Future<Output = std::io::Result<String>> + Send + 'static,
     ) -> String {
         use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
@@ -494,7 +518,12 @@ impl Fixture {
                 std::fs::write(&path, value.to_string()).unwrap();
             }
         });
-        let result = await_within(tokio::spawn(command), WAIT_CAP)
+        let task = if confirms {
+            tokio::spawn(command)
+        } else {
+            tokio::spawn(short_wait(command))
+        };
+        let result = await_within(task, WAIT_CAP)
             .await
             .unwrap()
             .unwrap_or_else(|e| e.to_string());
@@ -572,14 +601,7 @@ fn with_fast_rig(run: impl FnOnce(&HerdrRig, &Arc<AtomicUsize>, &tokio::runtime:
     // Statusline records use temp_dir and must not collide with another worker's fixture.
     let _temp =
         crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("TMPDIR", _root.path());
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
+    let _env = settings_env();
     let _hosting = hosting();
     let rig = HerdrRig::start();
     let keys = Arc::new(AtomicUsize::new(0));
@@ -719,7 +741,7 @@ fn herdr_fast_overlay_toggles_only_from_its_shown_state_and_closes_on_failure_pg
                 let (sent, shared) = (rig.sends().len(), fx.shared.clone());
                 let before = json!({"session_id":native(),"written_at":"fresh","fast_mode":false});
                 let notice = fx
-                    .run_with_before(rig, Some(before), async move {
+                    .run_with_before(rig, Some(before), confirms, async move {
                         let parent = async { ChannelId::new(CHANNEL) };
                         super::super::fast_mode::fast_save_notice(
                             &shared,
@@ -759,14 +781,7 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
+    let _env = settings_env();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     let rig = HerdrRig::start();
@@ -871,13 +886,13 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
             composer_lock::try_with_composer_mutation_lock(&fx.logical, || ()).is_none();
         let shared = fx.shared.clone();
         let command = tokio::task::spawn_blocking(move || {
-            tokio::runtime::Handle::current().block_on(effort_save_notice(
+            tokio::runtime::Handle::current().block_on(short_wait(effort_save_notice(
                 &shared,
                 "test-token",
                 ChannelId::new(CHANNEL),
                 &ProviderKind::Claude,
                 "high",
-            ))
+            )))
         });
         await_within(
             async {
@@ -932,14 +947,7 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _node = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(NODE),
-    );
-    let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &crate::config::runtime_root().unwrap().join("missing.yaml"),
-    );
+    let _env = settings_env();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(CHANNEL, NODE)]);
     let _hosting = hosting();
     let rig = HerdrRig::start();
@@ -948,7 +956,7 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
         let mut refused = screen(READY);
         refused["read"]["source"] = json!("visible");
         rig.answer("pane.read", refused);
-        let notice = fx.command().await;
+        let notice = short_wait(fx.command()).await;
         assert!(
             notice.contains("pane 읽기 실패") && notice.contains("read source"),
             "{notice}"
@@ -960,7 +968,7 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
             long_history("Effort\nlow medium high max\n←/→ to adjust · Enter to confirm"),
         );
         rig.answer_after_key("esc", "pane.read", long_history(READY));
-        let notice = fx.command().await;
+        let notice = short_wait(fx.command()).await;
         assert!(
             notice.contains("배치 미확인") && !notice.contains("선택창"),
             "{notice}"

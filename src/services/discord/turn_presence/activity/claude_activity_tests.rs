@@ -10,6 +10,41 @@ use serde_json::{Value, json};
 use std::{fs, io::Write, path::PathBuf};
 use tower::ServiceExt;
 
+#[test]
+fn live_ports_restores_root_on_unwind() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let previous = events::test_root();
+    let result = std::panic::catch_unwind(|| {
+        events::set_test_root(Some(a.path()));
+        let outer = LivePorts {
+            root: Some(b.path().to_owned()),
+        };
+        outer.scoped(|| {
+            assert_eq!(events::test_root().as_deref(), Some(b.path()));
+            let inner = LivePorts { root: None };
+            let panic = std::panic::catch_unwind(|| {
+                inner.scoped(|| {
+                    assert_eq!(events::test_root(), None);
+                    panic!("binding read failed");
+                });
+            });
+            assert_eq!(
+                panic.unwrap_err().downcast_ref::<&str>(),
+                Some(&"binding read failed")
+            );
+            assert_eq!(events::test_root().as_deref(), Some(b.path()));
+            assert_eq!(inner.scoped(|| Err::<(), _>("read")), Err("read"));
+            assert_eq!(events::test_root().as_deref(), Some(b.path()));
+        });
+        assert_eq!(events::test_root().as_deref(), Some(a.path()));
+    });
+    events::set_test_root(previous.as_deref());
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 struct Rig {
     _dir: tempfile::TempDir,
     previous_root: Option<PathBuf>,

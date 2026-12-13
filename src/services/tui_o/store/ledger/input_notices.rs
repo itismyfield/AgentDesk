@@ -163,9 +163,12 @@ impl NoticeEvidence {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.record.start >= self.record.end
-            || self.record.end - self.record.start != self.raw_record.len() as u64 + 1
-            || self.raw_record.is_empty()
+        let width = self.record.end.checked_sub(self.record.start);
+        let bytes = self.raw_record.len() as u64;
+        let physical = width == Some(bytes);
+        if self.raw_record.is_empty()
+            || (!physical && width != Some(bytes + 1))
+            || (physical && (self.raw_record.contains(&b'\n') || self.origin.is_none()))
         {
             return Err("input notice has no complete record evidence".into());
         }
@@ -185,7 +188,7 @@ impl NoticeEvidence {
         {
             return Err("input notice has an invalid native key".into());
         }
-        if self.prompt.is_some() || self.unit_key.is_some() {
+        if physical || self.prompt.is_some() || self.unit_key.is_some() {
             let input = classified_input(&self.raw_record)?;
             if self
                 .prompt

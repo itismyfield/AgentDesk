@@ -237,14 +237,7 @@ impl<B: BindingEvents> Sources<B> {
                 "[tui_o] fresh Codex source owed from 0"
             );
             if replay {
-                writer
-                    .store()
-                    .for_each_frame(&link.source, |frame, identity_version| {
-                        if let SpoolFrame::Record(record) = frame {
-                            self.owe(deriver, owed, &link.source, &record, identity_version);
-                        }
-                    })
-                    .map_err(halted("Codex fresh boundary replay"))?;
+                self.replay_boundary(writer, deriver, owed, &link.source)?;
             }
         }
         Ok(())

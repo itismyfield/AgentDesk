@@ -832,7 +832,7 @@ class ShardReportTest(unittest.TestCase):
     def test_all_current_configs_and_new_cfg_are_checked_exactly_once(self) -> None:
         expected = tlc.read_expected(tlc.DEFAULT_ROOT / "expected")
         selected = tlc.select_configs(tlc.DEFAULT_ROOT, expected, ["scripts/ci/statecharts_tlc.py"])
-        self.assertEqual(set(selected), set(expected))
+        self.assertEqual(set(selected), set(expected) | tlc.configs_on_disk(tlc.DEFAULT_ROOT))
         selected.append("new/AutomaticallyIncluded.cfg")
         checked = []
         for index in range(4):

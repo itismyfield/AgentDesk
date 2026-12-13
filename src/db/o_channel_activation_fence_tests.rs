@@ -64,11 +64,15 @@ async fn message(
     )
     .await?
     .ok_or_else(|| sqlx::Error::Protocol("fixture enqueue returned no row".into()))?;
-    sqlx::query("UPDATE message_outbox SET status = $1 WHERE id = $2")
-        .bind(status)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE message_outbox SET status = $1,
+            cancelled_at = CASE WHEN $1 = 'cancelled' THEN NOW() END
+         WHERE id = $2",
+    )
+    .bind(status)
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -384,5 +388,168 @@ async fn intake_fence_uses_app_role_update_privilege_and_rejects_select_only_pg(
         .await?;
     pool.close().await;
     pg_db.drop().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_copy_preserves_activation_and_owner_facts_pg()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    struct Destination(PathBuf, PathBuf);
+    impl Drop for Destination {
+        fn drop(&mut self) {
+            let _ = Command::new(self.0.join("pg_ctl"))
+                .arg("-D")
+                .arg(&self.1)
+                .args(["-m", "fast", "-w", "stop"])
+                .status();
+        }
+    }
+
+    async fn facts(
+        pool: &PgPool,
+        channel: &str,
+        executor: &str,
+    ) -> Result<Vec<(ActivationRows, i64)>, sqlx::Error> {
+        let mut values = vec![(activation_rows(pool, channel, executor).await?, 0)];
+        for prelaunch in [false, true] {
+            let (hold, rows, bodies) =
+                fenced_activation_rows(pool, channel, executor, prelaunch).await?;
+            hold.release().await?;
+            values.push((rows, bodies));
+        }
+        let (hold, rows, bodies) =
+            super::owner::facts(pool, "claude", channel, executor, 4).await?;
+        hold.release().await?;
+        values.push((rows, bodies));
+        Ok(values)
+    }
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for channel in ["7", "8"] {
+        sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation)
+                     VALUES ('claude',$1,'gateway',4)").bind(channel).execute(&pool).await?;
+        let id = intake(&pool, channel, "pending").await?;
+        sqlx::query("UPDATE intake_outbox SET target_instance_id='gateway',owner_instance_id='gateway',
+             owner_generation=4, claim_owner=CASE WHEN channel_id='8' THEN 'claimed' END WHERE id=$1")
+            .bind(id).execute(&pool).await?;
+    }
+    for (key, node) in [
+        ("local", Some(" gateway ")),
+        ("remote", Some("other")),
+        ("blank", Some(" ")),
+        ("legacy", None),
+    ] {
+        session(&pool, key, "7", node, "idle").await?;
+    }
+    message(&pool, "channel:7", "headless_turn", "pending").await?;
+    message(&pool, "channel:7", "system", "processing").await?;
+    message(&pool, "channel:8", "headless_turn", "processing").await?;
+    message(&pool, "channel:7", "system", "cancelled").await?;
+    for batch in 0..48 {
+        sqlx::query(
+            "INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,channel_id,
+                user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,completed_at)
+             SELECT 'gateway','hub','7',($1::int * 142 + i)::text,'user','private','standard',
+                    'agent','claude','done',NOW() FROM generate_series(1,142) i",
+        )
+        .bind(batch)
+        .execute(&pool)
+        .await?;
+    }
+    let receipt:i64 = sqlx::query_scalar("INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,
+        channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,
+        replay_only,replay_disposition,replay_source_message_ids)
+        VALUES ('gateway','hub','8','receipt','user','private','standard','agent','claude','unknown',
+                TRUE,'withheld',ARRAY['receipt']) RETURNING id").fetch_one(&pool).await?;
+    sqlx::query(
+        "UPDATE intake_outbox SET routing_receipt_id=$1,routing_state='admitted',
+            routing_home_revision=3,routing_not_before=NOW() WHERE channel_id='8' AND status='pending'",
+    )
+    .bind(receipt)
+    .execute(&pool)
+    .await?;
+
+    let tmp = tempfile::tempdir()?;
+    let data = tmp.path().join("data");
+    let bindir = Command::new("pg_config").arg("--bindir").output()?;
+    let bin = PathBuf::from(std::str::from_utf8(&bindir.stdout)?.trim());
+    assert!(
+        Command::new(bin.join("initdb"))
+            .arg("-D")
+            .arg(&data)
+            .args(["-A", "trust", "-U", "postgres", "--no-locale", "-E", "UTF8"])
+            .stdout(Stdio::null())
+            .status()?
+            .success()
+    );
+    assert!(
+        Command::new(bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(&data)
+            .arg("-l")
+            .arg(tmp.path().join("postgres.log"))
+            .args([
+                "-w",
+                "-o",
+                "-h '' -k .. -p 25432 -N 14 -c max_wal_senders=0",
+                "start"
+            ])
+            .status()?
+            .success()
+    );
+    let _stop = Destination(bin, data);
+    let target = PgPool::connect_with(
+        sqlx::postgres::PgConnectOptions::new()
+            .socket(tmp.path())
+            .port(25432)
+            .username("postgres")
+            .database("postgres"),
+    )
+    .await?;
+    crate::db::postgres::migrate(&target).await?;
+    let importer = Command::new("python3")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["-c", "from tests.dev_instance_keeper_real import import_activation_fixture; import_activation_fixture()"])
+        .arg(tmp.path()).env("FIXTURE_SOURCE", &db.database_url).output()?;
+    assert!(
+        importer.status.success(),
+        "{}",
+        String::from_utf8_lossy(&importer.stderr)
+    );
+    let mapping: Vec<(String, String)> = serde_json::from_slice(&importer.stdout)?;
+    assert_eq!(mapping.len(), 2);
+    for (channel, (alias, executor)) in ["7", "8"].into_iter().zip(mapping) {
+        let expected = facts(&pool, channel, "gateway").await?;
+        let rows = activation_rows(&target, &alias, &executor).await?;
+        let (hold, early, queued) =
+            fenced_activation_rows(&target, &alias, &executor, true).await?;
+        hold.release().await?;
+        let owner = facts(&target, &alias, &executor).await;
+        eprintln!(
+            "activation={rows:?} prelaunch={early:?} queued={queued} owner={owner:?} expected={expected:?}"
+        );
+        assert_eq!(rows, expected[0].0);
+        assert_eq!(owner?, expected);
+        assert_ne!(alias, channel);
+    }
+    let intact: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d
+        JOIN intake_outbox r ON d.routing_receipt_id=r.id WHERE r.replay_only AND r.replay_disposition='withheld'
+        AND d.routing_state='admitted' AND d.routing_home_revision=3 AND d.routing_not_before IS NOT NULL)
+        AND EXISTS(SELECT 1 FROM message_outbox WHERE status='cancelled' AND cancelled_at IS NOT NULL)")
+        .fetch_one(&target).await?;
+    assert!(intact);
+    let delivered: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE status='done'")
+            .fetch_one(&target)
+            .await?;
+    assert_eq!(delivered, 6816);
+    target.close().await;
+    pool.close().await;
+    db.drop().await;
     Ok(())
 }

@@ -392,8 +392,6 @@ async fn a_failed_reattach_keeps_the_unsettled_original_relay_owner() {
     );
 }
 
-/// A due retry on a pinned native TUI episode skips legacy watcher rebind. The same provider's
-/// explicit legacy-wrapper episode still reaches the rebind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watchdog_does_not_rebind_native_tui() {
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -449,7 +447,6 @@ async fn watchdog_does_not_rebind_native_tui() {
             Some(MessageId::new(user_msg_id)),
             "input authority stays with the live turn"
         );
-        // Later ticks still never route the episode back to the legacy watcher.
         fx.sweep(t0 + 3_600).await;
         assert_eq!(observed.snapshot().event_count("legacy_rebind_enter"), 0);
         assert_eq!(fx.failed_attempts(), None);
