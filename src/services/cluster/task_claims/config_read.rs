@@ -31,5 +31,5 @@ async fn claim_after_reading(
     let cluster_config = tokio::task::spawn_blocking(read)
         .await
         .map_err(|error| format!("read cluster config for task dispatch claims: {error}"))?;
-    super::claim_task_dispatches_with_cluster_config(pool, request, &cluster_config).await
+    super::claim::claim_task_dispatches_with_cluster_config(pool, request, &cluster_config).await
 }
