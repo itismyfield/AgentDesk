@@ -121,8 +121,10 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
             assert_eq!(
                 store::peek(
                     Some(&pool),
-                    &retry_prompt_store::key(kind, &provider, channel.get())
+                    &retry_prompt_store::key(kind, &provider, channel.get()),
+                    None,
                 )
+                .await
                 .as_deref(),
                 Some(value),
                 "PRE_INFLIGHT_DURABLE_OWNER attempt={attempt}"
@@ -180,8 +182,10 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     assert_eq!(
         store::peek(
             Some(&pool),
-            &retry_prompt_store::key("turn_end_wip_warning", &provider, channel.get())
-        ),
+            &retry_prompt_store::key("turn_end_wip_warning", &provider, channel.get()),
+            None,
+        )
+        .await,
         None
     );
     pool.close().await;
