@@ -16,12 +16,13 @@ pub(super) enum Lost<'a> {
     OtherAccount,
 }
 
-pub(super) fn announce(
-    pool: Option<&sqlx::PgPool>,
-    channel: Option<u64>,
-    requested: &str,
-    lost: Lost<'_>,
-) {
+struct Notice {
+    target: String,
+    session_key: String,
+    content: String,
+}
+
+fn prepare(channel: Option<u64>, requested: &str, lost: Lost<'_>) -> Option<Notice> {
     let (reason, missing, why, next) = match lost {
         Lost::Missing(missing) => (
             "transcript_missing",
@@ -50,22 +51,52 @@ pub(super) fn announce(
         reason,
         "Claude resume unavailable; launching a fresh session instead"
     );
-    let Some(channel) = channel else {
+    let channel = channel?;
+    let short = claim(channel, requested)?;
+    Some(Notice {
+        target: format!("channel:{channel}"),
+        session_key: format!("claude_resume_lost:{requested}"),
+        content: format!(
+            "♻️ 이전 세션 {short}{why} 새 세션으로 {next}. 이전 대화 맥락은 이어지지 않습니다."
+        ),
+    })
+}
+
+pub(super) fn announce(
+    pool: Option<&sqlx::PgPool>,
+    channel: Option<u64>,
+    requested: &str,
+    lost: Lost<'_>,
+) {
+    let Some(notice) = prepare(channel, requested, lost) else {
         return;
     };
-    let Some(short) = claim(channel, requested) else {
-        return;
-    };
-    let content = format!(
-        "♻️ 이전 세션 {short}{why} 새 세션으로 {next}. 이전 대화 맥락은 이어지지 않습니다."
-    );
-    let session_key = format!("claude_resume_lost:{requested}");
     crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(
         pool,
-        &format!("channel:{channel}"),
-        Some(&session_key),
+        &notice.target,
+        Some(&notice.session_key),
         REASON,
-        &content,
+        &notice.content,
+    );
+}
+
+pub(super) fn announce_herdr(
+    runtime: &tokio::runtime::Handle,
+    (pool, channel): (&sqlx::PgPool, u64),
+    requested: &str,
+    lost: Lost<'_>,
+) {
+    let Some(notice) = prepare(Some(channel), requested, lost) else {
+        return;
+    };
+    runtime.block_on(
+        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
+            Some(pool),
+            &notice.target,
+            Some(&notice.session_key),
+            REASON,
+            &notice.content,
+        ),
     );
 }
 
