@@ -11,6 +11,7 @@ use super::{
 use crate::db::dispatches::{
     CardIssueInfo, DispatchDeliveryMetadata, SlotThreadBinding, dispatch_context_value,
 };
+use crate::domain::dispatch_route::session_policy;
 use crate::services::discord::health::health_port::SlotRowGuard;
 use crate::services::dispatches::outbox_route::resolve_channel_alias;
 use crate::services::dispatches::outbox_route::{
@@ -679,7 +680,7 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
 
     // ── Thread reuse: every dispatch now resolves into a slot thread ──
     let client = reqwest::Client::new();
-    if !crate::dispatch::dispatch_type_uses_thread_routing(dispatch_type.as_deref()) {
+    if !session_policy::dispatch_type_uses_thread_routing(dispatch_type.as_deref()) {
         let channel_id_text = channel_id_num.to_string();
         let outcome = post_dispatch_message_to_channel_with_delivery(
             &client,
