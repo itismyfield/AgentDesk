@@ -271,8 +271,6 @@ impl Fixture {
                 reason: &mut reason,
                 force_fresh: false,
                 cleared: false,
-                reset: false,
-                recreate: false,
                 session_key: Some(&self.key),
                 tmux: Some(&self.tmux),
             };

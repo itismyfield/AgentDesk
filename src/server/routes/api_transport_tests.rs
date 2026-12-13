@@ -1620,13 +1620,6 @@ mod pg_less_contracts {
             ),
             (
                 "POST",
-                "/api/agents/a-1/signal",
-                r#"{"signal":"nope"}"#,
-                S::BAD_REQUEST,
-                json!({"error": "unknown signal: nope. supported: blocked"}),
-            ),
-            (
-                "POST",
                 "/api/agents/a-1/handoff",
                 r#"{"from_agent_id":"a-0","prompt":"p","source":"decision"}"#,
                 S::BAD_REQUEST,

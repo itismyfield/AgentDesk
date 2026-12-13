@@ -823,7 +823,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
         ExpectedPin::Verified,
         Arc::default(),
         (terminal.is_none(), None),
-        (None, None),
+        None,
     );
     let (path, session) = (started.path.clone(), started.session.clone());
     let pasted = Mutex::new(String::new());
