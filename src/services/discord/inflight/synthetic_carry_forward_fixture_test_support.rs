@@ -17,7 +17,7 @@ pub fn build_synth_3358(birth: u64) -> InflightTurnState {
         321,
         Some("adk-cc".to_string()),
         1,
-        1_514_752_860_691_370_014, // synthetic user_msg_id (anchor id)
+        900_000_000_084_791_001, // synthetic user_msg_id (anchor id)
         9002,
         "new synthetic prompt".to_string(),
         None,
