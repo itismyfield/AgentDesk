@@ -24,8 +24,8 @@ pub mod native_terminal;
 pub(in crate::services::discord) mod source_binding;
 
 pub(in crate::services::discord::turn_finalizer) type Custody = (
-    Vec<NativePrepared>,
-    Vec<super::super::native_prepare::RestoredInput>,
+    Vec<Arc<NativePrepared>>,
+    Vec<Arc<super::super::native_prepare::RestoredInput>>,
 );
 #[derive(Clone)]
 enum Job {
@@ -536,7 +536,7 @@ impl Port {
                 .cloned();
             let work = match retained {
                 Some(Job::Abstain(work)) => *work,
-                _ => native_abstain::Work::capture(input, &self.shared)?,
+                _ => native_abstain::Work::capture(Arc::unwrap_or_clone(input), &self.shared)?,
             };
             self.pending
                 .lock()
@@ -642,6 +642,8 @@ impl Port {
                     &self.shared,
                 )
                 .await?;
+            let history = prepared.history.clone();
+            drop(prepared);
             work.source_fence = Some(self.fence(origin));
             let (ack, rx) = oneshot::channel();
             self.shared
@@ -654,7 +656,7 @@ impl Port {
                 .map_err(|_| "native row custody unavailable")?;
             rx.await
                 .map_err(|_| "native row custody acknowledgement lost")??;
-            Job::Live(Box::new(work), prepared.history)
+            Job::Live(Box::new(work), history)
         } else {
             let input = boot
                 .into_iter()
@@ -839,8 +841,10 @@ pub(in crate::services::discord::turn_finalizer) fn remember(
     {
         return Err("native row custody changed".into());
     }
-    if prepared.row_witness.is_none() {
-        prepared.row_witness = work.row.clone();
+    if prepared.row_witness.is_none()
+        && let Some(row) = &work.row
+    {
+        Arc::make_mut(prepared).row_witness = Some(row.clone());
     }
     Ok(())
 }

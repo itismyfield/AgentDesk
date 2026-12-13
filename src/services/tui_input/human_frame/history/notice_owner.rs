@@ -439,6 +439,31 @@ impl Batch {
 }
 
 type Blocked = Vec<(String, &'static str)>;
+type Registration<'a> = v2::reader::NoticeRegistration<'a>;
+
+struct Execution {
+    nonce: Option<String>,
+    root: Option<String>,
+    tmux: bool,
+    frame: String,
+}
+
+struct Original {
+    entry: Entry,
+    namespace: String,
+    key: serde_json::Value,
+}
+
+struct Bound {
+    class_hash: String,
+    original: Result<Option<Original>, &'static str>,
+}
+
+enum Candidate {
+    Keyless(Entry),
+    Mismatch(String),
+    Scoped(Execution, Option<Bound>),
+}
 
 fn candidates(
     history: &Path,
@@ -448,115 +473,121 @@ fn candidates(
     observations: &mut context_observation::Observations,
 ) -> Result<(Vec<Entry>, Blocked), String> {
     let source = &origin.record.source;
-    let same = |e: &Entry| {
-        e.provider == "claude"
-            && e.session == origin.logical_session
-            && e.path == source.path
-            && e.file == [source.dev, source.ino]
-    };
-    let Some(rows) = v2::reader::notice_rows(history, &origin.logical_session)? else {
+    let same = |e: &Entry| e.path == source.path && e.file == [source.dev, source.ino];
+    let rows = v2::reader::select_notice_rows(history, &origin.logical_session, |entry, r| {
+        if let Some(entry) = entry.filter(|entry| !same(entry)) {
+            return Some(Candidate::Mismatch(entry.class_hash.clone()));
+        }
+        let Some(r) = r else {
+            return entry.map(|entry| {
+                let mut entry = entry.clone();
+                entry.id = format!("legacy:{}", entry.id);
+                Candidate::Keyless(entry)
+            });
+        };
+        let attempt = &r.key["attempt"];
+        if attempt["provider"] != "claude" || attempt["target"]["owner"] != origin.logical_session {
+            return entry.map(|e| Candidate::Mismatch(e.class_hash.clone()));
+        }
+        let target = &attempt["target"];
+        let execution = Execution {
+            nonce: target["execution_nonce"].as_str().map(str::to_owned),
+            root: target["root"].as_str().map(str::to_owned),
+            tmux: target["host"] == "tmux",
+            frame: r.class_hash.to_owned(),
+        };
+        let bound = entry.map(|entry| Bound {
+            class_hash: entry.class_hash.clone(),
+            original: historical_match(&r, entry, origin).map(|matches| {
+                matches.then(|| Original {
+                    entry: entry.clone(),
+                    namespace: r.namespace.to_owned(),
+                    key: r.key.clone(),
+                })
+            }),
+        });
+        Some(Candidate::Scoped(execution, bound))
+    })?;
+    let Some(rows) = rows else {
         let store = read(history)?;
-        let blocked = store
-            .entries
-            .iter()
-            .filter(|e| e.provider == "claude" && e.session == origin.logical_session && !same(e))
-            .map(|e| (e.class_hash.clone(), "registration_source_mismatch"))
-            .collect();
-        return Ok((store.entries.into_iter().filter(same).collect(), blocked));
+        let mut entries = Vec::new();
+        let mut blocked = Vec::new();
+        for entry in store.entries {
+            if entry.provider == "claude" && entry.session == origin.logical_session {
+                if same(&entry) {
+                    entries.push(entry);
+                } else {
+                    blocked.push((entry.class_hash, "registration_source_mismatch"));
+                }
+            }
+        }
+        return Ok((entries, blocked));
     };
+
     let mut entries = Vec::new();
     let mut blocked = Vec::new();
-    for (entry, registration) in &rows {
-        let Some(entry) = entry else {
-            match relevant(registration, origin, channel, executions, observations) {
-                Relevance::Related => {
-                    blocked.push((frame_hash(registration)?, "unbound_pre_source"))
-                }
-                Relevance::Uncertain => {
-                    blocked.push((frame_hash(registration)?, "execution_context_unavailable"))
-                }
-                Relevance::Unrelated => {}
+    for candidate in rows.into_iter().flatten() {
+        let (execution, bound) = match candidate {
+            Candidate::Keyless(entry) => {
+                entries.push(entry);
+                continue;
             }
-            continue;
+            Candidate::Mismatch(frame) => {
+                blocked.push((frame, "registration_source_mismatch"));
+                continue;
+            }
+            Candidate::Scoped(execution, bound) => (execution, bound),
         };
-        if entry.provider != "claude" || entry.session != origin.logical_session {
-            continue;
-        }
-        if !same(entry) {
-            blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
-            continue;
-        }
-        if !registration.is_null() {
-            match relevant(registration, origin, channel, executions, observations) {
-                Relevance::Related => {}
-                Relevance::Unrelated => {
-                    blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
-                    continue;
-                }
-                Relevance::Uncertain => {
-                    blocked.push((entry.class_hash.clone(), "execution_context_unavailable"));
-                    continue;
+        let relation = if execution.nonce.as_deref() == Some(origin.execution_nonce.as_str()) {
+            Relevance::Related
+        } else {
+            resumed_execution(&execution, origin, channel, executions, observations)
+        };
+        match (relation, bound) {
+            (Relevance::Related, Some(bound)) => {
+                if let Some(Original {
+                    mut entry,
+                    namespace,
+                    key,
+                }) = bound.original?
+                {
+                    #[cfg(test)]
+                    MATERIALIZED.with(|count| count.set(count.get() + 1));
+                    entry.id =
+                        serde_json::to_string(&(namespace, key)).map_err(|e| e.to_string())?;
+                    entries.push(entry);
+                } else {
+                    blocked.push((bound.class_hash, "registration_source_mismatch"));
                 }
             }
-        }
-        // Keyless evidence (migrated V1 or a non-scoped writer) has no execution nonce to invent.
-        if registration.is_null() || historical_match(registration, entry, origin)? {
-            let mut entry = entry.clone();
-            // Pair by full registration identity; a nonce can recur in another key or namespace.
-            entry.id = if registration.is_null() {
-                format!("legacy:{}", entry.id)
-            } else {
-                serde_json::json!([registration["namespace"], registration["key"]]).to_string()
-            };
-            entries.push(entry);
-        } else {
-            blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
+            (Relevance::Related, None) => blocked.push((execution.frame, "unbound_pre_source")),
+            (Relevance::Uncertain, bound) => blocked.push((
+                bound.map_or(execution.frame, |bound| bound.class_hash),
+                "execution_context_unavailable",
+            )),
+            (Relevance::Unrelated, Some(bound)) => {
+                blocked.push((bound.class_hash, "registration_source_mismatch"))
+            }
+            (Relevance::Unrelated, None) => {}
         }
     }
     Ok((entries, blocked))
 }
 
-fn frame_hash(registration: &serde_json::Value) -> Result<String, String> {
-    registration["frame"]["class_hash"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or("frame hash missing".into())
-}
-
-fn relevant(
-    registration: &serde_json::Value,
-    origin: &NoticeOrigin,
-    channel: u64,
-    executions: &mut Contexts,
-    observations: &mut context_observation::Observations,
-) -> Relevance {
-    let attempt = &registration["key"]["attempt"];
-    if attempt["provider"] != "claude" || attempt["target"]["owner"] != origin.logical_session {
-        return Relevance::Unrelated;
-    }
-    if attempt["target"]["execution_nonce"] == origin.execution_nonce {
-        return Relevance::Related;
-    }
-    resumed_execution(
-        &attempt["target"],
-        origin,
-        channel,
-        executions,
-        registration["frame"]["class_hash"].as_str(),
-        observations,
-    )
+#[cfg(test)]
+thread_local! {
+    static MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn resumed_execution(
-    target: &serde_json::Value,
+    attempt: &Execution,
     origin: &NoticeOrigin,
     channel: u64,
     executions: &mut Contexts,
-    frame: Option<&str>,
     observations: &mut context_observation::Observations,
 ) -> Relevance {
     use crate::services::tui_prompt_dedupe::binding_context;
-    let Some(nonce) = target["execution_nonce"].as_str() else {
+    let Some(nonce) = attempt.nonce.as_deref() else {
         return Relevance::Uncertain;
     };
     let Ok(path) = binding_context::context_path("claude", nonce) else {
@@ -572,20 +603,17 @@ fn resumed_execution(
             frames: HashSet::new(),
         });
     observed.unavailable |= read.unavailable;
-    if let Some(frame) = frame {
-        observed.frames.insert(frame.into());
-    }
+    observed.frames.insert(attempt.frame.clone());
     if read.unavailable {
         return Relevance::Uncertain;
     }
     let Some(context) = &read.context else {
         return Relevance::Uncertain;
     };
-    // The attachment's nonce stays historical; the immutable launch must name this source.
-    if target["host"] == "tmux"
+    if attempt.tmux
         && context.tmux_session == origin.logical_session
         && context.channel_id == Some(channel)
-        && target["root"] == context.owner_runtime_root
+        && attempt.root.as_deref() == Some(context.owner_runtime_root.as_str())
         && matches!(context.launch_mode.as_str(), "resume" | "fresh")
         && context.expected_native_session_id.as_deref()
             == Some(origin.record.source.session_id.as_str())
@@ -597,38 +625,43 @@ fn resumed_execution(
 }
 
 fn historical_match(
-    registration: &serde_json::Value,
+    registration: &Registration<'_>,
     entry: &Entry,
     origin: &NoticeOrigin,
-) -> Result<bool, String> {
+) -> Result<bool, &'static str> {
     let source = &origin.record.source;
-    let bound: v2::Source =
-        serde_json::from_value(registration["source"].clone()).map_err(|e| e.to_string())?;
-    let key = &registration["key"];
+    let bound = registration.source.ok_or("registration source missing")?;
+    let key = registration.key;
     let expected = &key["attempt"]["source"];
+    let path_matches = |path: &serde_json::Value| {
+        bound
+            .transcript
+            .to_str()
+            .is_some_and(|bound| path.as_str() == Some(bound))
+    };
     let expectation = match expected["kind"].as_str() {
         Some("existing") => {
             expected["session_id"] == bound.session_id
-                && expected["transcript"] == serde_json::json!(bound.transcript)
-                && expected["file"] == serde_json::json!(bound.file)
-                && expected["offset"] == bound.offset
+                && path_matches(&expected["transcript"])
+                && expected["file"].as_array().is_some_and(|file| {
+                    file.len() == 2
+                        && file
+                            .iter()
+                            .zip(bound.file)
+                            .all(|(a, b)| a.as_u64() == Some(b))
+                })
+                && expected["offset"].as_u64() == Some(bound.offset)
         }
-        Some("pre_source") => [
-            (
-                &expected["expected_session_id"],
-                serde_json::json!(bound.session_id),
-            ),
-            (
-                &expected["expected_transcript"],
-                serde_json::json!(bound.transcript),
-            ),
-            (
-                &expected["binding_watermark"],
-                serde_json::json!(bound.binding_watermark),
-            ),
-        ]
-        .iter()
-        .all(|(wanted, actual)| wanted.is_null() || *wanted == actual),
+        Some("pre_source") => {
+            (expected["expected_session_id"].is_null()
+                || expected["expected_session_id"] == bound.session_id)
+                && (expected["expected_transcript"].is_null()
+                    || path_matches(&expected["expected_transcript"]))
+                && (expected["binding_watermark"].is_null()
+                    || expected["binding_watermark"]
+                        .as_str()
+                        .is_some_and(|wanted| bound.binding_watermark.as_deref() == Some(wanted)))
+        }
         _ => false,
     };
     Ok(bound.provider == "claude"
@@ -638,11 +671,9 @@ fn historical_match(
         && bound.file == [source.dev, source.ino]
         && bound.offset == entry.offset
         && key["attempt"]["nonce"].as_str() == Some(entry.id.as_str())
-        && registration["frame"]["class_hash"].as_str() == Some(entry.class_hash.as_str())
-        && registration["frame"]["hash"].as_str() == Some(entry.hash.as_str())
-        && registration["namespace"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
+        && registration.class_hash == entry.class_hash
+        && registration.frame_hash == entry.hash
+        && !registration.namespace.is_empty()
         && key["identity"]["sources"]
             .as_array()
             .is_some_and(|s| !s.is_empty())
@@ -722,4 +753,91 @@ fn attribute(
         census.insert(row.uuid.clone(), (row.offset, row.hashes.clone(), decision));
     }
     (exact, census, owners)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::services::tui_o::shadow::{SourceRange, binding_reader::source_id_for};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn notice_selection_materializes_only_the_verified_original() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.jsonl");
+        let other = dir.path().join("alternate.jsonl");
+        for path in [&original, &other] {
+            std::fs::write(path, "").unwrap();
+        }
+        let registry = v2::Registry::runtime().unwrap();
+        let session = "notice-owner-perf";
+        let nonce = "73320000000000000000000000000978";
+        let prepare = |id: u64, path: &Path, owner: &str, execution: &str, pre: bool| -> Value {
+            let source = source_id_for("native", path).unwrap();
+            let expectation = if pre {
+                json!({"kind":"pre_source","expected_session_id":"native","expected_transcript":path})
+            } else {
+                json!({"kind":"existing","session_id":"native","transcript":path,
+                    "file":[source.dev,source.ino],"offset":0})
+            };
+            let identity = json!({"primary":id,"queued_generation":5,
+                "sources":[{"message_id":id,"queued_generation":5}]});
+            let attempt = json!({"nonce":format!("attempt-{id}"),"provider":"claude",
+                "target":{"host":"tmux","owner":owner,"root":"/fixture","execution_nonce":execution},
+                "source":expectation});
+            registry
+                .prepare(
+                    "namespace",
+                    &json!({"identity":identity,"attempt":attempt,
+                    "original":{"author_id":7},"payload":{"frame":format!("frame-{id}")}}),
+                )
+                .unwrap();
+            json!({"identity":identity,"attempt":attempt})
+        };
+        let key = prepare(1, &original, session, nonce, false);
+        for id in 2..34 {
+            prepare(id, &other, session, nonce, false);
+            prepare(id + 100, &original, "another-owner", nonce, false);
+        }
+        prepare(
+            200,
+            &original,
+            session,
+            "73320000000000000000000000000979",
+            false,
+        );
+        prepare(201, &original, session, nonce, true);
+        let origin = NoticeOrigin {
+            record: SourceRange {
+                source: source_id_for("native", &original).unwrap(),
+                start: 0,
+                end: 1,
+            },
+            logical_session: session.into(),
+            binding_seq: 1,
+            execution_nonce: nonce.into(),
+        };
+        MATERIALIZED.with(|count| count.set(0));
+        let (entries, blocked) = candidates(
+            &path().unwrap(),
+            &origin,
+            7,
+            &mut Contexts::new(),
+            &mut context_observation::Observations::default(),
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, json!(["namespace", key]).to_string());
+        assert_eq!(MATERIALIZED.with(std::cell::Cell::get), 1);
+        assert_eq!(
+            blocked
+                .iter()
+                .filter(|(_, why)| *why == "registration_source_mismatch")
+                .count(),
+            32
+        );
+        assert!(blocked.contains(&(hash("frame-200"), "execution_context_unavailable")));
+        assert!(blocked.contains(&(hash("frame-201"), "unbound_pre_source")));
+    }
 }

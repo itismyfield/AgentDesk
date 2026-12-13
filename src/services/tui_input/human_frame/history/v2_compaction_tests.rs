@@ -649,3 +649,125 @@ fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_bind
         "cleared bindings cannot keep missing or expired evidence"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn retained_inputs_expire_only_with_an_old_verified_transcript() {
+    use std::time::{Duration, SystemTime};
+
+    let _root = TestRuntimeRootGuard::new();
+    let history = Registry::runtime().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let cutoff = now - retention::RETENTION;
+    let one = Duration::from_secs(1);
+    let mut cases = Vec::new();
+    for (name, modified) in [
+        ("recent", cutoff + one),
+        ("stale", cutoff - one),
+        ("at_cutoff", cutoff),
+        ("future", now + one),
+        ("missing", cutoff - one),
+        ("replacement", cutoff - one),
+        ("unverified_device", cutoff - one),
+        ("active", cutoff - one),
+        ("queue_owned", cutoff - one),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let mut file = file_id(&std::fs::metadata(&path).unwrap());
+        if name == "missing" {
+            std::fs::remove_file(&path).unwrap();
+        } else if name == "replacement" {
+            file[1] ^= 1;
+        } else if name == "unverified_device" {
+            file[0] ^= 1;
+        }
+        cases.push((name, path, file));
+    }
+    cases.push(("blank", PathBuf::new(), [0, 0]));
+    history
+        .transaction(|state| {
+            let mut sequence = 1910;
+            for (name, path, file) in &cases {
+                sequence += 1;
+                let frame = Frame::new("7", name);
+                let mut key = key(sequence, path, true);
+                key["attempt"]["source"] = json!({
+                    "kind":"existing","session_id":"native","transcript":path,
+                    "file":file,"offset":0
+                });
+                let source = Source {
+                    provider: "codex".into(),
+                    target: key["attempt"]["target"].clone(),
+                    session_id: "native".into(),
+                    transcript: path.clone(),
+                    file: *file,
+                    offset: 0,
+                    binding_watermark: None,
+                };
+                let mut entry = frame.bind(&key, &source);
+                entry.id = (*name).into();
+                let registration = Registration {
+                    namespace: NS.into(),
+                    key,
+                    frame,
+                    source: Some(source.clone()),
+                    native_settlement: None,
+                };
+                if *name == "active" {
+                    let mut reader = registration.clone();
+                    reader.key["attempt"]["nonce"] = json!("active-reader");
+                    state.live.push(Bound {
+                        entry: reader.frame.bind(&reader.key, &source),
+                        registration: reader,
+                    });
+                }
+                state.passive.push(
+                    Passive {
+                        registration: (*name == "queue_owned").then_some(registration),
+                        entry: Some(entry),
+                        state: "retained".into(),
+                        retired_at: None,
+                    }
+                    .into(),
+                );
+            }
+            state.drop_lost();
+            assert_eq!(state.passive.len(), cases.len());
+            assert_eq!(state.prune_retired(now), 1);
+            Ok(())
+        })
+        .unwrap();
+    let raw = std::fs::read(&history.path).unwrap();
+    let reopened: Snapshot = serde_json::from_slice(&raw).unwrap();
+    let ids = reopened
+        .passive
+        .iter()
+        .map(|p| p.entry.as_ref().unwrap().id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        [
+            "recent",
+            "at_cutoff",
+            "future",
+            "missing",
+            "replacement",
+            "unverified_device",
+            "active",
+            "queue_owned",
+            "blank"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("stale")).unwrap(),
+        "stale"
+    );
+}
