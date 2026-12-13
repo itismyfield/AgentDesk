@@ -110,12 +110,16 @@ impl<B: BindingEvents> Sources<B> {
                 )
             })
             .collect();
-        self.reevaluate_boundaries(writer, deriver, owed, false)?;
+        #[cfg(unix)]
+        self.settle_codex_fresh(writer, deriver, owed, false, None)?;
+        self.reevaluate_boundaries(writer, deriver, owed, false, |_| true)?;
         let bindings = logged.as_ref().map(|(raw, _)| raw.as_slice());
         for cursor in cursors {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
-            self.sync_parent(&key, |parent| consumed.get(&source_key(parent)).cloned());
+            self.sync_parent(&key, deriver.restart_projection(), |parent| {
+                consumed.get(&source_key(parent)).cloned()
+            });
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
                 ..

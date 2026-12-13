@@ -1,0 +1,34 @@
+{
+  "sessions": {
+    "id": "-id", "session_key": "@alias", "channel_id": "@channel", "provider": null,
+    "status": null, "tokens": null, "instance_id": "@session_node",
+    "created_at": null, "last_heartbeat": null, "closed_at": null, "active_children": null
+  },
+  "intake_session_owners": {
+    "id": "-id", "provider": null, "raw_channel_id": "@channel",
+    "owner_instance_id": "@alias", "generation": null, "status": null,
+    "adopted_from_session": null, "created_at": null, "updated_at": null
+  },
+  "intake_outbox": {
+    "id": "-id", "provider": null, "target_instance_id": "@alias", "forwarded_by_instance_id": "@alias",
+    "channel_id": "@channel", "user_msg_id": "(-id)::text", "request_owner_id": "@alias", "user_text": "'[redacted]'",
+    "turn_kind": null, "agent_id": "@alias", "status": null, "admission_kind": null,
+    "owner_instance_id": "@alias", "owner_generation": null, "claim_owner": "@alias",
+    "parent_outbox_id": "NULL::bigint", "attempt_no": null, "retry_count": null,
+    "replay_only": null, "replay_disposition": "CASE WHEN replay_only THEN 'withheld' END",
+    "replay_source_message_ids": "CASE WHEN replay_only THEN ARRAY[(-id)::text] END",
+    "routing_receipt_id": "-routing_receipt_id", "routing_state": null, "routing_home_revision": null,
+    "routing_wait_owner_generation": null, "routing_not_before": null,
+    "created_at": null, "updated_at": null, "dispatched_at": null, "claimed_at": null,
+    "accepted_at": null, "spawned_at": null, "completed_at": null
+  },
+  "message_outbox": {
+    "id": "-id", "target": "@target", "content": "'[redacted]'", "status": null,
+    "source": null, "cancelled_at": null, "created_at": null, "sent_at": null,
+    "next_attempt_at": null, "retry_count": null
+  },
+  "resource_locks": {
+    "lock_key": "@alias", "holder_instance_id": "@alias", "holder_job_id": "@alias",
+    "expires_at": null, "heartbeat_at": null, "created_at": null, "updated_at": null
+  }
+}
