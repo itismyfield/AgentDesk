@@ -7,16 +7,18 @@ use sha2::{Digest, Sha256};
 
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
 use super::deliver::ChannelWriter;
+use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
-use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_match};
+use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, SourceCapture, file_match};
 use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, SourceBinding, SourceId, UnitKey,
 };
+use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
-use crate::services::tui_o::store::spool::Cursor;
+use crate::services::tui_o::store::spool::{Cursor, SpoolFrame};
 
 pub(crate) fn same_source(left: &SourceId, right: &SourceId) -> bool {
     left.session_id == right.session_id
@@ -65,6 +67,102 @@ impl std::ops::Deref for VerifiedEnd {
 }
 
 impl VerifiedEnd {
+    fn recover_spooled(&mut self, store: &mut ChannelStore) -> Result<(), WriterAlarm> {
+        if self.snapshot.is_some()
+            || self.captured
+            || store
+                .cursor(&self.source)
+                .is_none_or(|c| c.captured_through < self.cutoff)
+        {
+            return Ok(());
+        }
+        let mut prefix = Some(Sha256::new());
+        let mut through = 0;
+        let source = self.source.clone();
+        if store
+            .ledger()
+            .gc_through(&source)
+            .is_some_and(|through| through >= self.cutoff)
+            || store
+                .init()
+                .sources
+                .iter()
+                .any(|init| init.source_id == source && init.delivery_start >= self.cutoff)
+        {
+            self.captured = true;
+            return Ok(());
+        }
+        store
+            .for_each_frame(&source, |frame, _| {
+                if frame.start() >= self.cutoff || self.captured {
+                    return;
+                }
+                let SpoolFrame::Record(record) = frame else {
+                    prefix = None;
+                    return;
+                };
+                if record.end <= self.cutoff {
+                    record.hash_into(&mut prefix, &mut through);
+                } else if through == record.start {
+                    let width = (self.cutoff - record.start) as usize;
+                    if let Some(hash) = &mut prefix {
+                        hash.update(&record.line[..width]);
+                    }
+                    through = self.cutoff;
+                }
+                if through == self.cutoff
+                    && prefix.as_ref().is_some_and(|hash| {
+                        hex::encode(hash.clone().finalize()) == self.prefix_hash
+                    })
+                {
+                    self.captured = true;
+                    if self.cutoff < record.end {
+                        let start = record.start.max(self.previous);
+                        self.tail = Some(Arc::new(CapturedRecord {
+                            start,
+                            end: self.cutoff,
+                            line: record.line[(start - record.start) as usize
+                                ..(self.cutoff - record.start) as usize]
+                                .to_vec(),
+                        }));
+                    }
+                }
+            })
+            .map_err(|e| WriterAlarm::Halted {
+                detail: format!("restart spool: {e:?}"),
+            })?;
+        Ok(())
+    }
+
+    fn available(&self, capture: Option<&SourceCapture>) -> bool {
+        self.captured
+            || self.snapshot.as_ref().is_some_and(|snapshot| {
+                let Some(tail) = self.tail.as_deref() else {
+                    return true;
+                };
+                let current = match capture {
+                    Some(reader) => {
+                        let start = reader.captured_through().max(tail.start);
+                        let end = reader.read_through().min(tail.end);
+                        if start < end {
+                            let offset = (start - reader.captured_through()) as usize;
+                            let wanted = (start - tail.start) as usize;
+                            let len = (end - start) as usize;
+                            if reader.tail()[offset..offset + len]
+                                != tail.line[wanted..wanted + len]
+                            {
+                                return false;
+                            }
+                        }
+                        reader.fingerprint()
+                    }
+                    None => std::fs::File::open(&self.source.path)
+                        .and_then(|file| Fingerprint::of(&file.metadata()?)),
+                };
+                current.as_ref().ok() == Some(snapshot) && self.native_current(&self.source)
+            })
+    }
+
     pub(crate) fn renewed(&self) -> Option<Self> {
         let mut renewed = self.clone();
         let (snapshot, tail) = checked_snapshot(self, self.previous)?;
@@ -171,10 +269,7 @@ fn verify(
             .is_some_and(|c| c.captured_through == end.cutoff && c.prefix_hash == end.prefix_hash);
         let (snapshot, tail) = match checked_snapshot(&end, previous) {
             Some((snapshot, tail)) => (Some(snapshot), tail.map(Arc::new)),
-            None if captured => (None, None),
-            None if writer => {
-                return Err("unverified restart range".into());
-            }
+            None if writer => (None, None),
             None => continue,
         };
         checked.push(VerifiedEnd {
@@ -336,13 +431,72 @@ impl Projection {
         window.last = Some(record.clone());
     }
 
-    pub(super) fn tail(&self, source: &SourceId, start: u64) -> Option<Arc<CapturedRecord>> {
+    pub(super) fn ready(&mut self, source: &SourceId, capture: Option<&SourceCapture>) -> bool {
+        let ready = self
+            .ends
+            .iter()
+            .filter(|e| &e.source == source)
+            .all(|e| e.available(capture));
+        if !ready {
+            self.version = None;
+        }
+        ready
+    }
+
+    pub(super) fn parent_prefix(
+        &self,
+        parent: &SourceId,
+        mut through: u64,
+        mut hash: String,
+    ) -> Option<(u64, String)> {
+        for end in self.ends.iter().filter(|end| &end.source == parent) {
+            if !end.available(None) {
+                return None;
+            }
+            if end.tail.as_ref().is_some_and(|tail| tail.start == through) {
+                through = end.cutoff;
+                hash.clone_from(&end.prefix_hash);
+            }
+        }
+        Some((through, hash))
+    }
+
+    pub(super) fn cuts(&self, source: &SourceId, through: u64) -> Vec<u64> {
         self.ends
             .iter()
-            .filter(|end| &end.source == source)
-            .filter_map(|end| end.tail.as_ref())
-            .find(|tail| tail.start == start)
-            .cloned()
+            .filter(|end| &end.source == source && end.tail.is_some() && end.cutoff <= through)
+            .map(|end| end.cutoff)
+            .collect()
+    }
+
+    pub(super) fn tail(
+        &self,
+        source: &SourceId,
+        start: u64,
+    ) -> Option<(Arc<CapturedRecord>, NoticeOrigin)> {
+        let end = self.ends.iter().find(|end| {
+            &end.source == source && end.tail.as_ref().is_some_and(|tail| tail.start == start)
+        })?;
+        let origin = NoticeOrigin {
+            record: crate::services::tui_o::shadow::SourceRange {
+                source: source.clone(),
+                start,
+                end: end.cutoff,
+            },
+            logical_session: end.tmux_session.clone(),
+            binding_seq: end.binding_seq,
+            execution_nonce: end.execution_nonce.clone(),
+        };
+        Some((end.tail.clone()?, origin))
+    }
+
+    pub(super) fn advance_bytes(&mut self, key: &str, tail: &CapturedRecord) {
+        if let Some(window) = self.windows.get_mut(key)
+            && window.through == tail.start
+        {
+            tail.hash_into(&mut window.prefix, &mut window.through);
+            window.last = Some(tail.clone());
+        }
     }
 
     pub(super) fn consumed(&self, key: &str, end: u64) -> bool {
@@ -410,10 +564,13 @@ where
     }
     let history = bindings.binding_history(channel).map_err(halted)?;
     let cursors: Vec<_> = writer.store().cursors().cloned().collect();
-    let checked = tokio::task::spawn_blocking(move || verify(ends, &history, None, &cursors))
+    let mut checked = tokio::task::spawn_blocking(move || verify(ends, &history, None, &cursors))
         .await
         .map_err(|error| halted(error.to_string()))?
         .map_err(halted)?;
+    for end in &mut checked {
+        end.recover_spooled(writer.store())?;
+    }
     let projection = deriver.restart_projection();
     projection.ends = checked;
     projection.version = Some(version);

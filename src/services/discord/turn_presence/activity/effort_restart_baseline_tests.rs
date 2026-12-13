@@ -454,6 +454,12 @@ async fn same_source_open_without_closer_progresses_after_exact_end() {
         "pending",
         "inherited",
         "masked",
+        "notice_chain",
+        "archived",
+        "automatic",
+        "automatic_boot",
+        #[cfg(unix)]
+        "stale",
     ]
     .into_iter()
     .enumerate()
@@ -514,7 +520,124 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
     assert!(writer.start_notice_migration_for_test());
     writer.resume_sources_for_test().unwrap();
     writer.read_sources_for_test();
-    let source = if matches!(case, "live" | "boot" | "floor" | "hidden" | "torn_chain") {
+    let relayed = |id: &str| {
+        let mut row = prompt(id);
+        row["message"]["content"] = format!("[User: Alice (ID: 42)] {id}").into();
+        row
+    };
+    if matches!(case, "archived" | "automatic" | "automatic_boot" | "stale") {
+        let root = harness._runtime.path();
+        let mut anchor: Value = serde_json::from_slice(&row("first", "parent")).unwrap();
+        anchor["sessionId"] = "parent".into();
+        let raw = anchor.to_string();
+        write_bytes(&parent.path, raw.as_bytes());
+        if case == "archived" {
+            write_bytes(&parent.path, b"\n");
+        }
+        assert!(record_for_test(root, channel, LABEL, "parent")?);
+        if case == "archived" {
+            append(&parent.path, &[native_end()]);
+        }
+        let path = fixture.root.path().join("child.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let child = source_id_for("child", &path).unwrap();
+        let cause = if case.starts_with("automatic") {
+            anchor["sessionId"] = "child".into();
+            append(&path, &[anchor, native_end(), relayed("new")]);
+            p5::BindingCause::Unknown
+        } else {
+            p5::BindingCause::Clear
+        };
+        write_bytes(&path, &row("second", "successor"));
+        fixture.bind(&child, cause, NONCE);
+        commit();
+        if case.starts_with("automatic") {
+            let _subscription = p5::subscribe_binding_events(channel).unwrap();
+            write_bytes(&path, br#"{"type":"assistant""#);
+            assert!(record_for_test(root, channel, LABEL, "child")?);
+        }
+        writer.refresh_for_test(provider).await.unwrap();
+        #[cfg(unix)]
+        if case == "stale" {
+            let path = parent.path.clone();
+            Sources::<FakeBindings>::with_boundary_pause(
+                "capture",
+                move || {
+                    std::fs::write(path, raw.replace("parent", "changed-parent")).unwrap();
+                },
+                || {
+                    writer.read_sources_for_test();
+                },
+            );
+            assert!(writer.owed_for_test().is_empty());
+            writer.refresh_for_test(provider).await.unwrap();
+            writer.read_sources_for_test();
+            assert!(!writer.writer_for_test().is_stopped());
+            assert!(writer.owed_for_test().is_empty());
+            assert_eq!(writer.applied_restart_ends_for_test(), 0);
+            assert_eq!(
+                writer
+                    .writer_mut_for_test()
+                    .store()
+                    .cursor(&child)
+                    .unwrap()
+                    .captured_through,
+                0
+            );
+            return Ok(());
+        }
+        writer.read_sources_for_test();
+        if case == "archived" {
+            assert!(
+                writer
+                    .writer_mut_for_test()
+                    .store()
+                    .cursor(parent)
+                    .unwrap()
+                    .captured_through
+                    > raw.len() as u64 + 1
+            );
+            std::fs::rename(&parent.path, fixture.root.path().join("archived")).unwrap();
+        } else {
+            writer.deliver_owed_for_test(&progress).await;
+            assert_eq!(harness.port.posts(), ["parent"], "{case}");
+        }
+        if case != "automatic" {
+            drop(writer);
+            writer = actor();
+            writer.refresh_for_test(provider).await.unwrap();
+            writer.resume_sources_for_test().unwrap();
+        } else {
+            writer.read_sources_for_test();
+        }
+        writer.deliver_owed_for_test(&progress).await;
+        assert!(
+            !writer.writer_for_test().is_stopped(),
+            "{case} {:?}",
+            harness.alarms.taken()
+        );
+        assert_eq!(harness.port.posts(), ["parent", "successor"], "{case}");
+        assert_eq!(
+            writer.applied_restart_ends_for_test(),
+            if case == "archived" { 1 } else { 2 },
+            "{case}"
+        );
+        if case.starts_with("automatic") {
+            let store = writer.writer_mut_for_test().store();
+            let evidence = store.ledger().boundary_evidence_for_test(&child).unwrap();
+            assert_eq!(evidence.parent_through, raw.len() as u64);
+            assert_eq!(
+                evidence.parent_hash,
+                hex::encode(Sha256::digest(raw.as_bytes()))
+            );
+            assert_eq!(store.cursor(parent).unwrap().captured_through, 0);
+        }
+        return Ok(());
+    }
+    let source = if matches!(
+        case,
+        "live" | "boot" | "floor" | "hidden" | "torn_chain" | "notice_chain"
+    ) {
         parent.clone()
     } else {
         let path = fixture.root.path().join("middle.jsonl");
@@ -534,12 +657,21 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         }
         source
     };
+    if case == "notice_chain" {
+        write_bytes(&source.path, relayed("old").to_string().as_bytes());
+        assert!(record_for_test(
+            harness._runtime.path(),
+            channel,
+            LABEL,
+            "old"
+        )?);
+        writer.refresh_for_test(provider).await.unwrap();
+        writer.read_sources_for_test();
+        assert_eq!(writer.applied_restart_ends_for_test(), 1);
+        fixture.bind(&source, p5::BindingCause::Resume, &"b".repeat(32));
+        commit();
+    }
     if case == "torn_chain" {
-        let relayed = |id: &str| {
-            let mut row = prompt(id);
-            row["message"]["content"] = format!("[User: Alice (ID: 42)] {id}").into();
-            row
-        };
         append(&source.path, &[relayed("before")]);
         write_bytes(&source.path, br#"{"type":"assistant""#);
         record_for_test(harness._runtime.path(), channel, LABEL, "torn")?;
@@ -631,7 +763,7 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
     }
     let expected = if ordered {
         vec!["parent".to_owned(), "successor".to_owned()]
-    } else if case == "floor" {
+    } else if matches!(case, "floor" | "notice_chain") {
         vec![crate::services::discord::input_notice_content("tail input").unwrap()]
     } else {
         vec![]
@@ -659,7 +791,7 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         );
         assert_eq!(harness.port.posts(), expected, "{case} {phase}");
         let synthetic = match case {
-            "torn_chain" => 2,
+            "torn_chain" | "notice_chain" => 2,
             "floor" | "live" | "boot" | "refined" => 1,
             _ => 0,
         };
@@ -670,7 +802,13 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         );
         let store = writer.writer_mut_for_test().store();
         let cursor = store.cursor(&source).unwrap();
-        let through = if phase == "first" { start } else { eof + 1 };
+        let through = if phase != "first" {
+            eof + 1
+        } else if case == "notice_chain" {
+            0
+        } else {
+            start
+        };
         assert_eq!(cursor.captured_through, through, "{case} {phase}");
         let raw = std::fs::read(&source.path).unwrap();
         assert_eq!(
@@ -678,7 +816,7 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
             hex::encode(Sha256::digest(&raw[..through as usize]))
         );
         let evidence = &store.ledger().input_notices().evidence;
-        if case == "floor" {
+        if matches!(case, "floor" | "notice_chain") {
             assert_eq!(evidence.len(), 1);
             let origin = evidence[&(source.clone(), start, eof)]
                 .origin
@@ -690,7 +828,11 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
                     origin.execution_nonce.as_str(),
                     origin.logical_session.as_str()
                 ),
-                (1, NONCE, LABEL)
+                if case == "notice_chain" {
+                    (2, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", LABEL)
+                } else {
+                    (1, NONCE, LABEL)
+                }
             );
             assert_eq!(
                 (

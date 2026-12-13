@@ -29,11 +29,21 @@ impl<B: BindingEvents> Sources<B> {
         else {
             if self.reader_config.is_none() && reader.drain_to.is_some() {
                 let source = reader.source.clone();
-                self.finish_source(writer.store(), deriver, owed, &source, None)?;
-                self.readers[index].drain_to = None;
+                if self
+                    .finish_source(writer.store(), deriver, owed, &source, None)?
+                    .is_some()
+                {
+                    self.readers[index].drain_to = None;
+                }
             }
             return Ok(());
         };
+        if !deriver
+            .restart_projection()
+            .ready(&reader.source, Some(capture))
+        {
+            return Ok(());
+        }
         let retried = reader.pending.is_some();
         let batch = match reader.pending.take() {
             Some(batch) => batch,
@@ -75,7 +85,15 @@ impl<B: BindingEvents> Sources<B> {
                 }
             },
         };
-        let read_through = capture.read_through();
+        if !deriver
+            .restart_projection()
+            .ready(&batch.source, Some(capture))
+        {
+            if !batch.records.is_empty() {
+                reader.pending = Some(batch);
+            }
+            return Ok(());
+        }
         let at_end = capture.file_len().ok() == Some(capture.captured_through());
         let first_capture = !reader.captured_any && !batch.records.is_empty();
         match writer.store().append_spool(&batch, &capture.prefix_hash()) {
@@ -103,7 +121,7 @@ impl<B: BindingEvents> Sources<B> {
         }
         let key = source_key(&batch.source);
         let store = writer.store();
-        self.sync_parent(&key, |parent| {
+        self.sync_parent(&key, deriver.restart_projection(), |parent| {
             store
                 .cursor(parent)
                 .map(|c| (c.captured_through, c.prefix_hash.clone()))
@@ -117,9 +135,11 @@ impl<B: BindingEvents> Sources<B> {
                 crate::services::tui_o::shadow::IDENTITY_VERSION,
             );
         }
-        self.finish_source(store, deriver, owed, &batch.source, None)?;
+        let Some(through) = self.finish_source(store, deriver, owed, &batch.source, None)? else {
+            return Ok(());
+        };
         let reader = &mut self.readers[index];
-        if !reader.drain_to.is_some_and(|end| read_through < end) {
+        if !reader.drain_to.is_some_and(|end| through < end) {
             reader.drain_to = None;
         }
         if at_end {
@@ -138,7 +158,7 @@ impl<B: BindingEvents> Sources<B> {
     ) {
         let start = self.owe_tails(deriver, owed, source, record.start, context, Some(record));
         if start == record.start {
-            return self.owe_with_binding_log(deriver, owed, source, record, context);
+            return self.owe_with_binding_log(deriver, owed, source, record, context, None);
         }
         if start < record.end {
             let rest = CapturedRecord {
@@ -146,7 +166,7 @@ impl<B: BindingEvents> Sources<B> {
                 end: record.end,
                 line: record.line[(start - record.start) as usize..].to_vec(),
             };
-            self.owe_with_binding_log(deriver, owed, source, &rest, context);
+            self.owe_with_binding_log(deriver, owed, source, &rest, context, None);
         }
     }
 
@@ -157,20 +177,27 @@ impl<B: BindingEvents> Sources<B> {
         owed: &mut impl Owe,
         source: &SourceId,
         bindings: Option<&[BindingEvent]>,
-    ) -> Result<(), WriterAlarm> {
+    ) -> Result<Option<u64>, WriterAlarm> {
+        let capture = self
+            .readers
+            .iter()
+            .find(|reader| &reader.source == source)
+            .and_then(|reader| reader.capture.as_ref());
+        if !deriver.restart_projection().ready(source, capture) {
+            return Ok(None);
+        }
         let cursor = store
             .cursor(source)
             .ok_or_else(|| halt("missing physical source cursor"))?;
         let key = source_key(source);
-        self.owe_tails(
+        Ok(Some(self.owe_tails(
             deriver,
             owed,
             (source, &key),
             cursor.captured_through,
             (IDENTITY_VERSION, bindings),
             None,
-        );
-        Ok(())
+        )))
     }
 
     fn owe_tails(
@@ -189,7 +216,7 @@ impl<B: BindingEvents> Sources<B> {
                     owed.owe(source, &ended.record, derived);
                 }
             }
-            let Some(tail) = deriver.restart_projection().tail(source, start) else {
+            let Some((tail, origin)) = deriver.restart_projection().tail(source, start) else {
                 break;
             };
             if let Some(frame) = frame {
@@ -206,11 +233,39 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
             if !deriver.restart_projection().consumed(key, tail.end) {
-                self.owe_with_binding_log(deriver, owed, (source, key), &tail, context);
+                if serde_json::from_slice::<serde_json::Value>(&tail.line)
+                    .is_err_and(|error| error.is_eof())
+                {
+                    deriver.restart_projection().advance_bytes(key, &tail);
+                } else {
+                    self.owe_with_binding_log(
+                        deriver,
+                        owed,
+                        (source, key),
+                        &tail,
+                        context,
+                        Some(origin),
+                    );
+                }
             }
             start = tail.end;
         }
         start
+    }
+
+    pub(super) fn defer_replay(&mut self, deriver: &mut UnitDeriver, source: &SourceId) -> bool {
+        let wait = self.refined.iter().any(|parent| {
+            parent == source
+                || self
+                    .rotation
+                    .successors
+                    .get(&source_key(parent))
+                    .is_some_and(|next| &next.source == source)
+        }) || !deriver.restart_projection().ready(source, None);
+        if wait && !self.refined.contains(source) {
+            self.refined.push(source.clone());
+        }
+        wait
     }
 
     pub(super) fn replay_boundary<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
@@ -220,8 +275,23 @@ impl<B: BindingEvents> Sources<B> {
         owed: &mut impl Owe,
         source: &SourceId,
     ) -> Result<(), WriterAlarm> {
+        if self.defer_replay(deriver, source) {
+            return Ok(());
+        }
         let store = writer.store();
-        self.sync_parent(&source_key(source), |p| {
+        if let Some(index) = self
+            .readers
+            .iter()
+            .position(|reader| reader.parked && &reader.source == source)
+            && let Some(cursor) = store.cursor(source)
+            && !cursor.retired
+            && Fingerprint::path(source).is_ok()
+        {
+            let capture = self.reopen_native(cursor).map_err(|e| e.halt_at(source))?;
+            self.readers[index].capture = Some(capture);
+            self.readers[index].parked = false;
+        }
+        self.sync_parent(&source_key(source), deriver.restart_projection(), |p| {
             store
                 .cursor(p)
                 .map(|c| (c.captured_through, c.prefix_hash.clone()))
@@ -233,7 +303,8 @@ impl<B: BindingEvents> Sources<B> {
                 }
             })
             .map_err(halted("boundary replay"))?;
-        self.finish_source(store, deriver, owed, source, None)
+        self.finish_source(store, deriver, owed, source, None)?;
+        Ok(())
     }
 
     fn source_proven(&self, index: usize) -> bool {

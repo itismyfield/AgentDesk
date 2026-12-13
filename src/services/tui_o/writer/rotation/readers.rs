@@ -117,7 +117,9 @@ impl<B: BindingEvents> Sources<B> {
         for cursor in cursors {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
-            self.sync_parent(&key, |parent| consumed.get(&source_key(parent)).cloned());
+            self.sync_parent(&key, deriver.restart_projection(), |parent| {
+                consumed.get(&source_key(parent)).cloned()
+            });
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
                 ..
@@ -182,6 +184,7 @@ impl<B: BindingEvents> Sources<B> {
                     .ledger()
                     .gc_segments(&cursor.source)
                     .is_empty();
+            reader.parked = reader.capture.is_none() && self.refined.contains(&cursor.source);
             reader.rotated_at = self.rotation.successors.contains_key(&key).then_some(now);
             if cursor.retired {
                 reader.retired_watch = Some(if self.reader_config.is_some() {
@@ -967,5 +970,5 @@ fn drained(reader: &Reader, cursor: &Cursor) -> bool {
 }
 
 fn missing_reader(reader: &Reader) -> bool {
-    reader.capture.is_none() && reader.retired_watch.is_none()
+    !reader.parked && reader.capture.is_none() && reader.retired_watch.is_none()
 }

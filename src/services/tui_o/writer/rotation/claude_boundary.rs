@@ -84,7 +84,9 @@ impl<B: BindingEvents> Sources<B> {
         #[cfg(all(any(test, feature = "test-support"), unix))]
         boundary_pause("snapshot");
         for link in pending {
-            let Some((from, evidence)) = self.boundary_proof(writer, &link, &events)? else {
+            let Some((from, evidence)) =
+                self.boundary_proof(writer, &link, &events, deriver.restart_projection())?
+            else {
                 continue;
             };
             let admitted = crate::services::tui_prompt_dedupe::binding_events::admit_committed_seq(
@@ -93,16 +95,27 @@ impl<B: BindingEvents> Sources<B> {
                 || {
                     #[cfg(all(any(test, feature = "test-support"), unix))]
                     boundary_pause("handoff");
-                    writer
-                        .store()
-                        .resolve_automatic_boundary(&link.source, from, evidence)
+                    writer.store().resolve_automatic_boundary(
+                        &link.source,
+                        from,
+                        evidence,
+                        |cursor| {
+                            deriver.restart_projection().parent_prefix(
+                                &cursor.source,
+                                cursor.captured_through,
+                                cursor.prefix_hash.clone(),
+                            )
+                        },
+                    )
                 },
             )
             .map_err(|error| halt(format!("binding boundary admission: {error}")))?;
             let Some(resolved) = admitted else {
                 continue;
             };
-            resolved.map_err(halted("automatic boundary"))?;
+            if !resolved.map_err(halted("automatic boundary"))? {
+                continue;
+            }
             self.rotation = writer.store().rotation().map_err(halted("rotation"))?;
             if replay {
                 self.replay_boundary(writer, deriver, owed, &link.source)?;
@@ -116,6 +129,7 @@ impl<B: BindingEvents> Sources<B> {
         writer: &mut ChannelWriter<P, L, A>,
         link: &SourceLink,
         events: &[BindingEvent],
+        projection: &super::super::restart_end::Projection,
     ) -> Result<Option<(u64, BoundaryEvidence)>, WriterAlarm> {
         let Some(candidate) = &link.hot_candidate else {
             return Ok(None);
@@ -160,24 +174,26 @@ impl<B: BindingEvents> Sources<B> {
         ) else {
             return Ok(None);
         };
+        let Some((parent_through, parent_hash)) =
+            projection.parent_prefix(&parent.source, parent.captured_through, parent.prefix_hash)
+        else {
+            return Ok(None);
+        };
         let drained = self
             .rotation
             .successors
             .get(&source_key(&candidate.parent))
             .filter(|next| next.source == link.source && next.seq == Some(link.seq))
-            .is_some_and(|next| next.drain_to.is_none_or(|to| parent.captured_through >= to));
-        if !drained
-            || child.captured_through > LINEAGE_SCAN_CAP_BYTES
-            || reopen(&parent).is_err()
-            || reopen(&child).is_err()
-        {
+            .is_some_and(|next| next.drain_to.is_none_or(|to| parent_through >= to));
+        if !drained || child.captured_through > LINEAGE_SCAN_CAP_BYTES || reopen(&child).is_err() {
             return Ok(None);
         }
-        let Some(lineage) = fork_lineage::sync(
-            None,
+        let Some(lineage) = fork_lineage::verified(
             self.provider,
             &candidate.parent,
-            parent.captured_through,
+            parent_through,
+            &parent_hash,
+            &projection.cuts(&candidate.parent, parent_through),
         ) else {
             return Ok(None);
         };
@@ -251,8 +267,8 @@ impl<B: BindingEvents> Sources<B> {
                     seq: link.seq,
                     through: child.captured_through,
                     prefix_hash: child.prefix_hash,
-                    parent_through: parent.captured_through,
-                    parent_hash: parent.prefix_hash,
+                    parent_through,
+                    parent_hash,
                 },
             )
         }))
@@ -269,6 +285,8 @@ impl<B: BindingEvents> Sources<B> {
         if self.checkpoint.is_none() {
             return Ok(());
         }
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        boundary_pause("capture");
         self.replay_refined(writer, deriver, owed)?;
         let mut evaluated = HashSet::new();
         let mut left: Vec<usize> = (0..self.readers.len()).collect();
@@ -310,12 +328,13 @@ impl<B: BindingEvents> Sources<B> {
     /// A reading predecessor of this reader has not yet spooled through its rotation-time length.
     fn held(&self, index: usize) -> bool {
         let source = &self.readers[index].source;
-        self.readers.iter().any(|reader| {
-            reader.drain_to.is_some()
-                && (reader.reading() || self.reader_config.is_some())
-                && (self.rotation.successors.get(&source_key(&reader.source)))
-                    .is_some_and(|next| next.source == *source)
-        })
+        self.refined.contains(source)
+            || self.readers.iter().any(|reader| {
+                reader.drain_to.is_some()
+                    && (reader.reading() || self.reader_config.is_some())
+                    && (self.rotation.successors.get(&source_key(&reader.source)))
+                        .is_some_and(|next| next.source == *source)
+            })
     }
 }
 

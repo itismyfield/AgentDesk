@@ -251,9 +251,6 @@ impl UnitDeriver {
             record,
             parsed.as_ref().ok(),
         );
-        if record.physical() && parsed.as_ref().is_err_and(|error| error.is_eof()) {
-            return Vec::new();
-        }
         if version != IDENTITY_VERSION
             && let Ok((value, facts)) = &mut parsed
         {

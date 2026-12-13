@@ -71,11 +71,17 @@ impl<B: BindingEvents> Sources<B> {
         (source, key): (&SourceId, &str),
         record: &CapturedRecord,
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
+        physical: Option<super::super::input_notices::NoticeOrigin>,
     ) {
         let mut derive = || {
-            deriver.derive_owed((source, key), record, identity_version, || match bindings {
-                Some(events) => self.notice_origin_from(source, record, events),
-                None => self.notice_origin(source, record),
+            deriver.derive_owed((source, key), record, identity_version, || {
+                if let Some(origin) = physical.clone() {
+                    return Ok(origin);
+                }
+                match bindings {
+                    Some(events) => self.notice_origin_from(source, record, events),
+                    None => self.notice_origin(source, record),
+                }
             })
         };
         let Some(link) = self.rotation.links.get(key) else {
