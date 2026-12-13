@@ -14,7 +14,7 @@ use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, SourceCapt
 use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, ShadowProvider, SourceBinding, SourceId, UnitKey,
+    CapturedRecord, ShadowProvider, SourceAnomalyKind, SourceBinding, SourceId, UnitKey,
 };
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
@@ -76,34 +76,39 @@ impl VerifiedEnd {
         {
             return Ok(());
         }
-        let mut prefix = Some(Sha256::new());
-        let mut through = 0;
         let source = self.source.clone();
-        if store
-            .ledger()
-            .gc_through(&source)
-            .is_some_and(|through| through >= self.cutoff)
-            || store
-                .init()
-                .sources
-                .iter()
-                .any(|init| init.source_id == source && init.delivery_start >= self.cutoff)
-        {
+        let base = store
+            .init()
+            .sources
+            .iter()
+            .find(|init| init.source_id == source)
+            .map_or(0, |init| init.delivery_start)
+            .max(store.ledger().gc_through(&source).unwrap_or(0));
+        if base >= self.cutoff {
             self.captured = true;
             return Ok(());
         }
+        let missing_prefix = base != 0
+            && matches!(
+                Fingerprint::path(&source),
+                Err((SourceAnomalyKind::Missing, _))
+            );
+        let mut prefix = (base == 0).then(Sha256::new);
+        let mut through = base;
         store
             .for_each_frame(&source, |frame, _| {
-                if frame.start() >= self.cutoff || self.captured {
+                if frame.start() >= self.cutoff || frame.start() != through || self.captured {
                     return;
                 }
+                let end = frame.end();
                 let SpoolFrame::Record(record) = frame else {
                     prefix = None;
+                    through = end;
                     return;
                 };
                 if record.end <= self.cutoff {
                     record.hash_into(&mut prefix, &mut through);
-                } else if through == record.start {
+                } else {
                     let width = (self.cutoff - record.start) as usize;
                     if let Some(hash) = &mut prefix {
                         hash.update(&record.line[..width]);
@@ -111,9 +116,10 @@ impl VerifiedEnd {
                     through = self.cutoff;
                 }
                 if through == self.cutoff
-                    && prefix.as_ref().is_some_and(|hash| {
-                        hex::encode(hash.clone().finalize()) == self.prefix_hash
-                    })
+                    && (missing_prefix && record.end == self.cutoff
+                        || prefix.as_ref().is_some_and(|hash| {
+                            hex::encode(hash.clone().finalize()) == self.prefix_hash
+                        }))
                 {
                     self.captured = true;
                     if self.cutoff < record.end {

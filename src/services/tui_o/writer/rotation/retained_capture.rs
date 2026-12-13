@@ -3,6 +3,11 @@
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, IDENTITY_VERSION};
 
+fn parent_ready(deriver: &mut UnitDeriver, link: Option<&SourceLink>) -> bool {
+    link.and_then(|link| link.parent.as_ref())
+        .is_none_or(|parent| deriver.restart_projection().ready(parent, None))
+}
+
 impl<B: BindingEvents> Sources<B> {
     pub(super) fn capture_one<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
@@ -41,6 +46,7 @@ impl<B: BindingEvents> Sources<B> {
         if !deriver
             .restart_projection()
             .ready(&reader.source, Some(capture))
+            || !parent_ready(deriver, self.rotation.links.get(&reader.key))
         {
             return Ok(());
         }
@@ -85,18 +91,28 @@ impl<B: BindingEvents> Sources<B> {
                 }
             },
         };
+        let at_end = capture.file_len().ok() == Some(capture.captured_through());
+        let prefix_hash = capture.prefix_hash();
+        let key = source_key(&batch.source);
+        let store = writer.store();
+        self.sync_parent(&key, deriver.restart_projection(), |parent| {
+            store
+                .cursor(parent)
+                .map(|c| (c.captured_through, c.prefix_hash.clone()))
+        });
+        let reader = &mut self.readers[index];
         if !deriver
             .restart_projection()
-            .ready(&batch.source, Some(capture))
+            .ready(&batch.source, reader.capture.as_ref())
+            || !parent_ready(deriver, self.rotation.links.get(&key))
         {
             if !batch.records.is_empty() {
                 reader.pending = Some(batch);
             }
             return Ok(());
         }
-        let at_end = capture.file_len().ok() == Some(capture.captured_through());
         let first_capture = !reader.captured_any && !batch.records.is_empty();
-        match writer.store().append_spool(&batch, &capture.prefix_hash()) {
+        match store.append_spool(&batch, &prefix_hash) {
             Ok(()) => reader.captured_any |= !batch.records.is_empty(),
             Err(StoreError::SpoolFull) => {
                 if !retried {
@@ -119,13 +135,6 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
         }
-        let key = source_key(&batch.source);
-        let store = writer.store();
-        self.sync_parent(&key, deriver.restart_projection(), |parent| {
-            store
-                .cursor(parent)
-                .map(|c| (c.captured_through, c.prefix_hash.clone()))
-        });
         for record in &batch.records {
             self.owe(
                 deriver,
@@ -261,7 +270,8 @@ impl<B: BindingEvents> Sources<B> {
                     .successors
                     .get(&source_key(parent))
                     .is_some_and(|next| &next.source == source)
-        }) || !deriver.restart_projection().ready(source, None);
+        }) || !deriver.restart_projection().ready(source, None)
+            || !parent_ready(deriver, self.rotation.link(source));
         if wait && !self.refined.contains(source) {
             self.refined.push(source.clone());
         }
@@ -282,7 +292,7 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(index) = self
             .readers
             .iter()
-            .position(|reader| reader.parked && &reader.source == source)
+            .position(|reader| reader.capture.is_none() && &reader.source == source)
             && let Some(cursor) = store.cursor(source)
             && !cursor.retired
             && Fingerprint::path(source).is_ok()
@@ -296,6 +306,9 @@ impl<B: BindingEvents> Sources<B> {
                 .cursor(p)
                 .map(|c| (c.captured_through, c.prefix_hash.clone()))
         });
+        if self.defer_replay(deriver, source) {
+            return Ok(());
+        }
         store
             .for_each_frame(source, |frame, version| {
                 if let SpoolFrame::Record(record) = frame {

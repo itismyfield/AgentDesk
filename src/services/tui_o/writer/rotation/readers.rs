@@ -184,7 +184,6 @@ impl<B: BindingEvents> Sources<B> {
                     .ledger()
                     .gc_segments(&cursor.source)
                     .is_empty();
-            reader.parked = reader.capture.is_none() && self.refined.contains(&cursor.source);
             reader.rotated_at = self.rotation.successors.contains_key(&key).then_some(now);
             if cursor.retired {
                 reader.retired_watch = Some(if self.reader_config.is_some() {
@@ -970,5 +969,5 @@ fn drained(reader: &Reader, cursor: &Cursor) -> bool {
 }
 
 fn missing_reader(reader: &Reader) -> bool {
-    !reader.parked && reader.capture.is_none() && reader.retired_watch.is_none()
+    reader.capture.is_none() && reader.retired_watch.is_none()
 }

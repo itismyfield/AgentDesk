@@ -460,6 +460,10 @@ async fn same_source_open_without_closer_progresses_after_exact_end() {
         "automatic_boot",
         #[cfg(unix)]
         "stale",
+        "archived_floor",
+        "archived_floor_inside",
+        "missing_active",
+        "automatic_late",
     ]
     .into_iter()
     .enumerate()
@@ -472,8 +476,9 @@ async fn same_source_open_without_closer_progresses_after_exact_end() {
 }
 
 async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
-    use crate::services::tui_o::store::{InitSource, rotation::Boundary};
+    use crate::services::tui_o::store::{InitSource, rotation::Boundary, spool::SpoolFrame};
     use crate::services::tui_o::writer::{
+        ReaderConfig, WriterAlarm,
         actor::Actor,
         input_notices::Projection,
         pieces::{Derived, UnitDeriver},
@@ -486,7 +491,7 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
     let ordered = matches!(case, "live" | "boot" | "refined" | "hidden" | "torn_chain");
     let input = json!({"type":"user","uuid":"u","promptId":"hook-u","message":{"role":"user","content":"tail input"}});
     let initial = match case {
-        "floor" => vec![native_end()],
+        "floor" | "archived_floor" | "archived_floor_inside" => vec![native_end()],
         "hidden" => vec![prompt("unseen")],
         "inherited" | "masked" => vec![input.clone(), native_end()],
         _ => vec![],
@@ -506,11 +511,16 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
     let commit = || bindings.commit(fixture.history().pop().unwrap());
     commit();
     let actor = || {
+        let sources = Sources::new(channel, provider, bindings.clone());
         Actor::new_for_test(
             harness.writer(),
             UnitDeriver::new(channel, provider)
                 .with_input_notices_for_test(Projection::for_tests()),
-            Sources::new(channel, provider, bindings.clone()),
+            if case == "missing_active" {
+                sources.with_readers(ReaderConfig { dormant: true })
+            } else {
+                sources
+            },
             bindings.clone(),
         )
     };
@@ -525,23 +535,55 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         row["message"]["content"] = format!("[User: Alice (ID: 42)] {id}").into();
         row
     };
-    if matches!(case, "archived" | "automatic" | "automatic_boot" | "stale") {
+    let archived = case.starts_with("archived");
+    let automatic = case.starts_with("automatic");
+    let inside = case == "archived_floor_inside";
+    if archived || automatic || matches!(case, "missing_active" | "stale") {
         let root = harness._runtime.path();
+        if case.starts_with("archived_floor") {
+            assert!(!bytes.is_empty());
+            append(&parent.path, &[native_end()]);
+        }
         let mut anchor: Value = serde_json::from_slice(&row("first", "parent")).unwrap();
         anchor["sessionId"] = "parent".into();
         let raw = anchor.to_string();
         write_bytes(&parent.path, raw.as_bytes());
-        if case == "archived" {
+        if archived && !inside {
             write_bytes(&parent.path, b"\n");
         }
         assert!(record_for_test(root, channel, LABEL, "parent")?);
-        if case == "archived" {
+        let cutoff = restart_end::read_durable(root, channel)?[0].cutoff;
+        assert_eq!(cutoff, std::fs::metadata(&parent.path).unwrap().len());
+        if case == "missing_active" {
+            let cursor = writer.writer_mut_for_test().store().cursor(parent).unwrap();
+            assert!(!cursor.retired && cursor.captured_through < cutoff);
+            drop(writer);
+            std::fs::remove_file(&parent.path).unwrap();
+            let mut resumed = actor();
+            resumed.refresh_for_test(provider).await.unwrap();
+            let alarm = resumed.resume_sources_for_test().unwrap_err();
+            assert!(
+                matches!(&alarm, WriterAlarm::HaltedMissingSource { source, detail }
+                if source == parent && detail.contains("no fresh drained cleanup evidence")),
+                "{alarm:?}"
+            );
+            resumed.writer_mut_for_test().stop(alarm);
+            assert!(resumed.writer_for_test().is_stopped());
+            let store = resumed.writer_mut_for_test().store();
+            assert!(!store.cursor(parent).unwrap().retired);
+            assert!(harness.port.posts().is_empty());
+            return Ok(());
+        }
+        if archived {
+            if inside {
+                write_bytes(&parent.path, b"\n");
+            }
             append(&parent.path, &[native_end()]);
         }
         let path = fixture.root.path().join("child.jsonl");
         std::fs::write(&path, "").unwrap();
         let child = source_id_for("child", &path).unwrap();
-        let cause = if case.starts_with("automatic") {
+        let cause = if automatic {
             anchor["sessionId"] = "child".into();
             append(&path, &[anchor, native_end(), relayed("new")]);
             p5::BindingCause::Unknown
@@ -551,10 +593,13 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         write_bytes(&path, &row("second", "successor"));
         fixture.bind(&child, cause, NONCE);
         commit();
-        if case.starts_with("automatic") {
+        let child_end = matches!(case, "automatic" | "automatic_boot");
+        if automatic {
             let _subscription = p5::subscribe_binding_events(channel).unwrap();
-            write_bytes(&path, br#"{"type":"assistant""#);
-            assert!(record_for_test(root, channel, LABEL, "child")?);
+            if child_end {
+                write_bytes(&path, br#"{"type":"assistant""#);
+                assert!(record_for_test(root, channel, LABEL, "child")?);
+            }
         }
         writer.refresh_for_test(provider).await.unwrap();
         #[cfg(unix)]
@@ -587,26 +632,39 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
             return Ok(());
         }
         writer.read_sources_for_test();
-        if case == "archived" {
-            assert!(
-                writer
-                    .writer_mut_for_test()
-                    .store()
-                    .cursor(parent)
-                    .unwrap()
-                    .captured_through
-                    > raw.len() as u64 + 1
-            );
+        if archived {
+            let store = writer.writer_mut_for_test().store();
+            let mut through = bytes.len() as u64;
+            let mut exact_lf = false;
+            store
+                .for_each_frame(parent, |frame, _| {
+                    assert_eq!(frame.start(), through);
+                    through = frame.end();
+                    exact_lf |= through == cutoff && matches!(frame, SpoolFrame::Record(_));
+                })
+                .unwrap();
+            assert_eq!(exact_lf, !inside);
+            assert_eq!(store.cursor(parent).unwrap().captured_through, through);
+            assert!(through > cutoff);
+            assert_eq!(writer.applied_restart_ends_for_test(), 1);
             std::fs::rename(&parent.path, fixture.root.path().join("archived")).unwrap();
         } else {
             writer.deliver_owed_for_test(&progress).await;
             assert_eq!(harness.port.posts(), ["parent"], "{case}");
         }
-        if case != "automatic" {
+        if archived || case == "automatic_boot" {
             drop(writer);
             writer = actor();
             writer.refresh_for_test(provider).await.unwrap();
             writer.resume_sources_for_test().unwrap();
+            if inside {
+                assert_eq!(writer.applied_restart_ends_for_test(), 0);
+                assert!(writer.owed_for_test().is_empty());
+                assert!(harness.port.posts().is_empty());
+                std::fs::rename(fixture.root.path().join("archived"), &parent.path).unwrap();
+                writer.refresh_for_test(provider).await.unwrap();
+                writer.read_sources_for_test();
+            }
         } else {
             writer.read_sources_for_test();
         }
@@ -619,10 +677,10 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         assert_eq!(harness.port.posts(), ["parent", "successor"], "{case}");
         assert_eq!(
             writer.applied_restart_ends_for_test(),
-            if case == "archived" { 1 } else { 2 },
+            1 + usize::from(child_end),
             "{case}"
         );
-        if case.starts_with("automatic") {
+        if automatic {
             let store = writer.writer_mut_for_test().store();
             let evidence = store.ledger().boundary_evidence_for_test(&child).unwrap();
             assert_eq!(evidence.parent_through, raw.len() as u64);
@@ -631,6 +689,47 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
                 hex::encode(Sha256::digest(raw.as_bytes()))
             );
             assert_eq!(store.cursor(parent).unwrap().captured_through, 0);
+            if case == "automatic_late" {
+                let rotation = store.rotation().unwrap();
+                let link = rotation.link(&child).unwrap();
+                assert!(
+                    link.hot_candidate.is_some() && matches!(link.boundary, Boundary::Owed { .. })
+                );
+                let before = store.cursor(&child).unwrap().captured_through;
+                let old = parent.path.clone();
+                Sources::<FakeBindings>::with_boundary_pause(
+                    "capture",
+                    move || {
+                        write_bytes(&old, b"\n");
+                        write_bytes(&path, &row("third", "child-late"));
+                    },
+                    || writer.read_sources_for_test(),
+                );
+                let after = std::fs::metadata(&child.path).unwrap().len();
+                assert!(after > before);
+                writer.deliver_owed_for_test(&progress).await;
+                assert!(
+                    !writer.writer_for_test().is_stopped(),
+                    "{:?}",
+                    harness.alarms.taken()
+                );
+                let store = writer.writer_mut_for_test().store();
+                assert_eq!(store.cursor(&child).unwrap().captured_through, before);
+                assert_eq!(harness.port.posts(), ["parent", "successor"]);
+                writer.refresh_for_test(provider).await.unwrap();
+                writer.read_sources_for_test();
+                writer.deliver_owed_for_test(&progress).await;
+                assert!(
+                    !writer.writer_for_test().is_stopped(),
+                    "{:?}",
+                    harness.alarms.taken()
+                );
+                let store = writer.writer_mut_for_test().store();
+                assert_eq!(store.cursor(parent).unwrap().captured_through, cutoff + 1);
+                assert_eq!(store.cursor(&child).unwrap().captured_through, after);
+                assert_eq!(harness.port.posts(), ["parent", "successor", "child-late"]);
+                assert_eq!(writer.applied_restart_ends_for_test(), 1);
+            }
         }
         return Ok(());
     }
