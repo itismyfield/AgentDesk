@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use evidence::Attribution;
+#[cfg(unix)]
+pub use evidence::{HistoryRecord, Membership};
 pub use phase::{
     AttemptPhase, Barrier, Command, Control, Disposition, Frame, Outcome, Receipt, ReceiptKind,
     Receipts, Refusal, SourceHandle, SourceId, Supersession,
@@ -32,6 +35,8 @@ pub struct Ticket {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub ticket: Ticket,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<Box<Attribution>>,
     pub phase: AttemptPhase,
 }
 
@@ -41,7 +46,10 @@ pub enum SettlementEvent {
         attempt: AttemptId,
         ticket: Ticket,
         frame: Frame,
+        attribution: Option<Box<Attribution>>,
     },
+    #[cfg(unix)]
+    Restore(evidence::HistoryBatch),
     Attempt {
         attempt: AttemptId,
         command: Command,
@@ -136,6 +144,8 @@ impl MigrationDrain {
             }
             SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
             SettlementEvent::CompactDrain => true,
+            #[cfg(unix)]
+            SettlementEvent::Restore(_) => false,
         }
     }
 }
@@ -196,9 +206,26 @@ impl ChannelSettlement {
                 attempt,
                 ticket,
                 frame,
-            } => self.plan(&mut next, attempt, ticket, frame)?,
+                attribution,
+            } => {
+                let changed = Self::plan(&mut next, attempt, ticket, frame, attribution)?;
+                if changed && !self.budget.admits(&next) {
+                    return Err(Refusal::AdmissionHeld);
+                }
+                changed
+            }
+            #[cfg(unix)]
+            SettlementEvent::Restore(records) => {
+                if !self.restore(&mut next, records)? {
+                    return Ok(None);
+                }
+                if !self.budget.normal(&next, 0) {
+                    return Err(Refusal::AdmissionHeld);
+                }
+                true
+            }
             SettlementEvent::Attempt { attempt, command } => {
-                self.transition(&mut next, attempt, &command)?
+                self.transition(&mut next, &attempt, &command, Origin::Live)?
             }
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
             SettlementEvent::CompactDrain => {
@@ -247,12 +274,11 @@ impl ChannelSettlement {
     }
 
     pub fn input_not_sent(&self, input: u64) -> bool {
-        self.committed.inputs.get(&input).is_some_and(|record| {
-            record.not_sent
-                && !record.may_have_sent
-                && record.delivered.is_none()
-                && record.no_key == record.planned
-        })
+        let record = self.committed.observed(input);
+        record.not_sent
+            && !record.may_have_sent
+            && record.delivered.is_none()
+            && record.no_key == record.planned
     }
 
     pub fn provenance(&self, source: &SourceId, kind: ReceiptKind, row: u64) -> Provenance {
@@ -267,14 +293,18 @@ impl ChannelSettlement {
     }
 
     fn plan(
-        &self,
         next: &mut State,
         attempt: AttemptId,
         ticket: Ticket,
         frame: Frame,
+        attribution: Option<Box<Attribution>>,
     ) -> Result<bool, Refusal> {
+        if let Some(native) = &attribution {
+            native.validate(&attempt, ticket)?;
+        }
         let planned = Attempt {
             ticket,
+            attribution,
             phase: AttemptPhase::Planned { frame },
         };
         if let Some(existing) = next.attempts.get(&attempt) {
@@ -284,24 +314,22 @@ impl ChannelSettlement {
                 Err(Refusal::AttemptExists)
             };
         }
-        if !next.inputs.contains_key(&ticket.input) && ticket.input <= next.input_fence {
-            return Err(Refusal::BelowFloor);
+        for input in planned.originals() {
+            next.check_floor(input)?;
         }
         next.attempts.insert(attempt, planned);
         next.inputs.entry(ticket.input).or_default().planned += 1;
-        if !self.budget.admits(next) {
-            return Err(Refusal::AdmissionHeld);
-        }
         Ok(true)
     }
 
     fn transition(
         &self,
         next: &mut State,
-        id: AttemptId,
+        id: &AttemptId,
         command: &Command,
+        origin: Origin,
     ) -> Result<bool, Refusal> {
-        let attempt = next.attempts.get(&id).ok_or(Refusal::UnknownAttempt)?;
+        let attempt = next.attempts.get(id).ok_or(Refusal::UnknownAttempt)?;
         let (input, current) = (attempt.ticket.input, attempt.phase.clone());
         match command {
             Command::BindSource(handle) => {
@@ -314,14 +342,22 @@ impl ChannelSettlement {
             }
             Command::RecordReceipt(receipt) => {
                 match next.rows.get(&row_key(receipt)) {
-                    Some(owner) if *owner == id => return Ok(false),
+                    Some(owner) if owner == id => {
+                        return if current.receipts().and_then(|rows| rows.get(&receipt.kind))
+                            == Some(receipt)
+                        {
+                            Ok(false)
+                        } else {
+                            Err(Refusal::ReceiptConflict)
+                        };
+                    }
                     Some(owner) => return Err(Refusal::RowOwned(owner.key.clone())),
                     None => {}
                 }
                 if !next.floor.admits_source(&receipt.source) {
                     return Err(Refusal::BelowFloor);
                 }
-                delivered_elsewhere(next, input, &id)?;
+                next.delivered_elsewhere(attempt, id)?;
                 if let Some(source) = current.source() {
                     let [start, end] = source.range;
                     if receipt.source != source.source
@@ -331,18 +367,20 @@ impl ChannelSettlement {
                         return Err(Refusal::ForeignSource);
                     }
                 }
-                if let Some(rival) = rival(next, &id, &current, receipt) {
+                if origin == Origin::Live
+                    && let Some(rival) = rival(next, id, &current, receipt)
+                {
                     return Err(Refusal::Contested(rival.key.clone()));
                 }
             }
-            Command::RecordBarrier(barrier) => barrier.validate(next, &id)?,
+            Command::RecordBarrier(barrier) => barrier.validate(next, id)?,
             Command::MarkKeyed
                 if matches!(
                     current,
                     AttemptPhase::Planned { .. } | AttemptPhase::Bound { .. }
                 ) =>
             {
-                delivered_elsewhere(next, input, &id)?
+                next.delivered_elsewhere(attempt, id)?
             }
             _ => {}
         }
@@ -366,21 +404,73 @@ impl ChannelSettlement {
             (AttemptPhase::Keyed { .. }, _) => record.may_have_sent = true,
             _ => {}
         }
-        if let Some(attempt) = next.attempts.get_mut(&id) {
+        if let Some(attempt) = next.attempts.get_mut(id) {
             attempt.phase = phase;
         }
         Ok(true)
     }
 }
 
-fn delivered_elsewhere(state: &State, input: u64, id: &AttemptId) -> Result<(), Refusal> {
-    match state
-        .inputs
-        .get(&input)
-        .and_then(|record| record.delivered.as_ref())
-    {
-        Some(owner) if owner != id => Err(Refusal::InputDelivered(owner.key.clone())),
-        _ => Ok(()),
+#[derive(PartialEq, Eq)]
+enum Origin {
+    Live,
+    #[cfg(unix)]
+    VerifiedHistory,
+}
+
+impl Attempt {
+    fn originals(&self) -> impl Iterator<Item = u64> + '_ {
+        std::iter::once(self.ticket.input).chain(
+            self.attribution
+                .iter()
+                .flat_map(|a| a.originals())
+                .filter(move |&input| input != self.ticket.input),
+        )
+    }
+}
+
+impl State {
+    fn check_floor(&self, input: u64) -> Result<(), Refusal> {
+        if input <= self.input_fence && !self.inputs.contains_key(&input) {
+            return Err(Refusal::BelowFloor);
+        }
+        Ok(())
+    }
+
+    fn observed(&self, input: u64) -> InputRecord {
+        let mut record = self.inputs.get(&input).cloned().unwrap_or_default();
+        for (id, attempt) in &self.attempts {
+            if input == attempt.ticket.input || !attempt.originals().any(|i| i == input) {
+                continue;
+            }
+            record.planned += 1;
+            match &attempt.phase {
+                AttemptPhase::NotSent { .. } => {
+                    record.not_sent = true;
+                    record.no_key += 1;
+                }
+                AttemptPhase::Abandoned { .. } => record.no_key += 1,
+                phase => {
+                    record.may_have_sent |= phase.may_have_sent();
+                    if phase.receipts().is_some_and(|rows| !rows.is_empty()) {
+                        record.delivered = Some(id.clone());
+                    }
+                }
+            }
+        }
+        record
+    }
+
+    fn delivered_elsewhere(&self, attempt: &Attempt, id: &AttemptId) -> Result<(), Refusal> {
+        for input in attempt.originals() {
+            self.check_floor(input)?;
+            if let Some(owner) = self.observed(input).delivered
+                && &owner != id
+            {
+                return Err(Refusal::InputDelivered(owner.key));
+            }
+        }
+        Ok(())
     }
 }
 

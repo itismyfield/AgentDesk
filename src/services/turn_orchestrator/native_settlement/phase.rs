@@ -230,6 +230,7 @@ pub enum AttemptPhase {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    ImportBlocked,
     CommitPending,
     StaleEpoch,
     UnknownAttempt,

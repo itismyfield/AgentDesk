@@ -89,8 +89,19 @@ CancelRanges(kind) ==
       [] kind = "ForeignInterrupt" -> {<<1, 3>>}
       [] OTHER -> {<<>>}
 
+Original == <<1, 2>>
+Retries == {<<2>>, <<3, 2>>}
+
+Inputs(unit) == {unit[i] : i \in DOMAIN unit}
+
+Available(unit, held) == \A old \in held : Inputs(unit) \cap Inputs(old) = {}
+
+SingleOwner(held) ==
+    \A input \in 1..3 : Cardinality({unit \in held : input \in Inputs(unit)}) <= 1
+
 EvidencePreserved ==
-    /\ receipt.phase \in {"Idle", "Refused", "Receipted", "Barriered", "OutcomeCommitted", "CleanupDone"}
+    /\ SingleOwner(receipt.keys) /\ SingleOwner(receipt.delivered)
+    /\ receipt.phase \in {"Idle", "Planned", "Keyed", "Replanned", "Refused", "Receipted", "Barriered", "OutcomeCommitted", "CleanupDone"}
     /\ receipt.phase \in {"Barriered", "OutcomeCommitted", "CleanupDone"} =>
          /\ receipt.barrier = receipt.original
          /\ receipt.owners = Owners(receipt.original)
@@ -163,7 +174,7 @@ Init ==
     /\ cleanup = [c \in Channels |-> "Idle"]
     /\ dbStalled = {}
     /\ sibling = "NotSent"
-    /\ receipt = [phase |-> "Idle", original |-> "", barrier |-> "", owners |-> {},
+    /\ receipt = [unit |-> <<>>, keys |-> {}, delivered |-> {}, phase |-> "Idle", original |-> "", barrier |-> "", owners |-> {},
                   requested |-> <<>>, range |-> <<>>, outcome |-> ""]
     /\ notice = FALSE
     /\ open = [c \in Channels |-> TRUE]
@@ -286,11 +297,27 @@ DbDone(c) ==
 ReceiptOnly == UNCHANGED <<writing, commit, follow, ioStalled, clear, unknown, finQ, active,
                            cleanup, dbStalled, sibling, storeVars>>
 
+Plan ==
+    /\ IF receipt.phase = "Idle"
+          THEN receipt' = [receipt EXCEPT !.unit = Original, !.phase = "Planned"]
+          ELSE /\ receipt.phase \in {"Keyed", "Receipted"}
+               /\ \E unit \in Retries :
+                     receipt' = [receipt EXCEPT !.unit = unit, !.phase = "Replanned"]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
+FirstKeyForPlan ==
+    /\ receipt.phase \in {"Planned", "Replanned"}
+    /\ Available(receipt.unit, receipt.keys)
+    /\ receipt' = [receipt EXCEPT !.phase = "Keyed", !.keys = @ \cup {receipt.unit}]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
 Receipt ==
-    /\ receipt.phase = "Idle"
+    /\ receipt.phase = "Keyed" \/ (receipt.phase = "Replanned" /\ receipt.delivered # {})
+    /\ Available(receipt.unit, receipt.delivered)
     /\ IF sibling \in Rivals THEN receipt' = [receipt EXCEPT !.phase = "Refused"]
           ELSE \E held \in {{"own"}, {"own", "other"}} :
-                   receipt' = [receipt EXCEPT !.phase = "Receipted", !.owners = held]
+                   receipt' = [receipt EXCEPT !.phase = "Receipted", !.owners = held,
+                               !.delivered = @ \cup {receipt.unit}]
     /\ UNCHANGED notice /\ ReceiptOnly
 
 RecordBarrier ==
@@ -328,7 +355,7 @@ Next ==
           \/ FollowArrive(c) \/ FollowLock(c) \/ FollowPublish(c)
           \/ ClearTry(c) \/ ClearAdmit(c) \/ ClearBusy(c)
           \/ Submit(c) \/ Take(c) \/ StallDb(c) \/ DbDone(c)
-    \/ Receipt
+    \/ Plan \/ FirstKeyForPlan \/ Receipt
     \/ RecordBarrier \/ CommitSuperseded \/ AckCleanup
     \/ Notice
 
