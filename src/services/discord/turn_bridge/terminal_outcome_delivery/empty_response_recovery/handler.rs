@@ -371,7 +371,7 @@ pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) async f
                 }
                 if !resume_failed {
                     if let Some(hold) = &preparation {
-                        followup_requeue::preparation_notice::enqueue(&shared_owned, &ProviderKind::Claude,
+                        followup::preparation_notice::enqueue(&shared_owned, &ProviderKind::Claude,
                             channel_id, inflight_state.effective_busy_followup_retry_user_msg_id(),
                             shared_owned.restart.current_generation, hold.reason).await;
                     }

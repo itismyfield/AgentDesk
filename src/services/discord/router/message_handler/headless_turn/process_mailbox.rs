@@ -8,7 +8,7 @@ use std::{
 use poise::serenity_prelude::ChannelId;
 use tokio::{sync::oneshot, task::JoinHandle, time::Instant};
 
-use crate::services::discord::{SharedData, inflight, turn_bridge::BridgeCompletionSignal};
+use crate::services::discord::{SharedData, inflight, turn_context::BridgeCompletionSignal};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ClaimObservation, registry_purge::MailboxPurgeOutcome,

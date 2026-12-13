@@ -2,7 +2,7 @@ use super::*;
 use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
 use crate::services::discord::inflight::store::persist_under_lock_with_snapshot;
 use crate::services::discord::outbound::delivery_record::ExactJsonlSourceIdentity;
-use crate::services::discord::turn_bridge::{tmux_generation_file_mtime_ns, tmux_runtime_paths};
+use crate::services::discord::turn_stop::{tmux_generation_file_mtime_ns, tmux_runtime_paths};
 use crate::services::discord::{ChannelId, MessageId, SharedData};
 use crate::services::session_host::TmuxSourceAuthority;
 use captured_terminal_admission::{ParkedProof, captured_binding_matches};

@@ -68,7 +68,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                     .await;
 
                 restore_tmux_watchers(&http_for_tmux, &shared_for_tmux2).await;
-                super::turn_bridge::followup_requeue::rewatch_legacy_draft_holds(
+                super::followup::rewatch_legacy_draft_holds(
                     &shared_for_tmux2,
                     &provider_for_restore,
                 )
