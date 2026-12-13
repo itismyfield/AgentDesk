@@ -915,13 +915,6 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         run, run_postlude,
     };
 
-    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
-        "agentdesk_i9075_live",
-        "terminal quota notice",
-    )
-    .await
-    .expect("PG required");
-    let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(DRIVER_CHANNEL_ID);
     for (i, (owned, anchor)) in [
@@ -938,6 +931,13 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         let mut driver =
             TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0)
                 .with_body(String::new());
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
+            "agentdesk_i9075_live",
+            "terminal quota notice",
+        )
+        .await
+        .expect("PG required");
+        let pool = db.connect_and_migrate().await;
         Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(pool.clone());
         let discord = o_cut_recorder::start(DRIVER_CHANNEL_ID).await;
         let _rest = test_rest::install(discord.http.clone());
