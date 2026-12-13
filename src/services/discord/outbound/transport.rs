@@ -109,8 +109,8 @@ impl OutboundDeduper {
     }
 
     pub(crate) fn reserve(&self, key: &str) -> OutboundDedupClaim {
-        self.reserve_plan(key, None)
-            .expect("distinct v3 and manual namespaces")
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.claim(key, guard.entry(key.to_owned()).or_default())
     }
 
     pub(super) fn reserve_plan(
@@ -125,10 +125,11 @@ impl OutboundDeduper {
                 plan,
                 ..Default::default()
             });
-        if row.plan != plan {
-            return None;
-        }
-        Some(if let Some(message_id) = &row.delivered {
+        (row.plan == plan).then(|| self.claim(key, row))
+    }
+
+    fn claim(&self, key: &str, row: &mut OutboundDedupState) -> OutboundDedupClaim {
+        if let Some(message_id) = &row.delivered {
             OutboundDedupClaim::Duplicate(message_id.clone())
         } else if let Some(notify) = &row.active {
             OutboundDedupClaim::InFlight(OutboundDedupInFlight {
@@ -144,7 +145,7 @@ impl OutboundDeduper {
                 completed: false,
                 confirmed: row.confirmed,
             })
-        })
+        }
     }
 
     fn release_inflight(&self, key: &str) {
@@ -200,10 +201,9 @@ pub struct OutboundDedupReservation {
 impl OutboundDedupReservation {
     pub(super) fn confirm_chunk(&self) {
         let mut guard = self.dedup.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .get_mut(&self.key)
-            .expect("reserved delivery")
-            .confirmed += 1;
+        if let Some(row) = guard.get_mut(&self.key) {
+            row.confirmed += 1;
+        }
     }
 
     pub(crate) fn record(&mut self, message_id: &str) {
