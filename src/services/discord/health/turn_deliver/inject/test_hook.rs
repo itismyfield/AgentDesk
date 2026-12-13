@@ -1,25 +1,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use tokio::sync::Notify;
 
 use super::InjectMode;
+use super::settings::{Channel, Overrides, Readers};
 
-pub(super) struct Readers {
-    pub mode: Box<dyn Fn() -> Option<String> + Send + Sync>,
-    pub queued_head: Box<dyn Fn() -> bool + Send + Sync>,
-}
-
-static READERS: Mutex<Vec<(u64, Arc<Readers>)>> = Mutex::new(Vec::new());
-
-pub(super) fn set_readers(channel: u64, readers: Arc<Readers>) {
-    READERS.lock().unwrap().push((channel, readers));
-}
-
-static FORCED: Mutex<Option<HashMap<u64, (InjectMode, PathBuf)>>> = Mutex::new(None);
-static CODEX_ENABLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-static QUEUED_ENABLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static CHANNELS: LazyLock<Mutex<HashMap<u64, Overrides>>> = LazyLock::new(Mutex::default);
 static FINAL_LOOKUP: Mutex<Option<HashMap<u64, Arc<Notify>>>> = Mutex::new(None);
 type Park = (Arc<Notify>, Arc<Notify>);
 static BEFORE_RESERVE: Mutex<Option<HashMap<u64, Park>>> = Mutex::new(None);
@@ -203,9 +191,30 @@ pub(super) fn final_name_lookup(channel_id: u64) {
     final_lookup_signal(channel_id).notify_one();
 }
 
-pub(crate) fn forced(channel_id: u64) -> Option<(InjectMode, PathBuf)> {
-    let forced = FORCED.lock().unwrap_or_else(|e| e.into_inner());
-    forced.as_ref()?.get(&channel_id).cloned()
+fn channels() -> std::sync::MutexGuard<'static, HashMap<u64, Overrides>> {
+    CHANNELS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn isolate(channel: Channel) -> Channel {
+    Channel {
+        settings: channels().get(&channel.id).cloned().unwrap_or_default(),
+        program: fixture_program,
+        ..channel
+    }
+}
+
+fn fixture_program(path: Option<PathBuf>) -> PathBuf {
+    let Some(program) = path else {
+        return "agentdesk-no-tmux".into();
+    };
+    #[cfg(unix)]
+    let program =
+        crate::services::platform::tmux::session_identity_tests::managed_fixture_program(program);
+    program
+}
+
+pub(super) fn set_readers(channel: u64, readers: Arc<Readers>) {
+    channels().entry(channel).or_default().readers = Some(readers);
 }
 
 pub(crate) fn set_pane_program(channel_id: u64, program: PathBuf) {
@@ -213,47 +222,19 @@ pub(crate) fn set_pane_program(channel_id: u64, program: PathBuf) {
 }
 
 pub(crate) fn set(channel_id: u64, mode: InjectMode, program: PathBuf) {
-    let mut forced = FORCED.lock().unwrap_or_else(|e| e.into_inner());
-    forced
-        .get_or_insert_with(HashMap::new)
-        .insert(channel_id, (mode, program));
+    channels().entry(channel_id).or_default().forced = Some((mode, program));
 }
 
 pub(crate) fn set_queued_head(channel_id: u64, open: bool) {
-    let mut enabled = QUEUED_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
-    enabled.retain(|channel| *channel != channel_id);
-    if open {
-        enabled.push(channel_id);
-    }
+    channels().entry(channel_id).or_default().queued_head = Some(open);
 }
 
-pub(crate) fn queued_head_enabled(channel_id: u64) -> bool {
-    QUEUED_ENABLED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(&channel_id)
-}
-
-/// Opens Codex injection on the channel, as turning the constant on would.
 pub(crate) fn enable_codex(channel_id: u64) {
-    let mut enabled = CODEX_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
-    enabled.push(channel_id);
-}
-
-pub(super) fn codex_enabled(channel_id: u64) -> bool {
-    let enabled = CODEX_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
-    enabled.contains(&channel_id)
+    channels().entry(channel_id).or_default().codex = true;
 }
 
 pub(crate) fn clear(channel_id: u64) {
-    READERS.lock().unwrap().retain(|(id, _)| *id != channel_id);
-    set_queued_head(channel_id, false);
-    let mut enabled = CODEX_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
-    enabled.retain(|channel| *channel != channel_id);
-    let mut forced = FORCED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(map) = forced.as_mut() {
-        map.remove(&channel_id);
-    }
+    channels().remove(&channel_id);
     let mut crashing = OWNER_CRASHING.lock().unwrap_or_else(|e| e.into_inner());
     crashing.retain(|channel| *channel != channel_id);
     let mut faults = HANDBACK_FAULTS.lock().unwrap_or_else(|e| e.into_inner());

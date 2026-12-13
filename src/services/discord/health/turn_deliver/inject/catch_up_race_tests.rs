@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crate::services::discord::health::{
@@ -22,8 +22,8 @@ const TEXT: &str = "status?\nline two\nline three";
 #[test]
 fn turn_deliver_inject_settings_share_cached_policy() {
     static GATES: AtomicUsize = AtomicUsize::new(0);
-    let allowed = |channel| {
-        Origin::queued_head_gate_enabled(&ProviderKind::Claude, channel, None, |_, _| {
+    let allowed = |provider, channel| {
+        Origin::queued_head_gate_enabled(provider, channel, None, |_, _| {
             GATES.fetch_add(1, Ordering::SeqCst);
             true
         })
@@ -31,7 +31,12 @@ fn turn_deliver_inject_settings_share_cached_policy() {
     let primary = ChannelId::new(910_601);
     let other = ChannelId::new(910_602);
     let unknown = ChannelId::new(910_603);
-    assert!(!allowed(unknown));
+    let claude = &ProviderKind::Claude;
+    assert!(!allowed(claude, unknown));
+    assert_eq!(
+        settings::channel(unknown.get()).program(),
+        PathBuf::from("agentdesk-no-tmux")
+    );
 
     for (value, enabled, expected) in [
         (" external ", true, (true, 1, 1, 1)),
@@ -40,36 +45,55 @@ fn turn_deliver_inject_settings_share_cached_policy() {
     ] {
         let mode_reads = Arc::new(AtomicUsize::new(0));
         let head_reads = Arc::new(AtomicUsize::new(0));
-        let readers = Arc::new(test_hook::Readers {
-            mode: Box::new({
+        let changed = Arc::new(AtomicBool::new(false));
+        let readers = Arc::new(settings::Readers::new(
+            {
                 let reads = mode_reads.clone();
+                let changed = changed.clone();
                 move || {
-                    let first = reads.fetch_add(1, Ordering::SeqCst) == 0;
-                    Some(if first { value } else { "off" }.to_owned())
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    Some(
+                        if changed.load(Ordering::SeqCst) {
+                            "off"
+                        } else {
+                            value
+                        }
+                        .to_owned(),
+                    )
                 }
-            }),
-            queued_head: Box::new({
+            },
+            {
                 let reads = head_reads.clone();
-                move || reads.fetch_add(1, Ordering::SeqCst) == 0 && enabled
-            }),
-        });
+                let changed = changed.clone();
+                move || {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    enabled != changed.load(Ordering::SeqCst)
+                }
+            },
+        ));
         test_hook::set_readers(primary.get(), readers.clone());
         test_hook::set_readers(other.get(), readers);
         test_hook::set(other.get(), InjectMode::Off, "agentdesk-no-tmux".into());
-        assert!(!allowed(other));
+        assert!(!allowed(claude, other));
+        assert!(!allowed(&ProviderKind::Codex, primary));
+        assert_eq!(mode_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(head_reads.load(Ordering::SeqCst), 0);
         let observe = || {
             (
-                allowed(primary),
+                allowed(claude, primary),
                 mode_reads.load(Ordering::SeqCst),
                 head_reads.load(Ordering::SeqCst),
                 GATES.swap(0, Ordering::SeqCst),
             )
         };
         let first = observe();
+        changed.store(true, Ordering::SeqCst);
+        assert_eq!(mode(primary.get()), InjectMode::parse(Some(value)));
         test_hook::clear(other.get());
-        assert!(!allowed(other));
+        assert!(!allowed(claude, other));
         let again = observe();
         test_hook::clear(primary.get());
+        assert!(!allowed(claude, primary));
         assert_eq!(first, expected, "{value}");
         assert_eq!(again, expected, "{value}");
     }
