@@ -1,5 +1,7 @@
 use super::*;
 use crate::services::discord::outbound::confirmation::send_terminal_notice_http_once;
+use crate::services::discord::outbound::restart_report_types::RestartCompletionReport;
+use crate::services::discord::scheduled_turn::ScheduledTurnMark;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::restart_notice::{Intent, reserve_direct};
 
@@ -10,11 +12,31 @@ pub(super) fn confirmed_provider(
     if row.runtime_kind_unknown_on_disk || row.routine_presentation.process_thread.is_some() {
         return None;
     }
-    match (provider, row.runtime_kind) {
+    shadow_for(provider, row.runtime_kind)
+}
+
+fn shadow_for(provider: &ProviderKind, kind: Option<RuntimeHandoffKind>) -> Option<ShadowProvider> {
+    match (provider, kind) {
         (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui)) => Some(ShadowProvider::Claude),
         (ProviderKind::Codex, Some(RuntimeHandoffKind::CodexTui)) => Some(ShadowProvider::Codex),
         _ => None,
     }
+}
+
+pub(super) fn downtime_provider(
+    provider: &ProviderKind,
+    row: &inflight::InflightTurnState,
+    report: &RestartCompletionReport,
+) -> Option<ShadowProvider> {
+    if row.silent_turn
+        || row.headless_process_start
+        || super::super::is_synthetic_headless_message_id_raw(row.user_msg_id)
+        || matches!(row.scheduled, ScheduledTurnMark::Scheduled { .. })
+        || row.provider_kind().as_ref() != Some(provider)
+    {
+        return None;
+    }
+    shadow_for(provider, row.own_channel_kind(report.channel_id))
 }
 
 pub(super) async fn schedule(
@@ -24,7 +46,12 @@ pub(super) async fn schedule(
     channel: ChannelId,
     provider: ShadowProvider,
     text: &str,
+    _o_owner: Option<&ProviderKind>,
 ) -> bool {
+    #[cfg(unix)]
+    if let Some(owner) = _o_owner {
+        super::super::outbound::completed_turn_ledger::o_pending::capture(owner, row).await;
+    }
     let nonce = row.turn_nonce.as_deref();
     let (Some(root), Some(intent)) = (
         crate::config::runtime_root(),
@@ -75,7 +102,17 @@ pub(super) async fn settle_agy(
         let recorded =
             super::receipt_settle::record(shared.pg_pool.as_ref(), row, failed, chrono::Utc::now())
                 .await;
-        if !recorded || !schedule(http, shared, row, channel, ShadowProvider::Antigravity, "").await
+        if !recorded
+            || !schedule(
+                http,
+                shared,
+                row,
+                channel,
+                ShadowProvider::Antigravity,
+                "",
+                None,
+            )
+            .await
         {
             return false;
         }

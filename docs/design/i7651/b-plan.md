@@ -27,7 +27,7 @@
 | D15 | 지움 | `src/services/discord/health/relay_dead_reattach.rs:119–165`, `src/services/discord/relay_recovery/decision.rs`의 `plan_relay_recovery` 내 `TmuxAliveRelayDead` 분기, `src/services/discord/relay_recovery/apply.rs:183–245`, `src/services/discord/relay_recovery_reattach_apply.rs:9`, `src/services/discord/recovery_engine/manual_rebind/mod.rs:913` | 자동/수동 `ReattachWatcher`의 legacy watcher 생성만. 동일 라우트의 dry-run·pin/queue 수리는 S10/S12. |
 | D16 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs:257–423,790–900,1050–1079,1310–1351,1566–1605` | 부팅 시 wrapper/tail 본문 재생, legacy branch의 watcher 기동·fallback. terminal/custody 분기는 S14. |
 | D17 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs:1774–1825,1959–2089`, `src/services/discord/recovery_paths/restart.rs:598–610,666`, `src/services/discord/recovery_engine/restore_inflight/output_paths.rs:31` | delivered anchor legacy repost 및 live pane의 legacy 재부착. 출력 경로 탐색의 공용 소비자는 그대로 사용한다. |
-| D18 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs:2097–2439`, `src/services/discord/recovery_engine/legacy_restart_replay.rs` (removed), `src/services/discord/recovery_engine/tmux_probe.rs` (removed) | 구형 reader→`spawn_turn_bridge`→generic auto-retry의 TUI legacy 재생, 이를 위한 분기/호출. #8295 소유 replay 판단/PG 관측은 S15. |
+| D18 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs`의 `restore_inflight_states` 내 `spawn_turn_bridge` 호출과 `RestoredOutput::stream`, `read_holding_terminal`, `src/services/discord/recovery_engine/legacy_restart_replay.rs` (removed), `src/services/discord/recovery_engine/tmux_probe.rs` (removed) | 구형 reader→`spawn_turn_bridge`→generic auto-retry의 TUI legacy 재생, 이를 위한 분기/호출. #8295 소유 replay 판단/PG 관측은 S15. |
 | D19 | 지움 | `src/services/discord/recovery_engine/completion_delivery.rs:301–341,441–530`, `src/services/discord/recovery_engine/terminal_text_idempotency.rs:530–663`, `src/services/discord/recovery_paths/controller_cutover.rs:198–209` | W30/W31/W32 legacy 본문 replacement, dedupe 호출, long fallback. O 증거·비본문 호출은 S13. |
 | D20 | 지움 | `src/services/discord/health/recovery.rs:425–453,615–675`, `src/services/discord/recovery_engine/idle_captured_response.rs:36–109,349–385` | W33 stale-leak·idle captured response의 legacy 본문 send만. detection·terminal receipt·row clean은 S10/S13. |
 | D21 | 지움 | `src/services/discord/tmux_restart_handoff.rs:282`, `src/services/discord/tmux_restart_handoff.rs:576` | Claude·Codex의 W34 partial 추출·게시. agy의 W34 본문은 A06, 비본문 표식은 S16. |
@@ -221,6 +221,45 @@ stateDiagram-v2
 | 다른 호스트와 기존 실행 행 | `turn_presence/activity/unbound/herdr_bound.rs`와 `unbound/inflight_bound.rs`가 기존 판독을 맡는다. 소유권·호스트·inflight 정보가 불명확한 경우 새 local 경로를 열지 않는다. | D11 설정의 지연 발견 시나리오 범위 밖 |
 
 CI와 같은 tla2tools 1.7.4로 `I7651RestartD11Before`(고유 상태 272개, 깊이 13)와 `I7651RestartD11After`(224개, 깊이 12)를 확인했다. 양쪽 모두 `NoInputLoss`, `CBDeliverOnce`, `NextInputEventuallyProcessed`를 통과했고 수정 후에는 `NoCodexWatcherRetry`도 통과했다. 모델은 주기적인 재수화와 대기 입력 재시도를 약공정 전이로 둔다. 기존 `I7651RestartAfter`도 고유 상태 99,900개, 깊이 26으로 통과했다.
+
+### D16 재시작 보고서와 배수가 끝난 결과
+
+`I7651Restart.tla:243–285`은 한 채널에서 보고서와 성공 결과가 남은 Claude·Codex TUI 턴 하나, 대기 원본 하나, 재부팅 최대 한 번을 다룬다. 이전 버전은 O가 인수한 경우 표식, 미인수인 경우 구 본문 전송에 성공한 실행을 모델링한다. 수정 후에는 같은 episode의 안내를 먼저 예약한다. 발송 결과는 성공, 응답 유실 후 도착, 응답 유실 후 미도착으로 나뉜다. 큐를 깨우는 조건에 안내 응답은 들어가지 않는다. dispatch가 있으면 첫 정산이 실패할 수 있다. 이때 다음 부팅이 일어나고 재정산이 성공한다고 가정한다. 실행 증명과 소유권을 읽을 수 있고, 행 제거가 성공하며, 활성화된 큐 처리 단계가 결국 실행된다고 가정한다.
+
+| TLC 1.7.4 설정 | 생성 / 고유 | NoticeAtMostOnce | NoInputLoss | NextInputEventuallyProcessed | CBDeliverOnce | NoDowntimeBodyPost |
+|---|---:|---|---|---|---|---|
+| I7651RestartD16Before.cfg | 121 / 64 | 통과 | 통과 | 통과 | 통과 | 별도 검사에서 위반 |
+| I7651RestartD16After.cfg | 305 / 120 | 통과 | 통과 | 통과 | 통과 | 통과 |
+
+이전 설정의 INVARIANTS에 `NoDowntimeBodyPost`를 추가하면 초기 상태 → `CBNativeEnds` → `DowntimeRestore`에서 미인수 본문의 `partialPosted`가 참이 된다. 두 설정에서 `DispatchKeepsRecovery`가 통과했다. 정산 전에는 사서함 토큰, 행, 보고서가 남는다. 수정 후에는 `ClosedNoticeWasDelivered`와 `NoticesEventuallySettled`도 통과한다.
+
+#### 운영 진입점 전수
+
+아래 좌표는 `src/services/discord/` 기준이다. 이전 버전의 좌표는 `b298fb90dc`를 기준으로 한다.
+
+| 진입점 | 코드 경로 |
+|---|---|
+| Gateway 부팅 | `runtime_bootstrap/framework_setup.rs:79` → `runtime_bootstrap/recovery_flush.rs:45` → `runtime_bootstrap/queued_recovery.rs:32` |
+| REST worker 부팅 | `runtime_bootstrap.rs:360` → `runtime_bootstrap/queued_recovery.rs:17,25,32` |
+| 두 경로의 공통 호출 | `runtime_bootstrap/queued_recovery.rs:227` → `mod.rs:351` → `recovery_engine.rs:241` → `recovery_engine/restore_inflight.rs:91,108,113,243,301–312` |
+| 공통 호출에서 제외되는 경로 | Herdr 선행 정산은 `recovery_engine/restore_inflight.rs:136,202–219`에 남는다. 배수 전 watcher는 같은 파일 392행, 보고서 밖의 두 본문 경로는 617·879행에 남는다. Process·headless·예약·agy·실행 미확정 행은 기존 분기를 유지한다. |
+
+#### 모델 전이와 코드
+
+| 전이 | 실행 위치와 효과 |
+|---|---|
+| RestartInit, Reboot | `runtime_bootstrap/queued_recovery.rs:87,172,227`, `../turn_orchestrator/queued_head/v2/actor.rs:72`에서 대기 원본을 복원한다. `../tui_o/store/restart_notice.rs:87–105`의 기존 예약은 새 전송을 허용하지 않는다. |
+| CBNativeEnds | `recovery_engine/jsonl_extract.rs:12`, `recovery_engine/terminal_watcher.rs:29,46`에서 마지막 오프셋 뒤 성공 결과와 배수를 확인한다. |
+| DowntimeRestore | 이전 `recovery_engine/restore_inflight.rs:317–372`, `recovery_engine/completion_delivery.rs:411–450`에서 본문 또는 표식을 전송했다. 현재 `inflight/host_locator.rs:205`, `recovery_engine/restore_inflight/downtime.rs:20–35`, `recovery_engine/restart_notice.rs:26–39,51–68`, `recovery_engine/completion_delivery.rs:264`에서 채널 실행과 O 소유를 판독하고 인수 자료를 보존한 뒤 안내를 예약한다. |
+| DowntimeAttempt | `recovery_engine/restart_notice.rs:69–81`, `outbound/confirmation.rs:78`에서 본문 없는 안내를 한 번 시도한다. |
+| DowntimeDispatch | `recovery_engine/restore_inflight/downtime.rs:82–125,149–211`에서 dispatch를 찾아 정산한다. 엔진이 완료하면 후속 작업을 넣고, API의 409 응답은 기존 결과를 유지한다. `recovery_engine/analytics_transcript.rs:105–156`에서 안내만 보낸 경우에는 dispatch 근거를 채널 문맥과 답변 완료 영수증에서 제외한다. |
+| DowntimeRetry | `recovery_engine/restore_inflight/downtime.rs:120–125`에서 정산 실패 시 복구 자료를 남긴다. 다음 부팅은 `recovery_engine/restore_inflight.rs:96,243,301–312`에서 같은 행과 보고서를 읽는다. `../tui_o/store/restart_notice.rs:87–115`에서 같은 안내의 재전송을 막는다. |
+| DowntimeClose · CBCloseToken | `recovery_engine/restore_inflight/downtime.rs:132` → `recovery_engine/restore_inflight/kickoff_identity.rs:174` → `recovery_engine/idle_captured_response.rs:267`에서 finalizer로 사서함을 정산한다. |
+| DowntimeClose · CBCloseRow | `recovery_engine/restore_inflight/downtime.rs:133–139`, `inflight/clear_store/reconcile_gate.rs:135,321`에서 세대와 턴을 대조하고 제거한다. `recovery_engine/restore_inflight.rs:109`, `receipt_settle.rs:399–416`에서 완료 근거 없이 제거된 실행의 원본 영수증을 처리한다. |
+| DowntimeClose · CBCloseBarrier | `recovery_engine/restore_inflight/downtime.rs:140–145` → `restart_report.rs:281`, `queue_io/input_owner/closed.rs:42` → `queue_io/backstop.rs:812`에서 읽었던 보고서를 지우고 소유자를 깨운다. |
+| CBLook, CBNothingLeft | `router/message_handler/provider_dispatch/owner_input.rs:722–732`, `queue_io/input_owner/drive.rs:145,443,575`에서 큐 선두를 확인하고 빈 큐는 종료한다. |
+| CBPaste | `queue_io/input_owner/drive.rs:41`, `queue_io/input_owner/pump.rs:43,64–65`, `queue_io/input_owner/effect.rs:101`에서 원본을 인계한다. |
+| CBSettle | `queue_io/input_owner/effect.rs:175–182`에서 제출된 원본을 정산한다. |
 
 ### D20 유휴 캡처 본문과 확정 영수증
 
