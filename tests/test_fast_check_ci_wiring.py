@@ -399,8 +399,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_large_file_guard_uses_nul_delimited_tracked_paths(self) -> None:
-        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scripts"]["steps"]
-        guard = next(step for step in steps if step.get("name") == "Large file guard")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
@@ -412,7 +410,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
             def run_guard(label: str) -> subprocess.CompletedProcess[str]:
                 trace = root / f"{label}.json"
                 result = subprocess.run(
-                    [guard["shell"], "-e", "-c", guard["run"]], cwd=root, capture_output=True, text=True,
+                    ["./scripts/ci-script-checks.sh", "--check", "Large file guard"],
+                    cwd=root, capture_output=True, text=True,
                     env={**env, "GIT_TRACE2_EVENT": str(trace)},
                 )
                 events = map(json.loads, trace.read_bytes().splitlines())
@@ -432,7 +431,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             large.write_bytes(b"smaller checkout")
             rejected = run_guard("oversize")
             self.assertEqual(rejected.returncode, 1, rejected.stderr)
-            self.assertEqual(rejected.stdout, f"ERROR: tracked file exceeds 10 MiB: {large.name} ({limit + 1} bytes)\n")
+            self.assertIn(f"ERROR: tracked file exceeds 10 MiB: {large.name} ({limit + 1} bytes)\n", rejected.stdout)
             large.unlink()
             accepted = run_guard("at-limit")
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
@@ -1220,6 +1219,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "GFP_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                 "GFP_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
                 "TEST_LANE_BASELINE_REF": "HEAD^1",
+                "PR_CAP_MODE": "${{ vars.PR_CAP_MODE || 'enforce' }}",
                 "SCRIPT_CHECK_SHARD": "cargo",
                 "SCRIPT_CHECK_CHANGES_RESULT": "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}",
                 "SCRIPT_CHECK_CHANGED_FILES": "${{ needs.changes.outputs.script_check_files }}",
@@ -1391,7 +1391,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected index [11]",
+                    "protected step inventory changed; expected index [10]",
                     result.stderr,
                 )
 
@@ -1681,12 +1681,12 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if code:
                     self.assertIn("content hash mismatch", result.stdout + result.stderr)
 
-    def test_warning_ceiling_and_cap_adjacency_reject_bypass(self) -> None:
+    def test_warning_ceiling_and_cap_mode_reject_bypass(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         command = 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref '
         variants = (
-            (workflow.replace("      - name: Production PR cap\n", '      - run: echo PR_CAP_CI=0 >> "$GITHUB_ENV"\n\n      - name: Production PR cap\n', 1), main, "production PR cap"),
+            (workflow.replace("          SCRIPT_CHECK_SHARD: cargo", "          SCRIPT_CHECK_SHARD: cargo\n          PR_CAP_CI: '0'", 1), main, "aggregate effective execution changed"),
             (workflow.replace(command + '"$CLIPPY_BASE_REF"', 'true', 1), main, "PR warning ceiling"),
             (workflow, main.replace(command + "HEAD^1", "true", 1), "main Clippy observation"),
         )
@@ -2372,7 +2372,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_rejection_catalog_pr_aggregate(self) -> None:
         scripts = "scripts"
         aggregate = "Run script checks"
-        cap = "Production PR cap"
         evidence = "Upload giant-file progress evidence"
         cases = (
             (scripts, aggregate, None, "", 'must retain exactly one "Run script checks" step'),
@@ -2380,7 +2379,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
             (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
-            (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
+            (scripts, aggregate, "vars.PR_CAP_MODE || 'enforce'", "'off'", "aggregate effective execution changed"),
             (scripts, evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
             ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
             # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.
