@@ -120,13 +120,17 @@ describe("ReleaseNoteSurface", () => {
   });
 
   it("binds only valid verification captures, folds tall previews and opens the original", async () => {
-    let resize!: () => void;
+    const observers = new Map<Element, () => void>();
     vi.stubGlobal("ResizeObserver", class {
       constructor(private readonly measure: () => void) {}
       observe(target: Element) {
-        if (target instanceof HTMLImageElement) resize = this.measure;
+        observers.set(target, this.measure);
       }
-      disconnect() {}
+      disconnect() {
+        for (const [target, measure] of observers) {
+          if (measure === this.measure) observers.delete(target);
+        }
+      }
     });
     const capture = { issue: 8679, caption: "모바일에서 펼친 화면", assetName: "2026-12-03-8679-모바일 화면.webp" };
     const block = { id: "probe", component: "VerificationCapture", capture: { "@path": "/captures/0" } };
@@ -135,7 +139,9 @@ describe("ReleaseNoteSurface", () => {
     await vi.waitFor(() => expect(view.textContent).toContain(missing.caption));
     const pending = view.querySelector("img")!;
     const pendingTrigger = pending.closest("button")!;
+    expect(pendingTrigger.disabled).toBe(true);
     await act(async () => pendingTrigger.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     act(() => { pending.dispatchEvent(new Event("error")); });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(view.querySelector('[role="status"]')).not.toBeNull();
@@ -148,10 +154,20 @@ describe("ReleaseNoteSurface", () => {
     expect(image.getAttribute("src")).toBe(url);
     expect(image.alt).toContain(capture.caption);
     const trigger = image.closest("button")!;
-    expect(trigger.disabled).toBe(true);
     const toggle = () => view.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    const resize = () => observers.get(image)?.();
     const bounds = vi.spyOn(image, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 358, 716));
+    act(() => resize());
+    expect(trigger.style.maxHeight).toBe("320px");
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.labels?.length).toBe(0);
+    expect(toggle()).toBeNull();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
     act(() => { image.dispatchEvent(new Event("load")); });
+    expect(trigger.disabled).toBe(false);
+    expect(trigger.labels?.length).toBe(1);
     expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
     expect(trigger.style.maxHeight).toBe("320px");
     act(() => toggle()!.click());

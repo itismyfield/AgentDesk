@@ -37,7 +37,7 @@ function Capture({ issue, caption, assetName }: z.infer<typeof captureSchema>) {
 
   useLayoutEffect(() => {
     const target = image.current;
-    if (status !== "ready" || !target) return;
+    if (!target) return;
     const measure = () => setTall(target.getBoundingClientRect().height > PREVIEW_HEIGHT);
     measure();
     const observer = new ResizeObserver(measure);
