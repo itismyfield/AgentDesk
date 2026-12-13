@@ -616,6 +616,22 @@ _sha256_file() {
     fi
 }
 
+_prepare_release_source_provenance() {
+    local source_id="${STAGED_SOURCE_ID:-}"
+    RELEASE_SOURCE_PROVENANCE="$(python3 -B - "$SCRIPT_DIR" "$REPO" "${source_id%% *}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from package_release import ci_main_run, source_provenance
+
+root, source = Path(sys.argv[2]), sys.argv[3]
+print(json.dumps({"repo_head": source, **source_provenance(root, source, ci_main_run(root, source))}))
+PY
+)" || RELEASE_SOURCE_PROVENANCE=""
+}
+
 _write_release_source_manifest() {
     mkdir -p "$ADK_REL/runtime"
 
@@ -666,6 +682,7 @@ _write_release_source_manifest() {
     AGENTDESK_MANIFEST_O_LEDGER_OPERATOR_RESUME="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_operator_resume)" \
     AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_input_notice)" \
     AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE="$(_binary_build_flag "${REL_BINARY:-}" o_ledger_scheduled_input_notice)" \
+    AGENTDESK_MANIFEST_SOURCE_PROVENANCE="${RELEASE_SOURCE_PROVENANCE:-}" \
     python3 -B - "$manifest_tmp" <<'PY'
 import json
 import os
@@ -695,6 +712,10 @@ payload = {
     "o_ledger_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_INPUT_NOTICE") == "true",
     "o_ledger_scheduled_input_notice": os.environ.get("AGENTDESK_MANIFEST_O_LEDGER_SCHEDULED_INPUT_NOTICE") == "true",
 }
+provenance = json.loads(os.environ.get("AGENTDESK_MANIFEST_SOURCE_PROVENANCE") or "{}")
+if provenance.get("repo_head") != payload["repo_head"] or payload["repo_dirty"] != "false":
+    provenance = {}
+payload.update({key: provenance.get(key) for key in ("ci_run_id", "ci_run_attempt", "cargo_lock_sha256")})
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
     handle.write("\n")
@@ -2863,6 +2884,7 @@ _clean_release_build_cache_after_staging
 _prepare_release_runtime_guide || exit 1
 
 # Fetch optional evidence while the previous runtime is still serving.
+_prepare_release_source_provenance
 
 # ── Fail-closed PostgreSQL tunnel migration (#4378) ───────────────────────────
 # Prove the new remote Unix-socket route on an alternate local port, then replace

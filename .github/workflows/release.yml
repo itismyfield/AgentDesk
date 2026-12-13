@@ -140,11 +140,27 @@ jobs:
         with:
           name: release-dashboard
           path: dashboard/dist/
+      - name: Find CI Main evidence for this source
+        id: source_ci
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from package_release import ci_main_run
+          run = ci_main_run(Path.cwd(), os.environ["GITHUB_SHA"])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"run={json.dumps(run)}\n")
+          PY
       - name: Package native release with the shared build script
         shell: bash
         env:
           RELEASE_TARGET: ${{ matrix.target }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          AGENTDESK_RELEASE_CI_RUN: ${{ steps.source_ci.outputs.run }}
         run: |
           python -m unittest tests.test_package_release
           bash scripts/build-release.sh --target "$RELEASE_TARGET" --profile release-fast --prebuilt-dashboard

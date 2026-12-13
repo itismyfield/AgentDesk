@@ -21,7 +21,7 @@ import tempfile
 import zipfile
 
 from install_runtime_assets import runtime_assets
-from release_source import sidecar, verified
+from release_source import SOURCE, sidecar, verified
 
 TARGETS = {
     "aarch64-apple-darwin": ("darwin", "aarch64"),
@@ -43,6 +43,43 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def matching_ci_run(run: object, source: str) -> bool:
+    return (isinstance(run, dict) and run.get("head_sha") == source and run.get("head_branch") == "main"
+            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and all(type(run.get(key)) is int and run[key] > 0 for key in ("id", "run_attempt")))
+
+
+def ci_main_run(root: Path, source: str) -> dict | None:
+    if not SOURCE.fullmatch(source):
+        return None
+    try:
+        data = json.loads(subprocess.check_output(
+            ["gh", "api", "--method", "GET", "repos/{owner}/{repo}/actions/workflows/ci-main.yml/runs",
+             "-f", f"head_sha={source}", "-f", "branch=main", "-f", "status=success", "-f", "per_page=10"],
+            cwd=root, stderr=subprocess.DEVNULL, timeout=10))
+        for run in data["workflow_runs"]:
+            if matching_ci_run(run, source):
+                return {key: run[key] for key in ("head_sha", "head_branch", "status", "conclusion", "id", "run_attempt")}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def source_provenance(root: Path, source: str, run: object) -> dict:
+    evidence = dict(ci_run_id=None, ci_run_attempt=None, cargo_lock_sha256=None)
+    if SOURCE.fullmatch(source):
+        if matching_ci_run(run, source):
+            evidence.update(ci_run_id=run["id"], ci_run_attempt=run["run_attempt"])
+        try:
+            lock = subprocess.check_output(
+                ["git", "--no-replace-objects", "-C", str(root), "show", f"{source}:Cargo.lock"],
+                stderr=subprocess.DEVNULL, timeout=5)
+            evidence["cargo_lock_sha256"] = hashlib.sha256(lock).hexdigest()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return evidence
 
 
 def verify_binary(path: Path, target: str) -> None:
@@ -106,10 +143,16 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
         staged_binary = staging / binary_name
         copy_file(binary, staged_binary, binary.parent)
         staged_binary.chmod(0o755)
+        verified_head = ""
         if source_record is not None and not dirty:
             witness = verified(source_record, staged_binary)
             if witness is not None and (witness["source_sha"], witness["target"]) == (head, target):
+                verified_head = head
                 write_json(sidecar(staged_binary), witness)
+        try:
+            ci_run = json.loads(os.environ.get("AGENTDESK_RELEASE_CI_RUN", "null"))
+        except (ValueError, RecursionError):
+            ci_run = None
         assets = git(root, "ls-files", "-z", "--", *runtime_assets(root)).split("\0")
         for relative in filter(None, assets):
             copy_file(root / relative, staging / relative, root)
@@ -124,7 +167,7 @@ def package(root: Path, binary: Path, target: str, output: Path, dashboard: bool
         source_manifest = {
             "generated_at": generated, "repo_head": head, "repo_dirty": str(dirty).lower(),
             "latest_postgres_migration": migrations[-1].name if migrations else None,
-            "build_profile": profile,
+            "build_profile": profile, **source_provenance(root, verified_head, ci_run),
         }
         write_json(staging / "runtime/release-source.json", source_manifest)
         manifest = {

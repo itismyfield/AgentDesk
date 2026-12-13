@@ -25,7 +25,7 @@ extract_function() {
 }
 
 for fn in _rollback_release_binary _manifest_latest_migration_name _migration_floor_may_advance \
-    _rollback_would_brick_on_migration _write_release_source_manifest; do
+    _rollback_would_brick_on_migration _prepare_release_source_provenance _write_release_source_manifest; do
     body="$(extract_function "$fn")"
     if [ -z "$body" ]; then
         echo "  ✗ $fn is not defined in $DEPLOY_SH" >&2
@@ -148,6 +148,54 @@ if _rollback_would_brick_on_migration 2>/dev/null; then
     pass "rollback onto 0001 refused after 0002 was recorded for the new binary"
 else
     fail "migration guard read the new binary's record and allowed the rollback"
+fi
+
+echo "== release provenance describes only the staged source =="
+if (
+    set -e
+    setup_root provenance
+    SCRIPT_DIR="$REPO_ROOT/scripts"
+    REPO="$TMP_ROOT/provenance-repo"
+    mkdir "$REPO" "$TMP_ROOT/provenance-bin"
+    git -C "$REPO" init -q
+    printf 'version = 4\n' >"$REPO/Cargo.lock"
+    git -C "$REPO" add Cargo.lock
+    git -C "$REPO" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm lock
+    head="$(git -C "$REPO" rev-parse HEAD)"
+    lock="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$REPO/Cargo.lock")"
+    export CI_FIXTURE="$TMP_ROOT/ci-run.json"
+    printf '{"workflow_runs":[{"head_sha":"%s","head_branch":"main","status":"completed","conclusion":"success","id":83021,"run_attempt":2}]}\n' "$head" >"$CI_FIXTURE"
+    printf '#!/bin/sh\n[ -n "$CI_FIXTURE" ] || exit 1\ncat "$CI_FIXTURE"\n' >"$TMP_ROOT/provenance-bin/gh"
+    chmod +x "$TMP_ROOT/provenance-bin/gh"
+    export PATH="$TMP_ROOT/provenance-bin:$PATH"
+    DEPLOY_BUILD_PROFILE=release
+    CODESIGN_IDENTITY=
+    ALLOW_ADHOC_RELEASE_SIGN=0
+    STAGED_SOURCE_ID="$head x86_64-unknown-linux-gnu"
+    _binary_build_flag() { printf 'unknown\n'; }
+    _latest_postgres_migration_path() { :; }
+    check_proof() {
+        python3 - "$LIVE" "$1" "$2" <<'PY'
+import json
+import sys
+
+artifact = json.load(open(sys.argv[1]))
+run = (83021, 2) if sys.argv[2] == "verified" else (None, None)
+assert (artifact["ci_run_id"], artifact["ci_run_attempt"]) == run, artifact
+assert artifact["cargo_lock_sha256"] == (sys.argv[3] or None), artifact
+PY
+    }
+    _prepare_release_source_provenance && _write_release_source_manifest && check_proof verified "$lock" || exit 1
+    CI_FIXTURE= _prepare_release_source_provenance
+    _write_release_source_manifest && check_proof absent "$lock" || exit 1
+    _prepare_release_source_provenance
+    printf 'changed\n' >>"$REPO/Cargo.lock"
+    git -C "$REPO" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qam changed
+    _write_release_source_manifest && check_proof absent "" || exit 1
+); then
+    pass "verified evidence is retained; missing CI is optional and stale evidence is cleared"
+else
+    fail "source provenance did not stay with the installed source"
 fi
 
 if [ "$FAILURES" -ne 0 ]; then
