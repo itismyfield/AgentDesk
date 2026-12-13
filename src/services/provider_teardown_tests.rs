@@ -68,12 +68,10 @@ fn teardown_runs_only_for_its_own_clearance_or_an_unkeyed_turn() {
 
 #[test]
 fn tmux_create_permit_only_admits_matching_tmux_judgement() {
-    use crate::services::herdr_launch::HERDR_NOT_ADMITTED;
+    use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, TmuxCreatePermit};
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::host_decision::HoldReason;
-    use crate::services::session_host::thread_launch::{
-        HerdrLaunchKind, ThreadLaunch, require_tmux_create_permit,
-    };
+    use crate::services::session_host::thread_launch::{HerdrLaunchKind, ThreadLaunch};
 
     let endpoint = crate::config::session_hosts::ChannelEndpoint {
         key: "ep".into(),
@@ -104,7 +102,7 @@ fn tmux_create_permit_only_admits_matching_tmux_judgement() {
         .expect("Tmux launch issues permit");
     let clearance = TeardownClearance::refused("no row", Some(permit));
     assert!(
-        require_tmux_create_permit(
+        TmuxCreatePermit::require(
             Some(clearance.create_permit()),
             Some(77),
             ProviderKind::Claude
@@ -112,7 +110,7 @@ fn tmux_create_permit_only_admits_matching_tmux_judgement() {
         .is_ok()
     );
     assert_eq!(
-        require_tmux_create_permit(
+        TmuxCreatePermit::require(
             Some(clearance.create_permit()),
             Some(78),
             ProviderKind::Claude
@@ -120,7 +118,7 @@ fn tmux_create_permit_only_admits_matching_tmux_judgement() {
         Err(HERDR_NOT_ADMITTED)
     );
     assert_eq!(
-        require_tmux_create_permit(
+        TmuxCreatePermit::require(
             Some(clearance.create_permit()),
             Some(77),
             ProviderKind::Codex
@@ -129,7 +127,7 @@ fn tmux_create_permit_only_admits_matching_tmux_judgement() {
     );
     let denied_clearance = TeardownClearance::refused("held", None);
     assert_eq!(
-        require_tmux_create_permit(
+        TmuxCreatePermit::require(
             Some(denied_clearance.create_permit()),
             Some(77),
             ProviderKind::Claude

@@ -20,6 +20,20 @@ pub enum Relation {
     Unresolved,
 }
 
+pub(crate) fn policy_endpoint<T>(
+    channel: u64,
+    own_endpoint: impl Fn(u64) -> Option<T>,
+) -> Result<Option<(T, Option<u64>)>, &'static str> {
+    if let Some(endpoint) = own_endpoint(channel) {
+        return Ok(Some((endpoint, None)));
+    }
+    match relation(channel) {
+        Relation::NotChild => Ok(None),
+        Relation::Unresolved => Err("thread parent unresolved"),
+        Relation::Child { parent } => Ok(own_endpoint(parent).map(|endpoint| (endpoint, Some(parent)))),
+    }
+}
+
 static RELATION: std::sync::OnceLock<fn(u64) -> Relation> = std::sync::OnceLock::new();
 
 /// Installs the boot policy's read of a thread's relation.

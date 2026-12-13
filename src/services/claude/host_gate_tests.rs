@@ -234,7 +234,7 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         sleep: &|interval| elapsed.set(elapsed.get() + interval),
     };
     let returned_clearance = TeardownClearance::returned(
-        crate::services::session_host::thread_launch::policy_tmux_create_permit(
+        crate::services::herdr_launch::policy_tmux_create_permit(
             None,
             ProviderKind::Claude,
         )
@@ -376,7 +376,7 @@ esac
                     .unwrap();
                 let (tx, _rx) = std::sync::mpsc::channel();
                 let returned_clearance = TeardownClearance::returned(
-                    crate::services::session_host::thread_launch::policy_tmux_create_permit(
+                    crate::services::herdr_launch::policy_tmux_create_permit(
                         None,
                         ProviderKind::Claude,
                     )

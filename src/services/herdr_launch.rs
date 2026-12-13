@@ -85,6 +85,17 @@ pub const HERDR_PANE_ENV: [&str; 7] = [
 
 pub(crate) const HERDR_PROVIDER_ENV: (&[&str], &[&str]) = HERDR_PANE_ENV.split_at(2);
 
+pub fn policy_tmux_create_permit(
+    channel_id: Option<u64>,
+    provider: crate::services::provider::ProviderKind,
+) -> Result<TmuxCreatePermit, &'static str> {
+    use crate::services::session_host::surface_policy::policy_endpoint;
+    match channel_id.map(|channel| policy_endpoint(channel, |id| configured(id).then_some(()))) {
+        None | Some(Ok(None)) => Ok(TmuxCreatePermit::granted(channel_id, provider)),
+        _ => Err(HERDR_NOT_ADMITTED),
+    }
+}
+
 pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL && configured(channel)
 }

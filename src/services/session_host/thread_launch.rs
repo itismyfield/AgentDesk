@@ -250,33 +250,6 @@ impl ThreadLaunch {
     }
 }
 
-pub fn policy_tmux_create_permit(
-    channel_id: Option<u64>,
-    provider: ProviderKind,
-) -> Result<TmuxCreatePermit, &'static str> {
-    let Some(channel) = channel_id else {
-        return Ok(TmuxCreatePermit::granted(None, provider));
-    };
-    match parent_policy(channel) {
-        PolicyHost::Tmux => Ok(TmuxCreatePermit::granted(Some(channel), provider)),
-        PolicyHost::Herdr { .. } | PolicyHost::Unknown(_) => Err(HERDR_NOT_ADMITTED),
-    }
-}
-
-pub fn require_tmux_create_permit(
-    carried: Option<Option<&TmuxCreatePermit>>,
-    channel_id: Option<u64>,
-    provider: ProviderKind,
-) -> Result<TmuxCreatePermit, &'static str> {
-    match carried {
-        Some(permit) => permit
-            .filter(|permit| permit.admits(channel_id, &provider))
-            .cloned()
-            .ok_or(HERDR_NOT_ADMITTED),
-        None => policy_tmux_create_permit(channel_id, provider),
-    }
-}
-
 pub async fn turn_tmux_create_permit(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,

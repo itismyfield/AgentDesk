@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::herdr_launch::TmuxCreatePermit;
-use crate::services::session_host::thread_launch::require_tmux_create_permit;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 use crate::services::{discord::codex_absence::InflightObs, session_host};
 
@@ -78,7 +77,7 @@ pub(super) fn execute_observed(
         compact_token_limit,
         force_fresh_provider_session,
     } = turn;
-    let create_permit = require_tmux_create_permit(
+    let create_permit = TmuxCreatePermit::require(
         carried_create_permit,
         report_channel_id,
         ProviderKind::Codex,

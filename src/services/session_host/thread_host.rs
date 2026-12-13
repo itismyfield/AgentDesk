@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use super::surface_policy::{Relation, relation};
+use super::surface_policy::{Relation, policy_endpoint, relation};
 use crate::config::session_hosts::{self, ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedObservation, HostedRecord, HostedState,
@@ -25,24 +25,10 @@ pub enum PolicyHost {
 
 /// The boot entry of `channel` itself, else of the parent a resolved child follows.
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    // The one raw boot read of this judgement.
-    let boot = |channel: u64| session_hosts::herdr_endpoint(channel);
-    if let Some(endpoint) = boot(channel) {
-        return PolicyHost::Herdr {
-            endpoint,
-            via_parent: None,
-        };
-    }
-    match relation(channel) {
-        Relation::NotChild => PolicyHost::Tmux,
-        Relation::Unresolved => PolicyHost::Unknown("thread parent unresolved"),
-        Relation::Child { parent } => match boot(parent) {
-            Some(endpoint) => PolicyHost::Herdr {
-                endpoint,
-                via_parent: Some(parent),
-            },
-            None => PolicyHost::Tmux,
-        },
+    match policy_endpoint(channel, session_hosts::herdr_endpoint) {
+        Ok(Some((endpoint, via_parent))) => PolicyHost::Herdr { endpoint, via_parent },
+        Ok(None) => PolicyHost::Tmux,
+        Err(reason) => PolicyHost::Unknown(reason),
     }
 }
 
