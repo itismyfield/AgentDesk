@@ -21,8 +21,6 @@ Examples:
 | ------------- | -------- | ---------------------------------- |
 | `agent-cc`    | claude   | `AgentDesk-claude-agent-cc`        |
 | `dev-cdx`     | codex    | `AgentDesk-codex-dev-cdx`          |
-| `research-gm` | gemini   | `AgentDesk-gemini-research-gm`     |
-| `sandbox-qw`  | qwen     | `AgentDesk-qwen-sandbox-qw`        |
 
 The binding directory computes these names with
 `services::cluster::session_matcher::expected_session_name_for`.
@@ -34,7 +32,7 @@ The session name has three segments joined by `-`:
 1. **Fixed prefix** `AgentDesk` (constant `TMUX_SESSION_PREFIX` in
    `src/services/provider.rs`).
 2. **Provider id** — the lowercase id from the provider registry:
-   `claude` | `codex` | `qwen` | `grok` | `antigravity`.
+   `claude` | `codex` | `antigravity`.
 3. **Sanitized channel** — the Discord channel name / stable channel
    identifier with:
    - every character that is not `[A-Za-z0-9_-]` replaced by `-`,
