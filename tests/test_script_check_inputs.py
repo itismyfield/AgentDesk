@@ -505,7 +505,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 with self.subTest(changed=changed):
                     done = subprocess.run(
                         ["/bin/bash", str(runner)], cwd=root,
-                        env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="contracts",
+                        env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD=block.split(maxsplit=3)[2],
                                      BASH_ENV="/dev/null", GITHUB_STEP_SUMMARY="",
                                      SCRIPT_CHECK_CHANGED_FILES=json.dumps(changed)),
                         capture_output=True, text=True, timeout=60)
