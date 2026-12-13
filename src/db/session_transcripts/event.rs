@@ -36,6 +36,8 @@ pub struct SessionTranscriptEvent {
     /// Milliseconds since the opener of the provider run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_ms: Option<i64>,
 }
 
 impl SessionTranscriptEvent {
@@ -50,6 +52,7 @@ impl SessionTranscriptEvent {
             span_id: None,
             parent_span_id: None,
             offset_ms: None,
+            exec_ms: None,
         }
     }
 

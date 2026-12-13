@@ -170,79 +170,194 @@ async fn native_codex_tool_offsets_persist_pg() {
     use crate::services::discord::tmux::{WatcherToolState, process_watcher_lines_for_turn};
     use serde_json::json;
     let (db, pool) = create_pool().await;
-    let line = |timestamp: &str, kind: &str, payload: serde_json::Value| {
+    let base = chrono::DateTime::parse_from_rfc3339("2026-12-12T00:01:00Z").unwrap();
+    let line = |at, kind, payload| {
+        let timestamp = (base + chrono::Duration::microseconds(at)).to_rfc3339();
         format!(
             "{}\n",
             json!({"timestamp": timestamp, "type": kind, "payload": payload})
         )
     };
-    let run = |turn: &str, call: &str, at: [&str; 4]| {
-        [
-            line(
-                at[0],
-                "event_msg",
-                json!({"type": "task_started", "turn_id": turn}),
-            ),
-            line(
-                at[1],
-                "response_item",
-                json!({"type": "function_call", "name": "shell",
-                "arguments": "{\"command\":[\"ls\"]}", "call_id": call}),
-            ),
-            line(
-                at[2],
-                "response_item",
-                json!({"type": "function_call_output",
-                "call_id": call, "output": "ok"}),
-            ),
-            line(
-                at[3],
-                "event_msg",
-                json!({"type": "task_complete", "turn_id": turn,
-                "last_agent_message": format!("{turn} done")}),
-            ),
-        ]
-        .concat()
+    let task = |at, turn, kind| {
+        line(
+            at,
+            "event_msg",
+            json!({"type": kind, "turn_id": turn,
+            "last_agent_message": format!("{turn} done")}),
+        )
     };
-    let previous = run(
-        "turn-old",
-        "call-old",
-        [
-            "2026-12-12T00:00:00.000Z",
-            "2026-12-12T00:00:00.100Z",
-            "2026-12-12T00:00:00.200Z",
-            "2026-12-12T00:00:00.300Z",
-        ],
-    );
-    let current = run(
-        "turn-new",
-        "call-new",
-        [
-            "2026-12-12T00:01:00.000Z",
-            "2026-12-12T00:01:02.345Z",
-            "2026-12-12T00:01:03.000Z",
-            "2026-12-12T00:01:04.000Z",
-        ],
-    );
+    let call = |at, id, key: &str| {
+        let mut payload = json!({"type": "function_call", "name": "shell",
+            "arguments": {"command": ["ls"]}});
+        payload[key] = json!(id);
+        if id == "foreign-triplet" {
+            payload["turn_id"] = json!("turn-old");
+        }
+        line(at, "response_item", payload)
+    };
+    let output = |at, id, key: &str| {
+        let mut payload = json!({"type": "function_call_output", "output": "ok"});
+        payload[key] = json!(id);
+        line(at, "response_item", payload)
+    };
+    let marker = |at, phase, id| {
+        let turn = match (id, phase) {
+            ("call-old" | "foreign-triplet", _) | ("other-turn", "end") => Some("turn-old"),
+            ("unnamed-turn", "begin") => None,
+            _ => Some("turn-new"),
+        };
+        line(
+            at,
+            "event_msg",
+            json!({"type": format!("exec_command_{phase}"),
+            "turn_id": turn, "call_id": id, "synthetic": id == "synthetic"}),
+        )
+    };
+    let previous = [
+        task(-2_000_000, "turn-old", "task_started"),
+        call(-1_900_000, "call-old", "call_id"),
+        marker(-1_880_000, "begin", "call-old"),
+        marker(-1_850_000, "end", "call-old"),
+        output(-1_800_000, "call-old", "call_id"),
+        task(-1_700_000, "turn-old", "task_complete"),
+    ]
+    .concat();
+    let first = [
+        task(0, "turn-new", "task_started"),
+        call(2_345_000, "call-new", "call_id"),
+        marker(2_500_000, "begin", "call-new"),
+    ]
+    .concat();
+    let mut second = [
+        marker(2_910_000, "end", "call-new"),
+        output(3_000_000, "call-new", "call_id"),
+        call(3_200_000, "call-new", "id"),
+        output(3_300_000, "call-new", "id"),
+        call(3_400_000, "fallback-only", "id"),
+        marker(3_500_000, "begin", "fallback-only"),
+        marker(3_600_000, "end", "fallback-only"),
+        output(3_700_000, "fallback-only", "id"),
+    ]
+    .concat();
+    let mut expected = vec![
+        ("call-new", 2345, Some(410)),
+        ("call-new", 3200, None),
+        ("fallback-only", 3400, None),
+    ];
+    for (index, (id, begin, end, duration)) in [
+        ("missing-begin", None, Some(900), None),
+        ("missing-end", Some(100), None, None),
+        ("other-turn", Some(100), Some(900), None),
+        ("foreign-triplet", Some(100), Some(900), None),
+        ("unnamed-turn", Some(100), Some(900), None),
+        ("reversed-sub-ms", Some(900), Some(100), None),
+        ("synthetic", Some(100), Some(900), None),
+        ("duplicate-begin", Some(100), Some(900), None),
+        ("duplicate-end", Some(100), Some(900), None),
+        ("duplicate-call", Some(100), Some(900), None),
+        ("zero", Some(100), Some(900), Some(0)),
+        ("after-restore", Some(100), Some(20_100), Some(20)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 4_000_000 + index as i64 * 1_000_000;
+        second.push_str(&call(at, id, "call_id"));
+        expected.push((id, at / 1000, duration));
+        for (phase, offset) in [("begin", begin), ("end", end)] {
+            if let Some(offset) = offset {
+                let evidence = marker(at + offset, phase, id);
+                second.push_str(&evidence);
+                if matches!(
+                    (id, phase),
+                    ("duplicate-begin", "begin") | ("duplicate-end", "end")
+                ) {
+                    second.push_str(&evidence);
+                }
+            }
+        }
+        if id == "duplicate-call" {
+            second.push_str(&call(at + 1000, id, "call_id"));
+            expected.push((id, at / 1000 + 1, duration));
+        }
+        second.push_str(&output(at + 30_000, id, "call_id"));
+    }
+    second.push_str(&task(17_000_000, "turn-new", "task_complete"));
     let start = previous.len() as u64;
-    let mut buffer = format!("{previous}{current}");
-    let mut state = crate::services::session_backend::StreamLineState::new();
-    let mut response = String::new();
-    let mut tools = WatcherToolState::new();
-    tools.set_provider(&ProviderKind::Codex);
-    let prefix = RolloutRecordDecoder::from_reader(std::io::empty()).unwrap();
-    tools.restore_native_codex(prefix, &mut response);
-    let outcome = process_watcher_lines_for_turn(
-        &mut buffer,
-        &mut state,
-        &mut response,
-        &mut tools,
-        Some(0),
-        Some(start),
+    let subsequent = start + first.len() as u64;
+    let parse = |restored, source, epoch| {
+        let mut state = crate::services::session_backend::StreamLineState::new();
+        let mut response = String::new();
+        let mut tools = WatcherToolState::new();
+        tools.set_provider(&ProviderKind::Codex);
+        let prefix = if restored { first.as_bytes() } else { &[] };
+        tools.restore_native_codex(
+            RolloutRecordDecoder::from_reader(prefix).unwrap(),
+            &mut response,
+        );
+        if !restored {
+            tools.set_native_codex_read_source(Some((1, 2)), (1, 0));
+            let mut buffer = format!("{previous}{first}");
+            let outcome = process_watcher_lines_for_turn(
+                &mut buffer,
+                &mut state,
+                &mut response,
+                &mut tools,
+                Some(0),
+                Some(start),
+            );
+            assert!(!outcome.found_result);
+            assert!(buffer.is_empty());
+        }
+        tools.set_native_codex_read_source(source, epoch);
+        let mut buffer = second.clone();
+        let outcome = process_watcher_lines_for_turn(
+            &mut buffer,
+            &mut state,
+            &mut response,
+            &mut tools,
+            Some(subsequent),
+            Some(start),
+        );
+        assert!(outcome.found_result);
+        assert!(buffer.is_empty());
+        assert_eq!(response, "turn-new done");
+        (tools, response)
+    };
+    for (source, epoch) in [
+        (Some((1, 3)), (1, 0)),
+        (Some((1, 2)), (1, 1)),
+        (Some((1, 2)), (0, 0)),
+        (None, (1, 0)),
+    ] {
+        let (tools, _) = parse(false, source, epoch);
+        assert!(
+            tools
+                .transcript_events
+                .iter()
+                .all(|event| event.exec_ms.is_none())
+        );
+    }
+    let (restored, _) = parse(true, Some((1, 2)), (1, 0));
+    let restored_durations: Vec<_> = restored
+        .transcript_events
+        .iter()
+        .filter_map(|event| {
+            event
+                .exec_ms
+                .map(|ms| (event.span_id.as_deref().unwrap(), event.offset_ms, ms))
+        })
+        .collect();
+    assert_eq!(
+        restored_durations,
+        [("zero", None, 0), ("after-restore", None, 20)]
     );
-    assert!(outcome.found_result);
+    assert!(restored.transcript_events.iter().any(|event| {
+        event.span_id.as_deref() == Some("foreign-triplet") && event.exec_ms.is_none()
+    }));
+    let (tools, response) = parse(false, Some((1, 2)), (1, 0));
     let turn = row(1_420_000_000_000_000_031, start);
-    PathBRecord::select(None, Some(&turn), TMUX, start + current.len() as u64)
+    PathBRecord::select(None, Some(&turn), TMUX, subsequent + second.len() as u64)
         .unwrap()
         .persist_transcript(
             PathBTranscript {
@@ -268,9 +383,21 @@ async fn native_codex_tool_offsets_persist_pg() {
     let calls: Vec<_> = events
         .iter()
         .filter(|event| event["kind"] == "tool_use")
-        .map(|event| (event["span_id"].clone(), event["offset_ms"].clone()))
+        .map(|event| {
+            (
+                event["span_id"].as_str().unwrap(),
+                event["offset_ms"].as_i64().unwrap(),
+                event.get("exec_ms").map(|value| value.as_i64().unwrap()),
+            )
+        })
         .collect();
-    assert_eq!(calls, vec![(json!("call-new"), json!(2345))]);
+    assert_eq!(calls, expected);
+    assert!(
+        events
+            .iter()
+            .filter(|event| event["kind"] != "tool_use")
+            .all(|event| event.get("exec_ms").is_none())
+    );
     pool.close().await;
     db.drop().await;
 }

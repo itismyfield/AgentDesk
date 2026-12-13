@@ -1,3 +1,4 @@
+use super::native_codex::CodexRun;
 use super::{
     SessionTranscriptEvent, SessionTranscriptEventKind, WatcherToolState, format_tool_input,
 };
@@ -8,13 +9,14 @@ use serde_json::Value;
 #[derive(Clone)]
 pub(super) enum NativeRun {
     Claude(Option<DateTime<Utc>>),
-    Codex(Option<DateTime<Utc>>),
+    Codex(CodexRun),
 }
 
 impl NativeRun {
     fn offset_ms(&self, record: &Value) -> Option<i64> {
         let started_at = match self {
-            Self::Claude(start) | Self::Codex(start) => *start,
+            Self::Claude(start) => *start,
+            Self::Codex(run) => run.opener.flatten(),
         }?;
         let called_at = claude_transcript_line_timestamp(record)?;
         (called_at >= started_at).then_some((called_at - started_at).num_milliseconds())
@@ -49,17 +51,10 @@ impl WatcherToolState {
         response: &mut String,
     ) {
         *response = decoder.response().to_string();
-        self.native_run = decoder.has_started_turn().then_some(NativeRun::Codex(None));
+        self.native_run = decoder
+            .has_started_turn()
+            .then(|| NativeRun::Codex(CodexRun::restored()));
         self.codex_rollout = decoder;
-    }
-
-    pub(super) fn observe_native_codex_run(&mut self, record: &Value) {
-        if self.native_run.is_none()
-            && record["payload"]["type"] == "task_started"
-            && self.codex_rollout.reading_started_turn()
-        {
-            self.native_run = Some(NativeRun::Codex(claude_transcript_line_timestamp(record)));
-        }
     }
 
     pub(super) fn native_codex_call_timestamp(&self, record: &Value) -> Value {
@@ -91,7 +86,9 @@ impl WatcherToolState {
             status: Some("running".to_string()),
             ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
         };
-        if let Some(run) = &self.native_run {
+        if let Some(run) = &self.native_run
+            && !matches!(run, NativeRun::Codex(run) if run.opener.is_none())
+        {
             event.span_id = block["id"]
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
