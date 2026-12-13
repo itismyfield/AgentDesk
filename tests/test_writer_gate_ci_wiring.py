@@ -59,12 +59,19 @@ class WriterGateCiWiringTests(unittest.TestCase):
             plumbing = re.compile(
                 r"^(?:bash scripts/ci/(?:runner-memory|preinstalled-tool|nextest-base-diff|nextest-pr-worker)\.sh "
                 r"|(?:timeout 45s )?python3 scripts/ci/(?:comment_only_gate|reuse_pr_sweep|nextest_ci|lib-test-artifact)\.py\b"
-                r"|mapfile -t timings < <\(bash scripts/ci/nextest-timings\.sh "
                 r"|python3? scripts/ci/rust_test_sources\.py compare |python3 scripts/check_relay_authority_contract\.py --nextest-list "
                 r"|python3 scripts/run_test_lane\.py |python3 scripts/relay_mutation_wiring_digest\.py$"
                 r"|python3 -c 'import yaml' |python3 -m pip install |bash scripts/run_relay_authority_mutations\.sh$"
                 r"|\./scripts/ci/(?:postgres-service|run-writer-namespace-windows-targets)\.sh\b)"
             )
+            prefetch = {
+                'source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"',
+                'nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \\',
+                'nextest_phase relay python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"',
+                'nextest_phase source-compare python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
+                'nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \\',
+                'nextest_phase selector python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"',
+            }
             required = set(jobs["required_contexts"]["needs"])
             pending = list(required)
             while pending:
@@ -79,12 +86,16 @@ class WriterGateCiWiringTests(unittest.TestCase):
                         continue
                     for line in run.splitlines():
                         command = line.strip().removeprefix("env -u AGENTDESK_ROOT_DIR ")
+                        if job == "rust_build" and step.get("id") == "plan" and command in prefetch:
+                            continue
                         if re.search(r"\b(?:python[0-9.]*|bash)\b|\S+\.sh\b", command) and not plumbing.match(command):
                             yield job, command
                     if job.startswith("scripts") and not plumbing.match(run) and "apt-get install" not in run:
                         yield job, step.get("name")
                     elif step.get("shell", "").startswith(("bash", "python")) and not any(
-                        plumbing.match(line.strip()) for line in run.splitlines()
+                        plumbing.match(line.strip()) or
+                        (job == "rust_build" and step.get("id") == "plan" and line.strip() in prefetch)
+                        for line in run.splitlines()
                     ) and not run.startswith(("deferred=false", "single_wave=0", "printf 'RUSTC_WRAPPER=",
                                               "cargo ", 'version="$(docker exec ', "{\n", "sccache ")):
                         yield job, step.get("name")
