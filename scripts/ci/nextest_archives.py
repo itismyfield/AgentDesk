@@ -247,6 +247,35 @@ def _take_junit(extract, record, stem):
     return None
 
 
+def iter_timing_cases(path, retry_tags, error_type):
+    try:
+        with open(path, "rb") as source:
+            parents = []
+            case = None
+            for event, element in ET.iterparse(source, events=("start", "end")):
+                if event == "start":
+                    if not parents and element.tag != "testsuites":
+                        raise error_type(f"JUnit {path} root is <{element.tag}>, expected <testsuites>")
+                    if len(parents) == 2 and parents[-1].tag == "testsuite" and element.tag == "testcase":
+                        case = element
+                    parents.append(element)
+                    continue
+
+                parents.pop()
+                if not parents:
+                    continue
+                parent = parents[-1]
+                if element is case:
+                    yield parent.get("name"), element
+                    case = None
+                elif parent is case and element.tag in retry_tags:
+                    continue
+                parent.remove(element)
+                element.clear()
+    except (OSError, ET.ParseError) as exc:
+        raise error_type(f"cannot parse JUnit {path}: {exc}") from exc
+
+
 def _stage_junit(path, staged, *, keep_root_children=False):
     with open(path, "rb") as source:
         events = ET.iterparse(source, events=("start", "end"))

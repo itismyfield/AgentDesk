@@ -49,7 +49,7 @@ impl Fixture {
             token: "test-token",
         };
         // Required cfg(test) adapter described in impl3-more-hooks.md; no fake admission.
-        herdr_consent::dispatch_boot_with_provider_for_tests(
+        boot_probe::dispatch_boot_with_provider_for_tests(
             &deps,
             provider,
             self.request(),
@@ -229,7 +229,7 @@ async fn scenario_with_lock_timeout(
     let effects = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(tokio::sync::Notify::new());
     let effect_probe =
-        herdr_consent::boot_input_effect_probe_for_tests(effects.clone(), completed.clone());
+        boot_probe::boot_input_effect_probe_for_tests(effects.clone(), completed.clone());
     let pane_probe = crate::services::discord::router::set_hosted_tui_promote_busy_for_tests(false);
     let mut f = Fixture {
         shared,
