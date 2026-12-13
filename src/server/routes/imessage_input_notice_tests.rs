@@ -87,8 +87,8 @@ impl Fixture {
     async fn with_server_token(channel: u64, legacy: bool, token: Option<&str>) -> Self {
         let mut config = crate::config::Config::default();
         config.server.auth_token = token.map(str::to_owned);
-        config.providers.entry("claude".into()).or_default().runtime =
-            Some(if legacy { "pipe" } else { "tui" }.into());
+        let claude = config.providers.entry("claude".into()).or_default();
+        claude.tui_hosting = Some(!legacy);
         crate::services::provider_hosting::install_provider_hosting_config(&config);
         let execution =
             crate::services::discord::owner_execution_for_test(&ProviderKind::Claude, channel);
