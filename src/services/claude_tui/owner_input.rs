@@ -380,6 +380,9 @@ pub type CreatedSubmit =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lineage {
     Created,
+    Replaced {
+        previous_nonce: String,
+    },
     Pending,
     /// A Claude Pending execution its driver attached after its launch's own logged start, named
     /// by the nonce of the source that attach returned.
