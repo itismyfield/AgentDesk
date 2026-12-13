@@ -1,3 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative, sep } from "node:path";
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -61,7 +65,136 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const unparsedRequestBaseline = {
+  files: {
+    "agentActivity.ts": 15,
+    "analytics.ts": 1,
+    "clusterNodes.ts": 1,
+    "communication.ts": 3,
+    "httpClient.ts": 1,
+    "kanban.ts": 21,
+    "pipelineConfig.ts": 6,
+    "providers.ts": 5,
+    "routines.ts": 5,
+    "sessionOfficeAgents.ts": 8,
+    "settingsRuntime.ts": 14,
+    "stats.ts": 3,
+  },
+  total: 83,
+};
+
+function unparsedRequestChanges(
+  root: string,
+  baseline: { files: Record<string, number>; total: number },
+) {
+  const files = ts.sys
+    .readDirectory(
+      root,
+      [".ts", ".tsx", ".mts", ".cts"],
+      ["**/__tests__/**", "**/test/**", "**/tests/**", "**/*.test.*", "**/*.spec.*"],
+    )
+    .filter((file) => !/\.d\.[cm]?ts$/.test(file));
+  const program = ts.createProgram(files, {
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    paths: { "@/*": [join(root, "../*")] },
+    noLib: true,
+    types: [],
+    strictNullChecks: true,
+  });
+  const checker = program.getTypeChecker();
+  const httpClient = program.getSourceFile(join(root, "httpClient.ts"));
+  const requestDeclaration = httpClient?.statements.find(
+    (node) => ts.isFunctionDeclaration(node) && node.name?.text === "request",
+  );
+  if (!requestDeclaration) throw new Error("Missing httpClient.ts request declaration");
+
+  const calls = new Map<string, number[]>();
+  let total = 0;
+  for (const file of files) {
+    const source = program.getSourceFile(file);
+    if (!source) throw new Error(`Cannot read API source ${file}`);
+    const lines: number[] = [];
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        checker.getResolvedSignature(node)?.declaration === requestDeclaration
+      ) {
+        const parser = node.arguments[2];
+        if (
+          !parser ||
+          checker.getTypeAtLocation(parser).flags === ts.TypeFlags.Undefined
+        ) {
+          const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+          lines.push(line + 1);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    calls.set(relative(root, file).split(sep).join("/"), lines);
+    total += lines.length;
+  }
+
+  const changes: string[] = [];
+  for (const file of new Set([...Object.keys(baseline.files), ...calls.keys()])) {
+    const lines = calls.get(file) ?? [];
+    const allowed = baseline.files[file] ?? 0;
+    if (lines.length !== allowed) {
+      changes.push(
+        `${file}:${lines.join(",") || "-"} current=${lines.length} allowed=${allowed}`,
+      );
+    }
+  }
+  if (total !== baseline.total) {
+    changes.push(`total current=${total} allowed=${baseline.total}`);
+  }
+  return changes;
+}
+
 describe("runtime response parsing", () => {
+  it("ratchets requests without response parsers per API file and in total", () => {
+    const changes = unparsedRequestChanges(import.meta.dirname, unparsedRequestBaseline);
+    expect(changes).toEqual([]);
+
+    const root = mkdtempSync(join(tmpdir(), "api-parsers-"));
+    try {
+      mkdirSync(join(root, "nested"));
+      writeFileSync(join(root, "httpClient.ts"), `
+        export function request<T>(url: string, opts?: unknown, parser?: unknown) {}
+        export function requestWithErrorBody() { return request("/error"); }
+      `);
+      writeFileSync(join(root, "client.ts"), `
+        export { request as send, requestWithErrorBody } from "./httpClient";
+      `);
+      writeFileSync(join(root, "nested/new.ts"), `
+        import { send as load } from "../client";
+        import * as api from "../client";
+        load<{ value: string }>(
+          "/raw",
+          {},
+        );
+        api.send("/explicit", {}, undefined);
+        api.send("/parsed", undefined, { parse: String });
+        function forward(parser: unknown) { return load("/forward", {}, parser); }
+        function request(url: string) {}
+        request("/local");
+        api.requestWithErrorBody();
+        const text = 'load("/string")';
+      `);
+      const previous = {
+        files: { "httpClient.ts": 1, "old.ts": 2 },
+        total: 3,
+      };
+      expect(unparsedRequestChanges(root, previous)).toEqual([
+        "old.ts:- current=0 allowed=2",
+        "nested/new.ts:4,8 current=2 allowed=0",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("returns and caches the parser output instead of the raw GET payload", async () => {
     vi.stubGlobal(
       "fetch",
