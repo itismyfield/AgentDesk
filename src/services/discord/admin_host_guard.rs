@@ -35,31 +35,87 @@ pub(super) async fn channel_refusal(
         })
 }
 
-/// The stored execution's pane presence for a session [`channel_refusal`] keeps off its tmux
-/// name, read through the endpoint that owns it; `None` when no execution or endpoint answers.
-pub(super) async fn stored_presence(
+pub(super) async fn diagnostic_pane(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel_id: u64,
-    tmux_name: &str,
-) -> Option<crate::services::session_host::model::HostPresence> {
+    channel_id: ChannelId,
+    session: Option<(&str, &str)>,
+    include_cwd: bool,
+) -> (&'static str, Option<String>) {
+    use super::host_key_derivation::derive_hosted_lookup;
+    use super::inflight::{KeyedTeardown, teardown_for_lookup};
     use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
-    let hashes = [shared.token_hash.clone()];
-    let derive = super::host_key_derivation::derive_hosted_lookup;
-    let lookup = derive(
-        shared.pg_pool.as_ref()?,
-        &hashes,
-        provider,
-        channel_id,
-        tmux_name,
-    );
-    let HostedLookup::Found(row) = lookup.await else {
-        return None;
+    use crate::services::session_host::model::HostPresence;
+
+    let Some((name, key)) = session else {
+        return ("unknown", None);
     };
-    let HostedRecord::Known(record) = row.record else {
-        return None;
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        #[cfg(test)]
+        return probe_by_name(name, include_cwd).await;
+        #[cfg(not(test))]
+        return ("unsupported-host", None);
     };
-    crate::services::session_host::herdr_endpoints().execution_presence(&record)
+    let hashes = std::slice::from_ref(&shared.token_hash);
+    let id = channel_id.get();
+    let lookup = derive_hosted_lookup(pool, hashes, provider, id, name).await;
+    let stored = if let HostedLookup::Found(row) = &lookup
+        && let HostedRecord::Known(record) = &row.record
+    {
+        Some(record.clone())
+    } else {
+        None
+    };
+    let gate = teardown_for_lookup(lookup, provider, id, Some(key), name, None, "diagnostics");
+    if !matches!(gate, KeyedTeardown::Kept) {
+        return probe_by_name(name, include_cwd).await;
+    }
+    let Some(record) = stored else {
+        return ("unsupported-host", None);
+    };
+    let endpoints = crate::services::session_host::herdr_endpoints();
+    tokio::task::spawn_blocking(move || match endpoints.execution_presence(&record) {
+        Some(HostPresence::Present) => {
+            let cwd = include_cwd
+                .then(|| endpoints.working_dir(&record))
+                .flatten()
+                .and_then(|path| path.into_os_string().into_string().ok())
+                .filter(|path| !path.trim().is_empty());
+            ("alive", cwd)
+        }
+        Some(HostPresence::Missing) => ("missing", None),
+        Some(HostPresence::ProbeFailed) => ("probe-failed", None),
+        None => ("unsupported-host", None),
+    })
+    .await
+    .unwrap_or(("probe-failed", None))
+}
+
+#[cfg(unix)]
+async fn probe_by_name(name: &str, include_cwd: bool) -> (&'static str, Option<String>) {
+    use crate::services::tmux_diagnostics::{
+        tmux_session_exists, tmux_session_has_live_pane, tmux_session_pane_cwd,
+    };
+    let name = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        if tmux_session_has_live_pane(&name) {
+            (
+                "alive",
+                include_cwd.then(|| tmux_session_pane_cwd(&name)).flatten(),
+            )
+        } else if tmux_session_exists(&name) {
+            ("dead-pane", None)
+        } else {
+            ("missing", None)
+        }
+    })
+    .await
+    .unwrap_or(("probe-failed", None))
+}
+
+#[cfg(not(unix))]
+async fn probe_by_name(_: &str, _: bool) -> (&'static str, Option<String>) {
+    ("missing", None)
 }
 
 /// A managed reset's outcome; a refusal is never read as a channel with nothing to reset.

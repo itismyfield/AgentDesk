@@ -13,58 +13,15 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 
+use super::super::super::adk_session::build_namespaced_session_key;
+use super::super::super::admin_host_guard::diagnostic_pane;
 use super::super::super::formatting::truncate_str;
 use super::super::super::inflight::{InflightTurnState, load_inflight_states};
 use super::super::super::runtime_store;
 use super::super::super::{Intervention, SharedData, mailbox_queue_snapshots, mailbox_snapshot};
 use crate::services::provider::ProviderKind;
-#[cfg(unix)]
-use crate::services::tmux_diagnostics::{tmux_session_exists, tmux_session_has_live_pane};
 use crate::services::turn_orchestrator::queued_head::compat::{self, SnapshotRead};
 use crate::utils::format::safe_prefix;
-
-#[cfg(not(unix))]
-fn tmux_session_has_live_pane(_name: &str) -> bool {
-    false
-}
-#[cfg(not(unix))]
-fn tmux_session_exists(_name: &str) -> bool {
-    false
-}
-
-/// The pane state, from the stored execution when the host check refuses the by-name tmux probe
-/// (an unanswered read is never `missing`); the flag marks a live pane that probe found.
-async fn tmux_state_label(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    tmux_session_name: Option<&str>,
-) -> (&'static str, bool) {
-    let Some(session_name) = tmux_session_name else {
-        return ("unknown", false);
-    };
-    use super::super::super::admin_host_guard::{channel_refusal, stored_presence};
-    use crate::services::session_host::model::HostPresence;
-    let channel_id = channel_id.get();
-    if channel_refusal(shared, provider, channel_id, session_name)
-        .await
-        .is_some()
-    {
-        let label = match stored_presence(shared, provider, channel_id, session_name).await {
-            Some(HostPresence::Present) => "alive",
-            Some(HostPresence::Missing) => "missing",
-            Some(HostPresence::ProbeFailed) => "probe-failed",
-            None => "unsupported-host",
-        };
-        (label, false)
-    } else if tmux_session_has_live_pane(session_name) {
-        ("alive", true)
-    } else if tmux_session_exists(session_name) {
-        ("dead-pane", false)
-    } else {
-        ("missing", false)
-    }
-}
 
 fn shorten_session_identifier(value: &str) -> String {
     if value.len() > 24 {
@@ -216,21 +173,17 @@ pub(in crate::services::discord) async fn build_health_report(
     let tmux_session_name =
         session_channel_name.map(|name| provider.build_tmux_session_name(&name));
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let session_key = tmux_session_name.as_ref().map(|session_name| {
-        super::super::super::adk_session::build_namespaced_session_key(
-            &shared.token_hash,
-            provider,
-            session_name,
-        )
-    });
-    let session_key_text = session_key.clone().unwrap_or_else(|| "(none)".to_string());
+    let session_key = tmux_session_name
+        .as_deref()
+        .map(|name| build_namespaced_session_key(&shared.token_hash, provider, name));
+    let session_key_text = session_key.as_deref().unwrap_or("(none)");
     let raw_provider_session_id =
         fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
     let raw_provider_session_id_text =
         raw_provider_session_id.unwrap_or_else(|| "(none)".to_string());
     let raw_provider_session_id_short = shorten_session_identifier(&raw_provider_session_id_text);
-    let (tmux_alive, _) =
-        tmux_state_label(shared, provider, channel_id, tmux_session_name.as_deref()).await;
+    let session = tmux_session_name.as_deref().zip(session_key.as_deref());
+    let (tmux_alive, _) = diagnostic_pane(shared, provider, channel_id, session, false).await;
     let channel_state = if channel_recovering {
         "recovering"
     } else if active_request {
@@ -286,7 +239,7 @@ pub(in crate::services::discord) async fn build_health_report(
         current_path_text,
         session_id_short,
         raw_provider_session_id_short,
-        truncate_str(&session_key_text, 96),
+        truncate_str(session_key_text, 96),
         tmux_alive,
         if active_request { "yes" } else { "no" },
         if channel_watcher { "yes" } else { "no" },
@@ -321,19 +274,15 @@ pub(in crate::services::discord) async fn build_status_report(
     let tmux_session_name =
         session_channel_name.map(|name| provider.build_tmux_session_name(&name));
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let session_key = tmux_session_name.as_ref().map(|session_name| {
-        super::super::super::adk_session::build_namespaced_session_key(
-            &shared.token_hash,
-            provider,
-            session_name,
-        )
-    });
-    let session_key_text = session_key.clone().unwrap_or_else(|| "(none)".to_string());
+    let session_key = tmux_session_name
+        .as_deref()
+        .map(|name| build_namespaced_session_key(&shared.token_hash, provider, name));
+    let session_key_text = session_key.as_deref().unwrap_or("(none)");
     let raw_provider_session_id =
         fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
     let raw_provider_session_id_text = raw_provider_session_id.as_deref().unwrap_or("없음");
-    let (tmux_alive, tmux_pane_live) =
-        tmux_state_label(shared, provider, channel_id, tmux_session_name.as_deref()).await;
+    let session = tmux_session_name.as_deref().zip(session_key.as_deref());
+    let (tmux_alive, live_cwd) = diagnostic_pane(shared, provider, channel_id, session, true).await;
     let channel_watcher = shared.tmux_watchers.contains_key(&channel_id);
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
     let channel_state = if channel_recovering {
@@ -357,8 +306,7 @@ pub(in crate::services::discord) async fn build_status_report(
         .unwrap_or("none");
     let details = super::session_details::build_session_details(
         tmux_session_name.as_deref(),
-        tmux_pane_live,
-        session_path.as_deref(),
+        live_cwd.as_deref().or(session_path.as_deref()),
         session_id.as_deref(),
         raw_provider_session_id.as_deref(),
         channel_inflight,
@@ -385,7 +333,7 @@ pub(in crate::services::discord) async fn build_status_report(
         channel_state,
         details,
         raw_provider_session_id_text,
-        truncate_str(&session_key_text, 96),
+        truncate_str(session_key_text, 96),
         tmux_alive,
         inflight_runtime_text,
         owner_text,
