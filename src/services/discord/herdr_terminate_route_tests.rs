@@ -532,7 +532,7 @@ fn unplaced_retired_child_clear_and_slot_require_absent_input_hold_pg() {
     use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
     use crate::services::discord::health::slot_row_host_refusal;
     use crate::services::discord::herdr_terminate::{load, root_replaced};
-    use crate::services::herdr_launch::retire_own_unplaced;
+    use crate::services::herdr_launch::retire_own_pending;
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
 
@@ -583,7 +583,7 @@ fn unplaced_retired_child_clear_and_slot_require_absent_input_hold_pg() {
             slot_row_host_refusal, &node.pool, agent, 0, None, None,
         );
         assert_eq!(rotate().await.unwrap(), (0, 0, 0));
-        assert_eq!(retire_own_unplaced(&node.pool, &pending.owner, &pending.execution_nonce).await.unwrap(),
+        assert_eq!(retire_own_pending(&node.pool, &pending.owner, &pending.execution_nonce, None).await.unwrap(),
             HostedCasOutcome::Written);
         let retired = load(&node.pool, &node.key).await.unwrap();
         let provider = ProviderKind::Claude;

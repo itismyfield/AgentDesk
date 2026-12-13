@@ -36,7 +36,7 @@ pub enum TurnHost {
 }
 
 impl TurnHost {
-    pub(crate) fn tmux_create_permit(
+    pub fn tmux_create_permit(
         &self,
         channel_id: u64,
         provider: &ProviderKind,
@@ -710,7 +710,7 @@ fn bootstrap_eligible(
 }
 
 /// The owner a turn under `session_key` would write, as the Codex Herdr turn builds it.
-pub(crate) fn expected_owner(
+pub fn expected_owner(
     provider: &ProviderKind,
     channel: u64,
     session_key: Option<&str>,
