@@ -1,3 +1,5 @@
+#[cfg(unix)]
+pub mod boot;
 mod control;
 mod effects;
 mod evidence;

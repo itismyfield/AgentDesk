@@ -356,3 +356,46 @@ share the checks for an absent closer, a conflicting end, unchanged input and
 row ownership, cancellation over [30,40) and idempotent replay after reopen.
 The model's `Verified` predicate at capture and commit still requires the same
 execution. The Rust fixture covers the two wire representations.
+
+### Bundle A: inactive effects, controls, and boot
+
+All new ports in this table are preparation only. The running finalizer still uses
+`turn_finalizer/actor_state.rs:359–389`; the running boot still uses
+`runtime_bootstrap/native_input.rs:25–78`. Gateway, REST, `/clear`, `!clear`,
+Cancel, stop and Terminate continue to enter their existing backend until P6d.
+
+| Model transition | Scoped code and entry |
+|---|---|
+| C/E: outcome, exact effect claim, acknowledgement | `turn_orchestrator/native_settlement/effects.rs`: `publish_effect`, `apply_effect`, `effect_claim`, `ack_effect`; `store.rs`: `wait_commit`. Only a promoted commit exposes a claim. The payload is discarded after the last durable obligation; its identity and logical wake remain. |
+| Receipt, projection, lease, queue eligibility | `discord/turn_finalizer/native_effects.rs`: `dispatch`, `run`, `release`; `discord/receipt_settle.rs`: `commit_native_receipt`; `discord/inflight/clear_store/snapshot.rs:74–174`: `retire_native_projection`. Only exact old row plus successful flush retires; a proven successor is kept. Absent rows and unproved leases hold. |
+| T2, clear fence, removal, selector, host confirmation | `native_settlement/control.rs:136–335` gates independent acknowledgements; `discord/commands/control/clear_report.rs:299–340` adapts only the committed clear to the selector CAS in `db/dispatched_sessions/rotation_selector.rs:155–288`. Reset writes the existing resume-fence token of this exact request in the same PG transaction. The count is unknown until the precise set is proved. |
+| Classifier refusal | `discord/turn_finalizer/native_effects.rs`: `capture_classifier_result`, `classifier_refusal`, `close_refusal`. The durable member and exact refusal row must yield the canonical O classifier key. Generic cancellation cannot close this view; there is no new body POST. |
+| D: queued reservation cancel, active intent, foreground claim, terminal result | `native_settlement/control.rs`: `cancel_queued_reservation`, `request_native_control`, `claim_native_control`, `NativeControlPermit::perform`, `apply_native_control`. The permit is live-only; the durable result is not a synthetic terminal outcome. |
+| F: closed intake, stopped writer, existing durable-only recovery | `native_settlement/evidence.rs`: `restore_history_and_effects`; `store.rs`: `inspect_boot`, `load_existing`; `native_settlement/boot.rs`: `inspect_channel`; `discord/runtime_bootstrap/native_input.rs`: `settlement_boot::inspect` and `recover_execution`. Host recovery is read-only through the existing trait and rechecks the captured endpoint. An unproved activation or descendant, missing debt, corrupt digest or mismatched selector scope holds that channel. |
+
+The model in `ChannelSettlement.tla:228–375,622,653,737,778–803` exercises these
+cases as independent small scenarios; it does not represent full PG sessions or
+Discord/host traffic. TLC 1.7.4 with the scoped repo runner matched all six
+configurations (83.0s, exit 0). Channel Before: 14 safety counterexamples and
+one liveness counterexample. StoreBefore: seven safety counterexamples.
+DrainBefore: four unchanged. Channel After generated 367,464 states, 82,032
+distinct. StoreAfter generated 111,760, 34,244 distinct. DrainAfter generated
+158, 88 distinct. QueueEligible, verified termination and confirmed existing
+boot are reachable. So are held unknown projection and held visible-only boot.
+
+The Rust fixtures `native_effects_db_wait_and_late_ack_isolated_pg`,
+`queued_t2_clear`, `classifier_refusal`,
+`durable_native_controls_cannot_act_on_a_successor` and
+`candidate_boot_keeps_custody_without_accepting_unconfirmed_activation` are
+separate evidence for physical storage, ownership and typed call boundaries.
+They were not executed for this revision. The bounded model does not prove
+physical wake delivery or identify an effect whose external completion was
+not acknowledged. P6d must consume committed queue eligibility when it connects
+the existing wake path, retain unresolved debts, and wire only the single owner.
+
+Same-turn-ID replacement of transcript body and events is outside Bundle A.
+The inactive terminal port still invokes the existing transcript writer
+(`discord/turn_finalizer/native_effects.rs:371–396`;
+`db/session_transcripts.rs:383–427`). Bundle B must protect the successor's
+transcript on that key before activation. That deferral does not relax exact
+projection-row, selector, lease, queue or effect acknowledgement checks.

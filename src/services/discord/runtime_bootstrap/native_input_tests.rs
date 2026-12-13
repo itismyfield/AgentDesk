@@ -747,3 +747,170 @@ async fn held_restore_then_ready_reaches_preferred_waiter_pg() {
         "after two history-busy restores the preferred node must advertise its Claude waiter"
     );
 }
+
+#[test]
+fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
+    use super::settlement_boot;
+    use crate::services::tui_o::writer::host::WriterStopped;
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptId, AttemptPhase, Budget, ChannelStore, Command, Control, Frame, FrameHash,
+        SettlementEvent, StoreError, Ticket,
+        boot::{BootActivation as Activation, BootChannel as Channel, BootStamp},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path();
+    std::fs::create_dir(runtime.join("runtime")).unwrap();
+    let root = crate::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
+    let namespace = "claude/boot-test";
+    let channel = 71;
+    let other = 72;
+    let attempt = AttemptId {
+        namespace: namespace.into(),
+        key: "protected-input".into(),
+    };
+    let attribution: crate::services::turn_orchestrator::native_settlement::Attribution =
+        serde_json::from_value(serde_json::json!({
+        "key": {
+            "identity": {"primary": 123, "queued_generation": 7, "sources": [
+                {"message_id": 123, "queued_generation": 7}
+            ]},
+            "attempt": {
+                "nonce": "protected-input",
+                "provider": "claude",
+                "target": {"host": "herdr", "owner": "pane", "root": "/fixture", "execution_nonce": "execution"},
+                "source": {"kind": "pre_source"}
+            }
+        },
+        "owning_episode": {"user_message_id": 123, "turn_nonce": "turn", "generation": 9}
+    })).unwrap();
+    let stopped = |channel| WriterStopped {
+        channel,
+        generation: 42,
+    };
+    let inspect = |channel, activation, closed| {
+        settlement_boot::inspect(
+            (&root, runtime),
+            (namespace, channel),
+            (&stopped(channel), 42),
+            closed,
+            activation,
+        )
+    };
+    assert!(matches!(
+        inspect(channel, Activation::NotCommitted, true),
+        Ok(Channel::ImportPending)
+    ));
+    let persist = |channel| {
+        let mut store =
+            ChannelStore::open(&root, runtime, namespace, channel, Budget::default()).unwrap();
+        assert!(matches!(
+            inspect(channel, Activation::NotCommitted, true),
+            Err(StoreError::PredecessorLive)
+        ));
+        let epoch = store.settlement().epoch();
+        let revision = store
+            .apply(
+                epoch,
+                SettlementEvent::Plan {
+                    attempt: attempt.clone(),
+                    ticket: Ticket {
+                        input: 123,
+                        generation: 7,
+                    },
+                    frame: Frame {
+                        hash: FrameHash::Sha256([9; 32]),
+                        offset: 0,
+                    },
+                    attribution: Some(Box::new(attribution.clone())),
+                },
+            )
+            .unwrap();
+        assert_eq!(store.wait_commit().unwrap(), revision);
+        let revision = store
+            .apply(
+                epoch,
+                SettlementEvent::Attempt {
+                    attempt: attempt.clone(),
+                    command: Command::MarkKeyed,
+                },
+            )
+            .unwrap();
+        assert_eq!(store.wait_commit().unwrap(), revision);
+        revision.unwrap()
+    };
+    let revision = persist(channel);
+    persist(other);
+    let path = runtime.join("runtime/native-settlement/claude~boot-test/71.json");
+    let bytes = std::fs::read(&path).unwrap();
+    let Channel::Prepared(prepared) = inspect(channel, Activation::NotCommitted, true).unwrap()
+    else {
+        panic!("durable reporting must not be mistaken for activation");
+    };
+    assert!(matches!(
+        inspect(channel, Activation::Committed(prepared.stamp()), false),
+        Ok(Channel::ImportBlocked)
+    ));
+    assert!(matches!(
+        inspect(channel, Activation::Unconfirmed, true),
+        Ok(Channel::ImportBlocked)
+    ));
+    let activated: BootStamp =
+        serde_json::from_slice(&serde_json::to_vec(prepared.stamp()).unwrap()).unwrap();
+    assert!(matches!(
+        inspect(other, Activation::Committed(&activated), true),
+        Ok(Channel::ImportBlocked)
+    ));
+    let Channel::Recover(boot) = inspect(channel, Activation::Committed(&activated), true).unwrap()
+    else {
+        panic!("the exact committed activation must recover only its stored authority");
+    };
+    assert_eq!(boot.state().revision(), revision);
+    assert!(boot.exact_host_owner("claude", "boot-test", "71", runtime));
+    assert!(!boot.exact_host_owner("claude", "boot-test", "72", runtime));
+    assert!(boot.exact_host_target(&attempt, "herdr", "pane", "/fixture"));
+    assert!(!boot.exact_host_target(&attempt, "herdr", "pane", "/other"));
+    let stored = boot.state().attempt(&attempt).unwrap();
+    assert_eq!(stored.ticket.input, 123);
+    let episode = stored
+        .attribution
+        .as_ref()
+        .unwrap()
+        .owning_episode
+        .as_ref()
+        .unwrap();
+    assert!(boot.exact_execution(&attempt, episode, "execution"));
+    assert!(!boot.exact_execution(&attempt, episode, "later-execution"));
+    assert!(matches!(
+        stored.phase,
+        AttemptPhase::Keyed { source: None, .. }
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    std::fs::write(&path, b"{}").unwrap();
+    assert!(matches!(
+        inspect(channel, Activation::Committed(prepared.stamp()), true),
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(matches!(
+        inspect(other, Activation::NotCommitted, true),
+        Ok(Channel::Prepared(_))
+    ));
+    let mut old_writer =
+        ChannelStore::open(&root, runtime, namespace, other, Budget::default()).unwrap();
+    let epoch = old_writer.settlement().epoch();
+    let bare = old_writer
+        .apply(
+            epoch,
+            SettlementEvent::Attempt {
+                attempt: attempt.clone(),
+                command: Command::CommitControl(Control::Cancelled { row: None }),
+            },
+        )
+        .unwrap();
+    assert_eq!(old_writer.wait_commit().unwrap(), bare);
+    drop(old_writer);
+    assert!(matches!(
+        inspect(other, Activation::NotCommitted, true),
+        Ok(Channel::ImportBlocked)
+    ));
+}

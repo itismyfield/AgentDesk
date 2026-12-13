@@ -72,31 +72,7 @@ impl ChannelStore {
         channel: u64,
         budget: Budget,
     ) -> Result<Self, StoreError> {
-        let named = namespace.split('/').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        });
-        if !named || namespace.matches('/').count() > 1 {
-            return Err(StoreError::InvalidNamespace);
-        }
-        let runtime = runtime_root
-            .canonicalize()
-            .map_err(|error| StoreError::Unreadable(error.to_string()))?;
-        if !root.covers(&runtime) {
-            return Err(StoreError::ForeignRoot);
-        }
-        let dir = runtime.join("runtime/native-settlement");
-        let path = dir
-            .join(namespace.replace('/', "~"))
-            .join(format!("{channel}.json"));
-        let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
-        if !open.insert(path.clone()) {
-            return Err(StoreError::PredecessorLive);
-        }
-        drop(open);
-        let slot = Arc::new(Slot(path));
+        let (runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
         let mut settlement = load(&slot.0, namespace, channel, budget)?;
         let bytes = opening_snapshot(namespace, &mut settlement)?;
         confirmed(write(&runtime, &slot.0, &bytes))?;
@@ -243,6 +219,80 @@ impl Drop for ChannelStore {
     }
 }
 
+fn reserve_slot(
+    root: &OwnedRuntimeRoot,
+    runtime_root: &Path,
+    namespace: &str,
+    channel: u64,
+) -> Result<(PathBuf, Arc<Slot>), StoreError> {
+    let named = namespace.split('/').all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    });
+    if !named || namespace.matches('/').count() > 1 {
+        return Err(StoreError::InvalidNamespace);
+    }
+    let runtime = runtime_root
+        .canonicalize()
+        .map_err(|error| StoreError::Unreadable(error.to_string()))?;
+    if !root.covers(&runtime) {
+        return Err(StoreError::ForeignRoot);
+    }
+    let dir = runtime.join("runtime/native-settlement");
+    let path = dir
+        .join(namespace.replace('/', "~"))
+        .join(format!("{channel}.json"));
+    let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
+    if !open.insert(path.clone()) {
+        return Err(StoreError::PredecessorLive);
+    }
+    drop(open);
+    Ok((runtime, Arc::new(Slot(path))))
+}
+
+#[cfg(unix)]
+pub(super) fn inspect_boot(
+    root: &OwnedRuntimeRoot,
+    runtime_root: &Path,
+    namespace: &str,
+    channel: u64,
+    budget: Budget,
+) -> Result<Option<(ChannelSettlement, String)>, StoreError> {
+    let (_runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
+    match slot.0.canonicalize() {
+        Ok(canonical) if canonical != slot.0 => return Err(StoreError::ForeignRoot),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(StoreError::Unreadable(error.to_string())),
+    }
+    let Some((envelope, size)) = load_existing(&slot.0, namespace, channel)? else {
+        return Ok(None);
+    };
+    if envelope.epoch == 0
+        || match &envelope.state.migration_drain {
+            Some(frozen) => size as u64 > frozen.quota,
+            None => !budget.normal(&envelope.state, size as u128),
+        }
+    {
+        return Err(StoreError::Corrupt(
+            "native boot obligations exceed the stored budget".into(),
+        ));
+    }
+    Ok(Some((
+        ChannelSettlement {
+            channel,
+            epoch: envelope.epoch,
+            budget,
+            issued: envelope.state.revision,
+            committed: envelope.state,
+            pending: None,
+        },
+        envelope.digest,
+    )))
+}
+
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
     let (ready, done) = tokio::sync::oneshot::channel();
     let thread = std::thread::Builder::new()
@@ -379,11 +429,30 @@ fn load(
     channel: u64,
     budget: Budget,
 ) -> Result<ChannelSettlement, StoreError> {
+    let Some((envelope, _)) = load_existing(path, namespace, channel)? else {
+        return Ok(ChannelSettlement::new(channel, 1, budget));
+    };
+    Ok(ChannelSettlement {
+        channel,
+        epoch: envelope
+            .epoch
+            .checked_add(1)
+            .ok_or_else(|| StoreError::Corrupt("native owner epoch exhausted".into()))?,
+        budget,
+        issued: envelope.state.revision,
+        committed: envelope.state,
+        pending: None,
+    })
+}
+
+fn load_existing(
+    path: &Path,
+    namespace: &str,
+    channel: u64,
+) -> Result<Option<(Envelope<State>, usize)>, StoreError> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ChannelSettlement::new(channel, 1, budget));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(StoreError::Unreadable(error.to_string())),
     };
     let envelope: Envelope<State> =
@@ -397,14 +466,7 @@ fn load(
             "native settlement envelope mismatch".into(),
         ));
     }
-    Ok(ChannelSettlement {
-        channel,
-        epoch: envelope.epoch + 1,
-        budget,
-        issued: envelope.state.revision,
-        committed: envelope.state,
-        pending: None,
-    })
+    Ok(Some((envelope, raw.len())))
 }
 
 pub(super) mod pairs {

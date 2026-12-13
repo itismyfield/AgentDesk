@@ -80,6 +80,71 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
     true
 }
 
+#[cfg(unix)]
+pub(super) mod settlement_boot {
+    use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+    use crate::domain::human_input::native_source::Episode;
+    use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
+    use crate::services::session_host::{
+        HerdrExecutionReader, HostRecover, HostRecovery, InteractiveSessionHost,
+    };
+    use crate::services::tui_o::writer::host::WriterStopped;
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptId, Budget, StoreError,
+        boot::{BootActivation, BootChannel, RecoverableBoot, inspect_channel},
+    };
+    use std::path::Path;
+
+    pub fn inspect(
+        (root, runtime): (&OwnedRuntimeRoot, &Path),
+        (namespace, channel): (&str, u64),
+        (stopped, expected_generation): (&WriterStopped, u64),
+        intake_closed: bool,
+        activation: BootActivation<'_>,
+    ) -> Result<BootChannel, StoreError> {
+        if !intake_closed || stopped.channel != channel || stopped.generation != expected_generation
+        {
+            return Ok(BootChannel::ImportBlocked);
+        }
+        inspect_channel(
+            root,
+            runtime,
+            namespace,
+            channel,
+            Budget::default(),
+            activation,
+        )
+    }
+
+    pub fn recover_execution(
+        boot: &RecoverableBoot,
+        (attempt, episode): (&AttemptId, &Episode),
+        (original, current): (&HostedExecution, &HostedExecution),
+        host: &dyn InteractiveSessionHost,
+        witness: &dyn HerdrExecutionReader,
+    ) -> Option<HostRecovery> {
+        let location = original.location.as_ref()?;
+        if !boot.exact_execution(attempt, episode, &original.execution_nonce)
+            || !boot.exact_host_target(
+                attempt,
+                &location.host,
+                &original.owner.logical_key,
+                &location.socket_addr,
+            )
+            || !boot.exact_host_owner(
+                &original.owner.provider,
+                &original.owner.discord_token_hash,
+                &original.owner.channel_id,
+                Path::new(&original.owner.runtime_root),
+            )
+            || original != current
+        {
+            return None;
+        }
+        Some(host.recover(HostRecover::herdr(original, witness)))
+    }
+}
+
 /// Repeats `attempt` while restore is held, so a transient hold cannot drop the runtime and its
 /// gateway waiter; outcomes go to health. `true` once ready, `false` on refusal or shutdown.
 #[cfg(unix)]
