@@ -6,7 +6,8 @@ use axum::http::StatusCode;
 use futures::FutureExt;
 use serde_json::{Value, json};
 
-use super::force_kill::{FORCE_KILL_RETRY_LIMIT, ForceKillRegistry, Prepared};
+use super::termination::session::{ForceKillRegistry, Prepared};
+use super::termination::task_effects::FORCE_KILL_RETRY_LIMIT;
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
 use crate::services::provider::ProviderKind;
