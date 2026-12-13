@@ -1,10 +1,13 @@
 #![doc = include_str!("../../../../../../docs/statecharts/input-single-path/start-failure.classification.md")]
 
 use super::*;
+use crate::services::claude::herdr_turn::retry_probe::arm_retry;
+use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::queue_io::cancel_backstop_test_support as counted;
 use crate::services::discord::queue_io::input_ingress;
 use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+use crate::services::turn_orchestrator::RetryWaitCause;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
@@ -220,6 +223,14 @@ async fn fixture(
                     Box::new(move || {
                         println!("START_FAILURE_PRODUCER id={id} before_hook=true");
                         if id == A && !recovered {
+                            if failure == OWN_TIMEOUT {
+                                arm_retry(
+                                    RetryWaitCause::OwnLaunchTimeout {
+                                        nonce: "fixture-own".into(),
+                                    },
+                                    Box::new(|| Screen::Unknown),
+                                );
+                            }
                             return Err(failure.into());
                         }
                         let hook = scope::launch_hook().ok_or("missing first-prompt hook")?;

@@ -14,8 +14,17 @@ use crate::services::claude_tui::busy_inject::Screen;
 /// One read of the cause a retry wait holds on.
 pub type CauseRead = Box<dyn FnMut() -> Screen + Send>;
 
+pub struct PendingRetry {
+    pub cause: Cause,
+    pub read: CauseRead,
+}
+
 thread_local! {
-    static LEFT: RefCell<Option<CauseRead>> = const { RefCell::new(None) };
+    static LEFT: RefCell<Option<PendingRetry>> = const { RefCell::new(None) };
+}
+
+pub fn arm_retry(cause: Cause, read: CauseRead) {
+    LEFT.with(|left| *left.borrow_mut() = Some(PendingRetry { cause, read }));
 }
 
 /// The typed refusal of `cause` with `detail`, leaving the read of that cause on this thread.
@@ -25,27 +34,34 @@ pub(super) fn refused(
     cause: Cause,
     detail: &str,
 ) -> String {
-    armed(turn, session_id, cause.refusal(detail))
+    let diagnostic = cause.refusal(detail);
+    if cause.nonce().is_some_and(|nonce| !nonce.is_empty()) {
+        arm_cause(turn, session_id, cause);
+    }
+    diagnostic
 }
 
 /// Leaves the read of the cause `error` names, if it names one, for the owner's wait.
 pub(super) fn armed(turn: &HerdrTurn<'_>, session_id: &str, error: String) -> String {
     if let Some(cause) = Cause::from_refusal(&error) {
-        let session = session_id.to_owned();
-        let read = read(
-            turn.pool.clone(),
-            turn.owner.clone(),
-            turn.channel_id,
-            session,
-            cause,
-        );
-        LEFT.with(|left| *left.borrow_mut() = Some(read));
+        arm_cause(turn, session_id, cause);
     }
     error
 }
 
+fn arm_cause(turn: &HerdrTurn<'_>, session_id: &str, cause: Cause) {
+    let read = read(
+        turn.pool.clone(),
+        turn.owner.clone(),
+        turn.channel_id,
+        session_id.to_owned(),
+        cause.clone(),
+    );
+    arm_retry(cause, read);
+}
+
 /// The read the last typed refusal on this thread left; taken once.
-pub fn take() -> Option<CauseRead> {
+pub fn take() -> Option<PendingRetry> {
     LEFT.with(|left| left.borrow_mut().take())
 }
 

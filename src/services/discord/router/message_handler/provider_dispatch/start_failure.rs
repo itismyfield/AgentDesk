@@ -446,7 +446,7 @@ impl Failure {
     ) -> Result<(), InputRefusal> {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
-        let read = crate::services::claude::herdr_turn::take_retry_probe();
+        let pending = crate::services::claude::herdr_turn::take_retry_probe();
         let Err(error) = result else { return Ok(()) };
         let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
         let cancelled = turn
@@ -456,10 +456,9 @@ impl Failure {
         let before_key = turn.cancel.native_stop.receipt_sink().stopped_before_key();
         let stopped = cancelled || before_key;
         let can_rewind = !self.recovery.repaired() && !bound;
-        let pending = read
-            .as_ref()
-            .filter(|_| can_rewind && error.tag() == Tag::Unknown)
-            .and_then(|_| RetryWaitCause::from_refusal(error.diagnostic()));
+        let pending = pending.filter(|_| {
+            can_rewind && error.kind() == RefusalKind::Unknown && error.tag() == Tag::Unknown
+        });
         let error = if pending.is_some() {
             InputRefusal::not_sent(Tag::PendingWait, error.into_diagnostic())
         } else {
@@ -484,9 +483,9 @@ impl Failure {
         // A refusal typed by a cause a later look may clear waits; it counts no failed start.
         if unsent
             && !stopped
-            && let Some(cause) = pending
+            && let Some(pending) = pending
         {
-            self.wait_for_retry(turn.channel_id, cause, read);
+            self.wait_for_retry(turn.channel_id, pending.cause, pending.read);
         }
         if stopped || unsent {
             // A cleanup cancel (the producer's own pre-key unwind) publishes no cause; a stop does,
@@ -549,7 +548,7 @@ impl Failure {
     }
 
     /// The exact claim waits as `cause`; `read` then watches that cause for the drive.
-    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, read: Option<CauseRead>) {
+    fn wait_for_retry(&self, channel: u64, cause: RetryWaitCause, read: CauseRead) {
         let (front, number) = (self.front.clone(), self.number);
         let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
         let entered = self.mailbox.v2_request(move |slot| {
@@ -558,10 +557,8 @@ impl Failure {
         });
         match tokio::runtime::Handle::current().block_on(entered) {
             Ok(Some(wait_seq)) => {
-                if let Some(read) = read {
-                    let (mailbox, message) = (self.mailbox.clone(), self.front.1.message_id);
-                    held_watch::arm(channel, released(mailbox, message, wait_seq, read));
-                }
+                let (mailbox, message) = (self.mailbox.clone(), self.front.1.message_id);
+                held_watch::arm(channel, released(mailbox, message, wait_seq, read));
             }
             Ok(None) => {}
             Err(error) => tracing::warn!(channel_id = channel, %error, "retry wait not recorded"),
