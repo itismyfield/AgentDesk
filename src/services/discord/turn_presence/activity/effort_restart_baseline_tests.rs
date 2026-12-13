@@ -141,13 +141,31 @@ pub(super) fn append(path: &Path, records: &[Value]) -> u64 {
     file.metadata().unwrap().len()
 }
 
-use crate::services::discord::commands::effort_restart::record_for_test;
+#[path = "../../commands/effort_restart/witness.rs"]
+mod witness;
+
 use crate::services::tui_o::writer::{
     input_facts::Ordered,
     restart_end::validated,
     test_support::{append as write_bytes, row},
 };
 use crate::services::tui_prompt_dedupe::binding_events as p5;
+
+fn record_for_test(
+    root: &std::path::Path,
+    channel: u64,
+    session: &str,
+    operation: &str,
+) -> Result<bool, String> {
+    let bound = witness::bound(
+        &crate::services::provider::ProviderKind::Claude,
+        channel,
+        session,
+    )?
+    .ok_or("missing fixture binding")?;
+    assert_eq!(bound.nonce().len(), 32);
+    witness::record(root, bound, operation)
+}
 
 impl Fixture {
     fn history(&self) -> Vec<BindingEvent> {
