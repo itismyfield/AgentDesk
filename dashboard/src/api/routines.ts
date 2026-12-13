@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { request } from "./httpClient";
 
 export type RoutineStatus = "enabled" | "paused" | "detached";
@@ -90,6 +91,55 @@ export async function getRoutineRuns(
     `/api/routines/${encodeURIComponent(routineId)}/runs?limit=${limit}`,
   );
   return data.runs;
+}
+
+const count = z.int().nonnegative();
+const archiveDay = z.object({
+  date: z.iso.date(),
+  total: count,
+  succeeded: count,
+  failed: count,
+  interrupted: count,
+  paused: count,
+}).refine((day) => day.succeeded + day.failed + day.interrupted + day.paused <= day.total);
+
+type ArchiveRun = Pick<RoutineRunRecord, "id" | "routine_id" | "status" | "started_at" | "result_json" | "error"> & { name: string };
+const archiveRun: z.ZodType<ArchiveRun> = z.object({
+  id: z.string().min(1),
+  routine_id: z.string().min(1),
+  name: z.string(),
+  status: z.string().min(1),
+  started_at: z.iso.datetime({ offset: true }),
+  result_json: z.unknown(),
+  error: z.string().nullable(),
+});
+
+const archive = z.object({
+  timezone: z.literal("Asia/Seoul"),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  days: z.array(archiveDay).min(1).max(31),
+  date: z.iso.date().nullable(),
+  limit: z.int().min(1).max(2_000),
+  runs: z.array(archiveRun),
+});
+
+export type RoutineRunArchive = z.infer<typeof archive>;
+
+export function getRoutineRunArchive(from: string, to: string, date: string | null = null, signal?: AbortSignal) {
+  const params = new URLSearchParams({ from, to });
+  if (date) params.set("date", date);
+  const schema = archive.refine((data) => {
+    if (data.from !== from || data.to !== to || data.date !== date || data.runs.length > data.limit) return false;
+    if (data.days.at(-1)?.date !== to || data.days.some((day, i) => Date.parse(day.date) !== Date.parse(from) + i * 86_400_000)) return false;
+    if (!date) return data.runs.length === 0;
+    const start = Date.parse(`${date}T00:00:00+09:00`);
+    return date >= from && date <= to && data.runs.every(({ started_at }) => {
+      const elapsed = Date.parse(started_at) - start;
+      return elapsed >= 0 && elapsed < 86_400_000;
+    });
+  });
+  return request(`/api/routines/runs/archive?${params}`, { signal, suppressErrorToast: true }, schema);
 }
 
 export interface RoutineLifecycleResult {
