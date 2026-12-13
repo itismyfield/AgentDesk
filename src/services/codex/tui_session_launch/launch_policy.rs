@@ -67,11 +67,10 @@ pub(in crate::services::codex) fn prepare_codex_tui_incarnation_with_policy(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     resume_root: Option<&std::path::Path>,
     inherited_verified: bool,
-    permit: &crate::services::herdr_launch::TmuxCreatePermit,
 ) -> Result<PreparedIncarnation, CodexTuiLaunchRefused> {
-    permit
-        .verify(channel, &ProviderKind::Codex)
-        .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
+    if crate::services::herdr_launch::herdr_configured_for_tui_launch(channel) {
+        return Err(CodexTuiLaunchRefused::HerdrNotAdmitted);
+    }
     let (home, _) =
         codex_tui_home(overlay).map_err(CodexTuiLaunchRefused::PreparationUnavailable)?;
     let policy =
@@ -99,13 +98,9 @@ pub(in crate::services::codex) fn preflight_codex_tui_turn_with_policy(
     options: &CodexLaunchOptions,
     selection: &crate::services::codex_tui::session::CodexTuiSessionSelection,
     existing: (bool, bool),
-    auth_and_permit: (
-        &crate::services::provider_auth_profile::ProviderAuthOverlay,
-        &crate::services::herdr_launch::TmuxCreatePermit,
-    ),
+    overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     inherited_verified: bool,
 ) -> Result<(Option<PreparedIncarnation>, Option<PathBuf>), CodexTuiLaunchRefused> {
-    let (overlay, permit) = auth_and_permit;
     let exact = selection.candidate_count == 1
         && selection.resume
         && selection.requested_session_id == selection.selected_session_id
@@ -141,7 +136,6 @@ pub(in crate::services::codex) fn preflight_codex_tui_turn_with_policy(
         overlay,
         resume_root.as_deref(),
         inherited_verified,
-        permit,
     )?;
     #[cfg(any(test, feature = "test-support"))]
     BEFORE_PANE_EFFECT.with_borrow_mut(|slot| {

@@ -90,10 +90,6 @@ pub fn prepare_and_create_claude_tui_session_for_test(
     ),
     String,
 > {
-    let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
-        Some(channel_id),
-        ProviderKind::Claude,
-    )?;
     prepare_and_create_claude_tui_session(
         tmux_session_name,
         working_dir,
@@ -108,7 +104,6 @@ pub fn prepare_and_create_claude_tui_session_for_test(
         Some(channel_id),
         false,
         None,
-        &permit,
     )
 }
 
@@ -131,7 +126,6 @@ pub fn prepare_and_create_claude_tui_session(
     publisher_observation: Option<
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation,
     >,
-    permit: &crate::services::herdr_launch::TmuxCreatePermit,
 ) -> Result<
     (
         String,
@@ -140,7 +134,13 @@ pub fn prepare_and_create_claude_tui_session(
     ),
     String,
 > {
-    permit.verify(channel_id, &ProviderKind::Claude)?;
+    use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, herdr_configured_for_tui_launch};
+    // The host is chosen before any launch I/O; a Herdr channel never gets a tmux session.
+    if herdr_configured_for_tui_launch(channel_id) {
+        return Err(HERDR_NOT_ADMITTED.to_string());
+    }
+    // A launch that fails after its cleanup puts back the account markers, so the next launch still
+    // resumes the session under the account it ran on.
     let publisher_observation = match publisher_observation {
         Some(observation) => observation,
         None => {
@@ -151,7 +151,9 @@ pub fn prepare_and_create_claude_tui_session(
     };
     let fence = publisher_observation.acquire()?;
     fence.validate_tmux_publisher(tmux_session_name)?;
-    permit.verify(channel_id, &ProviderKind::Claude)?;
+    if herdr_configured_for_tui_launch(channel_id) {
+        return Err(HERDR_NOT_ADMITTED.to_string());
+    }
     if resume && let Some((channel, reserve)) = thread_resume_for(channel_id) {
         let path = transcript.ok_or("missing resolved Claude thread transcript")?;
         reserve(
@@ -541,11 +543,6 @@ mod tests {
         let dir = "/private/tmp";
         let cwd = std::path::Path::new(dir);
         let id = "11111111-1111-4111-8111-111111111111";
-        let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
-            None,
-            crate::services::provider::ProviderKind::Claude,
-        )
-        .unwrap();
         crate::services::tui_prompt_dedupe::binding_context::tests::launch_failures(
             |t| {
                 launch(
@@ -562,7 +559,6 @@ mod tests {
                     None,
                     false,
                     None,
-                    &permit,
                 )
                 .map(|_| ())
             },
@@ -616,10 +612,6 @@ mod herdr_off_tests {
         let id = "11111111-1111-4111-8111-111111111111";
         let dir = root.path().to_str().unwrap();
         let run = |tmux: &str, channel| {
-            let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
-                Some(channel),
-                crate::services::provider::ProviderKind::Claude,
-            )?;
             launch(
                 tmux,
                 dir,
@@ -634,7 +626,6 @@ mod herdr_off_tests {
                 Some(channel),
                 false,
                 None,
-                &permit,
             )
         };
         let created = |tmux: &str| {
@@ -813,11 +804,6 @@ mod herdr_env_tests {
 
         let run_tmux = |tag: &str, native: (&str, Option<&Path>), channel, inherited_mode| {
             let name = format!("AgentDesk-claude-{tag}");
-            let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
-                channel,
-                crate::services::provider::ProviderKind::Claude,
-            )
-            .unwrap();
             prepare_and_create_claude_tui_session(
                 &name,
                 &dump.to_string(),
@@ -832,7 +818,6 @@ mod herdr_env_tests {
                 channel,
                 false,
                 None,
-                &permit,
             )
             .unwrap();
             let script = crate::services::session_host::session_temp_path(

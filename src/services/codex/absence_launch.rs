@@ -76,11 +76,10 @@ pub(super) fn execute_observed(
         compact_token_limit,
         force_fresh_provider_session,
     } = turn;
-    let create_permit = crate::services::herdr_launch::TmuxCreatePermit::require(
-        teardown.map(|clearance| clearance.create_permit()),
-        report_channel_id,
-        ProviderKind::Codex,
-    )?;
+    // A Herdr channel is refused before the turn lock, warm follow-up or any session cleanup.
+    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
+        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
+    }
     let observation = observation.filter(|observed| {
         cancel_token
             .as_ref()
@@ -195,7 +194,7 @@ pub(super) fn execute_observed(
         &launch_options,
         &session_selection,
         (session_exists, force_fresh_provider_session),
-        (&auth_overlay, &create_permit),
+        &auth_overlay,
         inherited_verified,
     )
     .map_err(|error| error.to_string())?;
@@ -295,7 +294,9 @@ pub(super) fn execute_observed(
         Err(error) => return Err(error),
     };
     fence.validate_tmux_publisher(tmux_session_name)?;
-    create_permit.verify(report_channel_id, &ProviderKind::Codex)?;
+    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
+        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
+    }
     let cleaned = session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         if captured.is_some_and(|captured| {
             !observation.is_some_and(|observed| {
@@ -333,7 +334,6 @@ pub(super) fn execute_observed(
             &auth_overlay,
             resume_root.as_deref(),
             inherited_verified,
-            &create_permit,
         )
         .map_err(|error| error.to_string())?,
     };
@@ -345,7 +345,7 @@ pub(super) fn execute_observed(
         &launch_options,
         (report_channel_id, report_provider),
         warm_followup_enabled,
-        (&auth_overlay, prepared, fence, &create_permit),
+        (&auth_overlay, prepared, fence),
     )?;
     if let Some(channel_id) = report_channel_id {
         crate::services::tui_prompt_dedupe::register_tmux_channel(tmux_session_name, channel_id);

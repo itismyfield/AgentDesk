@@ -170,8 +170,6 @@ impl FakeTmux {
 }
 
 use super::TeardownClearance;
-use crate::services::provider::ProviderKind;
-use crate::services::session_host::thread_launch::policy_tmux_create_permit;
 use crate::services::session_host::{
     self, AutomaticEffect, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource,
     SessionTargetInput, StateChange, clear_legacy_session, resolve_session_target,
@@ -192,42 +190,30 @@ impl SessionTargetEvidenceSource for LegacyRow {
     }
 }
 
-pub fn cleared_for(name: &str, channel: Option<u64>, provider: ProviderKind) -> TeardownClearance {
+/// A clearance the guard admitted for a found legacy row named `name`.
+pub fn cleared(name: &str) -> TeardownClearance {
     let input = SessionTargetInput::SessionKey(format!("claude/hash/mac-mini:{name}"));
     let target = resolve_session_target(input, &LegacyRow(name.to_string()));
     let change = StateChange::Automatic {
         effect: AutomaticEffect::Kill,
         observed: None,
     };
-    let permit = policy_tmux_create_permit(channel, provider).ok();
-    TeardownClearance::cleared(
-        clear_legacy_session(&target, change).expect("legacy row"),
-        permit,
-    )
+    TeardownClearance::Cleared(clear_legacy_session(&target, change).expect("legacy row"))
 }
 
-pub fn cleared(name: &str) -> TeardownClearance {
-    cleared_for(name, None, ProviderKind::Claude)
-}
-
-pub fn refusals_for(
-    name: &str,
-    channel: Option<u64>,
-    provider: ProviderKind,
-) -> Vec<(&'static str, Option<TeardownClearance>)> {
-    let permit = policy_tmux_create_permit(channel, provider.clone()).ok();
+/// Every clearance a teardown must refuse for `name`, labelled.
+pub fn refusals(name: &str) -> Vec<(&'static str, Option<TeardownClearance>)> {
     vec![
-        ("refused", Some(TeardownClearance::refused("kept", permit))),
+        (
+            "refused",
+            Some(TeardownClearance::Refused("kept".to_string())),
+        ),
         ("missing clearance", None),
         (
             "cleared for another session",
-            Some(cleared_for(&format!("{name}-other"), channel, provider)),
+            Some(cleared(&format!("{name}-other"))),
         ),
     ]
-}
-
-pub fn refusals(name: &str) -> Vec<(&'static str, Option<TeardownClearance>)> {
-    refusals_for(name, None, ProviderKind::Claude)
 }
 
 /// Whether the exit reason of `name` is on disk, removing it for the next case.

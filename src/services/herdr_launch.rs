@@ -11,9 +11,7 @@ mod prepared;
 pub mod retire;
 pub mod retired_hold;
 pub mod runtime_marker;
-pub mod tmux_permit;
 pub mod unplaced;
-pub use tmux_permit::TmuxCreatePermit;
 
 use crate::config::session_hosts::EndpointMode;
 use policy::{LaunchGrantStore, PermitFuture, UserDefaultCreateRequest};
@@ -85,12 +83,22 @@ pub const HERDR_PANE_ENV: [&str; 7] = [
 
 pub(crate) const HERDR_PROVIDER_ENV: (&[&str], &[&str]) = HERDR_PANE_ENV.split_at(2);
 
+/// Whether a TUI launch for the channel belongs to Herdr. A configured channel never gets a tmux
+/// session, whatever its admission or O readiness; the turn host reports why it is refused.
+pub fn herdr_configured_for_tui_launch(channel_id: Option<u64>) -> bool {
+    channel_id.is_some_and(configured)
+}
+
+/// Whether `channel` is the Codex canary and configured for Herdr: the one channel whose retired
+/// execution a blocked writer may bootstrap.
 pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL && configured(channel)
 }
 
+/// Whether a TUI launch of `kind` for `channel` waits for its ready O writer: a Herdr Claude one,
+/// so that writer's init must come before the launch.
 pub fn launch_awaits_o_writer(channel: u64, kind: RuntimeHandoffKind) -> bool {
-    kind == RuntimeHandoffKind::ClaudeTui && configured(channel)
+    kind == RuntimeHandoffKind::ClaudeTui && herdr_configured_for_tui_launch(Some(channel))
 }
 
 /// Read from the boot `session_hosts` section, never from the live config.
@@ -307,6 +315,7 @@ pub enum HerdrLaunchError {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
+    static ADMISSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static WRITER_ACCEPTS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static READINESS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -384,8 +393,15 @@ pub fn o_store_for_test(
     (store, era)
 }
 
+#[cfg(test)]
+pub(crate) fn admissions_on_this_thread() -> usize {
+    ADMISSIONS.with(std::cell::Cell::get)
+}
+
 /// First step of every Herdr launch; it reads nothing and refuses an incomplete endpoint.
 fn admit(endpoint: Option<&HerdrLaunchEndpoint>) -> Result<&HerdrLaunchEndpoint, HerdrLaunchError> {
+    #[cfg(any(test, feature = "test-support"))]
+    ADMISSIONS.with(|count| count.set(count.get() + 1));
     let filled = |values: [&str; 3]| values.iter().all(|value| !value.trim().is_empty());
     endpoint
         .filter(|e| filled([&e.execution_node, &e.config_key, &e.herdr_session]))

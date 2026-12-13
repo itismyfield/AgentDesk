@@ -1429,11 +1429,10 @@ fn execute_streaming_local_tmux(
     compact_token_limit: Option<u64>,
     force_fresh_provider_session: bool,
 ) -> Result<(), String> {
-    let create_permit = crate::services::herdr_launch::TmuxCreatePermit::require(
-        teardown.map(|clearance| clearance.create_permit()),
-        report_channel_id,
-        ProviderKind::Codex,
-    )?;
+    // A Herdr channel is refused before its wrapper session is read or cleaned up.
+    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
+        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
+    }
     let publisher_observation =
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(
             tmux_session_name,
@@ -1529,7 +1528,9 @@ fn execute_streaming_local_tmux(
 
     let fence = publisher_observation.acquire()?;
     fence.validate_tmux_publisher(tmux_session_name)?;
-    create_permit.verify(report_channel_id, &ProviderKind::Codex)?;
+    if crate::services::herdr_launch::herdr_configured_for_tui_launch(report_channel_id) {
+        return Err(crate::services::herdr_launch::HERDR_NOT_ADMITTED.to_string());
+    }
     crate::services::tmux_common::cleanup_session_temp_files_under_fence(
         &fence,
         tmux_session_name,

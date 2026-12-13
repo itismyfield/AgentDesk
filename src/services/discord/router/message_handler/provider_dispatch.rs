@@ -125,6 +125,7 @@ pub(super) static INPUT_EFFECT_OBSERVER: std::sync::Mutex<Option<(u64, InputEffe
 #[cfg(any(test, feature = "test-support"))]
 pub(super) struct SubmittedPrompt {
     pub prompt: String,
+    pub system_prompt: Option<String>,
     pub session_id: Option<String>,
 }
 #[cfg(any(test, feature = "test-support"))]
@@ -330,16 +331,11 @@ fn execute_inner(
     start
         .spend(&target, turn.prompt, &turn.cancel)
         .map_err(|refusal| format!("replay start refused: {refusal:?}"))?;
-    let (tmux, mut turn) = (TurnHost::Tmux, turn);
-    let returned;
+    // The session comes back from Herdr first, then the owner or the driver runs it on tmux under
+    // a clearance that tears nothing down.
+    let (tmux, returned, mut turn) = (TurnHost::Tmux, TeardownClearance::Returned, turn);
     if let TurnHost::Return(plan) = turn.host {
         return_to_tmux(&turn, plan)?;
-        let permit = crate::services::session_host::thread_launch::policy_tmux_create_permit(
-            Some(turn.channel_id),
-            turn.provider.clone(),
-        )
-        .ok();
-        returned = TeardownClearance::returned(permit);
         (turn.host, turn.teardown) = (&tmux, Some(&returned));
     }
     #[cfg(unix)]
@@ -397,6 +393,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             let (_, capture) = probe.take().unwrap();
             let _ = capture.send(SubmittedPrompt {
                 prompt: turn.prompt.to_owned(),
+                system_prompt: turn.system_prompt.map(str::to_owned),
                 session_id: turn.session_id.map(str::to_owned),
             });
         }

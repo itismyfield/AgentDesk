@@ -71,7 +71,7 @@ fn a_fresh_refusal_or_uncertain_payload_keeps_its_session_and_owner_marker() {
                 tx,
                 None,
                 NAME,
-                Some(&TeardownClearance::unkeyed(None)),
+                Some(&TeardownClearance::Unkeyed),
                 "sid",
                 None,
                 "hello",
