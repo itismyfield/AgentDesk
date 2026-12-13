@@ -781,12 +781,8 @@ async fn a_sink_that_loses_its_delivery_lease_leaves_a_pending_adoption() {
 
 /// Reads Legacy's inflight file as the gateway does: a row alone is Legacy's custody.
 fn row_custody(pair: &Pair) {
-    *pair.io.custody.lock().unwrap() = Some(|channel| {
-        crate::services::discord::inflight::inflight_state_file_exists(
-            &ProviderKind::Claude,
-            channel,
-        )
-    });
+    *pair.io.custody.lock().unwrap() =
+        Some(crate::services::discord::runtime_bootstrap::local_custody);
 }
 
 /// A's row as Legacy left it: a turn from the transcript's start that nothing clears.

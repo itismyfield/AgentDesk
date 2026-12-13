@@ -222,20 +222,6 @@ fn pin_answer(
 
 impl SessionBoundDiscordRelaySink {
     pub(in crate::services::discord) fn new(health_registry: Arc<HealthRegistry>) -> Self {
-        Candidate::install_retained_terminal_probe(|channel, provider| {
-            use crate::services::tui_o::shadow::ShadowProvider;
-            let provider = match provider {
-                ShadowProvider::Claude => ProviderKind::Claude,
-                ShadowProvider::Codex => ProviderKind::Codex,
-                ShadowProvider::Antigravity => return Ok(false),
-            };
-            let row = inflight::load_inflight_state_read_only_result(&provider, channel)?;
-            Ok(row.is_some_and(|r| {
-                r.requires_pinned_terminal_recovery()
-                    && !r.terminal_delivery_committed
-                    && r.response_sent_offset < r.full_response.len()
-            }))
-        });
         Self {
             health_registry,
             frames_total: AtomicU64::new(0),

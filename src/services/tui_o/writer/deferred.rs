@@ -17,14 +17,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::OStore;
 
-type RetainedTerminal = fn(u64, ShadowProvider) -> Result<bool, String>;
-static RETAINED_TERMINAL: std::sync::OnceLock<RetainedTerminal> = std::sync::OnceLock::new();
-
 impl Candidate {
-    pub fn install_retained_terminal_probe(probe: RetainedTerminal) {
-        RETAINED_TERMINAL.get_or_init(|| probe);
-    }
-
     pub fn awaiting_answer(channel: u64) -> Option<Self> {
         let candidate =
             crate::services::tui_o::cutover::boot_snapshot()?.output_candidate(channel)?;
@@ -108,11 +101,8 @@ pub(super) async fn first<I: HostIo>(
                 return First::Wait(Refused::retry(owed.to_string()));
             }
             return match io.local_custody(channel, provider) {
-                Ok(Custody::Row | Custody::PendingStart | Custody::Active) => {
-                    First::Wait(Refused::retry("Legacy retains delivery custody"))
-                }
-                // A failed read refuses under the adoption lock.
                 Ok(Custody::Free) | Err(_) => First::Adopt(snapshot),
+                Ok(_) => First::Wait(Refused::retry("Legacy retains delivery custody")),
             };
         }
         Err(refused) => refused,
@@ -588,14 +578,6 @@ async fn commit<I: HostIo>(
                     if &now != token {
                         return Err(Refused::retry("Legacy moved before O took the channel"));
                     }
-                    if let Some(retained) = RETAINED_TERMINAL.get()
-                        && retained(channel, provider).map_err(Refused::retry)?
-                    {
-                        return Err(Refused::new(
-                            Hold::Final,
-                            "retained terminal awaiting delivery",
-                        ));
-                    }
                     snapshot.recheck_past_stall(&*waiting.legacy, waiting.log, channel)
                 } else {
                     snapshot.recheck(&*waiting.legacy, waiting.log, channel)
@@ -607,9 +589,12 @@ async fn commit<I: HostIo>(
                 detail
             })
         };
+        let mut retained_at_end = false;
         let local = || {
             let custody = io.local_custody(channel, provider)?;
-            Ok((end.is_none() && custody.active())
+            retained_at_end = end.is_some() && custody == Custody::RetainedTerminal;
+            Ok(retained_at_end
+                || (end.is_none() && custody.active())
                 || relay_blocks(end.map(|(_, kind)| kind), io.relaying(channel)))
         };
         let result = waiting
@@ -629,6 +614,10 @@ async fn commit<I: HostIo>(
             .flatten();
         match result {
             Some(Ok(())) => Ok(()),
+            Some(Err(_)) if retained_at_end => Err(Refused::new(
+                Hold::Final,
+                "retained terminal awaiting delivery",
+            )),
             Some(Err(detail)) => Err(rechecked.unwrap_or_else(|| Refused::retry(detail))),
             None => Err(Refused::retry(
                 "gateway ownership changed before O activation",

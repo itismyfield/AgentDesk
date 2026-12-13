@@ -131,7 +131,7 @@ impl BindingEvents for Startup {
 }
 
 type FactsHook = Option<Box<dyn FnOnce() + Send>>;
-type CustodyProbe = Option<fn(u64) -> bool>;
+type CustodyProbe = Option<fn(u64, ShadowProvider) -> Result<Custody, String>>;
 
 /// Reports `facts` for every channel (none blocking by default); the store's own checks and
 /// the adoption still apply. `on_facts` runs once as the next facts are read.
@@ -248,10 +248,9 @@ impl HostIo for TestHost {
         })
     }
 
-    fn local_custody(&self, channel: u64, _: ShadowProvider) -> Result<Custody, String> {
+    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         let custody = *locked(&self.custody);
-        let row = custody.is_some_and(|custody| custody(channel));
-        Ok(if row { Custody::Row } else { Custody::Free })
+        custody.map_or(Ok(Custody::Free), |read| read(channel, provider))
     }
 
     fn legacy(&self) -> Arc<dyn LegacyView> {

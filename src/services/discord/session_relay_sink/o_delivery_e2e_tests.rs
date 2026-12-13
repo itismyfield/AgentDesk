@@ -376,8 +376,7 @@ async fn late_codex(
         .lock()
         .unwrap()
         .insert(channel, leg.binding.expected_session_name.clone());
-    *io.custody.lock().unwrap() =
-        Some(|id| inflight::inflight_state_file_exists(&ProviderKind::Codex, id));
+    *io.custody.lock().unwrap() = Some(crate::services::discord::runtime_bootstrap::local_custody);
     let gate = Arc::new(OwnershipGate::default());
     gate.acquired();
     let tasks = host::start(ShadowProvider::Codex, true, || HostParts {
