@@ -95,7 +95,7 @@ fn actual_postlude_runtime_proof(response: Option<&str>, case: &str) {
         root.path(),
     );
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        use crate::db::session_transcripts::record_channel_clear_boundary;
+        use crate::db::session_transcripts::{clear_fence_pg_tests::CLEARED, fetch_recent_channel_prompt_context, record_recent_context_boundary};
         use crate::services::discord::health::routine_ports::build_routine_agent_executor;
         use crate::services::routines::{NewRoutine, RoutineStore};
         let db = if response.is_some() { Some(crate::db::dispatch_test_db::DispatchPostgresTestDb::create("sa2_postlude", "SA2 actual caller").await) } else { None };
@@ -112,7 +112,7 @@ fn actual_postlude_runtime_proof(response: Option<&str>, case: &str) {
             // `replacement`: the in-flight run already moved on to a later turn id.
             let started = if case == "replacement" { format!("{turn_id}:replacement") } else { turn_id.clone() };
             assert!(store.mark_agent_turn_started(&run.run_id, &started, Some(serde_json::json!({"channel_id": channel, "discord_thread_id": thread})), "fixture", "fresh").await.unwrap());
-            record_channel_clear_boundary(Some(pool), &channel).await.unwrap();
+            record_recent_context_boundary(Some(pool), &channel, &CLEARED).await.unwrap();
             crate::services::discord::session_runtime::rebind_channel_session(&shared, &ProviderKind::Codex, owner, root.path().to_str().unwrap(), "live-session").await;
             (Some(store), run.run_id)
         } else { (None, String::new()) };
@@ -121,7 +121,7 @@ fn actual_postlude_runtime_proof(response: Option<&str>, case: &str) {
         let (_, rx) = mpsc::channel();
         let clear_fence = tokio::sync::OnceCell::new();
         let _rx = crate::services::discord::turn_bridge::bridge_entry_persist::capture_bridge_clear_fence(&observer, owner, rx, &clear_fence).await;
-        if case == "clear" { record_channel_clear_boundary(pool.as_ref(), &channel).await.unwrap(); }
+        if case == "clear" { record_recent_context_boundary(pool.as_ref(), &channel, &CLEARED).await.unwrap(); }
         let h = handle();
         shared.tmux_watchers.insert(owner, copy_handle(&h));
         let pin = capture(&shared, "/C1-source.jsonl").unwrap();
@@ -179,7 +179,7 @@ inflight_state: durable.clone(), };
             let start_bridge = crate::services::discord::turn_bridge::spawn_turn_bridge;
             start_bridge(shared.clone(), token, rx, bridge);
             tokio::time::timeout(std::time::Duration::from_secs(10), captured_rx).await.unwrap().unwrap();
-            if case == "bridge_clear" { record_channel_clear_boundary(pool.as_ref(), &channel).await.unwrap(); }
+            if case == "bridge_clear" { record_recent_context_boundary(pool.as_ref(), &channel, &CLEARED).await.unwrap(); }
             resume_tx.send(()).unwrap();
             tx.send(StreamMessage::Done { result: "NO_REPLY".into(), session_id: Some("routine-provider-session".into()) }).unwrap();
             drop(tx);
@@ -195,7 +195,7 @@ inflight_state: durable.clone(), };
                 result = tokio::time::timeout(std::time::Duration::from_secs(10), completed_rx) => { result.unwrap().unwrap(); },
                 _ = worker => unreachable!(),
             }
-            let pairs = crate::db::session_transcripts::fetch_recent_channel_pairs(pool.as_ref().unwrap(), &channel, 10).await.unwrap();
+            let (pairs, _) = fetch_recent_channel_prompt_context(pool.as_ref().unwrap(), &channel, 10).await.unwrap();
             assert_eq!(pairs.len(), usize::from(case == "bridge_own"), "actual bridge case={case}");
             drop((shared, store));
             pool.as_ref().unwrap().close().await;
@@ -214,7 +214,7 @@ inflight_state: durable.clone(), };
             unchanged(&h);
             assert_eq!(_mailbox.snapshot().await.active_user_message_id, Some(MessageId::new(3)));
             let pool = pool.as_ref().unwrap();
-            let pairs = crate::db::session_transcripts::fetch_recent_channel_pairs(pool, &channel, 10).await.unwrap();
+            let (pairs, _) = fetch_recent_channel_prompt_context(pool, &channel, 10).await.unwrap();
             assert_eq!(pairs.iter().map(|pair| &*pair.assistant_message).collect::<Vec<_>>(), if matches!(case, "own" | "per_run_thread") { vec![response] } else { vec![] }, "case={case}");
             let outcomes = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800).poll_agent_runs(store.as_ref().unwrap(), 10, false).await.unwrap();
             let completes = case == "own" || case.starts_with("per_run_");

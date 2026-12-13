@@ -32,14 +32,10 @@ pub(super) fn stamp(source: &Source, file: &std::fs::File) -> Result<Fingerprint
 /// Reads exactly `through..EOF` once; a stamp or byte that differs from the capture discards it.
 fn read_tail(source: &Source, tail: &Tail) -> Result<(Vec<u8>, std::fs::File), String> {
     read_tail_with(source, tail, |reader, bytes| {
+        let count = reader.read_to_end(bytes)?;
         #[cfg(any(test, feature = "test-support"))]
-        {
-            read_probe::read(reader, bytes)
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
-        {
-            reader.read_to_end(bytes)
-        }
+        read_probe::after_read(bytes)?;
+        Ok(count)
     })
 }
 
