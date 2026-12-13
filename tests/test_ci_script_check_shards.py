@@ -42,7 +42,10 @@ def workflow_shards(jobs: dict) -> dict[str, str]:
     shards: dict[str, str] = {}
     for job_id, job in jobs.items():
         for step in job.get("steps", []):
-            if "scripts/ci-script-checks.sh" in str(step.get("run", "")):
+            run = str(step.get("run", ""))
+            if re.fullmatch(r'\./scripts/ci-script-checks\.sh --check "[^"\n]+"', run):
+                continue
+            if "scripts/ci-script-checks.sh" in run:
                 if job_id in shards:
                     raise AssertionError(f"multiple script check steps in {job_id}")
                 env = {**job.get("env", {}), **step.get("env", {})}
@@ -108,7 +111,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                     self.assertEqual(sites, [])
                     self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
                 else:
-                    self.assertEqual(sites, [owner])
+                    self.assertEqual(sites, [owner, "aggregate"] if owner == JUDGE_JOB else [owner])
 
     def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
         shards = workflow_shards(load_jobs(workflow))
@@ -322,6 +325,23 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
                 with self.subTest(job=shard_job, result=outcome or "<empty>"):
                     results = {**baseline, shard_job: outcome}
                     self.assertEqual(self.run_judge(job, results), "failure")
+
+    def test_relay_e2e_harness_runs_once_in_its_own_required_shard(self) -> None:
+        title = "TUI relay e2e harness unit tests (#5065/#5997)"
+        full = list_checks(SCRIPT)
+        e2e, guards = list_checks(SCRIPT, "--shard", "e2e"), list_checks(SCRIPT, "--shard", "guards")
+        for result in (full, e2e, guards):
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(listed(e2e), [("e2e", title)])
+        self.assertEqual([check for check in listed(full) if check[1] == title], [("e2e", title)])
+        self.assertNotIn(title, [t for _, t in listed(guards)])
+        self.assertEqual(workflow_shards(load_jobs(MAIN_WORKFLOW)).get("scripts_e2e"), "e2e")
+        jobs = load_jobs()
+        self.assertEqual(workflow_shards(jobs).get("scripts_e2e"), "e2e")
+        judge = jobs[JUDGE_JOB]
+        self.assertIn("scripts_e2e", judge["needs"])
+        baseline = {name: "success" for name in judge["needs"]}
+        self.assertEqual(self.run_judge(judge, {**baseline, "scripts_e2e": "failure"}), "failure")
 
 
 if __name__ == "__main__":

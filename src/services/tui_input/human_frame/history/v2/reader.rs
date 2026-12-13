@@ -48,27 +48,58 @@ pub(in super::super) fn screen_frames(path: &Path) -> Option<Vec<(String, String
 }
 
 pub(in super::super) fn unscoped_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    owned_store(path, false)
+    owned_store(path, false, |_| true, || {})
 }
 
 pub(in super::super) fn append_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    owned_store(path, true)
+    owned_store(path, true, |_| true, || {})
 }
 
-fn owned_store(path: &Path, append: bool) -> Result<Option<Arc<Store>>, String> {
+pub(in super::super) fn observed_store(
+    path: &Path,
+    provider: &str,
+    session: &str,
+    hashes: &[String],
+    on_materialize: impl FnMut(),
+) -> Result<Arc<Store>, String> {
+    let include = |candidate: &OwnedEntry<'_>| match candidate {
+        OwnedEntry::Bound(e) => {
+            e.provider == provider
+                && e.session == session
+                && (e.append.is_some() || hashes.contains(&e.class_hash))
+        }
+        OwnedEntry::Unbound(r) => {
+            let attempt = &r.key["attempt"];
+            attempt["provider"].as_str().unwrap_or_default() == provider
+                && attempt["target"]["owner"].as_str().unwrap_or_default() == session
+                && hashes.contains(&r.frame.class_hash)
+        }
+    };
+    match owned_store(path, false, include, on_materialize)? {
+        Some(store) => Ok(store),
+        None => read(path).map(Arc::new),
+    }
+}
+
+fn owned_store(
+    path: &Path,
+    append: bool,
+    include: impl Fn(&OwnedEntry<'_>) -> bool,
+    on_materialize: impl FnMut(),
+) -> Result<Option<Arc<Store>>, String> {
     if !is_v2(path)? {
         return Ok(None);
     }
     view(path, |state| {
         state.map(|state| {
-            let entries = (state.live.iter().map(|b| &b.entry))
+            let mut candidates = (state.live.iter().map(|b| &b.entry))
                 .chain(state.passive.iter().filter_map(|p| p.entry.as_ref()));
-            if append && !entries.clone().any(|e| e.append.is_some()) {
+            if append && !candidates.any(|e| e.append.is_some()) {
                 return Arc::default();
             }
-            Arc::new(Store {
-                entries: owned(state).into_iter().map(|(entry, _)| entry).collect(),
-            })
+            let selected = owned(state, include, on_materialize);
+            let entries = selected.map(|(entry, _)| entry).collect();
+            Arc::new(Store { entries })
         })
     })
 }

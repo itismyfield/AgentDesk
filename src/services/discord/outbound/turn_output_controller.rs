@@ -44,11 +44,8 @@ use super::super::{
     LeaseSnapshot, lease_now_ms,
 };
 use crate::services::tui_o::cutover::{BodyClaim, BodySend, BodySite, claim_then_send_at};
-use transport::{TransportResult, drive_non_fresh_transport, post_send_finalize};
+use transport::{TransportResult, drive_transport, post_send_finalize};
 
-mod fresh_send;
-#[cfg(test)]
-mod fresh_send_tests;
 pub mod transport;
 
 /// The narrow delivery-lease surface the turn-output controller drives
@@ -89,11 +86,6 @@ pub trait DeliveryLease {
     /// POST is in flight (#3151) — replacing A1's fixed-TTL acquire.
     #[allow(dead_code)] // #3089 A2a: driven by the owner's PostHeartbeat at A2b cutover.
     fn renew(&self, holder: LeaseHolder, key: DeliveryLeaseKey, new_deadline_ms: u64) -> bool;
-    /// Reclaim an expired holder before a fresh-send attempt. Normal owner paths
-    /// are reconciled externally; S1r-1's NoRange pseudo-range must recover the
-    /// same dead-holder window as the D1 recovery path.
-    #[allow(dead_code)] // #4046 S1r-1: used by the fresh-send verb before S1r-2~5 wiring.
-    fn reclaim_if_expired(&self, now_ms: u64) -> bool;
     #[allow(dead_code)] // #3089 A1: read by the controller's own tests only.
     fn read(&self) -> LeaseSnapshot;
 }
@@ -124,9 +116,6 @@ impl DeliveryLease for DeliveryLeaseCell {
     }
     fn renew(&self, holder: LeaseHolder, key: DeliveryLeaseKey, new_deadline_ms: u64) -> bool {
         DeliveryLeaseCell::renew(self, holder, key, new_deadline_ms)
-    }
-    fn reclaim_if_expired(&self, now_ms: u64) -> bool {
-        DeliveryLeaseCell::reclaim_if_expired(self, now_ms)
     }
     fn read(&self) -> LeaseSnapshot {
         DeliveryLeaseCell::read(self)
@@ -183,9 +172,6 @@ impl DeliveryLease for NoLease {
     fn renew(&self, _holder: LeaseHolder, _key: DeliveryLeaseKey, _new_deadline_ms: u64) -> bool {
         false
     }
-    fn reclaim_if_expired(&self, _now_ms: u64) -> bool {
-        false
-    }
     fn read(&self) -> LeaseSnapshot {
         // Never held → `Unleased`.
         LeaseSnapshot::Unleased
@@ -233,18 +219,6 @@ pub enum PlaceholderSlot {
 /// are dormant.
 #[allow(dead_code)] // #3089 A1: built by owners at A2 cutover.
 pub enum OutputPlan {
-    /// Publish a new anchor-less message. The body is carried by
-    /// [`TurnOutputCtx::body`]; `range` is the authoritative transcript byte range
-    /// when one exists. `None` is deliver-without-advance: its pseudo-range only
-    /// serializes the process-local lease, and its retry fingerprint lives outside
-    /// the watcher-shared delivery-record namespace. `reference` is reserved for
-    /// the later S1r owner cutovers; S1r-1 accepts only `None`.
-    #[allow(dead_code)] // #4046 S1r-1: constructed by S1r-2~5 owner cutovers.
-    SendFresh {
-        range: Option<(u64, u64)>,
-        reference: Option<(ChannelId, MessageId)>,
-        record: FreshSendRecord,
-    },
     /// Replace/edit the live placeholder in place (Inline body that fits a
     /// single message). The `lifecycle` distinguishes the three replace
     /// variants (cancel / prompt-too-long / normal) so a cutover owner can
@@ -261,8 +235,6 @@ pub enum OutputPlan {
     /// Nothing to deliver (empty / suppressed body).
     NoOp,
 }
-
-pub(in crate::services::discord) use fresh_send::RecordContext as FreshSendRecord;
 
 /// How a `Replace` plan's body reached Discord on a confirmed delivery, surfaced
 /// so an owner can mirror the legacy per-variant post-send cleanup — both advance
@@ -685,19 +657,6 @@ where
     }
 }
 
-/// Keep fresh-send routing in the controller owner; ordinary transport lives in the child.
-async fn drive_transport<G: TurnGateway + ?Sized, L: DeliveryLease + ?Sized>(
-    gateway: &G,
-    ctx: &TurnOutputCtx<'_, L>,
-    chunk_count: usize,
-    fallback_revalidation: Option<&(dyn Fn() -> bool + Send + Sync)>,
-) -> TransportResult {
-    if matches!(&ctx.plan, OutputPlan::SendFresh { .. }) {
-        unreachable!("fresh-send dispatches to its child module")
-    }
-    drive_non_fresh_transport(gateway, ctx, chunk_count, fallback_revalidation).await
-}
-
 pub(in crate::services::discord) enum RevalidatedDeliveryOutcome {
     Delivery(DeliveryOutcome),
     AlreadyCommittedAfterEditFailure { edit_error: String },
@@ -766,10 +725,6 @@ async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
     ctx: TurnOutputCtx<'_, L>,
     fallback_revalidation: Option<&(dyn Fn() -> bool + Send + Sync)>,
 ) -> RevalidatedDeliveryOutcome {
-    if matches!(&ctx.plan, OutputPlan::SendFresh { .. }) {
-        return RevalidatedDeliveryOutcome::Delivery(fresh_send::deliver(gateway, ctx).await);
-    }
-
     let (start, end) = ctx.send_range;
 
     // NoOp short-circuits before touching the lease — nothing to deliver.
@@ -777,7 +732,6 @@ async fn deliver_turn_output_inner<L: DeliveryLease + ?Sized>(
         OutputPlan::NoOp => {
             return RevalidatedDeliveryOutcome::Delivery(DeliveryOutcome::Skipped);
         }
-        OutputPlan::SendFresh { .. } => unreachable!("fresh-send dispatches to its child module"),
         OutputPlan::Replace { .. } => 1usize,
         OutputPlan::SendNewChunks { chunk_count, .. } => *chunk_count,
     };
@@ -1297,9 +1251,6 @@ mod tests {
             self.renew_calls.fetch_add(1, Ordering::SeqCst);
             self.inner.renew(holder, key, new_deadline_ms)
         }
-        fn reclaim_if_expired(&self, now_ms: u64) -> bool {
-            self.inner.reclaim_if_expired(now_ms)
-        }
         fn read(&self) -> LeaseSnapshot {
             self.inner.read()
         }
@@ -1816,7 +1767,7 @@ mod tests {
         // gateway observations afterward.
         prime_active(&controller, &gateway, key.clone()).await;
 
-        let ctx = TurnOutputCtx {
+        let context = |plan| TurnOutputCtx {
             turn: turn_key(channel),
             lease_key: Some(lease_key(channel)),
             owner: RelayOwnerKind::Watcher,
@@ -1828,13 +1779,11 @@ mod tests {
             // performs its post-send transition (edit_message) await.
             placeholder: PlaceholderSlot::Active {
                 message_id: placeholder_msg,
-                key,
+                key: key.clone(),
             },
             body,
             send_range: (0, body.len() as u64),
-            plan: OutputPlan::Replace {
-                lifecycle: PlaceholderLifecycle::Completed,
-            },
+            plan,
             edit_fail_policy: EditFailPlaceholderPolicy::PreserveAlways,
             fallback_commit_policy: FallbackCommitPolicy::CommitOnFallback,
             acquire_failure_mode: AcquireFailureMode::Transient,
@@ -1843,6 +1792,24 @@ mod tests {
             body_claim: None,
         };
 
+        assert!(matches!(
+            deliver_turn_output_with_origin(
+                &gateway,
+                context(OutputPlan::NoOp),
+                None,
+                "claude",
+                None
+            )
+            .await,
+            DeliveryOutcome::Skipped
+        ));
+        assert_eq!(gateway.send_step.load(Ordering::SeqCst), 0);
+        assert_eq!(lease.commit_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(lease.release_calls.load(Ordering::SeqCst), 0);
+
+        let ctx = context(OutputPlan::Replace {
+            lifecycle: PlaceholderLifecycle::Completed,
+        });
         let outcome = deliver_turn_output(&gateway, ctx).await;
 
         // The returned outcome is already committed/advanced to `end`.
