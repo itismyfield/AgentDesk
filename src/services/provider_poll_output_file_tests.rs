@@ -81,6 +81,46 @@ fn existing_output_file_emits_start_offset_before_new_bytes() {
 }
 
 #[test]
+fn default_read_leaves_one_shot_fault_for_public_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let output_path = dir.path().join("stream.jsonl");
+    let record = "DONE\n";
+    std::fs::write(&output_path, record).unwrap();
+    let _fault = super::read_fault::after_offset(&output_path, 0);
+    let path = output_path.to_str().unwrap();
+
+    let poll = || {
+        let mut deferred_errors = 0;
+        let result = poll_output_file_until_result(
+            path,
+            0,
+            None,
+            &mut false,
+            || false,
+            || false,
+            |_| {},
+            |line, done| {
+                *done = line == "DONE";
+                true
+            },
+            |done| *done,
+            |_| true,
+            |_| deferred_errors += 1,
+            |_| {},
+        )
+        .unwrap();
+        (result, deferred_errors)
+    };
+
+    let completed = ReadOutputResult::Completed {
+        offset: record.len() as u64,
+    };
+    assert_eq!(poll(), (completed.clone(), 0));
+    assert_eq!(poll(), (ReadOutputResult::SessionDied { offset: 0 }, 1));
+    assert_eq!(poll(), (completed, 0));
+}
+
+#[test]
 fn unterminated_tail_bytes_do_not_advance_committed_offset() {
     #[derive(Default)]
     struct TestState {
