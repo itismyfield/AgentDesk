@@ -1,6 +1,12 @@
 //! Why a hook's continuation adoption changed nothing, so the receiver can tell a pane it does
 //! not manage from one whose binding is not ready yet.
 
+use std::sync::MutexGuard;
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering::{AcqRel, Acquire},
+};
+
 use super::*;
 use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 
@@ -102,27 +108,63 @@ pub(crate) fn adopt_claude_continuation_moved(
 /// reconcile admitted it. A withheld pane keeps its binding and cursor; tmux panes are not listed.
 type HerdrExecutions = HashMap<String, (String, bool)>;
 
-static HERDR_EXECUTIONS: LazyLock<Mutex<HerdrExecutions>> = LazyLock::new(Default::default);
-// Until a Herdr pane is listed the hook path reads this flag and takes no lock; tests keep the flag
-// per thread but run the same atomic operations on it.
-#[cfg(not(any(test, feature = "test-support")))]
-static LISTED: AtomicBool = AtomicBool::new(false);
-#[cfg(any(test, feature = "test-support"))]
+struct HerdrRegistry {
+    ever_listed: AtomicBool,
+    executions: LazyLock<Mutex<HerdrExecutions>>,
+}
+
+impl HerdrRegistry {
+    const fn new() -> Self {
+        Self {
+            ever_listed: AtomicBool::new(false),
+            executions: LazyLock::new(Default::default),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HerdrExecutions> {
+        self.executions.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn lock_for_change(&self) -> MutexGuard<'_, HerdrExecutions> {
+        self.ever_listed.fetch_or(true, AcqRel);
+        #[cfg(any(test, feature = "test-support"))]
+        if let Err(std::sync::TryLockError::WouldBlock) = self.executions.try_lock() {
+            HOLD_CONTENDED.with_borrow(|sent| sent.as_ref().map(|tx| tx.send("hold contended")));
+        }
+        self.lock()
+    }
+
+    fn ever_listed(&self) -> bool {
+        self.ever_listed.load(Acquire)
+    }
+
+    fn withheld(&self, logical: &str) -> bool {
+        if !self.ever_listed() {
+            return false;
+        }
+        #[cfg(test)]
+        HERDR_HOLD_LOOKUPS.set(HERDR_HOLD_LOOKUPS.get() + 1);
+        self.lock()
+            .get(logical)
+            .is_some_and(|(_, admitted)| !admitted)
+    }
+}
+
+static HERDR_EXECUTIONS: HerdrRegistry = HerdrRegistry::new();
+
+#[cfg(test)]
 thread_local! {
-    static LISTED: AtomicBool = const { AtomicBool::new(false) };
-    #[cfg(test)]
     pub(crate) static HERDR_HOLD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-use std::sync::atomic::{
-    AtomicBool,
-    Ordering::{AcqRel, Acquire},
-};
 
-fn listed<R>(read: impl FnOnce(&AtomicBool) -> R) -> R {
-    #[cfg(not(any(test, feature = "test-support")))]
-    return read(&LISTED);
-    #[cfg(any(test, feature = "test-support"))]
-    LISTED.with(read)
+#[cfg(test)]
+tokio::task_local! {
+    static HOOK_REGISTRY: HerdrRegistry;
+}
+
+#[cfg(test)]
+pub(crate) fn with_empty_herdr_hook_registry<R>(hook: impl FnOnce() -> R) -> R {
+    HOOK_REGISTRY.sync_scope(HerdrRegistry::new(), hook)
 }
 
 /// Per-pane locks ordering a listing against a handoff's owner judgement; outermost of the locks.
@@ -152,12 +194,7 @@ fn change_hold(logical: &str, change: impl FnOnce(&mut HerdrExecutions)) {
     }
     let _order = order.lock().unwrap_or_else(|p| p.into_inner());
     with_tmux_source_authority(logical, |_| {
-        listed(|flag| flag.fetch_or(true, AcqRel));
-        #[cfg(any(test, feature = "test-support"))]
-        if let Err(std::sync::TryLockError::WouldBlock) = HERDR_EXECUTIONS.try_lock() {
-            HOLD_CONTENDED.with_borrow(|sent| sent.as_ref().map(|tx| tx.send("hold contended")));
-        }
-        change(&mut HERDR_EXECUTIONS.lock().unwrap_or_else(|p| p.into_inner()));
+        change(&mut HERDR_EXECUTIONS.lock_for_change());
     });
 }
 
@@ -180,7 +217,7 @@ thread_local! {
 pub fn herdr_claim_admission(
     logical: &str,
     herdr_host: bool,
-) -> Result<Option<std::sync::MutexGuard<'static, HerdrExecutions>>, ()> {
+) -> Result<Option<MutexGuard<'static, HerdrExecutions>>, ()> {
     #[cfg(any(test, feature = "test-support"))]
     ADMISSION_PAUSE.with_borrow_mut(|pause| {
         pause.as_ref()?;
@@ -192,11 +229,10 @@ pub fn herdr_claim_admission(
         let (paused, resume) = pause.take()?;
         paused.send(()).ok().and_then(|()| resume.recv().ok())
     });
-    if !herdr_host && !listed(|flag| flag.load(Acquire)) {
+    if !herdr_host && !HERDR_EXECUTIONS.ever_listed() {
         return Ok(None);
     }
     let executions = HERDR_EXECUTIONS.lock();
-    let executions = executions.unwrap_or_else(|poison| poison.into_inner());
     match executions.get(logical) {
         Some((_, true)) => Ok(Some(executions)),
         None if !herdr_host => Ok(Some(executions)),
@@ -218,8 +254,7 @@ pub(crate) fn restore_herdr_execution_under_source_authority(
     authority: &TmuxSourceAuthority<'_>,
     nonce: &str,
 ) -> bool {
-    listed(|flag| flag.fetch_or(true, AcqRel));
-    let mut executions = HERDR_EXECUTIONS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut executions = HERDR_EXECUTIONS.lock_for_change();
     match executions.entry(authority.session().to_owned()) {
         std::collections::hash_map::Entry::Vacant(entry) => {
             entry.insert((nonce.to_owned(), false));
@@ -273,48 +308,31 @@ pub fn herdr_claim_may_be_withheld(logical: &str, herdr_host: bool) -> bool {
 
 /// Whether a launch or a reconcile listed `logical` as a Herdr pane, admitted or not.
 pub fn herdr_execution_listed(logical: &str) -> bool {
-    if !listed(|flag| flag.load(Acquire)) {
-        return false;
-    }
-    let executions = HERDR_EXECUTIONS.lock();
-    let executions = executions.unwrap_or_else(|poison| poison.into_inner());
-    executions.contains_key(logical)
+    HERDR_EXECUTIONS.ever_listed() && HERDR_EXECUTIONS.lock().contains_key(logical)
 }
 
 /// Whether this exact execution is still listed; read under the pane's source authority.
 pub(crate) fn herdr_execution_is(logical: &str, nonce: &str) -> bool {
-    let executions = HERDR_EXECUTIONS.lock();
-    let executions = executions.unwrap_or_else(|poison| poison.into_inner());
-    executions
+    HERDR_EXECUTIONS
+        .lock()
         .get(logical)
         .is_some_and(|(listed, _)| listed == nonce)
 }
 
-/// The execution a launch or a reconcile last listed on `logical` as a Herdr pane. Read without
-/// the listed flag, which a test keeps per thread; the lock is a leaf.
 pub fn herdr_listed_execution(logical: &str) -> Option<String> {
-    let executions = HERDR_EXECUTIONS.lock();
-    let executions = executions.unwrap_or_else(|poison| poison.into_inner());
-    executions.get(logical).map(|(nonce, _)| nonce.clone())
+    herdr_listing(logical).map(|(nonce, _)| nonce)
 }
 
 /// The execution listed on `logical` and whether a reconcile admitted it; the lock is a leaf.
 pub fn herdr_listing(logical: &str) -> Option<(String, bool)> {
-    let executions = HERDR_EXECUTIONS.lock();
-    let executions = executions.unwrap_or_else(|poison| poison.into_inner());
-    executions.get(logical).cloned()
+    HERDR_EXECUTIONS.lock().get(logical).cloned()
 }
 
 /// Whether hooks must leave the pane on its current source; the lock is a leaf.
 fn herdr_execution_withheld(logical: &str) -> bool {
-    if !listed(|flag| flag.load(Acquire)) {
-        return false;
-    }
     #[cfg(test)]
-    HERDR_HOLD_LOOKUPS.set(HERDR_HOLD_LOOKUPS.get() + 1);
-    let executions = HERDR_EXECUTIONS.lock();
-    let executions = executions.unwrap_or_else(|poison| poison.into_inner());
-    executions
-        .get(logical)
-        .is_some_and(|(_, admitted)| !admitted)
+    if let Ok(held) = HOOK_REGISTRY.try_with(|registry| registry.withheld(logical)) {
+        return held;
+    }
+    HERDR_EXECUTIONS.withheld(logical)
 }

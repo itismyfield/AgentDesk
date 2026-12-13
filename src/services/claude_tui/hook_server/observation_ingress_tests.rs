@@ -718,14 +718,16 @@ fn a_legacy_command_alias_is_kept_until_its_mapping_is_ready() {
 // no lock it did not take before Herdr existed.
 #[test]
 fn a_tmux_pane_switch_never_looks_up_the_herdr_hold() {
-    use crate::services::tui_prompt_dedupe::HERDR_HOLD_LOOKUPS;
+    use crate::services::tui_prompt_dedupe::{HERDR_HOLD_LOOKUPS, with_empty_herdr_hook_registry};
     let ingress = Ingress::new();
     let (channel, tmux) = (7_430, "ingress-herdr-off");
     let (a, b) = (uuid(), uuid());
     ingress.pane(tmux, channel, &a);
     ingress.transcript(&b);
     let switch = ingress.payload(&b, None);
-    let status = ingress.claude_hook("UserPromptSubmit", &a, &switch, Some(&uuid()));
+    let status = with_empty_herdr_hook_registry(|| {
+        ingress.claude_hook("UserPromptSubmit", &a, &switch, Some(&uuid()))
+    });
     assert_eq!(status, 202);
     let bound = runtime_binding_for_tmux_session(tmux).unwrap().session_id;
     assert_eq!(bound.as_deref(), Some(b.as_str()));
