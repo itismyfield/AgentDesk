@@ -92,7 +92,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | `src/cli/dcserver.rs:305`, `:272`, `:291`, `:454` | pgrep 후보·ps eww·root substring으로 중복 종료 | 전역 duplicate cleanup을 비활성화하고 supervisor/lease 경로만 사용 |
 | `src/services/discord/tmux_reaper.rs:700`, `:752`, `:776`, `:728` | 전체 ps-axo·ppid1·wrapper argv로 kill, root 검사 없음 | test orphan reaper off. release output-file의 고아 줄을 선택하지 않는 음성 시험; receipt reap만 허용 |
 | `src/services/session_backend.rs:445` | 전체 PID/PPID에서 wrapper 자식 선택 | receipt wrapper baseline 선확인 후 범위가 제한된 조회 |
-| `src/services/discord/turn_bridge/tmux_runtime/process_table.rs:224` | 전체 command 조회 후 pane descendant 선택 | 시험 socket pane identity 선확인, receipt 자식 PID만 조회·선택 |
+| `src/services/discord/turn_stop/process_table.rs:200` | 전체 command 조회 후 pane descendant 선택 | 시험 socket pane identity 선확인, receipt 자식 PID만 조회·선택 |
 | `src/services/process.rs:611` → `src/services/provider_cli/session_guard.rs:190` | 전체 ps aux에서 존재 확인 | receipt PID 대상 조회로 대체. 개별 PID의 args/etime/pgid 조회도 같은 소유 경계 적용 |
 
 main의 전역 스캔/정리 동작은 이 조각에서 확대하지 않는다. test 진입점의 차단·범위 제한만 수용하며, 일반 경로의 기존 결함은 후속으로 남긴다.

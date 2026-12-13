@@ -154,7 +154,7 @@ pub async fn try_busy(
     if *provider == ProviderKind::Claude
         && matches!(attempt, InjectAttempt::NotSent(veto) | InjectAttempt::HandedBack { veto, .. } if preparation_veto(veto))
     {
-        super::super::turn_bridge::followup_requeue::preparation_notice::enqueue(
+        super::super::followup::preparation_notice::enqueue(
             deps.shared,
             provider,
             channel,

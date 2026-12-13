@@ -332,7 +332,7 @@ async fn restored_draft_hold(held_record: HeldRecord) {
 // queue restoration and the watcher claim still execute their production paths.
 mod startup_order {
     use super::{Arc, ChannelId, Duration, MessageId, ProviderKind, SharedData};
-    use crate::services::discord::{health, tmux as watcher_claim, turn_bridge};
+    use crate::services::discord::{followup, health, tmux as watcher_claim};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{LazyLock, Mutex};
 

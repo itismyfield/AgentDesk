@@ -29,7 +29,7 @@ pub(super) async fn handle(
                 let _ = msg
                     .reply(
                         &ctx.http,
-                        super::super::super::turn_bridge::NativeStop::observed_text(sent),
+                        super::super::super::turn_stop::NativeStop::observed_text(sent),
                     )
                     .await;
             }
