@@ -238,6 +238,7 @@ impl Batch {
                         store.init().channel,
                         &mut executions,
                         &mut observations,
+                        Original::materialize,
                     )
                     .ok()
                 })
@@ -454,6 +455,14 @@ struct Original {
     key: serde_json::Value,
 }
 
+impl Original {
+    fn materialize(mut self) -> Result<Entry, String> {
+        self.entry.id = serde_json::to_string(&(self.namespace, self.key))
+            .map_err(|error| error.to_string())?;
+        Ok(self.entry)
+    }
+}
+
 struct Bound {
     class_hash: String,
     original: Result<Option<Original>, &'static str>,
@@ -471,6 +480,7 @@ fn candidates(
     channel: u64,
     executions: &mut Contexts,
     observations: &mut context_observation::Observations,
+    mut materialize: impl FnMut(Original) -> Result<Entry, String>,
 ) -> Result<(Vec<Entry>, Blocked), String> {
     let source = &origin.record.source;
     let same = |e: &Entry| e.path == source.path && e.file == [source.dev, source.ino];
@@ -545,17 +555,8 @@ fn candidates(
         };
         match (relation, bound) {
             (Relevance::Related, Some(bound)) => {
-                if let Some(Original {
-                    mut entry,
-                    namespace,
-                    key,
-                }) = bound.original?
-                {
-                    #[cfg(test)]
-                    MATERIALIZED.with(|count| count.set(count.get() + 1));
-                    entry.id =
-                        serde_json::to_string(&(namespace, key)).map_err(|e| e.to_string())?;
-                    entries.push(entry);
+                if let Some(original) = bound.original? {
+                    entries.push(materialize(original)?);
                 } else {
                     blocked.push((bound.class_hash, "registration_source_mismatch"));
                 }
@@ -572,11 +573,6 @@ fn candidates(
         }
     }
     Ok((entries, blocked))
-}
-
-#[cfg(test)]
-thread_local! {
-    static MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn resumed_execution(
@@ -818,18 +814,22 @@ mod tests {
             binding_seq: 1,
             execution_nonce: nonce.into(),
         };
-        MATERIALIZED.with(|count| count.set(0));
+        let mut materialized = 0;
         let (entries, blocked) = candidates(
             &path().unwrap(),
             &origin,
             7,
             &mut Contexts::new(),
             &mut context_observation::Observations::default(),
+            |original| {
+                materialized += 1;
+                original.materialize()
+            },
         )
         .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, json!(["namespace", key]).to_string());
-        assert_eq!(MATERIALIZED.with(std::cell::Cell::get), 1);
+        assert_eq!(materialized, 1);
         assert_eq!(
             blocked
                 .iter()

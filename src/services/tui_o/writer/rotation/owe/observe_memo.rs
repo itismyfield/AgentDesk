@@ -80,16 +80,6 @@ impl Seed {
 
     /// The stamp of `registrations`, computed once per registry generation of a channel's
     /// devices; a snapshot without revisions has no generation and is stamped every time.
-    #[cfg(test)]
-    pub(super) fn stamp<'a>(
-        &self,
-        used: Use,
-        generation: (&[u64], u64, &[u64]),
-        registrations: impl FnOnce() -> &'a [Registration],
-    ) -> Result<Stamp, String> {
-        self.stamp_prepared(used, generation, || registrations().to_vec())
-    }
-
     pub(super) fn stamp_prepared(
         &self,
         used: Use,

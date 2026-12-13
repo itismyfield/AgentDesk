@@ -196,7 +196,7 @@ pub(in crate::services::discord) fn native_boot_records_held(
                 let copy = revision.join(name);
                 regular(&copy, "native custody copy is not a file")?;
                 visit(Some(&episode_path), &copy)?;
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 super::super::store::boot_observation::attempt(
                     &copy,
                     super::super::store::boot_observation::Attempt::Read,
