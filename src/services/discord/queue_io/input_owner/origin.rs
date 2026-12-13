@@ -74,7 +74,7 @@ impl InputOrigin {
             return None;
         }
         let metadata = metadata?;
-        if metadata.get("routine_id").is_some() || metadata.get("scheduled_message_id").is_some() {
+        if metadata.get("routine_id").is_some() {
             return None;
         }
         let guid = metadata.pointer("/human_input/origin_id")?.as_str()?;

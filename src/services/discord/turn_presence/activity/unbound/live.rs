@@ -503,7 +503,6 @@ impl Snapshot {
             membership.clone(),
             epoch,
             &names,
-            before.ports.clone(),
             channel.get(),
         )
         .await?;
@@ -513,15 +512,9 @@ impl Snapshot {
             before.db_digest = before.db_digest(shared).await;
         }
         let mut after = Self::collect(shared, provider, channel, ports).await?;
-        let next = ownership::OwnerInputs::collect(
-            shared,
-            membership,
-            epoch,
-            &names,
-            after.ports.clone(),
-            channel.get(),
-        )
-        .await?;
+        let next =
+            ownership::OwnerInputs::collect(shared, membership, epoch, &names, channel.get())
+                .await?;
         after.owners = next.effective_owners(channel.get());
         after.ownership = Some(next);
         Ok((before, inventory, after))
@@ -593,29 +586,8 @@ impl Snapshot {
         inflight_identity::compare(&self.files, &other.files, phase)
     }
     pub fn verdict(&self, shared: &SharedData, inventory: &Inventory) -> Verdict {
-        let mut candidates = self.files.candidates.clone();
-        let mut inventory = inventory.clone();
-        if matches!(self.scope(shared).result, Scope::LocalInventory)
-            && let (Some(owners), Ok(candidates)) = (&self.ownership, &mut candidates)
-            && !candidates.inflight
-        {
-            let completed: Vec<_> = owners
-                .completed_scheduled_names(self.channel.get())
-                .into_iter()
-                .filter(|name| {
-                    !candidates.names.iter().any(|candidate| {
-                        candidate.name == *name && !matches!(candidate.origin, Origin::Binding(_))
-                    })
-                })
-                .collect();
-            candidates
-                .names
-                .retain(|candidate| !completed.contains(&candidate.name.as_str()));
-            if let Inventory::Sessions(names) = &mut inventory {
-                names.retain(|name| !completed.contains(&name.as_str()));
-            }
-        }
-        let inventory_names = match &inventory {
+        let candidates = self.files.candidates.clone();
+        let inventory_names = match inventory {
             Inventory::Sessions(names) => names.as_slice(),
             Inventory::Empty(_) | Inventory::ProbeFailed(_) => &[],
         };
@@ -634,7 +606,7 @@ impl Snapshot {
             // Conflicting exact claims keep the existing watcher Hold for every consumer.
             Verdict::Hold("watcher_unbound")
         } else {
-            decide_unbound(candidates, self.scope(shared), &inventory, &self.owners)
+            decide_unbound(candidates, self.scope(shared), inventory, &self.owners)
         };
         if matches!(verdict, Verdict::Absent(_))
             && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
@@ -858,8 +830,6 @@ pub struct Stamp {
 }
 #[path = "canonical_target.rs"]
 mod canonical_target;
-#[path = "completed_scheduled.rs"]
-mod completed_scheduled;
 #[path = "inflight_bound.rs"]
 pub(in crate::services::discord) mod inflight_bound;
 #[path = "inflight_diagnostics.rs"]
