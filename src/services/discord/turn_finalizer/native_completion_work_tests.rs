@@ -224,7 +224,9 @@ async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
 
 fn replay_classifier_fixture(f: &Fixture, namespace: &str, task: bool) -> (Evidence, [u64; 2]) {
     use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
-    use crate::services::tui_o::writer::input_facts::native::{EvidenceRegistration, Projection};
+    use crate::services::tui_o::writer::input_facts::native::{
+        Projection, registrations_fingerprint,
+    };
     use sha2::{Digest, Sha256};
 
     let source = f.ticket.source.as_ref().unwrap();
@@ -252,33 +254,93 @@ fn replay_classifier_fixture(f: &Fixture, namespace: &str, task: bool) -> (Evide
             ino: source.file[1],
         },
     };
-    let (_, projection) =
-        Projection::reopen(binding, end, &hex::encode(Sha256::digest(body.as_bytes()))).unwrap();
-    let projection = projection.unwrap();
-    let hash = hex::encode(Sha256::digest(content.as_bytes()));
-    let registered = EvidenceRegistration {
-        namespace: namespace.to_owned(),
-        ticket: f.ticket.clone(),
-        frame_hash: hash.clone(),
-        exact_frame_hash: hash,
-        devices: vec![],
-        receipts: vec![id.into()],
-        candidate: true,
-        not_sent: false,
-        barrier: None,
+    let reopen = |body: &str| {
+        Projection::reopen(
+            binding.clone(),
+            body.len() as u64,
+            &hex::encode(Sha256::digest(body.as_bytes())),
+        )
+        .unwrap()
+        .1
+        .unwrap()
     };
-    let mut unknown = registered.clone();
-    unknown.receipts.clear();
-    assert!(
-        projection
-            .analyze(&[Arc::new(unknown)])
-            .unwrap()
-            .evidence
-            .is_empty()
-    );
-    let mut foreign = registered.clone();
-    foreign.ticket.source.as_mut().unwrap().target["execution_nonce"] =
-        "different execution".into();
+    let projection = reopen(&body);
+    let regs = f.history.native_classification_registrations().unwrap();
+    let before = registrations_fingerprint(&regs).unwrap();
+    assert!(projection.analyze(&regs).unwrap().evidence.is_empty());
+
+    if task {
+        let owner = ("fixture-pane", "incarnation-1");
+        let collect = |registrations: &[_]| projection.classifier_receipts(registrations, owner);
+        assert!(collect(&[]).is_empty());
+        assert!(
+            projection
+                .classifier_receipts(&regs, (owner.0, "other-nonce"))
+                .is_empty()
+        );
+        let mut nonprimary = (*regs[0]).clone();
+        nonprimary.ticket.owning_episode = None;
+        assert!(collect(&[Arc::new(nonprimary)]).is_empty());
+        let mut foreign = (*regs[0]).clone();
+        foreign.ticket.source.as_mut().unwrap().target["execution_nonce"] = "other-nonce".into();
+        foreign.ticket.key["attempt"]["target"]["execution_nonce"] = "other-nonce".into();
+        assert!(collect(&[Arc::new(foreign)]).is_empty());
+        let mut duplicate = (*regs[0]).clone();
+        duplicate.namespace.push_str("/other");
+        assert!(collect(&[regs[0].clone(), Arc::new(duplicate)]).is_empty());
+        let human = json!({"type":"user","uuid":"earlier","sessionId":source.session_id,
+            "message":{"role":"user","content":"another open turn"}});
+        let nested = format!("{human}\n{body}");
+        std::fs::write(&source.transcript, &nested).unwrap();
+        assert!(reopen(&nested).classifier_receipts(&regs, owner).is_empty());
+        std::fs::write(&source.transcript, &body).unwrap();
+
+        let candidates = collect(&regs);
+        let [candidate] = candidates.as_slice() else {
+            panic!("an isolated task has exactly one matching receipt candidate: {candidates:?}");
+        };
+        assert_eq!(candidate.identity(), (namespace, &f.ticket));
+        let (kind, row, range, hash) = candidate.record();
+        assert_eq!((kind, row, range), ("user", id, (0, member.len() as u64)));
+        let record = (kind, row, range, end, hash);
+        assert!(
+            f.history
+                .try_native_receipt(namespace, &f.ticket, record, &before)
+                .is_err()
+        );
+        assert_eq!(
+            f.history.native_classification_registrations().unwrap()[0]
+                .receipts
+                .len(),
+            0
+        );
+        f.history.note_native_any_key(namespace, &f.ticket).unwrap();
+        let current = f.history.native_classification_registrations().unwrap();
+        let ready = registrations_fingerprint(&current).unwrap();
+        f.history
+            .try_native_receipt(namespace, &f.ticket, record, &ready)
+            .unwrap();
+    } else {
+        f.history.note_native_any_key(namespace, &f.ticket).unwrap();
+        let current = f.history.native_classification_registrations().unwrap();
+        let ready = registrations_fingerprint(&current).unwrap();
+        let hash = hex::encode(Sha256::digest(content.as_bytes()));
+        f.history
+            .try_native_receipt(
+                namespace,
+                &f.ticket,
+                ("user", id, (0, member.len() as u64), end, &hash),
+                &ready,
+            )
+            .unwrap();
+    }
+
+    let registrations = f.history.native_classification_registrations().unwrap();
+    let [registered] = registrations.as_slice() else {
+        panic!("expected exactly one classifier registration");
+    };
+    let mut foreign = (**registered).clone();
+    foreign.ticket.source.as_mut().unwrap().target["execution_nonce"] = "other-nonce".into();
     assert!(
         projection
             .analyze(&[Arc::new(foreign)])
@@ -286,18 +348,14 @@ fn replay_classifier_fixture(f: &Fixture, namespace: &str, task: bool) -> (Evide
             .evidence
             .is_empty()
     );
-
-    let registered = Arc::new(registered);
-    let mut analysis = projection
-        .analyze(std::slice::from_ref(&registered))
-        .unwrap();
+    let mut analysis = projection.analyze(&registrations).unwrap();
     assert_eq!(analysis.evidence.len(), 1);
     let evidence = analysis.evidence.remove(0);
     assert_eq!(evidence.disposition, Disposition::Cancelled);
     assert_eq!(evidence.membership_row.as_deref(), Some(id));
     assert_eq!(evidence.membership_range, Some((0, member.len() as u64)));
     let range = projection
-        .classifier_refusal(&evidence, &registered)
+        .classifier_refusal(&evidence, registered)
         .unwrap();
     assert_eq!(range, [member.len() as u64, end]);
     (evidence, range)

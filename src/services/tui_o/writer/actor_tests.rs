@@ -364,6 +364,41 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
 
+    for (label, next_nonce, expected) in [
+        ("same", "first-execution", vec![NOTICE, "after task"]),
+        ("different", "later-execution", vec!["after task"]),
+    ] {
+        let (harness, path, source) = switched_over(b"");
+        harness.gate.acquired();
+        let bindings = Arc::new(FakeBindings::new());
+        let event = |seq, cause, nonce: &str| {
+            let mut event = bound(
+                seq,
+                (seq > 1).then_some(&source),
+                BindingTarget::Source(source.clone()),
+                cause,
+                None,
+            );
+            event.channel_id = harness.channel_id;
+            event.execution_nonce = nonce.into();
+            event
+        };
+        bindings.commit(event(1, BindingCause::Startup, "first-execution"));
+        let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+        append(&path, format!("{}\n", notification(TASK, TEXT)).as_bytes());
+        polls(3).await;
+        assert!(harness.port.posts().is_empty(), "{label}");
+        bindings.commit(event(2, BindingCause::Resume, next_nonce));
+        append(
+            &path,
+            format!("{}\n", refusal("task-stop", TASK)).as_bytes(),
+        );
+        append(&path, &row("after-binding", "after task"));
+        polls(3).await;
+        assert_eq!(harness.port.posts(), expected, "{label}");
+        halt(stop, task).await;
+    }
+
     classifier_herdr_bounds(
         prompt("earlier"),
         notification(TASK, TEXT),

@@ -75,7 +75,9 @@ impl<B: BindingEvents> Sources<B> {
     ) {
         let mut derive = || {
             deriver.derive_owed(
-                (source, key), record, identity_version,
+                (source, key),
+                record,
+                identity_version,
                 || {
                     if let Some(origin) = physical.clone() {
                         return Ok(origin);
@@ -90,7 +92,8 @@ impl<B: BindingEvents> Sources<B> {
                         return None;
                     }
                     let read = |events: &[BindingEvent]| {
-                        self.notice_origin_from(source, record, events, true).ok()
+                        self.notice_origin_from(source, record, events, true)
+                            .ok()
                             .map(|origin| (origin.binding_seq, origin.execution_nonce))
                     };
                     match bindings {
@@ -146,6 +149,19 @@ impl<B: BindingEvents> Sources<B> {
     ) -> Result<super::super::input_notices::NoticeOrigin, String> {
         let events = self.bindings.binding_events_since(self.channel, 0)?;
         self.notice_origin_from(source, record, &events, false)
+    }
+
+    #[cfg(unix)]
+    fn classifier_owner(
+        &self,
+        source: &SourceId,
+        record: &CapturedRecord,
+    ) -> Option<(String, String)> {
+        let events = self.bindings.binding_events_since(self.channel, 0).ok()?;
+        let origin = self
+            .notice_origin_from(source, record, &events, true)
+            .ok()?;
+        Some((origin.logical_session, origin.execution_nonce))
     }
 
     fn notice_origin_from(
@@ -207,7 +223,10 @@ impl<B: BindingEvents> Sources<B> {
                         if payload_session_id == &source.session_id
                             && payload_transcript_path == &source.path)
             };
-            if events.iter().enumerate().any(|(index, row)| row.seq != index as u64 + 1)
+            if events
+                .iter()
+                .enumerate()
+                .any(|(index, row)| row.seq != index as u64 + 1)
                 || events.iter().any(|row| {
                     other_execution(row) && (matches_source(row) || pending_same_source(row))
                 })
@@ -466,6 +485,7 @@ impl NativeSources {
         origin: &super::super::input_notices::NoticeOrigin,
         snapshot: super::super::actor::native_input::Snapshot,
         raw: Option<&super::super::input_facts::native::terminal::RawWitness>,
+        classifier_owner: impl FnOnce() -> Option<(String, String)>,
     ) -> Result<
         (
             super::super::input_facts::native::Observation,
@@ -499,7 +519,13 @@ impl NativeSources {
         };
         let generation = (snapshot.registry_revisions.as_slice(), channel, devices);
         let stamp = seed.stamp(observe_memo::Use::Observed, generation, registrations)?;
-        let (evidence, barriers, receipts) = seed.analyzed(registrations, stamp.spelled, raw)?;
+        let (evidence, barriers, mut receipts) =
+            seed.analyzed(registrations, stamp.spelled, raw)?;
+        if projection.has_classifier_task()
+            && let Some((pane, nonce)) = classifier_owner()
+        {
+            receipts.extend(projection.classifier_receipts(registrations(), (&pane, &nonce)));
+        }
         Ok((
             Observation {
                 binding,
@@ -705,6 +731,7 @@ impl<B: BindingEvents> Sources<B> {
                 &origin,
                 snapshot,
                 Some(&raw),
+                || self.classifier_owner(source, record),
             );
             return closed.ok().map(|(closed, _)| (closed, raw));
         }
@@ -816,7 +843,9 @@ impl<B: BindingEvents> Sources<B> {
             };
             let mut kept = (snapshot.registrations.clone(), registry_revisions.clone());
             let Ok((mut observed, mut barriers)) = native
-                .observe(scope, &source, &origin, snapshot, None)
+                .observe(scope, &source, &origin, snapshot, None, || {
+                    self.classifier_owner(&source, &record)
+                })
                 .inspect_err(|e| held_pending(channel, &kept.0, "observe", e))
             else {
                 continue;
@@ -870,8 +899,10 @@ impl<B: BindingEvents> Sources<B> {
                     .await
                     .inspect_err(note(seq, "receipt_snapshot"))
                     .and_then(|snapshot| {
-                        (native.observe(scope, &source, &origin, snapshot, None))
-                            .inspect_err(note(seq, "receipt_observe"))
+                        (native.observe(scope, &source, &origin, snapshot, None, || {
+                            self.classifier_owner(&source, &record)
+                        }))
+                        .inspect_err(note(seq, "receipt_observe"))
                     })
                 else {
                     continue;
@@ -893,7 +924,9 @@ impl<B: BindingEvents> Sources<B> {
                     snapshot.registrations.clone(),
                     snapshot.registry_revisions.clone(),
                 );
-                let fresh = native.observe(scope, &source, &origin, snapshot, None);
+                let fresh = native.observe(scope, &source, &origin, snapshot, None, || {
+                    self.classifier_owner(&source, &record)
+                });
                 let Ok(fresh) = fresh.inspect_err(note(seq, "recheck_observe")) else {
                     continue;
                 };
@@ -917,7 +950,9 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 };
                 let Ok((mut current, mut current_barriers)) =
-                    native.observe(scope, &source, &origin, snapshot, None)
+                    native.observe(scope, &source, &origin, snapshot, None, || {
+                        self.classifier_owner(&source, &record)
+                    })
                 else {
                     continue;
                 };
@@ -969,7 +1004,10 @@ impl<B: BindingEvents> Sources<B> {
                 let raw = raw
                     .as_ref()
                     .and_then(|(_, raw)| self.reuse_raw_witness(&source, raw));
-                let Ok((current, _)) = native.observe(scope, &source, &origin, snapshot, raw)
+                let Ok((current, _)) =
+                    native.observe(scope, &source, &origin, snapshot, raw, || {
+                        self.classifier_owner(&source, &record)
+                    })
                 else {
                     break;
                 };
@@ -1002,7 +1040,10 @@ impl<B: BindingEvents> Sources<B> {
                 let Some(native) = &self.native else {
                     continue;
                 };
-                let Ok((mut current, _)) = native.observe(scope, &source, &origin, snapshot, None)
+                let Ok((mut current, _)) =
+                    native.observe(scope, &source, &origin, snapshot, None, || {
+                        self.classifier_owner(&source, &record)
+                    })
                 else {
                     continue;
                 };

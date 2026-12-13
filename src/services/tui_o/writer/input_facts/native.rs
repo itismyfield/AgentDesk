@@ -223,6 +223,7 @@ mod projection {
         range: (u64, u64),
         row: Option<String>,
         meta: bool,
+        classifier_task: bool,
         event: Option<Event>,
         boundaries: Vec<Edge>,
         receipt: Option<receipt::Fact>,
@@ -233,6 +234,7 @@ mod projection {
     pub struct Projection {
         binding: SourceBinding,
         facts: Vec<Fact>,
+        classifier_task: bool,
         tracker: TurnTracker,
         state: super::super::TurnState,
         through: u64,
@@ -263,6 +265,7 @@ mod projection {
                 projection: Self {
                     binding: binding.clone(),
                     facts: Vec::new(),
+                    classifier_task: false,
                     tracker: TurnTracker::starting_at(0),
                     state: super::super::TurnState::Unknown,
                     through: 0,
@@ -300,14 +303,16 @@ mod projection {
         ) -> Result<Analysis, String> {
             let mut analysis = self.analyze_closed(registrations, raw)?;
             analysis.evidence.retain(|e| {
-                e.disposition != Disposition::Executed
-                    || e.membership_row.as_ref().is_some_and(|row| {
-                        registrations.iter().any(|r| {
-                            r.namespace == e.namespace
-                                && r.ticket == e.ticket
-                                && r.receipts.contains(row)
-                        })
-                    })
+                !e.membership_range
+                    .is_some_and(|(start, _)| self.classifier_task_at(start))
+                    && (e.disposition != Disposition::Executed
+                        || e.membership_row.as_ref().is_some_and(|row| {
+                            registrations.iter().any(|r| {
+                                r.namespace == e.namespace
+                                    && r.ticket == e.ticket
+                                    && r.receipts.contains(row)
+                            })
+                        }))
             });
             // A bare remove at the prefix edge can still acquire its command row.
             if self.raw_closer(raw).is_none()
@@ -339,6 +344,7 @@ mod projection {
                 range: raw.range(),
                 row: None,
                 meta: false,
+                classifier_task: false,
                 event: None,
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
@@ -364,14 +370,30 @@ mod projection {
             Ok(analysis)
         }
         pub(crate) fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
+            self.confirmed_receipts(registrations, None)
+        }
+        pub fn classifier_receipts(
+            &self,
+            registrations: &[Registration],
+            owner: (&str, &str),
+        ) -> Vec<MembershipReceipt> {
+            self.confirmed_receipts(registrations, Some(owner))
+        }
+        fn confirmed_receipts(
+            &self,
+            registrations: &[Registration],
+            classifier_owner: Option<(&str, &str)>,
+        ) -> Vec<MembershipReceipt> {
             receipt::candidates(
                 &self.binding,
                 &self
                     .facts
                     .iter()
+                    .filter(|fact| classifier_owner.is_some() || !fact.classifier_task)
                     .filter_map(|f| f.receipt.as_ref())
                     .collect::<Vec<_>>(),
                 registrations,
+                classifier_owner,
             )
             .into_iter()
             .filter(|receipt| {
@@ -411,6 +433,14 @@ mod projection {
                 confirmed
             })
             .collect()
+        }
+        pub(crate) fn has_classifier_task(&self) -> bool {
+            self.classifier_task
+        }
+        fn classifier_task_at(&self, start: u64) -> bool {
+            self.facts
+                .binary_search_by_key(&start, |fact| fact.range.0)
+                .is_ok_and(|at| self.facts[at].classifier_task)
         }
         pub fn classifier_refusal(
             &self,
@@ -479,6 +509,10 @@ mod projection {
             let mut boundaries = Vec::new();
             let facts = super::super::scoped_facts(&self.binding, &self.state, range.0, &value);
             let strict = terminal::strict(&facts);
+            let task = matches!(facts.as_slice(), [RecordFact::TurnStart(Some(_))])
+                && crate::services::tui_turn_state::TuiTurnState::claude_classifier_task_notice(
+                    &value,
+                );
             for fact in facts {
                 if let (
                     RecordFact::Idle(Some(close)),
@@ -536,7 +570,19 @@ mod projection {
                     self.state = next;
                 }
             }
-            let queued = (!strict).then(|| super::classify(&value)).flatten();
+            let classifier_task = task
+                && boundaries.iter().any(|edge| {
+                    matches!(
+                        edge,
+                        Edge::Opened {
+                            native_turn_id: Some(_),
+                            ..
+                        }
+                    )
+                });
+            let queued = (!strict && !classifier_task)
+                .then(|| super::classify(&value))
+                .flatten();
             let event = queued.map(|event| match event {
                 QueueRecord::Enqueue(b) => {
                     Event::Enqueue(b.as_deref().map(frame_hashes).unwrap_or_default())
@@ -551,12 +597,14 @@ mod projection {
                 QueueRecord::Prompt(b) => Event::Prompt(frame_hashes(&b)),
             });
             if event.is_some() || !boundaries.is_empty() {
+                self.classifier_task |= classifier_task;
                 self.facts.push(Fact {
                     range,
                     row: value["uuid"].as_str().map(str::to_string),
                     receipt: (!strict)
-                        .then(|| receipt::read(&value, line, range))
+                        .then(|| receipt::read(&value, line, range, classifier_task))
                         .flatten(),
+                    classifier_task,
                     notice_absorption: notice_absorption::removal(&value, line),
                     interrupt: strict.then(|| terminal::interrupt_hashes(&value)).flatten(),
                     event,

@@ -273,7 +273,11 @@ impl UnitDeriver {
         });
         let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
         let derived = self.derive_parsed(
-            record, version, logical_session, classifier_execution, parsed,
+            record,
+            version,
+            logical_session,
+            classifier_execution,
+            parsed,
         );
         match origin {
             Some(origin) => self.scope(derived, source, record, origin),

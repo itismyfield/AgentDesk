@@ -27,6 +27,7 @@ pub(super) struct Fact {
     range: (u64, u64),
     pub(super) hashes: Vec<String>,
     digest: String,
+    classifier_task: bool,
 }
 pub(super) fn exact_body(value: &Value) -> Option<String> {
     match value {
@@ -46,8 +47,14 @@ pub(super) fn exact_hashes(body: &str) -> Vec<String> {
     }
     hashes
 }
-pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact> {
-    if ["isMeta", "isSidechain"].iter().any(|k| value[*k] == true)
+pub(super) fn read(
+    value: &Value,
+    line: &[u8],
+    range: (u64, u64),
+    classifier_task: bool,
+) -> Option<Fact> {
+    if (value["isMeta"] == true && !classifier_task)
+        || value["isSidechain"] == true
         || crate::services::tui_o::shadow::identity::record_is_compact_summary(value)
     {
         return None;
@@ -85,12 +92,30 @@ pub(super) fn read(value: &Value, line: &[u8], range: (u64, u64)) -> Option<Fact
         range,
         hashes,
         digest: format!("{:x}", digest.finalize()),
+        classifier_task,
     })
 }
 
 impl Fact {
     pub(super) fn is_command(&self) -> bool {
         self.kind == "command"
+    }
+
+    pub(super) fn classifier_member(&self, registration: &Registration) -> bool {
+        self.classifier_task
+            && registration.candidate
+            && !registration.not_sent
+            && registration.barrier.is_none()
+            && self.hashes.first() == Some(&registration.exact_frame_hash)
+            && registration
+                .ticket
+                .owning_episode
+                .as_ref()
+                .is_some_and(|episode| {
+                    !episode.turn_nonce.is_empty()
+                        && registration.ticket.key["identity"]["primary"].as_u64()
+                            == Some(episode.user_message_id)
+                })
     }
 }
 /// A row with an id needs its recorded receipt; an absorption without one needs the ticket's
@@ -116,8 +141,13 @@ pub(super) fn repeated(facts: &[&Fact], registration: &Registration) -> bool {
         .source
         .as_ref()
         .map_or(u64::MAX, |s| s.offset);
+    let owns_task = facts
+        .iter()
+        .any(|fact| fact.classifier_task && registration.receipts.contains(&fact.row));
     ["user", "command", "enqueue"].iter().any(|kind| {
-        let same = |f: &&&Fact| f.kind == *kind && f.range.0 >= offset;
+        let same = |f: &&&Fact| {
+            f.kind == *kind && f.range.0 >= offset && (!f.classifier_task || owns_task)
+        };
         let hash = |f: &&&Fact| f.hashes.contains(&registration.exact_frame_hash);
         facts.iter().filter(same).filter(hash).count() > 1
     })
@@ -126,6 +156,7 @@ pub(super) fn candidates(
     binding: &SourceBinding,
     facts: &[&Fact],
     registrations: &[Registration],
+    classifier_owner: Option<(&str, &str)>,
 ) -> Vec<MembershipReceipt> {
     let eligible: Vec<_> = registrations.iter().filter(|r| !r.not_sent).collect();
     if eligible.is_empty() {
@@ -150,7 +181,9 @@ pub(super) fn candidates(
         }
     }
     for fact in facts {
-        if !matches!(fact.kind.as_str(), "user" | "command") {
+        if fact.classifier_task != classifier_owner.is_some()
+            || !matches!(fact.kind.as_str(), "user" | "command")
+        {
             continue;
         }
         if confirmed_rows.contains(&fact.row) {
@@ -172,6 +205,15 @@ pub(super) fn candidates(
             .copied()
             .filter(|r| {
                 fact.hashes.contains(&r.exact_frame_hash)
+                    && classifier_owner.is_none_or(|(owner, nonce)| {
+                        fact.classifier_member(r)
+                            && !owner.is_empty()
+                            && !nonce.is_empty()
+                            && r.ticket.source.as_ref().is_some_and(|source| {
+                                source.target["owner"].as_str() == Some(owner)
+                                    && source.target["execution_nonce"].as_str() == Some(nonce)
+                            })
+                    })
                     && (r.ticket.source.is_none()
                         || r.receipts.is_empty()
                         || (facts.iter().any(|known| r.receipts.contains(&known.row))
@@ -233,8 +275,14 @@ pub(super) fn candidates(
             row_digest: fact.digest.clone(),
         });
     }
+    if classifier_owner.is_some() {
+        return result;
+    }
     // A waiting ticket with prompts after its offset but none carrying its exact body.
-    let prompt = |f: &&&Fact| matches!(f.kind.as_str(), "user" | "command");
+    let prompt = |f: &&&Fact| {
+        f.classifier_task == classifier_owner.is_some()
+            && matches!(f.kind.as_str(), "user" | "command")
+    };
     for r in super::receipt_note::pending(binding.channel_id, registrations) {
         let offset = r.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
         let later = facts.iter().filter(prompt).filter(|f| f.range.0 >= offset);
@@ -302,21 +350,28 @@ mod tests {
         ] {
             let row = json!({"type":"user","uuid":"own","isMeta":meta,"message":{"content":body}});
             let line = serde_json::to_vec(&row).unwrap();
-            let fact = read(&row, &line, (0, line.len() as u64 + 1));
+            let fact = read(&row, &line, (0, line.len() as u64 + 1), false);
             let facts: Vec<_> = fact.iter().collect();
-            assert_eq!(candidates(&binding, &facts, &regs).len(), count, "{row}");
-            if let Some(mut second) = read(&row, &line, (1, line.len() as u64 + 2)) {
+            assert_eq!(
+                candidates(&binding, &facts, &regs, None).len(),
+                count,
+                "{row}"
+            );
+            if let Some(mut second) = read(&row, &line, (1, line.len() as u64 + 2), false) {
                 second.range.0 += 1;
-                assert!(candidates(&binding, &[fact.as_ref().unwrap(), &second], &regs).is_empty());
+                assert!(
+                    candidates(&binding, &[fact.as_ref().unwrap(), &second], &regs, None)
+                        .is_empty()
+                );
             }
         }
         let mut unresolved = regs.clone();
         std::sync::Arc::make_mut(&mut unresolved[0]).ticket.source = None;
         let row = json!({"type":"user","uuid":"own","message":{"content":"한국어 원본 입력"}});
-        let fact = read(&row, b"row", (0, 4)).unwrap();
-        assert!(candidates(&binding, &[&fact], &unresolved).is_empty());
+        let fact = read(&row, b"row", (0, 4), false).unwrap();
+        assert!(candidates(&binding, &[&fact], &unresolved, None).is_empty());
         unresolved.extend(regs);
         unresolved.reverse();
-        assert!(candidates(&binding, &[&fact], &unresolved).is_empty());
+        assert!(candidates(&binding, &[&fact], &unresolved, None).is_empty());
     }
 }

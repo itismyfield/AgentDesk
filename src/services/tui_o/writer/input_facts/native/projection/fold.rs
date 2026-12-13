@@ -148,7 +148,7 @@ pub(super) fn reduce(
                         native_id: native_turn_id.clone(),
                     };
                     run = Some(opened.clone());
-                    if record.meta && matches!(record.event, Some(Event::Prompt(_))) {
+                    if record.classifier_task {
                         continue;
                     }
                     for input in &mut inputs {
@@ -240,6 +240,40 @@ pub(super) fn reduce(
             }
         }
         let eligible = |i: usize| windows[i].contains(record.range.0);
+        if record.classifier_task {
+            let (Some(current), Some(row), Some(fact)) = (&run, &record.row, &record.receipt)
+            else {
+                continue;
+            };
+            if current.start != record.range.0 || current.native_id.as_ref() != Some(row) {
+                continue;
+            }
+            let confirming = membership.is_some();
+            let mut proofs = registered.iter().enumerate().filter(|(i, r)| {
+                eligible(*i)
+                    && fact.classifier_member(r)
+                    && (r.receipts.contains(row) || (confirming && r.receipts.is_empty()))
+            });
+            let (Some((owner, registration)), None) = (proofs.next(), proofs.next()) else {
+                continue;
+            };
+            if let Some(record_member) = membership.as_mut() {
+                record_member(registration, record.range, Some(row));
+            }
+            if registration.receipts.contains(row) {
+                if member[owner].is_some() {
+                    ambiguous[owner] = true;
+                    results[owner] = None;
+                } else {
+                    member[owner] = Some(Member {
+                        run: current.clone(),
+                        range: record.range,
+                        row: Some(row.clone()),
+                    });
+                }
+            }
+            continue;
+        }
         let candidate = |body: &[String], receipt: bool| {
             let candidates: Vec<_> = frames
                 .candidates(body)
